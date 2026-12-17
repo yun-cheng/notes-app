@@ -11,6 +11,7 @@ import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useCardsSelect } from '../state/CardsContext';
 import { CALL_REACTION_EMOJIS, useCalls } from '../state/CallContext';
 import { useFeature } from '../state/features';
+import { CallGreenRoomPreview } from './CallGreenRoom';
 import { Icon } from './Icon';
 import { languageOptionLabel } from './translate';
 
@@ -205,6 +206,7 @@ function PeerTile({
   stream,
   speaking,
   handRaised,
+  roleLabel,
   connectionState,
   isLocal,
   mirror,
@@ -213,12 +215,16 @@ function PeerTile({
   onTogglePin,
   volume,
   onVolumeChange,
+  onMute,
+  isCoHost,
+  onToggleCoHost,
   onKick,
 }: {
   participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'deafened' | 'video' | 'screen' | 'isGuest'>;
   stream: MediaStream | null;
   speaking: boolean;
   handRaised?: boolean;
+  roleLabel?: 'Host' | 'Co-host';
   connectionState?: RTCPeerConnectionState;
   isLocal?: boolean;
   mirror?: boolean;
@@ -227,6 +233,9 @@ function PeerTile({
   onTogglePin?: () => void;
   volume?: number;
   onVolumeChange?: (next: number) => void;
+  onMute?: () => void;
+  isCoHost?: boolean;
+  onToggleCoHost?: () => void;
   onKick?: () => void;
 }) {
   const [showVolume, setShowVolume] = useState(false);
@@ -249,7 +258,7 @@ function PeerTile({
       : connectionState === 'disconnected'
         ? 'Reconnecting…'
         : null;
-  const hasTools = Boolean(onTogglePin || (!isLocal && (onVolumeChange || onKick)));
+  const hasTools = Boolean(onTogglePin || (!isLocal && (onVolumeChange || onMute || onToggleCoHost || onKick)));
 
   return (
     <div
@@ -278,6 +287,7 @@ function PeerTile({
       )}
       <div className="call-tile__label">
         <span>{isLocal ? 'You' : participant.name}</span>
+        {roleLabel && <span className="call-tile__badge call-tile__badge--host">{roleLabel}</span>}
         {!isLocal && participant.isGuest && <span className="call-tile__badge call-tile__badge--guest">Guest</span>}
         {participant.screen && <span className="call-tile__badge">Screen</span>}
         {participant.deafened && (
@@ -345,6 +355,29 @@ function PeerTile({
               )}
             </div>
           )}
+          {!isLocal && onMute && !participant.muted && (
+            <button
+              type="button"
+              className="call-tile__tool"
+              aria-label={`Mute ${participant.name}`}
+              title={`Mute ${participant.name}`}
+              onClick={onMute}
+            >
+              <Icon name="micOff" size={14} />
+            </button>
+          )}
+          {!isLocal && onToggleCoHost && (
+            <button
+              type="button"
+              className={`call-tile__tool${isCoHost ? ' is-pinned' : ''}`}
+              aria-pressed={isCoHost}
+              aria-label={isCoHost ? `Remove ${participant.name} as co-host` : `Make ${participant.name} co-host`}
+              title={isCoHost ? 'Remove co-host' : 'Make co-host'}
+              onClick={onToggleCoHost}
+            >
+              <Icon name="shield" size={14} />
+            </button>
+          )}
           {!isLocal && onKick && (
             <button
               type="button"
@@ -405,12 +438,28 @@ export default function CallOverlay() {
     error,
     inviteLink,
     isHost,
+    isModerator,
+    waitingParticipants,
+    greenRoom,
+    callNotice,
     setMinimized,
     setDocked,
     dismissError,
+    openGreenRoom,
+    closeGreenRoom,
+    confirmGreenRoom,
     copyInviteLink,
     revokeInviteLink,
+    setRoomLocked,
+    setWaitingRoom,
+    admitGuest,
+    admitAllGuests,
+    denyGuest,
+    muteParticipant,
+    muteAllParticipants,
+    setCoHost,
     kickParticipant,
+    reconnectCall,
     joinCall,
     declineCall,
     leaveCall,
@@ -435,6 +484,7 @@ export default function CallOverlay() {
 
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [showHostControls, setShowHostControls] = useState(false);
   const [showReactions, setShowReactions] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
@@ -449,7 +499,25 @@ export default function CallOverlay() {
     setDismissedAutoSpot(null);
     setShowTranscript(false);
     setShowReactions(false);
+    setShowHostControls(false);
   }, [currentCall?.id]);
+
+  // Escape closes Green Room modal or Host Controls popover cleanly.
+  useEffect(() => {
+    if (!greenRoom && !showHostControls) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showHostControls) {
+        e.stopPropagation();
+        setShowHostControls(false);
+      } else if (greenRoom) {
+        e.stopPropagation();
+        closeGreenRoom();
+      }
+    };
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [closeGreenRoom, greenRoom, showHostControls]);
 
   // Capture a custom Push-to-Talk keybinding when requested.
   useEffect(() => {
@@ -543,6 +611,59 @@ export default function CallOverlay() {
     </div>
   );
 
+  const callVaultId = currentCall?.vaultId ?? incomingCall?.vaultId ?? (greenRoom?.mode === 'start' ? greenRoom.vaultId : greenRoom?.call.vaultId) ?? null;
+  const callVault = useCardsSelect((v) => (callVaultId ? v.vaults.find((x) => x.id === callVaultId) : undefined));
+  const callVaultLocked = useCardsSelect((v) => (callVaultId ? v.locked.has(callVaultId) : false));
+
+  // Pre-Call Green Room Lobby modal (member camera/mic/device check before starting or joining).
+  if (greenRoom && !currentCall) {
+    const title =
+      greenRoom.mode === 'start'
+        ? greenRoom.dropIn
+          ? `Ready to join ${greenRoom.roomName ?? 'Voice Room'}?`
+          : `Ready to start call in ${greenRoom.vaultName}?`
+        : `Ready to join ${greenRoom.call.dropIn ? (greenRoom.call.roomName ?? 'Voice Room') : greenRoom.call.vaultName}?`;
+    const initialVideo = greenRoom.mode === 'start' ? greenRoom.kind === 'video' : greenRoom.initialVideo;
+    const isLocked = greenRoom.mode === 'join' && Boolean(greenRoom.call.locked);
+    const submitLabel =
+      greenRoom.mode === 'start'
+        ? greenRoom.dropIn
+          ? 'Drop in'
+          : 'Start call'
+        : greenRoom.call.dropIn
+          ? 'Drop in'
+          : 'Join call';
+    return (
+      <div className="call-greenroom-backdrop" role="dialog" aria-modal="true" aria-label={title}>
+        <div className="call-greenroom-modal">
+          <header className="call-greenroom-modal__head">
+            <div>
+              <h2 className="call-greenroom-modal__title">{title}</h2>
+              <p className="call-greenroom-modal__sub">
+                Check your microphone, camera, and audio devices before entering.
+              </p>
+            </div>
+            <button type="button" className="call-top-btn" aria-label="Close preview" onClick={closeGreenRoom}>
+              <Icon name="close" size={18} />
+            </button>
+          </header>
+          <CallGreenRoomPreview
+            initialVideo={initialVideo}
+            displayName={callVault?.name ?? 'You'}
+            showWaitingRoomToggle={greenRoom.mode === 'start' && !greenRoom.dropIn}
+            initialWaitingRoom={false}
+            locked={isLocked}
+            submitLabel={submitLabel}
+            submitIcon={initialVideo ? 'video' : 'phone'}
+            busy={busy}
+            onConfirm={(prefs) => void confirmGreenRoom(prefs)}
+            onCancel={closeGreenRoom}
+          />
+        </div>
+      </div>
+    );
+  }
+
   // Transient error toast if starting/joining failed.
   if (!currentCall && !incomingCall) {
     if (!error) return null;
@@ -555,10 +676,6 @@ export default function CallOverlay() {
       </div>
     );
   }
-
-  const callVaultId = currentCall?.vaultId ?? incomingCall?.vaultId ?? null;
-  const callVault = useCardsSelect((v) => (callVaultId ? v.vaults.find((x) => x.id === callVaultId) : undefined));
-  const callVaultLocked = useCardsSelect((v) => (callVaultId ? v.locked.has(callVaultId) : false));
 
   // Incoming call ring card (floating top-right).
   if (incomingCall && !currentCall) {
@@ -608,6 +725,17 @@ export default function CallOverlay() {
             </Link>
           ) : (
             <>
+              <button
+                type="button"
+                className="call-btn"
+                disabled={busy}
+                aria-label="Preview mic and camera before answering"
+                title="Check mic & camera first"
+                onClick={() => openGreenRoom({ mode: 'join', call: incomingCall, initialVideo: incomingCall.kind === 'video' })}
+              >
+                <Icon name="settings" size={16} />
+                <span>Preview</span>
+              </button>
               <button
                 type="button"
                 className="call-btn call-btn--accept"
@@ -759,6 +887,11 @@ export default function CallOverlay() {
       setPinnedId(id);
     }
   };
+  const roleForUser = (uid: string): 'Host' | 'Co-host' | undefined => {
+    if (uid === currentCall.createdBy) return 'Host';
+    if (currentCall.coHosts?.includes(uid)) return 'Co-host';
+    return undefined;
+  };
   const renderStageTile = (id: string, options?: { isPinned?: boolean; compact?: boolean; allowPin?: boolean }) => {
     const onTogglePin = options?.allowPin ? () => togglePin(id) : undefined;
     if (id === 'local') {
@@ -769,6 +902,7 @@ export default function CallOverlay() {
           stream={media.localStream}
           speaking={media.speakingPeers.has('local')}
           handRaised={isHandRaised}
+          roleLabel={selfPeer ? roleForUser(selfPeer.userId) : undefined}
           isLocal
           mirror
           isPinned={options?.isPinned}
@@ -779,6 +913,9 @@ export default function CallOverlay() {
     }
     const p = remotePeers.find((peer) => peer.peerId === id);
     if (!p) return null;
+    const pIsHost = p.userId === currentCall.createdBy;
+    const pIsCoHost = currentCall.coHosts?.includes(p.userId) ?? false;
+    const canKickPeer = isModerator && (isHost || !pIsHost);
     return (
       <PeerTile
         key={p.peerId}
@@ -786,13 +923,17 @@ export default function CallOverlay() {
         stream={media.remoteStreams.get(p.peerId) ?? null}
         speaking={media.speakingPeers.has(p.peerId)}
         handRaised={Boolean(raisedHands[p.peerId])}
+        roleLabel={roleForUser(p.userId)}
         connectionState={media.connectionStates.get(p.peerId)}
         isPinned={options?.isPinned}
         compact={options?.compact}
         onTogglePin={onTogglePin}
         volume={peerVolumes[p.userId] ?? 1}
         onVolumeChange={options?.compact ? undefined : (v) => setPeerVolume(p.userId, v)}
-        onKick={isHost && !options?.compact ? () => void kickParticipant(p.peerId) : undefined}
+        onMute={isModerator && !options?.compact ? () => void muteParticipant(p.peerId) : undefined}
+        isCoHost={pIsCoHost}
+        onToggleCoHost={isHost && !p.isGuest && !pIsHost && !options?.compact ? () => void setCoHost(p.userId, !pIsCoHost) : undefined}
+        onKick={canKickPeer && !options?.compact ? () => void kickParticipant(p.peerId) : undefined}
       />
     );
   };
@@ -820,6 +961,11 @@ export default function CallOverlay() {
               <span className={`call-dot${currentCall.state === 'active' ? ' is-live' : ''}`} aria-hidden="true" />
               {statusText}
               {joinedPeers.length > 1 && ` · ${joinedPeers.length} in ${currentCall.dropIn ? 'room' : 'call'}`}
+              {currentCall.locked && (
+                <span className="call-locked-pill" title="Room is locked — no new participants can join">
+                  <Icon name="lock" size={12} /> Locked
+                </span>
+              )}
               {deafened && ' · Deafened'}
               {media.quality && (
                 <span
@@ -874,16 +1020,78 @@ export default function CallOverlay() {
                 <span>{copiedInvite ? 'Link copied' : 'Invite link'}</span>
               </button>
             )}
-            {meetingsOn && isHost && inviteLink && (
-              <button
-                type="button"
-                className="call-top-btn"
-                aria-label="Revoke invite link"
-                title="Revoke invite link so no new guests can join"
-                onClick={() => void revokeInviteLink()}
-              >
-                <Icon name="lock" size={16} />
-              </button>
+            {meetingsOn && isModerator && (
+              <div className="call-popover-anchor">
+                <button
+                  type="button"
+                  className={`call-invite-pill${currentCall.locked || currentCall.waitingRoom || waitingParticipants.length > 0 ? ' is-host-active' : ''}`}
+                  aria-expanded={showHostControls}
+                  aria-label="Host controls"
+                  title="Host controls (lock room, waiting room, mute all)"
+                  onClick={() => {
+                    setShowHostControls((v) => !v);
+                    setShowSafety(false);
+                    setShowDevices(false);
+                    setShowReactions(false);
+                  }}
+                >
+                  <Icon name="shield" size={15} />
+                  <span>Host</span>
+                  {waitingParticipants.length > 0 && (
+                    <span className="call-host-badge" aria-label={`${waitingParticipants.length} waiting`}>
+                      {waitingParticipants.length}
+                    </span>
+                  )}
+                </button>
+                {showHostControls && (
+                  <div className="call-popover call-popover--host" role="dialog" aria-label="Host moderation controls">
+                    <div className="call-popover__heading">Host controls</div>
+                    <label className="call-device-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(currentCall.locked)}
+                        onChange={(e) => void setRoomLocked(e.target.checked)}
+                      />
+                      <span>Lock room (block new joiners)</span>
+                    </label>
+                    <label className="call-device-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(currentCall.waitingRoom)}
+                        onChange={(e) => void setWaitingRoom(e.target.checked)}
+                      />
+                      <span>Guest waiting room (approve knocks)</span>
+                    </label>
+                    <div className="call-host-actions">
+                      <button
+                        type="button"
+                        className="call-host-btn"
+                        disabled={remotePeers.length === 0}
+                        onClick={() => {
+                          void muteAllParticipants();
+                          setShowHostControls(false);
+                        }}
+                      >
+                        <Icon name="micOff" size={14} />
+                        <span>Mute everyone</span>
+                      </button>
+                      {inviteLink && (
+                        <button
+                          type="button"
+                          className="call-host-btn call-host-btn--danger"
+                          onClick={() => {
+                            void revokeInviteLink();
+                            setShowHostControls(false);
+                          }}
+                        >
+                          <Icon name="lock" size={14} />
+                          <span>Revoke invite link</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
             <button
               type="button"
@@ -907,9 +1115,55 @@ export default function CallOverlay() {
           </div>
         </header>
 
-        {media.notice && (
-          <div className="call-notice" role="status">
-            {media.notice}
+        {(media.notice || callNotice || media.reconnecting) && (
+          <div className={`call-notice${media.reconnecting ? ' call-notice--reconnecting' : ''}`} role="status">
+            <span>{callNotice ?? media.notice ?? 'Connection unstable — reconnecting…'}</span>
+            {media.reconnecting && (
+              <button type="button" className="call-notice__btn" onClick={() => void reconnectCall()}>
+                <Icon name="sync" size={13} /> Reconnect now
+              </button>
+            )}
+          </div>
+        )}
+        {isModerator && waitingParticipants.length > 0 && (
+          <div className="call-waiting-bar" role="region" aria-label="Guest waiting room">
+            <div className="call-waiting-bar__head">
+              <strong>
+                {waitingParticipants.length === 1
+                  ? `${waitingParticipants[0].name} wants to join`
+                  : `${waitingParticipants.length} guests waiting to join`}
+              </strong>
+              {waitingParticipants.length > 1 && (
+                <button type="button" className="call-waiting-bar__admit" onClick={() => void admitAllGuests()}>
+                  Admit all
+                </button>
+              )}
+            </div>
+            <div className="call-waiting-bar__list">
+              {waitingParticipants.map((wp) => (
+                <div key={wp.peerId} className="call-waiting-bar__item">
+                  <span>{wp.name}</span>
+                  <div className="call-waiting-bar__btns">
+                    <button
+                      type="button"
+                      className="call-waiting-bar__deny"
+                      aria-label={`Deny ${wp.name}`}
+                      onClick={() => void denyGuest(wp.peerId)}
+                    >
+                      Deny
+                    </button>
+                    <button
+                      type="button"
+                      className="call-waiting-bar__admit"
+                      aria-label={`Admit ${wp.name}`}
+                      onClick={() => void admitGuest(wp.peerId)}
+                    >
+                      Admit
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
         {pttEnabled && (
@@ -966,10 +1220,22 @@ export default function CallOverlay() {
                 stream={media.remoteStreams.get(remotePeers[0].peerId) ?? null}
                 speaking={media.speakingPeers.has(remotePeers[0].peerId)}
                 handRaised={Boolean(raisedHands[remotePeers[0].peerId])}
+                roleLabel={roleForUser(remotePeers[0].userId)}
                 connectionState={media.connectionStates.get(remotePeers[0].peerId)}
                 volume={peerVolumes[remotePeers[0].userId] ?? 1}
                 onVolumeChange={(v) => setPeerVolume(remotePeers[0].userId, v)}
-                onKick={isHost ? () => void kickParticipant(remotePeers[0].peerId) : undefined}
+                onMute={isModerator ? () => void muteParticipant(remotePeers[0].peerId) : undefined}
+                isCoHost={currentCall.coHosts?.includes(remotePeers[0].userId) ?? false}
+                onToggleCoHost={
+                  isHost && !remotePeers[0].isGuest && remotePeers[0].userId !== currentCall.createdBy
+                    ? () => void setCoHost(remotePeers[0].userId, !(currentCall.coHosts?.includes(remotePeers[0].userId) ?? false))
+                    : undefined
+                }
+                onKick={
+                  isModerator && (isHost || remotePeers[0].userId !== currentCall.createdBy)
+                    ? () => void kickParticipant(remotePeers[0].peerId)
+                    : undefined
+                }
               />
             </div>
           ) : spotlightId ? (

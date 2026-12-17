@@ -1,27 +1,32 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  admitWaitingGuest,
   CallEventStream,
   callInviteUrl,
   callTranscribeStreamUrl,
   createCallInvite,
   declineCallSession,
+  denyWaitingGuest,
   fetchActiveCalls,
   fetchIceServers,
   joinCallSession,
   kickCallParticipant,
   leaveCallSession,
+  muteCallParticipant,
   postCallSignal,
   revokeCallInvite,
+  setCallCoHost,
   startCallSession,
   summarizeCallTranscript,
   transcribeCallChunk,
   translateCallCaption,
   updateCallMediaState,
+  updateCallSettings,
 } from '../calls/api';
 import type { CallCaptionEntry, CallCaptionsEngine } from '../calls/captions';
-import type { CallSession } from '../calls/protocol';
+import type { CallControlPayload, CallParticipant, CallSession } from '../calls/protocol';
 import { playCallCue } from '../calls/sounds';
-import type { CallEngine, CallMediaSnapshot, CallRingtone } from '../calls/webrtc';
+import type { CallEngine, CallMediaSnapshot, CallRingtone, InitMediaOptions } from '../calls/webrtc';
 import { canWriteIn } from '../domain/access';
 import { callCardId, callPresentation, type CallInfo, type CallKind, type CallOutcome } from '../domain/calls';
 import type { JSONNode } from '../domain/types';
@@ -98,6 +103,7 @@ const EMPTY_MEDIA: CallMediaSnapshot = {
   selectedAudioIn: '',
   selectedVideoIn: '',
   selectedAudioOut: '',
+  reconnecting: false,
   notice: null,
 };
 
@@ -116,6 +122,29 @@ export interface CallReactionBurst {
   speaker: string;
   emoji: string;
   at: number;
+}
+
+export type GreenRoomTarget =
+  | {
+      mode: 'start';
+      vaultId: string;
+      vaultName: string;
+      kind: CallKind;
+      invite?: boolean;
+      postInviteToChat?: boolean;
+      dropIn?: boolean;
+      roomName?: string;
+    }
+  | {
+      mode: 'join';
+      call: CallSession;
+      initialVideo: boolean;
+    };
+
+export interface GreenRoomConfirmOptions extends InitMediaOptions {
+  video: boolean;
+  muted: boolean;
+  waitingRoom?: boolean;
 }
 
 export interface CallContextValue {
@@ -169,21 +198,48 @@ export interface CallContextValue {
   error: string | null;
   /** Active invite URL if invite-to-call is enabled on `currentCall`. */
   inviteLink: string | null;
-  /** True when the signed-in user started `currentCall` (enables host moderation). */
+  /** True when the signed-in user started `currentCall` (enables host-only co-host management). */
   isHost: boolean;
+  /** True when the signed-in user is the host OR a promoted co-host (enables room lock, waiting room, mute, kick). */
+  isModerator: boolean;
+  /** Guests currently knocking in the waiting room awaiting moderator approval. */
+  waitingParticipants: readonly CallParticipant[];
+  /** Non-null when the Pre-Call Green Room modal is open before starting or joining a call. */
+  greenRoom: GreenRoomTarget | null;
+  /** Transient banner message (e.g. "Muted by Host"). */
+  callNotice: string | null;
   setMinimized: (next: boolean) => void;
   setDocked: (next: boolean) => void;
   dismissError: () => void;
+  openGreenRoom: (target: GreenRoomTarget) => void;
+  closeGreenRoom: () => void;
+  confirmGreenRoom: (prefs: GreenRoomConfirmOptions) => Promise<void>;
   startCall: (
     vaultId: string,
     kind: CallKind,
-    opts?: { invite?: boolean; postInviteToChat?: boolean; dropIn?: boolean; roomName?: string },
+    opts?: {
+      invite?: boolean;
+      postInviteToChat?: boolean;
+      dropIn?: boolean;
+      roomName?: string;
+      waitingRoom?: boolean;
+      media?: InitMediaOptions;
+    },
   ) => Promise<void>;
   startVoiceRoom: (vaultId: string, roomName?: string) => Promise<void>;
   copyInviteLink: () => Promise<string | null>;
   revokeInviteLink: () => Promise<void>;
+  setRoomLocked: (locked: boolean) => Promise<void>;
+  setWaitingRoom: (enabled: boolean) => Promise<void>;
+  admitGuest: (peerId: string) => Promise<void>;
+  admitAllGuests: () => Promise<void>;
+  denyGuest: (peerId: string) => Promise<void>;
+  muteParticipant: (peerId: string) => Promise<void>;
+  muteAllParticipants: () => Promise<void>;
+  setCoHost: (userId: string, coHost: boolean) => Promise<void>;
   kickParticipant: (peerId: string) => Promise<void>;
-  joinCall: (callId: string, withVideo: boolean) => Promise<void>;
+  reconnectCall: () => Promise<void>;
+  joinCall: (callId: string, withVideo: boolean, mediaOpts?: InitMediaOptions) => Promise<void>;
   declineCall: (callId: string) => Promise<void>;
   leaveCall: () => Promise<void>;
   toggleMute: () => Promise<void>;
@@ -268,7 +324,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [raisedHands, setRaisedHands] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [callNotice, setCallNotice] = useState<string | null>(null);
+  const [greenRoom, setGreenRoom] = useState<GreenRoomTarget | null>(null);
   const [declinedIds, setDeclinedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const prevWaitingPeersRef = useRef<Set<string>>(new Set());
+  const callNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const flashNotice = useCallback((msg: string) => {
+    if (callNoticeTimerRef.current) clearTimeout(callNoticeTimerRef.current);
+    setCallNotice(msg);
+    callNoticeTimerRef.current = setTimeout(() => {
+      callNoticeTimerRef.current = null;
+      setCallNotice(null);
+    }, 4000);
+  }, []);
 
   const peerIdRef = useRef<string>(makePeerId());
   const sessionGenRef = useRef(0);
@@ -387,11 +456,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
       captionsEngineRef.current = null;
     }
     prevRemotePeersRef.current = new Set();
+    prevWaitingPeersRef.current = new Set();
+    if (callNoticeTimerRef.current) {
+      clearTimeout(callNoticeTimerRef.current);
+      callNoticeTimerRef.current = null;
+    }
     for (const timer of reactionTimersRef.current.values()) clearTimeout(timer);
     reactionTimersRef.current.clear();
     raisedHandsRef.current = {};
     stopRingtone();
     setMedia(EMPTY_MEDIA);
+    setCallNotice(null);
     setCaptionsEnabled(false);
     setCaptions([]);
     setCaptionNotice(null);
@@ -486,11 +561,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [accountId, teardownMedia]);
 
   const attachCallSession = useCallback(
-    async (session: CallSession, wantVideo: boolean) => {
+    async (session: CallSession, wantVideo: boolean, mediaOpts: InitMediaOptions = {}) => {
       teardownMedia();
       const gen = sessionGenRef.current;
       const myPeer = peerIdRef.current;
       setCurrentCall(session);
+      setGreenRoom(null);
       setMinimized(false);
       setError(null);
 
@@ -518,6 +594,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
         },
         (snap) => {
           if (gen === sessionGenRef.current) setMedia(snap);
+        },
+        {
+          refreshIceServers: () => fetchIceServers(accountId),
+          onNetworkHandoff: () => streamRef.current?.reconnectNow(),
         },
       );
       engineRef.current = webrtc;
@@ -594,12 +674,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
       });
 
-      const actual = await webrtc.initMedia(wantVideo);
+      const actual = await webrtc.initMedia(wantVideo, mediaOpts);
       if (gen !== sessionGenRef.current) {
         webrtc.destroy();
         return;
       }
-      // Sync initial actual hardware state (e.g., if camera/mic fell back, or PTT starts muted).
+      // Sync initial actual hardware state (e.g., if camera/mic fell back, or PTT / Green Room starts muted).
       let initialMuted = actual.muted;
       if (pttEnabled && !initialMuted) {
         initialMuted = await webrtc.setMuted(true);
@@ -612,6 +692,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }).catch(() => undefined);
       prevRemotePeersRef.current = new Set(
         session.participants.filter((p) => p.state === 'joined' && p.peerId !== myPeer).map((p) => p.peerId),
+      );
+      prevWaitingPeersRef.current = new Set(
+        session.participants.filter((p) => p.state === 'waiting').map((p) => p.peerId),
       );
       if (session.dropIn || session.state === 'active') playCallCue('join');
       webrtc.syncParticipants(session.participants);
@@ -643,6 +726,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
             else if (leftAny) playCallCue('peerLeave');
           }
           prevRemotePeersRef.current = nextRemote;
+          const nextWaiting = new Set(next.participants.filter((p) => p.state === 'waiting').map((p) => p.peerId));
+          const amMod = next.createdBy === accountId || (next.coHosts?.includes(accountId) ?? false);
+          if (amMod && !deafenedRef.current) {
+            for (const wid of nextWaiting) {
+              if (!prevWaitingPeersRef.current.has(wid)) {
+                playCallCue('join');
+                break;
+              }
+            }
+          }
+          prevWaitingPeersRef.current = nextWaiting;
           setRaisedHands((prev) => {
             const keys = Object.keys(prev);
             if (keys.length === 0) return prev;
@@ -661,6 +755,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
             const call = currentCallRef.current;
             const speaker = call?.participants.find((p) => p.peerId === sig.fromPeer)?.name ?? 'Participant';
             captionsEngineRef.current?.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
+            return;
+          }
+          if (sig.kind === 'control') {
+            const ctrl = sig.payload as CallControlPayload | null;
+            if (ctrl?.action === 'mute') {
+              void webrtc.setMuted(true).then((muted) => {
+                void updateCallMediaState(accountId, session.id, myPeer, { muted }).catch(() => undefined);
+              });
+              flashNotice(ctrl.by ? `Muted by ${ctrl.by}` : 'Muted by host');
+            }
             return;
           }
           void webrtc.handleSignal(sig);
@@ -712,7 +816,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     async (
       vaultId: string,
       kind: CallKind,
-      opts?: { invite?: boolean; postInviteToChat?: boolean; dropIn?: boolean; roomName?: string },
+      opts?: {
+        invite?: boolean;
+        postInviteToChat?: boolean;
+        dropIn?: boolean;
+        roomName?: string;
+        waitingRoom?: boolean;
+        media?: InitMediaOptions;
+      },
     ) => {
       if (busy || currentCallRef.current) return;
       setBusy(true);
@@ -723,6 +834,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
           invite: !!opts?.invite,
           dropIn: !!opts?.dropIn,
           roomName: opts?.roomName,
+          waitingRoom: !!opts?.waitingRoom,
+          muted: !!opts?.media?.startMuted,
         });
         trackEvent('call_started');
         if (session.inviteToken) {
@@ -730,7 +843,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
           void navigator.clipboard?.writeText?.(url).catch(() => undefined);
           if (opts?.postInviteToChat) void postInviteMessage(session, url);
         }
-        await attachCallSession(session, kind === 'video');
+        await attachCallSession(session, kind === 'video', opts?.media);
         void refreshActive();
       } catch (err) {
         teardownMedia();
@@ -769,14 +882,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [accountId]);
 
   const joinCall = useCallback(
-    async (callId: string, withVideo: boolean) => {
+    async (callId: string, withVideo: boolean, mediaOpts?: InitMediaOptions) => {
       if (busy || currentCallRef.current) return;
       setBusy(true);
       setError(null);
       peerIdRef.current = makePeerId();
       try {
-        const session = await joinCallSession(accountId, callId, peerIdRef.current, { video: withVideo });
-        await attachCallSession(session, withVideo);
+        const session = await joinCallSession(accountId, callId, peerIdRef.current, {
+          video: withVideo,
+          muted: !!mediaOpts?.startMuted,
+        });
+        await attachCallSession(session, withVideo, mediaOpts);
         void refreshActive();
       } catch (err) {
         teardownMedia();
@@ -788,6 +904,44 @@ export function CallProvider({ children }: { children: ReactNode }) {
       }
     },
     [accountId, attachCallSession, busy, refreshActive, teardownMedia],
+  );
+
+  const openGreenRoom = useCallback((target: GreenRoomTarget) => {
+    if (currentCallRef.current) return;
+    setError(null);
+    setGreenRoom(target);
+  }, []);
+
+  const closeGreenRoom = useCallback(() => {
+    setGreenRoom(null);
+  }, []);
+
+  const confirmGreenRoom = useCallback(
+    async (prefs: GreenRoomConfirmOptions) => {
+      const target = greenRoom;
+      if (!target) return;
+      setGreenRoom(null);
+      const mediaOpts: InitMediaOptions = {
+        startMuted: prefs.muted,
+        noiseSuppression: prefs.noiseSuppression,
+        audioInputId: prefs.audioInputId,
+        videoInputId: prefs.videoInputId,
+        audioOutputId: prefs.audioOutputId,
+      };
+      if (target.mode === 'start') {
+        await startCall(target.vaultId, prefs.video ? 'video' : 'voice', {
+          invite: target.invite,
+          postInviteToChat: target.postInviteToChat,
+          dropIn: target.dropIn,
+          roomName: target.roomName,
+          waitingRoom: prefs.waitingRoom,
+          media: mediaOpts,
+        });
+      } else {
+        await joinCall(target.call.id, prefs.video, mediaOpts);
+      }
+    },
+    [greenRoom, joinCall, startCall],
   );
 
   const declineCall = useCallback(
@@ -1013,6 +1167,126 @@ export function CallProvider({ children }: { children: ReactNode }) {
     [accountId],
   );
 
+  const setRoomLocked = useCallback(
+    async (locked: boolean) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      const prev = call.locked;
+      setCurrentCall((cur) => (cur?.id === call.id ? { ...cur, locked } : cur));
+      try {
+        const updated = await updateCallSettings(accountId, call.id, { locked });
+        setCurrentCall(updated);
+        flashNotice(locked ? 'Room locked — no new participants can join' : 'Room unlocked');
+      } catch (err) {
+        setCurrentCall((cur) => (cur?.id === call.id ? { ...cur, locked: prev } : cur));
+        setError(err instanceof Error ? err.message : 'Could not update room lock.');
+      }
+    },
+    [accountId, flashNotice],
+  );
+
+  const setWaitingRoom = useCallback(
+    async (enabled: boolean) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      const prev = call.waitingRoom;
+      setCurrentCall((cur) => (cur?.id === call.id ? { ...cur, waitingRoom: enabled } : cur));
+      try {
+        const updated = await updateCallSettings(accountId, call.id, { waitingRoom: enabled });
+        setCurrentCall(updated);
+        flashNotice(enabled ? 'Guest waiting room enabled' : 'Guest waiting room disabled');
+      } catch (err) {
+        setCurrentCall((cur) => (cur?.id === call.id ? { ...cur, waitingRoom: prev } : cur));
+        setError(err instanceof Error ? err.message : 'Could not update waiting room.');
+      }
+    },
+    [accountId, flashNotice],
+  );
+
+  const admitGuest = useCallback(
+    async (targetPeerId: string) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      try {
+        const updated = await admitWaitingGuest(accountId, call.id, { peerId: targetPeerId });
+        setCurrentCall(updated);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not admit guest.');
+      }
+    },
+    [accountId],
+  );
+
+  const admitAllGuests = useCallback(async () => {
+    const call = currentCallRef.current;
+    if (!call) return;
+    try {
+      const updated = await admitWaitingGuest(accountId, call.id, { all: true });
+      setCurrentCall(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not admit waiting guests.');
+    }
+  }, [accountId]);
+
+  const denyGuest = useCallback(
+    async (targetPeerId: string) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      try {
+        const updated = await denyWaitingGuest(accountId, call.id, targetPeerId);
+        setCurrentCall(updated);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not deny guest.');
+      }
+    },
+    [accountId],
+  );
+
+  const muteParticipant = useCallback(
+    async (targetPeerId: string) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      try {
+        const updated = await muteCallParticipant(accountId, call.id, { peerId: targetPeerId });
+        setCurrentCall(updated);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not mute participant.');
+      }
+    },
+    [accountId],
+  );
+
+  const muteAllParticipants = useCallback(async () => {
+    const call = currentCallRef.current;
+    if (!call) return;
+    try {
+      const updated = await muteCallParticipant(accountId, call.id, { all: true });
+      setCurrentCall(updated);
+      flashNotice('Muted everyone in the call');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not mute participants.');
+    }
+  }, [accountId, flashNotice]);
+
+  const setCoHost = useCallback(
+    async (userId: string, coHost: boolean) => {
+      const call = currentCallRef.current;
+      if (!call) return;
+      try {
+        const updated = await setCallCoHost(accountId, call.id, userId, coHost);
+        setCurrentCall(updated);
+        flashNotice(coHost ? 'Co-host permissions granted' : 'Co-host permissions removed');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not update co-host.');
+      }
+    },
+    [accountId, flashNotice],
+  );
+
+  const reconnectCall = useCallback(async () => {
+    await engineRef.current?.restartAllIce('Reconnecting call…', true);
+  }, []);
+
   const activeCallForVault = useCallback(
     (vaultId: string) => activeCalls.find((c) => c.vaultId === vaultId) ?? null,
     [activeCalls],
@@ -1174,6 +1448,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const inviteLink = currentCall?.inviteToken ? callInviteUrl(currentCall.inviteToken) : null;
   const isHost = !!currentCall && currentCall.createdBy === accountId;
+  const isModerator = isHost || (!!currentCall && (currentCall.coHosts?.includes(accountId) ?? false));
+  const waitingParticipants = useMemo(
+    () => (currentCall ? currentCall.participants.filter((p) => p.state === 'waiting') : []),
+    [currentCall],
+  );
 
   const sendReaction = useCallback((emoji: string) => {
     const clean = emoji.trim().slice(0, 8);
@@ -1236,14 +1515,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
       error,
       inviteLink,
       isHost,
+      isModerator,
+      waitingParticipants,
+      greenRoom,
+      callNotice,
       setMinimized,
       setDocked,
       dismissError: () => setError(null),
+      openGreenRoom,
+      closeGreenRoom,
+      confirmGreenRoom,
       startCall,
       startVoiceRoom,
       copyInviteLink,
       revokeInviteLink,
+      setRoomLocked,
+      setWaitingRoom,
+      admitGuest,
+      admitAllGuests,
+      denyGuest,
+      muteParticipant,
+      muteAllParticipants,
+      setCoHost,
       kickParticipant,
+      reconnectCall,
       joinCall,
       declineCall,
       leaveCall,
@@ -1293,11 +1588,27 @@ export function CallProvider({ children }: { children: ReactNode }) {
       error,
       inviteLink,
       isHost,
+      isModerator,
+      waitingParticipants,
+      greenRoom,
+      callNotice,
+      openGreenRoom,
+      closeGreenRoom,
+      confirmGreenRoom,
       startCall,
       startVoiceRoom,
       copyInviteLink,
       revokeInviteLink,
+      setRoomLocked,
+      setWaitingRoom,
+      admitGuest,
+      admitAllGuests,
+      denyGuest,
+      muteParticipant,
+      muteAllParticipants,
+      setCoHost,
       kickParticipant,
+      reconnectCall,
       joinCall,
       declineCall,
       leaveCall,

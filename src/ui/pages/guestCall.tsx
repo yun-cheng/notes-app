@@ -18,10 +18,11 @@ import {
   type CallCaptionEntry,
   type CallCaptionsEngine,
 } from '../../calls/captions';
-import type { IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
-import type { CallEngine, CallMediaSnapshot } from '../../calls/webrtc';
+import type { CallControlPayload, IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
+import type { CallEngine, CallMediaSnapshot, InitMediaOptions } from '../../calls/webrtc';
 import { formatCallTimer } from '../../domain/calls';
 import { CALL_REACTION_EMOJIS, type CallReactionBurst } from '../../state/CallContext';
+import { CallGreenRoomPreview, type GreenRoomPrefs } from '../CallGreenRoom';
 import { Icon } from '../Icon';
 import { languageOptionLabel } from '../translate';
 
@@ -47,6 +48,7 @@ const EMPTY_MEDIA: CallMediaSnapshot = {
   selectedAudioIn: '',
   selectedVideoIn: '',
   selectedAudioOut: '',
+  reconnecting: false,
   notice: null,
 };
 
@@ -235,10 +237,11 @@ function useElapsedSeconds(since: number | undefined): number {
 /** Public guest call page (`/call/:token`): lets anyone with the invite link join without signing in. */
 export function GuestCallPage() {
   const { token = '' } = useParams();
-  const [phase, setPhase] = useState<'loading' | 'lobby' | 'incall' | 'ended' | 'error'>('loading');
+  const [phase, setPhase] = useState<'loading' | 'lobby' | 'waiting' | 'incall' | 'denied' | 'ended' | 'error'>('loading');
   const [call, setCall] = useState<PublicCallSession | null>(null);
   const [iceServers, setIceServers] = useState<IceServerEntry[]>([{ urls: 'stun:stun.cloudflare.com:3478' }]);
   const [errorMsg, setErrorMsg] = useState<string>('');
+  const [callNotice, setCallNotice] = useState<string | null>(null);
   const [name, setName] = useState(() => {
     try {
       return localStorage.getItem(NAME_STORAGE_KEY) ?? '';
@@ -262,6 +265,9 @@ export function GuestCallPage() {
   const [dismissedAutoSpot, setDismissedAutoSpot] = useState<string | null>(null);
 
   const peerIdRef = useRef<string>(makePeerId());
+  const pendingPrefsRef = useRef<GreenRoomPrefs | null>(null);
+  const webrtcStartedRef = useRef(false);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const engineRef = useRef<CallEngine | null>(null);
   const captionsEngineRef = useRef<CallCaptionsEngine | null>(null);
   const callRef = useRef<PublicCallSession | null>(null);
@@ -273,9 +279,23 @@ export function GuestCallPage() {
   const streamRef = useRef<CallEventStream<PublicCallSession> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inCallRef = useRef(false);
-  inCallRef.current = phase === 'incall';
+  inCallRef.current = phase === 'incall' || phase === 'waiting';
+
+  const flashNotice = useCallback((msg: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setCallNotice(msg);
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      setCallNotice(null);
+    }, 4000);
+  }, []);
 
   const teardown = useCallback(() => {
+    webrtcStartedRef.current = false;
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
     if (heartbeatRef.current) {
       clearInterval(heartbeatRef.current);
       heartbeatRef.current = null;
@@ -300,6 +320,7 @@ export function GuestCallPage() {
     setReactions([]);
     setRaisedHands({});
     setShowReactions(false);
+    setCallNotice(null);
     setMedia(EMPTY_MEDIA);
   }, []);
 
@@ -340,27 +361,18 @@ export function GuestCallPage() {
     };
   }, [teardown, token]);
 
-  const onJoin = async (joinWithVideo: boolean) => {
-    const cleanName = name.trim();
-    if (!cleanName || joining || !token) return;
-    setJoining(true);
-    setErrorMsg('');
-    try {
-      localStorage.setItem(NAME_STORAGE_KEY, cleanName);
-    } catch {
-      // Ignore storage failures.
-    }
-    const myPeer = makePeerId();
-    peerIdRef.current = myPeer;
-    try {
-      const session = await joinPublicCall(token, cleanName, myPeer, { video: joinWithVideo });
-      setCall(session);
+  const startGuestWebRtc = useCallback(
+    async (session: PublicCallSession, myPeer: string, cleanName: string, prefs: GreenRoomPrefs) => {
+      if (webrtcStartedRef.current || !token) return;
+      webrtcStartedRef.current = true;
       setPhase('incall');
 
       const [{ CallEngine }, { CallCaptionsEngine }] = await Promise.all([
         import('../../calls/webrtc'),
         import('../../calls/captions'),
       ]);
+      if (!webrtcStartedRef.current) return;
+
       const webrtc = new CallEngine(
         myPeer,
         iceServers,
@@ -368,6 +380,10 @@ export function GuestCallPage() {
           await postPublicCallSignal(token, { fromPeer: myPeer, toPeer, kind, payload });
         },
         (snap) => setMedia(snap),
+        {
+          refreshIceServers: () => fetchPublicCall(token).then((r) => r.iceServers),
+          onNetworkHandoff: () => streamRef.current?.reconnectNow(),
+        },
       );
       engineRef.current = webrtc;
 
@@ -424,20 +440,61 @@ export function GuestCallPage() {
         }
       });
 
-      const actual = await webrtc.initMedia(joinWithVideo);
+      const initOpts: InitMediaOptions = {
+        startMuted: prefs.muted,
+        noiseSuppression: prefs.noiseSuppression,
+        audioInputId: prefs.audioInputId,
+        videoInputId: prefs.videoInputId,
+        audioOutputId: prefs.audioOutputId,
+      };
+      const actual = await webrtc.initMedia(prefs.video, initOpts);
+      if (!webrtcStartedRef.current) {
+        webrtc.destroy();
+        return;
+      }
       void updatePublicCallState(token, myPeer, { muted: actual.muted, video: actual.video, screen: false }).catch(() => undefined);
-      webrtc.syncParticipants(session.participants);
+      webrtc.syncParticipants(callRef.current?.participants ?? session.participants);
+    },
+    [iceServers, token],
+  );
+
+  const onJoin = async (prefs: GreenRoomPrefs) => {
+    const cleanName = name.trim();
+    if (!cleanName || joining || !token) return;
+    setJoining(true);
+    setErrorMsg('');
+    try {
+      localStorage.setItem(NAME_STORAGE_KEY, cleanName);
+    } catch {
+      // Ignore storage failures.
+    }
+    const myPeer = makePeerId();
+    peerIdRef.current = myPeer;
+    pendingPrefsRef.current = prefs;
+    try {
+      const session = await joinPublicCall(token, cleanName, myPeer, { video: prefs.video, muted: prefs.muted });
+      setCall(session);
+      const selfRow = session.participants.find((p) => p.peerId === myPeer);
+      const isWaiting = selfRow?.state === 'waiting';
 
       const stream = CallEventStream.forGuest(
         token,
         myPeer,
         (next) => {
           setCall(next);
-          const selfRow = next.participants.find((p) => p.peerId === myPeer);
-          if (next.state === 'ended' || selfRow?.state === 'left') {
+          const me = next.participants.find((p) => p.peerId === myPeer);
+          if (next.state === 'ended' || me?.state === 'left') {
             teardown();
             setPhase('ended');
             return;
+          }
+          if (me?.state === 'declined') {
+            teardown();
+            setPhase('denied');
+            return;
+          }
+          if (me?.state === 'joined' && !webrtcStartedRef.current && pendingPrefsRef.current) {
+            void startGuestWebRtc(next, myPeer, cleanName, pendingPrefsRef.current);
           }
           const activeSet = new Set(next.participants.filter((p) => p.state === 'joined').map((p) => p.peerId));
           setRaisedHands((prev) => {
@@ -451,7 +508,7 @@ export function GuestCallPage() {
             }
             return changed ? kept : prev;
           });
-          webrtc.syncParticipants(next.participants);
+          engineRef.current?.syncParticipants(next.participants);
         },
         (sig) => {
           if (sig.kind === 'caption') {
@@ -459,7 +516,22 @@ export function GuestCallPage() {
             captionsEngineRef.current?.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
             return;
           }
-          void webrtc.handleSignal(sig);
+          if (sig.kind === 'control') {
+            const ctrl = sig.payload as CallControlPayload | null;
+            if (ctrl?.action === 'denied') {
+              teardown();
+              setPhase('denied');
+              return;
+            }
+            if (ctrl?.action === 'mute' && engineRef.current) {
+              void engineRef.current.setMuted(true).then((muted) => {
+                void updatePublicCallState(token, myPeer, { muted }).catch(() => undefined);
+              });
+              flashNotice(ctrl.by ? `Muted by ${ctrl.by}` : 'Muted by host');
+            }
+            return;
+          }
+          void engineRef.current?.handleSignal(sig);
         },
       );
       streamRef.current = stream;
@@ -468,6 +540,12 @@ export function GuestCallPage() {
       heartbeatRef.current = setInterval(() => {
         void updatePublicCallState(token, myPeer, {}).catch(() => undefined);
       }, HEARTBEAT_MS);
+
+      if (isWaiting) {
+        setPhase('waiting');
+      } else {
+        await startGuestWebRtc(session, myPeer, cleanName, prefs);
+      }
     } catch (err) {
       teardown();
       setErrorMsg(err instanceof Error ? err.message : 'Could not join the call.');
@@ -609,61 +687,107 @@ export function GuestCallPage() {
     );
   }
 
-  if (phase === 'lobby') {
-    const joinedCount = call.participants.filter((p) => p.state === 'joined').length;
+  if (phase === 'denied') {
     return (
       <div className="guest-call">
-        <form
-          className="guest-call__card"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void onJoin(wantVideo);
-          }}
-        >
-          <AvatarCircle name={call.hostName} picture={call.hostPicture} size={80} />
-          <h1 className="guest-call__title">
-            {call.hostName} invited you to a {call.kind} call
-          </h1>
+        <div className="guest-call__card">
+          <AvatarCircle name={call.hostName} picture={call.hostPicture} size={72} />
+          <h1 className="guest-call__title">Request declined</h1>
+          <p className="guest-call__sub">{call.hostName} declined your request to join this call.</p>
+          <div className="guest-call__actions">
+            <Link className="btn btn--primary" to="/">
+              Open Notes
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'waiting') {
+    return (
+      <div className="guest-call">
+        <div className="guest-call__card" role="status" aria-live="polite">
+          <div className="call-waiting__pulse">
+            <AvatarCircle name={call.hostName} picture={call.hostPicture} size={80} />
+          </div>
+          <h1 className="guest-call__title">Waiting to be admitted…</h1>
           <p className="guest-call__sub">
-            {joinedCount === 1 ? '1 person waiting in the call' : `${joinedCount} people in the call`} · End-to-end encrypted
+            {call.hostName} has been notified that <strong>{name.trim()}</strong> wants to join. You’ll connect automatically once approved.
           </p>
-
-          <label className="guest-call__field">
-            <span>Your name</span>
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Enter your name"
-              maxLength={40}
-              required
-              autoFocus
-            />
-          </label>
-
-          <div className="guest-call__toggles">
+          <div className="guest-call__actions">
             <button
               type="button"
-              className={`call-ctrl${!wantVideo ? ' is-off' : ' is-active'}`}
-              aria-pressed={wantVideo}
-              onClick={() => setWantVideo((v) => !v)}
+              className="btn"
+              onClick={() => {
+                teardown();
+                setPhase('lobby');
+                if (token) void leavePublicCall(token, peerIdRef.current).catch(() => undefined);
+              }}
             >
-              <Icon name={wantVideo ? 'video' : 'videoOff'} size={20} />
-              <span>{wantVideo ? 'Video on' : 'Voice only'}</span>
+              Cancel
             </button>
           </div>
+        </div>
+      </div>
+    );
+  }
 
-          {errorMsg && (
-            <div className="guest-call__err" role="alert">
-              {errorMsg}
+  if (phase === 'lobby') {
+    const joinedCount = call.joinedCount ?? call.participants.filter((p) => p.state === 'joined').length;
+    const submitLabel = call.waitingRoom
+      ? 'Ask to join'
+      : wantVideo
+        ? 'Join video call'
+        : 'Join voice call';
+    return (
+      <div className="guest-call">
+        <div className="guest-call__card guest-call__card--greenroom">
+          <div className="guest-call__head">
+            <AvatarCircle name={call.hostName} picture={call.hostPicture} size={56} />
+            <div>
+              <h1 className="guest-call__title">
+                {call.hostName} invited you to a {call.kind} call
+              </h1>
+              <p className="guest-call__sub">
+                {joinedCount === 1 ? '1 person waiting in the call' : `${joinedCount} people in the call`} · End-to-end encrypted
+                {call.waitingRoom ? ' · Host approval required' : ''}
+              </p>
             </div>
-          )}
+          </div>
 
-          <button type="submit" className="call-btn call-btn--accept guest-call__join" disabled={joining || !name.trim()}>
-            <Icon name={wantVideo ? 'video' : 'phone'} size={18} />
-            <span>{joining ? 'Joining…' : wantVideo ? 'Join video call' : 'Join voice call'}</span>
-          </button>
-        </form>
+          <CallGreenRoomPreview
+            initialVideo={wantVideo}
+            displayName={name.trim() || 'Guest'}
+            locked={Boolean(call.locked)}
+            submitLabel={submitLabel}
+            submitIcon={wantVideo ? 'video' : 'phone'}
+            busy={joining}
+            disabled={!name.trim()}
+            onConfirm={(prefs) => void onJoin(prefs)}
+            extraFields={
+              <>
+                <label className="guest-call__field">
+                  <span>Your name</span>
+                  <input
+                    type="text"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Enter your name"
+                    maxLength={40}
+                    required
+                    autoFocus
+                  />
+                </label>
+                {errorMsg && (
+                  <div className="guest-call__err" role="alert">
+                    {errorMsg}
+                  </div>
+                )}
+              </>
+            }
+          />
+        </div>
       </div>
     );
   }
@@ -776,9 +900,18 @@ export function GuestCallPage() {
         </div>
       </header>
 
-      {media.notice && (
-        <div className="call-notice" role="status">
-          {media.notice}
+      {(media.notice || callNotice || media.reconnecting) && (
+        <div className={`call-notice${media.reconnecting ? ' call-notice--reconnecting' : ''}`} role="status">
+          <span>{callNotice ?? media.notice ?? 'Connection unstable — reconnecting…'}</span>
+          {media.reconnecting && (
+            <button
+              type="button"
+              className="call-notice__btn"
+              onClick={() => void engineRef.current?.restartAllIce('Reconnecting call…', true)}
+            >
+              <Icon name="sync" size={13} /> Reconnect now
+            </button>
+          )}
         </div>
       )}
 

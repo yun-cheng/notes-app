@@ -524,3 +524,92 @@ test('live streaming captions (WS PCM + CJK sentence join + P2P DataChannel) and
     await mediaBrowser.close();
   }
 });
+
+test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, and room lock', async ({ browser }) => {
+  const hostCtx = await browser.newContext();
+  const guestCtx = await browser.newContext();
+  const blockedCtx = await browser.newContext();
+  const hostPage = await hostCtx.newPage();
+  const guestPage = await guestCtx.newPage();
+  const blockedPage = await blockedCtx.newPage();
+  const hostGuard = watchPageErrors(hostPage);
+  const guestGuard = watchPageErrors(guestPage);
+  const blockedGuard = watchPageErrors(blockedPage);
+
+  let since = 0;
+  let personalVaultId = '';
+
+  try {
+    await signInDemo(hostPage, 'demo');
+    const vaults = await hostPage.evaluate(async () => {
+      const me = (await (await fetch('/api/me')).json()) as {
+        vaults: { id: string; name: string; members?: number; encryption?: unknown; lock?: string; withheld?: boolean }[];
+      };
+      return me.vaults;
+    });
+    const solo = vaults.find((v) => (v.members ?? 1) === 1 && !v.encryption && v.lock !== 'pin' && !v.withheld);
+    expect(solo, 'expected a solo unlocked space for Demo').toBeTruthy();
+    personalVaultId = solo!.id;
+    since = await latestSeq(hostPage);
+
+    // 1. Host opens Pre-Call Green Room from the Space header, enables Guest Waiting Room, and starts call.
+    await hostPage.goto(`/journal?vault=${encodeURIComponent(personalVaultId)}`);
+    await expect(hostPage.locator('[aria-label="Preview mic and camera"]')).toBeVisible({ timeout: 15_000 });
+    await hostPage.locator('[aria-label="Preview mic and camera"]').click();
+    await expect(hostPage.locator('.call-greenroom-modal')).toBeVisible();
+    await hostPage.getByLabel(/Guest waiting room/i).check();
+    await hostPage.locator('.call-greenroom-modal .guest-call__join').click();
+
+    await expect(hostPage.locator('.call-overlay')).toBeVisible();
+    const linkEl = hostPage.locator('.call-waiting__link');
+    await expect(linkEl).toBeVisible();
+    const inviteUrl = ((await linkEl.textContent()) ?? '').trim();
+    expect(inviteUrl).toContain('/call/');
+
+    // 2. Guest opens invite link -> sees Green Room with "Ask to join" button -> knocks and enters Waiting Room.
+    await guestPage.goto(inviteUrl);
+    await expect(guestPage.locator('.guest-call__card--greenroom')).toBeVisible();
+    await expect(guestPage.locator('.guest-call__join')).toContainText('Ask to join');
+    await guestPage.locator('.guest-call__field input').fill('Waiting Guest');
+    await guestPage.locator('.guest-call__join').click();
+    await expect(guestPage.locator('.guest-call__title')).toContainText('Waiting to be admitted', { timeout: 10_000 });
+
+    // 3. Host sees live Waiting Room knock banner and admits the guest -> guest enters call automatically.
+    const knockBanner = hostPage.locator('.call-waiting-bar');
+    await expect(knockBanner).toBeVisible({ timeout: 10_000 });
+    await expect(knockBanner).toContainText('Waiting Guest');
+    await knockBanner.locator('[aria-label="Admit Waiting Guest"]').click();
+
+    await expect(guestPage.locator('.call-overlay')).toBeVisible({ timeout: 15_000 });
+    await expect(hostPage.locator('.call-overlay')).toContainText('2 in call', { timeout: 15_000 });
+
+    // 4. Host opens Host Controls popover -> Mutes everyone -> Guest receives control mute notice.
+    await hostPage.locator('[aria-label="Host controls"]').click();
+    await expect(hostPage.locator('.call-popover--host')).toBeVisible();
+    await hostPage.locator('.call-popover--host').getByRole('button', { name: 'Mute everyone' }).click();
+    await expect(guestPage.locator('.call-notice')).toContainText('Muted by', { timeout: 10_000 });
+
+    // 5. Host locks the room -> Header shows Locked pill, and a second guest sees room locked with Join disabled.
+    await hostPage.locator('[aria-label="Host controls"]').click();
+    await hostPage.locator('.call-popover--host').getByLabel(/Lock room/i).check();
+    await expect(hostPage.locator('.call-locked-pill')).toBeVisible({ timeout: 5_000 });
+
+    await blockedPage.goto(inviteUrl);
+    await expect(blockedPage.locator('.guest-call__err')).toContainText('locked by the host', { timeout: 10_000 });
+    await expect(blockedPage.locator('.guest-call__join')).toBeDisabled();
+
+    // Clean end
+    await hostPage.locator('[aria-label="End call"]').click();
+    await expect(hostPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
+    await expect(guestPage.locator('.guest-call__title')).toHaveText('Call ended', { timeout: 10_000 });
+
+    hostGuard.assertClean();
+    guestGuard.assertClean();
+    blockedGuard.assertClean();
+  } finally {
+    if (personalVaultId) await cleanupCallCards(hostPage, since);
+    await hostCtx.close();
+    await guestCtx.close();
+    await blockedCtx.close();
+  }
+});

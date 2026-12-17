@@ -637,7 +637,7 @@ function JournalStream() {
       {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
         <>
           <AiSessionBadge vault={vault} />
-          <SpaceCallButtons vaultId={vault.id} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
+          <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
           {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
         </>
       )}
@@ -1209,10 +1209,10 @@ export function Stream({
 const GROUP_WITHIN = 5 * 60_000;
 
 /** Voice, video, and Discord-style drop-in voice room buttons in a space's header. */
-function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shared: boolean; telegram: boolean }) {
+function SpaceCallButtons({ vaultId, vaultName, shared, telegram }: { vaultId: string; vaultName: string; shared: boolean; telegram: boolean }) {
   const callsOn = useFeature('calls');
   const meetingsOn = useFeature('meetings');
-  const { startCall, startVoiceRoom, joinCall, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
+  const { startCall, startVoiceRoom, joinCall, openGreenRoom, activeCallsForVault, currentCall, setMinimized, busy } = useCalls();
   if (!callsOn) return null;
   const activeList = activeCallsForVault(vaultId);
   const activeCall = activeList.find((c) => !c.dropIn) ?? null;
@@ -1304,13 +1304,39 @@ function SpaceCallButtons({ vaultId, shared, telegram }: { vaultId: string; shar
       >
         <Icon name="video" size={18} />
       </button>
+      {meetingsOn && !inThisCall && (
+        <button
+          type="button"
+          className="icon-btn"
+          disabled={busy || inOtherCall}
+          aria-label="Preview mic and camera"
+          title="Green room: check mic, camera & waiting room before starting"
+          onClick={() => {
+            if (activeCall) {
+              openGreenRoom({ mode: 'join', call: activeCall, initialVideo: activeCall.kind === 'video' });
+            } else {
+              openGreenRoom({
+                mode: 'start',
+                vaultId,
+                vaultName,
+                kind: 'video',
+                invite: !shared,
+                postInviteToChat: telegram && !shared,
+              });
+            }
+          }}
+        >
+          <Icon name="settings" size={16} />
+        </button>
+      )}
     </span>
   );
 }
 
 /** Slim live banner(s) shown at the top of a space while a call or Discord-style drop-in voice room is live. */
 function SpaceCallBanner({ vaultId }: { vaultId: string }) {
-  const { activeCallsForVault, currentCall, joinCall, setMinimized, busy } = useCalls();
+  const { activeCallsForVault, currentCall, joinCall, openGreenRoom, setMinimized, busy } = useCalls();
+  const { accountId } = useServices();
   const list = activeCallsForVault(vaultId);
   if (!list.length) return null;
 
@@ -1364,14 +1390,31 @@ function SpaceCallBanner({ vaultId }: { vaultId: string }) {
               </span>
             )}
             <div className="call-banner__actions">
-              <button
-                type="button"
-                className="btn btn--primary call-banner__btn"
-                disabled={busy || !!currentCall}
-                onClick={() => void joinCall(active.id, !active.dropIn && active.kind === 'video')}
-              >
-                {active.dropIn ? 'Drop in' : 'Join'}
-              </button>
+              {active.locked && active.createdBy !== accountId && !(active.coHosts?.includes(accountId) ?? false) ? (
+                <span className="call-locked-pill" title="This call is locked by the host">
+                  <Icon name="lock" size={13} /> Locked
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn call-banner__btn"
+                    disabled={busy || !!currentCall}
+                    aria-label="Preview mic and camera before joining"
+                    onClick={() => openGreenRoom({ mode: 'join', call: active, initialVideo: !active.dropIn && active.kind === 'video' })}
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--primary call-banner__btn"
+                    disabled={busy || !!currentCall}
+                    onClick={() => void joinCall(active.id, !active.dropIn && active.kind === 'video')}
+                  >
+                    {active.dropIn ? 'Drop in' : 'Join'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         );

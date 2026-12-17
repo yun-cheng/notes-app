@@ -5680,7 +5680,207 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .guest-call__toggles { display: flex; justify-content: center; gap: 10px; }
 .guest-call__join { width: 100%; padding: 12px 16px; font-size: 0.96rem; }
 .guest-call__actions { display: flex; gap: 10px; margin-top: 4px; }
-.guest-call__err { width: 100%; padding: 8px 12px; border-radius: 10px; background: rgb(217 67 58 / 20%); color: #ffc5bc; font-size: 0.85rem; }
+.guest-call__err { width: 100%; padding: 8px 12px; border-radius: 10px; background: rgb(217 67 58 / 20%); color: #ffc5bc; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.guest-call__card--greenroom { width: min(500px, 100%); text-align: left; justify-items: stretch; gap: 16px; }
+.guest-call__head { display: flex; align-items: center; gap: 14px; }
+
+/* Pre-Call Green Room Lobby (member modal + guest page) */
+.call-greenroom-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(10 14 13 / 72%);
+  backdrop-filter: blur(8px);
+}
+.call-greenroom-modal {
+  width: min(500px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: 20px;
+  background: #171d1b;
+  color: #f4f2ec;
+  border: 1px solid rgb(255 255 255 / 14%);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 55%);
+  display: grid;
+  gap: 14px;
+}
+.call-greenroom-modal__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.call-greenroom-modal__title { margin: 0; font-size: 1.08rem; font-weight: 650; }
+.call-greenroom-modal__sub { margin: 4px 0 0; font-size: 0.82rem; color: rgb(244 242 236 / 70%); }
+
+.call-greenroom { width: 100%; display: grid; gap: 12px; }
+.call-greenroom__stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0d1211;
+  border: 1px solid rgb(255 255 255 / 12%);
+  display: grid;
+  place-items: center;
+}
+.call-greenroom__video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.call-greenroom__video.is-hidden { display: none; }
+.call-greenroom__placeholder { display: grid; justify-items: center; gap: 10px; }
+.call-greenroom__cam-label { font-size: 0.82rem; color: rgb(244 242 236 / 72%); }
+.call-greenroom__meter {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 58%);
+  font-size: 0.76rem;
+  color: #f4f2ec;
+}
+.call-greenroom__bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 16px; }
+.call-greenroom__bars i {
+  display: block;
+  width: 3px;
+  border-radius: 2px;
+  background: #4cd996;
+  transition: height 90ms ease-out;
+}
+.call-greenroom__media-btns {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  display: flex;
+  gap: 8px;
+}
+.call-ctrl--sm { width: 40px; height: 40px; min-width: 40px; padding: 0; border-radius: 999px; justify-content: center; }
+.call-greenroom__notice { font-size: 0.8rem; color: #f6d38b; background: rgb(246 211 139 / 12%); padding: 7px 10px; border-radius: 10px; }
+.call-greenroom__devices { display: grid; gap: 8px; }
+.call-greenroom__actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 2px; }
+.call-greenroom__actions .guest-call__join { flex: 1; }
+
+/* Host controls, Waiting room knock banner, Locked pill & Reconnecting handoff */
+.call-locked-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(245 158 11 / 20%);
+  color: #fcd34d;
+  font-size: 0.74rem;
+  font-weight: 600;
+  margin-left: 6px;
+}
+.call-tile__badge--host {
+  background: rgb(93 181 166 / 28%);
+  color: #a7f3d0;
+}
+.call-invite-pill.is-host-active {
+  background: rgb(245 158 11 / 22%);
+  border-color: rgb(245 158 11 / 45%);
+  color: #fde68a;
+}
+.call-host-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #111;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.call-popover--host { width: 260px; display: grid; gap: 10px; text-align: left; }
+.call-popover__heading { font-size: 0.8rem; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: rgb(244 242 236 / 70%); }
+.call-host-actions { display: grid; gap: 6px; padding-top: 4px; border-top: 1px solid rgb(255 255 255 / 12%); }
+.call-host-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  background: rgb(255 255 255 / 8%);
+  color: #f4f2ec;
+  font: inherit;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.call-host-btn:hover:not(:disabled) { background: rgb(255 255 255 / 15%); }
+.call-host-btn:disabled { opacity: 0.45; cursor: default; }
+.call-host-btn--danger { color: #ffc5bc; border-color: rgb(217 67 58 / 38%); background: rgb(217 67 58 / 16%); }
+.call-host-btn--danger:hover { background: rgb(217 67 58 / 28%); }
+
+.call-waiting-bar {
+  margin: 0 auto 8px;
+  width: min(640px, calc(100% - 24px));
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgb(245 158 11 / 16%);
+  border: 1px solid rgb(245 158 11 / 42%);
+  color: #fef3c7;
+  display: grid;
+  gap: 8px;
+}
+.call-waiting-bar__head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.86rem; }
+.call-waiting-bar__list { display: grid; gap: 6px; }
+.call-waiting-bar__item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgb(0 0 0 / 26%);
+  font-size: 0.86rem;
+}
+.call-waiting-bar__btns { display: flex; gap: 6px; }
+.call-waiting-bar__admit,
+.call-waiting-bar__deny {
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 0;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.call-waiting-bar__admit { background: #2bb673; color: #fff; }
+.call-waiting-bar__admit:hover { background: #249e62; }
+.call-waiting-bar__deny { background: rgb(255 255 255 / 14%); color: #f4f2ec; }
+.call-waiting-bar__deny:hover { background: rgb(217 67 58 / 42%); }
+
+.call-notice--reconnecting {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgb(245 158 11 / 18%);
+  border-color: rgb(245 158 11 / 40%);
+  color: #fde68a;
+}
+.call-notice__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgb(253 230 138 / 45%);
+  background: rgb(0 0 0 / 32%);
+  color: #fef3c7;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.call-notice__btn:hover { background: rgb(0 0 0 / 52%); }
 
 /* ── Chat presence, read receipts & custom avatars ──────────────────────── */
 .avatar--emoji {

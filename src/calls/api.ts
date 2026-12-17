@@ -54,7 +54,9 @@ export const startCallSession = async (
   vaultId: string,
   kind: CallKind,
   peerId: string,
-  opts: boolean | { invite?: boolean; dropIn?: boolean; roomName?: string } = false,
+  opts:
+    | boolean
+    | { invite?: boolean; dropIn?: boolean; roomName?: string; waitingRoom?: boolean; locked?: boolean; muted?: boolean } = false,
 ): Promise<CallSession> => {
   const o = typeof opts === 'boolean' ? { invite: opts } : opts;
   return (
@@ -67,6 +69,9 @@ export const startCallSession = async (
         ...(o.invite ? { invite: true } : {}),
         ...(o.dropIn ? { drop_in: true } : {}),
         ...(o.roomName ? { room_name: o.roomName } : {}),
+        ...(o.waitingRoom ? { waiting_room: true } : {}),
+        ...(o.locked ? { locked: true } : {}),
+        ...(o.muted ? { muted: true } : {}),
       }),
     })
   ).call;
@@ -82,6 +87,66 @@ export const createCallInvite = async (
 
 export const revokeCallInvite = async (accountId: string, callId: string): Promise<CallSession> =>
   (await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/invite`, { method: 'DELETE' })).call;
+
+export const updateCallSettings = async (
+  accountId: string,
+  callId: string,
+  patch: { locked?: boolean; waitingRoom?: boolean },
+): Promise<CallSession> =>
+  (
+    await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...(typeof patch.locked === 'boolean' ? { locked: patch.locked } : {}),
+        ...(typeof patch.waitingRoom === 'boolean' ? { waiting_room: patch.waitingRoom } : {}),
+      }),
+    })
+  ).call;
+
+export const admitWaitingGuest = async (
+  accountId: string,
+  callId: string,
+  target: { peerId?: string; all?: boolean },
+): Promise<CallSession> =>
+  (
+    await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/admit`, {
+      method: 'POST',
+      body: JSON.stringify(target.all ? { all: true } : { peer_id: target.peerId }),
+    })
+  ).call;
+
+export const denyWaitingGuest = async (accountId: string, callId: string, peerId: string): Promise<CallSession> =>
+  (
+    await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/deny`, {
+      method: 'POST',
+      body: JSON.stringify({ peer_id: peerId }),
+    })
+  ).call;
+
+export const muteCallParticipant = async (
+  accountId: string,
+  callId: string,
+  target: { peerId?: string; all?: boolean },
+): Promise<CallSession> =>
+  (
+    await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/mute`, {
+      method: 'POST',
+      body: JSON.stringify(target.all ? { all: true } : { peer_id: target.peerId }),
+    })
+  ).call;
+
+export const setCallCoHost = async (
+  accountId: string,
+  callId: string,
+  userId: string,
+  coHost: boolean,
+): Promise<CallSession> =>
+  (
+    await callFetch<{ call: CallSession }>(accountId, `/calls/${encodeURIComponent(callId)}/cohost`, {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, co_host: coHost }),
+    })
+  ).call;
 
 export const kickCallParticipant = async (
   accountId: string,
@@ -402,6 +467,21 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
       this.source.close();
       this.source = null;
     }
+  }
+
+  /** Immediately cycles the SSE socket after a Wi-Fi / cellular network handoff so events don't stall on a dead socket. */
+  reconnectNow(): void {
+    if (this.stopped) return;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.source) {
+      this.source.close();
+      this.source = null;
+    }
+    this.backoffMs = 500;
+    this.connect();
   }
 
   private connect(): void {

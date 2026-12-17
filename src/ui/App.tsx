@@ -299,8 +299,8 @@ export function App() {
 }
 
 function CallOverlayHost() {
-  const { currentCall, incomingCall, error } = useCalls();
-  if (!currentCall && !incomingCall && !error) return null;
+  const { currentCall, incomingCall, greenRoom, error } = useCalls();
+  if (!currentCall && !incomingCall && !greenRoom && !error) return null;
   return (
     <Suspense fallback={null}>
       <CallOverlay />

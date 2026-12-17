@@ -37,7 +37,24 @@ export interface CallMediaSnapshot {
   selectedAudioIn: string;
   selectedVideoIn: string;
   selectedAudioOut: string;
+  /** True while one or more peers are disconnected/failed or an ICE network handoff is actively reconnecting. */
+  reconnecting: boolean;
   notice: string | null;
+}
+
+export interface InitMediaOptions {
+  startMuted?: boolean;
+  audioInputId?: string;
+  videoInputId?: string;
+  audioOutputId?: string;
+  noiseSuppression?: boolean;
+}
+
+export interface CallEngineHooks {
+  /** Optional hook to fetch fresh TURN credentials before restarting ICE across a network switch. */
+  refreshIceServers?: () => Promise<IceServerEntry[]>;
+  /** Optional hook notified when a browser network switch triggers ICE handoff (e.g. to cycle SSE immediately). */
+  onNetworkHandoff?: () => void;
 }
 
 interface PeerSlot {
@@ -126,6 +143,11 @@ export class CallEngine {
   private speakTimer: ReturnType<typeof setInterval> | null = null;
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private onOnlineHandler: (() => void) | null = null;
+  private onNetChangeHandler: (() => void) | null = null;
+  private onDeviceChangeHandler: (() => void) | null = null;
+  private handoffTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastIceRestartAt = 0;
+  private handoffActive = false;
   private speakingPeers = new Set<string>();
   private speakUntilMs = new Map<string, number>();
   private localAudioLevel = 0;
@@ -152,6 +174,7 @@ export class CallEngine {
     private iceServers: IceServerEntry[],
     private sendSignal: SignalSender,
     private onChange: (snapshot: CallMediaSnapshot) => void,
+    private hooks: CallEngineHooks = {},
   ) {}
 
   setCaptionListener(listener: ((fromPeer: string, payload: unknown) => void) | null): void {
@@ -250,18 +273,28 @@ export class CallEngine {
     }
   }
 
-  async initMedia(wantVideo: boolean): Promise<{ muted: boolean; video: boolean }> {
+  async initMedia(wantVideo: boolean, opts: InitMediaOptions = {}): Promise<{ muted: boolean; video: boolean }> {
     let stream: MediaStream | null = null;
     this.notice = null;
+    if (typeof opts.noiseSuppression === 'boolean') this.noiseSuppression = opts.noiseSuppression;
+    if (opts.audioInputId) this.selectedAudioIn = opts.audioInputId;
+    if (opts.videoInputId) this.selectedVideoIn = opts.videoInputId;
+    if (opts.audioOutputId) this.selectedAudioOut = opts.audioOutputId;
     const audioConstraints: MediaTrackConstraints = {
+      ...(opts.audioInputId ? { deviceId: { ideal: opts.audioInputId } } : {}),
       echoCancellation: true,
       noiseSuppression: this.noiseSuppression,
       autoGainControl: true,
     };
+    const videoConstraints: MediaTrackConstraints = {
+      ...(opts.videoInputId ? { deviceId: { ideal: opts.videoInputId } } : { facingMode: 'user' }),
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+    };
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
       if (wantVideo) {
         try {
-          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
+          stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: videoConstraints });
         } catch {
           try {
             stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
@@ -288,7 +321,8 @@ export class CallEngine {
 
     this.micTrack = stream?.getAudioTracks()[0] ?? null;
     this.cameraTrack = stream?.getVideoTracks()[0] ?? null;
-    this.muted = !this.micTrack;
+    this.muted = !this.micTrack || Boolean(opts.startMuted);
+    if (this.micTrack) this.micTrack.enabled = !this.muted;
     this.video = !!this.cameraTrack;
     this.rebuildLocalStream();
     await this.refreshDevices();
@@ -442,24 +476,27 @@ export class CallEngine {
         clearTimeout(slot.disconnectTimer);
         slot.disconnectTimer = null;
       }
-      if (pc.connectionState === 'failed' && !slot.polite) {
-        try {
-          pc.restartIce();
-        } catch {
-          // Ignore if already closed.
+      if (pc.connectionState === 'connected') {
+        const anyDown = [...this.peers.values()].some(
+          (p) => p.pc.connectionState === 'disconnected' || p.pc.connectionState === 'failed',
+        );
+        if (!anyDown) {
+          this.handoffActive = false;
+          if (this.notice?.startsWith('Network changed') || this.notice?.startsWith('Reconnecting')) {
+            this.notice = null;
+          }
         }
-      } else if (pc.connectionState === 'disconnected' && !slot.polite) {
-        // Wait briefly before restarting ICE so transient mobile/Wi-Fi hiccups can self-heal.
+      } else if (pc.connectionState === 'failed') {
+        void this.restartPeerIce(slot);
+      } else if (pc.connectionState === 'disconnected') {
+        // Impolite peer recovers slightly sooner (2.5s); polite peer also recovers (3.2s) in case impolite lost network.
+        const graceMs = slot.polite ? 3200 : 2500;
         slot.disconnectTimer = setTimeout(() => {
           slot.disconnectTimer = null;
           if (!this.destroyed && this.peers.get(remotePeerId) === slot && slot.pc.connectionState === 'disconnected') {
-            try {
-              slot.pc.restartIce();
-            } catch {
-              // Ignore if already closed.
-            }
+            void this.restartPeerIce(slot);
           }
-        }, 3000);
+        }, graceMs);
       }
       void this.updateSafetyEmojis();
       this.emit();
@@ -962,8 +999,22 @@ export class CallEngine {
 
   private startQualityMonitor(): void {
     if (!this.onOnlineHandler && typeof window !== 'undefined') {
-      this.onOnlineHandler = () => this.restartAllIce();
+      this.onOnlineHandler = () => this.scheduleNetworkHandoff('Network restored — reconnecting…');
       window.addEventListener('online', this.onOnlineHandler);
+    }
+    const netConn =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { connection?: EventTarget }).connection
+        : undefined;
+    if (!this.onNetChangeHandler && netConn && typeof netConn.addEventListener === 'function') {
+      this.onNetChangeHandler = () => this.scheduleNetworkHandoff('Network changed — reconnecting…');
+      netConn.addEventListener('change', this.onNetChangeHandler);
+    }
+    if (!this.onDeviceChangeHandler && typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
+      this.onDeviceChangeHandler = () => {
+        void this.refreshDevices().then(() => this.emit());
+      };
+      navigator.mediaDevices.addEventListener('devicechange', this.onDeviceChangeHandler);
     }
     if (this.statsTimer) return;
     this.statsTimer = setInterval(() => {
@@ -971,18 +1022,71 @@ export class CallEngine {
     }, 3000);
   }
 
-  /** Triggers ICE restart across active peer connections after a Wi-Fi / cellular network switch. */
-  restartAllIce(): void {
-    if (this.destroyed) return;
-    for (const slot of this.peers.values()) {
-      if (!slot.polite) {
+  private scheduleNetworkHandoff(reason: string): void {
+    if (this.destroyed || this.peers.size === 0) return;
+    if (this.handoffTimer) clearTimeout(this.handoffTimer);
+    this.handoffTimer = setTimeout(() => {
+      this.handoffTimer = null;
+      void this.restartAllIce(reason);
+    }, 650);
+  }
+
+  private async restartPeerIce(slot: PeerSlot): Promise<void> {
+    if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
+    const { pc } = slot;
+    if (pc.connectionState === 'closed' || pc.signalingState === 'closed') return;
+    try {
+      if (typeof pc.restartIce === 'function') pc.restartIce();
+      // Explicitly send an iceRestart offer when stable so both polite and impolite peers recover immediately
+      // even in browsers that defer onnegotiationneeded.
+      if (pc.signalingState === 'stable' && !slot.makingOffer) {
+        slot.makingOffer = true;
         try {
-          slot.pc.restartIce();
-        } catch {
-          // Ignore closed peers.
+          const offer = await pc.createOffer({ iceRestart: true });
+          if (this.destroyed || pc.signalingState !== 'stable') return;
+          await pc.setLocalDescription(offer);
+          if (pc.localDescription) {
+            await this.sendSignal(slot.peerId, 'offer', pc.localDescription.toJSON()).catch(() => undefined);
+          }
+        } finally {
+          slot.makingOffer = false;
+        }
+      }
+    } catch {
+      // Perfect negotiation will recover if glare occurred concurrently.
+    }
+  }
+
+  /**
+   * Triggers ICE restart across ALL active peer connections (polite & impolite) after a Wi-Fi / 5G switch
+   * or manual reconnect click, refreshing TURN credentials and SSE signaling if hooks are supplied.
+   */
+  async restartAllIce(reason = 'Reconnecting…', force = false): Promise<void> {
+    if (this.destroyed) return;
+    const now = Date.now();
+    if (!force && now - this.lastIceRestartAt < 1500) return;
+    this.lastIceRestartAt = now;
+    if (this.peers.size > 0) {
+      this.handoffActive = true;
+      this.notice = reason;
+      this.emit();
+    }
+    this.hooks.onNetworkHandoff?.();
+    if (this.hooks.refreshIceServers) {
+      const fresh = await this.hooks.refreshIceServers().catch(() => null);
+      if (!this.destroyed && fresh && fresh.length > 0) {
+        this.iceServers = fresh;
+        for (const slot of this.peers.values()) {
+          try {
+            slot.pc.setConfiguration({ iceServers: fresh });
+          } catch {
+            // Older browsers may reject setConfiguration while negotiating; proceed with existing servers.
+          }
         }
       }
     }
+    if (this.destroyed) return;
+    await Promise.all([...this.peers.values()].map((slot) => this.restartPeerIce(slot)));
   }
 
   private async pollQuality(): Promise<void> {
@@ -1061,6 +1165,11 @@ export class CallEngine {
       remoteStreams.set(peerId, slot.remoteStream);
       connectionStates.set(peerId, slot.pc.connectionState);
     }
+    const reconnecting =
+      this.handoffActive ||
+      [...this.peers.values()].some(
+        (slot) => slot.pc.connectionState === 'disconnected' || slot.pc.connectionState === 'failed',
+      );
     return {
       localStream: this.localStream,
       remoteStreams,
@@ -1080,6 +1189,7 @@ export class CallEngine {
       selectedAudioIn: this.selectedAudioIn,
       selectedVideoIn: this.selectedVideoIn,
       selectedAudioOut: this.selectedAudioOut,
+      reconnecting,
       notice: this.notice,
     };
   }
@@ -1101,6 +1211,22 @@ export class CallEngine {
     if (this.onOnlineHandler && typeof window !== 'undefined') {
       window.removeEventListener('online', this.onOnlineHandler);
       this.onOnlineHandler = null;
+    }
+    const netConn =
+      typeof navigator !== 'undefined'
+        ? (navigator as Navigator & { connection?: EventTarget }).connection
+        : undefined;
+    if (this.onNetChangeHandler && netConn && typeof netConn.removeEventListener === 'function') {
+      netConn.removeEventListener('change', this.onNetChangeHandler);
+      this.onNetChangeHandler = null;
+    }
+    if (this.onDeviceChangeHandler && typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
+      navigator.mediaDevices.removeEventListener('devicechange', this.onDeviceChangeHandler);
+      this.onDeviceChangeHandler = null;
+    }
+    if (this.handoffTimer) {
+      clearTimeout(this.handoffTimer);
+      this.handoffTimer = null;
     }
     for (const peerId of [...this.peers.keys()]) this.removePeer(peerId);
     for (const key of [...this.analysers.keys()]) this.detachAnalyser(key);

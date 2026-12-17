@@ -22,6 +22,8 @@ export interface MapPoint {
   thumb?: string;
   /** Set for a video. */
   video?: FileInfo;
+  /** True when this point is an active live-location share (rendered with a pulsing marker). */
+  live?: boolean;
 }
 
 /** Which points the Map shows: both, or entries alone, or photos alone (its Show chip, `?show=`). */
@@ -36,17 +38,19 @@ const real = (lat: unknown, lng: unknown): lat is number =>
  * newer entry. When `range` (`[from, to]`) is given, each entry pin is filtered by its day written and each photo or
  * video pin by the day it was taken (`shotAt`).
  */
-export function mapPoints(cards: readonly Card[], show?: MapShown, places?: ReadonlyMap<string, { lat: number; lng: number }>, range?: readonly [string, string]): MapPoint[] {
+export function mapPoints(cards: readonly Card[], show?: MapShown, places?: ReadonlyMap<string, { lat: number; lng: number }>, range?: readonly [string, string], now = Date.now()): MapPoint[] {
   const points: MapPoint[] = [];
   const seen = new Set<string>();
   const inRange = (day: string) => !range || (day >= range[0] && day <= range[1]);
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
   for (const card of sorted) {
-    if (card.type === 'tag') continue;
+    if (card.type === 'tag' || card.viewOnce) continue;
+    if (card.expiresAt && card.expiresAt <= now) continue;
     const loc = card.location;
     if (show !== 'photos' && loc && real(loc.lat, loc.lng)) {
       const day = dayKey(new Date(card.createdAt));
-      if (inRange(day)) points.push({ id: card.id, kind: 'entry', card, lat: loc.lat, lng: loc.lng, at: card.createdAt, day });
+      const live = !!card.liveLocation?.active && card.liveLocation.expiresAt > now;
+      if (inRange(day)) points.push({ id: card.id, kind: 'entry', card, lat: loc.lat, lng: loc.lng, at: card.createdAt, day, ...(live ? { live: true } : {}) });
     }
     if (show === 'entries') continue;
     for (const media of onEveryPage(card, mediaItems)) {

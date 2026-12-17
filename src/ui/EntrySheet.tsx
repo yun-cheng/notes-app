@@ -79,6 +79,7 @@ export function EntrySheet() {
   else if (!card) body = <NotHere thing="entry" />;
   else if (card.deleted) body = <Empty>This is in the Trash.</Empty>;
   else if (!entry) body = <Empty>That isn't a note or a todo.</Empty>;
+  else if (entry.viewOnce) body = <Empty>View-once entries can only be opened once in the chat stream.</Empty>;
   else body = <EntryDetail key={entry.id} card={entry} fresh={!!state?.fresh} edit={!!state?.edit} comments={!!state?.comments} onClose={close} />;
 
   return (

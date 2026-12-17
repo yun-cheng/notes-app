@@ -3,6 +3,7 @@ import { removeExpired } from './cleanup';
 import type { Bindings } from './db';
 import { runReminders } from './reminders';
 import { runEntryRemindersAndScheduled } from './entryReminders';
+import { pruneExpiredDisappearingCards } from './disappearing';
 import { pollDueSpaceFeeds } from './spaceFeeds';
 import { runScheduledFeedAi } from './feedDigest';
 import { fillReportsSpace } from './reportsSpace';
@@ -74,6 +75,7 @@ export default {
         Promise.allSettled([
           recordCronRun(env.DB, 'reminders', () => runReminders(env, at), at),
           recordCronRun(env.DB, 'entry_reminders', () => runEntryRemindersAndScheduled(env, at), at),
+          recordCronRun(env.DB, 'disappearing', () => pruneExpiredDisappearingCards(env.DB, at), at),
           recordCronRun(env.DB, 'space_feeds', () => pollDueSpaceFeeds(env, at), at).then(() =>
             recordCronRun(env.DB, 'feed_ai', () => runScheduledFeedAi(env, at), at),
           ),

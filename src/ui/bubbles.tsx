@@ -19,6 +19,7 @@ import { TagChips } from './components';
 import { useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
 import { CallBubble } from './CallBubble';
+import { DisappearingMark, LiveLocationBubble, ViewOnceBubble } from './ChatWaveBubbles';
 import { AnimatedSticker } from './AnimatedSticker';
 import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
@@ -504,6 +505,8 @@ export const ScheduledBubbleContext = createContext<ScheduledBubbleActionCtx | n
  */
 export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
   const renderBody = () => {
+    if (card.viewOnce) return <ViewOnceBubble card={card} at={at} mine={mine} grouped={grouped} />;
+    if (card.liveLocation && card.location) return <LiveLocationBubble card={card} at={at} mine={mine} grouped={grouped} />;
     if (card.type === 'note' && card.call) return <CallBubble note={card} at={at} mine={mine} />;
     if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
     if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
@@ -650,6 +653,12 @@ function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: Not
             </span>
           )}
           <ReminderMark card={card} />
+          {card.silent && (
+            <span className="bubble__silent" title="Sent without sound" aria-label="Sent without sound">
+              <Icon name="bellOff" size={11} />
+            </span>
+          )}
+          <DisappearingMark card={card} />
           {translateBadge}
           <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
           <ReadReceiptMark card={card} />

@@ -113,7 +113,7 @@ async function dispatchVaultPush(
        JOIN push_subscriptions s ON s.user_id = a.user_id
        LEFT JOIN drafts td ON td.user_id = a.user_id AND td.kind = 'translate' AND td.key = a.vault_id
        LEFT JOIN drafts tp ON tp.user_id = a.user_id AND tp.kind = 'translate' AND tp.key = ?
-       WHERE a.vault_id = ? AND a.user_id != ?`,
+       WHERE a.vault_id = ? AND a.user_id != ? AND m.archived_at IS NULL`,
     )
     .bind(TRANSLATE_PREFS_KEY, msg.vault.id, msg.senderId)
     .all<RecipientRow>();
@@ -338,6 +338,7 @@ export async function notifyNewMessages(
     { vault: SharedVaultInfo; count: number; cardId?: string; senderName: string; snippet: string; sentSnippet?: string; repliedToUserIds: Set<string> }
   >();
   for (const w of fresh) {
+    if (w.silent) continue;
     const vault = sharedVaults.get(w.record.vault_id);
     if (!vault) continue;
 
@@ -348,31 +349,37 @@ export async function notifyNewMessages(
     let sentSnippet: string | undefined;
     let replyToId: string | null = null;
     let fullText = '';
+    let isViewOnce = false;
 
     if (vault.encrypted || w.record.payload.startsWith('e1:')) {
       snippet = 'New encrypted message';
     } else {
       try {
         const card = parsePayload(w.record.payload);
-        if (card.type === 'tag' || card.archived || card.template) continue;
+        if (card.type === 'tag' || card.archived || card.template || card.silent) continue;
         if (senderRow?.alias) senderName = senderRow.alias;
         else if (card.author?.name) senderName = card.author.name;
         const hydratedCard = { ...card, id: w.record.id, vaultId: w.record.vault_id, updatedAt: w.record.updated_at, deleted: false, seq: w.record.seq };
-        const preview = displayTitle(hydratedCard);
-        snippet = preview && preview !== 'Untitled' ? preview.slice(0, 140) : card.location ? `Shared a location` : 'New message';
-        const validSent = card.sentTranslation ? validSentTranslation(card.sentTranslation, extractCardTranslationPieces(hydratedCard)) : null;
-        const trSnip = validSent ? translatedSnippet(validSent.pieces) : '';
-        if (trSnip) sentSnippet = trSnip;
+        if (card.viewOnce) {
+          isViewOnce = true;
+          snippet = card.type === 'note' && card.media === 'photo' ? 'View-once photo' : card.type === 'note' && card.media === 'video' ? 'View-once video' : 'View-once message';
+        } else {
+          const preview = displayTitle(hydratedCard);
+          snippet = preview && preview !== 'Untitled' ? preview.slice(0, 140) : card.liveLocation?.active ? 'Shared live location' : card.location ? 'Shared a location' : 'New message';
+          const validSent = card.sentTranslation ? validSentTranslation(card.sentTranslation, extractCardTranslationPieces(hydratedCard)) : null;
+          const trSnip = validSent ? translatedSnippet(validSent.pieces) : '';
+          if (trSnip) sentSnippet = trSnip;
+          fullText = `${card.title} ${plainText(card.content)}`;
+        }
         replyToId = card.replyTo?.id ?? null;
-        fullText = `${card.title} ${plainText(card.content)}`;
       } catch {
         continue;
       }
     }
 
-    const entry = byVault.get(vault.id) ?? { vault, count: 0, cardId: w.record.id, senderName, snippet, sentSnippet, repliedToUserIds: new Set<string>() };
+    const entry = byVault.get(vault.id) ?? { vault, count: 0, cardId: isViewOnce ? undefined : w.record.id, senderName, snippet, sentSnippet, repliedToUserIds: new Set<string>() };
     entry.count++;
-    entry.cardId = entry.count === 1 ? w.record.id : undefined;
+    entry.cardId = entry.count === 1 && !isViewOnce ? w.record.id : undefined;
     entry.senderName = senderName;
     entry.snippet = entry.count > 1 ? `${entry.count} new messages` : snippet;
     entry.sentSnippet = entry.count === 1 ? sentSnippet : undefined;

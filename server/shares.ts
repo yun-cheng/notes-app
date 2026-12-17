@@ -50,11 +50,22 @@ export async function cardShares(db: Database, cardId: string, now: number): Pro
   return { people: people.results, invites: invites.results, vaults: vaults.results, links: links.results };
 }
 
-/** Only members who can edit a card's own vault may share it onward, and not yet from an encrypted vault. */
+/** Only members who can edit a card's own vault may share it onward, and not from encrypted or view-once entries. */
 async function mayShare(c: Context<AppEnv>, cardId: string): Promise<boolean> {
   const access = await cardAccess(c.env.DB, c.get('user').id, cardId);
   if (!access?.memberWrite) return false;
-  return !(await inEncryptedVault(c.env.DB, cardId));
+  if (await inEncryptedVault(c.env.DB, cardId)) return false;
+  const row = await c.env.DB.prepare(`SELECT payload, expires_at FROM cards WHERE id = ? AND deleted = 0`).bind(cardId).first<{ payload: string; expires_at: number | null }>();
+  if (!row) return false;
+  if (!row.payload.startsWith('e1:')) {
+    try {
+      const p = parsePayload(row.payload);
+      if (p.viewOnce) return false;
+    } catch {
+      // Ignore unparseable.
+    }
+  }
+  return true;
 }
 
 /** The statements that end all sharing of the cards picked by `where` (a condition on card ids, with its values): people, vaults, waiting invites and public links. */
@@ -78,14 +89,16 @@ interface PublicCard {
 async function publicCard(db: Database, token: string, now: number): Promise<{ card_id: string; created_by: string; payload: CardPayload; updated_at: number; vault_id: string } | null> {
   const row = await db
     .prepare(
-      `SELECT l.card_id, l.created_by, c.payload, c.updated_at, c.vault_id FROM public_links l JOIN cards c ON c.id = l.card_id
-       WHERE l.token = ? AND (l.expires_at IS NULL OR l.expires_at > ?) AND c.deleted = 0`,
+      `SELECT l.card_id, l.created_by, c.payload, c.updated_at, c.vault_id, c.expires_at FROM public_links l JOIN cards c ON c.id = l.card_id
+       WHERE l.token = ? AND (l.expires_at IS NULL OR l.expires_at > ?) AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
     )
-    .bind(token, now)
-    .first<{ card_id: string; created_by: string; payload: string; updated_at: number; vault_id: string }>();
-  // An encrypted card has nothing the server can show: a link made before its vault was encrypted is as good as off.
+    .bind(token, now, now)
+    .first<{ card_id: string; created_by: string; payload: string; updated_at: number; vault_id: string; expires_at: number | null }>();
+  // An encrypted or view-once card has nothing the server can show publicly.
   if (!row || row.payload.startsWith('e1:')) return null;
-  return { card_id: row.card_id, created_by: row.created_by, payload: parsePayload(row.payload), updated_at: row.updated_at, vault_id: row.vault_id };
+  const parsed = parsePayload(row.payload);
+  if (parsed.viewOnce || (parsed.expiresAt && parsed.expiresAt <= now)) return null;
+  return { card_id: row.card_id, created_by: row.created_by, payload: parsed, updated_at: row.updated_at, vault_id: row.vault_id };
 }
 
 /** Public links: no session, read only. The page itself is the app at /s/:token. */

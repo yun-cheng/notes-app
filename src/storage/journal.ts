@@ -1,4 +1,4 @@
-import type { CardColor, CardFeedSource, CardLocation, JSONNode, MediaKind, PreviewStyle, Repeat, TelegramSource } from '../domain/types';
+import type { CardColor, CardFeedSource, CardLocation, JSONNode, LiveLocation, MediaKind, PreviewStyle, Repeat, TelegramSource } from '../domain/types';
 
 export interface CardPatch {
   /** Turns a note into a todo or back. See `retype.ts`. */
@@ -45,6 +45,14 @@ export interface CardPatch {
   reactions?: Record<string, string[]> | null;
   /** Attached location; null removes it. */
   location?: CardLocation | null;
+  /** Live location sharing state; null clears it. */
+  liveLocation?: LiveLocation | null;
+  /** Disappearing timestamp (epoch ms); null removes timer. */
+  expiresAt?: number | null;
+  /** View-once flag. */
+  viewOnce?: boolean;
+  /** Silent send flag. */
+  silent?: boolean;
   members?: string[];
   choice?: 'one' | 'many';
   ordered?: boolean;

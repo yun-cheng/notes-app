@@ -1,6 +1,6 @@
-import { canPostWithRole } from './chatSettings';
+import { canPostWithRole, effectiveExpiresAt } from './chatSettings';
 import { DAY } from './dates';
-import type { TodoCard, Vault } from './types';
+import type { Card, TodoCard, Vault } from './types';
 
 /**
  * The done todos to archive now, by their spaces' settings (`archiveDoneDays`): those left unchanged that long, as
@@ -18,5 +18,25 @@ export function doneTodosToArchive(todos: readonly TodoCard[], vaults: readonly 
   return todos.filter((t) => {
     const wait = after.get(t.vaultId);
     return wait !== undefined && t.status === 'done' && !t.archived && !t.viewOnly && now - Math.max(t.updatedAt, t.completedAt ?? 0) >= wait;
+  });
+}
+
+/**
+ * Disappearing / space-auto-delete entries that have reached their expiry at `now` and can be soft-deleted by this
+ * device (unlocked, non-withheld, writable space). Complements the server-side cron so E2EE and offline sessions
+ * also expire entries promptly.
+ */
+export function expiredCardsToDelete(cards: readonly Card[], vaults: readonly Vault[], locked: ReadonlySet<string>, now: number): Card[] {
+  const editable = new Map<string, Vault>();
+  for (const v of vaults) {
+    if (!locked.has(v.id) && !v.withheld && canPostWithRole(v.role ?? 'owner', v.chat)) editable.set(v.id, v);
+  }
+  if (!editable.size) return [];
+  return cards.filter((c) => {
+    if (c.deleted || c.type === 'tag') return false;
+    const vault = editable.get(c.vaultId);
+    if (!vault) return false;
+    const exp = effectiveExpiresAt(c, vault.chat);
+    return exp !== null && exp <= now;
   });
 }

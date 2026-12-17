@@ -43,6 +43,20 @@ export interface CardLocation {
   label?: string;
 }
 
+/** Live location sharing state attached alongside `location`: updates periodically until `expiresAt` or stopped. */
+export interface LiveLocation {
+  /** Epoch ms when live sharing automatically stops. */
+  expiresAt: number;
+  /** False once the sender stops sharing or the timer expires. */
+  active: boolean;
+  /** Epoch ms when coordinates were last refreshed. */
+  updatedAt: number;
+  /** Optional bearing in degrees (0–360) when available from GPS. */
+  heading?: number;
+  /** Optional speed in m/s when available from GPS. */
+  speed?: number;
+}
+
 /** Who wrote an entry, stored in the payload so shared vaults work like chat rooms, even offline or encrypted. */
 export interface CardAuthor {
   id: string;
@@ -103,6 +117,14 @@ interface CardCommon extends CardEnvelope {
   reactions?: Record<string, string[]> | null;
   /** Optional current location attached to the entry. Missing or null on most cards. */
   location?: CardLocation | null;
+  /** Live location sharing state paired with `location`. Missing or null on most cards. */
+  liveLocation?: LiveLocation | null;
+  /** Sent without notification sound / push alert ("Send without sound"). Missing on most cards. */
+  silent?: boolean;
+  /** Epoch ms when this disappearing entry automatically deletes itself. Missing or null on most cards. */
+  expiresAt?: number | null;
+  /** View-once entry: sealed until opened, hidden from Photos/search/notification previews. Missing on most cards. */
+  viewOnce?: boolean;
   /** Who wrote the entry, for shared vaults acting as chat rooms. Missing on older cards. */
   author?: CardAuthor | null;
   /** Entry this one replies to, rendered as a quoted header inside the bubble. Missing on most cards. */
@@ -283,6 +305,10 @@ export interface CardRecord {
   deleted: boolean;
   seq: number;
   payload: string;
+  /** Optional server-visible expiry timestamp (epoch ms) so disappearing entries prune even in E2EE spaces. */
+  expires_at?: number | null;
+  /** Optional transient push-only flag so silent E2EE sends suppress server push notifications. */
+  silent?: boolean;
 }
 
 export type AiAccess = 'off' | 'read' | 'write';
@@ -339,6 +365,8 @@ export interface Vault {
   chat?: VaultChatSettings | null;
   /** Epoch ms when this account pinned this vault to the top of its vault list, or null/undefined if unpinned. */
   pinned_at?: number | null;
+  /** Epoch ms when this account archived this whole space out of the main sidebar list, or null/undefined if active. */
+  archived_at?: number | null;
   /** This account's pseudonymous display alias in this space when joined anonymously, or null/undefined. */
   my_alias?: string | null;
   /** Space-scoped pseudonymous author ID (`anon:<uuid>`) paired with `my_alias`, never exposing `user_id` to others. */

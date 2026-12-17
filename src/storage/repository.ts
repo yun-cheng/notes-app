@@ -1,5 +1,5 @@
 import type { ChatFolder } from '../domain/chatFolders';
-import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardFeedSource, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type MediaKind, type PreviewStyle, type Repeat, type SentTranslation, type TelegramSource, type Vault } from '../domain/types';
+import { EMPTY_DOC, type AiAccess, type Card, type CardAuthor, type CardColor, type CardFeedSource, type CardLocation, type CardPayload, type CardRecord, type CardReply, type JSONNode, type LiveLocation, type MediaKind, type PreviewStyle, type Repeat, type SentTranslation, type TelegramSource, type Vault } from '../domain/types';
 import { AI_DEFAULT_ACCESS_KEY, CHAT_FOLDERS_KEY, PENDING_VAULT_OPS_KEY, applyVaultChanges, enqueueVaultOp, newLocalVault, overlayPendingVaults, spaceName, type PendingVaultOp, type VaultChanges } from './vaultOps';
 import type { Backup } from '../domain/backup';
 import type { Reactions } from '../domain/reactions';
@@ -62,6 +62,10 @@ interface EntryExtras {
   preview?: PreviewStyle;
   template?: boolean;
   location?: CardLocation | null;
+  liveLocation?: LiveLocation | null;
+  silent?: boolean;
+  expiresAt?: number | null;
+  viewOnce?: boolean;
   author?: CardAuthor | null;
   replyTo?: CardReply | null;
   pinnedAt?: number | null;
@@ -77,11 +81,15 @@ interface EntryExtras {
 }
 
 /** Only those set, so an entry without them looks as entries always have. */
-const extras = ({ color, preview, template, location, author, replyTo, pinnedAt, reactions, telegram, feed, forwardedFrom, editedAt, sentTranslation, archived, service, call }: EntryExtras) => ({
+const extras = ({ color, preview, template, location, liveLocation, silent, expiresAt, viewOnce, author, replyTo, pinnedAt, reactions, telegram, feed, forwardedFrom, editedAt, sentTranslation, archived, service, call }: EntryExtras) => ({
   ...(color ? { color } : {}),
   ...(preview ? { preview } : {}),
   ...(template ? { template: true } : {}),
   ...(location ? { location } : {}),
+  ...(liveLocation ? { liveLocation } : {}),
+  ...(silent ? { silent: true } : {}),
+  ...(expiresAt ? { expiresAt } : {}),
+  ...(viewOnce ? { viewOnce: true } : {}),
   ...(author ? { author } : {}),
   ...(replyTo ? { replyTo } : {}),
   ...(pinnedAt ? { pinnedAt } : {}),
@@ -228,7 +236,17 @@ export class CardRepository {
   private async pack(card: Card, vaultId: string): Promise<CardRecord> {
     if (isSealed(card)) throw new Error('A locked card cannot be saved');
     const { id, vaultId: _own, updatedAt, deleted, seq, ...payload } = card;
-    return { id, vault_id: vaultId, updated_at: updatedAt, deleted, seq, payload: await this.codec.encode(payload as CardPayload, { id, vaultId }) };
+    const expiresAt = typeof card.expiresAt === 'number' && Number.isFinite(card.expiresAt) && card.expiresAt > 0 ? card.expiresAt : undefined;
+    return {
+      id,
+      vault_id: vaultId,
+      updated_at: updatedAt,
+      deleted,
+      seq,
+      payload: await this.codec.encode(payload as CardPayload, { id, vaultId }),
+      ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+      ...(card.silent ? { silent: true } : {}),
+    };
   }
 
   /** The journal is plaintext, so edits to encrypted cards skip it, trading crash safety for secrecy. */

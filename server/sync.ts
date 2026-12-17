@@ -1,4 +1,4 @@
-import { isVaultAdmin, parseVaultChatSettings, type VaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
+import { effectiveExpiresAt, isVaultAdmin, parseVaultChatSettings, type VaultChatSettings, type VaultRole } from '../src/domain/chatSettings';
 import { cardPages, fileAttachments, photoIds } from '../src/domain/content';
 import { DAY } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
@@ -17,11 +17,20 @@ import { autoTranslateIncomingCards, translateSigningSecret, type IncomingTransl
 import { fromReportsSpace } from './reportsSpace';
 import type { SendPush } from './webpush';
 
-interface CardRow extends Omit<CardRecord, 'deleted'> {
+interface CardRow extends Omit<CardRecord, 'deleted' | 'silent'> {
   deleted: number;
+  expires_at?: number | null;
 }
 
-const toRecord = (row: CardRow): CardRecord => ({ ...row, deleted: !!row.deleted });
+const toRecord = (row: CardRow): CardRecord => ({
+  id: row.id,
+  vault_id: row.vault_id,
+  updated_at: row.updated_at,
+  deleted: !!row.deleted,
+  seq: row.seq,
+  payload: row.payload,
+  ...(row.expires_at != null ? { expires_at: row.expires_at } : {}),
+});
 
 /** Cards among `ids` shared with the user for editing. */
 async function editableShares(db: Database, userId: string, ids: string[]): Promise<Set<string>> {
@@ -53,6 +62,10 @@ interface Write {
   record: CardRecord;
   /** The seq this write expects to replace, or null for a new card. */
   expected: number | null;
+  /** Server-visible expiry timestamp (epoch ms) for disappearing / auto-delete entries, or null. */
+  expiresAt: number | null;
+  /** Whether the sender requested "Send without sound". */
+  silent: boolean;
   result: (seq: number) => PushResult;
 }
 
@@ -119,10 +132,34 @@ export async function pushRecords(
   }
   const editable = await editableShares(db, userId, records.map((r) => r.id));
   const { results: rows } = await db
-    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN (${records.map(() => '?').join(',')})`)
+    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload, expires_at FROM cards WHERE id IN (${records.map(() => '?').join(',')})`)
     .bind(...records.map((r) => r.id))
     .all<CardRow>();
   const existing = new Map(rows.map((r) => [r.id, toRecord(r)]));
+
+  const resolveExpiry = (record: CardRecord, chat: VaultChatSettings | null | undefined): number | null => {
+    if (record.deleted) return null;
+    const prevExp = existing.get(record.id)?.expires_at ?? null;
+    const clientExp =
+      typeof record.expires_at === 'number' && Number.isFinite(record.expires_at) && record.expires_at > 0
+        ? Math.floor(record.expires_at)
+        : null;
+    const deadlines: number[] = [];
+    if (prevExp !== null && prevExp > 0) deadlines.push(prevExp);
+    if (clientExp !== null) deadlines.push(clientExp);
+    if (!record.payload.startsWith('e1:')) {
+      try {
+        const p = parsePayload(record.payload);
+        const exp = effectiveExpiresAt(p, chat);
+        if (exp !== null) deadlines.push(Math.floor(exp));
+      } catch {
+        // Ignore unparseable payloads.
+      }
+    } else if (chat?.autoDeleteSeconds && chat.autoDeleteSeconds > 0) {
+      deadlines.push(record.updated_at + chat.autoDeleteSeconds * 1000);
+    }
+    return deadlines.length ? Math.min(...deadlines) : null;
+  };
 
   const pinnedOf = (payload: string): number | null => {
     if (payload.startsWith('e1:')) return null;
@@ -198,13 +235,13 @@ export async function pushRecords(
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!current) {
       notePost();
-      writes.push({ record, expected: null, result: (seq) => ({ id, status: 'ok', seq }) });
+      writes.push({ record, expected: null, expiresAt: resolveExpiry(record, meta?.chat), silent: !!record.silent, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (current.seq === record.seq) {
       notePost();
-      writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'ok', seq }) });
+      writes.push({ record, expected: current.seq, expiresAt: resolveExpiry(record, meta?.chat), silent: !!record.silent, result: (seq) => ({ id, status: 'ok', seq }) });
     } else if (record.updated_at > current.updated_at) {
       notePost();
-      writes.push({ record, expected: current.seq, result: (seq) => ({ id, status: 'conflict_client_won', seq, loser: current }) });
+      writes.push({ record, expected: current.seq, expiresAt: resolveExpiry(record, meta?.chat), silent: !!record.silent, result: (seq) => ({ id, status: 'conflict_client_won', seq, loser: current }) });
     } else {
       results.set(id, { id, status: 'conflict_server_won', server: current });
     }
@@ -227,27 +264,37 @@ export async function pushRecords(
 
   if (writes.length) {
     const statements: Statement[] = [db.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(writes.length)];
-    writes.forEach(({ record: r, expected }, i) => {
+    writes.forEach(({ record: r, expected, expiresAt }, i) => {
       const offset = writes.length - 1 - i;
       const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${offset}`;
       statements.push(
         expected === null
           ? db
               .prepare(
-                `INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, ?, ${seq}, ?)
+                `INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload, expires_at) VALUES (?, ?, ?, ?, ${seq}, ?, ?)
                  ON CONFLICT(id) DO NOTHING RETURNING seq`,
               )
-              .bind(r.id, r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload)
+              .bind(r.id, r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt)
           : db
-              .prepare(`UPDATE cards SET vault_id = ?, updated_at = ?, deleted = ?, seq = ${seq}, payload = ? WHERE id = ? AND seq = ? RETURNING seq`)
-              .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, r.id, expected),
+              .prepare(`UPDATE cards SET vault_id = ?, updated_at = ?, deleted = ?, seq = ${seq}, payload = ?, expires_at = ? WHERE id = ? AND seq = ? RETURNING seq`)
+              .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt, r.id, expected),
       );
     });
-    // Soft-deleted cards purge any server-stored AI feed enrichments immediately.
+    // Soft-deleted cards purge any server-stored AI feed enrichments & view-once/ephemeral state immediately.
     writes.forEach(({ record: r }, i) => {
       if (!r.deleted) return;
       const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
+      const wasEphemeral = !!existing.get(r.id)?.expires_at || (!r.payload.startsWith('e1:') && (() => { try { const p = parsePayload(r.payload); return !!(p.viewOnce || p.expiresAt); } catch { return false; } })());
       statements.push(
+        db
+          .prepare(`DELETE FROM card_view_once WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
+          .bind(r.id, r.id),
+        ...(wasEphemeral
+          ? [
+              db.prepare(`DELETE FROM card_versions WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id),
+              db.prepare(`DELETE FROM card_translations WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id),
+            ]
+          : []),
         db
           .prepare(`DELETE FROM feed_card_ai WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
           .bind(r.id, r.id),
@@ -272,6 +319,10 @@ export async function pushRecords(
         db
           .prepare(`DELETE FROM entry_reminders WHERE card_id = ? AND vault_id = ? AND sent_at IS NULL AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`)
           .bind(r.id, from, r.id),
+        // Keep `card_view_once.vault_id` synced with the destination vault (or purge when moving into an encrypted vault).
+        encrypted.has(r.vault_id)
+          ? db.prepare(`DELETE FROM card_view_once WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.id, r.id)
+          : db.prepare(`UPDATE card_view_once SET vault_id = ? WHERE card_id = ? AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`).bind(r.vault_id, r.id, r.id),
       );
       // Moved into an encrypted vault, a card stops being shared, drops server translations, and purges plaintext version history.
       if (encrypted.has(r.vault_id)) {
@@ -341,7 +392,7 @@ export async function pushRecords(
       const { id } = write.record;
       const result: PushResult = row ? write.result(row.seq) : { id, status: 'retry' };
       results.set(id, result);
-      if (row) written.push({ record: write.record, previous: existing.get(id), conflict: result.status === 'conflict_client_won' });
+      if (row) written.push({ record: write.record, previous: existing.get(id), conflict: result.status === 'conflict_client_won', silent: write.silent });
     });
     // History is a convenience: a failure here must not fail a push that already landed.
     await recordVersions(db, userId, written, via, device).catch((err) => console.error('Could not record versions', err));
@@ -369,7 +420,7 @@ export async function pushRecords(
 export async function pullRecords(db: Database, userId: string, since: number): Promise<PullResponse> {
   const { results } = await db
     .prepare(
-      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload FROM cards c
+      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at FROM cards c
        WHERE c.seq > ?
          AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
               OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH}))
@@ -407,7 +458,9 @@ function isRecord(value: unknown): value is CardRecord {
     typeof r.deleted === 'boolean' &&
     Number.isSafeInteger(r.seq) &&
     r.seq! >= 0 &&
-    typeof r.payload === 'string'
+    typeof r.payload === 'string' &&
+    (r.expires_at === undefined || r.expires_at === null || (typeof r.expires_at === 'number' && Number.isFinite(r.expires_at) && r.expires_at > 0)) &&
+    (r.silent === undefined || typeof r.silent === 'boolean')
   );
 }
 

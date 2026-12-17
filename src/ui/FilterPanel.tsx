@@ -10,6 +10,7 @@ import {
   computeVaultActivity,
   filterVaultsByFolder,
   sortVaultsByActivity,
+  splitArchivedVaults,
   type VaultActivity,
 } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
@@ -1455,18 +1456,23 @@ export const FilterPanel = memo(function FilterPanel({
     vaults.filter((v) => !(v.hidden && locked.has(v.id))),
     activity,
   );
+  const { active: activeVaults, archived: archivedVaults } = splitArchivedVaults(shownVaults);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [savedTab, pickSavedTab] = useSidebarTab();
   // The sheet over a page (`onPick`) starts on the tab picked last but keeps its own, so the list of spaces under the
   // page is as it was left, back from it.
   const [sheetTab, setSheetTab] = useState<SidebarTab | null>(savedTab);
   const pickTab = onPick ? setSheetTab : pickSavedTab;
   const activeTab = shownTab(onPick ? sheetTab : savedTab, shownVaults.length, !!account);
+  const archivedIdSet = new Set(archivedVaults.map((v) => v.id));
   let totalUnread = 0;
-  for (const n of unread.values()) totalUnread += n;
+  for (const [vid, n] of unread.entries()) {
+    if (!archivedIdSet.has(vid)) totalUnread += n;
+  }
   // The folder picked here also scopes the views across spaces (`useJournalFilter`).
-  const validFolder = useFolder(shownVaults, chatFolders).id;
-  const filteredVaults = filterVaultsByFolder(shownVaults, validFolder, chatFolders);
-  const tabsOfFolders = folderTabs(shownVaults, chatFolders);
+  const validFolder = useFolder(activeVaults, chatFolders).id;
+  const filteredVaults = filterVaultsByFolder(activeVaults, validFolder, chatFolders);
+  const tabsOfFolders = folderTabs(activeVaults, chatFolders);
   const swipe = useFolderSwipe(tabsOfFolders, validFolder);
   // A space's own menu, from a right-click on its row, or a hold on a phone (since 2026-12-05; before, a pin button on
   // every row).
@@ -1606,6 +1612,61 @@ export const FilterPanel = memo(function FilterPanel({
               );
             })}
             {filteredVaults.length === 0 && <div className="nav-chat__empty">No spaces in this folder.</div>}
+            {archivedVaults.length > 0 && validFolder === BUILTIN_ALL && (
+              <div className="nav-archived">
+                <button
+                  type="button"
+                  className="nav-archived__toggle"
+                  aria-expanded={archivedOpen}
+                  onClick={() => setArchivedOpen((o) => !o)}
+                >
+                  <Icon name="archive" size={14} />
+                  <span>Archived ({archivedVaults.length})</span>
+                  <Icon name={archivedOpen ? 'up' : 'down'} size={14} />
+                </button>
+                {archivedOpen &&
+                  archivedVaults.map((v) => {
+                    const shared = (v.members ?? 1) > 1;
+                    const isLocked = locked.has(v.id);
+                    const display = resolveLockedDisplay(v, isLocked);
+                    const layoutIcon = v.chat?.defaultLayout ? LAYOUTS.find((l) => l.id === v.chat?.defaultLayout)?.icon : undefined;
+                    const icon: IconName = display.showLockIcon ? 'lock' : layoutIcon ?? (isChatSpace(v) ? 'comment' : v.id === quickNotesId(accountId) ? 'notes' : 'vault');
+                    const active = filter.vaultId === v.id;
+                    const act: VaultActivity | undefined = activity.get(v.id);
+                    const narrowSheet = !!onPick && !!filter.across;
+                    const to = isLocked
+                      ? journalPath({ vaultId: v.id, sort: filter.sort })
+                      : narrowSheet
+                        ? path({ ...filter, vaultId: v.id, across: undefined })
+                        : spacePath(v, filter.sort, lastBoard(tagGroups));
+                    return (
+                      <div key={v.id} className={`nav-chat__row nav-chat__row--archived${active ? ' is-active' : ''}`}>
+                        <Link
+                          to={to}
+                          replace={narrowSheet}
+                          className={`nav-item nav-chat${active ? ' active' : ''}`}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={onPick}
+                          {...hold(v)}
+                        >
+                          <i className="nav-item__icon">
+                            <SpaceAvatar vault={v} fallbackIcon={icon} size={28} online={shared && !isLocked && onlineSpaces.has(v.id)} locked={isLocked} />
+                          </i>
+                          <span className="nav-chat__body">
+                            <span className="nav-chat__top">
+                              <span className="nav-chat__name">{display.name}</span>
+                              {act?.timeLabel && <span className="nav-chat__time">{act.timeLabel}</span>}
+                            </span>
+                            <span className="nav-chat__bottom">
+                              <SidebarPreview vault={v} activity={act} locked={isLocked} skipLangs={skipLangs} />
+                            </span>
+                          </span>
+                        </Link>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
             </div>
             {(() => {
               if (!spaceMenu) return null;
@@ -1618,6 +1679,7 @@ export const FilterPanel = memo(function FilterPanel({
                   at={spaceMenu.at}
                   unread={(unread.get(liveVault.id) ?? 0) > 0}
                   onPin={(on) => void repo.updateVaultLocal(liveVault.id, { pinned_at: on ? Date.now() : null }).then(() => void engine.sync())}
+                  onArchive={(on) => void repo.updateVaultLocal(liveVault.id, { archived_at: on ? Date.now() : null }).then(() => void engine.sync())}
                   onRead={() => markVaultSeen(accountId, liveVault.id, Date.now())}
                   onUnread={!liveVault.withheld ? () => markVaultUnread(accountId, liveVault.id) : undefined}
                   onLock={
@@ -1816,6 +1878,7 @@ function SpaceRowMenu({
   at,
   unread,
   onPin,
+  onArchive,
   onRead,
   onUnread,
   onLock,
@@ -1826,6 +1889,7 @@ function SpaceRowMenu({
   at: Point;
   unread: boolean;
   onPin: (on: boolean) => void;
+  onArchive: (on: boolean) => void;
   onRead: () => void;
   onUnread?: () => void;
   onLock?: () => void;
@@ -1833,6 +1897,7 @@ function SpaceRowMenu({
 }) {
   const navigate = useNavigate();
   const pinned = !!vault.pinned_at;
+  const archived = !!vault.archived_at;
   const display = resolveLockedDisplay(vault, locked);
   const run = (act: () => void) => () => {
     onClose();
@@ -1845,6 +1910,9 @@ function SpaceRowMenu({
       <div className="style-menu__group">
         <Item icon="pin" onClick={run(() => onPin(!pinned))}>
           {pinned ? 'Unpin' : 'Pin to top'}
+        </Item>
+        <Item icon="archive" onClick={run(() => onArchive(!archived))}>
+          {archived ? 'Unarchive space' : 'Archive space'}
         </Item>
         {unread ? (
           <Item icon="check" onClick={run(onRead)}>

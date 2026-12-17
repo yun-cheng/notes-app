@@ -1,5 +1,5 @@
 import { displayTitle, pinLine } from './content';
-import { isChatSpace, isOneOnOne, isSavedMessages } from './chatSettings';
+import { effectiveExpiresAt, isChatSpace, isOneOnOne, isSavedMessages } from './chatSettings';
 import { resolveLockedDisplay } from './lockedDisplay';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
@@ -105,8 +105,11 @@ export function computeVaultActivity(
   const latestByVault = new Map<string, Card>();
   // Who else has written in each, up to two, to tell a chat with one person (`isOneOnOne`).
   const othersByVault = new Map<string, Set<string>>();
+  const vaultById = new Map(vaults.map((v) => [v.id, v]));
   for (const card of liveCards) {
     if (card.type === 'tag' || card.archived || card.template) continue;
+    const exp = effectiveExpiresAt(card, vaultById.get(card.vaultId)?.chat);
+    if (exp !== null && exp <= now) continue;
     if (card.author && card.author.id !== accountId) {
       const others = othersByVault.get(card.vaultId) ?? new Set<string>();
       if (others.size < 2) othersByVault.set(card.vaultId, others.add(card.author.id));
@@ -140,8 +143,15 @@ export function computeVaultActivity(
       continue;
     }
     const own = (id: string | undefined) => !!id && (id === accountId || (!!v.my_alias_id && id === v.my_alias_id));
-    // One's own pin says You, as in the chat.
-    const text = last.type === 'note' && last.service === 'pinned' && own(last.author?.id) ? pinLine('You', last.replyTo?.preview) : displayTitle(last);
+    // One's own pin says You, as in the chat; view-once entries never expose their contents in the sidebar preview.
+    const viewOnceText = last.viewOnce
+      ? last.type === 'note' && last.media === 'photo'
+        ? 'View-once photo'
+        : last.type === 'note' && last.media === 'video'
+          ? 'View-once video'
+          : 'View-once message'
+      : null;
+    const text = viewOnceText ?? (last.type === 'note' && last.service === 'pinned' && own(last.author?.id) ? pinLine('You', last.replyTo?.preview) : displayTitle(last));
     let preview = text;
     let senderPrefix: string | undefined;
     // Who wrote it, in a chat with others; not in one with one person, as Telegram and WhatsApp leave it out there.
@@ -153,7 +163,7 @@ export function computeVaultActivity(
       lastAt: last.createdAt,
       preview,
       timeLabel: formatChatTime(last.createdAt, now),
-      lastCard: last,
+      ...(last.viewOnce ? {} : { lastCard: last }),
       ...(senderPrefix ? { senderPrefix } : {}),
     });
   }
@@ -184,4 +194,15 @@ export function filterVaultsByFolder(vaults: readonly Vault[], folderId: string,
   if (!custom) return [...vaults];
   const ids = new Set(custom.vaultIds);
   return vaults.filter((v) => ids.has(v.id));
+}
+
+/** Splits vaults into active (shown in main sidebar) and archived (shown in the collapsible Archived section). */
+export function splitArchivedVaults(vaults: readonly Vault[]): { active: Vault[]; archived: Vault[] } {
+  const active: Vault[] = [];
+  const archived: Vault[] = [];
+  for (const v of vaults) {
+    if (v.archived_at) archived.push(v);
+    else active.push(v);
+  }
+  return { active, archived };
 }

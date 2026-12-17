@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { DISAPPEAR_OPTIONS, formatDuration } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import { pairLivePhotoFiles } from '../photos/motionPhoto';
 import { isAndroidBrowser, isPictureFile, isRawFile, mediaPickerAccept } from '../photos/raw';
@@ -12,6 +13,12 @@ import { useBackdropClose } from './useBackdrop';
 
 const isVisual = (f: File) => isPictureFile(f) || isVideoFile(f);
 const enterSaves = () => typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches;
+
+export interface MediaSendOptions {
+  viewOnce?: boolean;
+  silent?: boolean;
+  disappearSeconds?: number;
+}
 
 export interface StagedMediaSendItem {
   file: File;
@@ -62,6 +69,7 @@ export function MediaSendSheet({
   initialItems,
   initialFiles,
   initialCaption = '',
+  initialOptions,
   sending,
   progress,
   onSend,
@@ -71,15 +79,19 @@ export function MediaSendSheet({
   initialItems?: StagedMediaSendItem[];
   initialFiles: File[];
   initialCaption?: string;
+  initialOptions?: MediaSendOptions;
   sending: boolean;
   progress: { done: number; total: number } | null;
-  onSend: (items: StagedMediaSendItem[]) => Promise<void>;
+  onSend: (items: StagedMediaSendItem[], opts?: MediaSendOptions) => Promise<void>;
   onClose: () => void;
 }) {
   const [items, setItems] = useState<DraftItem[]>(() => (initialItems ? kept(initialItems) : buildDrafts(initialFiles, initialCaption)));
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [active, setActive] = useState(0);
   const [dragging, setDragging] = useState(false);
+  const [viewOnce, setViewOnce] = useState(() => !!initialOptions?.viewOnce);
+  const [silent, setSilent] = useState(() => !!initialOptions?.silent);
+  const [disappearSeconds, setDisappearSeconds] = useState(() => initialOptions?.disappearSeconds ?? 0);
   const picker = useRef<HTMLInputElement>(null);
   const captionRef = useRef<HTMLTextAreaElement>(null);
   const itemsRef = useRef(items);
@@ -184,7 +196,14 @@ export function MediaSendSheet({
 
   const submit = () => {
     if (sending || !items.length) return;
-    void onSend(items.map(({ file, motionVideo, kind, caption }) => ({ file, motionVideo, kind, caption })));
+    void onSend(
+      items.map(({ file, motionVideo, kind, caption }) => ({ file, motionVideo, kind, caption })),
+      {
+        ...(viewOnce ? { viewOnce: true } : {}),
+        ...(silent ? { silent: true } : {}),
+        ...(disappearSeconds > 0 ? { disappearSeconds } : {}),
+      },
+    );
   };
 
   const captionedCount = items.filter((i) => i.caption.trim()).length;
@@ -360,6 +379,46 @@ export function MediaSendSheet({
         {isAndroidBrowser() && (
           <p className="media-send__note">Android removes photo locations from browser uploads. You can add a location in photo Details (ⓘ) after sending.</p>
         )}
+
+        <div className="media-send__options">
+          <button
+            type="button"
+            className={`media-send__opt${viewOnce ? ' is-active' : ''}`}
+            aria-pressed={viewOnce}
+            disabled={sending}
+            title="View once (hidden from Photos gallery)"
+            onClick={() => setViewOnce((v) => !v)}
+          >
+            <Icon name="eye" size={14} />
+            <span>View once</span>
+          </button>
+          <button
+            type="button"
+            className={`media-send__opt${silent ? ' is-active' : ''}`}
+            aria-pressed={silent}
+            disabled={sending}
+            title="Send without notification sound"
+            onClick={() => setSilent((v) => !v)}
+          >
+            <Icon name="bellOff" size={14} />
+            <span>Silent</span>
+          </button>
+          <label className={`media-send__opt${disappearSeconds > 0 ? ' is-active' : ''}`} title="Auto-delete timer">
+            <Icon name="hourglass" size={14} />
+            <select
+              aria-label="Disappearing timer"
+              disabled={sending}
+              value={disappearSeconds}
+              onChange={(e) => setDisappearSeconds(Number(e.target.value))}
+            >
+              {DISAPPEAR_OPTIONS.map((o) => (
+                <option key={o.seconds} value={o.seconds}>
+                  {o.seconds === 0 ? 'Timer: Off' : `Disappear: ${formatDuration(o.seconds)}`}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
 
         <div className="media-send__foot">
           <textarea

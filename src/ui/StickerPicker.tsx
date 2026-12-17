@@ -44,6 +44,8 @@ import { AnimatedSticker } from './AnimatedSticker';
 import { emojisIn } from '../domain/reactions';
 import { EMOJI_GROUP_ICON, EMOJI_GROUPS, readRecentEmojis, rememberRecentEmoji, searchEmoji, searchEmojiEntries } from './emojiData';
 import { Icon } from './Icon';
+import { GifPickerPane } from './GifPickerPane';
+import type { GifItem } from '../sync/protocol';
 import { usePhotoUrl } from './editor/photo';
 import { useWindowFocused } from './useWindowFocused';
 
@@ -52,14 +54,16 @@ export type PickedSticker =
   | { kind: 'telegram'; item: TelegramStickerItem };
 
 type Tab = 'favorites' | 'recent' | `col:${string}` | `tg:${string}`;
-type PickerMode = 'emoji' | 'stickers';
+type PickerMode = 'emoji' | 'stickers' | 'gifs';
 
 const PICKER_MODE_KEY = 'notes-app:picker-mode';
 
-function readPickerMode(hasEmoji: boolean): PickerMode {
-  if (!hasEmoji) return 'stickers';
+function readPickerMode(hasEmoji: boolean, hasGifs: boolean): PickerMode {
   try {
-    return localStorage.getItem(PICKER_MODE_KEY) === 'emoji' ? 'emoji' : 'stickers';
+    const saved = localStorage.getItem(PICKER_MODE_KEY);
+    if (saved === 'emoji' && hasEmoji) return 'emoji';
+    if (saved === 'gifs' && hasGifs) return 'gifs';
+    return 'stickers';
   } catch {
     return 'stickers';
   }
@@ -561,13 +565,16 @@ export function StickerPicker({
   busy,
   onSend,
   onPickEmoji,
+  onSendGif,
   onClose,
 }: {
   vaultId: string | undefined;
   busy: boolean;
   onSend: (picked: PickedSticker) => Promise<void>;
-  /** Inserts an emoji at the cursor in the composer; when provided, shows the unified Emoji | Stickers switcher. */
+  /** Inserts an emoji at the cursor in the composer; when provided, shows the unified Emoji | Stickers | GIFs switcher. */
   onPickEmoji?: (emoji: string) => void;
+  /** Downloads and sends a GIF from the GIFs tab as a looping `look: 'gif'` media entry. */
+  onSendGif?: (gif: GifItem) => Promise<boolean>;
   onClose: () => void;
 }) {
   const { index, vaults, repo, drafts, photos, accountId, locked } = useCards();
@@ -575,7 +582,7 @@ export function StickerPicker({
   const bodyRef = useRef<HTMLDivElement>(null);
   const emojiBodyRef = useRef<HTMLDivElement>(null);
   const pickedTabManually = useRef(false);
-  const [mode, setMode] = useState<PickerMode>(() => readPickerMode(!!onPickEmoji));
+  const [mode, setMode] = useState<PickerMode>(() => readPickerMode(!!onPickEmoji, !!onSendGif));
   const [emojiSearchOpen, setEmojiSearchOpen] = useState(false);
   const [emojiQuery, setEmojiQuery] = useState('');
   const [emojiGroup, setEmojiGroup] = useState<string>('recent');
@@ -1592,6 +1599,8 @@ export function StickerPicker({
               )}
             </div>
           </>
+        ) : mode === 'gifs' && onSendGif ? (
+          <GifPickerPane busy={busy} onSendGif={onSendGif} />
         ) : (
           <>
         <div className="sticker-picker__bar">
@@ -2258,18 +2267,20 @@ export function StickerPicker({
         </div>
           </>
         )}
-        {onPickEmoji && (
-          <div className="sticker-picker__mode-bar" role="tablist" aria-label="Emoji or stickers">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'emoji'}
-              className={`sticker-picker__mode-btn${mode === 'emoji' ? ' is-active' : ''}`}
-              onClick={() => switchMode('emoji')}
-            >
-              <Icon name="smile" size={15} />
-              <span>Emoji</span>
-            </button>
+        {(onPickEmoji || onSendGif) && (
+          <div className="sticker-picker__mode-bar" role="tablist" aria-label="Emoji, stickers, or GIFs">
+            {onPickEmoji && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'emoji'}
+                className={`sticker-picker__mode-btn${mode === 'emoji' ? ' is-active' : ''}`}
+                onClick={() => switchMode('emoji')}
+              >
+                <Icon name="smile" size={15} />
+                <span>Emoji</span>
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -2280,6 +2291,18 @@ export function StickerPicker({
               <Icon name="sticker" size={15} />
               <span>Stickers</span>
             </button>
+            {onSendGif && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'gifs'}
+                className={`sticker-picker__mode-btn${mode === 'gifs' ? ' is-active' : ''}`}
+                onClick={() => switchMode('gifs')}
+              >
+                <Icon name="video" size={15} />
+                <span>GIFs</span>
+              </button>
+            )}
           </div>
         )}
       </div>

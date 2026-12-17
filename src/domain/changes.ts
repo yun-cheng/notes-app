@@ -106,6 +106,10 @@ export function describeChange({ before, after, fields, auto }: Pick<Change, 'be
   if (has('preview')) return 'Changed style';
   if (has('reactions')) return 'Changed reactions';
   if (has('location')) return after.location ? 'Changed location' : 'Removed location';
+  if (has('liveLocation')) return after.liveLocation?.active ? 'Updated live location' : 'Stopped live location';
+  if (has('expiresAt')) return after.expiresAt ? 'Set disappearing timer' : 'Cleared disappearing timer';
+  if (has('viewOnce')) return after.viewOnce ? 'Made view-once' : 'Removed view-once';
+  if (has('silent')) return after.silent ? 'Marked silent' : 'Removed silent';
   if (has('viewOnly')) return after.viewOnly ? 'Made view only' : 'Made editable';
   if (has('members') || has('choice') || has('ordered')) return 'Changed tag group';
   if (has('stack')) return 'Changed the stack';

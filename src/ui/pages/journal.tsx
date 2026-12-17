@@ -1,7 +1,7 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
-import { canPinWithRole, canPostWithRole, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
+import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
 import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
@@ -16,6 +16,8 @@ import { plainText } from '../../domain/content';
 import { cardPayloadTitle, scheduledToCard, whenRangeForScheduled } from '../../domain/entryReminders';
 import { parsePayload } from '../../domain/payload';
 import { useEntryRemindersState } from '../../state/entryReminders';
+import { stopLiveLocationTracking, useActiveLiveShares } from '../../state/chatWave';
+import { RoomInfoPopover } from '../RoomInfoPopover';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ACTIVE_DOCK, PAGE_HEAD, ScrollRail } from '../ScrollRail';
@@ -429,6 +431,19 @@ function JournalStream() {
   const isTelegramOpen = !!openReadableVaultId && !!vault?.chat?.telegram && !isSavedMessages(vault!);
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
   const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
+  const [roomInfoAnchor, setRoomInfoAnchor] = useState<DOMRect | null>(null);
+  const activeLiveShares = useActiveLiveShares();
+  const activeVaultLiveShare = openReadableVaultId ? activeLiveShares.find((s) => s.vaultId === openReadableVaultId) : undefined;
+  const [liveClock, setLiveClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!activeVaultLiveShare) return;
+    setLiveClock(Date.now());
+    const id = window.setInterval(() => setLiveClock(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [activeVaultLiveShare?.cardId]);
+  useEffect(() => {
+    setRoomInfoAnchor(null);
+  }, [openReadableVaultId]);
   const tgPresence = useTelegramChatPresence(accountId, isTelegramOpen ? openReadableVaultId : null);
   useEffect(() => {
     if (isTelegramOpen && openReadableVaultId) refreshTelegramChatPresence(accountId, openReadableVaultId);
@@ -748,19 +763,31 @@ function JournalStream() {
             {count}
             {!selecting && vault && !vaultLocked && !filter.archived && presenceLabel && (
               showPresenceLink ? (
-                <Link
+                <button
+                  type="button"
                   className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
-                  to={`/vault/${encodeURIComponent(vault.id)}`}
-                  state={{ fromSpace: true }}
-                  title="Shared space · Manage people & notifications"
+                  title="Room info · Members & notifications"
+                  aria-expanded={!!roomInfoAnchor}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setRoomInfoAnchor((prev) => (prev ? null : rect));
+                  }}
                 >
                   {presenceLabel}
-                </Link>
+                </button>
               ) : (
                 <span className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}>
                   {presenceLabel}
                 </span>
               )
+            )}
+            {roomInfoAnchor && vault && !vaultLocked && (
+              <RoomInfoPopover
+                vault={vault}
+                anchor={roomInfoAnchor}
+                presence={spacePresence}
+                onClose={() => setRoomInfoAnchor(null)}
+              />
             )}
           </>
         }
@@ -782,6 +809,21 @@ function JournalStream() {
                 <div className="vault-topic">{vault.chat.description}</div>
               )}
               {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && <SpaceCallBanner vaultId={vault.id} />}
+              {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && activeVaultLiveShare && (
+                <div className="live-loc-banner" role="status">
+                  <span className="live-loc-banner__dot" aria-hidden="true" />
+                  <span className="live-loc-banner__text">
+                    Sharing live location · {formatCountdown(activeVaultLiveShare.expiresAt - liveClock)} left
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--quiet live-loc-banner__stop"
+                    onClick={() => stopLiveLocationTracking(activeVaultLiveShare.cardId)}
+                  >
+                    Stop
+                  </button>
+                </div>
+              )}
               {filter.feeds && (feedPlatformsPresent.length > 1 || !!filter.feedPlatform) && (
                 <div className="feed-platform-bar" role="group" aria-label="Filter by platform">
                   <button

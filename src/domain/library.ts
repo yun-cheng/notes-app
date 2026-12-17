@@ -26,8 +26,10 @@ export function onEveryPage<T extends { id: string }>(card: Card, take: (page: J
 export function entryDays<T extends { id: string }>(cards: readonly Card[], take: (card: Card) => T[], once: boolean): ItemDay<T>[] {
   const seen = new Set<string>();
   const days: ItemDay<T>[] = [];
+  const now = Date.now();
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
   for (const card of sorted) {
+    if (card.viewOnce || (card.expiresAt && card.expiresAt <= now)) continue;
     const found = take(card).filter((t) => !seen.has(t.id));
     if (!found.length) continue;
     const day = toDateKey(new Date(card.createdAt));

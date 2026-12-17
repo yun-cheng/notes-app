@@ -1226,6 +1226,75 @@ export const cancelScheduledCard = (id: string) =>
 export const deliverDueEntryReminders = () =>
   jsonApiRequest<{ published: number; reminded: number }>('/entry-reminders/deliver-due', { method: 'POST' });
 
+export const fetchTrendingGifs = (pos?: string, limit = 24) => {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (pos) qs.set('pos', pos);
+  return jsonApiRequest<import('./protocol').GifSearchResponse>(`/gifs/trending?${qs.toString()}`);
+};
+
+export const searchGifs = (q: string, pos?: string, limit = 24) => {
+  const qs = new URLSearchParams({ q, limit: String(limit) });
+  if (pos) qs.set('pos', pos);
+  return jsonApiRequest<import('./protocol').GifSearchResponse>(`/gifs/search?${qs.toString()}`);
+};
+
+export async function fetchGifBlob(url: string): Promise<{ blob: Blob; mime: string }> {
+  const res = await rawRequest('/gifs/fetch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new SyncHttpError(res.status, body.error ?? 'Could not download GIF.');
+  }
+  const mime = res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/gif';
+  return { blob: await res.blob(), mime };
+}
+
+export const fetchViewOnceState = () => jsonApiRequest<import('./protocol').ViewOnceResponse>('/view-once');
+
+export const markCardViewedOnce = (cardId: string) =>
+  jsonApiRequest<{ ok: true; viewedAt: number }>(`/cards/${encodeURIComponent(cardId)}/view-once`, { method: 'POST', body: '{}' });
+
+export const fetchFolderInviteLinks = () =>
+  jsonApiRequest<{ links: import('./protocol').FolderInviteLink[] }>('/folder-invites').then((r) => r.links);
+
+export const createFolderInviteLink = (opts: {
+  name: string;
+  vaultIds: string[];
+  role: 'editor' | 'viewer';
+  expiresInDays?: number | null;
+  maxUses?: number | null;
+}) =>
+  jsonApiRequest<{ link: import('./protocol').FolderInviteLink; links: import('./protocol').FolderInviteLink[] }>('/folder-invites', {
+    method: 'POST',
+    body: JSON.stringify(opts),
+  });
+
+export const revokeFolderInviteLink = (token: string) =>
+  jsonApiRequest<{ links: import('./protocol').FolderInviteLink[] }>(`/folder-invites/${encodeURIComponent(token)}`, {
+    method: 'DELETE',
+  }).then((r) => r.links);
+
+export async function previewFolderInviteLink(token: string): Promise<import('./protocol').FolderInvitePreview> {
+  const res = await rawRequest(`/join-folder/${encodeURIComponent(token)}`);
+  if (res.ok) return (await res.json()) as import('./protocol').FolderInvitePreview;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? 'This folder link could not be opened.');
+}
+
+export async function acceptFolderInviteLink(token: string): Promise<import('./protocol').JoinFolderResult> {
+  const res = await rawRequest(`/join-folder/${encodeURIComponent(token)}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  if (res.ok) return (await res.json()) as import('./protocol').JoinFolderResult;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? 'Could not join this folder.');
+}
+
 export const listSpaceFeeds = (vaultId: string) =>
   jsonApiRequest<SpaceFeedListResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`).then((r) => r.feeds);
 

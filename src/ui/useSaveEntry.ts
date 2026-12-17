@@ -5,7 +5,7 @@ import type { StreamFilter } from '../domain/stream';
 import { isGroupName, settleTags } from '../domain/tagGroups';
 import { isStack } from '../domain/stacks';
 import { tagNamedIn } from '../domain/tagScope';
-import type { Card, CardAuthor, CardLocation, CardReply } from '../domain/types';
+import type { Card, CardAuthor, CardLocation, CardReply, LiveLocation } from '../domain/types';
 import { useOptionalAccount } from '../auth/AuthContext';
 import { useToday, useServices } from '../state/CardsContext';
 import { trackEvent } from '../state/telemetry';
@@ -48,6 +48,14 @@ export interface SaveOptions {
   stackId?: string;
   /** Entry this one replies to. */
   replyTo?: CardReply;
+  /** Send without sound / push notification. */
+  silent?: boolean;
+  /** Epoch ms when this disappearing entry expires. */
+  expiresAt?: number | null;
+  /** View-once entry flag. */
+  viewOnce?: boolean;
+  /** Live location state paired with `location`. */
+  liveLocation?: LiveLocation | null;
 }
 
 /** What the journal is narrowed to, as defaults for what is written or pasted into it. */
@@ -106,8 +114,8 @@ export function useSaveEntries() {
     const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));
     if (lockedIn) return { saved: 0, ids: [], unlock: lockedIn };
     // Where they're written, for the spaces with Add location on: asked for before the writes, which go together as
-    // one action, and only when one of them wants it (skipping pure photo/video uploads, which keep their own place).
-    const wants = (entry: Entry) => wantsAutoLocation(entry, opts.writtenHere, placeWanted(vaultOf(entry)));
+    // one action, and only when one of them wants it (skipping pure photo/video uploads and view-once entries).
+    const wants = (entry: Entry) => !opts.viewOnce && wantsAutoLocation(entry, opts.writtenHere, placeWanted(vaultOf(entry)));
     const found = !opts.location && entries.some(wants) ? await placeForNewEntry() : undefined;
     const placeOf = (entry: Entry) => opts.location ?? (wants(entry) ? found : undefined);
 
@@ -153,6 +161,10 @@ export function useSaveEntries() {
         createdAt: entry.createdAt ?? (at === undefined ? undefined : at + i),
         template: opts.template || entry.template,
         location: placeOf(entry),
+        liveLocation: opts.liveLocation ?? undefined,
+        silent: opts.silent || undefined,
+        expiresAt: opts.expiresAt ?? undefined,
+        viewOnce: opts.viewOnce || undefined,
         author: authorForVault(author, targetVault),
         replyTo: i === 0 ? opts.replyTo : undefined,
         sentTranslation: entry.sentTranslation ?? undefined,

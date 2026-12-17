@@ -57,6 +57,13 @@ export function CardPage() {
       </Page>
     );
   }
+  if (card.viewOnce) {
+    return (
+      <Page title="View once" viewOnly={false}>
+        <Empty>View-once entries can only be opened once in the chat stream.</Empty>
+      </Page>
+    );
+  }
   if ((card.type === 'note' || card.type === 'todo') && !card.deleted) return <Navigate to={entryPath(card.id)} replace />;
   if (card.deleted) {
     return (

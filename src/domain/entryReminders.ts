@@ -144,6 +144,7 @@ export function parseLocalDateTime(dateStr: string, timeStr: string): number | n
 
 /** Extracts a clean 1-line display title from a decoded CardPayload (without requiring a full CardEnvelope). */
 export function cardPayloadTitle(parsed: CardPayload): string {
+  if (parsed.viewOnce) return 'View-once message';
   if (parsed.type === 'tag') return parsed.title || '';
   return displayTitle({ id: '', vaultId: '', updatedAt: 0, deleted: false, seq: 0, ...parsed } as Card);
 }
@@ -222,6 +223,9 @@ export function cardToScheduledPayload(card: NoteCard | TodoCard, sendAt: number
     feed: _feed,
     sentTranslation: _sentTranslation,
     editedAt: _editedAt,
+    expiresAt: _expiresAt,
+    viewOnce: _viewOnce,
+    liveLocation: _liveLocation,
     ...shared
   } = base;
   if (shared.type === 'note') {

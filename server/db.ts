@@ -58,6 +58,11 @@ export interface Bindings {
   POSTHOG_HOST?: string;
   /** Optional public Sentry DSN for errors-only frontend crash reporting (no session replay). */
   SENTRY_DSN?: string;
+  /** Optional GIF provider API keys (first configured is used by /api/gifs/*). */
+  TENOR_API_KEY?: string;
+  TENOR_CLIENT_KEY?: string;
+  GIPHY_API_KEY?: string;
+  KLIPY_API_KEY?: string;
 }
 
 /** Hono's environment for every route: D1 and settings, plus the signed-in user once known. */

@@ -620,8 +620,15 @@ const LEVELS = 28;
  */
 export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
   const toast = useToast();
-  const [shown, setShown] = useState<{ seconds: number; levels: number[] } | null>(null);
-  const live = useRef<{ recorder: MediaRecorder; keep: boolean } | null>(null);
+  const [shown, setShown] = useState<{ seconds: number; levels: number[]; paused: boolean; canPause: boolean } | null>(null);
+  const live = useRef<{
+    recorder: MediaRecorder;
+    keep: boolean;
+    paused: boolean;
+    accumulatedMs: number;
+    segmentStart: number;
+    togglePause: () => void;
+  } | null>(null);
   // Asking for the microphone, so a second press meanwhile doesn't start a second recording.
   const asking = useRef(false);
   const mounted = useRef(true);
@@ -660,6 +667,7 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
     if (!mounted.current) return stream.getTracks().forEach((t) => t.stop());
     const type = RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
     const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const canPause = typeof recorder.pause === 'function' && typeof recorder.resume === 'function';
     const chunks: Blob[] = [];
     const startedAt = Date.now();
     // How loud it is now, from the microphone itself.
@@ -678,15 +686,45 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
     }
     const data = new Uint8Array(1024);
     let levels: number[] = Array.from({ length: LEVELS }, () => 0);
+
+    const elapsedSeconds = () => {
+      const cur = live.current;
+      if (!cur) return (Date.now() - startedAt) / 1000;
+      const ms = cur.accumulatedMs + (cur.paused ? 0 : Date.now() - cur.segmentStart);
+      return ms / 1000;
+    };
+
+    const togglePause = () => {
+      const cur = live.current;
+      if (!cur || !canPause) return;
+      try {
+        if (!cur.paused && recorder.state === 'recording') {
+          recorder.pause();
+          cur.accumulatedMs += Date.now() - cur.segmentStart;
+          cur.paused = true;
+          setShown({ seconds: cur.accumulatedMs / 1000, levels, paused: true, canPause });
+        } else if (cur.paused && recorder.state === 'paused') {
+          recorder.resume();
+          cur.segmentStart = Date.now();
+          cur.paused = false;
+          setShown({ seconds: cur.accumulatedMs / 1000, levels, paused: false, canPause });
+        }
+      } catch {
+        // Keep current recorder state intact if browser refuses pause/resume.
+      }
+    };
+
     const tick = setInterval(() => {
-      const seconds = (Date.now() - startedAt) / 1000;
+      const cur = live.current;
+      if (!cur || cur.paused) return;
+      const seconds = elapsedSeconds();
       if (analyser) {
         analyser.getByteTimeDomainData(data);
         let sum = 0;
         for (const v of data) sum += ((v - 128) / 128) ** 2;
         levels = [...levels.slice(1), Math.min(100, Math.round(Math.sqrt(sum / data.length) * 400))];
       }
-      setShown({ seconds, levels });
+      setShown({ seconds, levels, paused: false, canPause });
       if (seconds >= MAX_RECORDING_SECONDS) {
         clearInterval(tick);
         finish(true);
@@ -694,25 +732,26 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
     }, 100);
     const stop = () => {
       clearInterval(tick);
+      const finalSeconds = elapsedSeconds();
       stream.getTracks().forEach((t) => t.stop());
       void context?.close().catch(() => undefined);
       const was = live.current;
       live.current = null;
       setShown(null);
       if (!was?.keep || !chunks.length) return;
-      latest.current({ blob: new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' }), startedAt, seconds: (Date.now() - startedAt) / 1000 });
+      latest.current({ blob: new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' }), startedAt, seconds: finalSeconds });
     };
     recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
     recorder.onstop = stop;
-    live.current = { recorder, keep: true };
-    setShown({ seconds: 0, levels });
+    live.current = { recorder, keep: true, paused: false, accumulatedMs: 0, segmentStart: startedAt, togglePause };
+    setShown({ seconds: 0, levels, paused: false, canPause });
     recorder.start(1000);
   };
 
   const view = shown
     ? createPortal(
-        <div className="voice-recorder" role="group" aria-label="Recording a voice message">
-          <span className="voice-recorder__dot" aria-hidden="true" />
+        <div className="voice-recorder" role="group" aria-label={shown.paused ? 'Voice message paused' : 'Recording a voice message'}>
+          <span className={`voice-recorder__dot${shown.paused ? ' is-paused' : ''}`} aria-hidden="true" />
           <span className="voice-recorder__time" aria-live="off">
             {clipLength(Math.floor(shown.seconds))}
           </span>
@@ -721,6 +760,18 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
               <span key={i} style={{ height: `${Math.max(8, l)}%` }} />
             ))}
           </span>
+          {shown.canPause && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={shown.paused ? 'Resume recording' : 'Pause recording'}
+              title={shown.paused ? 'Resume' : 'Pause'}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => live.current?.togglePause()}
+            >
+              <Icon name={shown.paused ? 'play' : 'pause'} size={18} />
+            </button>
+          )}
           <button type="button" className="icon-btn" aria-label="Discard the recording" title="Discard" onMouseDown={(e) => e.preventDefault()} onClick={() => finish(false)}>
             <Icon name="trash" size={18} />
           </button>

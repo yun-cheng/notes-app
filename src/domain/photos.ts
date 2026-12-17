@@ -12,8 +12,12 @@ export type PhotoDay = ItemDay<Media>;
 /** An entry's photos and videos, on its front and on its other pages, in order, each once. */
 export const cardMedia = (card: Card): Media[] => onEveryPage(card, mediaItems);
 
-/** An entry's photos and videos as the Photos page lists them: without stickers, as Telegram's media list has none. */
-const libraryMedia = (card: Card): Media[] => cardMedia(card).filter((m) => m.look !== 'sticker');
+/** An entry's photos and videos as the Photos page lists them: without stickers, view-once items, or expired disappearing entries. */
+const libraryMedia = (card: Card): Media[] => {
+  if (card.viewOnce) return [];
+  if (card.expiresAt && card.expiresAt <= Date.now()) return [];
+  return cardMedia(card).filter((m) => m.look !== 'sticker');
+};
 
 /**
  * When a photo was taken, to order it by: its day, and its moment. A photo that says when it was taken (`taken`,

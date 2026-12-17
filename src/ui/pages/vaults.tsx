@@ -6,7 +6,7 @@ import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { ARCHIVE_DONE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
+import { ARCHIVE_DONE_OPTIONS, AUTO_DELETE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isBuiltInVault, isDefaultVault, isReportsVault } from '../../domain/locks';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplayStyle } from '../../domain/lockedDisplay';
 import {
@@ -1037,6 +1037,44 @@ function ArchiveDoneField({ vault }: { vault: Vault }) {
   );
 }
 
+const autoDeleteLabel = (sec: number) => AUTO_DELETE_OPTIONS.find((o) => o.seconds === sec)?.label ?? `After ${formatDuration(sec)}`;
+
+/** Space-wide auto-delete timer for disappearing entries: admins set it; members see when it's on. */
+function AutoDeleteField({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const seconds = vault.chat?.autoDeleteSeconds ?? 0;
+  if (!isVaultAdmin(vault.role)) {
+    if (!seconds) return null;
+    return <p className="prose-note">New entries auto-delete after {autoDeleteLabel(seconds).toLowerCase()} (pinned entries are kept).</p>;
+  }
+  const set = (next: number) => {
+    const chat = parseVaultChatSettings({ ...vault.chat, autoDeleteSeconds: next });
+    if (chat !== undefined) {
+      void save(vault.id, { chat }, next ? `Auto-delete set to ${autoDeleteLabel(next)}` : 'Auto-delete turned off');
+    }
+  };
+  return (
+    <>
+      <label className="field-row">
+        <span className="field-row__label">Auto-delete messages</span>
+        <select aria-label="Auto-delete messages" value={seconds} onChange={(e) => set(Number(e.target.value))}>
+          {AUTO_DELETE_OPTIONS.map((o) => (
+            <option key={o.seconds} value={o.seconds}>
+              {o.label}
+            </option>
+          ))}
+          {seconds > 0 && !AUTO_DELETE_OPTIONS.some((o) => o.seconds === seconds) && (
+            <option value={seconds}>After {formatDuration(seconds)}</option>
+          )}
+        </select>
+      </label>
+      <p className="prose-note">
+        Automatically deletes unpinned entries after this time for everyone in this space.
+      </p>
+    </>
+  );
+}
+
 /** A shared space's description and room rules: admins set them, the others read them. */
 function RoomFields({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
@@ -1216,6 +1254,9 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
       </div>
       <div className="vault-gap">
         <ArchiveDoneField vault={vault} />
+      </div>
+      <div className="vault-gap">
+        <AutoDeleteField vault={vault} />
       </div>
       {((vault.members ?? 1) > 1 || !!vault.chat?.sharePlaces) && (
         <div className="vault-gap">

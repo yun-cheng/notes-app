@@ -5,6 +5,7 @@ import { SHOT_DAYS } from './reports';
 import { removeOldShots } from './reportsSpace';
 import { ALERT_STATE_RETENTION_MS } from './monitoringAlerts';
 import { pruneExpiredFeedCards } from './spaceFeeds';
+import { pruneExpiredDisappearingCards } from './disappearing';
 import { TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { utcDay } from './translate';
 
@@ -72,7 +73,10 @@ export async function removeExpired(db: Database, now: number): Promise<void> {
     db.prepare(`DELETE FROM feed_ai_counts WHERE day < ?`).bind(utcDay(now - TELEMETRY_RETENTION_DAYS * 86_400_000)),
     db.prepare(`DELETE FROM feed_card_ai WHERE card_id IN (SELECT id FROM cards WHERE deleted = 1)`),
     db.prepare(`DELETE FROM feed_feedback WHERE card_id IN (SELECT id FROM cards WHERE deleted = 1 AND updated_at < ?)`).bind(now - 30 * 86_400_000),
+    db.prepare(`DELETE FROM card_view_once WHERE card_id IN (SELECT id FROM cards WHERE deleted = 1)`),
+    db.prepare(`DELETE FROM folder_invite_links WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (expires_at IS NOT NULL AND expires_at < ?)`).bind(now - 30 * 86_400_000, now - 30 * 86_400_000),
   ]);
   await removeOldShots(db, now - SHOT_DAYS * 86_400_000, now);
   await pruneExpiredFeedCards(db, now);
+  await pruneExpiredDisappearingCards(db, now);
 }

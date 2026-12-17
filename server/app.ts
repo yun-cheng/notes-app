@@ -25,6 +25,9 @@ import { photoVisionRoutes } from './photoVision';
 import { commentRoutes } from './comments';
 import { memberRoutes } from './members';
 import { inviteLinkPublicRoutes, inviteLinkSessionRoutes } from './inviteLinks';
+import { folderInvitePublicRoutes, folderInviteSessionRoutes } from './folderInvites';
+import { gifRoutes } from './gifs';
+import { viewOnceRoutes } from './viewOnce';
 import { notionPublicRoutes, notionSessionRoutes } from './notion';
 import { googlePhotosPublicRoutes, googlePhotosSessionRoutes } from './googlePhotos';
 import { googleCalendarPublicRoutes, googleCalendarSessionRoutes } from './googleCalendar';
@@ -227,6 +230,7 @@ export function createApp({
   publicRoutes(app, googleFetch, now);
   callPublicRoutes(app, now, webFetch);
   inviteLinkPublicRoutes(app, now);
+  folderInvitePublicRoutes(app, now);
   pairingPublicRoutes(app, sendSessionCookie, now);
 
   // Everything registered after this requires a valid session.
@@ -288,6 +292,9 @@ export function createApp({
   transcribeRoutes(app, now);
   memberRoutes(app, now);
   inviteLinkSessionRoutes(app, now);
+  folderInviteSessionRoutes(app, now);
+  gifRoutes(app, webFetch);
+  viewOnceRoutes(app, now);
   notionSessionRoutes(app, googleFetch, now);
   googlePhotosSessionRoutes(app, googleFetch, now);
   googleCalendarSessionRoutes(app, googleFetch, now);

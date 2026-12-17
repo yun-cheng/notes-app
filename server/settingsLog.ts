@@ -36,7 +36,7 @@ export async function logSettings(db: Database, actor: Actor, at: number, entrie
   );
 }
 
-const CHAT_FIELDS = ['description', 'defaultLayout', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'archiveDoneDays', 'sharePlaces'] as const;
+const CHAT_FIELDS = ['description', 'defaultLayout', 'onlyAdminsPost', 'onlyAdminsPin', 'slowModeSeconds', 'autoDeleteSeconds', 'archiveDoneDays', 'sharePlaces'] as const;
 
 /**
  * What a change to a space changed, as `updateVault` left it: the space's own settings (its name, rules, AI access,
@@ -65,6 +65,7 @@ export function vaultChanges(userId: string, before: Vault, after: Vault): Entry
   out.push(mine('hidden', !!before.hidden, !!after.hidden));
   out.push(mine('notify', before.notify ?? null, after.notify ?? null));
   out.push(mine('pinned', !!before.pinned_at, !!after.pinned_at));
+  out.push(mine('archived', !!before.archived_at, !!after.archived_at));
   return out;
 }
 

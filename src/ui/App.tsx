@@ -35,6 +35,7 @@ import { useUndo } from './useUndo';
 import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
 import { useEntryRemindersWatcher } from '../state/entryReminders';
+import { useChatWaveWatchers } from '../state/chatWave';
 import { SpaceFocusLock } from './spaceFocusLock';
 
 const CallOverlay = lazy(() => import('./CallOverlay'));
@@ -71,6 +72,7 @@ const ReportPage = lazy(() => import('./pages/feedback').then((m) => ({ default:
 const AdminHealthPage = lazy(() => import('./pages/admin').then((m) => ({ default: m.AdminHealthPage })));
 const RemindersPage = lazy(() => import('./ScheduledDrawer').then((m) => ({ default: m.RemindersPage })));
 const JoinPage = lazy(() => import('./pages/join').then((m) => ({ default: m.JoinPage })));
+const JoinFolderPage = lazy(() => import('./pages/joinFolder').then((m) => ({ default: m.JoinFolderPage })));
 const CapturePage = lazy(() => import('./CapturePage').then((m) => ({ default: m.CapturePage })));
 
 function Sidebar({ onCommands }: { onCommands: () => void }) {
@@ -119,6 +121,7 @@ function Layout() {
   useCalendarAutoSync();
   useDriveAutoBackup();
   useEntryRemindersWatcher();
+  useChatWaveWatchers();
   useTabTitle();
   const toast = useToast();
   const { locks } = useServices();
@@ -342,6 +345,7 @@ function SignedInApp() {
             <Route path="vaults" element={<VaultsPage />} />
             <Route path="vault/:id" element={<VaultPage />} />
             <Route path="join/:token" element={<JoinPage />} />
+            <Route path="join-folder/:token" element={<JoinFolderPage />} />
             <Route path="vaults/new" element={<NewSpacePage />} />
             <Route path="vaults/hidden" element={<HiddenSpacePage />} />
             <Route path="vaults/spaces" element={<SpacesListPage />} />

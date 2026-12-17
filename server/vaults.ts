@@ -23,7 +23,7 @@ import { accountChange, logSettings, vaultChanges, type Actor } from './settings
 import type { ChatFolder } from '../src/domain/chatFolders';
 import type { NotifyMode } from '../src/domain/notifications';
 
-interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'locked_display' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'ai_temp_access' | 'ai_access_until' | 'cloud_translate' | 'photo_ocr' | 'notify' | 'chat' | 'pinned_at' | 'my_alias' | 'my_alias_id'> {
+interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'locked_display' | 'encryption' | 'members_need_pin' | 'withheld' | 'waiting' | 'ai_access_override' | 'ai_temp_access' | 'ai_access_until' | 'cloud_translate' | 'photo_ocr' | 'notify' | 'chat' | 'pinned_at' | 'archived_at' | 'my_alias' | 'my_alias_id'> {
   ai_access_override: AiAccess | null;
   ai_temp_access: TempAiAccess | null;
   ai_access_until: number | null;
@@ -36,6 +36,7 @@ interface VaultRow extends Omit<Vault, 'pin' | 'hidden' | 'locked_display' | 'en
   chat_settings: string | null;
   locked_display: string | null;
   pinned_at: number | null;
+  archived_at: number | null;
   my_alias: string | null;
   my_alias_id: string | null;
   waiting: number;
@@ -72,7 +73,7 @@ const COLUMNS = `v.id, v.name, v.owner_id,
   CASE WHEN v.encryption IS NOT NULL THEN 0 ELSE v.photo_ocr END AS photo_ocr,
   v.created_at, v.encryption, v.members_need_pin, v.chat_settings,
   ${ROLE_SQL('m')} AS role,
-  m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at, m.alias AS my_alias, m.alias_id AS my_alias_id,
+  m.encryption AS member_key, m.key_grant, m.notify, m.pinned_at, m.archived_at, m.alias AS my_alias, m.alias_id AS my_alias_id,
   CASE WHEN m.role = 'owner' THEN v.lock WHEN ${WITHHELD} THEN 'none' WHEN m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL THEN 'pin' ELSE 'none' END AS lock,
   ${['pin_salt', 'pin_hash', 'pin_iterations', 'hidden', 'locked_display'].map(mine).join(', ')},
   ${WITHHELD} AS withheld,
@@ -90,7 +91,7 @@ function encryptionFor(row: VaultRow): AnyEncryption | null {
 
 /** `now` (ms) decides whether the owner's timed AI session is still running: an ended one isn't sent. */
 function toVault(row: VaultRow, now: number): Vault {
-  const { pin_salt, pin_hash, pin_iterations, hidden, locked_display: rawLockedDisplay, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, my_alias, my_alias_id, members_need_pin, withheld, waiting, ai_temp_access, ai_access_until, cloud_translate, photo_ocr, ...rest } = row;
+  const { pin_salt, pin_hash, pin_iterations, hidden, locked_display: rawLockedDisplay, encryption: _e, member_key: _k, key_grant: _g, notify: rawNotify, chat_settings: rawChat, pinned_at, archived_at, my_alias, my_alias_id, members_need_pin, withheld, waiting, ai_temp_access, ai_access_until, cloud_translate, photo_ocr, ...rest } = row;
   // Someone the server sends nothing in it has nothing to lock, and nothing to hide.
   const encryption = encryptionFor(row);
   const pin = !encryption && pin_salt && pin_hash && pin_iterations ? { salt: pin_salt, hash: pin_hash, iterations: pin_iterations } : null;
@@ -114,6 +115,7 @@ function toVault(row: VaultRow, now: number): Vault {
     ...(notify ? { notify } : {}),
     ...(chat ? { chat } : {}),
     ...(pinned_at ? { pinned_at } : {}),
+    ...(archived_at ? { archived_at } : {}),
     ...(my_alias ? { my_alias } : {}),
     ...(my_alias_id ? { my_alias_id } : {}),
   };
@@ -225,6 +227,7 @@ export interface VaultInput {
   notify?: VaultNotify | null;
   chat?: VaultChatSettings | null;
   pinned_at?: number | null;
+  archived_at?: number | null;
 }
 
 const CLIENT_VAULT_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -278,8 +281,8 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
         photoOcr,
       ),
     db
-      .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at) VALUES (?, ?, 'owner', ?, ?)`)
-      .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null),
+      .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at, archived_at) VALUES (?, ?, 'owner', ?, ?, ?)`)
+      .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null, input.archived_at ?? null),
   ]);
   return (await getVault(db, userId, id))!;
 }
@@ -316,7 +319,7 @@ function grantKept(had: MemberKey | null, kept: Omit<MemberKey, 'grant'> | null,
  */
 async function updateOwnLock(db: Database, userId: string, current: Vault, update: VaultUpdate): Promise<UpdateResult> {
   const isAdmin = current.role === 'admin' && !current.withheld;
-  const { pin: newPin, hidden: newHidden, locked_display: newLockedDisplay, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, name: newName, chat: newChat, ...rest } = update;
+  const { pin: newPin, hidden: newHidden, locked_display: newLockedDisplay, encryption: newCopy, notify: newNotify, pinned_at: newPinnedAt, archived_at: newArchivedAt, name: newName, chat: newChat, ...rest } = update;
   if (Object.values(rest).some((v) => v !== undefined)) return { error: 'not_owner' };
   if (!isAdmin && (newName !== undefined || newChat !== undefined)) return { error: 'not_owner' };
   const sealedVault = !!current.encryption;
@@ -335,10 +338,11 @@ async function updateOwnLock(db: Database, userId: string, current: Vault, updat
   const copy = kept ? JSON.stringify({ kdf: kept.kdf, wrapped: kept.wrapped, public: kept.public }) : null;
   const notifyJson = newNotify === undefined ? (current.notify ? JSON.stringify(current.notify) : null) : newNotify ? JSON.stringify(newNotify) : null;
   const pinnedAt = newPinnedAt === undefined ? (current.pinned_at ?? null) : newPinnedAt;
+  const archivedAt = newArchivedAt === undefined ? (current.archived_at ?? null) : newArchivedAt;
   const stmts = [
     db
-      .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, key_grant = ?, notify = ?, pinned_at = ? WHERE vault_id = ? AND user_id = ?`)
-      .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, lockedDisplay, copy, grant, notifyJson, pinnedAt, current.id, userId),
+      .prepare(`UPDATE vault_members SET pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, key_grant = ?, notify = ?, pinned_at = ?, archived_at = ? WHERE vault_id = ? AND user_id = ?`)
+      .bind(pin?.salt ?? null, pin?.hash ?? null, pin?.iterations ?? null, hidden ? 1 : 0, lockedDisplay, copy, grant, notifyJson, pinnedAt, archivedAt, current.id, userId),
   ];
   const newlyRestricted = (hasLock && !current.pin && !had) || (hidden && !current.hidden);
   if (newlyRestricted) {
@@ -529,6 +533,9 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
     ...(update.pinned_at !== undefined
       ? [db.prepare(`UPDATE vault_members SET pinned_at = ? WHERE vault_id = ? AND user_id = ?`).bind(update.pinned_at, id, userId)]
       : []),
+    ...(update.archived_at !== undefined
+      ? [db.prepare(`UPDATE vault_members SET archived_at = ? WHERE vault_id = ? AND user_id = ?`).bind(update.archived_at, id, userId)]
+      : []),
   ];
   await db.batch([save, ...ending, ...copies, ...memberUpdates]);
   return { vault: (await getVault(db, userId, id, at))! };
@@ -653,6 +660,10 @@ function parseVaultBody(body: Record<string, unknown> | null, allowId = false): 
     if (body.pinned_at !== null && (typeof body.pinned_at !== 'number' || !Number.isFinite(body.pinned_at) || body.pinned_at <= 0)) return null;
     out.pinned_at = body.pinned_at === null ? null : Math.floor(body.pinned_at);
   }
+  if (body.archived_at !== undefined) {
+    if (body.archived_at !== null && (typeof body.archived_at !== 'number' || !Number.isFinite(body.archived_at) || body.archived_at <= 0)) return null;
+    out.archived_at = body.archived_at === null ? null : Math.floor(body.archived_at);
+  }
   return out;
 }
 
@@ -764,6 +775,7 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
         notify: input.notify,
         chat: input.chat,
         pinned_at: input.pinned_at,
+        archived_at: input.archived_at,
       },
       now(),
     );

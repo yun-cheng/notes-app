@@ -751,3 +751,58 @@ export interface PttCommentsSummaryResponse {
 }
 
 export type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile, PttComment };
+
+/** One GIF returned by `GET /api/gifs/trending` or `GET /api/gifs/search`. */
+export interface GifItem {
+  id: string;
+  title: string;
+  previewUrl: string;
+  url: string;
+  mime: string;
+  width: number;
+  height: number;
+}
+
+export interface GifSearchResponse {
+  configured: boolean;
+  provider: 'tenor' | 'giphy' | 'klipy' | null;
+  next: string | null;
+  items: GifItem[];
+}
+
+export interface ViewOnceRecord {
+  viewedAt: number | null;
+  viewedByOther: boolean;
+}
+
+export interface ViewOnceResponse {
+  viewed: Record<string, ViewOnceRecord>;
+}
+
+/** Shareable bundle invite link for a folder of Spaces (`folder_invite_links`). */
+export interface FolderInviteLink {
+  token: string;
+  name: string;
+  vaultIds: string[];
+  role: 'editor' | 'viewer';
+  createdAt: number;
+  expiresAt: number | null;
+  maxUses: number | null;
+  uses: number;
+}
+
+export interface FolderInvitePreview {
+  name: string;
+  inviterName: string;
+  role: 'editor' | 'viewer';
+  spaces: { id: string; name: string; membersCount: number }[];
+  expiresAt: number | null;
+  remainingUses: number | null;
+}
+
+export interface JoinFolderResult {
+  folder: ChatFolder;
+  joinedVaultIds: string[];
+  alreadyMemberVaultIds: string[];
+  skippedVaultIds: string[];
+}

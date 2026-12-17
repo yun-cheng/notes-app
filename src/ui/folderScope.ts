@@ -62,7 +62,7 @@ export function useFolderScope(): { folder: FolderTab; ids: readonly string[] } 
   return useCardsSelect(
     (v) => {
       if (id === BUILTIN_ALL) return null;
-      const shown = v.vaults.filter((vault) => !(vault.hidden && v.locked.has(vault.id)));
+      const shown = v.vaults.filter((vault) => !vault.archived_at && !(vault.hidden && v.locked.has(vault.id)));
       const folder = folderTabs(shown, v.chatFolders).find((t) => t.id === id);
       if (!folder || folder.id === BUILTIN_ALL) return null;
       return { folder, ids: filterVaultsByFolder(shown, folder.id, v.chatFolders).map((vault) => vault.id) };

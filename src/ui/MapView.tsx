@@ -141,6 +141,7 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibre | null>(null);
   const meMarker = useRef<Marker | null>(null);
+  const liveMarkers = useRef<Map<string, Marker>>(new Map());
   const hoverMarkers = useRef<{ marker: Marker; el: HTMLElement }[]>([]);
   const latest = useRef({ points, thumb, onView, onOpen, onProblem, initial, ringed, pins, you });
   latest.current = { points, thumb, onView, onOpen, onProblem, initial, ringed, pins, you };
@@ -404,6 +405,8 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       markers.current.clear();
       meMarker.current?.remove();
       meMarker.current = null;
+      for (const m of liveMarkers.current.values()) m.remove();
+      liveMarkers.current.clear();
       for (const { marker } of hoverMarkers.current) marker.remove();
       hoverMarkers.current = [];
       beforeSnapshot.delete(redraw);
@@ -475,6 +478,39 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       meMarker.current.setLngLat([you.lng, you.lat]);
     }
   }, [you]);
+
+  // Active live-location shares rendered as pulsing green markers on the map.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const livePts = points.filter((p) => p.live);
+    const keep = new Set(livePts.map((p) => p.id));
+    for (const [id, marker] of liveMarkers.current.entries()) {
+      if (!keep.has(id)) {
+        marker.remove();
+        liveMarkers.current.delete(id);
+      }
+    }
+    for (const p of livePts) {
+      const existing = liveMarkers.current.get(p.id);
+      if (existing) {
+        existing.setLngLat([p.lng, p.lat]);
+      } else {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'map-live-pin';
+        el.setAttribute('aria-label', `${p.card.author?.name || 'Live'} location`);
+        el.title = `${p.card.author?.name || 'Live'} · Live location`;
+        el.onclick = (e) => {
+          e.stopPropagation();
+          const fresh = latest.current.points.find((pt) => pt.id === p.id) ?? p;
+          latest.current.onOpen(fresh);
+        };
+        const marker = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat([p.lng, p.lat]).addTo(map);
+        liveMarkers.current.set(p.id, marker);
+      }
+    }
+  }, [points]);
 
   /** Highlights the hovered entry/photo on the map: rings matching pin(s) if unclustered and pops a pulsing photo preview (or entry beacon) when clustered or Pins are off. */
   const ring = () => {

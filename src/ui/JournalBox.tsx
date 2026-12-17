@@ -13,7 +13,7 @@ import { readSticker } from '../domain/stickerFile';
 import type { PickedSticker } from './StickerPicker';
 
 const StickerPicker = lazy(() => import('./StickerPicker').then((m) => ({ default: m.StickerPicker })));
-import { formatDuration, slowSecondsFor } from '../domain/chatSettings';
+import { DISAPPEAR_OPTIONS, formatDuration, LIVE_LOCATION_OPTIONS, slowSecondsFor } from '../domain/chatSettings';
 import { mentionHandle, MENTION_TOKEN } from '../domain/aliases';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../domain/entry';
@@ -28,14 +28,16 @@ import { trackEvent } from '../state/telemetry';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { cardPayloadTitle, formatReminderTime } from '../domain/entryReminders';
 import { EMPTY_DOC, type CardLocation, type CardPayload, type CardReply, type JSONNode, type NoteCard, type TodoCard } from '../domain/types';
-import type { EntryReminderScope } from '../sync/protocol';
+import type { EntryReminderScope, GifItem } from '../sync/protocol';
+import { fetchGifBlob } from '../sync/http';
+import { startLiveLocationTracking } from '../state/chatWave';
 import { addScheduledCard, setEntryReminder } from '../state/entryReminders';
 import { ReminderDialog } from './ReminderPicker';
 import { authorForVault } from './spaceMembers';
 import { useAuthor } from './useSaveEntry';
 import { getCurrentLocation, warmPlace } from './location';
 import { ANDROID_LOCATION_NOTE, isAndroidBrowser } from '../photos/raw';
-import { MediaSendSheet, type StagedMediaSendItem } from './MediaSendSheet';
+import { MediaSendSheet, type MediaSendOptions, type StagedMediaSendItem } from './MediaSendSheet';
 import { PlacePicker } from './PlacePicker';
 import { usePlaceName } from './placeNames';
 import { useCards, useServices, useToday } from '../state/CardsContext';
@@ -131,6 +133,13 @@ export function normalizeReplyQuote(quote?: string): string | undefined {
 /** What an entry keeps of the one it replies to. */
 export function replyOf(target: ReplyTarget): CardReply {
   const { card } = target;
+  if (card.viewOnce) {
+    return {
+      id: card.id,
+      ...(card.author?.name ? { authorName: card.author.name } : {}),
+      preview: 'View-once message',
+    };
+  }
   const quote = normalizeReplyQuote(target.quote);
   return {
     id: card.id,
@@ -167,7 +176,7 @@ export function JournalBox({
   typingVaultId?: string | null;
   telegramTypingVaultId?: string | null;
 }) {
-  const { index, vaults, accountId, locked, drafts, sharedInto, photos } = useCards();
+  const { index, vaults, accountId, locked, drafts, sharedInto, photos, repo, engine } = useCards();
   const { keyring } = useServices();
   const author = useAuthor();
   const today = useToday();
@@ -206,11 +215,14 @@ export function JournalBox({
     createdAt: replyTo?.card.createdAt ?? 0,
     fallback: replyTo ? (replyTo.quote || displayTitle(replyTo.card)) : '',
   });
-  const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; waiting?: boolean } | null>(null);
+  const [stagedMedia, setStagedMedia] = useState<{ files: File[]; caption: string; items?: StagedMediaSendItem[]; opts?: MediaSendOptions; waiting?: boolean } | null>(null);
   const [sendProgress, setSendProgress] = useState<{ done: number; total: number } | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [stickersOpen, setStickersOpen] = useState(false);
-  const [sendMenuMode, setSendMenuMode] = useState<'choices' | 'schedule' | 'remind' | null>(null);
+  const [sendMenuMode, setSendMenuMode] = useState<'choices' | 'schedule' | 'remind' | 'disappear' | null>(null);
+  const [disappearSec, setDisappearSec] = useState(0);
+  const [viewOnce, setViewOnce] = useState(false);
+  const [liveLocMenuOpen, setLiveLocMenuOpen] = useState(false);
   const [location, setLocation] = useState<CardLocation | null>(null);
   // Where it's written, picked on a map instead of where the device is (`PlacePicker`).
   const [placing, setPlacing] = useState(false);
@@ -220,6 +232,7 @@ export function JournalBox({
   const [nowSec, setNowSec] = useState(() => Date.now());
   const plusRef = useRef<HTMLDivElement>(null);
   const sendMenuRef = useRef<HTMLDivElement>(null);
+  const disappearMenuRef = useRef<HTMLDivElement>(null);
   const longPressRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -271,13 +284,16 @@ export function JournalBox({
   }, [plusOpen]);
 
   useEffect(() => {
-    if (sendMenuMode !== 'choices') return;
-    // Move keyboard focus into the choice menu so pressing Enter selects "Schedule message…" instead of re-opening it.
+    if (sendMenuMode !== 'choices' && sendMenuMode !== 'disappear') return;
+    // Move keyboard focus into the active menu so pressing Enter selects the first item cleanly.
     requestAnimationFrame(() => {
-      sendMenuRef.current?.querySelector<HTMLButtonElement>('.composer__send-menu button')?.focus();
+      const container = sendMenuMode === 'disappear' ? disappearMenuRef.current : sendMenuRef.current;
+      container?.querySelector<HTMLButtonElement>('button')?.focus();
     });
     const onDown = (e: PointerEvent) => {
-      if (sendMenuRef.current && !sendMenuRef.current.contains(e.target as Node)) setSendMenuMode(null);
+      const target = e.target as Node;
+      if (sendMenuRef.current?.contains(target) || disappearMenuRef.current?.contains(target)) return;
+      setSendMenuMode(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -300,8 +316,8 @@ export function JournalBox({
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
   const scheduleVault = photoVault ? vaults.find((v) => v.id === photoVault) : undefined;
   const canRemindEveryoneHere = !!scheduleVault && (scheduleVault.members ?? 1) > 1 && scheduleVault.role !== 'viewer';
-  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview });
-  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview };
+  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview, disappearSec, viewOnce });
+  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview, disappearSec, viewOnce };
 
   // Throttled typing indicator in shared spaces and linked Telegram chats: fires at most once per 3.5s while typing, and clears on send/blur/idle.
   const typingRef = useRef<{ vaultId: string | null; mode: 'shared' | 'telegram' | null; active: boolean; lastSent: number; timer: number | undefined }>({
@@ -398,6 +414,8 @@ export function JournalBox({
     editorRef.current?.commands.setContent(start, { emitUpdate: false });
     setDraftPreview(null);
     setLocation(null);
+    setDisappearSec(0);
+    setViewOnce(false);
     clearReply?.();
     latest.current.onSent?.();
     drafts.set('journal', draftKey, null);
@@ -472,6 +490,7 @@ export function JournalBox({
   const submit = async (
     skipOutgoingTranslate = false,
     afterSaveReminder?: { at: number; scope: EntryReminderScope },
+    extraOpts?: { silent?: boolean },
   ) => {
     const editor = editorRef.current;
     if (!editor || submittingRef.current || latest.current.saving || latest.current.translatingDraft) return;
@@ -518,7 +537,7 @@ export function JournalBox({
           ? latest.current.draftPreview
           : null;
 
-      if (!skipOutgoingTranslate && st?.sendEnabled && !f.template) {
+      if (!skipOutgoingTranslate && st?.sendEnabled && !f.template && !latest.current.viewOnce) {
         const pieces = extractEntriesPieces(entries);
         if (hasTranslatableText(pieces)) {
           let translatedPieces: string[] | null = previewHit ? previewHit.pieces : null;
@@ -546,7 +565,7 @@ export function JournalBox({
                   : res.kind === 'unavailable'
                     ? 'Encrypted spaces translate on-device only (supported in Chrome).'
                     : "Couldn't translate before sending.";
-              toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true, afterSaveReminder) } });
+              toast(msg, { action: { label: 'Send as written', run: () => void submitRef.current(true, afterSaveReminder, extraOpts) } });
               return;
             }
           }
@@ -579,7 +598,16 @@ export function JournalBox({
       }
 
       setSaving(true);
-      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
+      const disp = latest.current.disappearSec;
+      const isViewOnce = latest.current.viewOnce;
+      const result = await saveEntries(entries, {
+        ...journalDefaults(f, day),
+        location: loc ?? undefined,
+        replyTo: target ? replyOf(target) : undefined,
+        ...(extraOpts?.silent ? { silent: true } : {}),
+        ...(disp > 0 ? { expiresAt: Date.now() + disp * 1000 } : {}),
+        ...(isViewOnce ? { viewOnce: true } : {}),
+      });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
         if (afterSaveReminder && result.ids[0]) {
@@ -880,7 +908,127 @@ export function JournalBox({
     }
   };
 
-  const sendStagedMedia = async (items: StagedMediaSendItem[]) => {
+  const sendGif = async (gif: GifItem): Promise<boolean> => {
+    if (latest.current.saving) return false;
+    if (latest.current.slowRemaining > 0) {
+      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
+      return false;
+    }
+    const { filter: f, today: day, photoVault: vault, replyTo: target, onClearReply: clearReply } = latest.current;
+    if (!vault) return false;
+    if (locked.has(vault)) {
+      setUnlock(vault);
+      setStickersOpen(false);
+      return false;
+    }
+    setSaving(true);
+    try {
+      const { blob, mime } = await fetchGifBlob(gif.url);
+      const isVideo = mime.startsWith('video/');
+      const ext = isVideo ? 'mp4' : mime.includes('webp') ? 'webp' : 'gif';
+      const file = new File([blob], `gif.${ext}`, { type: mime });
+      const added = await photos.addBlock(isVideo ? 'video' : 'photo', file, vault);
+      const node: JSONNode = { ...added.node, attrs: { ...added.node.attrs, look: 'gif' } };
+      const entry: Entry = {
+        kind: 'note',
+        title: '',
+        content: { type: 'doc', content: [node] },
+        tags: [],
+        due: null,
+        media: isVideo ? 'video' : 'photo',
+        diary: false,
+      };
+      const disp = latest.current.disappearSec;
+      const result = await saveEntries([entry], {
+        ...journalDefaults(f, day),
+        replyTo: target ? replyOf(target) : undefined,
+        ...(disp > 0 ? { expiresAt: Date.now() + disp * 1000 } : {}),
+      });
+      setUnlock(result.saved ? null : (result.unlock ?? null));
+      if (result.saved) {
+        setStickersOpen(false);
+        setDisappearSec(0);
+        clearReply?.();
+        latest.current.onSent?.();
+        if (latest.current.slowSeconds > 0) {
+          const t = Date.now();
+          setNowSec(t);
+          setSlowUntil(t + latest.current.slowSeconds * 1000);
+        }
+        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        if (result.action) said('GIF sent', result.action);
+        void photos.upload();
+        return true;
+      }
+      return false;
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Couldn’t send that GIF.');
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const shareLiveLocation = async (minutes: number) => {
+    if (latest.current.saving || locating) return;
+    if (latest.current.slowRemaining > 0) {
+      toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
+      return;
+    }
+    const { filter: f, today: day, photoVault: vault, replyTo: target, onClearReply: clearReply } = latest.current;
+    if (!vault) return;
+    if (locked.has(vault)) {
+      setUnlock(vault);
+      return;
+    }
+    setLocating(true);
+    try {
+      const initial = await getCurrentLocation();
+      const now = Date.now();
+      const expiresAt = now + minutes * 60_000;
+      const entry: Entry = {
+        kind: 'note',
+        title: 'Live location',
+        content: EMPTY_DOC,
+        tags: [],
+        due: null,
+        diary: false,
+      };
+      const result = await saveEntries([entry], {
+        ...journalDefaults(f, day),
+        location: initial,
+        liveLocation: { active: true, expiresAt, updatedAt: now },
+        replyTo: target ? replyOf(target) : undefined,
+      });
+      if (result.saved && result.ids[0]) {
+        startLiveLocationTracking({
+          cardId: result.ids[0],
+          vaultId: vault,
+          expiresAt,
+          initialLocation: initial,
+          updateCard: async (cardId, nextLoc, nextLive) => {
+            await repo.update(cardId, { location: nextLoc, liveLocation: nextLive });
+            void engine.sync();
+          },
+        });
+        clearReply?.();
+        latest.current.onSent?.();
+        if (latest.current.slowSeconds > 0) {
+          const t = Date.now();
+          setNowSec(t);
+          setSlowUntil(t + latest.current.slowSeconds * 1000);
+        }
+        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        toast(`Sharing live location for ${formatDuration(minutes * 60)}`);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not get your current location.');
+    } finally {
+      setLocating(false);
+    }
+  };
+
+  const sendStagedMedia = async (items: StagedMediaSendItem[], opts?: MediaSendOptions) => {
     if (!items.length || latest.current.saving) return;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
@@ -889,8 +1037,8 @@ export function JournalBox({
     const { filter: f, today: day, photoVault: vault, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
     if (!vault) return;
     if (locked.has(vault)) {
-      // Kept, captions and all, until it's unlocked.
-      setStagedMedia((was) => was && { ...was, items, waiting: true });
+      // Kept, captions and options, until it's unlocked.
+      setStagedMedia((was) => was && { ...was, items, opts, waiting: true });
       setUnlock(vault);
       return;
     }
@@ -932,11 +1080,19 @@ export function JournalBox({
         setSendProgress({ done: i + 1, total: items.length });
       }
       if (!entries.length) return;
-      const result = await saveEntries(entries, { ...journalDefaults(f, day), location: loc ?? undefined, replyTo: target ? replyOf(target) : undefined });
+      const dispSec = opts?.disappearSeconds ?? 0;
+      const result = await saveEntries(entries, {
+        ...journalDefaults(f, day),
+        location: loc ?? undefined,
+        replyTo: target ? replyOf(target) : undefined,
+        ...(opts?.silent ? { silent: true } : {}),
+        ...(opts?.viewOnce ? { viewOnce: true } : {}),
+        ...(dispSec > 0 ? { expiresAt: Date.now() + dispSec * 1000 } : {}),
+      });
       setUnlock(result.saved ? null : (result.unlock ?? null));
       if (result.saved) {
-        // Any that couldn't be added stay in the sheet, captions and all, to try again or take out.
-        setStagedMedia(failed.length ? { files: [], caption: '', items: failed } : null);
+        // Any that couldn't be added stay in the sheet, captions and options intact, to try again or take out.
+        setStagedMedia(failed.length ? { files: [], caption: '', items: failed, opts } : null);
         sent(f, clearReply);
         const label =
           photoCount === result.saved
@@ -1146,7 +1302,7 @@ export function JournalBox({
 
   const empty = (!editor || entriesFromDoc(editor.getJSON() as JSONNode, today).length === 0) && !location;
   useEffect(() => {
-    if (empty) setSendMenuMode(null);
+    if (empty) setSendMenuMode((m) => (m === 'disappear' ? m : null));
   }, [empty]);
   const todo = !!editor?.isActive('taskList');
   return (
@@ -1170,19 +1326,43 @@ export function JournalBox({
           </button>
         </div>
       )}
-      {(locating || location) && (
+      {(locating || location || disappearSec > 0 || viewOnce) && (
         <div className="composer__chips">
-          <span className="location-chip">
-            <button type="button" className="location-chip__edit" title="Change where it's written" disabled={locating} onClick={() => setPlacing(true)}>
-              <Icon name="location" size={14} />
-              <span>{locating ? 'Getting location…' : (location!.label?.trim() || placeName || formatLocation(location!))}</span>
-            </button>
-            {location && !locating && (
-              <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => setLocation(null)}>
+          {(locating || location) && (
+            <span className="location-chip">
+              <button type="button" className="location-chip__edit" title="Change where it's written" disabled={locating} onClick={() => setPlacing(true)}>
+                <Icon name="location" size={14} />
+                <span>{locating ? 'Getting location…' : (location!.label?.trim() || placeName || formatLocation(location!))}</span>
+              </button>
+              {location && !locating && (
+                <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => setLocation(null)}>
+                  <Icon name="close" size={12} />
+                </button>
+              )}
+            </span>
+          )}
+          {disappearSec > 0 && (
+            <span className="location-chip composer__chip--ephemeral">
+              <button type="button" className="location-chip__edit" onClick={() => setSendMenuMode('disappear')}>
+                <Icon name="hourglass" size={13} />
+                <span>Disappears in {formatDuration(disappearSec)}</span>
+              </button>
+              <button type="button" className="location-chip__clear" aria-label="Turn off disappearing timer" onClick={() => setDisappearSec(0)}>
                 <Icon name="close" size={12} />
               </button>
-            )}
-          </span>
+            </span>
+          )}
+          {viewOnce && (
+            <span className="location-chip composer__chip--ephemeral">
+              <span className="location-chip__edit">
+                <Icon name="eye" size={13} />
+                <span>View once</span>
+              </span>
+              <button type="button" className="location-chip__clear" aria-label="Turn off view once" onClick={() => setViewOnce(false)}>
+                <Icon name="close" size={12} />
+              </button>
+            </span>
+          )}
         </div>
       )}
       {placing && <PlacePicker initial={location} onSave={setLocation} onClose={() => setPlacing(false)} />}
@@ -1192,6 +1372,7 @@ export function JournalBox({
           initialItems={stagedMedia.items}
           initialFiles={stagedMedia.files}
           initialCaption={stagedMedia.caption}
+          initialOptions={stagedMedia.opts ?? { viewOnce, disappearSeconds: disappearSec }}
           sending={saving}
           progress={sendProgress}
           onSend={sendStagedMedia}
@@ -1292,6 +1473,7 @@ export function JournalBox({
             vaultId={photoVault}
             busy={saving}
             onSend={sendSticker}
+            onSendGif={sendGif}
             onPickEmoji={(emoji) => editor?.chain().focus().insertContent(emoji).run()}
             onClose={() => setStickersOpen(false)}
           />
@@ -1387,6 +1569,67 @@ export function JournalBox({
                   <Icon name="map" size={18} />
                   <span>Choose on map</span>
                 </button>
+                {!filter.template && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer__menu-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => setLiveLocMenuOpen((o) => !o)}
+                    >
+                      <Icon name="locate" size={18} />
+                      <span>Share live location…</span>
+                    </button>
+                    {liveLocMenuOpen && (
+                      <div className="composer__submenu">
+                        {LIVE_LOCATION_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.minutes}
+                            type="button"
+                            className="composer__menu-item composer__menu-item--sub"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setLiveLocMenuOpen(false);
+                              setPlusOpen(false);
+                              void shareLiveLocation(opt.minutes);
+                            }}
+                          >
+                            <span>For {opt.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={viewOnce}
+                      className="composer__menu-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setPlusOpen(false);
+                        setViewOnce((v) => !v);
+                      }}
+                    >
+                      <Icon name="eye" size={18} />
+                      <span>View once</span>
+                      {viewOnce && <Icon name="check" size={16} />}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="composer__menu-item"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setPlusOpen(false);
+                        setSendMenuMode('disappear');
+                      }}
+                    >
+                      <Icon name="hourglass" size={18} />
+                      <span>{disappearSec > 0 ? `Disappears in ${formatDuration(disappearSec)}` : 'Disappearing timer…'}</span>
+                    </button>
+                  </>
+                )}
                 {!empty && !filter.template && (
                   <>
                     <button
@@ -1520,8 +1763,19 @@ export function JournalBox({
               <Icon name={filter.reminder ? 'clock' : 'send'} size={20} />
             </button>
             {sendMenuMode === 'choices' && !filter.template && (
-              <div className="composer__send-menu" role="dialog" aria-label="Schedule or set reminder">
+              <div className="composer__send-menu" role="dialog" aria-label="Send options">
                 <div className="style-menu__group">
+                  <button
+                    type="button"
+                    className="composer__menu-item"
+                    onClick={() => {
+                      setSendMenuMode(null);
+                      void submit(false, undefined, { silent: true });
+                    }}
+                  >
+                    <Icon name="bellOff" size={16} />
+                    <span>Send without sound</span>
+                  </button>
                   <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('schedule')}>
                     <Icon name="clock" size={16} />
                     <span>Schedule message…</span>
@@ -1529,6 +1783,21 @@ export function JournalBox({
                   <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('remind')}>
                     <Icon name="bell" size={16} />
                     <span>Send &amp; set reminder…</span>
+                  </button>
+                  <button type="button" className="composer__menu-item" onClick={() => setSendMenuMode('disappear')}>
+                    <Icon name="hourglass" size={16} />
+                    <span>{disappearSec > 0 ? `Disappears in ${formatDuration(disappearSec)}` : 'Disappearing timer…'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="composer__menu-item"
+                    onClick={() => {
+                      setViewOnce((v) => !v);
+                      setSendMenuMode(null);
+                    }}
+                  >
+                    <Icon name="eye" size={16} />
+                    <span>{viewOnce ? 'Disable view once' : 'View once'}</span>
                   </button>
                 </div>
               </div>
@@ -1556,6 +1825,27 @@ export function JournalBox({
                 }}
               />
             )}
+          </div>
+        )}
+        {sendMenuMode === 'disappear' && !filter.template && (
+          <div ref={disappearMenuRef} className="composer__send-menu composer__send-menu--floating" role="dialog" aria-label="Disappearing timer">
+            <div className="style-menu__group">
+              {DISAPPEAR_OPTIONS.map((opt) => (
+                <button
+                  key={opt.seconds}
+                  type="button"
+                  className="composer__menu-item"
+                  onClick={() => {
+                    setDisappearSec(opt.seconds);
+                    setSendMenuMode(null);
+                  }}
+                >
+                  <Icon name="hourglass" size={15} />
+                  <span>{opt.label}</span>
+                  {disappearSec === opt.seconds && <Icon name="check" size={15} />}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {photoInput.input}

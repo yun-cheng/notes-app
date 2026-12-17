@@ -447,6 +447,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       'v.encryption IS NULL',
       'v.cloud_translate = 1',
       'c.deleted = 0',
+      `(CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)`,
       `(c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))`,
     ];
     const args: unknown[] = [userId, userId, userId];
@@ -512,12 +513,19 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const hasCard = allows(await cardAccess(c.env.DB, userId, cardId), 'read');
     if (hasCard) {
       const cardVault = await c.env.DB.prepare(
-        `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
+        `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate, c.payload FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
       )
         .bind(cardId)
-        .first<{ encrypted: number; cloud_translate: number }>();
+        .first<{ encrypted: number; cloud_translate: number; payload: string }>();
       if (cardVault?.encrypted) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
       if (cardVault && cardVault.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
+      if (cardVault && !cardVault.payload.startsWith('e1:')) {
+        try {
+          if (parsePayload(cardVault.payload).viewOnce) return c.json({ error: 'View-once entries aren’t sent to the server for translation' }, 403);
+        } catch {
+          // Ignore unparseable payload.
+        }
+      }
     } else if (vaultId) {
       const vaultRow = await c.env.DB.prepare(
         `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
@@ -647,7 +655,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const placeholders = valid.map(() => '?').join(',');
     const [cardRowsRes, vaultRow] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate,
+        `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate, c.payload,
                 (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
                  OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH})) AS readable
          FROM cards c
@@ -655,7 +663,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
          WHERE c.id IN (${placeholders})`,
       )
         .bind(userId, userId, userId, ...valid.map((item) => item.cardId))
-        .all<{ id: string; encrypted: number; cloud_translate: number; readable: number }>(),
+        .all<{ id: string; encrypted: number; cloud_translate: number; payload: string; readable: number }>(),
       vaultId
         ? c.env.DB.prepare(
             `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
@@ -667,7 +675,19 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
             .first<{ encrypted: number; cloud_translate: number }>()
         : Promise.resolve(null),
     ]);
-    const cardById = new Map(cardRowsRes.results.map((r) => [r.id, { encrypted: r.encrypted !== 0, cloudTranslate: r.cloud_translate !== 0, readable: r.readable !== 0 }]));
+    const cardById = new Map(
+      cardRowsRes.results.map((r) => {
+        let isViewOnce = false;
+        if (!r.payload.startsWith('e1:')) {
+          try {
+            isViewOnce = !!parsePayload(r.payload).viewOnce;
+          } catch {
+            // Ignore.
+          }
+        }
+        return [r.id, { encrypted: r.encrypted !== 0, cloudTranslate: r.cloud_translate !== 0, readable: r.readable !== 0, viewOnce: isViewOnce }];
+      }),
+    );
     const vaultAllowsUnsynced = !!vaultRow && vaultRow.encrypted === 0 && vaultRow.cloud_translate !== 0;
     const allowed: BatchTranslateInput[] = [];
     let anyEncrypted = !!vaultRow && vaultRow.encrypted !== 0;
@@ -675,7 +695,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     for (const item of valid) {
       const row = cardById.get(item.cardId);
       if (row) {
-        if (!row.readable) continue;
+        if (!row.readable || row.viewOnce) continue;
         if (row.encrypted) anyEncrypted = true;
         else if (!row.cloudTranslate) anyTranslateOff = true;
         else allowed.push(item);
@@ -851,6 +871,7 @@ export async function autoTranslateIncomingCards(
     let card: ReturnType<typeof parsePayload>;
     try {
       card = parsePayload(w.record.payload);
+      if (card.viewOnce) continue;
       pieces = extractCardTranslationPieces({
         ...card,
         id: w.record.id,

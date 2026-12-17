@@ -19,6 +19,7 @@ export interface VaultChanges {
   notify?: VaultNotify | null;
   chat?: VaultChatSettings | null;
   pinned_at?: number | null;
+  archived_at?: number | null;
 }
 
 export type PendingVaultOp =
@@ -81,6 +82,9 @@ export function newLocalVault(id: string, ownerId: string, changes: VaultChanges
     photo_ocr: !encryption && changes.photo_ocr !== false,
     members_need_pin: !!(pin && !encryption && changes.members_need_pin),
     ...(changes.chat ? { chat: changes.chat } : {}),
+    ...(changes.notify ? { notify: changes.notify } : {}),
+    ...(changes.pinned_at ? { pinned_at: changes.pinned_at } : {}),
+    ...(changes.archived_at ? { archived_at: changes.archived_at } : {}),
   };
 }
 
@@ -105,6 +109,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   const notify = changes.notify === undefined ? vault.notify : changes.notify;
   const chat = isAdmin && changes.chat !== undefined ? changes.chat : vault.chat;
   const pinned_at = changes.pinned_at === undefined ? vault.pinned_at : changes.pinned_at;
+  const archived_at = changes.archived_at === undefined ? vault.archived_at : changes.archived_at;
   const name = isAdmin && changes.name !== undefined ? changes.name.trim() || vault.name : vault.name;
   const applyLd = (base: Vault): Vault => {
     if (normalizedLd) return { ...base, locked_display: normalizedLd };
@@ -114,7 +119,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
   };
   if (!isOwner) {
     const withheld = encryption && 'member' in encryption && encryption.member === null ? true : vault.withheld;
-    return applyLd({ ...vault, name, lock: hasLock ? 'pin' : 'none', pin, hidden, encryption, withheld, notify, chat, pinned_at });
+    return applyLd({ ...vault, name, lock: hasLock ? 'pin' : 'none', pin, hidden, encryption, withheld, notify, chat, pinned_at, archived_at });
   }
   const membersNeedPin =
     changes.members_need_pin === undefined ? (pin && !hasActiveEncryption ? vault.members_need_pin : false) : !!(pin && !hasActiveEncryption && changes.members_need_pin);
@@ -150,6 +155,7 @@ export function applyVaultChanges(vault: Vault, changes: VaultChanges, defaultAi
     notify,
     chat,
     pinned_at,
+    archived_at,
   });
 }
 

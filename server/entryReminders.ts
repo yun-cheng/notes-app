@@ -114,6 +114,7 @@ function titleFromPayload(payload: string): string {
   if (!payload || payload.startsWith('e1:')) return '';
   try {
     const parsed = parsePayload(payload);
+    if (parsed.viewOnce) return 'View-once message';
     const t = cardPayloadTitle(parsed);
     return (t || '').replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS);
   } catch {

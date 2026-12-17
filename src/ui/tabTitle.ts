@@ -17,8 +17,11 @@ export function useTabTitle() {
   const [params] = useSearchParams();
   const spaceId = params.get('vault');
   const unread = useCardsSelect((v) => {
+    const archivedIds = new Set(v.vaults.filter((x) => !!x.archived_at).map((x) => x.id));
     let n = 0;
-    for (const count of unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen }).values()) n += count;
+    for (const [vid, count] of unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen }).entries()) {
+      if (!archivedIds.has(vid)) n += count;
+    }
     return n;
   });
   const name = useCardsSelect((v) => {

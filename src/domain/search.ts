@@ -55,27 +55,31 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
   });
   const texts = new Map<string, string>();
   const visions = new Map<string, string>();
+  const now = Date.now();
   engine.addAll(
-    index.live.map((card) => {
-      // Words on the pages behind a card's front are found too, plus any recognized photo descriptions/labels/OCR.
-      const text = [cardText(index, card), pagesText(index, card)].filter(Boolean).join(' ');
-      const visionText = vision ? cardVisionText(card, vision) : '';
-      const feedText =
-        card.type !== 'tag' && card.feed
-          ? [card.feed.author, card.feed.source, feedPlatformLabel(card.feed.platform)].filter(Boolean).join(' ')
-          : '';
-      texts.set(card.id, text);
-      if (visionText) visions.set(card.id, visionText);
-      return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' '), feed: feedText, vision: visionText };
-    }),
+    index.live
+      .filter((card) => !card.viewOnce && !(card.expiresAt && card.expiresAt <= now))
+      .map((card) => {
+        // Words on the pages behind a card's front are found too, plus any recognized photo descriptions/labels/OCR.
+        const text = [cardText(index, card), pagesText(index, card)].filter(Boolean).join(' ');
+        const visionText = vision ? cardVisionText(card, vision) : '';
+        const feedText =
+          card.type !== 'tag' && card.feed
+            ? [card.feed.author, card.feed.source, feedPlatformLabel(card.feed.platform)].filter(Boolean).join(' ')
+            : '';
+        texts.set(card.id, text);
+        if (visionText) visions.set(card.id, visionText);
+        return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' '), feed: feedText, vision: visionText };
+      }),
   );
 
   return {
     search(query, { photos = true } = {}) {
       if (!query.trim()) return [];
+      const searchNow = Date.now();
       return engine.search(query, photos ? {} : { fields: ['title', 'text', 'tags', 'feed'] }).flatMap((r) => {
         const card = index.byId.get(String(r.id));
-        if (!card) return [];
+        if (!card || card.viewOnce || (card.expiresAt && card.expiresAt <= searchNow)) return [];
         const body = texts.get(card.id) ?? '';
         const vis = visions.get(card.id) ?? '';
         const matchedVision = !!vis && Object.values(r.match).some((fields) => fields.includes('vision')) && !Object.values(r.match).some((fields) => fields.includes('text'));

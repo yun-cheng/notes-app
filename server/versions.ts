@@ -40,6 +40,8 @@ export interface Written {
   previous?: CardRecord;
   /** The write replaced a version this device hadn't seen, so it must not be folded into it. */
   conflict: boolean;
+  /** True when the sender requested "Send without sound" (needed for E2EE where payload is opaque). */
+  silent?: boolean;
 }
 
 /**
@@ -78,6 +80,16 @@ export async function recordVersions(
     );
 
   for (const { record, previous, conflict } of writes) {
+    // Ephemeral disappearing and view-once cards must never linger in version history.
+    if (record.expires_at != null || previous?.expires_at != null) continue;
+    if (!record.payload.startsWith('e1:')) {
+      try {
+        const parsed = JSON.parse(record.payload) as { viewOnce?: unknown; expiresAt?: unknown };
+        if (parsed?.viewOnce || parsed?.expiresAt) continue;
+      } catch {
+        // Proceed for non-JSON payloads.
+      }
+    }
     const stored = latest.get(record.id);
     const trashed = record.deleted ? 1 : 0;
     // Where the card was before this write: as its newest version says, or the card itself where the version doesn't.

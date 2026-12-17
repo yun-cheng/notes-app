@@ -977,6 +977,21 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     showTranslatePrimary ||
     !!sticker;
 
+  // View-once entries expose only safe actions (never Forward, Pin, Copy link, Share, Edit, Schedule, Remind, or History).
+  if (card.viewOnce) {
+    return (
+      <ContextMenu at={at} label="View-once entry" onClose={onClose} layout="entry">
+        {can.edit && (
+          <div className="style-menu__group">
+            <Item icon="trash" danger onClick={run(() => actions.trash([card.id]))}>
+              Delete
+            </Item>
+          </div>
+        )}
+      </ContextMenu>
+    );
+  }
+
   // Keep the top-level menu compact: everyday actions + quick organize (Tags, Due date, Color),
   // with secondary management actions grouped under More….
   return (

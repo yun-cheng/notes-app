@@ -28,6 +28,8 @@ export interface VaultChatSettings {
   onlyAdminsPin?: boolean;
   /** Minimum seconds between new messages for non-admin members (0 = off). */
   slowModeSeconds?: number;
+  /** Auto-delete new entries in this space after N seconds (0 = off; e.g. 86400 = 24h, 604800 = 7d, 2592000 = 30d). */
+  autoDeleteSeconds?: number;
   /**
    * Done todos left unchanged this many days are archived, by the devices of its members who can (`autoArchive`).
    * Missing is never.
@@ -117,6 +119,32 @@ export const SLOW_MODE_OPTIONS = [
 
 const MAX_DESCRIPTION = 280;
 const MAX_SLOW_MODE = 3600;
+const MAX_AUTO_DELETE_SECONDS = 365 * 86_400;
+
+/** Space-wide auto-delete timer options (applies to new non-pinned, non-template entries). */
+export const AUTO_DELETE_OPTIONS = [
+  { seconds: 0, label: 'Off' },
+  { seconds: 86_400, label: '24 hours' },
+  { seconds: 604_800, label: '7 days' },
+  { seconds: 2_592_000, label: '30 days' },
+] as const;
+
+/** Per-entry disappearing message timer presets offered in the composer. */
+export const DISAPPEAR_OPTIONS = [
+  { seconds: 0, label: 'Off' },
+  { seconds: 60, label: '1 minute' },
+  { seconds: 300, label: '5 minutes' },
+  { seconds: 3_600, label: '1 hour' },
+  { seconds: 86_400, label: '24 hours' },
+  { seconds: 604_800, label: '7 days' },
+] as const;
+
+/** Live location sharing duration presets. */
+export const LIVE_LOCATION_OPTIONS = [
+  { minutes: 15, label: '15 minutes' },
+  { minutes: 60, label: '1 hour' },
+  { minutes: 480, label: '8 hours' },
+] as const;
 
 export type VaultRole = 'owner' | 'admin' | 'editor' | 'viewer';
 /** A role someone can be given in a vault: any but its owner's. */
@@ -168,6 +196,19 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     }
     const sec = Math.floor(obj.slowModeSeconds);
     if (sec > 0) out.slowModeSeconds = sec;
+  }
+
+  if (obj.autoDeleteSeconds !== undefined && obj.autoDeleteSeconds !== null) {
+    if (
+      typeof obj.autoDeleteSeconds !== 'number' ||
+      !Number.isFinite(obj.autoDeleteSeconds) ||
+      obj.autoDeleteSeconds < 0 ||
+      obj.autoDeleteSeconds > MAX_AUTO_DELETE_SECONDS
+    ) {
+      return undefined;
+    }
+    const sec = Math.floor(obj.autoDeleteSeconds);
+    if (sec > 0) out.autoDeleteSeconds = sec;
   }
 
   if (obj.archiveDoneDays !== undefined && obj.archiveDoneDays !== null) {
@@ -277,9 +318,51 @@ export const canPinWithRole = (role: VaultRole | undefined, chat?: VaultChatSett
 };
 
 export function formatDuration(seconds: number): string {
+  if (seconds >= 86_400) return `${Math.round(seconds / 86_400)}d`;
   if (seconds >= 3600) return `${Math.round(seconds / 3600)}h`;
   if (seconds >= 60) return `${Math.round(seconds / 60)}m`;
   return `${seconds}s`;
+}
+
+/** Compact remaining time label for disappearing entries and live location banners (e.g. "45s", "12m", "5h", "3d"). */
+export function formatCountdown(remainingMs: number): string {
+  if (remainingMs <= 0) return '0s';
+  const totalSec = Math.ceil(remainingMs / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.ceil(totalSec / 60);
+  if (totalMin < 60) return `${totalMin}m`;
+  const totalHr = Math.ceil(totalMin / 60);
+  if (totalHr < 48) return `${totalHr}h`;
+  return `${Math.ceil(totalHr / 24)}d`;
+}
+
+/** Effective expiry epoch ms for a card, taking the earliest deadline between per-entry `expiresAt` and space-level `autoDeleteSeconds`. */
+export function effectiveExpiresAt(
+  card: { type?: string; createdAt: number; expiresAt?: number | null; pinnedAt?: number | null; archived?: boolean; template?: boolean; service?: unknown },
+  chat?: VaultChatSettings | null,
+): number | null {
+  const cardExp = typeof card.expiresAt === 'number' && Number.isFinite(card.expiresAt) && card.expiresAt > 0 ? card.expiresAt : null;
+  const autoSec = chat?.autoDeleteSeconds;
+  const spaceExp =
+    autoSec &&
+    autoSec > 0 &&
+    card.type !== 'tag' &&
+    !card.pinnedAt &&
+    !card.archived &&
+    !card.template &&
+    !card.service
+      ? card.createdAt + autoSec * 1000
+      : null;
+  if (cardExp !== null && spaceExp !== null) return Math.min(cardExp, spaceExp);
+  return cardExp ?? spaceExp;
+}
+
+/** Whether a card is an active (not expired, not stopped) live location share at `now`. */
+export function isActiveLiveLocation(
+  card: { location?: { lat: number; lng: number } | null; liveLocation?: { active: boolean; expiresAt: number } | null },
+  now = Date.now(),
+): boolean {
+  return !!card.location && !!card.liveLocation?.active && card.liveLocation.expiresAt > now;
 }
 
 /**

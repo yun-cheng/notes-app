@@ -112,7 +112,7 @@ test('Connect & Import hub: WhatsApp ZIP (with dedup), Google Keep, Notion ZIP +
     await keepDialog.getByRole('button', { name: /Import 1 note/i }).click();
     await expect(keepDialog.getByText(/Imported 1 entry/)).toBeVisible({ timeout: 15_000 });
     await keepDialog.getByRole('button', { name: `Open ${keepSpaceName}` }).click();
-    await expect(page.getByText(`Packing List ${stamp}`)).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.bubble__title', { hasText: `Packing List ${stamp}` })).toBeVisible({ timeout: 15_000 });
 
     // 4. Notion Markdown ZIP import (strips 32-hex UUID from title and imports embedded PNG).
     await page.goto('/settings/data');

@@ -708,4 +708,148 @@ describe('calls signaling & lifecycle API', () => {
       ).status,
     ).toBe(403);
   });
+
+  it('host controls: waiting room knock/admit/deny, room lock, mute & mute-all, co-host handoff, and waiting privacy', async () => {
+    const { ann, ben, send, call: rawCall, json, signIn } = await people();
+    const cara = await signIn('cara');
+    const { id: vaultId } = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Design Team' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${vaultId}/members`, { email: ben.user.email, role: 'editor' });
+    await send(ann.cookie, 'POST', `/api/vaults/${vaultId}/members`, { email: cara.user.email, role: 'editor' });
+
+    // 1. Ann starts an invite call with guest waiting room enabled and starts muted (Green Room preference).
+    const startRes = await send(ann.cookie, 'POST', '/api/calls', {
+      vault_id: vaultId,
+      kind: 'video',
+      peer_id: 'p-ann',
+      invite: true,
+      waiting_room: true,
+      muted: true,
+    });
+    expect(startRes.status).toBe(201);
+    const { call } = (await startRes.json()) as { call: CallSession };
+    expect(call.waitingRoom).toBe(true);
+    expect(call.inviteToken).toBeTruthy();
+    expect(call.participants.find((p) => p.peerId === 'p-ann')?.muted).toBe(true);
+    const token = call.inviteToken!;
+
+    // 2. Public lobby redacts room roster while waiting room is enabled, but keeps accurate joinedCount.
+    const lobbyRes = await rawCall(`/api/public/calls/${token}`);
+    expect(lobbyRes.status).toBe(200);
+    const lobby = (await lobbyRes.json()) as { call: PublicCallSession };
+    expect(lobby.call.waitingRoom).toBe(true);
+    expect(lobby.call.joinedCount).toBe(1);
+    expect(lobby.call.participants).toEqual([]);
+
+    // 3. Guest 1 ("Eve") knocks -> enters state='waiting', call stays ringing, cannot post signals.
+    const eveJoin = await rawCall(`/api/public/calls/${token}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Eve', peer_id: 'g-eve', video: false }),
+    });
+    expect(eveJoin.status).toBe(200);
+    const eveSess = ((await eveJoin.json()) as { call: PublicCallSession }).call;
+    expect(eveSess.state).toBe('ringing');
+    expect(eveSess.participants).toHaveLength(1);
+    expect(eveSess.participants[0]).toMatchObject({ peerId: 'g-eve', state: 'waiting' });
+
+    const eveSigAttempt = await rawCall(`/api/public/calls/${token}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({ from_peer: 'g-eve', kind: 'offer', payload: { type: 'offer', sdp: 'v=0' } }),
+    });
+    expect(eveSigAttempt.status).toBe(403);
+
+    // 4. Ben joins as signed-in member -> active call, cannot use host endpoints yet.
+    const benJoin = await send(ben.cookie, 'POST', `/api/calls/${call.id}/join`, { peer_id: 'p-ben', video: false });
+    expect(benJoin.status).toBe(200);
+    expect((await send(ben.cookie, 'POST', `/api/calls/${call.id}/admit`, { peer_id: 'g-eve' })).status).toBe(403);
+    expect((await send(ben.cookie, 'PATCH', `/api/calls/${call.id}/settings`, { locked: true })).status).toBe(403);
+    expect((await send(ben.cookie, 'POST', `/api/calls/${call.id}/mute`, { all: true })).status).toBe(403);
+
+    // Raw clients cannot forge 'control' signals directly.
+    const forged = await send(ben.cookie, 'POST', `/api/calls/${call.id}/signal`, {
+      from_peer: 'p-ben',
+      to_peer: 'p-ann',
+      kind: 'control',
+      payload: { action: 'mute' },
+    });
+    expect(forged.status).toBe(400);
+
+    // 5. While Eve is still waiting, room SDP signals must NOT leak to Eve's SSE stream, while a deny control DOES arrive.
+    const eveSsePromise = Promise.resolve(rawCall(`/api/public/calls/${token}/events?peer=g-eve&after=0&timeout=400`)).then((r) => readStreamText(r));
+    await new Promise((r) => setTimeout(r, 20));
+    await send(ann.cookie, 'POST', `/api/calls/${call.id}/signal`, {
+      from_peer: 'p-ann',
+      kind: 'offer',
+      payload: { sdp: 'secret-sdp-for-room' },
+    });
+
+    // 6. Ann promotes Ben to co-host (cannot promote waiting guest Eve).
+    expect((await send(ann.cookie, 'POST', `/api/calls/${call.id}/cohost`, { user_id: 'guest:g-eve', co_host: true })).status).toBe(400);
+    const promoteRes = await send(ann.cookie, 'POST', `/api/calls/${call.id}/cohost`, { user_id: ben.user.id, co_host: true });
+    expect(promoteRes.status).toBe(200);
+    expect(((await promoteRes.json()) as { call: CallSession }).call.coHosts).toEqual([ben.user.id]);
+
+    // 7. Co-host Ben denies Eve -> Eve receives 'denied' control signal and NEVER saw 'secret-sdp-for-room'.
+    const denyRes = await send(ben.cookie, 'POST', `/api/calls/${call.id}/deny`, { peer_id: 'g-eve' });
+    expect(denyRes.status).toBe(200);
+    const eveSse = await eveSsePromise;
+    expect(eveSse).toContain('"action":"denied"');
+    expect(eveSse).not.toContain('secret-sdp-for-room');
+
+    // Co-host cannot kick original host Ann or manage co-hosts.
+    expect((await send(ben.cookie, 'POST', `/api/calls/${call.id}/kick`, { peer_id: 'p-ann' })).status).toBe(403);
+    expect((await send(ben.cookie, 'POST', `/api/calls/${call.id}/cohost`, { user_id: cara.user.id, co_host: true })).status).toBe(403);
+
+    // 8. Guest 2 ("Dan") knocks and co-host Ben admits him -> state='joined' and Dan can post WebRTC signals.
+    await rawCall(`/api/public/calls/${token}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Dan', peer_id: 'g-dan', video: false }),
+    });
+    const admitRes = await send(ben.cookie, 'POST', `/api/calls/${call.id}/admit`, { peer_id: 'g-dan' });
+    expect(admitRes.status).toBe(200);
+    expect(((await admitRes.json()) as { call: CallSession }).call.participants.find((p) => p.peerId === 'g-dan')?.state).toBe('joined');
+    const danSig = await rawCall(`/api/public/calls/${token}/signal`, {
+      method: 'POST',
+      body: JSON.stringify({ from_peer: 'g-dan', kind: 'offer', payload: { type: 'offer', sdp: 'v=0' } }),
+    });
+    expect(danSig.status).toBe(201);
+
+    // 9. Ann locks the room -> Cara (member) and Frank (guest) are blocked with 423 Locked.
+    const lockRes = await send(ann.cookie, 'PATCH', `/api/calls/${call.id}/settings`, { locked: true });
+    expect(lockRes.status).toBe(200);
+    expect(((await lockRes.json()) as { call: CallSession }).call.locked).toBe(true);
+
+    expect((await send(cara.cookie, 'POST', `/api/calls/${call.id}/join`, { peer_id: 'p-cara' })).status).toBe(423);
+    expect((await send(cara.cookie, 'POST', '/api/calls', { vault_id: vaultId, kind: 'voice', peer_id: 'p-cara' })).status).toBe(423);
+    expect(
+      (
+        await rawCall(`/api/public/calls/${token}/join`, {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Frank', peer_id: 'g-frank' }),
+        })
+      ).status,
+    ).toBe(423);
+
+    // Unlocking allows Cara to join again.
+    await send(ben.cookie, 'PATCH', `/api/calls/${call.id}/settings`, { locked: false });
+    expect((await send(cara.cookie, 'POST', `/api/calls/${call.id}/join`, { peer_id: 'p-cara' })).status).toBe(200);
+
+    // 10. Mute all by Ann mutes Ben, Cara, and Dan (not Ann) and delivers 'control' { action: 'mute' } over SSE.
+    const benSsePromise = Promise.resolve(rawCall(`/api/calls/${call.id}/events?peer=p-ben&after=0&timeout=400`, {}, ben.cookie)).then((r) => readStreamText(r));
+    await new Promise((r) => setTimeout(r, 20));
+    const muteAllRes = await send(ann.cookie, 'POST', `/api/calls/${call.id}/mute`, { all: true });
+    expect(muteAllRes.status).toBe(200);
+    const afterMute = ((await muteAllRes.json()) as { call: CallSession }).call;
+    expect(afterMute.participants.find((p) => p.peerId === 'p-ben')?.muted).toBe(true);
+    expect(afterMute.participants.find((p) => p.peerId === 'p-cara')?.muted).toBe(true);
+    expect(afterMute.participants.find((p) => p.peerId === 'g-dan')?.muted).toBe(true);
+    const benSse = await benSsePromise;
+    expect(benSse).toContain('"kind":"control"');
+    expect(benSse).toContain('"action":"mute"');
+
+    // 11. Ann demotes Ben -> Ben loses moderator powers.
+    const demoteRes = await send(ann.cookie, 'POST', `/api/calls/${call.id}/cohost`, { user_id: ben.user.id, co_host: false });
+    expect(demoteRes.status).toBe(200);
+    expect(((await demoteRes.json()) as { call: CallSession }).call.coHosts).toBeUndefined();
+    expect((await send(ben.cookie, 'PATCH', `/api/calls/${call.id}/settings`, { locked: true })).status).toBe(403);
+  });
 });

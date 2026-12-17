@@ -4,8 +4,14 @@ import type { CallKind } from '../domain/calls';
 export type CallSessionState = 'ringing' | 'active' | 'ended';
 export type CallMode = 'direct' | 'group';
 export type CallEndReason = 'ended' | 'missed' | 'declined' | 'cancelled';
-export type CallSignalKind = 'offer' | 'answer' | 'ice' | 'bye' | 'caption';
-export type ParticipantState = 'joined' | 'declined' | 'left';
+export type CallSignalKind = 'offer' | 'answer' | 'ice' | 'bye' | 'caption' | 'control';
+export type ParticipantState = 'waiting' | 'joined' | 'declined' | 'left';
+
+/** Payload delivered inside a `kind: 'control'` call signal (e.g. host remote mute or waiting-room denial). */
+export interface CallControlPayload {
+  action: 'mute' | 'denied';
+  by?: string;
+}
 
 /** Payload broadcast inside a `kind: 'caption'` call signal. */
 export interface CallCaptionPayload {
@@ -69,6 +75,12 @@ export interface CallSession {
   endReason?: CallEndReason;
   /** Unguessable guest invite token when invite-to-call is enabled for this call. */
   inviteToken?: string;
+  /** When true, no new participants or guests may join while existing participants stay connected. */
+  locked?: boolean;
+  /** When true, guests joining via `/call/:token` enter `state: 'waiting'` until admitted by a host or co-host. */
+  waitingRoom?: boolean;
+  /** Signed-in user IDs granted co-host moderation permissions by the host. */
+  coHosts?: string[];
   participants: CallParticipant[];
 }
 
@@ -99,6 +111,10 @@ export interface PublicCallSession {
   answeredAt?: number;
   endedAt?: number;
   endReason?: CallEndReason;
+  locked?: boolean;
+  waitingRoom?: boolean;
+  /** Number of currently joined participants (always accurate even when `participants` is redacted while waiting). */
+  joinedCount?: number;
   participants: PublicCallParticipant[];
 }
 

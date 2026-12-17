@@ -1286,8 +1286,24 @@ export const enrichFeedDigest = (body: { cardIds?: string[]; vaultId?: string; l
   });
 
 export const saveFeedTasteProfile = (
-  patch: Partial<Pick<FeedTasteProfile, 'lang' | 'interestPrompt' | 'labelWeights' | 'authorWeights' | 'kindWeights' | 'serendipity'>> & {
+  patch: Partial<
+    Pick<
+      FeedTasteProfile,
+      | 'lang'
+      | 'interestPrompt'
+      | 'labelWeights'
+      | 'authorWeights'
+      | 'kindWeights'
+      | 'serendipity'
+      | 'autoDigest'
+      | 'morningBriefingHour'
+      | 'tzOffsetMinutes'
+      | 'timeZone'
+      | 'morningBriefingPush'
+    >
+  > & {
     resetLearned?: boolean;
+    dismissCheckIn?: boolean;
   },
 ) =>
   jsonApiRequest<FeedTasteResponse>('/feeds/taste', {

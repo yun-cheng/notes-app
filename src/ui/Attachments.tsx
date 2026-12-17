@@ -80,7 +80,7 @@ function usePreview(card: Card) {
  * entry's style says so. A click opens the viewer, or picks the entry while picking; a right-click copies the photo,
  * or downloads the video. A photo-only entry has its own bubble (`MediaBubble`), so this shows nothing for it.
  */
-export const AttachedPhotos = memo(function AttachedPhotos({ card }: { card: Card }) {
+export const AttachedPhotos = memo(function AttachedPhotos({ card, includePureMedia = false }: { card: Card; includePureMedia?: boolean }) {
   const prefs = usePreview(card);
   const selection = useSelection();
   const { photos } = useAttached(card);
@@ -88,7 +88,7 @@ export const AttachedPhotos = memo(function AttachedPhotos({ card }: { card: Car
   // A photo right-clicked: a menu to copy it, or a video's to download it, in place of the entry's.
   const [photoMenu, setPhotoMenu] = useState<{ id: string; photoId: string; video?: FileInfo; facts?: PhotoFacts; at: Point } | null>(null);
   const [hoverId, setHoverId] = useState<string | null>(null);
-  if (isPureMedia(card) || !photos.length) return null;
+  if ((!includePureMedia && isPureMedia(card)) || !photos.length) return null;
   const shown = photos.slice(0, MAX_PHOTOS);
   const extra = photos.length - MAX_PHOTOS;
   const one = photos.length === 1 ? photos[0] : null;

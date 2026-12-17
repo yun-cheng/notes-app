@@ -175,6 +175,20 @@ function useWide() {
   );
 }
 
+const NEWSROOM_MODE_MAP: Record<NewsroomMode, true> = {
+  'for-you': true,
+  briefing: true,
+  'high-signal': true,
+  visual: true,
+  explore: true,
+  stream: true,
+};
+
+function parseNewsroomModeParam(search: string): NewsroomMode | null {
+  const raw = new URLSearchParams(search).get('mode');
+  return raw && raw in NEWSROOM_MODE_MAP ? (raw as NewsroomMode) : null;
+}
+
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
@@ -347,15 +361,34 @@ function JournalStream() {
   // In the list, a stack's entries are in it; the board shows each on its own.
   const items = useMemo(() => (filter.board ? all : foldStacks(all, stacksOf(index))), [all, filter.board, index]);
   const order = useMemo(() => (board ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : items.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))), [board, items]);
-  const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>('for-you');
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>(() => parseNewsroomModeParam(location.search) ?? 'for-you');
+  useEffect(() => {
+    const paramMode = parseNewsroomModeParam(location.search);
+    if (paramMode) setNewsroomMode(paramMode);
+  }, [location.search]);
+  const handleNewsroomModeChange = useCallback(
+    (next: NewsroomMode) => {
+      setNewsroomMode(next);
+      const nextParams = new URLSearchParams(location.search);
+      if (next === 'for-you') nextParams.delete('mode');
+      else nextParams.set('mode', next);
+      if (next !== 'briefing') nextParams.delete('window');
+      const nextSearch = nextParams.toString();
+      const target = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
+      if (`${location.pathname}${location.search}` !== target) {
+        void navigate(target, { replace: true });
+      }
+    },
+    [location.pathname, location.search, navigate],
+  );
   const inNewsroomPanel = !!filter.feeds && newsroomMode !== 'stream';
   const selection = useSelectionState(order);
   useEffect(() => {
     if (inNewsroomPanel && selection.selecting) selection.clear();
   }, [inNewsroomPanel, selection]);
   useEntryShortcuts(selection, filter, !vaultLocked && !inNewsroomPanel);
-  const navigate = useNavigate();
-  const location = useLocation();
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
   const replyStateId = (location.state as ShowState | null)?.replyTo;
   useEffect(() => {
@@ -801,7 +834,7 @@ function JournalStream() {
                   cards={translatableCards}
                   vaultId={filter.vaultId}
                   mode={newsroomMode}
-                  onModeChange={setNewsroomMode}
+                  onModeChange={handleNewsroomModeChange}
                   filtered={filtered || !!filter.feedPlatform || !!filter.vaultIds?.length}
                   searchWords={words}
                   chronologicalView={

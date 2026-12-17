@@ -4,12 +4,14 @@ import { feedMuteReason } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
 import {
   computeLabelTrends,
+  computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
   FEED_CONTENT_KINDS,
   FEED_KIND_LABELS,
   feedAuthorKey,
   feedLabelKey,
   groupAndRankFeedCards,
+  hasVisualFeedMedia,
   type FeedBriefing,
   type FeedBriefingWindow,
   type FeedCardAi,
@@ -18,6 +20,7 @@ import {
   type FeedLabelTrend,
   type FeedStoryCluster,
   type FeedTasteProfile,
+  type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
@@ -33,6 +36,7 @@ import {
   sendFeedFeedback,
 } from '../sync/http';
 import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
+import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
@@ -40,7 +44,26 @@ import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
 import { usePermissions, useViewOnly } from './viewOnly';
 
-export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'stream';
+export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
+
+const BRIEFING_HOURS = Array.from({ length: 24 }, (_, h) => {
+  const suffix = h < 12 ? 'AM' : 'PM';
+  const display = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return { value: String(h), label: `${display}:00 ${suffix}` };
+});
+
+function parseBriefingWindowParam(search: string): FeedBriefingWindow | null {
+  const w = new URLSearchParams(search).get('window');
+  return w === '24h' || w === '7d' || w === '30d' ? w : null;
+}
+
+function browserTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
+}
 
 const WINDOW_OPTIONS: { key: FeedBriefingWindow; label: string }[] = [
   { key: '24h', label: 'Last 24h' },
@@ -153,6 +176,8 @@ export default function FeedNewsroom({
   const stateReqRef = useRef(0);
   const briefingReqRef = useRef(0);
   const askReqRef = useRef(0);
+  const profileSeqRef = useRef(0);
+  const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -172,20 +197,30 @@ export default function FeedNewsroom({
   const [profile, setProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const [votes, setVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
   const [enriching, setEnriching] = useState(false);
+  const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(null);
+  const [morningBannerDismissed, setMorningBannerDismissed] = useState(false);
 
   // Taste form local state
   const [promptDraft, setPromptDraft] = useState('');
   const [langDraft, setLangDraft] = useState('');
   const [serendipityDraft, setSerendipityDraft] = useState(0.15);
+  const [autoDigestDraft, setAutoDigestDraft] = useState(false);
+  const [morningHourDraft, setMorningHourDraft] = useState<string>('');
+  const [morningPushDraft, setMorningPushDraft] = useState(false);
   const [savingTaste, setSavingTaste] = useState(false);
+  const [savingCheckIn, setSavingCheckIn] = useState(false);
 
   // Card expansion & muffled peek state
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
 
-  // Briefing & Trends state
-  const [briefingWindow, setBriefingWindow] = useState<FeedBriefingWindow>('7d');
+  // Briefing & Trends state (honors `?window=24h` deep-links from Morning Briefing Web Push notifications).
+  const [briefingWindow, setBriefingWindow] = useState<FeedBriefingWindow>(() => parseBriefingWindowParam(location.search) ?? '7d');
+  useEffect(() => {
+    const w = parseBriefingWindowParam(location.search);
+    if (w) setBriefingWindow(w);
+  }, [location.search]);
   const [briefing, setBriefing] = useState<FeedBriefing | null>(null);
   const [briefingLoading, setBriefingLoading] = useState(false);
   const [briefingError, setBriefingError] = useState<string | null>(null);
@@ -241,8 +276,28 @@ export default function FeedNewsroom({
     return out;
   }, [unmutedCards, vaultById, enrichments, effectiveLang]);
 
+  const syncDraftsFromProfile = useCallback((raw: FeedTasteProfile) => {
+    const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+    profileRef.current = p;
+    setProfile(p);
+    setPromptDraft(p.interestPrompt);
+    setLangDraft(p.lang);
+    setSerendipityDraft(p.serendipity);
+    setAutoDigestDraft(Boolean(p.autoDigest));
+    setMorningHourDraft(p.morningBriefingHour != null ? String(p.morningBriefingHour) : '');
+    setMorningPushDraft(Boolean(p.morningBriefingPush));
+  }, []);
+
+  const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number) => {
+    if (!mountedRef.current || seq !== profileSeqRef.current) return;
+    const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+    profileRef.current = p;
+    setProfile(p);
+  }, []);
+
   const loadState = useCallback(async () => {
     const reqId = ++stateReqRef.current;
+    const profSeq = ++profileSeqRef.current;
     setLoading(true);
     setLoadError(null);
     try {
@@ -253,13 +308,11 @@ export default function FeedNewsroom({
       const voteMap = new Map<string, -1 | 0 | 1>();
       for (const [k, v] of Object.entries(res.votes)) voteMap.set(k, v);
       setEnrichments(aiMap);
-      setProfile(res.profile);
-      setPromptDraft(res.profile.interestPrompt);
-      setLangDraft(res.profile.lang);
-      setSerendipityDraft(res.profile.serendipity);
+      if (profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
       setVotes(voteMap);
       setUsage(res.usage);
       setAiAvailable(res.aiAvailable);
+      setLatestMorningBriefing(res.latestMorningBriefing ?? null);
     } catch (err) {
       if (mountedRef.current && reqId === stateReqRef.current) {
         setLoadError(err instanceof Error ? err.message : 'Could not load AI feed digest.');
@@ -267,7 +320,7 @@ export default function FeedNewsroom({
     } finally {
       if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
     }
-  }, [vaultId]);
+  }, [vaultId, syncDraftsFromProfile]);
 
   useEffect(() => {
     void loadState();
@@ -324,6 +377,9 @@ export default function FeedNewsroom({
         });
         if (!mountedRef.current || reqId !== briefingReqRef.current) return;
         setBriefing(res.briefing);
+        if (win === '24h' && !lbl && !vaultId && res.briefing.cardCount > 0) {
+          setLatestMorningBriefing(res.briefing);
+        }
         setUsage(res.usage);
       } catch (err) {
         if (mountedRef.current && reqId === briefingReqRef.current) {
@@ -346,8 +402,22 @@ export default function FeedNewsroom({
       setBriefingLoading(false);
       return;
     }
+    // Reuse a fresh preloaded 24h global Morning Briefing directly without flashing or re-POSTing.
+    if (
+      briefingWindow === '24h' &&
+      !selectedLabel &&
+      !vaultId &&
+      latestMorningBriefing &&
+      latestMorningBriefing.lang === effectiveLang
+    ) {
+      briefingReqRef.current++;
+      setBriefing(latestMorningBriefing);
+      setBriefingError(null);
+      setBriefingLoading(false);
+      return;
+    }
     void loadBriefing({ windowKey: briefingWindow, label: selectedLabel });
-  }, [mode, briefingWindow, selectedLabel, loading, hasCards, aiAvailable, loadBriefing]);
+  }, [mode, briefingWindow, selectedLabel, loading, hasCards, aiAvailable, vaultId, latestMorningBriefing, effectiveLang, loadBriefing]);
 
   // Clear Ask My Feed answers when scope changes so stale Q&A never displays under a different label/window.
   useEffect(() => {
@@ -358,25 +428,110 @@ export default function FeedNewsroom({
 
   const handleSaveTaste = async (e: FormEvent) => {
     e.preventDefault();
-    if (savingTaste) return;
+    if (savingTaste || loading) return;
+    const seq = ++profileSeqRef.current;
     setSavingTaste(true);
     try {
+      const parsedHour = morningHourDraft === '' ? null : Number(morningHourDraft);
+      const tzOffsetMinutes = Math.round(-new Date().getTimezoneOffset());
+      const tz = browserTimeZone();
+      const prev = profileRef.current;
+      const tasteMutated =
+        promptDraft.trim() !== prev.interestPrompt ||
+        langDraft !== prev.lang ||
+        Math.abs(serendipityDraft - prev.serendipity) > 0.001;
       const res = await saveFeedTasteProfile({
         interestPrompt: promptDraft,
         lang: langDraft,
         serendipity: serendipityDraft,
+        ...(aiAvailable
+          ? {
+              autoDigest: autoDigestDraft,
+              morningBriefingHour: parsedHour,
+              tzOffsetMinutes,
+              ...(tz ? { timeZone: tz } : {}),
+              morningBriefingPush: parsedHour !== null ? morningPushDraft : false,
+            }
+          : {}),
       });
       if (!mountedRef.current) return;
-      setProfile(res.profile);
-      setPromptDraft(res.profile.interestPrompt);
-      setLangDraft(res.profile.lang);
-      setSerendipityDraft(res.profile.serendipity);
+      if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+      if (tasteMutated) setLatestMorningBriefing(null);
       toast('Algorithm preferences saved — stream re-ranked');
     } catch (err) {
       if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save preferences.');
     } finally {
       if (mountedRef.current) setSavingTaste(false);
     }
+  };
+
+  const handleApplyCheckIn = async (items: readonly FeedTasteSuggestion[], dismissAfter: boolean) => {
+    if (savingCheckIn || loading || !items.length) return;
+    const seq = ++profileSeqRef.current;
+    setSavingCheckIn(true);
+    try {
+      const cur = profileRef.current;
+      const nextLabelWeights = { ...cur.labelWeights };
+      const nextAuthorWeights = { ...cur.authorWeights };
+      const nextKindWeights = { ...cur.kindWeights };
+      let touchedLabels = false;
+      let touchedAuthors = false;
+      let touchedKinds = false;
+      for (const s of items) {
+        if (s.bucket === 'labelWeights') {
+          nextLabelWeights[s.key] = s.suggestedWeight;
+          touchedLabels = true;
+        } else if (s.bucket === 'authorWeights') {
+          nextAuthorWeights[s.key] = s.suggestedWeight;
+          touchedAuthors = true;
+        } else if (s.bucket === 'kindWeights') {
+          nextKindWeights[s.key] = s.suggestedWeight;
+          touchedKinds = true;
+        }
+      }
+      const res = await saveFeedTasteProfile({
+        ...(touchedLabels ? { labelWeights: nextLabelWeights } : {}),
+        ...(touchedAuthors ? { authorWeights: nextAuthorWeights } : {}),
+        ...(touchedKinds ? { kindWeights: nextKindWeights } : {}),
+        ...(dismissAfter ? { dismissCheckIn: true } : {}),
+      });
+      if (!mountedRef.current) return;
+      applyServerProfile(res.profile, seq);
+      setLatestMorningBriefing(null);
+      toast(
+        items.length === 1
+          ? `Locked in ${items[0].suggestedWeight > 0 ? 'boost' : 'less'} for ${items[0].display}`
+          : `Applied ${items.length} taste check-in preferences`,
+      );
+    } catch (err) {
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not apply taste check-in.');
+    } finally {
+      if (mountedRef.current) setSavingCheckIn(false);
+    }
+  };
+
+  const handleDismissCheckIn = async () => {
+    if (savingCheckIn || loading) return;
+    const seq = ++profileSeqRef.current;
+    setSavingCheckIn(true);
+    try {
+      const res = await saveFeedTasteProfile({ dismissCheckIn: true });
+      if (mountedRef.current) {
+        applyServerProfile(res.profile, seq);
+        toast('Taste check-in snoozed for 7 days');
+      }
+    } catch (err) {
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not dismiss check-in.');
+    } finally {
+      if (mountedRef.current) setSavingCheckIn(false);
+    }
+  };
+
+  const handleOpenMorningBriefing = () => {
+    if (latestMorningBriefing) setBriefing(latestMorningBriefing);
+    setSelectedLabel('');
+    setBriefingWindow('24h');
+    onModeChange('briefing');
   };
 
   const adjustWeight = async (
@@ -387,40 +542,45 @@ export default function FeedNewsroom({
   ) => {
     const key = bucket === 'authorWeights' ? feedAuthorKey(rawKey) : bucket === 'labelWeights' ? feedLabelKey(rawKey) : rawKey;
     if (!key) return;
-    let prevKeyVal: number | undefined;
-    let nextMapSnapshot: Record<string, number> = {};
-    setProfile((cur) => {
-      prevKeyVal = cur[bucket][key];
-      const nextMap = { ...cur[bucket] };
-      if (nextVal === 0) delete nextMap[key];
-      else nextMap[key] = nextVal;
-      nextMapSnapshot = nextMap;
-      return { ...cur, [bucket]: nextMap };
-    });
+    const seq = ++profileSeqRef.current;
+    const cur = profileRef.current;
+    const prevKeyVal = cur[bucket][key];
+    const nextMapSnapshot = { ...cur[bucket] };
+    if (nextVal === 0) delete nextMapSnapshot[key];
+    else nextMapSnapshot[key] = nextVal;
+    const optimistic = { ...cur, [bucket]: nextMapSnapshot };
+    profileRef.current = optimistic;
+    setProfile(optimistic);
     try {
       const res = await saveFeedTasteProfile({ [bucket]: nextMapSnapshot });
       if (mountedRef.current) {
-        setProfile(res.profile);
+        applyServerProfile(res.profile, seq);
+        setLatestMorningBriefing(null);
         toast(toastLabel);
       }
     } catch (err) {
       if (mountedRef.current) {
-        setProfile((cur) => {
-          const reverted = { ...cur[bucket] };
+        if (seq === profileSeqRef.current) {
+          const reverted = { ...profileRef.current[bucket] };
           if (prevKeyVal === undefined) delete reverted[key];
           else reverted[key] = prevKeyVal;
-          return { ...cur, [bucket]: reverted };
-        });
+          const nextRev = { ...profileRef.current, [bucket]: reverted };
+          profileRef.current = nextRev;
+          setProfile(nextRev);
+        }
         toast(err instanceof Error ? err.message : 'Could not update weight.');
       }
     }
   };
 
   const handleResetLearned = async () => {
+    if (loading || savingTaste) return;
+    const seq = ++profileSeqRef.current;
     try {
       const res = await saveFeedTasteProfile({ resetLearned: true });
       if (mountedRef.current) {
-        setProfile(res.profile);
+        applyServerProfile(res.profile, seq);
+        setLatestMorningBriefing(null);
         toast('Cleared learned reading signals');
       }
     } catch (err) {
@@ -431,6 +591,7 @@ export default function FeedNewsroom({
   const handleSignal = async (card: NoteCard | TodoCard, signal: FeedFeedbackSignal) => {
     const isVote = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
     const prevVote = votes.get(card.id) ?? 0;
+    const seq = ++profileSeqRef.current;
     if (isVote) {
       const nextVote: -1 | 0 | 1 = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
       setVotes((cur) => {
@@ -443,7 +604,7 @@ export default function FeedNewsroom({
     try {
       const res = await sendFeedFeedback(card.id, signal);
       if (!mountedRef.current) return;
-      setProfile(res.profile);
+      applyServerProfile(res.profile, seq);
       if (isVote) {
         setVotes((cur) => {
           const next = new Map(cur);
@@ -468,10 +629,9 @@ export default function FeedNewsroom({
   };
 
   const handleOpenCard = (card: NoteCard | TodoCard) => {
+    const seq = ++profileSeqRef.current;
     void sendFeedFeedback(card.id, 'open')
-      .then((res) => {
-        if (mountedRef.current) setProfile(res.profile);
-      })
+      .then((res) => applyServerProfile(res.profile, seq))
       .catch(() => undefined);
     void navigate(cardPath(card), { state: sheetState(location, card) });
   };
@@ -521,16 +681,34 @@ export default function FeedNewsroom({
     [unmutedCards, enrichments, nowTick, briefingWindow],
   );
 
+  const needsClusters = mode !== 'stream' && mode !== 'briefing';
+  const highSignalOnly = mode === 'high-signal';
+  const exploreMode = mode === 'explore';
   const clusters = useMemo(
     () =>
-      groupAndRankFeedCards(unmutedCards, enrichments, profile, votes, nowTick, {
-        filterLabel: selectedLabel || undefined,
-        highSignalOnly: mode === 'high-signal',
-      }),
-    [unmutedCards, enrichments, profile, votes, nowTick, selectedLabel, mode],
+      needsClusters
+        ? groupAndRankFeedCards(unmutedCards, enrichments, profile, votes, nowTick, {
+            filterLabel: selectedLabel || undefined,
+            highSignalOnly,
+            exploreMode,
+          })
+        : [],
+    [needsClusters, unmutedCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode],
   );
 
-  const knownLabels = useMemo(() => {
+  const visualItems = useMemo(() => {
+    if (mode !== 'visual') return [] as RankedFeedItem[];
+    const out: RankedFeedItem[] = [];
+    for (const c of clusters) {
+      if (hasVisualFeedMedia(c.primary.card, c.primary.ai)) out.push(c.primary);
+      for (const rel of c.related) {
+        if (hasVisualFeedMedia(rel.card, rel.ai)) out.push(rel);
+      }
+    }
+    return out;
+  }, [mode, clusters]);
+
+  const labelDisplayByKey = useMemo(() => {
     const map = new Map<string, string>();
     for (const t of trends) map.set(t.key, t.label);
     for (const e of enrichments.values()) {
@@ -539,11 +717,21 @@ export default function FeedNewsroom({
         if (k && !map.has(k)) map.set(k, lbl);
       }
     }
+    return map;
+  }, [trends, enrichments]);
+
+  const checkInSuggestions = useMemo(
+    () => computeTasteCheckInSuggestions(profile, labelDisplayByKey, nowTick),
+    [profile, labelDisplayByKey, nowTick],
+  );
+
+  const knownLabels = useMemo(() => {
+    const map = new Map(labelDisplayByKey);
     for (const k of [...Object.keys(profile.labelWeights), ...Object.keys(profile.learnedLabels)]) {
       if (!map.has(k)) map.set(k, k);
     }
     return [...map.entries()].slice(0, 24).map(([key, label]) => ({ key, label }));
-  }, [trends, enrichments, profile.labelWeights, profile.learnedLabels]);
+  }, [labelDisplayByKey, profile.labelWeights, profile.learnedLabels]);
 
   const knownAuthors = useMemo(() => {
     const set = new Set<string>([...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]);
@@ -575,15 +763,65 @@ export default function FeedNewsroom({
     });
   };
 
-  const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
-    const { card, ai, vote } = item;
-    const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
+  const renderCardActions = (item: RankedFeedItem) => {
+    const { card, vote } = item;
     const safeUrl = card.feed?.url && SAFE_HTTP_URL.test(card.feed.url) ? card.feed.url : undefined;
+    const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
+    const canPin = !viewOnly && may(card).pin && !card.archived && !card.template;
+    return (
+      <div className="newsroom-card__actions">
+        <button
+          type="button"
+          className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
+          aria-pressed={vote === 1}
+          title="More like this"
+          onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
+        >
+          👍 More
+        </button>
+        <button
+          type="button"
+          className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
+          aria-pressed={vote === -1}
+          title="Less like this"
+          onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
+        >
+          👎 Less
+        </button>
+        {canPin && (
+          <button
+            type="button"
+            className={`newsroom-act${pinned ? ' is-on' : ''}`}
+            aria-pressed={pinned}
+            onClick={() => void handlePinCard(card)}
+          >
+            {pinned ? 'Pinned' : 'Pin'}
+          </button>
+        )}
+        <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
+          Open note
+        </button>
+        {safeUrl && (
+          <a
+            className="newsroom-act"
+            href={safeUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => void handleSignal(card, 'open')}
+          >
+            Original ↗
+          </a>
+        )}
+      </div>
+    );
+  };
+
+  const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
+    const { card, ai } = item;
+    const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
     const excerpt = plainText(card.content).slice(0, isRelated ? 180 : 320);
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
-    const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
-    const canPin = !viewOnly && may(card).pin && !card.archived && !card.template;
 
     return (
       <div className={isRelated ? 'newsroom-related__item' : 'newsroom-card__inner'}>
@@ -622,7 +860,12 @@ export default function FeedNewsroom({
           <p className="newsroom-card__excerpt">{excerpt}</p>
         )}
 
-        {!isRelated && <FeedMedia card={card} />}
+        {!isRelated && (
+          <>
+            <FeedMedia card={card} />
+            <AttachedPhotos card={card} includePureMedia />
+          </>
+        )}
 
         {ai && ai.labels.length > 0 && (
           <div className="newsroom-card__labels" aria-label="Topic labels">
@@ -688,56 +931,25 @@ export default function FeedNewsroom({
           </div>
         )}
 
-        <div className="newsroom-card__actions">
-          <button
-            type="button"
-            className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
-            aria-pressed={vote === 1}
-            title="More like this"
-            onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
-          >
-            👍 More
-          </button>
-          <button
-            type="button"
-            className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
-            aria-pressed={vote === -1}
-            title="Less like this"
-            onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
-          >
-            👎 Less
-          </button>
-          {canPin && (
-            <button
-              type="button"
-              className={`newsroom-act${pinned ? ' is-on' : ''}`}
-              aria-pressed={pinned}
-              onClick={() => void handlePinCard(card)}
-            >
-              {pinned ? 'Pinned' : 'Pin'}
-            </button>
-          )}
-          <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
-            Open note
-          </button>
-          {safeUrl && (
-            <a
-              className="newsroom-act"
-              href={safeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => void handleSignal(card, 'open')}
-            >
-              Original ↗
-            </a>
-          )}
-        </div>
+        {renderCardActions(item)}
       </div>
     );
   };
 
   const showLabelStrip = trends.length > 0 || !!selectedLabel;
   const visibleUnenrichedCount = visibleUnenrichedIds.length;
+  const showMutedStubs = mode === 'for-you' && !selectedLabel && mutedCards.length > 0;
+  const unenrichedBanner =
+    visibleUnenrichedCount > 0 && aiAvailable ? (
+      <div className="newsroom-banner">
+        <span>
+          {visibleUnenrichedCount} {visibleUnenrichedCount === 1 ? 'post hasn’t' : 'posts haven’t'} been AI-labeled or grouped yet.
+        </span>
+        <button type="button" className="btn btn--primary" disabled={enriching} onClick={() => void handleEnrich()}>
+          {enriching ? 'Digesting…' : `Digest next ${Math.min(10, visibleUnenrichedCount)} with Gemma 4`}
+        </button>
+      </div>
+    ) : null;
 
   return (
     <div className="newsroom">
@@ -748,14 +960,18 @@ export default function FeedNewsroom({
               ['for-you', 'For You'],
               ['briefing', 'Briefing & Trends'],
               ['high-signal', 'High Signal'],
+              ['visual', 'Visual Wall'],
+              ['explore', 'Explore'],
               ['stream', 'Chronological'],
             ] as const
           ).map(([id, label]) => (
             <button
               key={id}
+              id={`newsroom-tab-${id}`}
               type="button"
               role="tab"
               aria-selected={mode === id}
+              aria-controls="newsroom-panel"
               className={`newsroom-mode${mode === id ? ' is-active' : ''}`}
               onClick={() => onModeChange(id)}
             >
@@ -765,6 +981,11 @@ export default function FeedNewsroom({
         </div>
 
         <div className="newsroom-bar__right">
+          {aiAvailable && profile.autoDigest && (
+            <span className="newsroom-auto-pill" title="New feed posts are automatically labeled and grouped in the background">
+              Auto-digest on
+            </span>
+          )}
           {aiAvailable && (
             <button
               type="button"
@@ -849,11 +1070,66 @@ export default function FeedNewsroom({
               </label>
             </div>
 
+            {aiAvailable && (
+              <div className="newsroom-taste__automation">
+                <span className="newsroom-taste__sub">Hands-free automation (Gemma 4)</span>
+                <label className="newsroom-toggle-row">
+                  <input
+                    type="checkbox"
+                    aria-label="Background AI auto-digest"
+                    checked={autoDigestDraft}
+                    onChange={(e) => setAutoDigestDraft(e.target.checked)}
+                  />
+                  <span>
+                    Auto-digest new feed posts in the background{' '}
+                    <small className="prose-note">(pauses automatically when 20 daily calls remain for interactive use)</small>
+                  </span>
+                </label>
+
+                <div className="newsroom-taste__row">
+                  <label className="feed-cfg__mute-field">
+                    <span>Scheduled Morning Briefing (local time)</span>
+                    <select
+                      aria-label="Morning briefing hour"
+                      value={morningHourDraft}
+                      onChange={(e) => {
+                        setMorningHourDraft(e.target.value);
+                        if (e.target.value === '') setMorningPushDraft(false);
+                      }}
+                    >
+                      <option value="">Off</option>
+                      {BRIEFING_HOURS.map((h) => (
+                        <option key={h.value} value={h.value}>
+                          Daily at {h.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className={`newsroom-toggle-row newsroom-toggle-row--inline${morningHourDraft === '' ? ' is-disabled' : ''}`}>
+                    <input
+                      type="checkbox"
+                      aria-label="Morning briefing push notification"
+                      disabled={morningHourDraft === ''}
+                      checked={morningHourDraft !== '' && morningPushDraft}
+                      onChange={(e) => setMorningPushDraft(e.target.checked)}
+                    />
+                    <span>Send push notification when ready</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
             <div className="newsroom-taste__actions">
-              <button type="submit" className="btn btn--primary" disabled={savingTaste}>
+              <button type="submit" className="btn btn--primary" disabled={loading || savingTaste || savingCheckIn}>
                 {savingTaste ? 'Saving…' : 'Save algorithm preferences'}
               </button>
-              <button type="button" className="btn btn--quiet" onClick={() => void handleResetLearned()}>
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={loading || savingTaste || savingCheckIn}
+                onClick={() => void handleResetLearned()}
+              >
                 Reset learned signals
               </button>
             </div>
@@ -907,9 +1183,11 @@ export default function FeedNewsroom({
       )}
 
       {mode === 'stream' ? (
-        <div role="tabpanel">{chronologicalView}</div>
+        <div id="newsroom-panel" role="tabpanel" aria-labelledby="newsroom-tab-stream">
+          {chronologicalView}
+        </div>
       ) : (
-        <div className="newsroom-body" role="tabpanel">
+        <div id="newsroom-panel" className="newsroom-body" role="tabpanel" aria-labelledby={`newsroom-tab-${mode}`}>
           {loadError && <p className="field-error">{loadError}</p>}
 
           {showLabelStrip && (
@@ -1148,20 +1426,154 @@ export default function FeedNewsroom({
                 )}
               </section>
             </div>
+          ) : mode === 'visual' ? (
+            <div className="newsroom-visual-wrap">
+              {unenrichedBanner}
+
+              {visualItems.length === 0 ? (
+                <div className="newsroom-empty">
+                  <p>
+                    {selectedLabel
+                      ? `No visual posts labeled #${selectedLabel} match your current filters.`
+                      : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
+                  </p>
+                  {selectedLabel && (
+                    <button type="button" className="btn btn--quiet" onClick={() => setSelectedLabel('')}>
+                      Show all topics
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <section className="newsroom-visual-grid" aria-label="Visual feed wall">
+                  {visualItems.map((item) => {
+                    const { card, ai } = item;
+                    const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
+                    const author = card.feed?.author || card.feed?.source || '';
+                    const caption = ai?.summary || card.title || plainText(card.content).slice(0, 140);
+                    return (
+                      <article key={card.id} className="newsroom-visual-card">
+                        <div className="newsroom-visual-card__media">
+                          <FeedMedia card={card} />
+                          <AttachedPhotos card={card} includePureMedia />
+                        </div>
+                        <div className="newsroom-visual-card__body">
+                          <div className="newsroom-card__meta">
+                            <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
+                            {author && <span className="newsroom-card__author">{author}</span>}
+                            <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
+                          </div>
+                          {caption && (
+                            <p className="newsroom-visual-card__caption">
+                              <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
+                                {caption}
+                              </button>
+                            </p>
+                          )}
+                          {ai && ai.labels.length > 0 && (
+                            <div className="newsroom-card__labels" aria-label="Topic labels">
+                              {ai.labels.slice(0, 3).map((lbl) => (
+                                <button
+                                  key={lbl}
+                                  type="button"
+                                  className={`newsroom-label-pill${feedLabelKey(lbl) === feedLabelKey(selectedLabel) ? ' is-active' : ''}`}
+                                  onClick={() => setSelectedLabel(feedLabelKey(lbl) === feedLabelKey(selectedLabel) ? '' : lbl)}
+                                >
+                                  #{lbl}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {renderCardActions(item)}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </section>
+              )}
+            </div>
           ) : (
             <div className="newsroom-list">
-              {visibleUnenrichedCount > 0 && aiAvailable && (
-                <div className="newsroom-banner">
+              {mode === 'for-you' && aiAvailable && latestMorningBriefing && !morningBannerDismissed && !vaultId && (
+                <section className="newsroom-morning-banner" aria-label="Morning briefing ready">
+                  <div className="newsroom-morning-banner__copy">
+                    <span className="newsroom-morning-banner__eyebrow">Morning Briefing ready</span>
+                    <strong>{latestMorningBriefing.headline}</strong>
+                  </div>
+                  <div className="newsroom-morning-banner__actions">
+                    <button type="button" className="btn btn--primary" onClick={handleOpenMorningBriefing}>
+                      Read briefing →
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      aria-label="Dismiss morning briefing banner"
+                      onClick={() => setMorningBannerDismissed(true)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              {mode === 'for-you' && checkInSuggestions.length > 0 && (
+                <section className="newsroom-checkin" aria-label="Taste check-in suggestions">
+                  <div className="newsroom-checkin__head">
+                    <div>
+                      <strong>Taste check-in</strong>
+                      <p className="prose-note">
+                        Based on your recent pins, opens, and votes — lock any of these into your permanent algorithm?
+                      </p>
+                    </div>
+                    <div className="newsroom-checkin__head-actions">
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        disabled={savingCheckIn}
+                        onClick={() => void handleApplyCheckIn(checkInSuggestions, true)}
+                      >
+                        Apply all
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        disabled={savingCheckIn}
+                        onClick={() => void handleDismissCheckIn()}
+                      >
+                        Not now
+                      </button>
+                    </div>
+                  </div>
+                  <div className="newsroom-checkin__chips">
+                    {checkInSuggestions.map((s) => (
+                      <button
+                        key={`${s.bucket}:${s.key}`}
+                        type="button"
+                        className={`newsroom-checkin__chip${s.suggestedWeight > 0 ? ' is-boost' : ' is-less'}`}
+                        disabled={savingCheckIn}
+                        title={s.reason}
+                        onClick={() => void handleApplyCheckIn([s], checkInSuggestions.length === 1)}
+                      >
+                        <span>
+                          {s.suggestedWeight > 0 ? 'Boost' : 'Less'} {s.display}
+                        </span>
+                        <em>{s.suggestedWeight > 0 ? '+2' : '-2'}</em>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {mode === 'explore' && (
+                <div className="newsroom-banner newsroom-banner--explore">
                   <span>
-                    {visibleUnenrichedCount} {visibleUnenrichedCount === 1 ? 'post hasn’t' : 'posts haven’t'} been AI-labeled or grouped yet.
+                    <strong>Explore mode:</strong> surfacing fresh, high-signal perspectives outside your usual boosted topics (muted topics stay hidden).
                   </span>
-                  <button type="button" className="btn btn--primary" disabled={enriching} onClick={() => void handleEnrich()}>
-                    {enriching ? 'Digesting…' : `Digest next ${Math.min(10, visibleUnenrichedCount)} with Gemma 4`}
-                  </button>
                 </div>
               )}
 
-              {clusters.length === 0 && mutedCards.length === 0 ? (
+              {unenrichedBanner}
+
+              {clusters.length === 0 && !showMutedStubs ? (
                 <div className="newsroom-empty">
                   <p>
                     {searchWords
@@ -1172,7 +1584,9 @@ export default function FeedNewsroom({
                           ? 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or connect the browser extension.'
                           : mode === 'high-signal'
                             ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
-                            : `No posts labeled #${selectedLabel} match your current filters.`}
+                            : mode === 'explore'
+                              ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
+                              : `No posts labeled #${selectedLabel} match your current filters.`}
                   </p>
                   {selectedLabel && (
                     <button type="button" className="btn btn--quiet" onClick={() => setSelectedLabel('')}>
@@ -1231,8 +1645,7 @@ export default function FeedNewsroom({
                   })}
 
                   {/* Soft-muted feed posts stay collapsed as Tapestry muffler stubs until explicitly peeked. */}
-                  {mode === 'for-you' &&
-                    !selectedLabel &&
+                  {showMutedStubs &&
                     mutedCards.map((card) => {
                       const reason = muteReasonByCard.get(card.id)!;
                       const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';

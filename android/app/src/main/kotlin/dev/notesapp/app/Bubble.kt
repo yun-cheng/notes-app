@@ -307,8 +307,8 @@ fun BubbleView(
     val oneOnOne = LocalOneOnOne.current
     val showSender = !mine && !grouped && !oneOnOne && card.author != null &&
         !dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
-    val showTop = showSender || card.replyTo != null || card.forwardedFrom != null
-    if (bigEmoji != null && shown == 0 && translated == null) {
+    val showTop = showSender || card.replyTo != null || card.forwardedFrom != null || card.feed != null
+    if (bigEmoji != null && shown == 0 && translated == null && card.feed == null) {
         val emojiSize = when (bigEmoji.count) {
             1 -> Theme.entrySp(54f)
             2 -> Theme.entrySp(44f)
@@ -369,6 +369,7 @@ fun BubbleView(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (showSender) card.author?.let { SenderHeader(it) }
+                    card.feed?.let { FeedSourceHeader(it) }
                     card.forwardedFrom?.let { ForwardedStrip(it) }
                     card.replyTo?.let { ReplyQuote(it) }
                 }
@@ -442,6 +443,7 @@ fun BubbleView(
                     }
                 }
                 if (shown == 0) AttachedFiles(card)
+                if (shown == 0 && card.feed?.isPttArticle == true) PttBubbleCommentsToggle(card)
                 BubbleTags(card)
                 BubbleMeta(
                     card = card,

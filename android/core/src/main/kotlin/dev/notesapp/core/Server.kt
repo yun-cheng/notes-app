@@ -1145,6 +1145,53 @@ class ServerApi(
         send("/calls/push-token", "DELETE", jobj("platform" to j("android_fcm"), "token" to j(token)))
     }
 
+    // Feed-Linked Spaces & Taiwan PTT boards / live comments
+
+    suspend fun listSpaceFeeds(vaultId: String): List<SpaceFeedItem> =
+        json(SpaceFeedListResponse.serializer(), vault(vaultId) + "/feeds").feeds
+
+    suspend fun createPttBoardFeed(
+        vaultId: String,
+        pttBoard: String,
+        minPush: Int = 0,
+        skipAnnouncements: Boolean = true,
+        title: String? = null,
+        intervalMinutes: Int = 30,
+    ): CreateSpaceFeedResponse {
+        val fields = mutableMapOf<String, JsonElement>(
+            "kind" to j("rss"),
+            "platform" to j("ptt"),
+            "pttBoard" to j(pttBoard),
+            "minPush" to j(minPush),
+            "skipAnnouncements" to j(skipAnnouncements),
+            "intervalMinutes" to j(intervalMinutes),
+        )
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
+        return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))
+    }
+
+    suspend fun syncSpaceFeedNow(vaultId: String, feedId: String): SyncSpaceFeedResponse =
+        json(SyncSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds/" + part(feedId) + "/sync", "POST", jobj())
+
+    suspend fun deleteSpaceFeed(vaultId: String, feedId: String) {
+        ok(send(vault(vaultId) + "/feeds/" + part(feedId), "DELETE"))
+    }
+
+    suspend fun pttComments(cardId: String, refresh: Boolean = false): PttCommentsResponse {
+        val params = buildList {
+            add("cardId" to cardId)
+            if (refresh) add("refresh" to "1")
+        }
+        return json(PttCommentsResponse.serializer(), "/feeds/ptt/comments" + query(params))
+    }
+
+    suspend fun summarizePttComments(cardId: String, lang: String? = null, refresh: Boolean = false): PttCommentsSummaryResponse {
+        val fields = mutableMapOf<String, JsonElement>("cardId" to j(cardId))
+        lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
+        if (refresh) fields["refresh"] = j(true)
+        return json(PttCommentsSummaryResponse.serializer(), "/feeds/ptt/comments/summarize", "POST", JsonObject(fields))
+    }
+
     suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =
         json(
             CallSessionResponse.serializer(),

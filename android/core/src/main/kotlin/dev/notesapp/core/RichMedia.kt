@@ -128,7 +128,7 @@ object BigEmoji {
     }
 
     fun bigEmojiOf(card: Card): Match? {
-        if (card.type != CardType.note || card.isService || card.forwardedFrom != null || card.title.isNotBlank() || card.morePages.isNotEmpty()) return null
+        if (card.type != CardType.note || card.isService || card.forwardedFrom != null || card.feed != null || card.title.isNotBlank() || card.morePages.isNotEmpty()) return null
         val blocks = (card.content["content"].arr ?: return null).filterNot { b ->
             Doc.type(b) == "paragraph" && b["content"].arr.isNullOrEmpty()
         }

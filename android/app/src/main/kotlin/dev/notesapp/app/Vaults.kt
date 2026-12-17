@@ -1419,6 +1419,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                     Text(b, color = Theme.text)
                 }
             }
+            PttFeedSourcesSection(vault)
             TelegramSpaceSection(vault)
             DeleteSpaceSection(vault) {
                 if (fromSpace) {

@@ -116,6 +116,58 @@ data class TelegramComing(
     }
 }
 
+/** Origin metadata stored on entries imported from a connected RSS / PTT / social feed. */
+data class CardFeedSource(
+    val platform: String,
+    val source: String? = null,
+    val author: String? = null,
+    val url: String? = null,
+    val images: List<String> = emptyList(),
+    val externalId: String? = null,
+    val pttBoard: String? = null,
+    val pttPushLabel: String? = null,
+    val pttPushScore: Int? = null,
+    val pttCommentCount: Int? = null,
+) {
+    val isPttArticle: Boolean get() = PttFeeds.isValidArticleUrl(url)
+    val platformLabel: String get() = PttFeeds.platformLabel(platform)
+
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>("platform" to j(platform))
+            source?.takeIf { it.isNotEmpty() }?.let { fields["source"] = j(it) }
+            author?.takeIf { it.isNotEmpty() }?.let { fields["author"] = j(it) }
+            url?.takeIf { it.isNotEmpty() }?.let { fields["url"] = j(it) }
+            if (images.isNotEmpty()) fields["images"] = jstrings(images)
+            externalId?.takeIf { it.isNotEmpty() }?.let { fields["externalId"] = j(it) }
+            pttBoard?.takeIf { it.isNotEmpty() }?.let { fields["pttBoard"] = j(it) }
+            pttPushLabel?.takeIf { it.isNotEmpty() }?.let { fields["pttPushLabel"] = j(it) }
+            pttPushScore?.let { fields["pttPushScore"] = j(it) }
+            pttCommentCount?.let { fields["pttCommentCount"] = j(it) }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): CardFeedSource? {
+            val o = e as? JsonObject ?: return null
+            val platform = o["platform"].str?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val imgs = o["images"].arr?.mapNotNull { it.str?.trim()?.takeIf { s -> s.startsWith("https://") } } ?: emptyList()
+            return CardFeedSource(
+                platform = platform,
+                source = o["source"].str?.trim()?.takeIf { it.isNotEmpty() },
+                author = o["author"].str?.trim()?.takeIf { it.isNotEmpty() },
+                url = o["url"].str?.trim()?.takeIf { it.isNotEmpty() },
+                images = imgs,
+                externalId = o["externalId"].str?.trim()?.takeIf { it.isNotEmpty() },
+                pttBoard = o["pttBoard"].str?.trim()?.takeIf { it.isNotEmpty() },
+                pttPushLabel = o["pttPushLabel"].str?.trim()?.takeIf { it.isNotEmpty() },
+                pttPushScore = o["pttPushScore"].long?.toInt(),
+                pttCommentCount = o["pttCommentCount"].long?.toInt(),
+            )
+        }
+    }
+}
+
 /** Which Telegram chat and message an entry came from or was sent as. */
 data class TelegramSource(
     val chat: String,
@@ -294,6 +346,8 @@ data class Card(
     val editedAt: Long? get() = payload["editedAt"].long?.takeIf { it > 0L }
     val telegram: TelegramSource? get() = TelegramSource.from(payload["telegram"])
     fun withTelegram(source: TelegramSource?) = with("telegram", source?.json)
+    /** Social / RSS / Taiwan PTT feed attribution when imported into a Feed-Linked Space. */
+    val feed: CardFeedSource? get() = CardFeedSource.from(payload["feed"])
     /** Structured voice/video/group call record shared by live app calls and Telegram calls. */
     val call: CallInfo? get() = if (type == CardType.note) Calls.normalizeCallInfo(payload["call"]) else null
     fun withCall(info: CallInfo?) = with("call", info?.json)

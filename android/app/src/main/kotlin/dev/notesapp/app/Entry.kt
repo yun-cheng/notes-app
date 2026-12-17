@@ -214,6 +214,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                             if (!model.viewOnly) androidx.compose.material3.Button(onClick = { model.startFrom(card) }) { Text("Use it") }
                         }
                     }
+                    card.feed?.let { FeedSourceHeader(it) }
                     if (showTitle) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (isTodo) TodoCheck(card)
@@ -269,6 +270,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
                     if (card.isStack && page == 0) StackList(card)
+                    if (card.feed?.isPttArticle == true && page == 0) PttCommentsSection(card)
                     CommentsSection(card)
                     Backlinks(card)
                 }

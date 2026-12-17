@@ -109,6 +109,55 @@ class CallsTest {
     }
 
     @Test
+    fun `CallSession and PublicCallSession decode host controls and waiting room fields`() {
+        val raw = """
+            {
+              "id": "c-host",
+              "vaultId": "v1",
+              "vaultName": "Team",
+              "kind": "video",
+              "mode": "group",
+              "createdBy": "u1",
+              "creatorName": "Alice",
+              "state": "active",
+              "createdAt": 1000,
+              "locked": true,
+              "waitingRoom": true,
+              "coHosts": ["u2"],
+              "participants": [
+                {"userId":"u1","peerId":"p1","name":"Alice","state":"joined","muted":false,"video":true,"screen":false,"joinedAt":1000,"lastSeen":1000},
+                {"userId":"guest:g1","peerId":"g1","name":"Eve","isGuest":true,"state":"waiting","muted":false,"video":false,"screen":false,"joinedAt":1005,"lastSeen":1005}
+              ]
+            }
+        """.trimIndent()
+        val decoded = json.decodeFromString(CallSession.serializer(), raw)
+        assertTrue(decoded.locked)
+        assertTrue(decoded.waitingRoom)
+        assertEquals(listOf("u2"), decoded.coHosts)
+        assertEquals(setOf("p1"), decoded.joinedPeerIds)
+        assertEquals(listOf("g1"), decoded.waitingParticipants.map { it.peerId })
+
+        val pubRaw = """
+            {
+              "id": "c-host",
+              "kind": "video",
+              "mode": "group",
+              "hostName": "Alice",
+              "state": "active",
+              "createdAt": 1000,
+              "locked": true,
+              "waitingRoom": true,
+              "joinedCount": 2,
+              "participants": []
+            }
+        """.trimIndent()
+        val pub = json.decodeFromString(PublicCallSession.serializer(), pubRaw)
+        assertTrue(pub.locked)
+        assertTrue(pub.waitingRoom)
+        assertEquals(2, pub.joinedCount)
+    }
+
+    @Test
     fun `TelegramImport maps phone_call and group_call service events into structured CallInfo`() {
         val chat = TelegramChat(
             id = "c1",

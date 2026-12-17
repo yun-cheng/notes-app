@@ -12,6 +12,9 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.projection.MediaProjection
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
@@ -107,6 +110,7 @@ data class CallMediaSnapshot(
     val hasCamera: Boolean = false,
     val safetyEmojis: List<String>? = null,
     val eglContext: EglBase.Context? = null,
+    val reconnecting: Boolean = false,
     val notice: String? = null,
 )
 
@@ -124,6 +128,7 @@ class WebRtcCallEngine(
     private val iceServers: List<IceServerEntry>,
     private val sendSignal: suspend (toPeer: String, kind: String, payload: JsonElement) -> Unit,
     private val onChange: (CallMediaSnapshot) -> Unit,
+    private val onNetworkHandoff: (() -> Unit)? = null,
 ) {
     /** One remote peer's connection and its negotiation state (mutable, so not a data class). */
     private class PeerSlot(
@@ -240,6 +245,11 @@ class WebRtcCallEngine(
     @Volatile private var safetyEmojis: List<String>? = null
     @Volatile private var safetyKey = ""
     @Volatile private var notice: String? = null
+    @Volatile private var handoffActive: Boolean = false
+    @Volatile private var lastIceRestartMs: Long = 0L
+    @Volatile private var lastNetworkSig: String? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkHandoffJob: Job? = null
     @Volatile private var destroyed = false
     private var statsJob: Job? = null
 
@@ -263,6 +273,7 @@ class WebRtcCallEngine(
         hasCamera = cameraTrack != null,
         safetyEmojis = safetyEmojis,
         eglContext = eglContext,
+        reconnecting = handoffActive || peers.values.any { it.connState == "disconnected" || it.connState == "failed" },
         notice = notice,
     )
 
@@ -274,7 +285,7 @@ class WebRtcCallEngine(
         ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
 
     /** Initializes local WebRTC factory, microphone, and optionally camera with graceful fallbacks. */
-    fun initMedia(wantVideo: Boolean): Pair<Boolean, Boolean> {
+    fun initMedia(wantVideo: Boolean, startMuted: Boolean = false, preferSpeaker: Boolean? = null): Pair<Boolean, Boolean> {
         notice = null
         try {
             ensureInit(context)
@@ -304,18 +315,18 @@ class WebRtcCallEngine(
             return muted to video
         }
 
-        configureAudio(speaker = wantVideo)
+        configureAudio(speaker = preferSpeaker ?: wantVideo)
         val f = factory
         if (f != null && hasPermission(Manifest.permission.RECORD_AUDIO)) {
             runCatching {
                 audioSource = f.createAudioSource(MediaConstraints())
-                micTrack = f.createAudioTrack("notes-audio-$myPeerId", audioSource).apply { setEnabled(true) }
+                micTrack = f.createAudioTrack("notes-audio-$myPeerId", audioSource).apply { setEnabled(!startMuted) }
             }
         }
         if (micTrack == null) {
             notice = "Microphone unavailable — listening in receive-only mode."
         }
-        muted = micTrack == null
+        muted = micTrack == null || startMuted
 
         if (wantVideo) {
             if (!startCamera()) {
@@ -325,9 +336,78 @@ class WebRtcCallEngine(
         }
         startAudioMeter()
         startStatsMonitor()
+        startNetworkMonitor()
         if (micTrack != null && peers.isEmpty()) startSoloMicMonitor()
         emit()
         return muted to video
+    }
+
+    private fun networkSignature(network: Network, caps: NetworkCapabilities?): String {
+        val transports = buildList {
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) add("wifi")
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) add("cell")
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) add("eth")
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) add("vpn")
+        }.joinToString("+")
+        return "${network.networkHandle}:$transports"
+    }
+
+    private fun startNetworkMonitor() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.activeNetwork?.let { active ->
+                lastNetworkSig = networkSignature(active, cm.getNetworkCapabilities(active))
+            }
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    if (destroyed) return
+                    val sig = networkSignature(network, cm.getNetworkCapabilities(network))
+                    handleNetworkChange(sig)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    if (destroyed) return
+                    val sig = networkSignature(network, networkCapabilities)
+                    handleNetworkChange(sig)
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun handleNetworkChange(sig: String) {
+        val prev = lastNetworkSig
+        lastNetworkSig = sig
+        if (prev == null || prev == sig || peers.isEmpty()) return
+        networkHandoffJob?.cancel()
+        networkHandoffJob = scope.launch(Dispatchers.Default) {
+            delay(750L)
+            if (!destroyed) restartAllIce(reason = "Network switched — reconnecting…")
+        }
+    }
+
+    /** Triggers bidirectional ICE restart across all peers (polite & impolite) after a Wi-Fi ↔ 5G handoff. */
+    fun restartAllIce(reason: String = "Reconnecting…", force: Boolean = false) {
+        if (destroyed) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastIceRestartMs < 1_500L) return
+        lastIceRestartMs = now
+        if (peers.isNotEmpty()) {
+            handoffActive = true
+            notice = reason
+            emit()
+        }
+        onNetworkHandoff?.invoke()
+        for (slot in peers.values) {
+            scope.launch(Dispatchers.Default) { restartPeerIce(slot) }
+        }
+    }
+
+    private suspend fun restartPeerIce(slot: PeerSlot) {
+        if (destroyed || peers[slot.peerId] !== slot) return
+        runCatching { slot.pc.restartIce() }
+        negotiateOffer(slot, iceRestart = true)
     }
 
     fun setCaptionChunkListener(listener: (suspend (ByteArray) -> Unit)?) {
@@ -1212,14 +1292,22 @@ class WebRtcCallEngine(
                 }
                 slot.disconnectJob?.cancel()
                 slot.disconnectJob = null
-                if (state == PeerConnection.IceConnectionState.FAILED && !slot.polite) {
-                    runCatching { slot.pc.restartIce() }
-                } else if (state == PeerConnection.IceConnectionState.DISCONNECTED && !slot.polite) {
+                if (state == PeerConnection.IceConnectionState.CONNECTED || state == PeerConnection.IceConnectionState.COMPLETED) {
+                    if (peers.values.none { it.connState == "disconnected" || it.connState == "failed" }) {
+                        handoffActive = false
+                        if (notice?.startsWith("Network") == true || notice?.startsWith("Reconnecting") == true) {
+                            notice = null
+                        }
+                    }
+                } else if (state == PeerConnection.IceConnectionState.FAILED) {
+                    scope.launch(Dispatchers.Default) { restartPeerIce(slot) }
+                } else if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
                     // Grace period lets transient Wi-Fi/cellular blips self-heal before forcing ICE restart.
+                    val graceMs = if (slot.polite) 3_200L else 2_500L
                     slot.disconnectJob = scope.launch(Dispatchers.Default) {
-                        delay(3_000L)
+                        delay(graceMs)
                         if (!destroyed && peers[remotePeerId] === slot && slot.connState == "disconnected") {
-                            runCatching { slot.pc.restartIce() }
+                            restartPeerIce(slot)
                         }
                     }
                 }
@@ -1346,7 +1434,7 @@ class WebRtcCallEngine(
         return slot
     }
 
-    private suspend fun negotiateOffer(slot: PeerSlot) {
+    private suspend fun negotiateOffer(slot: PeerSlot, iceRestart: Boolean = false) {
         val acquired = synchronized(slot) {
             if (destroyed || slot.makingOffer || slot.pc.signalingState() != PeerConnection.SignalingState.STABLE) {
                 false
@@ -1357,7 +1445,7 @@ class WebRtcCallEngine(
         }
         if (!acquired) return
         try {
-            val offer = createSdp(slot.pc, isOffer = true) ?: return
+            val offer = createSdp(slot.pc, isOffer = true, iceRestart = iceRestart) ?: return
             if (!setLocalSdp(slot.pc, offer)) return
             val payload = jobj("type" to j(offer.type.canonicalForm()), "sdp" to j(offer.description))
             runCatching { sendSignal(slot.peerId, "offer", payload) }
@@ -1423,7 +1511,7 @@ class WebRtcCallEngine(
         }
     }
 
-    private suspend fun createSdp(pc: PeerConnection, isOffer: Boolean): SessionDescription? =
+    private suspend fun createSdp(pc: PeerConnection, isOffer: Boolean, iceRestart: Boolean = false): SessionDescription? =
         suspendCancellableCoroutine { cont ->
             val obs = object : SdpObserver {
                 override fun onCreateSuccess(sdp: SessionDescription?) { if (cont.isActive) cont.resume(sdp) }
@@ -1431,7 +1519,10 @@ class WebRtcCallEngine(
                 override fun onCreateFailure(err: String?) { if (cont.isActive) cont.resume(null) }
                 override fun onSetFailure(err: String?) {}
             }
-            if (isOffer) pc.createOffer(obs, MediaConstraints()) else pc.createAnswer(obs, MediaConstraints())
+            val constraints = MediaConstraints().apply {
+                if (isOffer && iceRestart) mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+            }
+            if (isOffer) pc.createOffer(obs, constraints) else pc.createAnswer(obs, constraints)
         }
 
     private suspend fun setLocalSdp(pc: PeerConnection, sdp: SessionDescription): Boolean =
@@ -1874,6 +1965,13 @@ class WebRtcCallEngine(
         peerSpeakUntilMs.clear()
         rawMicRms = 0f
         localAudioLevel = 0f
+        networkHandoffJob?.cancel()
+        networkHandoffJob = null
+        networkCallback?.let { cb ->
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         for (id in peers.keys.toList()) removePeer(id)
         stopScreenShare()
         synchronized(cameraLock) {

@@ -1114,6 +1114,8 @@ class ServerApi(
         invite: Boolean = false,
         dropIn: Boolean = false,
         roomName: String? = null,
+        waitingRoom: Boolean = false,
+        muted: Boolean = false,
     ): CallSession {
         val fields = mutableMapOf<String, JsonElement>(
             "vault_id" to j(vaultId),
@@ -1123,6 +1125,8 @@ class ServerApi(
         if (invite) fields["invite"] = j(true)
         if (dropIn) fields["drop_in"] = j(true)
         if (!roomName.isNullOrBlank()) fields["room_name"] = j(roomName)
+        if (waitingRoom) fields["waiting_room"] = j(true)
+        if (muted) fields["muted"] = j(true)
         return json(CallSessionResponse.serializer(), "/calls", "POST", JsonObject(fields)).call
     }
 
@@ -1133,6 +1137,40 @@ class ServerApi(
 
     suspend fun revokeCallInvite(callId: String): CallSession =
         json(CallSessionResponse.serializer(), "/calls/${part(callId)}/invite", "DELETE").call
+
+    suspend fun updateCallSettings(callId: String, locked: Boolean? = null, waitingRoom: Boolean? = null): CallSession {
+        val fields = mutableMapOf<String, JsonElement>()
+        if (locked != null) fields["locked"] = j(locked)
+        if (waitingRoom != null) fields["waiting_room"] = j(waitingRoom)
+        return json(CallSessionResponse.serializer(), "/calls/${part(callId)}/settings", "PATCH", JsonObject(fields)).call
+    }
+
+    suspend fun admitWaitingGuest(callId: String, peerId: String? = null, all: Boolean = false): CallSession =
+        json(
+            CallSessionResponse.serializer(),
+            "/calls/${part(callId)}/admit",
+            "POST",
+            if (all) jobj("all" to j(true)) else jobj("peer_id" to j(peerId.orEmpty())),
+        ).call
+
+    suspend fun denyWaitingGuest(callId: String, peerId: String): CallSession =
+        json(CallSessionResponse.serializer(), "/calls/${part(callId)}/deny", "POST", jobj("peer_id" to j(peerId))).call
+
+    suspend fun muteCallParticipant(callId: String, peerId: String? = null, all: Boolean = false): CallSession =
+        json(
+            CallSessionResponse.serializer(),
+            "/calls/${part(callId)}/mute",
+            "POST",
+            if (all) jobj("all" to j(true)) else jobj("peer_id" to j(peerId.orEmpty())),
+        ).call
+
+    suspend fun setCallCoHost(callId: String, userId: String, coHost: Boolean): CallSession =
+        json(
+            CallSessionResponse.serializer(),
+            "/calls/${part(callId)}/cohost",
+            "POST",
+            jobj("user_id" to j(userId), "co_host" to j(coHost)),
+        ).call
 
     suspend fun kickCallParticipant(callId: String, peerId: String): CallSession =
         json(CallSessionResponse.serializer(), "/calls/${part(callId)}/kick", "POST", jobj("peer_id" to j(peerId))).call

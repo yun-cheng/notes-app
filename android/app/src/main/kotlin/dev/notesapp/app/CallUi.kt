@@ -64,12 +64,17 @@ import androidx.compose.material.icons.outlined.HeadsetOff
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ScreenShare
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StopScreenShare
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.VideocamOff
@@ -85,6 +90,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -153,6 +159,9 @@ private data class StagePeer(
     val video: Boolean,
     val screen: Boolean,
     val isMe: Boolean,
+    val isGuest: Boolean = false,
+    val roleLabel: String? = null,
+    val isCoHost: Boolean = false,
 )
 
 /** Requests `RECORD_AUDIO` (and `CAMERA` for video calls) before running a call start/join/answer action. */
@@ -367,6 +376,28 @@ fun SpaceCallButtons(vault: Vault) {
             tint = if (inThisCall && calls.currentCall?.dropIn != true) CallGreen else Theme.text,
         )
     }
+    if (meetingsOn && !inThisCall) {
+        IconButton(
+            enabled = !calls.busy && !inOtherCall,
+            onClick = {
+                if (activeCall != null) {
+                    calls.openGreenRoom(CallGreenRoomTarget.Join(activeCall, initialVideo = activeCall.kind == "video"))
+                } else {
+                    calls.openGreenRoom(
+                        CallGreenRoomTarget.Start(
+                            vaultId = vault.id,
+                            vaultName = vault.name,
+                            kind = "video",
+                            invite = !shared,
+                            postInviteToChat = telegram && !shared,
+                        ),
+                    )
+                }
+            },
+        ) {
+            Icon(Icons.Outlined.Tune, "Call lobby preview", tint = Theme.muted)
+        }
+    }
 }
 
 /** Slim live banner(s) at the top of a space while calls or Discord-style drop-in voice rooms are live. */
@@ -419,11 +450,24 @@ fun SpaceCallBanner(vaultId: String) {
                     TextButton(onClick = { calls.minimized = false }) { Text("Return", fontWeight = FontWeight.SemiBold) }
                 } else {
                     val busy = calls.busy || calls.currentCall != null || calls.guestCall != null
-                    TextButton(enabled = !busy, onClick = {
+                    val blockedByLock = active.locked && active.createdBy != model.accountId && model.accountId !in active.coHosts
+                    if (blockedByLock) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(Icons.Outlined.Lock, "Locked", Modifier.size(14.dp), tint = Color(0xFFF59E0B))
+                            Text("Locked", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF59E0B))
+                        }
+                    } else {
                         val wantVideo = !active.dropIn && active.kind == "video"
-                        runWithPerms(wantVideo) { calls.joinCall(active.id, withVideo = wantVideo) }
-                    }) {
-                        Text(if (active.dropIn) "Drop in" else "Join", fontWeight = FontWeight.SemiBold, color = CallGreen)
+                        TextButton(enabled = !busy, onClick = {
+                            calls.openGreenRoom(CallGreenRoomTarget.Join(active, initialVideo = wantVideo))
+                        }) {
+                            Text("Preview", fontSize = 12.5.sp, color = Theme.muted)
+                        }
+                        TextButton(enabled = !busy, onClick = {
+                            runWithPerms(wantVideo) { calls.joinCall(active.id, withVideo = wantVideo) }
+                        }) {
+                            Text(if (active.dropIn) "Drop in" else "Join", fontWeight = FontWeight.SemiBold, color = CallGreen)
+                        }
                     }
                 }
             }
@@ -438,6 +482,24 @@ fun CallOverlayHost() {
     val calls = model.calls
     val runWithPerms = rememberCallPermissionRunner()
 
+    calls.greenRoom?.let { target ->
+        CallGreenRoomDialog(
+            target = target,
+            busy = calls.busy,
+            onDismiss = { calls.closeGreenRoom() },
+            onConfirm = { withVideo, startMuted, preferSpeaker, waitingRoom ->
+                runWithPerms(withVideo) {
+                    calls.confirmGreenRoom(
+                        withVideo = withVideo,
+                        startMuted = startMuted,
+                        preferSpeaker = preferSpeaker,
+                        waitingRoom = waitingRoom,
+                    )
+                }
+            },
+        )
+    }
+
     calls.incomingCall?.let { incoming ->
         val incomingVault = model.vault(incoming.vaultId)
         val incomingLocked = incomingVault != null && incomingVault.id in model.lockedVaults
@@ -446,6 +508,7 @@ fun CallOverlayHost() {
             vault = incomingVault,
             locked = incomingLocked,
             onDecline = { calls.declineCall(incoming.id) },
+            onPreview = { calls.openGreenRoom(CallGreenRoomTarget.Join(incoming, initialVideo = incoming.kind == "video")) },
             onAnswerAudio = { runWithPerms(false) { calls.joinCall(incoming.id, withVideo = false) } },
             onAnswerVideo = { runWithPerms(true) { calls.joinCall(incoming.id, withVideo = true) } },
         )
@@ -460,13 +523,47 @@ fun CallOverlayHost() {
             busy = calls.busy,
             defaultName = model.account?.name ?: "",
             onDismiss = { calls.dismissGuestLobby() },
-            onJoin = { name, withVideo -> runWithPerms(withVideo) { calls.joinGuestCall(name, withVideo = withVideo) } },
+            onJoin = { name, withVideo, startMuted ->
+                runWithPerms(withVideo) { calls.joinGuestCall(name, withVideo = withVideo, startMuted = startMuted) }
+            },
         )
     }
 
     val memberCall = calls.currentCall
     val pubCall = calls.guestCall
     if (memberCall == null && pubCall == null) return
+
+    if (pubCall != null && calls.guestWaiting) {
+        Dialog(
+            onDismissRequest = { calls.leaveGuestCall() },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(CallStageBg)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text("Waiting to be admitted…", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "${pubCall.hostName} has been notified. You’ll join automatically once approved.",
+                        color = Color.White.copy(alpha = 0.72f),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    OutlinedButton(onClick = { calls.leaveGuestCall() }) {
+                        Text("Cancel", color = Color.White)
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val memberVault = memberCall?.let { model.vault(it.vaultId) }
     val memberLocked = memberVault != null && memberVault.id in model.lockedVaults
@@ -489,6 +586,8 @@ fun CallOverlayHost() {
         if (memberCall != null) {
             memberCall.participants.filter { it.state == "joined" }.map { p ->
                 val isMe = p.peerId == myPeer
+                val isPeerHost = p.userId == memberCall.createdBy
+                val isPeerCoHost = p.userId in memberCall.coHosts
                 StagePeer(
                     peerId = p.peerId,
                     userId = p.userId.ifBlank { p.peerId },
@@ -499,6 +598,13 @@ fun CallOverlayHost() {
                     video = if (isMe) calls.media.video else p.video,
                     screen = if (isMe) calls.media.screen else p.screen,
                     isMe = isMe,
+                    isGuest = p.isGuest == true,
+                    roleLabel = when {
+                        isPeerHost -> "Host"
+                        isPeerCoHost -> "Co-host"
+                        else -> null
+                    },
+                    isCoHost = isPeerCoHost,
                 )
             }
         } else {
@@ -589,6 +695,9 @@ fun CallOverlayHost() {
                     Text(title, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(statusLine, color = Color.White.copy(alpha = 0.72f), fontSize = 12.5.sp)
+                        if (memberCall?.locked == true) {
+                            Icon(Icons.Outlined.Lock, "Room locked", Modifier.size(13.dp), tint = Color(0xFFFBBF24))
+                        }
                         calls.media.quality?.let { q ->
                             CallSignalBars(quality = q)
                         }
@@ -609,7 +718,7 @@ fun CallOverlayHost() {
                     IconButton(onClick = { calls.copyInviteLink() }) {
                         Icon(Icons.Outlined.Link, "Copy call invite link", tint = Color.White)
                     }
-                    if (calls.isHost && !memberCall.inviteToken.isNullOrBlank()) {
+                    if (calls.isModerator && !memberCall.inviteToken.isNullOrBlank()) {
                         IconButton(onClick = { calls.revokeInviteLink() }) {
                             Icon(Icons.Outlined.LinkOff, "Revoke invite link", tint = CallRed)
                         }
@@ -631,14 +740,107 @@ fun CallOverlayHost() {
                     Text("You’re sharing your screen", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
-            calls.media.notice?.let { note ->
-                Text(
-                    note,
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    color = Color(0xFFFBBF24),
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center,
-                )
+            if (calls.media.notice != null || calls.media.reconnecting) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFFF59E0B).copy(alpha = 0.18f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        calls.media.notice ?: "Connection unstable — reconnecting…",
+                        Modifier.weight(1f),
+                        color = Color(0xFFFDE68A),
+                        fontSize = 12.sp,
+                    )
+                    if (calls.media.reconnecting) {
+                        Text(
+                            "Reconnect",
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.35f))
+                                .clickable { calls.reconnectCall() }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+            if (calls.isModerator && calls.waitingParticipants.isNotEmpty()) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFFF59E0B).copy(alpha = 0.2f))
+                        .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (calls.waitingParticipants.size == 1) "${calls.waitingParticipants[0].name} wants to join"
+                            else "${calls.waitingParticipants.size} guests waiting to join",
+                            color = Color(0xFFFEF3C7),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (calls.waitingParticipants.size > 1) {
+                            Text(
+                                "Admit all",
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(CallGreen)
+                                    .clickable { calls.admitAllGuests() }
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    calls.waitingParticipants.forEach { wp ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(wp.name, Modifier.weight(1f), color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "Deny",
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .clickable { calls.denyGuest(wp.peerId) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                "Admit",
+                                Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(CallGreen)
+                                    .clickable { calls.admitGuest(wp.peerId) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
             }
             if (calls.raisedHands.isNotEmpty()) {
                 val orderedHands = calls.raisedHands.entries.sortedBy { it.value }.map { (pid, _) ->
@@ -888,7 +1090,11 @@ fun CallOverlayHost() {
                 else -> if (calls.media.speakerOn) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff
             }
             val meetingsEnabled = model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)
-            val moreHasActive = (meetingsEnabled && (calls.captionsEnabled || calls.media.screen)) || calls.deafened || calls.isHandRaised
+            val moreHasActive =
+                (meetingsEnabled && (calls.captionsEnabled || calls.media.screen)) ||
+                    calls.deafened ||
+                    calls.isHandRaised ||
+                    (calls.isModerator && (memberCall?.locked == true || memberCall?.waitingRoom == true || calls.waitingParticipants.isNotEmpty()))
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -1047,6 +1253,47 @@ fun CallOverlayHost() {
                                 },
                             )
                         }
+                        if (calls.isModerator && memberCall != null && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(if (memberCall.locked) "✓ Room Locked (Unlock)" else "Lock Room") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (memberCall.locked) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                                        null,
+                                        Modifier.size(18.dp),
+                                    )
+                                },
+                                onClick = {
+                                    showMoreMenu = false
+                                    calls.setRoomLocked(!memberCall.locked)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (memberCall.waitingRoom) "✓ Guest Waiting Room (On)" else "Guest Waiting Room") },
+                                leadingIcon = { Icon(Icons.Outlined.Shield, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    calls.setWaitingRoom(!memberCall.waitingRoom)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Mute Everyone") },
+                                leadingIcon = { Icon(Icons.Outlined.MicOff, null, Modifier.size(18.dp)) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    calls.muteAllParticipants()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Reconnect Network") },
+                            leadingIcon = { Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp)) },
+                            onClick = {
+                                showMoreMenu = false
+                                calls.reconnectCall()
+                            },
+                        )
                     }
                 }
                 Box(
@@ -1410,6 +1657,18 @@ private fun CallPeerTile(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(p.name, color = Color.White, fontSize = if (compact) 10.5.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            p.roleLabel?.let { role ->
+                Text(
+                    role,
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(CallGreen.copy(alpha = 0.28f))
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                    color = Color(0xFFA7F3D0),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
             if (p.screen) {
                 Text(
                     "Screen",
@@ -1467,15 +1726,45 @@ private fun CallPeerTile(
                             tint = Color.White,
                         )
                     }
-                    if (calls.isHost && LocalModel.current.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
-                        IconButton(
-                            onClick = { calls.kickParticipant(p.peerId) },
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.55f)),
-                        ) {
-                            Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
+                    if (calls.isModerator && LocalModel.current.isFeatureEnabled(dev.notesapp.core.FeatureFlags.MEETINGS)) {
+                        if (!p.muted) {
+                            IconButton(
+                                onClick = { calls.muteParticipant(p.peerId) },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                            ) {
+                                Icon(Icons.Outlined.MicOff, "Mute ${p.name}", Modifier.size(15.dp), tint = Color.White)
+                            }
+                        }
+                        val isPeerHost = p.roleLabel == "Host"
+                        if (calls.isHost && !p.isGuest && !isPeerHost) {
+                            IconButton(
+                                onClick = { calls.setCoHost(p.userId, !p.isCoHost) },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(if (p.isCoHost) CallGreen.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.55f)),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Shield,
+                                    if (p.isCoHost) "Remove ${p.name} as co-host" else "Make ${p.name} co-host",
+                                    Modifier.size(15.dp),
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+                        if (calls.isHost || !isPeerHost) {
+                            IconButton(
+                                onClick = { calls.kickParticipant(p.peerId) },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f)),
+                            ) {
+                                Icon(Icons.Outlined.Close, "Remove ${p.name}", Modifier.size(15.dp), tint = CallRed)
+                            }
                         }
                     }
                 }
@@ -1929,6 +2218,7 @@ private fun IncomingCallBanner(
     vault: dev.notesapp.core.Vault?,
     locked: Boolean,
     onDecline: () -> Unit,
+    onPreview: () -> Unit,
     onAnswerAudio: () -> Unit,
     onAnswerVideo: () -> Unit,
 ) {
@@ -1948,7 +2238,7 @@ private fun IncomingCallBanner(
                 .border(1.dp, CallGreen.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             PersonAvatar(if (hideIdentity) incoming.id else incoming.createdBy.ifEmpty { incoming.id }, safeCallerName, safePicture, 40.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1969,6 +2259,10 @@ private fun IncomingCallBanner(
                 )
             }
             Box(
+                Modifier.size(34.dp).clip(CircleShape).background(Theme.sunken).clickable(onClick = onPreview),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.Tune, "Preview mic and camera", Modifier.size(18.dp), tint = Theme.text) }
+            Box(
                 Modifier.size(38.dp).clip(CircleShape).background(CallRed).clickable(onClick = onDecline),
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Outlined.CallEnd, "Decline", Modifier.size(20.dp), tint = Color.White) }
@@ -1987,6 +2281,73 @@ private fun IncomingCallBanner(
 }
 
 @Composable
+private fun CallGreenRoomDialog(
+    target: CallGreenRoomTarget,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (withVideo: Boolean, startMuted: Boolean, preferSpeaker: Boolean, waitingRoom: Boolean) -> Unit,
+) {
+    val initialVideo = when (target) {
+        is CallGreenRoomTarget.Start -> target.kind == "video"
+        is CallGreenRoomTarget.Join -> target.initialVideo
+    }
+    var withVideo by remember(target) { mutableStateOf(initialVideo) }
+    var startMuted by remember(target) { mutableStateOf(false) }
+    var preferSpeaker by remember(target) { mutableStateOf(initialVideo) }
+    var waitingRoom by remember(target) { mutableStateOf(false) }
+
+    val title = when (target) {
+        is CallGreenRoomTarget.Start -> if (target.dropIn) "Join ${target.roomName ?: "Voice Room"}" else "Start call in ${target.vaultName}"
+        is CallGreenRoomTarget.Join -> "Join ${if (target.call.dropIn) target.call.roomName ?: "Voice Room" else target.call.vaultName}"
+    }
+    val showWaitingToggle = target is CallGreenRoomTarget.Start && !target.dropIn
+    val isLocked = target is CallGreenRoomTarget.Join && target.call.locked
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Check your mic, camera, and speaker before entering.", fontSize = 13.sp, color = Theme.muted)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Start muted", fontSize = 14.sp)
+                    Switch(checked = startMuted, onCheckedChange = { startMuted = it })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Camera on", fontSize = 14.sp)
+                    Switch(checked = withVideo, onCheckedChange = { withVideo = it; if (it) preferSpeaker = true })
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Speakerphone", fontSize = 14.sp)
+                    Switch(checked = preferSpeaker, onCheckedChange = { preferSpeaker = it })
+                }
+                if (showWaitingToggle) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Guest waiting room", fontSize = 14.sp)
+                            Text("Approve external guests before they enter", fontSize = 11.5.sp, color = Theme.muted)
+                        }
+                        Switch(checked = waitingRoom, onCheckedChange = { waitingRoom = it })
+                    }
+                }
+                if (isLocked) {
+                    Text("This call is locked by the host.", color = CallRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy && !isLocked,
+                onClick = { onConfirm(withVideo, startMuted, preferSpeaker, waitingRoom) },
+            ) {
+                Text(if (target is CallGreenRoomTarget.Start) "Start call" else "Join call")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
 private fun GuestCallLobbyDialog(
     token: String,
     lobby: PublicCallSession?,
@@ -1994,9 +2355,10 @@ private fun GuestCallLobbyDialog(
     busy: Boolean,
     defaultName: String,
     onDismiss: () -> Unit,
-    onJoin: (name: String, withVideo: Boolean) -> Unit,
+    onJoin: (name: String, withVideo: Boolean, startMuted: Boolean) -> Unit,
 ) {
     var guestName by remember(token) { mutableStateOf(defaultName) }
+    var startMuted by remember(token) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -2011,10 +2373,15 @@ private fun GuestCallLobbyDialog(
                 Text("Connecting to call invite…", color = Theme.muted, fontSize = 14.sp)
             } else {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val count = lobby.participants.count { it.state == "joined" }
+                    val count = lobby.joinedCount ?: lobby.participants.count { it.state == "joined" }
                     Text(
-                        if (count > 0) "$count ${if (count == 1) "person" else "people"} in the call right now."
-                        else "Ready to join this call.",
+                        buildString {
+                            append(
+                                if (count > 0) "$count ${if (count == 1) "person" else "people"} in the call right now."
+                                else "Ready to join this call.",
+                            )
+                            if (lobby.waitingRoom) append(" Host approval required.")
+                        },
                         fontSize = 13.5.sp,
                         color = Theme.muted,
                     )
@@ -2025,14 +2392,26 @@ private fun GuestCallLobbyDialog(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Join muted", fontSize = 14.sp)
+                        Switch(checked = startMuted, onCheckedChange = { startMuted = it })
+                    }
+                    if (lobby.locked) {
+                        Text("This call is locked by the host.", color = CallRed, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
                 }
             }
         },
         confirmButton = {
             if (lobby != null) {
+                val blocked = busy || lobby.locked
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = !busy, onClick = { onJoin(guestName, false) }) { Text("Audio") }
-                    Button(enabled = !busy, onClick = { onJoin(guestName, true) }) { Text("Join video") }
+                    OutlinedButton(enabled = !blocked, onClick = { onJoin(guestName, false, startMuted) }) {
+                        Text(if (lobby.waitingRoom) "Ask (Audio)" else "Audio")
+                    }
+                    Button(enabled = !blocked, onClick = { onJoin(guestName, true, startMuted) }) {
+                        Text(if (lobby.waitingRoom) "Ask to join" else "Join video")
+                    }
                 }
             }
         },

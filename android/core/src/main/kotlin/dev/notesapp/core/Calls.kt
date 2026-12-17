@@ -88,6 +88,9 @@ data class CallSession(
     val endedAt: Long? = null,
     val endReason: String? = null, // "ended" | "missed" | "declined" | "cancelled"
     val inviteToken: String? = null,
+    val locked: Boolean = false,
+    val waitingRoom: Boolean = false,
+    val coHosts: List<String> = emptyList(),
     val participants: List<CallParticipant> = emptyList(),
 )
 
@@ -119,6 +122,9 @@ data class PublicCallSession(
     val answeredAt: Long? = null,
     val endedAt: Long? = null,
     val endReason: String? = null,
+    val locked: Boolean = false,
+    val waitingRoom: Boolean = false,
+    val joinedCount: Int? = null,
     val participants: List<PublicCallParticipant> = emptyList(),
 )
 
@@ -151,6 +157,10 @@ data class IceServerEntry(
 /** Peer IDs of the participants currently in the call. */
 val CallSession.joinedPeerIds: Set<String>
     get() = participants.filter { it.state == "joined" }.mapTo(HashSet()) { it.peerId }
+
+/** Guests currently waiting in the waiting room for host/co-host approval. */
+val CallSession.waitingParticipants: List<CallParticipant>
+    get() = participants.filter { it.state == "waiting" }
 
 /** Peer IDs of the participants currently in the call. */
 val PublicCallSession.joinedPeerIds: Set<String>
@@ -351,6 +361,11 @@ class CallEventStream(
         job = null
         runCatching { open?.disconnect() }
         open = null
+    }
+
+    /** Immediately tears down the current socket after a Wi-Fi / 5G switch so SSE reconnects right away. */
+    fun reconnectNow() {
+        runCatching { open?.disconnect() }
     }
 
     private suspend fun loop() {

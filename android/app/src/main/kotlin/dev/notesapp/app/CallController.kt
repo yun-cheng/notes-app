@@ -27,6 +27,7 @@ import dev.notesapp.core.long
 import dev.notesapp.core.obj
 import dev.notesapp.core.parseJson
 import dev.notesapp.core.str
+import dev.notesapp.core.waitingParticipants
 import kotlinx.serialization.json.JsonElement
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,23 @@ data class CallReactionBurst(
 
 val CALL_REACTION_EMOJIS = listOf("👍", "❤️", "👏", "😂", "🎉", "😮")
 
+sealed interface CallGreenRoomTarget {
+    data class Start(
+        val vaultId: String,
+        val vaultName: String,
+        val kind: String,
+        val invite: Boolean = false,
+        val postInviteToChat: Boolean = false,
+        val dropIn: Boolean = false,
+        val roomName: String? = null,
+    ) : CallGreenRoomTarget
+
+    data class Join(
+        val call: CallSession,
+        val initialVideo: Boolean,
+    ) : CallGreenRoomTarget
+}
+
 /**
  * Coordinates voice, video, and group calls across shared spaces, Telegram invite-to-call chats,
  * and public `/call/:token` guest links — mirroring Web's `CallContext.tsx` and `guestCall.tsx`.
@@ -96,8 +114,11 @@ class CallController(private val model: AppModel, private val context: Context) 
     var guestToken by mutableStateOf<String?>(null); private set
     var guestLobby by mutableStateOf<PublicCallSession?>(null); private set
     var guestCall by mutableStateOf<PublicCallSession?>(null); private set
+    var guestWaiting by mutableStateOf(false); private set
     var guestLoading by mutableStateOf(false); private set
+    var greenRoom by mutableStateOf<CallGreenRoomTarget?>(null); private set
     private var guestIceServers: List<IceServerEntry> = emptyList()
+    private var prevWaitingPeers: Set<String> = emptySet()
 
     private val declinedIds = HashSet<String>()
     private val loggedCallIds = HashSet<String>()
@@ -352,8 +373,43 @@ class CallController(private val model: AppModel, private val context: Context) 
         captionNotice = null
         reactions = emptyList()
         raisedHands = emptyMap()
+        guestWaiting = false
+        prevWaitingPeers = emptySet()
         media = CallMediaSnapshot()
         minimized = false
+    }
+
+    fun openGreenRoom(target: CallGreenRoomTarget) {
+        if (currentCall != null || guestCall != null) return
+        greenRoom = target
+    }
+
+    fun closeGreenRoom() {
+        greenRoom = null
+    }
+
+    fun confirmGreenRoom(withVideo: Boolean, startMuted: Boolean, preferSpeaker: Boolean, waitingRoom: Boolean) {
+        val target = greenRoom ?: return
+        greenRoom = null
+        when (target) {
+            is CallGreenRoomTarget.Start -> startCall(
+                vaultId = target.vaultId,
+                kind = if (withVideo) "video" else "voice",
+                invite = target.invite,
+                postInviteToChat = target.postInviteToChat,
+                dropIn = target.dropIn,
+                roomName = target.roomName,
+                waitingRoom = waitingRoom,
+                startMuted = startMuted,
+                preferSpeaker = preferSpeaker,
+            )
+            is CallGreenRoomTarget.Join -> joinCall(
+                callId = target.call.id,
+                withVideo = withVideo,
+                startMuted = startMuted,
+                preferSpeaker = preferSpeaker,
+            )
+        }
     }
 
     fun startCall(
@@ -363,6 +419,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         postInviteToChat: Boolean = false,
         dropIn: Boolean = false,
         roomName: String? = null,
+        waitingRoom: Boolean = false,
+        startMuted: Boolean = false,
+        preferSpeaker: Boolean? = null,
     ) {
         if (busy || currentCall != null || guestCall != null) return
         busy = true
@@ -376,6 +435,8 @@ class CallController(private val model: AppModel, private val context: Context) 
                     invite = invite,
                     dropIn = dropIn,
                     roomName = roomName,
+                    waitingRoom = waitingRoom,
+                    muted = startMuted,
                 )
                 model.trackEvent("call_started")
                 val token = session.inviteToken
@@ -385,7 +446,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                     model.say(if (postInviteToChat) "Call link sent & copied" else "Call invite link copied")
                     if (postInviteToChat) postInviteMessage(session, url)
                 }
-                attachMemberSession(session, wantVideo = kind == "video")
+                attachMemberSession(session, wantVideo = kind == "video", startMuted = startMuted, preferSpeaker = preferSpeaker)
                 refreshActive()
             } catch (e: CancellationException) {
                 throw e
@@ -403,14 +464,14 @@ class CallController(private val model: AppModel, private val context: Context) 
         startCall(vaultId, kind = "voice", dropIn = true, roomName = roomName)
     }
 
-    fun joinCall(callId: String, withVideo: Boolean) {
+    fun joinCall(callId: String, withVideo: Boolean, startMuted: Boolean = false, preferSpeaker: Boolean? = null) {
         if (busy || currentCall != null || guestCall != null) return
         busy = true
         peerId = makePeerId()
         model.scope.launch {
             try {
-                val session = model.api.joinCall(callId, peerId, video = withVideo)
-                attachMemberSession(session, wantVideo = withVideo)
+                val session = model.api.joinCall(callId, peerId, video = withVideo, muted = startMuted)
+                attachMemberSession(session, wantVideo = withVideo, startMuted = startMuted, preferSpeaker = preferSpeaker)
                 refreshActive()
             } catch (e: CancellationException) {
                 throw e
@@ -475,6 +536,104 @@ class CallController(private val model: AppModel, private val context: Context) 
     val isHost: Boolean
         get() = currentCall?.createdBy == model.accountId
 
+    val isModerator: Boolean
+        get() {
+            val c = currentCall ?: return false
+            val me = model.accountId ?: return false
+            return c.createdBy == me || me in c.coHosts
+        }
+
+    val waitingParticipants
+        get() = currentCall?.waitingParticipants.orEmpty()
+
+    fun setRoomLocked(locked: Boolean) {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.updateCallSettings(call.id, locked = locked) }
+                .onSuccess { updated ->
+                    currentCall = updated
+                    model.say(if (locked) "Room locked" else "Room unlocked")
+                }
+                .onFailure { model.say("Could not update room lock.") }
+        }
+    }
+
+    fun setWaitingRoom(enabled: Boolean) {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.updateCallSettings(call.id, waitingRoom = enabled) }
+                .onSuccess { updated ->
+                    currentCall = updated
+                    model.say(if (enabled) "Guest waiting room enabled" else "Guest waiting room disabled")
+                }
+                .onFailure { model.say("Could not update waiting room.") }
+        }
+    }
+
+    fun admitGuest(targetPeerId: String) {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.admitWaitingGuest(call.id, peerId = targetPeerId) }
+                .onSuccess { updated -> currentCall = updated }
+                .onFailure { model.say("Could not admit guest.") }
+        }
+    }
+
+    fun admitAllGuests() {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.admitWaitingGuest(call.id, all = true) }
+                .onSuccess { updated -> currentCall = updated }
+                .onFailure { model.say("Could not admit guests.") }
+        }
+    }
+
+    fun denyGuest(targetPeerId: String) {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.denyWaitingGuest(call.id, targetPeerId) }
+                .onSuccess { updated -> currentCall = updated }
+                .onFailure { model.say("Could not deny guest.") }
+        }
+    }
+
+    fun muteParticipant(targetPeerId: String) {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.muteCallParticipant(call.id, peerId = targetPeerId) }
+                .onSuccess { updated -> currentCall = updated }
+                .onFailure { model.say("Could not mute participant.") }
+        }
+    }
+
+    fun muteAllParticipants() {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.muteCallParticipant(call.id, all = true) }
+                .onSuccess { updated ->
+                    currentCall = updated
+                    model.say("Muted everyone in the call")
+                }
+                .onFailure { model.say("Could not mute participants.") }
+        }
+    }
+
+    fun setCoHost(userId: String, coHost: Boolean) {
+        val call = currentCall ?: return
+        model.scope.launch {
+            runCatching { model.api.setCallCoHost(call.id, userId, coHost) }
+                .onSuccess { updated ->
+                    currentCall = updated
+                    model.say(if (coHost) "Co-host permissions granted" else "Co-host permissions removed")
+                }
+                .onFailure { model.say("Could not update co-host.") }
+        }
+    }
+
+    fun reconnectCall() {
+        engine?.restartAllIce(reason = "Reconnecting call…", force = true)
+    }
+
     fun revokeInviteLink() {
         val call = currentCall ?: return
         if (call.inviteToken.isNullOrBlank()) return
@@ -497,12 +656,18 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
     }
 
-    private suspend fun attachMemberSession(session: CallSession, wantVideo: Boolean) {
+    private suspend fun attachMemberSession(
+        session: CallSession,
+        wantVideo: Boolean,
+        startMuted: Boolean = false,
+        preferSpeaker: Boolean? = null,
+    ) {
         teardownMedia()
         val gen = sessionGen
         val myPeer = peerId
         val bearer = model.api.token ?: return
         currentCall = session
+        greenRoom = null
         minimized = false
         updateRingtone()
         syncCallService()
@@ -526,6 +691,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                     }
                 }
             },
+            onNetworkHandoff = { stream?.reconnectNow() },
         )
         engine = rtc
         rtc.setCaptionReceiveListener { fromPeer, rawJson ->
@@ -543,7 +709,9 @@ class CallController(private val model: AppModel, private val context: Context) 
             }
         }
 
-        val (actualMuted, actualVideo) = withContext(Dispatchers.Default) { rtc.initMedia(wantVideo) }
+        val (actualMuted, actualVideo) = withContext(Dispatchers.Default) {
+            rtc.initMedia(wantVideo, startMuted = startMuted, preferSpeaker = preferSpeaker)
+        }
         if (gen != sessionGen) {
             rtc.destroy()
             return
@@ -588,6 +756,11 @@ class CallController(private val model: AppModel, private val context: Context) 
                         else if (prevRemotePeers.any { it !in nextRemotes }) playCue(ToneGenerator.TONE_PROP_BEEP2, 80, 30)
                     }
                     prevRemotePeers = nextRemotes
+                    val nextWaiting = next.waitingParticipants.map { it.peerId }.toSet()
+                    if (isModerator && !deafened && nextWaiting.any { it !in prevWaitingPeers }) {
+                        playCue(ToneGenerator.TONE_PROP_BEEP, 90, 36)
+                    }
+                    prevWaitingPeers = nextWaiting
                     pruneRaisedHands(nextRemotes + myPeer)
                     for (p in next.participants) {
                         if (p.peerId != myPeer) {
@@ -599,12 +772,14 @@ class CallController(private val model: AppModel, private val context: Context) 
                 }
             },
             onSignal = { sig ->
-                if (sig.kind == "caption") {
-                    model.scope.launch(Dispatchers.Main) {
+                when (sig.kind) {
+                    "caption" -> model.scope.launch(Dispatchers.Main) {
                         if (gen == sessionGen) handleIncomingCaption(sig.fromPeer, sig.payload)
                     }
-                } else {
-                    rtc.handleSignal(sig)
+                    "control" -> model.scope.launch(Dispatchers.Main) {
+                        if (gen == sessionGen) handleIncomingControl(sig.payload, rtc)
+                    }
+                    else -> rtc.handleSignal(sig)
                 }
             },
         )
@@ -653,7 +828,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
     }
 
-    fun joinGuestCall(displayName: String, withVideo: Boolean) {
+    fun joinGuestCall(displayName: String, withVideo: Boolean, startMuted: Boolean = false) {
         val tok = guestToken ?: return
         val cleanName = displayName.trim().ifEmpty { model.account?.name ?: "Guest" }.take(40)
         if (busy || guestCall != null) return
@@ -661,9 +836,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         peerId = makePeerId()
         model.scope.launch {
             try {
-                val session = model.api.joinPublicCall(tok, cleanName, peerId, video = withVideo)
+                val session = model.api.joinPublicCall(tok, cleanName, peerId, video = withVideo, muted = startMuted)
                 guestLobby = null
-                attachGuestSession(tok, session, wantVideo = withVideo)
+                attachGuestSession(tok, session, wantVideo = withVideo, startMuted = startMuted)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -689,15 +864,41 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
     }
 
-    private suspend fun attachGuestSession(token: String, session: PublicCallSession, wantVideo: Boolean) {
+    private fun handleIncomingControl(payload: JsonElement, rtc: WebRtcCallEngine?) {
+        val obj = payload.obj ?: return
+        when (obj["action"].str) {
+            "mute" -> {
+                val mutedNow = rtc?.setMuted(true) ?: true
+                syncMediaPatch(muted = mutedNow)
+                val by = obj["by"].str?.takeIf { it.isNotBlank() }
+                model.say(if (by != null) "Muted by $by" else "Muted by host")
+            }
+            "denied" -> {
+                teardownMedia()
+                guestCall = null
+                guestToken = null
+                model.say("The host declined your request to join.")
+            }
+        }
+    }
+
+    private suspend fun attachGuestSession(
+        token: String,
+        session: PublicCallSession,
+        wantVideo: Boolean,
+        startMuted: Boolean = false,
+    ) {
         teardownMedia()
         val gen = sessionGen
         val myPeer = peerId
         guestCall = session
+        val initialSelf = session.participants.firstOrNull { it.peerId == myPeer }
+        guestWaiting = initialSelf?.state == "waiting"
         minimized = false
         syncCallService()
 
         val iceServers = guestIceServers.ifEmpty { Calls.DEFAULT_ICE_SERVERS }
+        var mediaInitialized = false
         val rtc = WebRtcCallEngine(
             context = context,
             scope = model.scope,
@@ -714,6 +915,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                     }
                 }
             },
+            onNetworkHandoff = { stream?.reconnectNow() },
         )
         engine = rtc
         rtc.setCaptionReceiveListener { fromPeer, rawJson ->
@@ -731,15 +933,25 @@ class CallController(private val model: AppModel, private val context: Context) 
             }
         }
 
-        val (actualMuted, actualVideo) = withContext(Dispatchers.Default) { rtc.initMedia(wantVideo) }
-        if (gen != sessionGen) {
-            rtc.destroy()
-            return
+        suspend fun ensureGuestMedia(activeSession: PublicCallSession) {
+            if (mediaInitialized) return
+            mediaInitialized = true
+            val (actualMuted, actualVideo) = withContext(Dispatchers.Default) {
+                rtc.initMedia(wantVideo, startMuted = startMuted)
+            }
+            if (gen != sessionGen) {
+                rtc.destroy()
+                return
+            }
+            model.scope.launch {
+                runCatching { model.api.updatePublicCallState(token, myPeer, muted = actualMuted, video = actualVideo, screen = false) }
+            }
+            rtc.syncParticipants(activeSession.joinedPeerIds)
         }
-        model.scope.launch {
-            runCatching { model.api.updatePublicCallState(token, myPeer, muted = actualMuted, video = actualVideo, screen = false) }
+
+        if (!guestWaiting) {
+            ensureGuestMedia(session)
         }
-        rtc.syncParticipants(session.joinedPeerIds)
 
         val evStream = CallEventStream.forGuest(
             site = model.api.site,
@@ -758,17 +970,33 @@ class CallController(private val model: AppModel, private val context: Context) 
                         model.say(if (next.state == "ended") "The call ended." else "You were removed from the call.")
                         return@launch
                     }
+                    if (selfRow?.state == "declined") {
+                        teardownMedia()
+                        guestCall = null
+                        guestToken = null
+                        model.say("The host declined your request to join.")
+                        return@launch
+                    }
+                    if (selfRow?.state == "joined") {
+                        guestWaiting = false
+                        if (!mediaInitialized) {
+                            ensureGuestMedia(next)
+                        } else {
+                            rtc.syncParticipants(next.joinedPeerIds)
+                        }
+                    }
                     pruneRaisedHands(next.joinedPeerIds.toSet() + myPeer)
-                    rtc.syncParticipants(next.joinedPeerIds)
                 }
             },
             onSignal = { sig ->
-                if (sig.kind == "caption") {
-                    model.scope.launch(Dispatchers.Main) {
+                when (sig.kind) {
+                    "caption" -> model.scope.launch(Dispatchers.Main) {
                         if (gen == sessionGen) handleIncomingCaption(sig.fromPeer, sig.payload)
                     }
-                } else {
-                    rtc.handleSignal(sig)
+                    "control" -> model.scope.launch(Dispatchers.Main) {
+                        if (gen == sessionGen) handleIncomingControl(sig.payload, rtc)
+                    }
+                    else -> rtc.handleSignal(sig)
                 }
             },
         )

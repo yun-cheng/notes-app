@@ -702,6 +702,25 @@ extension ServerAPI {
         ).id
     }
 
+    public func transcribePublicCallChunk(
+        token: String,
+        peerId: String,
+        wav: Data,
+        lang: String? = nil
+    ) async throws -> CallTranscribeResult {
+        var qs = "peer=\(Self.part(peerId))"
+        if let lang, !lang.isEmpty { qs += "&lang=\(Self.part(lang))" }
+        let (data, status) = try await send(
+            "/public/calls/\(Self.part(token))/transcribe?\(qs)",
+            method: "POST",
+            raw: wav,
+            type: "audio/wav",
+            authenticated: false
+        )
+        guard (200..<300).contains(status) else { throw APIError.status(status) }
+        return try JSONDecoder().decode(CallTranscribeResult.self, from: data)
+    }
+
     public func translatePublicCallCaption(
         token: String,
         peerId: String,

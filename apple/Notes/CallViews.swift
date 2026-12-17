@@ -332,6 +332,9 @@ struct CallStageView: View {
                         .padding(.vertical, 5)
                         .background(Capsule().fill(.white.opacity(0.14)))
                 }
+                if !model.calls.raisedHands.isEmpty {
+                    raisedHandsBanner
+                }
                 participantsStage
                 if model.calls.captionsEnabled {
                     captionsPanel
@@ -431,6 +434,40 @@ struct CallStageView: View {
         }
     }
 
+    private var raisedHandsBanner: some View {
+        let orderedNames: [String] = model.calls.raisedHands
+            .sorted { $0.value < $1.value }
+            .map { pid, _ in
+                if pid == model.calls.localPeerId { return "You" }
+                return remoteTiles.first(where: { $0.id == pid })?.name ?? "Participant"
+            }
+        return HStack(spacing: 8) {
+            Text("✋").font(.caption)
+            Text(orderedNames.joined(separator: ", "))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color(red: 0.99, green: 0.90, blue: 0.54))
+                .lineLimit(1)
+            if model.calls.isHandRaised {
+                Button("Lower") {
+                    model.calls.toggleRaiseHand()
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(.black.opacity(0.32)))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(Color.orange.opacity(0.24))
+                .overlay(Capsule().stroke(Color.orange.opacity(0.55), lineWidth: 1))
+        )
+    }
+
     private var participantsStage: some View {
         ZStack(alignment: .bottomTrailing) {
             let localSpeaking = model.calls.engine.speakingPeers.contains(model.calls.localPeerId)
@@ -513,8 +550,22 @@ struct CallStageView: View {
                         .padding(5)
                     }
                 }
+                .overlay(alignment: .topLeading) {
+                    if model.calls.isHandRaised {
+                        Text("✋")
+                            .font(.caption2)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.orange))
+                            .padding(5)
+                    }
+                }
                 .shadow(radius: 8)
                 .padding(10)
+            }
+
+            if !model.calls.floatingReactions.isEmpty {
+                FloatingReactionsLayerView(reactions: model.calls.floatingReactions)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -562,6 +613,13 @@ struct CallStageView: View {
 
             VStack {
                 HStack(spacing: 6) {
+                    if model.calls.raisedHands[peer.id] != nil {
+                        Text("✋")
+                            .font(compact ? .caption2 : .caption)
+                            .frame(width: compact ? 22 : 28, height: compact ? 22 : 28)
+                            .background(Circle().fill(Color.orange))
+                            .accessibilityLabel("\(peer.name) raised hand")
+                    }
                     Spacer()
                     if remoteTiles.count > 1 || pinnedPeerId == peer.id {
                         Button {
@@ -663,7 +721,7 @@ struct CallStageView: View {
         let leaveLabel = model.calls.currentCall?.dropIn == true ? "Leave voice room" : "End call"
         #if os(iOS)
         let meetingsOn = model.isFeatureEnabled(FeatureFlags.meetings)
-        let moreHasActive = (meetingsOn && (model.calls.captionsEnabled || model.calls.screenOn)) || model.calls.deafened
+        let moreHasActive = (meetingsOn && (model.calls.captionsEnabled || model.calls.screenOn)) || model.calls.deafened || model.calls.isHandRaised
         return HStack(spacing: 14) {
             callControlButton(
                 icon: model.calls.muted ? "mic.slash.fill" : "mic.fill",
@@ -691,6 +749,24 @@ struct CallStageView: View {
             }
 
             Menu {
+                Menu {
+                    ForEach(CallController.reactionPalette, id: \.self) { emoji in
+                        Button(emoji) {
+                            model.calls.sendReaction(emoji)
+                        }
+                    }
+                } label: {
+                    Label("React", systemImage: "face.smiling")
+                }
+                Button {
+                    model.calls.toggleRaiseHand()
+                } label: {
+                    Label(
+                        model.calls.isHandRaised ? "Lower Hand" : "Raise Hand",
+                        systemImage: model.calls.isHandRaised ? "hand.raised.fill" : "hand.raised"
+                    )
+                }
+                Divider()
                 if model.isFeatureEnabled(FeatureFlags.meetings) {
                     Button {
                         model.calls.toggleCaptions(model: model)
@@ -820,6 +896,37 @@ struct CallStageView: View {
                     }
                 }
             }
+
+            Menu {
+                ForEach(CallController.reactionPalette, id: \.self) { emoji in
+                    Button(emoji) {
+                        model.calls.sendReaction(emoji)
+                    }
+                }
+                Divider()
+                Button {
+                    model.calls.toggleRaiseHand()
+                } label: {
+                    Label(
+                        model.calls.isHandRaised ? "Lower Hand" : "Raise Hand",
+                        systemImage: model.calls.isHandRaised ? "hand.raised.fill" : "hand.raised"
+                    )
+                }
+            } label: {
+                VStack(spacing: 3) {
+                    Image(systemName: model.calls.isHandRaised ? "hand.raised.fill" : "face.smiling")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(model.calls.isHandRaised ? Color.orange : .white)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(model.calls.isHandRaised ? Color.orange.opacity(0.24) : .white.opacity(0.16)))
+                    Text(model.calls.isHandRaised ? "Hand up" : "React")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .help("Send reaction or raise hand")
+            .accessibilityLabel("Send reaction or raise hand")
 
             Button {
                 Task { await model.calls.leaveCall(model: model) }
@@ -955,7 +1062,7 @@ struct CallStageView: View {
                             .foregroundStyle(.green)
                         Text(hasTr ? (line.translated ?? line.text) : line.text)
                             .font(.callout.weight(.medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.white.opacity(line.final ? 1.0 : 0.72))
                         if hasTr {
                             Text(line.text)
                                 .font(.caption2)
@@ -1258,5 +1365,61 @@ private struct CallSignalBarsView: View {
             }
         }
         .accessibilityLabel("Connection quality: \(quality.rawValue)")
+    }
+}
+
+private struct FloatingReactionsLayerView: View {
+    let reactions: [CallReactionBurst]
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottomLeading) {
+                ForEach(reactions) { burst in
+                    FloatingReactionPillView(burst: burst, stageWidth: geo.size.width)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct FloatingReactionPillView: View {
+    let burst: CallReactionBurst
+    let stageWidth: CGFloat
+    @State private var risen = false
+    @State private var fading = false
+
+    private var xOffset: CGFloat {
+        let lane = CGFloat(abs(burst.id.hashValue) % 64) / 100.0
+        let raw = stageWidth * (0.12 + lane)
+        return min(max(12, raw), max(12, stageWidth - 110))
+    }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(burst.emoji).font(.title3)
+            Text(burst.speaker)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(Color.black.opacity(0.76))
+                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+        )
+        .offset(x: xOffset, y: risen ? -210 : -16)
+        .opacity(fading ? 0 : 1)
+        .scaleEffect(risen ? 1.0 : 0.8)
+        .onAppear {
+            withAnimation(.easeOut(duration: 2.5)) {
+                risen = true
+            }
+            withAnimation(.easeIn(duration: 0.65).delay(2.0)) {
+                fading = true
+            }
+        }
     }
 }

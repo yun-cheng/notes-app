@@ -15,11 +15,21 @@ struct CallCaptionEntry: Identifiable, Sendable, Hashable {
     var at: Int64
 }
 
+struct CallReactionBurst: Identifiable, Sendable, Hashable {
+    var id: String
+    var peerId: String
+    var speaker: String
+    var emoji: String
+    var at: Int64
+}
+
 /// Manages live voice, video, and group calls across shared spaces, Telegram chats,
 /// solo invite-link rooms, and `/call/:token` guest links.
 @MainActor
 @Observable
 final class CallController {
+    static let reactionPalette = ["👍", "❤️", "👏", "😂", "🎉", "😮"]
+
     private(set) var activeCalls: [CallSession] = []
     private(set) var currentCall: CallSession?
     private(set) var currentGuestCall: (token: String, session: PublicCallSession)?
@@ -33,6 +43,10 @@ final class CallController {
     private(set) var captionTranslateTo: String = CallController.loadCaptionTranslateTo()
     private(set) var captions: [CallCaptionEntry] = []
     var captionNotice: String?
+    private(set) var floatingReactions: [CallReactionBurst] = []
+    /// Map of `peerId -> raisedAtMs` for participants with a raised hand (sorted oldest-first in UI).
+    private(set) var raisedHands: [String: Int64] = [:]
+    var isHandRaised: Bool { !localPeerId.isEmpty && raisedHands[localPeerId] != nil }
     private(set) var videoOn = false
     private(set) var screenOn = false
     private(set) var speakerOn = true
@@ -48,6 +62,12 @@ final class CallController {
     @ObservationIgnored private var activeIncomingCallKitId: String?
     @ObservationIgnored private var wasMutedBeforeDeafen = false
     @ObservationIgnored private var prevRemotePeers: Set<String> = []
+    @ObservationIgnored private var captionStream: AppleCallCaptionStreamClient?
+    @ObservationIgnored private var lastInterimBroadcastMs: Int64 = 0
+    @ObservationIgnored private var lastInterimBroadcastId: String = ""
+    @ObservationIgnored private var lastReactionSentMs: Int64 = 0
+    @ObservationIgnored private var wavUploadInFlight = false
+    @ObservationIgnored private var pendingWavChunk: Data?
 
     @ObservationIgnored private var pollGen: UInt64 = 0
     @ObservationIgnored private var callGen: UInt64 = 0
@@ -640,9 +660,18 @@ final class CallController {
                     guard let self, self.callGen == gen else { return }
                     self.safetyEmojis = emojis
                 },
-                onCaption: { [weak self, weak model] fromPeer, payload in
+                onDataMessage: { [weak self, weak model] fromPeer, payload in
                     guard let self, let model, self.callGen == gen else { return }
-                    self.handleIncomingCaption(fromPeer: fromPeer, payload: payload, model: model)
+                    self.handleIncomingDataMessage(fromPeer: fromPeer, payload: payload, model: model)
+                },
+                onDataChannelOpen: { [weak self] remotePeerId in
+                    guard let self, self.callGen == gen else { return }
+                    if let raisedAt = self.raisedHands[self.localPeerId] {
+                        self.engine.sendData(
+                            ["kind": "hand", "raised": .bool(true), "at": .int(raisedAt)],
+                            to: remotePeerId
+                        )
+                    }
                 }
             )
         )
@@ -787,6 +816,7 @@ final class CallController {
                     } else {
                         self.currentGuestCall = (token, updated)
                         let others = Set(updated.joinedParticipants.map(\.peerId)).subtracting([self.localPeerId])
+                        self.pruneRaisedHands(activePeers: others.union([self.localPeerId]))
                         self.engine.syncPeers(others)
                     }
                 }
@@ -833,6 +863,7 @@ final class CallController {
             }
         }
         prevRemotePeers = remotes
+        pruneRaisedHands(activePeers: remotes.union([localPeerId]))
         for p in updated.joinedParticipants where p.peerId != localPeerId {
             if let vol = peerVolumes[p.userId] {
                 engine.setPeerVolume(vol, for: p.peerId)
@@ -867,6 +898,7 @@ final class CallController {
 
     private func teardownLocalCall() {
         callGen &+= 1
+        stopCaptionCapture()
         timerTask?.cancel()
         timerTask = nil
         heartbeatTask?.cancel()
@@ -888,6 +920,8 @@ final class CallController {
         captionsEnabled = false
         captions = []
         captionNotice = nil
+        floatingReactions = []
+        raisedHands = [:]
         prevRemotePeers = []
         videoOn = false
         screenOn = false
@@ -964,15 +998,333 @@ final class CallController {
         model.sync?.schedule(after: 1.0)
     }
 
+    // MARK: - Floating Reactions & Raise Hand (P2P DataChannel)
+
+    func sendReaction(_ emoji: String) {
+        guard isInCall, !localPeerId.isEmpty else { return }
+        let trimmed = emoji.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let now = Repository.milliseconds()
+        guard now - lastReactionSentMs >= 150 else { return }
+        lastReactionSentMs = now
+        let rid = "r-\(now)-\(UUID().uuidString.prefix(4))"
+        appendReactionBurst(id: rid, peerId: localPeerId, speaker: "You", emoji: trimmed, at: now)
+        engine.broadcastData([
+            "kind": "reaction",
+            "id": .string(rid),
+            "emoji": .string(trimmed),
+            "at": .int(now),
+        ])
+    }
+
+    func toggleRaiseHand() {
+        guard isInCall, !localPeerId.isEmpty else { return }
+        let now = Repository.milliseconds()
+        let nextRaised = raisedHands[localPeerId] == nil
+        if nextRaised {
+            raisedHands[localPeerId] = now
+        } else {
+            raisedHands.removeValue(forKey: localPeerId)
+        }
+        engine.broadcastData([
+            "kind": "hand",
+            "raised": .bool(nextRaised),
+            "at": .int(now),
+        ])
+    }
+
+    private func pruneRaisedHands(activePeers: Set<String>) {
+        guard !raisedHands.isEmpty else { return }
+        raisedHands = raisedHands.filter { activePeers.contains($0.key) }
+    }
+
+    private func appendReactionBurst(id: String, peerId: String, speaker: String, emoji: String, at: Int64) {
+        guard !floatingReactions.contains(where: { $0.id == id }) else { return }
+        let burst = CallReactionBurst(id: id, peerId: peerId, speaker: speaker, emoji: emoji, at: at)
+        floatingReactions.append(burst)
+        if floatingReactions.count > 16 {
+            floatingReactions.removeFirst(floatingReactions.count - 16)
+        }
+        let gen = callGen
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(2800))
+            guard let self, self.callGen == gen else { return }
+            self.floatingReactions.removeAll { $0.id == id }
+        }
+    }
+
+    private func handleIncomingDataMessage(fromPeer: String, payload: JSONValue, model: AppModel) {
+        let kind = payload["kind"]?.stringValue ?? "caption"
+        switch kind {
+        case "reaction":
+            guard let emoji = payload["emoji"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !emoji.isEmpty else { return }
+            let rid = payload["id"]?.stringValue ?? "r-\(fromPeer)-\(Repository.milliseconds())"
+            let at = payload["at"]?.intValue ?? Repository.milliseconds()
+            let speaker = speakerName(for: fromPeer)
+            appendReactionBurst(id: "\(fromPeer):\(rid)", peerId: fromPeer, speaker: speaker, emoji: String(emoji.prefix(8)), at: at)
+        case "hand":
+            let raised = payload["raised"]?.boolValue == true
+            let wasRaised = raisedHands[fromPeer] != nil
+            if raised {
+                raisedHands[fromPeer] = payload["at"]?.intValue ?? Repository.milliseconds()
+                if !wasRaised && !deafened {
+                    ringtone.playCue(.peerJoin)
+                }
+            } else {
+                raisedHands.removeValue(forKey: fromPeer)
+            }
+        default:
+            handleIncomingCaption(fromPeer: fromPeer, payload: payload, model: model)
+        }
+    }
+
+    private func speakerName(for peerId: String) -> String {
+        if peerId == localPeerId { return "You" }
+        return currentCall?.participants.first(where: { $0.peerId == peerId })?.name
+            ?? currentGuestCall?.session.participants.first(where: { $0.peerId == peerId })?.name
+            ?? "Participant"
+    }
+
+    // MARK: - Live Captions & Instant Translation
+
+    private func isCurrentCallPrivate(model: AppModel) -> Bool {
+        guard let vid = currentCall?.vaultId, let v = model.vault(vid) else { return false }
+        return v.isPrivate || v.isEncrypted
+    }
+
     func toggleCaptions(model: AppModel) {
         captionsEnabled.toggle()
         captionNotice = nil
-        if captionsEnabled && !captionTranslateTo.isEmpty {
-            let gen = callGen
-            let target = captionTranslateTo
-            let recent = captions.filter { $0.final && $0.translatedTo != target }.suffix(5)
-            for entry in recent {
-                translateCaptionEntry(gen: gen, id: entry.id, text: entry.text, fromLang: entry.lang, toLang: target, model: model)
+        if captionsEnabled {
+            startCaptionCapture(gen: callGen, model: model)
+            if !captionTranslateTo.isEmpty {
+                let gen = callGen
+                let target = captionTranslateTo
+                let recent = captions.filter { $0.final && $0.translatedTo != target }.suffix(5)
+                for entry in recent {
+                    translateCaptionEntry(gen: gen, id: entry.id, text: entry.text, fromLang: entry.lang, toLang: target, model: model)
+                }
+            }
+        } else {
+            stopCaptionCapture()
+        }
+    }
+
+    private func buildCaptionStreamTarget(model: AppModel) -> (url: URL, bearer: String?)? {
+        guard var comps = URLComponents(string: model.api.site) else { return nil }
+        if comps.scheme == "https" {
+            comps.scheme = "wss"
+        } else if comps.scheme == "http" {
+            comps.scheme = "ws"
+        } else {
+            return nil
+        }
+        let spoken = captionSpokenLang.trimmingCharacters(in: .whitespacesAndNewlines)
+        let basePath = comps.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let prefix = basePath.isEmpty ? "" : "/\(basePath)"
+        if let call = currentCall {
+            guard let token = model.api.token, !token.isEmpty else { return nil }
+            comps.path = "\(prefix)/api/calls/\(call.id)/transcribe/stream"
+            comps.queryItems = spoken.isEmpty ? nil : [URLQueryItem(name: "lang", value: spoken)]
+            guard let url = comps.url else { return nil }
+            return (url, token)
+        }
+        if let guest = currentGuestCall {
+            comps.path = "\(prefix)/api/public/calls/\(guest.token)/transcribe/stream"
+            var items = [URLQueryItem(name: "peer", value: localPeerId)]
+            if !spoken.isEmpty { items.append(URLQueryItem(name: "lang", value: spoken)) }
+            comps.queryItems = items
+            guard let url = comps.url else { return nil }
+            return (url, nil)
+        }
+        return nil
+    }
+
+    private func startCaptionCapture(gen: UInt64, model: AppModel) {
+        stopCaptionCapture()
+        guard isInCall else { return }
+        if isCurrentCallPrivate(model: model) {
+            captionNotice = "Private/encrypted spaces don’t send audio to server AI. P2P captions from peers still appear."
+            return
+        }
+        guard engine.hasLocalAudio else { return }
+        if let target = buildCaptionStreamTarget(model: model) {
+            let client = AppleCallCaptionStreamClient(
+                url: target.url,
+                bearerToken: target.bearer,
+                onTranscript: { [weak self, weak model] rawId, text, detectedLang, isFinal in
+                    Task { @MainActor [weak self, weak model] in
+                        guard let self, let model, self.callGen == gen, self.captionsEnabled else { return }
+                        let lang = detectedLang ?? (self.captionSpokenLang.isEmpty ? nil : self.captionSpokenLang)
+                        self.emitLocalCaption(gen: gen, rawId: rawId, text: text, detectedLang: lang, isFinal: isFinal, model: model)
+                    }
+                },
+                onFallback: { [weak self, weak model] in
+                    Task { @MainActor [weak self, weak model] in
+                        guard let self, let model, self.callGen == gen, self.captionsEnabled else { return }
+                        self.captionStream?.close()
+                        self.captionStream = nil
+                        self.startBatchWhisperFallback(gen: gen, model: model)
+                    }
+                }
+            )
+            captionStream = client
+            client.start()
+            let started = engine.startCaptionAudioCapture(
+                onPcm: { pcm in client.sendPcm(pcm) },
+                onWavChunk: nil
+            )
+            if !started {
+                client.close()
+                captionStream = nil
+                captionNotice = "Local microphone captions unavailable on this audio route; peer captions still appear."
+            }
+        } else {
+            startBatchWhisperFallback(gen: gen, model: model)
+        }
+    }
+
+    private func startBatchWhisperFallback(gen: UInt64, model: AppModel) {
+        let started = engine.startCaptionAudioCapture(
+            onPcm: nil,
+            onWavChunk: { [weak self, weak model] wav in
+                Task { @MainActor [weak self, weak model] in
+                    guard let self, let model, self.callGen == gen, self.captionsEnabled else { return }
+                    self.enqueueLocalCaptionWav(gen: gen, wav: wav, model: model)
+                }
+            }
+        )
+        if !started {
+            captionNotice = "Local microphone captions unavailable on this audio route; peer captions still appear."
+        }
+    }
+
+    private func enqueueLocalCaptionWav(gen: UInt64, wav: Data, model: AppModel) {
+        if wavUploadInFlight {
+            pendingWavChunk = wav
+            return
+        }
+        wavUploadInFlight = true
+        Task { @MainActor [weak self, weak model] in
+            var current: Data? = wav
+            defer {
+                self?.wavUploadInFlight = false
+                self?.pendingWavChunk = nil
+            }
+            while let chunk = current, let self, let model, self.callGen == gen, self.captionsEnabled {
+                await self.uploadLocalCaptionWav(gen: gen, wav: chunk, model: model)
+                current = self.pendingWavChunk
+                self.pendingWavChunk = nil
+            }
+        }
+    }
+
+    private func uploadLocalCaptionWav(gen: UInt64, wav: Data, model: AppModel) async {
+        let spoken = captionSpokenLang.isEmpty ? nil : captionSpokenLang
+        let memberCallId = currentCall?.id
+        let guestTok = currentGuestCall?.token
+        let myPeer = localPeerId
+        let result: CallTranscribeResult?
+        do {
+            if let memberCallId {
+                result = try await model.api.transcribeCallChunk(callId: memberCallId, wav: wav, lang: spoken)
+            } else if let guestTok {
+                result = try await model.api.transcribePublicCallChunk(token: guestTok, peerId: myPeer, wav: wav, lang: spoken)
+            } else {
+                result = nil
+            }
+        } catch {
+            if callGen == gen && captionsEnabled {
+                captionNotice = "Live captions unavailable"
+            }
+            return
+        }
+        guard callGen == gen, let result else { return }
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let lang = (result.language?.isEmpty == false ? result.language : nil) ?? spoken
+        let rawId = "c-\(Repository.milliseconds())-\(UUID().uuidString.prefix(4))"
+        emitLocalCaption(gen: gen, rawId: rawId, text: text, detectedLang: lang, isFinal: true, model: model)
+    }
+
+    private func stopCaptionCapture() {
+        engine.stopCaptionAudioCapture()
+        captionStream?.close()
+        captionStream = nil
+        lastInterimBroadcastId = ""
+        lastInterimBroadcastMs = 0
+        pendingWavChunk = nil
+    }
+
+    private func emitLocalCaption(
+        gen: UInt64,
+        rawId: String,
+        text: String,
+        detectedLang: String?,
+        isFinal: Bool,
+        model: AppModel
+    ) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, callGen == gen else { return }
+        let myPeer = localPeerId
+        let fullId = "\(myPeer):\(rawId)"
+        let at = Repository.milliseconds()
+        captionNotice = nil
+
+        // 1. Render locally immediately.
+        let entry = CallCaptionEntry(
+            id: fullId,
+            peerId: myPeer,
+            speaker: "You",
+            isLocal: true,
+            text: clean,
+            lang: detectedLang,
+            translated: nil,
+            translatedTo: nil,
+            final: isFinal,
+            at: at
+        )
+        if let idx = captions.firstIndex(where: { $0.id == fullId }) {
+            captions[idx].text = entry.text
+            if let l = entry.lang { captions[idx].lang = l }
+            captions[idx].final = entry.final
+            captions[idx].at = entry.at
+        } else {
+            captions.append(entry)
+            if captions.count > 200 { captions.removeFirst(captions.count - 200) }
+        }
+        if captionsEnabled && isFinal && !captionTranslateTo.isEmpty {
+            translateCaptionEntry(gen: gen, id: fullId, text: clean, fromLang: detectedLang, toLang: captionTranslateTo, model: model)
+        }
+
+        // 2. Broadcast over DTLS-encrypted P2P DataChannel (~20-50 ms); throttle interims to 250 ms.
+        if !isFinal {
+            if rawId == lastInterimBroadcastId && at - lastInterimBroadcastMs < 250 { return }
+            lastInterimBroadcastId = rawId
+            lastInterimBroadcastMs = at
+        }
+        let payload: JSONValue = [
+            "kind": "caption",
+            "id": .string(rawId),
+            "text": .string(clean),
+            "lang": detectedLang.map(JSONValue.string) ?? .null,
+            "final": .bool(isFinal),
+            "at": .int(at),
+        ]
+        let deliveredP2P = engine.broadcastData(payload)
+
+        // 3. Fall back to signaling server ONLY for finalized lines when a peer lacks an open DataChannel.
+        if isFinal && !deliveredP2P && !isCurrentCallPrivate(model: model) {
+            let memberCallId = currentCall?.id
+            let guestTok = currentGuestCall?.token
+            Task { [weak model] in
+                guard let model else { return }
+                if let memberCallId {
+                    _ = try? await model.api.postCallSignal(callId: memberCallId, fromPeer: myPeer, toPeer: nil, kind: .caption, payload: payload)
+                } else if let guestTok {
+                    _ = try? await model.api.postPublicCallSignal(token: guestTok, fromPeer: myPeer, toPeer: nil, kind: .caption, payload: payload)
+                }
             }
         }
     }
@@ -980,6 +1332,9 @@ final class CallController {
     func setCaptionSpokenLang(_ lang: String, model: AppModel) {
         captionSpokenLang = lang
         Self.saveCaptionSpokenLang(lang)
+        if captionsEnabled && isInCall {
+            startCaptionCapture(gen: callGen, model: model)
+        }
         guard !captionTranslateTo.isEmpty, captionsEnabled else { return }
         let gen = callGen
         let target = captionTranslateTo
@@ -1075,13 +1430,30 @@ final class CallController {
         model: AppModel
     ) {
         guard !toLang.isEmpty else { return }
-        if let vid = currentCall?.vaultId, let v = model.vault(vid), v.isPrivate || v.isEncrypted { return }
+        let isPrivate = isCurrentCallPrivate(model: model)
         if let fromLang, !fromLang.isEmpty, Self.normLang(fromLang) == Self.normLang(toLang) { return }
         let memberCallId = currentCall?.id
         let guestTok = currentGuestCall?.token
         let myPeer = localPeerId
         Task { [weak self, weak model] in
             guard let model else { return }
+            // 1. Try instant on-device Apple TranslationSession first (~20-40 ms, works offline and in E2EE spaces).
+            if let local = await Translations.shared.translateCaptionOnDevice(text: text, fromHint: fromLang, toLang: toLang) {
+                let unchanged = local.text.trimmingCharacters(in: .whitespacesAndNewlines) == text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    || Self.normLang(local.from) == Self.normLang(toLang)
+                await MainActor.run {
+                    guard let self, self.callGen == gen, self.captionTranslateTo == toLang else { return }
+                    guard let idx = self.captions.firstIndex(where: { $0.id == id }) else { return }
+                    if !local.from.isEmpty { self.captions[idx].lang = local.from }
+                    if !unchanged {
+                        self.captions[idx].translated = local.text
+                        self.captions[idx].translatedTo = toLang
+                    }
+                }
+                return
+            }
+            // 2. Never send private/E2EE space call captions to the server for translation.
+            guard !isPrivate else { return }
             let result: CallTranslateResult?
             if let memberCallId {
                 result = try? await model.api.translateCallCaption(callId: memberCallId, text: text, to: toLang, from: fromLang)
@@ -1141,5 +1513,239 @@ final class CallController {
 
     private static func savePeerVolumes(_ volumes: [String: Double]) {
         UserDefaults.standard.set(volumes, forKey: peerVolumesDefaultsKey)
+    }
+}
+
+/// Real-time 16 kHz Int16 LE PCM WebSocket client for `/api/calls/:id/transcribe/stream`
+/// (Cloudflare Workers AI `@cf/deepgram/nova-3`) using Foundation `URLSessionWebSocketTask`.
+private final class AppleCallCaptionStreamClient: @unchecked Sendable {
+    private let url: URL
+    private let bearerToken: String?
+    private let onTranscript: @Sendable (String, String, String?, Bool) -> Void
+    private let onFallback: @Sendable () -> Void
+
+    private let lock = NSLock()
+    private var closed = false
+    private var task: URLSessionWebSocketTask?
+    private var keepAliveTask: Task<Void, Never>?
+    private var receiveTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var everOpened = false
+    private var reconnectAttempts = 0
+    private var utteranceId: String = AppleCallCaptionStreamClient.nextUtteranceId()
+    private var committedPrefix = ""
+    private var inFlightSends = 0
+
+    init(
+        url: URL,
+        bearerToken: String?,
+        onTranscript: @escaping @Sendable (String, String, String?, Bool) -> Void,
+        onFallback: @escaping @Sendable () -> Void
+    ) {
+        self.url = url
+        self.bearerToken = bearerToken
+        self.onTranscript = onTranscript
+        self.onFallback = onFallback
+    }
+
+    func start() {
+        connect()
+    }
+
+    private func connect() {
+        lock.lock()
+        guard !closed else {
+            lock.unlock()
+            return
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        if let token = bearerToken, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        let ws = URLSession.shared.webSocketTask(with: request)
+        task = ws
+        inFlightSends = 0
+        ws.resume()
+
+        keepAliveTask?.cancel()
+        keepAliveTask = Task.detached { [weak self, weak ws] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(7500))
+                guard !Task.isCancelled, let self, let ws, self.isCurrent(ws) else { break }
+                try? await ws.send(.string(#"{"type":"KeepAlive"}"#))
+            }
+        }
+
+        receiveTask?.cancel()
+        receiveTask = Task.detached { [weak self, weak ws] in
+            guard let self, let ws else { return }
+            while !Task.isCancelled && self.isCurrent(ws) {
+                do {
+                    let message = try await ws.receive()
+                    self.markOpened(ws)
+                    if case .string(let text) = message {
+                        self.handleDeepgramMessage(text)
+                    } else if case .data(let data) = message, let text = String(data: data, encoding: .utf8) {
+                        self.handleDeepgramMessage(text)
+                    }
+                } catch {
+                    self.handleDisconnect(ws)
+                    break
+                }
+            }
+        }
+        lock.unlock()
+    }
+
+    private func isCurrent(_ ws: URLSessionWebSocketTask) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !closed && task === ws
+    }
+
+    private func markOpened(_ ws: URLSessionWebSocketTask) {
+        lock.lock()
+        if !closed && task === ws {
+            everOpened = true
+            reconnectAttempts = 0
+        }
+        lock.unlock()
+    }
+
+    func sendPcm(_ pcm: Data) {
+        guard !pcm.isEmpty else { return }
+        lock.lock()
+        guard !closed, let ws = task, inFlightSends < 24 else {
+            lock.unlock()
+            return
+        }
+        inFlightSends += 1
+        lock.unlock()
+
+        ws.send(.data(pcm)) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            self.inFlightSends = max(0, self.inFlightSends - 1)
+            self.lock.unlock()
+        }
+    }
+
+    func close() {
+        lock.lock()
+        guard !closed else {
+            lock.unlock()
+            return
+        }
+        closed = true
+        let ws = task
+        task = nil
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        receiveTask?.cancel()
+        receiveTask = nil
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        lock.unlock()
+
+        if let ws {
+            ws.send(.string(#"{"type":"CloseStream"}"#)) { _ in }
+            ws.cancel(with: .normalClosure, reason: nil)
+        }
+    }
+
+    private func handleDisconnect(_ ws: URLSessionWebSocketTask) {
+        var shouldFallback = false
+        var reconnectDelayMs: Int?
+        lock.lock()
+        guard !closed, task === ws else {
+            lock.unlock()
+            return
+        }
+        task = nil
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
+        if everOpened && reconnectAttempts < 2 {
+            reconnectAttempts += 1
+            reconnectDelayMs = reconnectAttempts * 1000
+        } else {
+            shouldFallback = true
+        }
+        lock.unlock()
+
+        if let delayMs = reconnectDelayMs {
+            lock.lock()
+            reconnectTask?.cancel()
+            reconnectTask = Task.detached { [weak self] in
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                self?.connect()
+            }
+            lock.unlock()
+        } else if shouldFallback {
+            onFallback()
+        }
+    }
+
+    private func handleDeepgramMessage(_ raw: String) {
+        guard let data = raw.data(using: .utf8),
+              let root = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+        if let type = root["type"]?.stringValue, type != "Results" { return }
+        guard let channel = root["channel"],
+              let alt = channel["alternatives"]?.arrayValue?.first else { return }
+        let transcript = alt["transcript"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isFinal = root["is_final"]?.boolValue == true
+        let speechFinal = root["speech_final"]?.boolValue == true
+        let detectedLang: String? = {
+            if let l = channel["detected_language"]?.stringValue, !l.isEmpty { return l }
+            if let l = alt["languages"]?.arrayValue?.first?.stringValue, !l.isEmpty { return l }
+            return nil
+        }()
+
+        var emit: (String, String, Bool)?
+        lock.lock()
+        if !transcript.isEmpty {
+            let combined = Self.joinTranscriptSegments(committedPrefix, transcript)
+            if isFinal {
+                committedPrefix = combined
+                if speechFinal || combined.count >= 160 {
+                    emit = (utteranceId, combined, true)
+                    committedPrefix = ""
+                    utteranceId = Self.nextUtteranceId()
+                } else {
+                    emit = (utteranceId, combined, false)
+                }
+            } else {
+                emit = (utteranceId, combined, false)
+            }
+        } else if speechFinal && !committedPrefix.isEmpty {
+            emit = (utteranceId, committedPrefix, true)
+            committedPrefix = ""
+            utteranceId = Self.nextUtteranceId()
+        }
+        lock.unlock()
+
+        if let (id, text, finalFlag) = emit {
+            onTranscript(id, text, detectedLang, finalFlag)
+        }
+    }
+
+    private static func nextUtteranceId() -> String {
+        "s-\(Repository.milliseconds())-\(UUID().uuidString.prefix(4))"
+    }
+
+    private static func isCjkScalar(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        return (0x4E00...0x9FFF).contains(v)
+            || (0x3400...0x4DBF).contains(v)
+            || (0x3040...0x30FF).contains(v)
+            || (0x3000...0x303F).contains(v)
+            || (0xFF00...0xFFEF).contains(v)
+    }
+
+    private static func joinTranscriptSegments(_ prefix: String, _ next: String) -> String {
+        guard !prefix.isEmpty else { return next }
+        if let last = prefix.unicodeScalars.last, isCjkScalar(last) { return prefix + next }
+        if let first = next.unicodeScalars.first, isCjkScalar(first) { return prefix + next }
+        return "\(prefix) \(next)"
     }
 }

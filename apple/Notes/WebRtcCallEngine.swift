@@ -21,7 +21,8 @@ final class WebRtcCallEngine {
     struct Callbacks {
         let onSignal: @MainActor (_ toPeer: String, _ kind: CallSignalKind, _ payload: JSONValue) -> Void
         let onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
-        let onCaption: @MainActor (_ fromPeer: String, _ payload: JSONValue) -> Void
+        let onDataMessage: @MainActor (_ fromPeer: String, _ payload: JSONValue) -> Void
+        let onDataChannelOpen: @MainActor (_ peerId: String) -> Void
     }
 
     enum CallQuality: String, Sendable {
@@ -40,6 +41,8 @@ final class WebRtcCallEngine {
 
     @ObservationIgnored private var statsTask: Task<Void, Never>?
     @ObservationIgnored private var soloAudioEngine: AVAudioEngine?
+    @ObservationIgnored private var captionAudioEngine: AVAudioEngine?
+    @ObservationIgnored private var captionTapState: CaptionAudioTapState?
     @ObservationIgnored private var localSpeakUntil: TimeInterval = 0
     @ObservationIgnored private var peerSpeakUntil: [String: TimeInterval] = [:]
     @ObservationIgnored private var screenCapturer: CallScreenCapturer?
@@ -152,6 +155,7 @@ final class WebRtcCallEngine {
         isActive = false
         removeAudioSessionObservers()
         audioInterrupted = false
+        stopCaptionAudioCapture()
         stopSoloMicMonitor()
         statsTask?.cancel()
         statsTask = nil
@@ -177,6 +181,9 @@ final class WebRtcCallEngine {
         for (_, slot) in peers {
             slot.disconnectTask?.cancel()
             slot.disconnectTask = nil
+            slot.captionChannel?.delegate = nil
+            slot.captionChannel?.close()
+            slot.captionChannel = nil
             slot.connection.delegate = nil
             slot.connection.close()
         }
@@ -196,6 +203,7 @@ final class WebRtcCallEngine {
 
     func setMuted(_ muted: Bool) {
         userMuted = muted
+        captionTapState?.setSilenced(userMuted || audioInterrupted)
         localAudioTrack?.isEnabled = !muted && !audioInterrupted
         if muted {
             localAudioLevel = 0
@@ -436,10 +444,68 @@ final class WebRtcCallEngine {
         channel.delegate = slot
     }
 
-    /// Broadcasts a caption JSON payload over the DTLS-encrypted `"captions"` DataChannel to all connected peers.
+    /// Starts lightweight local microphone tapping for live captions (~100 ms 16 kHz linear16 PCM frames for
+    /// Deepgram Nova-3 WebSocket streaming, or tightened VAD WAV chunks for Whisper fallback).
+    /// Returns `true` if audio capture started cleanly, `false` if unavailable on this device/route.
+    @discardableResult
+    func startCaptionAudioCapture(
+        onPcm: (@Sendable (Data) -> Void)? = nil,
+        onWavChunk: (@Sendable (Data) -> Void)? = nil
+    ) -> Bool {
+        stopCaptionAudioCapture()
+        guard isActive,
+              hasLocalAudio,
+              onPcm != nil || onWavChunk != nil,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return false }
+        // Avoid running two simultaneous AVAudioEngine mic taps when solo (caption tap also drives local RMS meter).
+        stopSoloMicMonitor()
+        let audioEngine = AVAudioEngine()
+        let input = audioEngine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            if peers.isEmpty && !userMuted { startSoloMicMonitor() }
+            return false
+        }
+        let state = CaptionAudioTapState(
+            silenced: userMuted || audioInterrupted,
+            onPcm: onPcm,
+            onWavChunk: onWavChunk
+        )
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            let rms = state.ingest(buffer: buffer, sampleRate: format.sampleRate)
+            Task { @MainActor [weak self] in
+                self?.applyLocalMicRms(rms)
+            }
+        }
+        do {
+            try audioEngine.start()
+            captionAudioEngine = audioEngine
+            captionTapState = state
+            return true
+        } catch {
+            input.removeTap(onBus: 0)
+            if peers.isEmpty && !userMuted { startSoloMicMonitor() }
+            return false
+        }
+    }
+
+    func stopCaptionAudioCapture() {
+        captionTapState?.stop()
+        captionTapState = nil
+        if let audioEngine = captionAudioEngine {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            audioEngine.stop()
+            captionAudioEngine = nil
+        }
+        if isActive && peers.isEmpty && hasLocalAudio && !userMuted {
+            startSoloMicMonitor()
+        }
+    }
+
+    /// Broadcasts a JSON payload (`caption`, `reaction`, or `hand`) over the DTLS-encrypted `"captions"` DataChannel.
     /// Returns `true` when delivered to every active peer (or in a solo call with no remote peers yet).
     @discardableResult
-    func broadcastCaption(_ payload: JSONValue) -> Bool {
+    func broadcastData(_ payload: JSONValue) -> Bool {
         guard isActive else { return false }
         if peers.isEmpty { return true }
         guard let data = try? JSONEncoder().encode(payload) else { return false }
@@ -453,6 +519,16 @@ final class WebRtcCallEngine {
             }
         }
         return allDelivered
+    }
+
+    /// Sends a JSON payload to a single peer over its `"captions"` DataChannel (used to sync raised-hand state to late joiners).
+    @discardableResult
+    func sendData(_ payload: JSONValue, to peerId: String) -> Bool {
+        guard isActive, let dc = peers[peerId]?.captionChannel, dc.readyState == .open, dc.bufferedAmount < 262_144 else {
+            return false
+        }
+        guard let data = try? JSONEncoder().encode(payload) else { return false }
+        return dc.sendData(RTCDataBuffer(data: data, isBinary: false))
     }
 
     /// Whether `slot` still belongs to the live call, so work resumed after an `await` can drop a replaced or closed peer.
@@ -536,6 +612,7 @@ final class WebRtcCallEngine {
     private func startSoloMicMonitor() {
         guard isActive,
               soloAudioEngine == nil,
+              captionAudioEngine == nil,
               peers.isEmpty,
               hasLocalAudio,
               localAudioTrack?.isEnabled == true,
@@ -811,12 +888,14 @@ final class WebRtcCallEngine {
                 switch kind {
                 case .began:
                     self.audioInterrupted = true
+                    self.captionTapState?.setSilenced(true)
                     self.localAudioTrack?.isEnabled = false
                     for (pid, track) in self.remoteAudioTracks {
                         self.applyRemoteAudio(track, peerId: pid)
                     }
                 case .ended:
                     self.audioInterrupted = false
+                    self.captionTapState?.setSilenced(self.userMuted)
                     self.configureAudioSession(speakerOn: self.desiredSpeakerOn)
                     self.localAudioTrack?.isEnabled = !self.userMuted
                     for (pid, track) in self.remoteAudioTracks {
@@ -1023,17 +1102,156 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
 }
 
 extension WebRtcCallEngine.PeerSlot: RTCDataChannelDelegate {
-    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        guard dataChannel.readyState == .open else { return }
+        let pid = remotePeerId
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isCurrent(self) else { return }
+            owner.callbacks?.onDataChannelOpen(pid)
+        }
+    }
 
     nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
         guard !buffer.isBinary else { return }
         let pid = remotePeerId
         guard let payload = try? JSONDecoder().decode(JSONValue.self, from: buffer.data) else { return }
-        if let kind = payload["kind"]?.stringValue, kind != "caption" { return }
+        if let kind = payload["kind"]?.stringValue, kind != "caption" && kind != "reaction" && kind != "hand" { return }
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
-            owner.callbacks?.onCaption(pid, payload)
+            owner.callbacks?.onDataMessage(pid, payload)
         }
+    }
+}
+
+/// Thread-safe audio tap buffer that converts `AVAudioPCMBuffer` frames into 16 kHz Int16 LE PCM frames (~100 ms)
+/// for real-time streaming STT and/or tightened VAD WAV chunks (450 ms silence / 2.5 s max) for batch fallback.
+private final class CaptionAudioTapState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var silenced: Bool
+    private var stopped = false
+    private let onPcm: (@Sendable (Data) -> Void)?
+    private let onWavChunk: (@Sendable (Data) -> Void)?
+    private var pcmBuf = Data()
+    private var wavSamples: [Float] = []
+    private var hasSpeech = false
+    private var firstSpeechAt: TimeInterval = 0
+    private var lastSpeechAt: TimeInterval = 0
+
+    init(
+        silenced: Bool,
+        onPcm: (@Sendable (Data) -> Void)?,
+        onWavChunk: (@Sendable (Data) -> Void)?
+    ) {
+        self.silenced = silenced
+        self.onPcm = onPcm
+        self.onWavChunk = onWavChunk
+        self.pcmBuf.reserveCapacity(4096)
+        self.wavSamples.reserveCapacity(Voice.rate * 3)
+    }
+
+    func setSilenced(_ next: Bool) {
+        lock.lock()
+        silenced = next
+        if next {
+            pcmBuf.removeAll(keepingCapacity: true)
+        }
+        lock.unlock()
+    }
+
+    func stop() {
+        lock.lock()
+        stopped = true
+        pcmBuf.removeAll(keepingCapacity: false)
+        wavSamples.removeAll(keepingCapacity: false)
+        hasSpeech = false
+        lock.unlock()
+    }
+
+    @discardableResult
+    func ingest(buffer: AVAudioPCMBuffer, sampleRate: Double) -> Double {
+        let count = Int(buffer.frameLength)
+        guard count > 0, sampleRate > 0, let channel = buffer.floatChannelData?[0] else { return 0 }
+
+        // Resample to 16 kHz mono and compute RMS off the main thread.
+        let targetRate = Double(Voice.rate)
+        let ratio = sampleRate / targetRate
+        let outLen = max(1, Int((Double(count) / ratio).rounded(.down)))
+        var resampled = [Float](repeating: 0, count: outLen)
+        var sumSq = 0.0
+        for i in 0..<outLen {
+            let pos = Double(i) * ratio
+            let idx = min(count - 1, max(0, Int(pos)))
+            let next = min(count - 1, idx + 1)
+            let frac = Float(pos - Double(idx))
+            let s = channel[idx] + (channel[next] - channel[idx]) * frac
+            resampled[i] = s
+            sumSq += Double(s) * Double(s)
+        }
+        let rms = sqrt(sumSq / Double(outLen))
+
+        var pcmToSend: Data?
+        var wavToSend: Data?
+        let now = Date().timeIntervalSinceReferenceDate
+
+        lock.lock()
+        defer {
+            lock.unlock()
+            if let pcm = pcmToSend { onPcm?(pcm) }
+            if let wav = wavToSend { onWavChunk?(wav) }
+        }
+        guard !stopped else { return 0 }
+
+        if silenced {
+            if hasSpeech, onWavChunk != nil {
+                wavToSend = flushWavLocked()
+            }
+            return 0
+        }
+
+        if onPcm != nil {
+            for s in resampled {
+                let c = max(-1.0 as Float, min(1.0 as Float, s))
+                let v = Int16(c < 0 ? c * 32768.0 : c * 32767.0)
+                var le = v.littleEndian
+                withUnsafeBytes(of: &le) { pcmBuf.append(contentsOf: $0) }
+            }
+            if pcmBuf.count >= 3200 { // ~100 ms @ 16 kHz Int16
+                pcmToSend = pcmBuf
+                pcmBuf = Data()
+                pcmBuf.reserveCapacity(4096)
+            }
+        }
+
+        if onWavChunk != nil {
+            if rms > 0.015 {
+                if !hasSpeech {
+                    hasSpeech = true
+                    firstSpeechAt = now
+                }
+                lastSpeechAt = now
+            }
+            if hasSpeech {
+                wavSamples.append(contentsOf: resampled)
+                let silenceSec = now - lastSpeechAt
+                let spanSec = now - firstSpeechAt
+                if silenceSec >= 0.45 || spanSec >= 2.5 || wavSamples.count >= Voice.rate * 3 {
+                    wavToSend = flushWavLocked()
+                }
+            }
+        }
+        return rms
+    }
+
+    private func flushWavLocked() -> Data? {
+        let count = wavSamples.count
+        let out: Data? = count >= (Voice.rate * 30) / 100
+            ? Voice.wav(wavSamples[...], rate: Voice.rate)
+            : nil
+        wavSamples.removeAll(keepingCapacity: true)
+        hasSpeech = false
+        firstSpeechAt = 0
+        lastSpeechAt = 0
+        return out
     }
 }
 

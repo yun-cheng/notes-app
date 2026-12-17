@@ -867,6 +867,55 @@ final class Translations {
         return raw
     }
 
+    @ObservationIgnored private var installedPairCache: [String: Bool] = [:]
+
+    /// Instant (~20-40 ms) on-device Apple `TranslationSession` helper for live call captions.
+    /// Uses already-installed system language packs (works offline and in E2EE spaces) without prompting.
+    func translateCaptionOnDevice(
+        text: String,
+        fromHint: String?,
+        toLang: String
+    ) async -> (text: String, from: String)? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !toLang.isEmpty else { return nil }
+        let hinted = fromHint?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let from: String? = {
+            if let hinted, !hinted.isEmpty, hinted.lowercased() != "multi" {
+                return TranslationCore.canonicalLang(hinted)
+            }
+            if let nl = NLLanguageRecognizer.dominantLanguage(for: clean)?.rawValue {
+                return TranslationCore.canonicalLang(nl)
+            }
+            return TranslationCore.detectScriptLanguage(clean)
+        }()
+        guard let sourceCode = from, !sourceCode.isEmpty else { return nil }
+        if TranslationCore.sameLanguageCode(sourceCode, toLang) {
+            return (clean, sourceCode)
+        }
+        let pairKey = "\(sourceCode)->\(toLang)"
+        let srcLang = Locale.Language(identifier: sourceCode)
+        let dstLang = Locale.Language(identifier: toLang)
+        let installed: Bool
+        if let cached = installedPairCache[pairKey] {
+            installed = cached
+        } else {
+            let status = await LanguageAvailability().status(from: srcLang, to: dstLang)
+            let ok = (status == .installed)
+            installedPairCache[pairKey] = ok
+            installed = ok
+        }
+        guard installed else { return nil }
+        nonisolated(unsafe) let session = TranslationSession(installedSource: srcLang, target: dstLang)
+        do {
+            let (out, resolvedFrom) = try await Self.runSession(session, [clean])
+            guard let first = out.first, !first.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            return (first, resolvedFrom.isEmpty ? sourceCode : resolvedFrom)
+        } catch {
+            installedPairCache.removeValue(forKey: pairKey)
+            return nil
+        }
+    }
+
     private struct DeviceOut: Sendable {
         var from: String
         var to: String

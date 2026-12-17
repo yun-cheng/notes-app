@@ -5065,6 +5065,132 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .call-ctrl.is-active { background: rgb(93 181 166 / 28%); border-color: #5db5a6; color: #d5f6ee; }
 .call-ctrl--end { background: #d9433a; border-color: #d9433a; color: #fff; min-width: 78px; }
 .call-ctrl--end:hover { background: #c2352d; }
+.call-ctrl__emoji { font-size: 1.25rem; line-height: 22px; }
+
+/* Floating reactions & raised-hand queue */
+.call-tile__hand {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #111;
+  font-size: 0.95rem;
+  box-shadow: 0 4px 12px rgb(0 0 0 / 40%);
+}
+.call-hands-queue {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 0 auto 4px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgb(245 158 11 / 20%);
+  border: 1px solid rgb(245 158 11 / 48%);
+  color: #fde68a;
+  font-size: 0.82rem;
+  max-width: min(560px, calc(100vw - 32px));
+}
+.call-hands-queue__names {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.call-hands-queue__lower {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgb(253 230 138 / 45%);
+  background: rgb(0 0 0 / 28%);
+  color: #fef3c7;
+  font: inherit;
+  font-size: 0.74rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.call-hands-queue__lower:hover { background: rgb(0 0 0 / 48%); }
+.call-reactions-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 6;
+}
+.call-reaction-float {
+  position: absolute;
+  bottom: 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: rgb(18 22 28 / 78%);
+  border: 1px solid rgb(255 255 255 / 18%);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 38%);
+  animation: call-reaction-rise 2.7s cubic-bezier(0.22, 0.75, 0.36, 1) forwards;
+}
+.call-reaction-float__emoji { font-size: 1.45rem; line-height: 1; }
+.call-reaction-float__who { font-size: 0.76rem; color: #f4f2ec; font-weight: 600; white-space: nowrap; }
+@keyframes call-reaction-rise {
+  0% { opacity: 0; transform: translate(-50%, 16px) scale(0.75); }
+  12% { opacity: 1; transform: translate(-50%, -18px) scale(1.06); }
+  75% { opacity: 0.96; transform: translate(-50%, -155px) scale(1); }
+  100% { opacity: 0; transform: translate(-50%, -220px) scale(0.92); }
+}
+.call-react-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 244px;
+  padding: 10px;
+}
+.call-react-bar__emojis {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.call-react-bar__btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: rgb(255 255 255 / 8%);
+  font-size: 1.25rem;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: transform 120ms ease, background 120ms ease;
+}
+.call-react-bar__btn:hover { background: rgb(255 255 255 / 20%); transform: scale(1.14); }
+.call-react-bar__hand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid rgb(255 255 255 / 14%);
+  background: rgb(255 255 255 / 8%);
+  color: #f4f2ec;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.call-react-bar__hand:hover { background: rgb(255 255 255 / 16%); }
+.call-react-bar__hand.is-raised {
+  background: rgb(245 158 11 / 24%);
+  border-color: rgb(245 158 11 / 60%);
+  color: #fde68a;
+}
 
 @media (max-width: 640px) {
   .call-grid--2,

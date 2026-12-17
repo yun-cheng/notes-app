@@ -108,6 +108,16 @@ function makePeerId(): string {
   return `p-${Math.random().toString(36).slice(2, 12)}`;
 }
 
+export const CALL_REACTION_EMOJIS = ['👍', '❤️', '👏', '😂', '🎉', '😮'] as const;
+
+export interface CallReactionBurst {
+  id: string;
+  peerId: string;
+  speaker: string;
+  emoji: string;
+  at: number;
+}
+
 export interface CallContextValue {
   /** All currently ringing or active calls in spaces this account belongs to. */
   activeCalls: readonly CallSession[];
@@ -147,6 +157,12 @@ export interface CallContextValue {
   captionNotice: string | null;
   /** Busy flag while saving transcript / AI summary to Space. */
   savingTranscript: boolean;
+  /** Transient floating emoji reactions rising across the call stage. */
+  reactions: readonly CallReactionBurst[];
+  /** Map of `peerId -> raisedAtMs` for participants with a raised hand. */
+  raisedHands: Readonly<Record<string, number>>;
+  /** Whether the local participant currently has their hand raised. */
+  isHandRaised: boolean;
   /** Busy flag while initiating/joining a call. */
   busy: boolean;
   /** Transient error message (e.g., network failure starting a call). */
@@ -185,6 +201,8 @@ export interface CallContextValue {
   setCaptionSpokenLang: (lang: string) => void;
   setCaptionShowOriginal: (show: boolean) => void;
   saveTranscriptToSpace: (withAiSummary: boolean) => Promise<boolean>;
+  sendReaction: (emoji: string) => void;
+  toggleRaiseHand: () => void;
   /** Active/ringing call in a given space, if any. */
   activeCallForVault: (vaultId: string) => CallSession | null;
   /** All active calls and drop-in voice rooms in a given space. */
@@ -246,6 +264,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [captions, setCaptions] = useState<CallCaptionEntry[]>([]);
   const [captionNotice, setCaptionNotice] = useState<string | null>(null);
   const [savingTranscript, setSavingTranscript] = useState(false);
+  const [reactions, setReactions] = useState<CallReactionBurst[]>([]);
+  const [raisedHands, setRaisedHands] = useState<Record<string, number>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [declinedIds, setDeclinedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -273,6 +293,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const pttReleaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevRemotePeersRef = useRef<Set<string>>(new Set());
   const loggedCallsRef = useRef<Set<string>>(new Set());
+  const raisedHandsRef = useRef<Record<string, number>>({});
+  raisedHandsRef.current = raisedHands;
+  const reactionTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastReactionSentRef = useRef(0);
 
   /** Persists a structured call-log card in the space once a call ends (deterministic ID prevents duplicates). */
   const recordCallCard = useCallback(
@@ -363,11 +387,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
       captionsEngineRef.current = null;
     }
     prevRemotePeersRef.current = new Set();
+    for (const timer of reactionTimersRef.current.values()) clearTimeout(timer);
+    reactionTimersRef.current.clear();
+    raisedHandsRef.current = {};
     stopRingtone();
     setMedia(EMPTY_MEDIA);
     setCaptionsEnabled(false);
     setCaptions([]);
     setCaptionNotice(null);
+    setReactions([]);
+    setRaisedHands({});
     setMinimized(false);
     setDocked(false);
     setDeafened(false);
@@ -527,6 +556,43 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const speaker = currentCallRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
         captionsEngineRef.current?.handleIncomingCaption(fromPeer, speaker, payload);
       });
+      webrtc.setDataListener((fromPeer, payload) => {
+        if (gen !== sessionGenRef.current) return;
+        const kind = payload.kind;
+        if (kind === 'reaction') {
+          const emoji = typeof payload.emoji === 'string' ? payload.emoji.trim().slice(0, 8) : '';
+          if (!emoji) return;
+          const rawId = typeof payload.id === 'string' && payload.id ? payload.id : `${Date.now()}`;
+          const id = `${fromPeer}:${rawId}`;
+          const at = typeof payload.at === 'number' && Number.isFinite(payload.at) ? payload.at : Date.now();
+          const speaker = currentCallRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
+          setReactions((prev) => (prev.some((r) => r.id === id) ? prev : [...prev.slice(-15), { id, peerId: fromPeer, speaker, emoji, at }]));
+          const t = setTimeout(() => {
+            reactionTimersRef.current.delete(id);
+            setReactions((prev) => prev.filter((r) => r.id !== id));
+          }, 2800);
+          reactionTimersRef.current.set(id, t);
+        } else if (kind === 'hand') {
+          const raised = payload.raised === true;
+          const at = typeof payload.at === 'number' && Number.isFinite(payload.at) ? payload.at : Date.now();
+          const wasRaised = Boolean(raisedHandsRef.current[fromPeer]);
+          setRaisedHands((prev) => {
+            if (raised) return { ...prev, [fromPeer]: at };
+            if (!(fromPeer in prev)) return prev;
+            const next = { ...prev };
+            delete next[fromPeer];
+            return next;
+          });
+          if (raised && !wasRaised && !deafenedRef.current) playCallCue('join');
+        }
+      });
+      webrtc.setDataChannelOpenListener((remotePeer) => {
+        if (gen !== sessionGenRef.current) return;
+        const raisedAt = raisedHandsRef.current[myPeer];
+        if (raisedAt) {
+          webrtc.sendDataToPeer(remotePeer, { kind: 'hand', raised: true, at: raisedAt });
+        }
+      });
 
       const actual = await webrtc.initMedia(wantVideo);
       if (gen !== sessionGenRef.current) {
@@ -577,6 +643,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
             else if (leftAny) playCallCue('peerLeave');
           }
           prevRemotePeersRef.current = nextRemote;
+          setRaisedHands((prev) => {
+            const keys = Object.keys(prev);
+            if (keys.length === 0) return prev;
+            const kept: Record<string, number> = {};
+            let changed = false;
+            for (const k of keys) {
+              if (k === myPeer || nextRemote.has(k)) kept[k] = prev[k];
+              else changed = true;
+            }
+            return changed ? kept : prev;
+          });
           webrtc.syncParticipants(next.participants);
         },
         (sig) => {
@@ -1098,6 +1175,39 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const inviteLink = currentCall?.inviteToken ? callInviteUrl(currentCall.inviteToken) : null;
   const isHost = !!currentCall && currentCall.createdBy === accountId;
 
+  const sendReaction = useCallback((emoji: string) => {
+    const clean = emoji.trim().slice(0, 8);
+    if (!clean || !currentCallRef.current) return;
+    const now = Date.now();
+    if (now - lastReactionSentRef.current < 150) return;
+    lastReactionSentRef.current = now;
+    const id = `r-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const myPeer = peerIdRef.current;
+    setReactions((prev) => [...prev.slice(-15), { id, peerId: myPeer, speaker: 'You', emoji: clean, at: now }]);
+    const t = setTimeout(() => {
+      reactionTimersRef.current.delete(id);
+      setReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 2800);
+    reactionTimersRef.current.set(id, t);
+    engineRef.current?.broadcastData({ kind: 'reaction', id, emoji: clean, at: now });
+  }, []);
+
+  const toggleRaiseHand = useCallback(() => {
+    if (!currentCallRef.current) return;
+    const myPeer = peerIdRef.current;
+    const now = Date.now();
+    const nextRaised = !raisedHandsRef.current[myPeer];
+    setRaisedHands((prev) => {
+      if (nextRaised) return { ...prev, [myPeer]: now };
+      const next = { ...prev };
+      delete next[myPeer];
+      return next;
+    });
+    engineRef.current?.broadcastData({ kind: 'hand', raised: nextRaised, at: now });
+  }, []);
+
+  const isHandRaised = Boolean(raisedHands[peerIdRef.current]);
+
   const value = useMemo<CallContextValue>(
     () => ({
       activeCalls,
@@ -1119,6 +1229,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       captions,
       captionNotice,
       savingTranscript,
+      reactions,
+      raisedHands,
+      isHandRaised,
       busy,
       error,
       inviteLink,
@@ -1149,6 +1262,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setCaptionSpokenLang,
       setCaptionShowOriginal,
       saveTranscriptToSpace,
+      sendReaction,
+      toggleRaiseHand,
       activeCallForVault,
       activeCallsForVault,
     }),
@@ -1171,6 +1286,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
       captions,
       captionNotice,
       savingTranscript,
+      reactions,
+      raisedHands,
+      isHandRaised,
       busy,
       error,
       inviteLink,
@@ -1198,6 +1316,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       setCaptionSpokenLang,
       setCaptionShowOriginal,
       saveTranscriptToSpace,
+      sendReaction,
+      toggleRaiseHand,
       activeCallForVault,
       activeCallsForVault,
     ],

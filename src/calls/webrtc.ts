@@ -143,6 +143,8 @@ export class CallEngine {
   private selectedAudioOut = '';
   private notice: string | null = null;
   private captionListener: ((fromPeer: string, payload: unknown) => void) | null = null;
+  private dataListener: ((fromPeer: string, payload: Record<string, unknown>) => void) | null = null;
+  private dataChannelOpenListener: ((peerId: string) => void) | null = null;
   private destroyed = false;
 
   constructor(
@@ -156,15 +158,23 @@ export class CallEngine {
     this.captionListener = listener;
   }
 
+  setDataListener(listener: ((fromPeer: string, payload: Record<string, unknown>) => void) | null): void {
+    this.dataListener = listener;
+  }
+
+  setDataChannelOpenListener(listener: ((peerId: string) => void) | null): void {
+    this.dataChannelOpenListener = listener;
+  }
+
   /**
-   * Broadcasts a live caption payload directly over P2P DTLS-encrypted WebRTC DataChannels (~20–50ms).
-   * Returns true if every connected peer had an open channel (or no remote peers exist), so callers only
-   * need to fall back to D1 signaling when a legacy peer hasn't opened the channel.
+   * Broadcasts a JSON payload (`caption`, `reaction`, or `hand`) directly over P2P DTLS-encrypted
+   * WebRTC DataChannels (~20–50ms). Returns true when every connected peer had an open channel
+   * (or when no remote peers exist).
    */
-  broadcastCaption(payload: Record<string, unknown>): boolean {
+  broadcastData(payload: Record<string, unknown>): boolean {
     if (this.destroyed) return true;
     if (this.peers.size === 0) return true;
-    const msg = JSON.stringify({ kind: 'caption', ...payload });
+    const msg = JSON.stringify(payload);
     let allDelivered = true;
     for (const slot of this.peers.values()) {
       const dc = slot.captionChannel;
@@ -181,14 +191,52 @@ export class CallEngine {
     return allDelivered;
   }
 
+  /** Sends a JSON payload directly to a single peer over its open DataChannel (e.g., syncing raised hand to a late joiner). */
+  sendDataToPeer(peerId: string, payload: Record<string, unknown>): boolean {
+    if (this.destroyed) return false;
+    const dc = this.peers.get(peerId)?.captionChannel;
+    if (!dc || dc.readyState !== 'open') return false;
+    try {
+      dc.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Convenience wrapper for live caption payloads over the `"captions"` DataChannel. */
+  broadcastCaption(payload: Record<string, unknown>): boolean {
+    return this.broadcastData({ kind: 'caption', ...payload });
+  }
+
   private attachCaptionChannel(slot: PeerSlot, dc: RTCDataChannel): void {
+    if (slot.captionChannel && slot.captionChannel !== dc) {
+      slot.captionChannel.onopen = null;
+      slot.captionChannel.onmessage = null;
+      slot.captionChannel.onclose = null;
+      try {
+        slot.captionChannel.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
     slot.captionChannel = dc;
+    dc.onopen = () => {
+      if (!this.destroyed && slot.captionChannel === dc) {
+        this.dataChannelOpenListener?.(slot.peerId);
+      }
+    };
     dc.onmessage = (ev) => {
       if (this.destroyed || typeof ev.data !== 'string') return;
       try {
-        const parsed = JSON.parse(ev.data) as { kind?: unknown };
-        if (parsed && typeof parsed === 'object' && parsed.kind === 'caption') {
+        const parsed = JSON.parse(ev.data) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object') return;
+        const kind = parsed.kind;
+        if (kind === 'caption') {
           this.captionListener?.(slot.peerId, parsed);
+          this.dataListener?.(slot.peerId, parsed);
+        } else if (kind === 'reaction' || kind === 'hand') {
+          this.dataListener?.(slot.peerId, parsed);
         }
       } catch {
         // Ignore malformed DataChannel frames.
@@ -197,6 +245,9 @@ export class CallEngine {
     dc.onclose = () => {
       if (slot.captionChannel === dc) slot.captionChannel = null;
     };
+    if (dc.readyState === 'open') {
+      this.dataChannelOpenListener?.(slot.peerId);
+    }
   }
 
   async initMedia(wantVideo: boolean): Promise<{ muted: boolean; video: boolean }> {
@@ -434,6 +485,7 @@ export class CallEngine {
     this.speakingPeers.delete(remotePeerId);
     try {
       if (slot.captionChannel) {
+        slot.captionChannel.onopen = null;
         slot.captionChannel.onmessage = null;
         slot.captionChannel.onclose = null;
         slot.captionChannel.close();
@@ -1064,5 +1116,8 @@ export class CallEngine {
     this.cameraTrack = null;
     this.screenTrack = null;
     this.localStream = null;
+    this.captionListener = null;
+    this.dataListener = null;
+    this.dataChannelOpenListener = null;
   }
 }

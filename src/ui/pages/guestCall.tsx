@@ -21,6 +21,7 @@ import {
 import type { IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
 import type { CallEngine, CallMediaSnapshot } from '../../calls/webrtc';
 import { formatCallTimer } from '../../domain/calls';
+import { CALL_REACTION_EMOJIS, type CallReactionBurst } from '../../state/CallContext';
 import { Icon } from '../Icon';
 import { languageOptionLabel } from '../translate';
 
@@ -137,6 +138,7 @@ function PeerTile({
   participant,
   stream,
   speaking,
+  handRaised,
   connectionState,
   isLocal,
   mirror,
@@ -147,6 +149,7 @@ function PeerTile({
   participant: Pick<PublicCallParticipant, 'name' | 'picture' | 'muted' | 'video' | 'screen' | 'isGuest'>;
   stream: MediaStream | null;
   speaking: boolean;
+  handRaised?: boolean;
   connectionState?: RTCPeerConnectionState;
   isLocal?: boolean;
   mirror?: boolean;
@@ -181,6 +184,11 @@ function PeerTile({
           <AvatarCircle name={participant.name} picture={participant.picture} size={compact ? 52 : 84} />
           {statusLabel && <span className="call-tile__status">{statusLabel}</span>}
         </div>
+      )}
+      {handRaised && (
+        <span className="call-tile__hand" aria-label="Hand raised" title="Hand raised">
+          ✋
+        </span>
       )}
       <div className="call-tile__label">
         <span>{isLocal ? 'You' : participant.name}</span>
@@ -243,10 +251,13 @@ export function GuestCallPage() {
   const [media, setMedia] = useState<CallMediaSnapshot>(EMPTY_MEDIA);
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [showReactions, setShowReactions] = useState(false);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
   const [captionSpokenLang, setCaptionSpokenLang] = useState('');
   const [captionTranslateTo, setCaptionTranslateTo] = useState('');
   const [captions, setCaptions] = useState<CallCaptionEntry[]>([]);
+  const [reactions, setReactions] = useState<CallReactionBurst[]>([]);
+  const [raisedHands, setRaisedHands] = useState<Record<string, number>>({});
   const [pinnedId, setPinnedId] = useState<string | null>(null);
   const [dismissedAutoSpot, setDismissedAutoSpot] = useState<string | null>(null);
 
@@ -255,6 +266,10 @@ export function GuestCallPage() {
   const captionsEngineRef = useRef<CallCaptionsEngine | null>(null);
   const callRef = useRef<PublicCallSession | null>(null);
   callRef.current = call;
+  const raisedHandsRef = useRef<Record<string, number>>({});
+  raisedHandsRef.current = raisedHands;
+  const reactionTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const lastReactionSentRef = useRef(0);
   const streamRef = useRef<CallEventStream<PublicCallSession> | null>(null);
   const heartbeatRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const inCallRef = useRef(false);
@@ -277,8 +292,14 @@ export function GuestCallPage() {
       captionsEngineRef.current.destroy();
       captionsEngineRef.current = null;
     }
+    for (const timer of reactionTimersRef.current.values()) clearTimeout(timer);
+    reactionTimersRef.current.clear();
+    raisedHandsRef.current = {};
     setCaptionsEnabled(false);
     setCaptions([]);
+    setReactions([]);
+    setRaisedHands({});
+    setShowReactions(false);
     setMedia(EMPTY_MEDIA);
   }, []);
 
@@ -369,6 +390,39 @@ export function GuestCallPage() {
         const speaker = callRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
         captionsEngineRef.current?.handleIncomingCaption(fromPeer, speaker, payload);
       });
+      webrtc.setDataListener((fromPeer, payload) => {
+        const kind = payload.kind;
+        if (kind === 'reaction') {
+          const emoji = typeof payload.emoji === 'string' ? payload.emoji.trim().slice(0, 8) : '';
+          if (!emoji) return;
+          const rawId = typeof payload.id === 'string' && payload.id ? payload.id : `${Date.now()}`;
+          const id = `${fromPeer}:${rawId}`;
+          const at = typeof payload.at === 'number' && Number.isFinite(payload.at) ? payload.at : Date.now();
+          const speaker = callRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
+          setReactions((prev) => (prev.some((r) => r.id === id) ? prev : [...prev.slice(-15), { id, peerId: fromPeer, speaker, emoji, at }]));
+          const t = setTimeout(() => {
+            reactionTimersRef.current.delete(id);
+            setReactions((prev) => prev.filter((r) => r.id !== id));
+          }, 2800);
+          reactionTimersRef.current.set(id, t);
+        } else if (kind === 'hand') {
+          const raised = payload.raised === true;
+          const at = typeof payload.at === 'number' && Number.isFinite(payload.at) ? payload.at : Date.now();
+          setRaisedHands((prev) => {
+            if (raised) return { ...prev, [fromPeer]: at };
+            if (!(fromPeer in prev)) return prev;
+            const next = { ...prev };
+            delete next[fromPeer];
+            return next;
+          });
+        }
+      });
+      webrtc.setDataChannelOpenListener((remotePeer) => {
+        const raisedAt = raisedHandsRef.current[myPeer];
+        if (raisedAt) {
+          webrtc.sendDataToPeer(remotePeer, { kind: 'hand', raised: true, at: raisedAt });
+        }
+      });
 
       const actual = await webrtc.initMedia(joinWithVideo);
       void updatePublicCallState(token, myPeer, { muted: actual.muted, video: actual.video, screen: false }).catch(() => undefined);
@@ -385,6 +439,18 @@ export function GuestCallPage() {
             setPhase('ended');
             return;
           }
+          const activeSet = new Set(next.participants.filter((p) => p.state === 'joined').map((p) => p.peerId));
+          setRaisedHands((prev) => {
+            const keys = Object.keys(prev);
+            if (keys.length === 0) return prev;
+            const kept: Record<string, number> = {};
+            let changed = false;
+            for (const k of keys) {
+              if (k === myPeer || activeSet.has(k)) kept[k] = prev[k];
+              else changed = true;
+            }
+            return changed ? kept : prev;
+          });
           webrtc.syncParticipants(next.participants);
         },
         (sig) => {
@@ -432,6 +498,38 @@ export function GuestCallPage() {
     const video = await webrtc.setVideo(!webrtc.snapshot().video);
     void updatePublicCallState(token, peerIdRef.current, { video }).catch(() => undefined);
   };
+
+  const sendReaction = (emoji: string) => {
+    const clean = emoji.trim().slice(0, 8);
+    if (!clean) return;
+    const now = Date.now();
+    if (now - lastReactionSentRef.current < 150) return;
+    lastReactionSentRef.current = now;
+    const id = `r-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const myPeer = peerIdRef.current;
+    setReactions((prev) => [...prev.slice(-15), { id, peerId: myPeer, speaker: 'You', emoji: clean, at: now }]);
+    const t = setTimeout(() => {
+      reactionTimersRef.current.delete(id);
+      setReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 2800);
+    reactionTimersRef.current.set(id, t);
+    engineRef.current?.broadcastData({ kind: 'reaction', id, emoji: clean, at: now });
+  };
+
+  const toggleRaiseHand = () => {
+    const myPeer = peerIdRef.current;
+    const now = Date.now();
+    const nextRaised = !raisedHandsRef.current[myPeer];
+    setRaisedHands((prev) => {
+      if (nextRaised) return { ...prev, [myPeer]: now };
+      const next = { ...prev };
+      delete next[myPeer];
+      return next;
+    });
+    engineRef.current?.broadcastData({ kind: 'hand', raised: nextRaised, at: now });
+  };
+
+  const isHandRaised = Boolean(raisedHands[peerIdRef.current]);
 
   const toggleScreen = async () => {
     const webrtc = engineRef.current;
@@ -605,6 +703,7 @@ export function GuestCallPage() {
           participant={localParticipant}
           stream={media.localStream}
           speaking={media.speakingPeers.has('local')}
+          handRaised={isHandRaised}
           isLocal
           mirror
           isPinned={options?.isPinned}
@@ -621,6 +720,7 @@ export function GuestCallPage() {
         participant={p}
         stream={media.remoteStreams.get(p.peerId) ?? null}
         speaking={media.speakingPeers.has(p.peerId)}
+        handRaised={Boolean(raisedHands[p.peerId])}
         connectionState={media.connectionStates.get(p.peerId)}
         isPinned={options?.isPinned}
         compact={options?.compact}
@@ -682,6 +782,23 @@ export function GuestCallPage() {
         </div>
       )}
 
+      {Object.keys(raisedHands).length > 0 && (
+        <div className="call-hands-queue" role="status" aria-live="polite">
+          <span className="call-hands-queue__icon" aria-hidden="true">✋</span>
+          <span className="call-hands-queue__names">
+            {Object.entries(raisedHands)
+              .sort((a, b) => a[1] - b[1])
+              .map(([pid]) => (pid === peerIdRef.current ? 'You' : joinedPeers.find((p) => p.peerId === pid)?.name ?? 'Participant'))
+              .join(', ')}
+          </span>
+          {isHandRaised && (
+            <button type="button" className="call-hands-queue__lower" onClick={toggleRaiseHand}>
+              Lower hand
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="call-stage">
         {!isGroup && remotePeers.length === 1 ? (
           <div className="call-stage__single">
@@ -689,6 +806,7 @@ export function GuestCallPage() {
               participant={remotePeers[0]}
               stream={media.remoteStreams.get(remotePeers[0].peerId) ?? null}
               speaking={media.speakingPeers.has(remotePeers[0].peerId)}
+              handRaised={Boolean(raisedHands[remotePeers[0].peerId])}
               connectionState={media.connectionStates.get(remotePeers[0].peerId)}
             />
           </div>
@@ -718,7 +836,27 @@ export function GuestCallPage() {
               fit={media.screen}
               className="call-self-pip__video"
             />
+            {isHandRaised && <span className="call-tile__hand" aria-label="Hand raised">✋</span>}
             <span className="call-self-pip__tag">{media.screen ? 'Sharing screen' : 'You'}</span>
+          </div>
+        )}
+
+        {reactions.length > 0 && (
+          <div className="call-reactions-layer" aria-hidden="true">
+            {reactions.map((r) => {
+              let hash = 0;
+              for (let i = 0; i < r.id.length; i += 1) hash = (hash * 31 + r.id.charCodeAt(i)) | 0;
+              return (
+                <div
+                  key={r.id}
+                  className="call-reaction-float"
+                  style={{ left: `${14 + (Math.abs(hash) % 72)}%` }}
+                >
+                  <span className="call-reaction-float__emoji">{r.emoji}</span>
+                  <span className="call-reaction-float__who">{r.speaker}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -853,12 +991,62 @@ export function GuestCallPage() {
         <div className="call-popover-anchor">
           <button
             type="button"
+            className={`call-ctrl${showReactions || isHandRaised ? ' is-active' : ''}`}
+            aria-expanded={showReactions}
+            aria-label="Send reaction or raise hand"
+            onClick={() => {
+              setShowReactions((v) => !v);
+              setShowDevices(false);
+              setShowSafety(false);
+            }}
+          >
+            <span className="call-ctrl__emoji" aria-hidden="true">{isHandRaised ? '✋' : '😊'}</span>
+            <span>{isHandRaised ? 'Hand up' : 'React'}</span>
+          </button>
+          {showReactions && (
+            <div className="call-popover call-popover--up call-react-bar" role="dialog" aria-label="Call reactions">
+              <div className="call-react-bar__emojis">
+                {CALL_REACTION_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className="call-react-bar__btn"
+                    aria-label={`React with ${emoji}`}
+                    onClick={() => {
+                      sendReaction(emoji);
+                      setShowReactions(false);
+                    }}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className={`call-react-bar__hand${isHandRaised ? ' is-raised' : ''}`}
+                aria-pressed={isHandRaised}
+                onClick={() => {
+                  toggleRaiseHand();
+                  setShowReactions(false);
+                }}
+              >
+                <span>✋</span>
+                <span>{isHandRaised ? 'Lower hand' : 'Raise hand'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="call-popover-anchor">
+          <button
+            type="button"
             className={`call-ctrl${showDevices ? ' is-active' : ''}`}
             aria-expanded={showDevices}
             aria-label="Audio and video devices"
             onClick={() => {
               setShowDevices((v) => !v);
               setShowSafety(false);
+              setShowReactions(false);
             }}
           >
             <Icon name="settings" size={22} />

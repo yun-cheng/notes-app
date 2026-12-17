@@ -9,7 +9,7 @@ import type { CallParticipant } from '../calls/protocol';
 import { formatCallTimer } from '../domain/calls';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useCardsSelect } from '../state/CardsContext';
-import { useCalls } from '../state/CallContext';
+import { CALL_REACTION_EMOJIS, useCalls } from '../state/CallContext';
 import { useFeature } from '../state/features';
 import { Icon } from './Icon';
 import { languageOptionLabel } from './translate';
@@ -204,6 +204,7 @@ function PeerTile({
   participant,
   stream,
   speaking,
+  handRaised,
   connectionState,
   isLocal,
   mirror,
@@ -217,6 +218,7 @@ function PeerTile({
   participant: Pick<CallParticipant, 'name' | 'picture' | 'muted' | 'deafened' | 'video' | 'screen' | 'isGuest'>;
   stream: MediaStream | null;
   speaking: boolean;
+  handRaised?: boolean;
   connectionState?: RTCPeerConnectionState;
   isLocal?: boolean;
   mirror?: boolean;
@@ -268,6 +270,11 @@ function PeerTile({
           <AvatarCircle name={participant.name} picture={participant.picture} size={compact ? 52 : 84} />
           {statusLabel && <span className="call-tile__status">{statusLabel}</span>}
         </div>
+      )}
+      {handRaised && (
+        <span className="call-tile__hand" aria-label="Hand raised" title="Hand raised">
+          ✋
+        </span>
       )}
       <div className="call-tile__label">
         <span>{isLocal ? 'You' : participant.name}</span>
@@ -391,6 +398,9 @@ export default function CallOverlay() {
     captions,
     captionNotice,
     savingTranscript,
+    reactions,
+    raisedHands,
+    isHandRaised,
     busy,
     error,
     inviteLink,
@@ -419,10 +429,13 @@ export default function CallOverlay() {
     setCaptionSpokenLang,
     setCaptionShowOriginal,
     saveTranscriptToSpace,
+    sendReaction,
+    toggleRaiseHand,
   } = useCalls();
 
   const [showSafety, setShowSafety] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
+  const [showReactions, setShowReactions] = useState(false);
   const [showTranscript, setShowTranscript] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [savedTranscript, setSavedTranscript] = useState(false);
@@ -435,6 +448,7 @@ export default function CallOverlay() {
     setPinnedId(null);
     setDismissedAutoSpot(null);
     setShowTranscript(false);
+    setShowReactions(false);
   }, [currentCall?.id]);
 
   // Capture a custom Push-to-Talk keybinding when requested.
@@ -469,10 +483,11 @@ export default function CallOverlay() {
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (showSafety || showDevices || showTranscript) {
+        if (showSafety || showDevices || showTranscript || showReactions) {
           setShowSafety(false);
           setShowDevices(false);
           setShowTranscript(false);
+          setShowReactions(false);
         } else {
           setMinimized(true);
         }
@@ -491,11 +506,14 @@ export default function CallOverlay() {
       } else if (k === 'c' && meetingsOn) {
         e.preventDefault();
         toggleCaptions();
+      } else if (k === 'h') {
+        e.preventDefault();
+        toggleRaiseHand();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [capturingPtt, currentCall, meetingsOn, minimized, pttEnabled, pttKey, setMinimized, showDevices, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleVideo]);
+  }, [capturingPtt, currentCall, meetingsOn, minimized, pttEnabled, pttKey, setMinimized, showDevices, showReactions, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleRaiseHand, toggleVideo]);
 
   const joinedPeers = useMemo(
     () => (currentCall ? currentCall.participants.filter((p) => p.state === 'joined') : []),
@@ -750,6 +768,7 @@ export default function CallOverlay() {
           participant={localParticipant}
           stream={media.localStream}
           speaking={media.speakingPeers.has('local')}
+          handRaised={isHandRaised}
           isLocal
           mirror
           isPinned={options?.isPinned}
@@ -766,6 +785,7 @@ export default function CallOverlay() {
         participant={p}
         stream={media.remoteStreams.get(p.peerId) ?? null}
         speaking={media.speakingPeers.has(p.peerId)}
+        handRaised={Boolean(raisedHands[p.peerId])}
         connectionState={media.connectionStates.get(p.peerId)}
         isPinned={options?.isPinned}
         compact={options?.compact}
@@ -898,6 +918,22 @@ export default function CallOverlay() {
             <span>{pttActive ? 'Talking…' : `Push-to-Talk: hold ${formatKeyCode(pttKey)}`}</span>
           </div>
         )}
+        {Object.keys(raisedHands).length > 0 && (
+          <div className="call-hands-queue" role="status" aria-live="polite">
+            <span className="call-hands-queue__icon" aria-hidden="true">✋</span>
+            <span className="call-hands-queue__names">
+              {Object.entries(raisedHands)
+                .sort((a, b) => a[1] - b[1])
+                .map(([pid]) => (pid === peerId ? 'You' : joinedPeers.find((p) => p.peerId === pid)?.name ?? 'Participant'))
+                .join(', ')}
+            </span>
+            {isHandRaised && (
+              <button type="button" className="call-hands-queue__lower" onClick={toggleRaiseHand}>
+                Lower hand
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="call-stage">
           {!isGroup && remotePeers.length === 0 ? (
@@ -929,6 +965,7 @@ export default function CallOverlay() {
                 participant={remotePeers[0]}
                 stream={media.remoteStreams.get(remotePeers[0].peerId) ?? null}
                 speaking={media.speakingPeers.has(remotePeers[0].peerId)}
+                handRaised={Boolean(raisedHands[remotePeers[0].peerId])}
                 connectionState={media.connectionStates.get(remotePeers[0].peerId)}
                 volume={peerVolumes[remotePeers[0].userId] ?? 1}
                 onVolumeChange={(v) => setPeerVolume(remotePeers[0].userId, v)}
@@ -961,7 +998,27 @@ export default function CallOverlay() {
                 fit={media.screen}
                 className="call-self-pip__video"
               />
+              {isHandRaised && <span className="call-tile__hand" aria-label="Hand raised">✋</span>}
               <span className="call-self-pip__tag">{media.screen ? 'Sharing screen' : 'You'}</span>
+            </div>
+          )}
+
+          {reactions.length > 0 && (
+            <div className="call-reactions-layer" aria-hidden="true">
+              {reactions.map((r) => {
+                let hash = 0;
+                for (let i = 0; i < r.id.length; i += 1) hash = (hash * 31 + r.id.charCodeAt(i)) | 0;
+                return (
+                  <div
+                    key={r.id}
+                    className="call-reaction-float"
+                    style={{ left: `${14 + (Math.abs(hash) % 72)}%` }}
+                  >
+                    <span className="call-reaction-float__emoji">{r.emoji}</span>
+                    <span className="call-reaction-float__who">{r.speaker}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -1251,6 +1308,56 @@ export default function CallOverlay() {
           <div className="call-popover-anchor">
             <button
               type="button"
+              className={`call-ctrl${showReactions || isHandRaised ? ' is-active' : ''}`}
+              aria-expanded={showReactions}
+              aria-label="Send reaction or raise hand"
+              title="React or raise hand (H)"
+              onClick={() => {
+                setShowReactions((v) => !v);
+                setShowDevices(false);
+                setShowSafety(false);
+              }}
+            >
+              <span className="call-ctrl__emoji" aria-hidden="true">{isHandRaised ? '✋' : '😊'}</span>
+              <span>{isHandRaised ? 'Hand up' : 'React'}</span>
+            </button>
+            {showReactions && (
+              <div className="call-popover call-popover--up call-react-bar" role="dialog" aria-label="Call reactions">
+                <div className="call-react-bar__emojis">
+                  {CALL_REACTION_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      className="call-react-bar__btn"
+                      aria-label={`React with ${emoji}`}
+                      onClick={() => {
+                        sendReaction(emoji);
+                        setShowReactions(false);
+                      }}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className={`call-react-bar__hand${isHandRaised ? ' is-raised' : ''}`}
+                  aria-pressed={isHandRaised}
+                  onClick={() => {
+                    toggleRaiseHand();
+                    setShowReactions(false);
+                  }}
+                >
+                  <span>✋</span>
+                  <span>{isHandRaised ? 'Lower hand' : 'Raise hand (H)'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="call-popover-anchor">
+            <button
+              type="button"
               className={`call-ctrl${showDevices ? ' is-active' : ''}`}
               aria-expanded={showDevices}
               aria-label="Audio and video devices"
@@ -1258,6 +1365,7 @@ export default function CallOverlay() {
               onClick={() => {
                 setShowDevices((v) => !v);
                 setShowSafety(false);
+                setShowReactions(false);
               }}
             >
               <Icon name="settings" size={22} />

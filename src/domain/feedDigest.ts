@@ -1,4 +1,4 @@
-import { plainText } from './content';
+import { photoIds, plainText } from './content';
 import { isFeedPlatform } from './feedParser';
 import type { FeedPlatform, NoteCard, TodoCard } from './types';
 
@@ -57,7 +57,30 @@ export interface FeedTasteProfile {
   learnedKinds: Record<string, number>;
   /** Share of exploratory / under-read clusters mixed into For You (`0`..`0.5`, default `0.15`). */
   serendipity: number;
+  /** Opt-in hands-free background Gemma 4 enrichment when new feed posts arrive. */
+  autoDigest: boolean;
+  /** Local hour (0-23) to auto-generate daily 24h Morning Briefing, or `null` when disabled. */
+  morningBriefingHour: number | null;
+  /** Signed UTC offset in minutes (e.g. `+480` for UTC+8, `-420` for UTC-7), used as SQL pre-filter & fallback. */
+  tzOffsetMinutes: number;
+  /** Optional IANA time zone (e.g. `Asia/Taipei`, `America/Los_Angeles`) for DST-safe Morning Briefing scheduling. */
+  timeZone: string;
+  /** Whether to send a Web Push notification when the scheduled Morning Briefing is ready. */
+  morningBriefingPush: boolean;
+  /** Local YYYY-MM-DD of the most recently generated scheduled Morning Briefing. */
+  lastMorningBriefingDay: string;
+  /** Epoch ms when the user last dismissed/completed a Taste Check-In (7-day cooldown). */
+  checkinDismissedAt: number;
   updatedAt: number;
+}
+
+export interface FeedTasteSuggestion {
+  bucket: 'labelWeights' | 'authorWeights' | 'kindWeights';
+  key: string;
+  display: string;
+  learned: number;
+  suggestedWeight: 2 | -2;
+  reason: string;
 }
 
 export type FeedFeedbackSignal =
@@ -141,8 +164,104 @@ export const DEFAULT_FEED_TASTE_PROFILE: FeedTasteProfile = {
   learnedAuthors: {},
   learnedKinds: {},
   serendipity: 0.15,
+  autoDigest: false,
+  morningBriefingHour: null,
+  tzOffsetMinutes: 0,
+  timeZone: '',
+  morningBriefingPush: false,
+  lastMorningBriefingDay: '',
+  checkinDismissedAt: 0,
   updatedAt: 0,
 };
+
+export const TASTE_CHECKIN_COOLDOWN_MS = 7 * 86_400_000;
+const TASTE_CHECKIN_THRESHOLD = 0.75;
+
+/** Clamps a Morning Briefing hour to an integer in `0..23`, or returns `null` when disabled/invalid. */
+export function clampBriefingHour(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  let n: number;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d{1,2}$/.test(trimmed)) return null;
+    n = Number(trimmed);
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(n)) return null;
+  const rounded = Math.round(n);
+  if (rounded < 0 || rounded > 23) return null;
+  return rounded;
+}
+
+/** Clamps a signed UTC timezone offset in minutes (`-720`..`+840`, i.e. UTC-12..UTC+14). */
+export function clampTzOffsetMinutes(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  return Math.max(-720, Math.min(840, Math.round(raw)));
+}
+
+/** Validates an IANA time zone name (e.g. `Asia/Taipei`, `America/Los_Angeles`) via `Intl.DateTimeFormat`. */
+export function sanitizeTimeZone(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const tz = raw.trim();
+  if (!tz || tz.length > 64) return '';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return tz;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Computes the user's local calendar date (`YYYY-MM-DD`) and hour (`0..23`).
+ * Uses DST-safe `Intl.DateTimeFormat` when a valid IANA `timeZone` is provided, falling back to `tzOffsetMinutes`.
+ */
+export function localDateAndHour(
+  utcMs: number,
+  tzOffsetMinutes: number,
+  timeZone?: string,
+): { localDay: string; localHour: number } {
+  const safeTz = timeZone ? sanitizeTimeZone(timeZone) : '';
+  if (safeTz) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: safeTz,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(new Date(utcMs));
+      const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+      const y = get('year');
+      const m = get('month');
+      const d = get('day');
+      const h = Number(get('hour'));
+      if (y && m && d && Number.isFinite(h)) {
+        return { localDay: `${y}-${m}-${d}`, localHour: h === 24 ? 0 : h };
+      }
+    } catch {
+      // Fall back to static offset below.
+    }
+  }
+  const safeOffset = clampTzOffsetMinutes(tzOffsetMinutes);
+  const shifted = new Date(utcMs + safeOffset * 60_000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return { localDay: `${y}-${m}-${d}`, localHour: shifted.getUTCHours() };
+}
+
+/** Returns true when a feed card has visual media suitable for the Visual Wall mood. */
+export function hasVisualFeedMedia(card: NoteCard | TodoCard, ai?: FeedCardAi): boolean {
+  if (!card.feed || card.deleted || card.archived || card.template) return false;
+  if (card.feed.images && card.feed.images.length > 0) return true;
+  if (photoIds(card.content).length > 0) return true;
+  return ai?.kind === 'visual';
+}
 
 const MAX_WEIGHT_ENTRIES = 80;
 const HALF_LIFE_MS = 36 * 3_600_000; // 36-hour freshness half-life
@@ -423,10 +542,20 @@ export function groupAndRankFeedCards(
   profile: FeedTasteProfile,
   votes: ReadonlyMap<string, -1 | 0 | 1>,
   now: number,
-  opts: { filterLabel?: string; highSignalOnly?: boolean } = {},
+  opts: { filterLabel?: string; highSignalOnly?: boolean; exploreMode?: boolean } = {},
 ): FeedStoryCluster[] {
   const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
   const labelFilterKey = opts.filterLabel ? feedLabelKey(opts.filterLabel) : '';
+  // In Explore mode, score against a neutral taste profile (keeping only negative overrides) so already-boosted topics don't drown out fresh perspectives.
+  const scoringProfile: FeedTasteProfile = opts.exploreMode
+    ? {
+        ...DEFAULT_FEED_TASTE_PROFILE,
+        labelWeights: Object.fromEntries(Object.entries(profile.labelWeights).filter(([, v]) => v < 0)),
+        authorWeights: Object.fromEntries(Object.entries(profile.authorWeights).filter(([, v]) => v < 0)),
+        kindWeights: Object.fromEntries(Object.entries(profile.kindWeights).filter(([, v]) => v < 0)),
+      }
+    : profile;
+  const scoringTerms = opts.exploreMode ? { positive: [], negative: compiledTerms.negative } : compiledTerms;
 
   const scored: RankedFeedItem[] = [];
   for (const card of cards) {
@@ -438,7 +567,57 @@ export function groupAndRankFeedCards(
     }
     if (opts.highSignalOnly && (ai ? ai.quality < 4 : true)) continue;
     const vote = votes.get(card.id) ?? 0;
-    scored.push(scoreFeedCard(card, ai, profile, vote, now, compiledTerms));
+    if (opts.exploreMode) {
+      if (vote === -1) continue;
+      if (ai && (ai.quality < 3 || ai.kind === 'promo')) continue;
+      const authorKey = feedAuthorKey(card.feed.author || card.feed.source);
+      if (authorKey && ((profile.authorWeights[authorKey] ?? 0) < 0 || (profile.learnedAuthors[authorKey] ?? 0) < -0.2)) continue;
+      if (ai?.kind && (profile.kindWeights[ai.kind] ?? 0) < 0) continue;
+      if (
+        ai?.labels.some((l) => {
+          const k = feedLabelKey(l);
+          return (profile.labelWeights[k] ?? 0) < 0 || (profile.learnedLabels[k] ?? 0) < -0.2;
+        })
+      ) {
+        continue;
+      }
+      if (compiledTerms.negative.length > 0) {
+        const hay = `${card.title} ${ai?.summary ?? ''} ${(ai?.labels ?? []).join(' ')} ${plainText(card.content).slice(0, 300)}`.toLowerCase();
+        if (compiledTerms.negative.some((t) => matchesTerm(hay, t))) continue;
+      }
+    }
+    const baseItem = scoreFeedCard(card, ai, scoringProfile, opts.exploreMode ? 0 : vote, now, scoringTerms);
+    if (opts.exploreMode) {
+      const authorKey = feedAuthorKey(card.feed.author || card.feed.source);
+      const alreadyBoostedLabel = ai?.labels.some((l) => (profile.labelWeights[feedLabelKey(l)] ?? 0) > 0) ?? false;
+      const alreadyBoostedAuthor = !!(authorKey && (profile.authorWeights[authorKey] ?? 0) > 0);
+      const alreadyLearnedHigh =
+        (ai?.labels.some((l) => (profile.learnedLabels[feedLabelKey(l)] ?? 0) >= 0.6) ?? false) ||
+        !!(authorKey && (profile.learnedAuthors[authorKey] ?? 0) >= 0.6);
+      let exploreDelta = 0;
+      const reasons = [...baseItem.reasons];
+      if (!ai) {
+        // Keep unenriched cards eligible as a fallback, but never give them a discovery boost over enriched high-signal stories.
+        exploreDelta = 0;
+      } else if (!alreadyBoostedLabel && !alreadyBoostedAuthor) {
+        exploreDelta = alreadyLearnedHigh ? 8 : 22;
+        reasons.unshift({
+          text: alreadyLearnedHigh ? 'Under-explored angle' : 'Fresh perspective · outside your usual topics',
+          delta: exploreDelta,
+        });
+      } else {
+        exploreDelta = -18;
+        reasons.unshift({ text: 'Already in your usual boosted topics', delta: -18 });
+      }
+      scored.push({
+        ...baseItem,
+        vote,
+        score: Math.round(baseItem.score + exploreDelta),
+        reasons: reasons.slice(0, 4),
+      });
+    } else {
+      scored.push(baseItem);
+    }
   }
 
   // Group posts sharing a non-empty `clusterKey` within CLUSTER_WINDOW_MS (deterministic newest-first + ID tie-breaker).
@@ -511,6 +690,17 @@ export function groupAndRankFeedCards(
   }
 
   clusters.sort((a, b) => b.score - a.score || b.latestAt - a.latestAt || a.id.localeCompare(b.id));
+
+  if (opts.exploreMode) {
+    return clusters.map((c) => {
+      if (!c.primary.ai) return c;
+      const authorKey = feedAuthorKey(c.primary.card.feed?.author || c.primary.card.feed?.source);
+      const isFresh =
+        !c.labels.some((l) => (profile.labelWeights[feedLabelKey(l)] ?? 0) > 0) &&
+        !(authorKey && (profile.authorWeights[authorKey] ?? 0) > 0);
+      return isFresh ? { ...c, exploratory: true } : c;
+    });
+  }
 
   // Mix exploratory serendipity items (high-quality, neutral-label, non-promo stories from outside top boosted topics).
   const serendipity = clampSerendipity(profile.serendipity);
@@ -711,4 +901,67 @@ export function applyTasteSignal(
 ): FeedTasteProfile {
   const delta = SIGNAL_DELTA[signal] ?? 0;
   return applyTasteDelta(profile, ai, authorOrSource, delta, now);
+}
+
+/**
+ * Surfaces up to 4 Taste Check-In suggestions when implicit learning (`learnedLabels`, `learnedAuthors`, `learnedKinds`)
+ * shows strong preferences (`>= 0.75` or `<= -0.75`) that the user hasn't explicitly pinned in their weights yet.
+ * Respects a 7-day cooldown after the user dismisses or completes a check-in.
+ */
+export function computeTasteCheckInSuggestions(
+  profile: FeedTasteProfile,
+  labelDisplayByKey: ReadonlyMap<string, string>,
+  now: number,
+  opts: { ignoreCooldown?: boolean } = {},
+): FeedTasteSuggestion[] {
+  if (!opts.ignoreCooldown && profile.checkinDismissedAt > 0 && now - profile.checkinDismissedAt < TASTE_CHECKIN_COOLDOWN_MS) {
+    return [];
+  }
+
+  const out: FeedTasteSuggestion[] = [];
+  const collect = (
+    bucket: FeedTasteSuggestion['bucket'],
+    learnedMap: Record<string, number>,
+    explicitMap: Record<string, number>,
+    formatDisplay: (key: string) => string,
+  ) => {
+    for (const [key, rawVal] of Object.entries(learnedMap)) {
+      if (!key || Math.abs(rawVal) < TASTE_CHECKIN_THRESHOLD) continue;
+      if ((explicitMap[key] ?? 0) !== 0) continue;
+      const positive = rawVal > 0;
+      const display = formatDisplay(key);
+      out.push({
+        bucket,
+        key,
+        display,
+        learned: rawVal,
+        suggestedWeight: positive ? 2 : -2,
+        reason: positive
+          ? `You've consistently engaged with ${display}`
+          : `You've been dialing down ${display}`,
+      });
+    }
+  };
+
+  collect('labelWeights', profile.learnedLabels, profile.labelWeights, (k) => `#${labelDisplayByKey.get(k) ?? k}`);
+  collect('authorWeights', profile.learnedAuthors, profile.authorWeights, (k) =>
+    k.startsWith('@') || /\s/.test(k) ? k : `@${k}`,
+  );
+  for (const [key, rawVal] of Object.entries(profile.learnedKinds)) {
+    if (!isFeedContentKind(key) || Math.abs(rawVal) < TASTE_CHECKIN_THRESHOLD) continue;
+    if ((profile.kindWeights[key] ?? 0) !== 0) continue;
+    const positive = rawVal > 0;
+    const display = FEED_KIND_LABELS[key];
+    out.push({
+      bucket: 'kindWeights',
+      key,
+      display,
+      learned: rawVal,
+      suggestedWeight: positive ? 2 : -2,
+      reason: positive ? `You've consistently engaged with ${display}` : `You've been dialing down ${display}`,
+    });
+  }
+
+  out.sort((a, b) => Math.abs(b.learned) - Math.abs(a.learned) || a.bucket.localeCompare(b.bucket) || a.key.localeCompare(b.key));
+  return out.slice(0, 4);
 }

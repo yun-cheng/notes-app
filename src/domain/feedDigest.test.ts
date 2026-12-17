@@ -2,13 +2,20 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTasteDelta,
   applyTasteSignal,
+  clampBriefingHour,
+  clampTzOffsetMinutes,
   computeLabelTrends,
+  computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
   groupAndRankFeedCards,
+  hasVisualFeedMedia,
+  localDateAndHour,
   normalizeClusterKey,
   normalizeFeedLabel,
   parseInterestPromptTerms,
+  sanitizeTimeZone,
   scoreFeedCard,
+  TASTE_CHECKIN_COOLDOWN_MS,
   VOTE_WEIGHT,
   type FeedCardAi,
   type FeedTasteProfile,
@@ -188,5 +195,91 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     const hiddenAi = new Map<string, FeedCardAi>(hiddenCards.map((c) => [c.id, ai(c.id, { labels: ['Ghost'] })]));
     expect(groupAndRankFeedCards(hiddenCards, hiddenAi, DEFAULT_FEED_TASTE_PROFILE, new Map(), NOW)).toEqual([]);
     expect(computeLabelTrends(hiddenCards, hiddenAi, NOW, 7 * DAY)).toEqual([]);
+  });
+
+  it('supports Phase 3 Explore mode, Visual Wall detection, local timezone math, and Taste Check-In suggestions', () => {
+    // Timezone helper: DST-safe IANA timeZone + static offset fallback; strict hour clamping rejects booleans/arrays/whitespace.
+    const lateUtc = Date.parse('2026-12-17T23:30:00Z');
+    expect(localDateAndHour(lateUtc, 480)).toEqual({ localDay: '2026-12-18', localHour: 7 });
+    expect(localDateAndHour(lateUtc, -420)).toEqual({ localDay: '2026-12-17', localHour: 16 });
+    expect(localDateAndHour(Date.parse('2026-07-15T15:00:00Z'), -480, 'America/Los_Angeles')).toEqual({
+      localDay: '2026-07-15',
+      localHour: 8,
+    });
+    expect(localDateAndHour(Date.parse('2026-12-17T16:00:00Z'), -420, 'America/Los_Angeles')).toEqual({
+      localDay: '2026-12-17',
+      localHour: 8,
+    });
+    expect(sanitizeTimeZone('Asia/Taipei')).toBe('Asia/Taipei');
+    expect(sanitizeTimeZone('Not/A_Zone')).toBe('');
+    expect(clampBriefingHour(8)).toBe(8);
+    expect(clampBriefingHour('8')).toBe(8);
+    expect(clampBriefingHour(25)).toBeNull();
+    expect(clampBriefingHour(null)).toBeNull();
+    expect(clampBriefingHour(false)).toBeNull();
+    expect(clampBriefingHour([])).toBeNull();
+    expect(clampBriefingHour('   ')).toBeNull();
+    expect(clampTzOffsetMinutes(9999)).toBe(840);
+    expect(clampTzOffsetMinutes(-9999)).toBe(-720);
+
+    // Explore mode surfaces fresh high-quality unboosted stories above heavily-boosted topics while hiding muted/negative-prompt/promo items.
+    const profile: FeedTasteProfile = {
+      ...DEFAULT_FEED_TASTE_PROFILE,
+      interestPrompt: 'More AI; less gossip',
+      labelWeights: { ai: 3, crypto: -2 },
+      authorWeights: { author_boosted: 3 },
+      learnedLabels: { ai: 1.5 },
+    };
+    const cBoosted = card('boosted', NOW - HOUR);
+    const cFresh = card('fresh', NOW - 2 * HOUR);
+    const cMuted = card('muted', NOW - HOUR);
+    const cNegPrompt = card('gossip', NOW - HOUR, { title: 'Celebrity gossip roundup' });
+    const cPromo = card('promo', NOW - HOUR);
+    const aiMap = new Map<string, FeedCardAi>([
+      ['boosted', ai('boosted', { labels: ['AI'], quality: 4 })],
+      ['fresh', ai('fresh', { labels: ['Architecture'], quality: 4 })],
+      ['muted', ai('muted', { labels: ['Crypto'], quality: 5 })],
+      ['gossip', ai('gossip', { labels: ['Culture'], quality: 4 })],
+      ['promo', ai('promo', { labels: ['Deals'], kind: 'promo', quality: 4 })],
+    ]);
+    const explored = groupAndRankFeedCards([cBoosted, cFresh, cMuted, cNegPrompt, cPromo], aiMap, profile, new Map(), NOW, {
+      exploreMode: true,
+    });
+    expect(explored.map((c) => c.primary.card.id)).toEqual(['fresh', 'boosted']);
+    expect(explored[0].exploratory).toBe(true);
+    expect(explored[1].primary.reasons[0].text).toContain('usual boosted topics');
+
+    // Visual Wall media detection (feed preview image, embedded photo node, or AI kind='visual').
+    const imgCard = card('img', NOW, { feed: { platform: 'instagram', externalId: 'i1', images: ['https://cdn.test/a.jpg'] } });
+    const docPhotoCard = card('docphoto', NOW, {
+      content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p1' } }] },
+    });
+    const textOnlyCard = card('text', NOW);
+    expect(hasVisualFeedMedia(imgCard)).toBe(true);
+    expect(hasVisualFeedMedia(docPhotoCard)).toBe(true);
+    expect(hasVisualFeedMedia(textOnlyCard)).toBe(false);
+    expect(hasVisualFeedMedia(textOnlyCard, ai('text', { kind: 'visual' }))).toBe(true);
+
+    // Taste Check-In suggestions: proposes strong learned preferences not yet overridden, and honors 7-day cooldown.
+    const learnedProfile: FeedTasteProfile = {
+      ...DEFAULT_FEED_TASTE_PROFILE,
+      labelWeights: { ai: 2 }, // already explicitly set -> must NOT be re-suggested
+      learnedLabels: { ai: 1.4, travel: 1.1, promos: -0.9, mild: 0.4 },
+      learnedAuthors: { natgeo: 0.95 },
+      learnedKinds: { 'deep-dive': 0.8 },
+    };
+    const displays = new Map([['travel', 'Travel'], ['promos', 'Promos']]);
+    const suggestions = computeTasteCheckInSuggestions(learnedProfile, displays, NOW);
+    expect(suggestions.map((s) => `${s.bucket}:${s.key}:${s.suggestedWeight}`)).toEqual([
+      'labelWeights:travel:2',
+      'authorWeights:natgeo:2',
+      'labelWeights:promos:-2',
+      'kindWeights:deep-dive:2',
+    ]);
+    // Cooldown suppresses banner for 7 days after dismissal, then resumes.
+    const dismissed = { ...learnedProfile, checkinDismissedAt: NOW - DAY };
+    expect(computeTasteCheckInSuggestions(dismissed, displays, NOW)).toEqual([]);
+    const expiredCooldown = { ...learnedProfile, checkinDismissedAt: NOW - TASTE_CHECKIN_COOLDOWN_MS - 1 };
+    expect(computeTasteCheckInSuggestions(expiredCooldown, displays, NOW)).toHaveLength(4);
   });
 });

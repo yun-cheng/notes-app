@@ -687,6 +687,8 @@ export interface FeedDigestStateResponse {
   unenrichedCount: number;
   usage: FeedAiUsage;
   aiAvailable: boolean;
+  /** Fresh (<24h) cached 24h global briefing, e.g. from the scheduled Morning Briefing. */
+  latestMorningBriefing?: FeedBriefing | null;
 }
 
 export interface EnrichFeedDigestResponse {

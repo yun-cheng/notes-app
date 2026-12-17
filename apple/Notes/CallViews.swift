@@ -95,16 +95,30 @@ struct SpaceCallBanner: View {
                     .foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 8)
-            Button(alreadyInThis ? "Return" : (isRoom ? "Drop in" : "Join")) {
-                if alreadyInThis {
-                    model.calls.minimized = false
-                } else {
-                    Task { await model.calls.joinCall(call, video: !isRoom && call.kind == .video, model: model) }
+            let isLockedForMe = call.locked == true && call.createdBy != model.accountId && !(call.coHosts?.contains(model.accountId) == true)
+            if !alreadyInThis && isLockedForMe {
+                Label("Locked", systemImage: "lock.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+            } else {
+                if !alreadyInThis {
+                    Button("Preview") {
+                        model.calls.openGreenRoom(.join(call: call, initialVideo: !isRoom && call.kind == .video))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
+                Button(alreadyInThis ? "Return" : (isRoom ? "Drop in" : "Join")) {
+                    if alreadyInThis {
+                        model.calls.minimized = false
+                    } else {
+                        Task { await model.calls.joinCall(call, video: !isRoom && call.kind == .video, model: model) }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.green)
-            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -152,6 +166,18 @@ struct IncomingCallBanner: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
+            Button {
+                model.calls.openGreenRoom(.join(call: call, initialVideo: call.kind == .video))
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(Theme.text)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Theme.sunken))
+            }
+            .buttonStyle(.plain)
+            .help("Preview mic and camera")
+            .accessibilityLabel("Preview mic and camera")
+
             Button {
                 Task { await model.calls.declineCall(call, model: model) }
             } label: {
@@ -248,6 +274,9 @@ struct CallStageView: View {
         let deafened: Bool
         let video: Bool
         let screen: Bool
+        let isGuest: Bool
+        let roleLabel: String?
+        let isCoHost: Bool
     }
 
     @State private var volumePopoverPeerId: String?
@@ -271,16 +300,21 @@ struct CallStageView: View {
         if let call = model.calls.currentCall {
             return call.joinedParticipants
                 .filter { $0.peerId != me }
-                .map {
-                    PeerTile(
-                        id: $0.peerId,
-                        userId: $0.userId.isEmpty ? $0.peerId : $0.userId,
-                        name: $0.name,
-                        picture: $0.picture,
-                        muted: $0.muted,
-                        deafened: $0.deafened == true,
-                        video: $0.video,
-                        screen: $0.screen
+                .map { p in
+                    let isPeerHost = p.userId == call.createdBy
+                    let isPeerCoHost = call.coHosts?.contains(p.userId) == true
+                    return PeerTile(
+                        id: p.peerId,
+                        userId: p.userId.isEmpty ? p.peerId : p.userId,
+                        name: p.name,
+                        picture: p.picture,
+                        muted: p.muted,
+                        deafened: p.deafened == true,
+                        video: p.video,
+                        screen: p.screen,
+                        isGuest: p.isGuest == true,
+                        roleLabel: isPeerHost ? "Host" : (isPeerCoHost ? "Co-host" : nil),
+                        isCoHost: isPeerCoHost
                     )
                 }
         }
@@ -296,7 +330,10 @@ struct CallStageView: View {
                         muted: $0.muted,
                         deafened: $0.deafened == true,
                         video: $0.video,
-                        screen: $0.screen
+                        screen: $0.screen,
+                        isGuest: $0.isGuest,
+                        roleLabel: nil,
+                        isCoHost: false
                     )
                 }
         }
@@ -314,34 +351,70 @@ struct CallStageView: View {
     var body: some View {
         ZStack {
             Color(red: 0.08, green: 0.09, blue: 0.12).ignoresSafeArea()
-            VStack(spacing: 14) {
-                topBar
-                if model.calls.screenOn {
-                    Text("You’re sharing your screen")
-                        .font(.caption.weight(.semibold))
+            if model.calls.guestWaiting, let guest = model.calls.currentGuestCall {
+                VStack(spacing: 14) {
+                    PersonAvatar(id: guest.session.id, name: guest.session.hostName, picture: guest.session.hostPicture, size: 76)
+                    Text("Waiting to be admitted…")
+                        .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
+                    Text("\(guest.session.hostName) has been notified. You’ll connect automatically once approved.")
+                        .font(.callout)
+                        .foregroundStyle(.white.opacity(0.74))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                    Button("Cancel") {
+                        Task { await model.calls.leaveCall(model: model) }
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+                .padding(24)
+            } else {
+                VStack(spacing: 14) {
+                    topBar
+                    if model.calls.screenOn {
+                        Text("You’re sharing your screen")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(.green.opacity(0.32)))
+                    }
+                    if model.calls.statusNotice != nil || model.calls.engine.handoffNotice != nil || model.calls.engine.reconnecting {
+                        HStack(spacing: 10) {
+                            Text(model.calls.statusNotice ?? model.calls.engine.handoffNotice ?? "Connection unstable — reconnecting…")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.92))
+                            if model.calls.engine.reconnecting {
+                                Button("Reconnect") {
+                                    Task { await model.calls.reconnectCall() }
+                                }
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(.black.opacity(0.36)))
+                                .buttonStyle(.plain)
+                            }
+                        }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(Capsule().fill(.green.opacity(0.32)))
+                        .background(Capsule().fill(model.calls.engine.reconnecting ? Color.orange.opacity(0.28) : .white.opacity(0.14)))
+                    }
+                    if model.calls.isModerator(for: model), !model.calls.waitingParticipants.isEmpty {
+                        waitingRoomBanner
+                    }
+                    if !model.calls.raisedHands.isEmpty {
+                        raisedHandsBanner
+                    }
+                    participantsStage
+                    if model.calls.captionsEnabled {
+                        captionsPanel
+                    }
+                    controlBar
                 }
-                if let notice = model.calls.statusNotice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.9))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
-                        .background(Capsule().fill(.white.opacity(0.14)))
-                }
-                if !model.calls.raisedHands.isEmpty {
-                    raisedHandsBanner
-                }
-                participantsStage
-                if model.calls.captionsEnabled {
-                    captionsPanel
-                }
-                controlBar
+                .padding(16)
             }
-            .padding(16)
         }
         .sheet(isPresented: $showTranscriptSheet) {
             transcriptSheet
@@ -371,6 +444,11 @@ struct CallStageView: View {
                     Text(stageSubtitle)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.75))
+                    if model.calls.currentCall?.locked == true {
+                        Label("Locked", systemImage: "lock.fill")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.orange)
+                    }
                     if let quality = model.calls.engine.quality {
                         CallSignalBarsView(quality: quality)
                             .help("Connection: \(quality.rawValue)\(model.calls.engine.rttMs.map { " (\($0) ms)" } ?? "")")
@@ -389,18 +467,53 @@ struct CallStageView: View {
                 .background(Capsule().fill(.white.opacity(0.12)))
                 .help("End-to-end encrypted (DTLS-SRTP). If the other person sees the same 4 emoji, your call is private.")
             }
-            if model.isFeatureEnabled(FeatureFlags.meetings), model.calls.isHost(for: model), !(model.calls.currentCall?.inviteToken ?? "").isEmpty {
-                Button {
-                    Task { await model.calls.revokeInviteLink(model: model) }
+            if model.isFeatureEnabled(FeatureFlags.meetings), model.calls.isModerator(for: model), let call = model.calls.currentCall {
+                Menu {
+                    Button {
+                        Task { await model.calls.setRoomLocked(!(call.locked == true), model: model) }
+                    } label: {
+                        Label(
+                            call.locked == true ? "Unlock Room" : "Lock Room",
+                            systemImage: call.locked == true ? "lock.open" : "lock.fill"
+                        )
+                    }
+                    Button {
+                        Task { await model.calls.setWaitingRoom(!(call.waitingRoom == true), model: model) }
+                    } label: {
+                        Label(
+                            call.waitingRoom == true ? "Disable Guest Waiting Room" : "Enable Guest Waiting Room",
+                            systemImage: "person.badge.shield.checkmark"
+                        )
+                    }
+                    Button {
+                        Task { await model.calls.muteAllParticipants(model: model) }
+                    } label: {
+                        Label("Mute Everyone", systemImage: "mic.slash")
+                    }
+                    if !(call.inviteToken ?? "").isEmpty {
+                        Divider()
+                        Button(role: .destructive) {
+                            Task { await model.calls.revokeInviteLink(model: model) }
+                        } label: {
+                            Label("Revoke Invite Link", systemImage: "link.badge.minus")
+                        }
+                    }
                 } label: {
-                    Image(systemName: "link.badge.minus")
-                        .foregroundStyle(.red)
-                        .frame(width: 32, height: 32)
-                        .background(Circle().fill(.white.opacity(0.14)))
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "shield.lefthalf.filled")
+                            .foregroundStyle((call.locked == true || call.waitingRoom == true) ? Color.orange : .white)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(.white.opacity(0.14)))
+                        if !model.calls.waitingParticipants.isEmpty {
+                            Circle()
+                                .fill(Color.orange)
+                                .frame(width: 9, height: 9)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
-                .help("Revoke invite link")
-                .accessibilityLabel("Revoke invite link")
+                .menuStyle(.borderlessButton)
+                .help("Host controls")
+                .accessibilityLabel("Host controls")
             }
             if let token = model.calls.currentCall?.inviteToken ?? model.calls.currentGuestCall?.token {
                 Button {
@@ -432,6 +545,67 @@ struct CallStageView: View {
             .help("Minimize call")
             .accessibilityLabel("Minimize call")
         }
+    }
+
+    private var waitingRoomBanner: some View {
+        let waiting = model.calls.waitingParticipants
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(
+                    waiting.count == 1
+                        ? "\(waiting[0].name) wants to join"
+                        : "\(waiting.count) guests waiting to join"
+                )
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color(red: 0.99, green: 0.95, blue: 0.78))
+                Spacer()
+                if waiting.count > 1 {
+                    Button("Admit all") {
+                        Task { await model.calls.admitAllGuests(model: model) }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.green))
+                    .buttonStyle(.plain)
+                }
+            }
+            ForEach(waiting) { wp in
+                HStack(spacing: 8) {
+                    Text(wp.name)
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Deny") {
+                        Task { await model.calls.denyGuest(peerId: wp.peerId, model: model) }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(.white.opacity(0.18)))
+                    .buttonStyle(.plain)
+                    Button("Admit") {
+                        Task { await model.calls.admitGuest(peerId: wp.peerId, model: model) }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.green))
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color.orange.opacity(0.20))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange.opacity(0.5), lineWidth: 1))
+        )
     }
 
     private var raisedHandsBanner: some View {
@@ -589,6 +763,14 @@ struct CallStageView: View {
                     .font(compact ? .caption2.weight(.semibold) : .caption.weight(.semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
+                if let role = peer.roleLabel {
+                    Text(role)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.65, green: 0.95, blue: 0.82))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.green.opacity(0.28)))
+                }
                 if peer.screen {
                     Text("Screen")
                         .font(.caption2.weight(.semibold))
@@ -690,18 +872,46 @@ struct CallStageView: View {
                             .padding(14)
                             .frame(width: 210)
                         }
-                        if model.calls.isHost(for: model) && model.isFeatureEnabled(FeatureFlags.meetings) {
-                            Button {
-                                Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.red)
-                                    .frame(width: 26, height: 26)
-                                    .background(Circle().fill(.black.opacity(0.55)))
+                        if model.calls.isModerator(for: model) && model.isFeatureEnabled(FeatureFlags.meetings) {
+                            if !peer.muted {
+                                Button {
+                                    Task { await model.calls.muteParticipant(peerId: peer.id, model: model) }
+                                } label: {
+                                    Image(systemName: "mic.slash")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 26, height: 26)
+                                        .background(Circle().fill(.black.opacity(0.55)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Mute \(peer.name)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Remove \(peer.name)")
+                            if model.calls.isHost(for: model), !peer.isGuest, peer.roleLabel != "Host" {
+                                Button {
+                                    Task { await model.calls.setCoHost(userId: peer.userId, coHost: !peer.isCoHost, model: model) }
+                                } label: {
+                                    Image(systemName: "shield.lefthalf.filled")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(peer.isCoHost ? .green : .white)
+                                        .frame(width: 26, height: 26)
+                                        .background(Circle().fill(.black.opacity(0.55)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(peer.isCoHost ? "Remove \(peer.name) as co-host" : "Make \(peer.name) co-host")
+                            }
+                            if model.calls.isHost(for: model) || peer.roleLabel != "Host" {
+                                Button {
+                                    Task { await model.calls.kickParticipant(peerId: peer.id, model: model) }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.red)
+                                        .frame(width: 26, height: 26)
+                                        .background(Circle().fill(.black.opacity(0.55)))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove \(peer.name)")
+                            }
                         }
                     }
                 }
@@ -806,6 +1016,11 @@ struct CallStageView: View {
                     } label: {
                         Label("Copy Invite Link", systemImage: "link.badge.plus")
                     }
+                }
+                Button {
+                    Task { await model.calls.reconnectCall() }
+                } label: {
+                    Label("Reconnect Network", systemImage: "arrow.clockwise")
                 }
             } label: {
                 ZStack(alignment: .topTrailing) {
@@ -1246,6 +1461,15 @@ struct GuestCallSheet: View {
                             Section("Join with") {
                                 Toggle("Camera on", isOn: $wantVideo)
                                 Toggle("Start muted", isOn: $startMuted)
+                                if session.locked == true {
+                                    Label("This call is locked by the host.", systemImage: "lock.fill")
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                } else if session.waitingRoom == true {
+                                    Label("Host approval required before joining.", systemImage: "person.badge.shield.checkmark")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.muted)
+                                }
                             }
                             Section {
                                 HStack(spacing: 12) {
@@ -1258,11 +1482,14 @@ struct GuestCallSheet: View {
                                     Button {
                                         Task { await joinNow() }
                                     } label: {
-                                        Label(joining ? "Joining…" : "Join call", systemImage: wantVideo ? "video.fill" : "phone.fill")
+                                        Label(
+                                            joining ? "Joining…" : (session.waitingRoom == true ? "Ask to join" : "Join call"),
+                                            systemImage: wantVideo ? "video.fill" : "phone.fill"
+                                        )
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .tint(.green)
-                                    .disabled(joining || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                    .disabled(joining || session.locked == true || displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                                 }
                                 .frame(maxWidth: .infinity, alignment: .center)
                             }
@@ -1421,5 +1648,110 @@ private struct FloatingReactionPillView: View {
                 fading = true
             }
         }
+    }
+}
+
+/// Pre-Call Green Room Lobby sheet for signed-in members (camera/mic mute/waiting-room check before entering).
+struct CallGreenRoomSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let target: CallGreenRoomTarget
+
+    @State private var wantVideo: Bool
+    @State private var startMuted = false
+    @State private var waitingRoom = false
+    @State private var starting = false
+
+    init(target: CallGreenRoomTarget) {
+        self.target = target
+        switch target {
+        case .start(_, let kind):
+            _wantVideo = State(initialValue: kind == .video)
+        case .join(_, let initialVideo):
+            _wantVideo = State(initialValue: initialVideo)
+        }
+    }
+
+    private var titleText: String {
+        switch target {
+        case .start(let vault, _):
+            return "Ready to call \(vault.name)?"
+        case .join(let call, _):
+            return "Ready to join \(call.dropIn == true ? (call.roomName ?? "Voice Room") : call.vaultName)?"
+        }
+    }
+
+    private var showWaitingToggle: Bool {
+        if case .start = target { return true }
+        return false
+    }
+
+    private var isLocked: Bool {
+        if case .join(let call, _) = target { return call.locked == true }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Pre-call check") {
+                    Toggle("Camera on", isOn: $wantVideo)
+                    Toggle("Start muted", isOn: $startMuted)
+                    if showWaitingToggle {
+                        Toggle("Guest waiting room (approve external guests)", isOn: $waitingRoom)
+                    }
+                    if isLocked {
+                        Label("This call is locked by the host.", systemImage: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Section {
+                    HStack {
+                        Spacer()
+                        Button {
+                            guard !starting else { return }
+                            starting = true
+                            Task {
+                                await model.calls.confirmGreenRoom(
+                                    video: wantVideo,
+                                    startMuted: startMuted,
+                                    waitingRoom: waitingRoom,
+                                    model: model
+                                )
+                                starting = false
+                                dismiss()
+                            }
+                        } label: {
+                            Label(
+                                starting ? "Connecting…" : (showWaitingToggle ? "Start call" : "Join call"),
+                                systemImage: wantVideo ? "video.fill" : "phone.fill"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.green)
+                        .disabled(starting || isLocked)
+                        Spacer()
+                    }
+                }
+                .listRowBackground(Color.clear)
+            }
+            .formStyle(.grouped)
+            .navigationTitle(titleText)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        model.calls.closeGreenRoom()
+                        dismiss()
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 300)
+        #endif
     }
 }

@@ -23,6 +23,18 @@ struct CallReactionBurst: Identifiable, Sendable, Hashable {
     var at: Int64
 }
 
+enum CallGreenRoomTarget: Identifiable {
+    case start(vault: Vault, kind: CallKind)
+    case join(call: CallSession, initialVideo: Bool)
+
+    var id: String {
+        switch self {
+        case .start(let vault, let kind): return "start-\(vault.id)-\(kind.rawValue)"
+        case .join(let call, _): return "join-\(call.id)"
+        }
+    }
+}
+
 /// Manages live voice, video, and group calls across shared spaces, Telegram chats,
 /// solo invite-link rooms, and `/call/:token` guest links.
 @MainActor
@@ -33,6 +45,8 @@ final class CallController {
     private(set) var activeCalls: [CallSession] = []
     private(set) var currentCall: CallSession?
     private(set) var currentGuestCall: (token: String, session: PublicCallSession)?
+    private(set) var guestWaiting = false
+    var greenRoom: CallGreenRoomTarget?
     private(set) var localPeerId: String = ""
     var minimized = false
     private(set) var muted = false
@@ -62,6 +76,8 @@ final class CallController {
     @ObservationIgnored private var activeIncomingCallKitId: String?
     @ObservationIgnored private var wasMutedBeforeDeafen = false
     @ObservationIgnored private var prevRemotePeers: Set<String> = []
+    @ObservationIgnored private var prevWaitingPeers: Set<String> = []
+    @ObservationIgnored private var guestMediaStarted = false
     @ObservationIgnored private var captionStream: AppleCallCaptionStreamClient?
     @ObservationIgnored private var lastInterimBroadcastMs: Int64 = 0
     @ObservationIgnored private var lastInterimBroadcastId: String = ""
@@ -277,7 +293,39 @@ final class CallController {
     /// Starts a voice or video call in `vault`.
     /// Shared spaces start a direct/group call; Telegram chats and solo spaces start an invite-link room,
     /// copy the `/call/:token` link, and post the join link into linked Telegram chats.
-    func startCall(in vault: Vault, kind: CallKind, model: AppModel) async {
+    func openGreenRoom(_ target: CallGreenRoomTarget) {
+        guard !isInCall else { return }
+        greenRoom = target
+    }
+
+    func closeGreenRoom() {
+        greenRoom = nil
+    }
+
+    func confirmGreenRoom(video: Bool, startMuted: Bool, waitingRoom: Bool, model: AppModel) async {
+        guard let target = greenRoom else { return }
+        greenRoom = nil
+        switch target {
+        case .start(let vault, _):
+            await startCall(
+                in: vault,
+                kind: video ? .video : .voice,
+                waitingRoom: waitingRoom,
+                startMuted: startMuted,
+                model: model
+            )
+        case .join(let call, _):
+            await joinCall(call, video: video, startMuted: startMuted, model: model)
+        }
+    }
+
+    func startCall(
+        in vault: Vault,
+        kind: CallKind,
+        waitingRoom: Bool = false,
+        startMuted: Bool = false,
+        model: AppModel
+    ) async {
         guard !isInCall, !connecting else {
             minimized = false
             return
@@ -292,7 +340,9 @@ final class CallController {
                 vaultId: vault.id,
                 kind: kind,
                 peerId: peerId,
-                invite: isInviteSpace
+                invite: isInviteSpace,
+                waitingRoom: waitingRoom,
+                muted: startMuted
             )
             model.trackEvent("call_started")
             let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
@@ -301,7 +351,7 @@ final class CallController {
                 peerId: peerId,
                 ice: ice,
                 wantVideo: kind == .video,
-                startMuted: false,
+                startMuted: startMuted,
                 model: model
             )
             if let token = session.inviteToken, !token.isEmpty {
@@ -361,7 +411,7 @@ final class CallController {
         }
     }
 
-    func joinCall(_ call: CallSession, video: Bool, model: AppModel) async {
+    func joinCall(_ call: CallSession, video: Bool, startMuted: Bool = false, model: AppModel) async {
         guard !isInCall, !connecting else {
             minimized = false
             return
@@ -375,7 +425,7 @@ final class CallController {
                 callId: call.id,
                 peerId: peerId,
                 video: video,
-                muted: false
+                muted: startMuted
             )
             let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
             await beginMemberCall(
@@ -383,7 +433,7 @@ final class CallController {
                 peerId: peerId,
                 ice: ice,
                 wantVideo: video,
-                startMuted: false,
+                startMuted: startMuted,
                 model: model
             )
         } catch {
@@ -424,6 +474,111 @@ final class CallController {
     func isHost(for model: AppModel) -> Bool {
         guard let call = currentCall, let me = model.account?.id else { return false }
         return call.createdBy == me
+    }
+
+    func isModerator(for model: AppModel) -> Bool {
+        guard let call = currentCall, let me = model.account?.id else { return false }
+        return call.createdBy == me || (call.coHosts?.contains(me) == true)
+    }
+
+    var waitingParticipants: [CallParticipant] {
+        currentCall?.waitingParticipants ?? []
+    }
+
+    func setRoomLocked(_ locked: Bool, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.updateCallSettings(callId: call.id, locked: locked)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+            model.say(locked ? "Room locked" : "Room unlocked")
+        } catch {
+            model.say("Couldn’t update room lock")
+        }
+    }
+
+    func setWaitingRoom(_ enabled: Bool, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.updateCallSettings(callId: call.id, waitingRoom: enabled)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+            model.say(enabled ? "Guest waiting room enabled" : "Guest waiting room disabled")
+        } catch {
+            model.say("Couldn’t update waiting room")
+        }
+    }
+
+    func admitGuest(peerId: String, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.admitWaitingGuest(callId: call.id, peerId: peerId)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+        } catch {
+            model.say("Couldn’t admit guest")
+        }
+    }
+
+    func admitAllGuests(model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.admitWaitingGuest(callId: call.id, all: true)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+        } catch {
+            model.say("Couldn’t admit waiting guests")
+        }
+    }
+
+    func denyGuest(peerId: String, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.denyWaitingGuest(callId: call.id, peerId: peerId)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+        } catch {
+            model.say("Couldn’t deny guest")
+        }
+    }
+
+    func muteParticipant(peerId: String, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.muteCallParticipant(callId: call.id, peerId: peerId)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+        } catch {
+            model.say("Couldn’t mute participant")
+        }
+    }
+
+    func muteAllParticipants(model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.muteCallParticipant(callId: call.id, all: true)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+            model.say("Muted everyone in the call")
+        } catch {
+            model.say("Couldn’t mute participants")
+        }
+    }
+
+    func setCoHost(userId: String, coHost: Bool, model: AppModel) async {
+        guard let call = currentCall else { return }
+        do {
+            let updated = try await model.api.setCallCoHost(callId: call.id, userId: userId, coHost: coHost)
+            guard currentCall?.id == call.id else { return }
+            currentCall = updated
+            model.say(coHost ? "Co-host permissions granted" : "Co-host permissions removed")
+        } catch {
+            model.say("Couldn’t update co-host")
+        }
+    }
+
+    func reconnectCall() async {
+        await engine.restartAllIce(reason: "Reconnecting call…", force: true)
     }
 
     func revokeInviteLink(model: AppModel) async {
@@ -672,6 +827,15 @@ final class CallController {
                             to: remotePeerId
                         )
                     }
+                },
+                onNetworkHandoff: { [weak self] in
+                    guard let self, self.callGen == gen else { return }
+                    let mStream = self.memberStream
+                    let gStream = self.guestStream
+                    Task {
+                        await mStream?.reconnectNow()
+                        await gStream?.reconnectNow()
+                    }
                 }
             )
         )
@@ -754,6 +918,13 @@ final class CallController {
                         }
                         return
                     }
+                    if signal.kind == .control {
+                        await MainActor.run {
+                            guard let self, let model, self.callGen == gen else { return }
+                            self.handleIncomingControl(payload: signal.payload, model: model)
+                        }
+                        return
+                    }
                     guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
                     await engine.handleSignal(signal)
                 }
@@ -765,22 +936,39 @@ final class CallController {
         startCallTimers(model: model, gen: gen)
     }
 
-    private func beginGuestCall(
+    private func handleIncomingControl(payload: JSONValue, model: AppModel) {
+        guard let action = payload["action"]?.stringValue else { return }
+        switch action {
+        case "mute":
+            muted = true
+            engine.setMuted(true)
+            pushMediaState(model: model)
+            let by = payload["by"]?.stringValue
+            let msg = (by?.isEmpty == false) ? "Muted by \(by!)" : "Muted by host"
+            statusNotice = msg
+            model.say(msg)
+        case "denied":
+            teardownLocalCall()
+            model.say("The host declined your request to join")
+        default:
+            break
+        }
+    }
+
+    private func startGuestMediaIfNeeded(
+        activeSession: PublicCallSession,
         token: String,
-        session: PublicCallSession,
         peerId: String,
         ice: [IceServerEntry],
         wantVideo: Bool,
         startMuted: Bool,
+        gen: UInt64,
         model: AppModel
     ) async {
-        teardownLocalCall()
-        let gen = callGen
-        currentCall = nil
-        currentGuestCall = (token, session)
-
-        let remotes = Set(session.joinedParticipants.map(\.peerId)).subtracting([peerId])
-        let ready = await startEngineForCall(
+        guard callGen == gen, !guestMediaStarted else { return }
+        guestMediaStarted = true
+        let remotes = Set(activeSession.joinedParticipants.map(\.peerId)).subtracting([peerId])
+        _ = await startEngineForCall(
             peerId: peerId,
             ice: ice,
             wantVideo: wantVideo,
@@ -801,23 +989,76 @@ final class CallController {
                 )
             }
         }
-        guard ready else { return }
+    }
+
+    private func beginGuestCall(
+        token: String,
+        session: PublicCallSession,
+        peerId: String,
+        ice: [IceServerEntry],
+        wantVideo: Bool,
+        startMuted: Bool,
+        model: AppModel
+    ) async {
+        teardownLocalCall()
+        let gen = callGen
+        currentCall = nil
+        currentGuestCall = (token, session)
+        localPeerId = peerId
+        let initialSelf = session.participants.first(where: { $0.peerId == peerId })
+        guestWaiting = initialSelf?.state == .waiting
+        guestMediaStarted = false
+
+        if !guestWaiting {
+            await startGuestMediaIfNeeded(
+                activeSession: session,
+                token: token,
+                peerId: peerId,
+                ice: ice,
+                wantVideo: wantVideo,
+                startMuted: startMuted,
+                gen: gen,
+                model: model
+            )
+            guard callGen == gen else { return }
+        }
 
         let stream = CallEventStream<PublicCallSession>.forGuest(
             site: model.api.site,
             inviteToken: token,
             peerId: peerId,
-            onState: { [weak self] updated in
+            onState: { [weak self, weak model] updated in
                 await MainActor.run {
-                    guard let self, self.callGen == gen, self.currentGuestCall?.token == token else { return }
+                    guard let self, let model, self.callGen == gen, self.currentGuestCall?.token == token else { return }
                     let selfRow = updated.participants.first(where: { $0.peerId == self.localPeerId })
                     if updated.state == .ended || selfRow?.state == .left {
                         self.teardownLocalCall()
+                    } else if selfRow?.state == .declined {
+                        self.teardownLocalCall()
+                        model.say("The host declined your request to join")
                     } else {
                         self.currentGuestCall = (token, updated)
-                        let others = Set(updated.joinedParticipants.map(\.peerId)).subtracting([self.localPeerId])
-                        self.pruneRaisedHands(activePeers: others.union([self.localPeerId]))
-                        self.engine.syncPeers(others)
+                        if selfRow?.state == .joined {
+                            self.guestWaiting = false
+                            if !self.guestMediaStarted {
+                                Task {
+                                    await self.startGuestMediaIfNeeded(
+                                        activeSession: updated,
+                                        token: token,
+                                        peerId: peerId,
+                                        ice: ice,
+                                        wantVideo: wantVideo,
+                                        startMuted: startMuted,
+                                        gen: gen,
+                                        model: model
+                                    )
+                                }
+                            } else {
+                                let others = Set(updated.joinedParticipants.map(\.peerId)).subtracting([self.localPeerId])
+                                self.pruneRaisedHands(activePeers: others.union([self.localPeerId]))
+                                self.engine.syncPeers(others)
+                            }
+                        }
                     }
                 }
             },
@@ -826,6 +1067,13 @@ final class CallController {
                     await MainActor.run {
                         guard let self, let model, self.callGen == gen else { return }
                         self.handleIncomingCaption(fromPeer: signal.fromPeer, payload: signal.payload, model: model)
+                    }
+                    return
+                }
+                if signal.kind == .control {
+                    await MainActor.run {
+                        guard let self, let model, self.callGen == gen else { return }
+                        self.handleIncomingControl(payload: signal.payload, model: model)
                     }
                     return
                 }
@@ -854,6 +1102,11 @@ final class CallController {
         }
         currentCall = updated
         syncRingtoneAndCallKit(model: model)
+        let nextWaiting = Set(updated.waitingParticipants.map(\.peerId))
+        if isModerator(for: model), !deafened, !nextWaiting.subtracting(prevWaitingPeers).isEmpty {
+            ringtone.playCue(.join)
+        }
+        prevWaitingPeers = nextWaiting
         let remotes = Set(updated.joinedParticipants.map(\.peerId)).subtracting([localPeerId])
         if !deafened {
             if !remotes.subtracting(prevRemotePeers).isEmpty {
@@ -913,6 +1166,9 @@ final class CallController {
         engine.stop()
         currentCall = nil
         currentGuestCall = nil
+        guestWaiting = false
+        guestMediaStarted = false
+        prevWaitingPeers.removeAll()
         localPeerId = ""
         minimized = false
         muted = false

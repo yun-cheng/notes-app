@@ -151,4 +151,52 @@ final class CallsTests: XCTestCase {
         XCTAssertEqual(second?.event, "signal")
         XCTAssertEqual(second?.data, "line1\nline2")
     }
+
+    func testHostControlsAndWaitingRoomDecoding() throws {
+        let raw = Data(#"""
+        {
+          "id": "call-mod",
+          "vaultId": "v1",
+          "vaultName": "Team",
+          "kind": "video",
+          "mode": "group",
+          "createdBy": "u1",
+          "creatorName": "Alice",
+          "state": "active",
+          "createdAt": 1000,
+          "locked": true,
+          "waitingRoom": true,
+          "coHosts": ["u2"],
+          "participants": [
+            {"userId":"u1","peerId":"p1","name":"Alice","state":"joined","muted":false,"video":true,"screen":false,"joinedAt":1000,"lastSeen":1000},
+            {"userId":"guest:g1","peerId":"g1","name":"Eve","isGuest":true,"state":"waiting","muted":false,"video":false,"screen":false,"joinedAt":1005,"lastSeen":1005}
+          ]
+        }
+        """#.utf8)
+        let session = try JSONDecoder().decode(CallSession.self, from: raw)
+        XCTAssertEqual(session.locked, true)
+        XCTAssertEqual(session.waitingRoom, true)
+        XCTAssertEqual(session.coHosts, ["u2"])
+        XCTAssertEqual(session.joinedParticipants.map(\.peerId), ["p1"])
+        XCTAssertEqual(session.waitingParticipants.map(\.peerId), ["g1"])
+
+        let pubRaw = Data(#"""
+        {
+          "id": "call-mod",
+          "kind": "video",
+          "mode": "group",
+          "hostName": "Alice",
+          "state": "active",
+          "createdAt": 1000,
+          "locked": true,
+          "waitingRoom": true,
+          "joinedCount": 2,
+          "participants": []
+        }
+        """#.utf8)
+        let pub = try JSONDecoder().decode(PublicCallSession.self, from: pubRaw)
+        XCTAssertEqual(pub.locked, true)
+        XCTAssertEqual(pub.waitingRoom, true)
+        XCTAssertEqual(pub.joinedCount, 2)
+    }
 }

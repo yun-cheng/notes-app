@@ -1372,6 +1372,18 @@ struct JournalView: View {
                     Label("Video call", systemImage: "video")
                 }
                 .help(vault.chat?.telegram != nil || (vault.members ?? 1) <= 1 ? "Start video call with invite link" : "Start video call")
+                if model.isFeatureEnabled(FeatureFlags.meetings), !model.calls.isInCall {
+                    Button {
+                        if let activeCall = model.calls.activeCall(inVault: vault.id) {
+                            model.calls.openGreenRoom(.join(call: activeCall, initialVideo: activeCall.kind == .video))
+                        } else {
+                            model.calls.openGreenRoom(.start(vault: vault, kind: .video))
+                        }
+                    } label: {
+                        Label("Call lobby preview", systemImage: "slider.horizontal.3")
+                    }
+                    .help("Preview mic, camera & waiting room before calling")
+                }
             }
             if let vault = liveSharedVault, !isCompactPhone {
                 let silenced = vault.notify?.isMuted() ?? false

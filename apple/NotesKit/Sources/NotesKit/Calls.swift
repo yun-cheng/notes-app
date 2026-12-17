@@ -110,6 +110,7 @@ public enum CallSignalKind: String, Codable, Sendable, Hashable {
     case ice
     case bye
     case caption
+    case control
 }
 
 public struct CallTranscribeResult: Codable, Sendable, Hashable {
@@ -137,6 +138,7 @@ public struct CallTranslateResult: Codable, Sendable, Hashable {
 }
 
 public enum ParticipantState: String, Codable, Sendable, Hashable {
+    case waiting
     case joined
     case declined
     case left
@@ -203,10 +205,17 @@ public struct CallSession: Codable, Sendable, Hashable, Identifiable {
     public var endedAt: Int64?
     public var endReason: CallEndReason?
     public var inviteToken: String?
+    public var locked: Bool?
+    public var waitingRoom: Bool?
+    public var coHosts: [String]?
     public var participants: [CallParticipant]
 
     public var joinedParticipants: [CallParticipant] {
         participants.filter { $0.state == .joined }
+    }
+
+    public var waitingParticipants: [CallParticipant] {
+        participants.filter { $0.state == .waiting }
     }
 
     public init(
@@ -226,6 +235,9 @@ public struct CallSession: Codable, Sendable, Hashable, Identifiable {
         endedAt: Int64? = nil,
         endReason: CallEndReason? = nil,
         inviteToken: String? = nil,
+        locked: Bool? = nil,
+        waitingRoom: Bool? = nil,
+        coHosts: [String]? = nil,
         participants: [CallParticipant] = []
     ) {
         self.id = id
@@ -244,6 +256,9 @@ public struct CallSession: Codable, Sendable, Hashable, Identifiable {
         self.endedAt = endedAt
         self.endReason = endReason
         self.inviteToken = inviteToken
+        self.locked = locked
+        self.waitingRoom = waitingRoom
+        self.coHosts = coHosts
         self.participants = participants
     }
 }
@@ -275,10 +290,49 @@ public struct PublicCallSession: Codable, Sendable, Hashable, Identifiable {
     public var answeredAt: Int64?
     public var endedAt: Int64?
     public var endReason: CallEndReason?
+    public var locked: Bool?
+    public var waitingRoom: Bool?
+    public var joinedCount: Int?
     public var participants: [PublicCallParticipant]
 
     public var joinedParticipants: [PublicCallParticipant] {
         participants.filter { $0.state == .joined }
+    }
+
+    public init(
+        id: String,
+        kind: CallKind,
+        mode: CallMode,
+        dropIn: Bool? = nil,
+        roomName: String? = nil,
+        hostName: String,
+        hostPicture: String? = nil,
+        state: CallSessionState,
+        createdAt: Int64,
+        answeredAt: Int64? = nil,
+        endedAt: Int64? = nil,
+        endReason: CallEndReason? = nil,
+        locked: Bool? = nil,
+        waitingRoom: Bool? = nil,
+        joinedCount: Int? = nil,
+        participants: [PublicCallParticipant] = []
+    ) {
+        self.id = id
+        self.kind = kind
+        self.mode = mode
+        self.dropIn = dropIn
+        self.roomName = roomName
+        self.hostName = hostName
+        self.hostPicture = hostPicture
+        self.state = state
+        self.createdAt = createdAt
+        self.answeredAt = answeredAt
+        self.endedAt = endedAt
+        self.endReason = endReason
+        self.locked = locked
+        self.waitingRoom = waitingRoom
+        self.joinedCount = joinedCount
+        self.participants = participants
     }
 }
 
@@ -469,7 +523,9 @@ extension ServerAPI {
         peerId: String,
         invite: Bool = false,
         dropIn: Bool = false,
-        roomName: String? = nil
+        roomName: String? = nil,
+        waitingRoom: Bool = false,
+        muted: Bool = false
     ) async throws -> CallSession {
         struct Body: Encodable {
             let vault_id: String
@@ -478,6 +534,8 @@ extension ServerAPI {
             let invite: Bool?
             let drop_in: Bool?
             let room_name: String?
+            let waiting_room: Bool?
+            let muted: Bool?
         }
         struct Resp: Decodable { let call: CallSession }
         return try await json(
@@ -490,7 +548,9 @@ extension ServerAPI {
                 peer_id: peerId,
                 invite: invite ? true : nil,
                 drop_in: dropIn ? true : nil,
-                room_name: roomName
+                room_name: roomName,
+                waiting_room: waitingRoom ? true : nil,
+                muted: muted ? true : nil
             )
         ).call
     }
@@ -504,6 +564,61 @@ extension ServerAPI {
     public func revokeCallInvite(callId: String) async throws -> CallSession {
         struct Resp: Decodable { let call: CallSession }
         return try await json(Resp.self, "/calls/\(Self.part(callId))/invite", method: "DELETE").call
+    }
+
+    public func updateCallSettings(callId: String, locked: Bool? = nil, waitingRoom: Bool? = nil) async throws -> CallSession {
+        struct Body: Encodable { let locked: Bool?; let waiting_room: Bool? }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/settings",
+            method: "PATCH",
+            body: Body(locked: locked, waiting_room: waitingRoom)
+        ).call
+    }
+
+    public func admitWaitingGuest(callId: String, peerId: String? = nil, all: Bool = false) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String?; let all: Bool? }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/admit",
+            method: "POST",
+            body: Body(peer_id: all ? nil : peerId, all: all ? true : nil)
+        ).call
+    }
+
+    public func denyWaitingGuest(callId: String, peerId: String) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/deny",
+            method: "POST",
+            body: Body(peer_id: peerId)
+        ).call
+    }
+
+    public func muteCallParticipant(callId: String, peerId: String? = nil, all: Bool = false) async throws -> CallSession {
+        struct Body: Encodable { let peer_id: String?; let all: Bool? }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/mute",
+            method: "POST",
+            body: Body(peer_id: all ? nil : peerId, all: all ? true : nil)
+        ).call
+    }
+
+    public func setCallCoHost(callId: String, userId: String, coHost: Bool) async throws -> CallSession {
+        struct Body: Encodable { let user_id: String; let co_host: Bool }
+        struct Resp: Decodable { let call: CallSession }
+        return try await json(
+            Resp.self,
+            "/calls/\(Self.part(callId))/cohost",
+            method: "POST",
+            body: Body(user_id: userId, co_host: coHost)
+        ).call
     }
 
     public func kickCallParticipant(callId: String, peerId: String) async throws -> CallSession {
@@ -820,6 +935,15 @@ public actor CallEventStream<State: Decodable & Sendable> {
         stopped = true
         task?.cancel()
         task = nil
+    }
+
+    /// Immediately cycles the SSE socket after a Wi-Fi ↔ 5G switch without waiting for timeout.
+    public func reconnectNow() {
+        guard !stopped else { return }
+        task?.cancel()
+        task = Task { [weak self] in
+            await self?.runLoop()
+        }
     }
 
     private func runLoop() async {

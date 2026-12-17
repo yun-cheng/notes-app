@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import Network
 import NotesKit
 import Observation
 import SwiftUI
@@ -23,6 +24,7 @@ final class WebRtcCallEngine {
         let onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
         let onDataMessage: @MainActor (_ fromPeer: String, _ payload: JSONValue) -> Void
         let onDataChannelOpen: @MainActor (_ peerId: String) -> Void
+        let onNetworkHandoff: @MainActor () -> Void
     }
 
     enum CallQuality: String, Sendable {
@@ -38,8 +40,15 @@ final class WebRtcCallEngine {
     private(set) var hasLocalAudio = false
     private(set) var localVideoActive = false
     private(set) var screenShareActive = false
+    private(set) var reconnecting = false
+    private(set) var handoffNotice: String?
 
     @ObservationIgnored private var statsTask: Task<Void, Never>?
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var pathHandoffTask: Task<Void, Never>?
+    @ObservationIgnored private var lastPathSignature: String?
+    @ObservationIgnored private var lastIceRestartAt: TimeInterval = 0
+    @ObservationIgnored private var handoffActive = false
     @ObservationIgnored private var soloAudioEngine: AVAudioEngine?
     @ObservationIgnored private var captionAudioEngine: AVAudioEngine?
     @ObservationIgnored private var captionTapState: CaptionAudioTapState?
@@ -149,10 +158,96 @@ final class WebRtcCallEngine {
         }
         updateProximityMonitoring()
         startStatsMonitor()
+        startNetworkPathMonitor()
+    }
+
+    private func startNetworkPathMonitor() {
+        stopNetworkPathMonitor()
+        let monitor = NWPathMonitor()
+        self.pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self] path in
+            let sig: String
+            if path.status == .satisfied {
+                let ifaces = path.availableInterfaces.map { "\(String(describing: $0.type)):\($0.name)" }.sorted().joined(separator: ",")
+                sig = "ok|\(ifaces)"
+            } else {
+                sig = "down"
+            }
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathSignature(sig)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "dev.notesapp.call.nwpath", qos: .utility))
+    }
+
+    private func stopNetworkPathMonitor() {
+        pathHandoffTask?.cancel()
+        pathHandoffTask = nil
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        lastPathSignature = nil
+    }
+
+    private func handleNetworkPathSignature(_ sig: String) {
+        let prev = lastPathSignature
+        lastPathSignature = sig
+        guard isActive, let prev, prev != sig, sig.hasPrefix("ok|"), !peers.isEmpty else { return }
+        pathHandoffTask?.cancel()
+        pathHandoffTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled, let self, self.isActive else { return }
+            await self.restartAllIce(reason: "Network switched — reconnecting…")
+        }
+    }
+
+    /// Triggers bidirectional ICE restart across ALL active peers (polite & impolite) after a Wi-Fi ↔ 5G switch.
+    func restartAllIce(reason: String = "Reconnecting…", force: Bool = false) async {
+        guard isActive else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        if !force && now - lastIceRestartAt < 1.5 { return }
+        lastIceRestartAt = now
+        if !peers.isEmpty {
+            handoffActive = true
+            handoffNotice = reason
+            refreshReconnectingFlag()
+        }
+        callbacks?.onNetworkHandoff()
+        let slots = Array(peers.values)
+        for slot in slots {
+            await restartPeerIce(slot)
+        }
+    }
+
+    fileprivate func restartPeerIce(_ slot: PeerSlot) async {
+        guard isActive, isCurrent(slot) else { return }
+        slot.connection.restartIce()
+        await negotiate(slot: slot, iceRestart: true)
+    }
+
+    fileprivate func refreshReconnectingFlag() {
+        let anyDown = peers.values.contains {
+            let s = $0.connection.iceConnectionState
+            return s == .disconnected || s == .failed
+        }
+        if !anyDown && !peers.isEmpty {
+            let allGood = peers.values.allSatisfy {
+                let s = $0.connection.iceConnectionState
+                return s == .connected || s == .completed
+            }
+            if allGood {
+                handoffActive = false
+                handoffNotice = nil
+            }
+        }
+        reconnecting = handoffActive || anyDown
     }
 
     func stop() {
         isActive = false
+        stopNetworkPathMonitor()
+        handoffActive = false
+        handoffNotice = nil
+        reconnecting = false
         removeAudioSessionObservers()
         audioInterrupted = false
         stopCaptionAudioCapture()
@@ -574,17 +669,17 @@ final class WebRtcCallEngine {
         }
     }
 
-    private func negotiate(slot: PeerSlot) async {
+    private func negotiate(slot: PeerSlot, iceRestart: Bool = false) async {
         guard isCurrent(slot) else { return }
         // Let the impolite peer send the initial offer (matching `src/calls/webrtc.ts`) to avoid opening glare.
-        if slot.polite && slot.connection.localDescription == nil && slot.connection.remoteDescription == nil {
+        if !iceRestart && slot.polite && slot.connection.localDescription == nil && slot.connection.remoteDescription == nil {
             return
         }
         guard !slot.makingOffer, slot.connection.signalingState == .stable else { return }
         slot.makingOffer = true
         defer { slot.makingOffer = false }
         do {
-            let offer = try await createOffer(slot.connection)
+            let offer = try await createOffer(slot.connection, iceRestart: iceRestart)
             guard isCurrent(slot), slot.connection.signalingState == .stable else { return }
             try await setLocalDescription(slot.connection, offer)
             guard isCurrent(slot) else { return }
@@ -945,9 +1040,11 @@ final class WebRtcCallEngine {
 
     // MARK: - Async Wrappers for RTCPeerConnection Completion APIs
 
-    private func createOffer(_ pc: RTCPeerConnection) async throws -> RTCSessionDescription {
+    private func createOffer(_ pc: RTCPeerConnection, iceRestart: Bool = false) async throws -> RTCSessionDescription {
+        var mandatory: [String: String] = ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "true"]
+        if iceRestart { mandatory["IceRestart"] = "true" }
         let constraints = RTCMediaConstraints(
-            mandatoryConstraints: ["OfferToReceiveAudio": "true", "OfferToReceiveVideo": "true"],
+            mandatoryConstraints: mandatory,
             optionalConstraints: nil
         )
         return try await withCheckedThrowingContinuation { cont in
@@ -1059,15 +1156,16 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
             guard let owner, let self, owner.isCurrent(self) else { return }
             self.disconnectTask?.cancel()
             self.disconnectTask = nil
-            guard !self.polite else { return }
+            owner.refreshReconnectingFlag()
             if newState == .failed {
-                self.connection.restartIce()
+                await owner.restartPeerIce(self)
             } else if newState == .disconnected {
+                let graceMs = self.polite ? 3200 : 2500
                 self.disconnectTask = Task { @MainActor [weak owner, weak self] in
-                    try? await Task.sleep(for: .seconds(3))
+                    try? await Task.sleep(for: .milliseconds(graceMs))
                     guard !Task.isCancelled, let owner, let self, owner.isCurrent(self),
                           self.connection.iceConnectionState == .disconnected else { return }
-                    self.connection.restartIce()
+                    await owner.restartPeerIce(self)
                 }
             }
         }

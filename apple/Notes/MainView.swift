@@ -68,6 +68,9 @@ struct MainView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
+        .sheet(item: Binding(get: { model.calls.greenRoom }, set: { model.calls.greenRoom = $0 })) { target in
+            CallGreenRoomSheet(target: target)
+        }
         .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
                 #if os(macOS)

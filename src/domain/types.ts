@@ -152,7 +152,7 @@ export interface SentTranslation {
 }
 
 /** Supported social / feed platforms for Feed-Linked Spaces. */
-export type FeedPlatform = 'instagram' | 'threads' | 'x' | 'facebook' | 'youtube' | 'reddit' | 'bluesky' | 'mastodon' | 'rss' | 'web';
+export type FeedPlatform = 'instagram' | 'threads' | 'x' | 'facebook' | 'youtube' | 'reddit' | 'bluesky' | 'mastodon' | 'ptt' | 'rss' | 'web';
 
 /** Origin metadata stored on entries imported from a connected RSS / RSSHub / social push feed. */
 export interface CardFeedSource {
@@ -167,6 +167,14 @@ export interface CardFeedSource {
   images?: string[];
   /** Stable deduplication ID from the upstream feed or bridge. */
   externalId?: string;
+  /** Taiwan PTT board name (e.g. "Gossiping", "Stock", "Soft_Job"). */
+  pttBoard?: string;
+  /** Taiwan PTT push display label ("爆", "42", "X1"). */
+  pttPushLabel?: string;
+  /** Taiwan PTT numeric net push score at import time. */
+  pttPushScore?: number;
+  /** Taiwan PTT comment (推文) count at import time. */
+  pttCommentCount?: number;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

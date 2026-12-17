@@ -8,6 +8,10 @@ export interface ParsedFeedItem {
   author?: string;
   publishedAt: number;
   images: string[];
+  pttBoard?: string;
+  pttPushLabel?: string;
+  pttPushScore?: number;
+  pttCommentCount?: number;
 }
 
 export interface ParsedFeed {
@@ -21,6 +25,7 @@ export const FEED_PLATFORMS: readonly { id: FeedPlatform; label: string }[] = [
   { id: 'threads', label: 'Threads' },
   { id: 'x', label: 'X' },
   { id: 'facebook', label: 'Facebook' },
+  { id: 'ptt', label: 'PTT' },
   { id: 'youtube', label: 'YouTube' },
   { id: 'reddit', label: 'Reddit' },
   { id: 'bluesky', label: 'Bluesky' },
@@ -46,6 +51,7 @@ export function detectFeedPlatform(url: string, title = ''): FeedPlatform {
   if (/(?:threads\.net|threads\.com|\/threads\/|\bthreads\b)/.test(hay)) return 'threads';
   if (/(?:twitter\.com|\/twitter\/|\/\/x\.com\/|fxtwitter|vxtwitter|\bx\.com\b)/.test(hay)) return 'x';
   if (/(?:facebook\.com|fb\.com|\/facebook\/|\bfacebook\b)/.test(hay)) return 'facebook';
+  if (/(?:ptt\.cc|\/bbs\/[a-z0-9_.-]+\/|\bptt\b)/.test(hay)) return 'ptt';
   if (/(?:youtube\.com|youtu\.be|\/youtube\/|\byoutube\b)/.test(hay)) return 'youtube';
   if (/(?:reddit\.com|redd\.it|\/reddit\/|\breddit\b)/.test(hay)) return 'reddit';
   if (/(?:bsky\.app|bsky\.social|\/bsky\/|\bbluesky\b)/.test(hay)) return 'bluesky';

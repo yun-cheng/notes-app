@@ -145,14 +145,40 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(muffled).toBeVisible();
 
     // 4. Unified AI Personal Newsroom (`/journal?feeds=1`): For You ranking, Story Clusters, Tapestry mufflers, Taste tuning, Briefing & Trends, Ask My Feed, and Chronological mode.
-    // Keep real D1 state on GET /api/feeds/digest while ensuring `aiAvailable: true` even in local Wrangler without remote Workers AI.
+    // Keep real D1 state on GET /api/feeds/digest while ensuring `aiAvailable: true` + a sample Morning Briefing in local Wrangler without remote Workers AI.
+    let briefingCalls = 0;
+    const sampleMorningBriefing = {
+      scopeKey: JSON.stringify(['24h', 'all', 'all', 'en']),
+      windowKey: '24h',
+      label: '',
+      lang: 'en',
+      headline: 'Morning Pulse: Reykjavik photography leads today',
+      summary: 'Your overnight Instagram feed highlighted golden-hour views in Iceland.',
+      highlights: [
+        {
+          title: 'Iceland sunset shots',
+          summary: 'Fresh travel photos stood out overnight.',
+          cardIds: [],
+          labels: ['Travel', 'Photography'],
+        },
+      ],
+      contrarian: 'Studio portrait photographers prefer indoor lighting over travel shoots.',
+      cardCount: 2,
+      generatedAt: Date.now(),
+      cached: true,
+    };
+
     await page.route(/\/api\/feeds\/digest(?:\?.*)?$/, async (route) => {
       const response = await route.fetch();
       const json = (await response.json()) as Record<string, unknown>;
       await route.fulfill({
         status: response.status(),
         contentType: 'application/json',
-        body: JSON.stringify({ ...json, aiAvailable: true }),
+        body: JSON.stringify({
+          ...json,
+          aiAvailable: true,
+          latestMorningBriefing: json.latestMorningBriefing ?? sampleMorningBriefing,
+        }),
       });
     });
 
@@ -186,6 +212,7 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     });
 
     await page.route('**/api/feeds/briefing', async (route) => {
+      briefingCalls++;
       const reqBody = (route.request().postDataJSON() ?? {}) as { windowKey?: string; label?: string; lang?: string };
       const windowKey = reqBody.windowKey || '7d';
       const label = reqBody.label || '';
@@ -237,9 +264,17 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(page.locator('.composer')).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Clear all' })).toHaveCount(0);
 
+    // Morning Briefing banner renders on For You and opens directly into Last 24h without an extra POST /api/feeds/briefing call!
+    await expect(page.getByRole('region', { name: 'Morning briefing ready' })).toBeVisible({ timeout: 10_000 });
+    const callsBeforeMorningOpen = briefingCalls;
+    await page.getByRole('button', { name: 'Read briefing →' }).click();
+    await expect(page.getByRole('heading', { name: 'Morning Pulse: Reykjavik photography leads today' })).toBeVisible();
+    expect(briefingCalls).toBe(callsBeforeMorningOpen);
+    await page.getByRole('tab', { name: 'For You' }).click();
+
     // Tapestry soft-mute muffler is respected inside Newsroom too (spoiler post stays collapsed!).
     await expect(page.locator('.newsroom-card', { hasText: spoilerCaption })).toHaveCount(0);
-    await expect(page.locator('.bubble--muffled', { hasText: 'Muted (spoilers)' })).toBeVisible();
+    await expect(page.locator('.bubble--muffled', { hasText: 'Muted (spoilers)' }).first()).toBeVisible();
 
     // Run AI Digest -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
     await page.getByRole('button', { name: /AI Digest/ }).click();
@@ -251,28 +286,67 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.locator('.newsroom-score-pill').first().click();
     await expect(page.getByRole('region', { name: 'Ranking explanation' })).toBeVisible();
 
-    // Open "Tune Algo", save a real Interest Prompt to D1, and click 👍 More (real D1 feedback!).
+    // Open "Tune Algo", save a real Interest Prompt + Phase 3 automation (Auto-Digest + Morning Briefing) to D1!
     await page.getByRole('button', { name: 'Tune Algo' }).click();
     await page.getByLabel('Interest prompt').fill('More travel photography; less promos');
+    await page.getByLabel('Background AI auto-digest').check();
+    await page.getByLabel('Morning briefing hour').selectOption('8');
+    await page.getByLabel('Morning briefing push notification').check();
     await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
     await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
-    const likeBtn = page.getByRole('button', { name: '👍 More' }).first();
+    await expect(page.locator('.newsroom-auto-pill')).toHaveText('Auto-digest on');
+
+    // Trigger genuine D1 learned preference (>= 0.75) on this run's `@natgeo` post via 👍 More + Pin + Open -> verifies Taste Check-In card & Apply all!
+    const natgeoCard = page.locator('.newsroom-card__inner, .newsroom-related__item', { hasText: postCaption }).first();
+    const likeBtn = natgeoCard.getByRole('button', { name: '👍 More' }).first();
     await likeBtn.click();
     await expect(likeBtn).toHaveAttribute('aria-pressed', 'true');
+    await natgeoCard.getByRole('button', { name: 'Pin' }).first().click();
+    await expect(natgeoCard.getByRole('button', { name: 'Pinned' }).first()).toBeVisible();
+    await natgeoCard.getByRole('button', { name: 'Open note' }).first().click();
+    await expect(page.getByRole('dialog', { name: 'Note' })).toBeVisible({ timeout: 10_000 });
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+    const checkIn = page.getByRole('region', { name: 'Taste check-in suggestions' });
+    await expect(checkIn).toBeVisible({ timeout: 10_000 });
+    await checkIn.getByRole('button', { name: 'Apply all' }).click();
+    await expect(checkIn).toHaveCount(0);
 
     // Switch to High Signal tab -> shows high-quality (5/5) Iceland story.
     await page.getByRole('tab', { name: 'High Signal' }).click();
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible();
 
-    // Switch to Briefing & Trends -> verifies Trend Radar, AI Briefing, Contrarian take, and Ask My Feed!
+    // Switch to Visual Wall tab -> verifies Drive-archived pure-media `@photoonly` renders a visible <img> and muted spoilers stay hidden!
+    await page.getByRole('tab', { name: 'Visual Wall' }).click();
+    const photoVisualCard = page.locator('.newsroom-visual-card', { hasText: '@photoonly' }).first();
+    await expect(photoVisualCard).toBeVisible();
+    await expect(photoVisualCard.locator('img').first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.newsroom-visual-card', { hasText: spoilerCaption })).toHaveCount(0);
+
+    // Switch to Explore tab -> shows Explore discovery banner & cards.
+    await page.getByRole('tab', { name: 'Explore' }).click();
+    await expect(page.locator('.newsroom-banner--explore')).toBeVisible();
+
+    // Switch to Briefing & Trends (7d) -> verifies Trend Radar, AI Briefing, Contrarian take, and Ask My Feed!
     await page.getByRole('tab', { name: 'Briefing & Trends' }).click();
+    await page.getByRole('button', { name: 'Last 7 days' }).click();
     await expect(page.getByRole('heading', { name: 'Iceland Photography leads your feeds' })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText('Different angle / contrarian take:')).toBeVisible();
     await page.getByLabel('Ask your feed').fill('What happened in Reykjavik?');
     await page.getByRole('button', { name: 'Ask', exact: true }).click();
     await expect(page.getByText('Your Instagram Space featured sunset photography from Reykjavik.')).toBeVisible();
 
-    // Switch to Chronological mode -> classic `.bubble` stream renders cleanly.
+    // Deep-link `/journal?feeds=1&mode=briefing&window=24h` (used by Morning Briefing Web Push) lands straight on Briefing & Trends (Last 24h),
+    // and persisted Auto-Digest + Morning Briefing hour + push toggle survive reload!
+    await page.goto('/journal?feeds=1&mode=briefing&window=24h');
+    await expect(page.getByRole('tab', { name: 'Briefing & Trends' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
+    await expect(page.locator('.newsroom-auto-pill')).toHaveText('Auto-digest on', { timeout: 10_000 });
+    await expect(page.getByRole('heading', { name: 'Morning Pulse: Reykjavik photography leads today' })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await expect(page.getByLabel('Morning briefing hour')).toHaveValue('8');
+    await expect(page.getByLabel('Morning briefing push notification')).toBeChecked();
+
+    // Switch to Chronological mode -> classic `.bubble` stream renders cleanly and URL `?mode=stream` updates cleanly.
     await page.getByRole('tab', { name: 'Chronological' }).click();
     await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible({ timeout: 10_000 });
 
@@ -285,6 +359,22 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
 
     guard.assertClean();
   } finally {
+    await page.evaluate(async () => {
+      await fetch('/api/feeds/taste', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          interestPrompt: '',
+          labelWeights: {},
+          authorWeights: {},
+          kindWeights: {},
+          resetLearned: true,
+          autoDigest: false,
+          morningBriefingHour: null,
+          morningBriefingPush: false,
+        }),
+      }).catch(() => undefined);
+    }).catch(() => undefined);
     if (vaultId) {
       await page.evaluate(async (id) => {
         await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);

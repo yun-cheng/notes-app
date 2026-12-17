@@ -528,3 +528,201 @@ test('Browser extension DOM extractors parse Instagram, Threads, X, and Facebook
     images: ['https://scontent.xx.fbcdn.net/v/hike1.jpg'],
   });
 });
+
+test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO comments, Refresh, and AI 整理推文', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const spaceName = `PTT Soft_Job ${stamp}`;
+  let vaultId = '';
+
+  try {
+    await signInDemo(page);
+
+    vaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+      return ((await res.json()) as { id: string }).id;
+    }, spaceName);
+
+    // Forward real D1 board creation with syncNow:false so E2E never depends on live www.ptt.cc network access.
+    let capturedPttCreate: Record<string, unknown> | null = null;
+    await page.route(`**/api/vaults/${encodeURIComponent(vaultId)}/feeds`, async (route) => {
+      if (route.request().method() === 'POST') {
+        const body = (route.request().postDataJSON() ?? {}) as Record<string, unknown>;
+        if (body.pttBoard) {
+          capturedPttCreate = body;
+          await route.continue({ postData: JSON.stringify({ ...body, syncNow: false }) });
+          return;
+        }
+      }
+      await route.continue();
+    });
+
+    // 1. Add a PTT board using preset chip + minPush filter in Space Settings.
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('tab', { name: 'PTT Board (批踢踢)' }).click();
+    await page.getByRole('group', { name: 'Popular PTT boards' }).getByRole('button', { name: /Soft_Job/ }).click();
+    await page.getByLabel('Minimum push count').selectOption('30');
+    await page.getByRole('button', { name: 'Add & sync' }).click();
+
+    await expect(page.locator('.feed-cfg__item-title', { hasText: 'PTT Soft_Job (≥30推)' })).toBeVisible({ timeout: 10_000 });
+    expect(capturedPttCreate).toMatchObject({
+      kind: 'rss',
+      pttBoard: 'Soft_Job',
+      minPush: 30,
+      skipAnnouncements: true,
+      platform: 'ptt',
+    });
+
+    // 2. Push a real PTT post into this Space via Push bridge so it syncs through real D1 -> browser.
+    const postTitle = `[請益] 2026 軟體工程師面試心得 ${stamp}`;
+    await page.evaluate(
+      async ({ vid, title, s }) => {
+        const createRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PyPtt Bridge' }),
+        });
+        if (!createRes.ok) throw new Error(`push bridge create failed: ${createRes.status}`);
+        const { token } = (await createRes.json()) as { token: string };
+        const pushRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `ptt:Soft_Job:M.1765872000.A.${s}`,
+                platform: 'ptt',
+                author: 'opdev (原PO工程師)',
+                title,
+                text: '分享最近幾間台北外商與新創的面試流程與心得。',
+                url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872000.A.777.html',
+                pttBoard: 'Soft_Job',
+                pttPushLabel: '爆',
+                pttPushScore: 105,
+                pttCommentCount: 3,
+              },
+            ],
+          }),
+        });
+        if (!pushRes.ok) throw new Error(`ptt push failed: ${pushRes.status}`);
+      },
+      { vid: vaultId, title: postTitle, s: stamp },
+    );
+
+    // Mock live PTT comments & AI comment summary routes.
+    await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url());
+      const refresh = url.searchParams.get('refresh') === '1';
+      const comments = [
+        { tag: '推', userId: 'alice', content: '感謝分享，超詳細！', time: '12/16 11:53' },
+        { tag: '噓', userId: 'bob', content: '這薪水也太低了吧', time: '12/16 11:55' },
+        { tag: '→', userId: 'opdev', content: '補充一下底薪不含股票', time: '12/16 11:58' },
+        ...(refresh ? [{ tag: '推', userId: 'carol', content: '剛刷新看到的最新推文！', time: '12/16 12:02' }] : []),
+      ];
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          board: 'Soft_Job',
+          articleId: 'M.1765872000.A.777',
+          url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872000.A.777.html',
+          author: 'opdev (原PO工程師)',
+          authorId: 'opdev',
+          title: postTitle,
+          publishedAt: Date.now() - 60_000,
+          pushCount: refresh ? 2 : 1,
+          booCount: 1,
+          arrowCount: 1,
+          netScore: refresh ? 1 : 0,
+          pushLabel: '爆',
+          comments,
+          fetchedAt: Date.now(),
+          cached: !refresh,
+        }),
+      });
+    });
+
+    let summarizeCardId = '';
+    await page.route('**/api/feeds/ptt/comments/summarize', async (route) => {
+      const body = (route.request().postDataJSON() ?? {}) as { cardId?: string };
+      summarizeCardId = body.cardId ?? '';
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          summary: '多數鄉民肯定面試分享很實用，原PO也補充了薪資結構細節。',
+          highlights: ['alice 大讚整理詳盡', 'opdev 補充底薪不含股票'],
+          contrarian: 'bob 質疑薪資水準偏低。',
+          commentCount: 4,
+          usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        }),
+      });
+    });
+
+    // 3. Open the PTT Space stream -> verify badges, inline comments, filters, Refresh, and AI 整理推文.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 15_000 });
+
+    const pttBubble = page.locator('.bubble', { hasText: postTitle });
+    await expect(pttBubble).toBeVisible({ timeout: 15_000 });
+    await expect(pttBubble.locator('.bubble__feed-badge--ptt')).toHaveText('PTT');
+    await expect(pttBubble.locator('.ptt-board-pill')).toHaveText('Soft_Job');
+    await expect(pttBubble.locator('.ptt-push-badge--boom')).toHaveText('爆');
+
+    await pttBubble.getByRole('button', { name: '💬 推文 (3)' }).click();
+    const commentsBox = pttBubble.getByRole('region', { name: 'PTT comments' });
+    await expect(commentsBox).toBeVisible();
+    await expect(commentsBox).toContainText('感謝分享，超詳細！');
+    await expect(commentsBox).toContainText('原PO');
+
+    // Filter by 噓 -> only bob's comment shows.
+    await commentsBox.getByRole('button', { name: '噓 (1)' }).click();
+    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    await expect(commentsBox).toContainText('這薪水也太低了吧');
+
+    // Filter by 原PO -> only opdev's comment shows.
+    await commentsBox.getByRole('button', { name: '原PO (1)' }).click();
+    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    await expect(commentsBox).toContainText('補充一下底薪不含股票');
+
+    // Back to 全部 + Refresh -> loads 4th live comment.
+    await commentsBox.getByRole('button', { name: '全部 (3)' }).click();
+    await commentsBox.getByRole('button', { name: 'Refresh' }).click();
+    await expect(commentsBox).toContainText('剛刷新看到的最新推文！');
+    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(4);
+
+    // Double-clicking comment text inside inline PTT comments must NOT open EntrySheet.
+    await commentsBox.locator('.ptt-comment__text').first().dblclick();
+    await expect(page.locator('.note-sheet')).toHaveCount(0);
+
+    // AI 整理推文 -> shows Gemma 4 comment summary and sends real cardId.
+    await commentsBox.getByRole('button', { name: 'AI 整理推文' }).click();
+    const aiSummary = commentsBox.getByRole('region', { name: 'AI comment summary' });
+    await expect(aiSummary).toBeVisible();
+    await expect(aiSummary).toContainText('多數鄉民肯定面試分享很實用');
+    await expect(aiSummary).toContainText('bob 質疑薪資水準偏低');
+    expect(summarizeCardId.length).toBeGreaterThan(8);
+
+    // 4. Open EntrySheet -> PTT 推文 renders natively inside the entry view too.
+    await pttBubble.locator('.bubble__title').dblclick();
+    const sheet = page.locator('.note-sheet');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    await expect(sheet.getByRole('region', { name: 'PTT comments' })).toContainText('感謝分享，超詳細！');
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});

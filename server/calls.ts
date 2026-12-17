@@ -155,31 +155,71 @@ async function callVaultMeta(
   return { vaultId: row.vault_id, vaultName: row.vault_name, encrypted: !!row.encryption, locked: row.lock === 'pin', state: row.state };
 }
 
+const WHISPER_HALLUCINATION_RE =
+  /^(?:thank you(?: very much)?|thanks(?: for watching| for listening)?|you'?re welcome|bye(?:[- ]bye)?|goodbye|see you(?: next time)?|please subscribe|like and subscribe|subtitles? by .*|amara\.org|mbc ?뉴스|ご視聴ありがとうございました|チャンネル登録.*|字幕.*|谢谢观看|感謝收看|请不吝点赞.*|謝謝大家)$/i;
+
 /** Filters common Whisper silence hallucinations so background hum doesn't spam fake captions. */
 function cleanWhisperCaption(raw: string): string {
   const text = raw.trim().replace(/\s+/g, ' ');
   if (!text) return '';
   const stripped = text.replace(/[.!?…,，。！？\s\-–—_[\]()（）]+/g, '');
   if (!stripped) return '';
+  const withoutTrailingPunct = text.replace(/[.!?…,，。！？]+$/g, '').trim();
+  if (WHISPER_HALLUCINATION_RE.test(withoutTrailingPunct)) return '';
   return text;
 }
 
-async function openCallTranscribeStream(ai: AiBinding, langHint?: string): Promise<Response | null> {
-  const input: Record<string, string | number | boolean> = {
+/** Maps a BCP-47 spoken language hint to Deepgram Nova-3's exact language code (preserving Traditional/Cantonese). */
+export function deepgramLanguageParam(langHint?: string): string {
+  const raw = langHint?.trim();
+  if (!raw || !BCP47_RE.test(raw)) return 'multi';
+  const lower = raw.toLowerCase();
+  if (lower === 'zh-hk' || lower.startsWith('zh-hk-')) return 'zh-HK';
+  if (/^zh-(hant|tw|mo)\b/.test(lower)) return 'zh-TW';
+  if (lower === 'zh' || lower.startsWith('zh-')) return 'zh';
+  return lower.split('-')[0] || 'multi';
+}
+
+async function openCallTranscribeStream(
+  ai: AiBinding,
+  langHint?: string,
+): Promise<{ response: Response } | { error: string }> {
+  const language = deepgramLanguageParam(langHint);
+  // Cloudflare Workers AI WebSocket bindings serialize input keys as query params and validate string types strictly.
+  const fullInput: Record<string, string> = {
     encoding: 'linear16',
-    sample_rate: 16000,
-    channels: 1,
-    interim_results: true,
-    punctuate: true,
-    smart_format: true,
-    endpointing: 300,
-    language: langHint && BCP47_RE.test(langHint) ? langHint.split('-')[0].toLowerCase() : 'multi',
+    sample_rate: '16000',
+    channels: '1',
+    interim_results: 'true',
+    smart_format: 'true',
+    punctuate: 'true',
+    endpointing: '350',
+    language,
   };
   try {
-    const out = await ai.run(STREAM_TRANSCRIBE_MODEL, input, { websocket: true });
-    return out instanceof Response ? out : null;
-  } catch {
-    return null;
+    const out = await ai.run(STREAM_TRANSCRIBE_MODEL, fullInput, { websocket: true });
+    if (out instanceof Response) return { response: out };
+    return { error: 'Workers AI did not return a WebSocket response' };
+  } catch (err) {
+    const firstErr = err instanceof Error ? err.message : String(err);
+    console.error('[calls/transcribe/stream] full params failed, retrying minimal:', firstErr);
+    // Retry once with the minimal guaranteed Cloudflare Nova-3 WebSocket parameter set.
+    const minimalInput: Record<string, string> = {
+      encoding: 'linear16',
+      sample_rate: '16000',
+      interim_results: 'true',
+      smart_format: 'true',
+      language,
+    };
+    try {
+      const retryOut = await ai.run(STREAM_TRANSCRIBE_MODEL, minimalInput, { websocket: true });
+      if (retryOut instanceof Response) return { response: retryOut };
+      return { error: firstErr || 'Workers AI did not return a WebSocket response' };
+    } catch (retryErr) {
+      const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+      console.error('[calls/transcribe/stream] minimal params failed:', msg);
+      return { error: msg || firstErr || 'Streaming live captions unavailable' };
+    }
   }
 }
 
@@ -1153,9 +1193,9 @@ export function callPublicRoutes(
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const langHint = c.req.query('lang')?.trim() || undefined;
-    const wsResp = await openCallTranscribeStream(ai, langHint);
-    if (!wsResp) return c.json({ error: 'Streaming live captions unavailable' }, 502);
-    return wsResp;
+    const opened = await openCallTranscribeStream(ai, langHint);
+    if ('error' in opened) return c.json({ error: opened.error }, 502);
+    return opened.response;
   });
 
   /** Guest live-caption audio chunk transcription via Workers AI Whisper (non-encrypted spaces only). */
@@ -1729,9 +1769,9 @@ export function callRoutes(
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     const langHint = c.req.query('lang')?.trim() || undefined;
-    const wsResp = await openCallTranscribeStream(ai, langHint);
-    if (!wsResp) return c.json({ error: 'Streaming live captions unavailable' }, 502);
-    return wsResp;
+    const opened = await openCallTranscribeStream(ai, langHint);
+    if ('error' in opened) return c.json({ error: opened.error }, 502);
+    return opened.response;
   });
 
   /** Live-caption audio chunk transcription via Workers AI Whisper (16 kHz mono WAV, <= 16s). */

@@ -1172,20 +1172,32 @@ private final class CaptionAudioTapState: @unchecked Sendable {
         let count = Int(buffer.frameLength)
         guard count > 0, sampleRate > 0, let channel = buffer.floatChannelData?[0] else { return 0 }
 
-        // Resample to 16 kHz mono and compute RMS off the main thread.
+        // Box-averaged anti-aliased resampling to 16 kHz mono off the main thread (preserves sibilants for STT).
         let targetRate = Double(Voice.rate)
         let ratio = sampleRate / targetRate
         let outLen = max(1, Int((Double(count) / ratio).rounded(.down)))
         var resampled = [Float](repeating: 0, count: outLen)
         var sumSq = 0.0
-        for i in 0..<outLen {
-            let pos = Double(i) * ratio
-            let idx = min(count - 1, max(0, Int(pos)))
-            let next = min(count - 1, idx + 1)
-            let frac = Float(pos - Double(idx))
-            let s = channel[idx] + (channel[next] - channel[idx]) * frac
-            resampled[i] = s
-            sumSq += Double(s) * Double(s)
+        if sampleRate > targetRate {
+            for i in 0..<outLen {
+                let start = min(count - 1, max(0, Int(Double(i) * ratio)))
+                let end = min(count, max(start + 1, Int(Double(i + 1) * ratio)))
+                var acc: Float = 0
+                for j in start..<end { acc += channel[j] }
+                let s = acc / Float(end - start)
+                resampled[i] = s
+                sumSq += Double(s) * Double(s)
+            }
+        } else {
+            for i in 0..<outLen {
+                let pos = Double(i) * ratio
+                let idx = min(count - 1, max(0, Int(pos)))
+                let next = min(count - 1, idx + 1)
+                let frac = Float(pos - Double(idx))
+                let s = channel[idx] + (channel[next] - channel[idx]) * frac
+                resampled[i] = s
+                sumSq += Double(s) * Double(s)
+            }
         }
         let rms = sqrt(sumSq / Double(outLen))
 
@@ -1234,7 +1246,8 @@ private final class CaptionAudioTapState: @unchecked Sendable {
                 wavSamples.append(contentsOf: resampled)
                 let silenceSec = now - lastSpeechAt
                 let spanSec = now - firstSpeechAt
-                if silenceSec >= 0.45 || spanSec >= 2.5 || wavSamples.count >= Voice.rate * 3 {
+                // Give batch Whisper full phrase context (700ms pause / 4.5s max) so fallback never chops mid-word.
+                if silenceSec >= 0.70 || spanSec >= 4.5 || wavSamples.count >= Voice.rate * 5 {
                     wavToSend = flushWavLocked()
                 }
             }

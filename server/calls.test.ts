@@ -621,10 +621,10 @@ describe('calls signaling & lifecycle API', () => {
     expect(aiCalls).toContain(TRANSCRIBE_MODEL);
     expect(aiCalls).toContain(TRANSLATE_MODEL);
 
-    // 5b. Real-time streaming WebSocket captions via Deepgram Nova-3 (member + ?account= + guest + 426 + 101 untouched).
+    // 5b. Real-time streaming WebSocket captions via Deepgram Nova-3 (member + ?account= + zh-Hant + guest + 426 + 101 untouched).
     expect((await t.call(`/api/calls/${callId}/transcribe/stream`, {}, ann.cookie)).status).toBe(426);
     const wsMember = await t.call(
-      `/api/calls/${callId}/transcribe/stream?account=${encodeURIComponent(ann.user.id)}&lang=zh-CN`,
+      `/api/calls/${callId}/transcribe/stream?account=${encodeURIComponent(ann.user.id)}&lang=zh-Hant`,
       { headers: { Upgrade: 'websocket' } },
       ann.cookie,
     );
@@ -638,17 +638,19 @@ describe('calls signaling & lifecycle API', () => {
       {
         input: expect.objectContaining({
           encoding: 'linear16',
-          sample_rate: 16000,
-          interim_results: true,
-          language: 'zh',
+          sample_rate: '16000',
+          interim_results: 'true',
+          smart_format: 'true',
+          language: 'zh-TW',
         }),
         options: { websocket: true },
       },
       {
         input: expect.objectContaining({
           encoding: 'linear16',
-          sample_rate: 16000,
-          interim_results: true,
+          sample_rate: '16000',
+          interim_results: 'true',
+          smart_format: 'true',
           language: 'multi',
         }),
         options: { websocket: true },

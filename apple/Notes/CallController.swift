@@ -1165,6 +1165,7 @@ final class CallController {
                         guard let self, let model, self.callGen == gen, self.captionsEnabled else { return }
                         self.captionStream?.close()
                         self.captionStream = nil
+                        self.captionNotice = "Using Whisper batch fallback (streaming captions unavailable)."
                         self.startBatchWhisperFallback(gen: gen, model: model)
                     }
                 }
@@ -1566,6 +1567,8 @@ private final class AppleCallCaptionStreamClient: @unchecked Sendable {
         let ws = URLSession.shared.webSocketTask(with: request)
         task = ws
         inFlightSends = 0
+        committedPrefix = ""
+        utteranceId = Self.nextUtteranceId()
         ws.resume()
 
         keepAliveTask?.cancel()

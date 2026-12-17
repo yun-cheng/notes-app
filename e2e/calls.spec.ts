@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import { chromium, expect, test, type Page } from '@playwright/test';
 import { latestSeq, signInDemo, watchPageErrors } from './helpers';
 
 async function endActiveCallsInVault(page: Page, vaultId: string) {
@@ -365,5 +366,161 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     }
     await demoCtx.close();
     await samCtx.close();
+  }
+});
+
+test('live streaming captions (WS PCM + CJK sentence join + P2P DataChannel) and floating reactions / raise hand', async ({
+  baseURL,
+}) => {
+  const executablePath = process.env.CI
+    ? undefined
+    : ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((p) =>
+        existsSync(p),
+      );
+  const mediaBrowser = await chromium.launch({
+    ...(executablePath ? { executablePath } : {}),
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+  });
+  const demoCtx = await mediaBrowser.newContext({ baseURL, permissions: ['microphone'] });
+  const samCtx = await mediaBrowser.newContext({ baseURL, permissions: ['microphone'] });
+  const demoPage = await demoCtx.newPage();
+  const samPage = await samCtx.newPage();
+  const demoGuard = watchPageErrors(demoPage);
+  const samGuard = watchPageErrors(samPage);
+
+  let sharedVaultId = '';
+  const wsUrls: string[] = [];
+  let pcmBytesReceived = 0;
+  let serverCaptionSignals = 0;
+
+  try {
+    // Intercept Demo's streaming Deepgram Nova-3 WebSocket to inspect real binary PCM frames and inject Nova-3 results.
+    await demoPage.routeWebSocket(/\/api\/calls\/[^/]+\/transcribe\/stream/, (ws) => {
+      const url = ws.url();
+      wsUrls.push(url);
+      let injected = false;
+      ws.onMessage((msg) => {
+        if (Buffer.isBuffer(msg) && msg.length > 0) {
+          pcmBytesReceived += msg.length;
+          if (!injected && url.includes('lang=zh-TW') && pcmBytesReceived >= 3200) {
+            injected = true;
+            // Realistic Deepgram Nova-3 sequence: interim -> is_final segment 1 -> speech_final segment 2.
+            ws.send(
+              JSON.stringify({
+                type: 'Results',
+                is_final: false,
+                speech_final: false,
+                channel: { detected_language: 'zh', alternatives: [{ transcript: '今天' }] },
+              }),
+            );
+            setTimeout(() => {
+              ws.send(
+                JSON.stringify({
+                  type: 'Results',
+                  is_final: true,
+                  speech_final: false,
+                  channel: { detected_language: 'zh', alternatives: [{ transcript: '今天下午' }] },
+                }),
+              );
+            }, 80);
+            setTimeout(() => {
+              ws.send(
+                JSON.stringify({
+                  type: 'Results',
+                  is_final: true,
+                  speech_final: true,
+                  channel: { detected_language: 'zh', alternatives: [{ transcript: '三點開會' }] },
+                }),
+              );
+            }, 180);
+          }
+        }
+      });
+    });
+
+    // Keep Sam's local WS idle so Sam only receives Demo's P2P DataChannel captions.
+    await samPage.routeWebSocket(/\/api\/calls\/[^/]+\/transcribe\/stream/, () => undefined);
+
+    // Track whether any caption fell back to server D1 signaling (P2P DataChannel should deliver with 0 D1 caption POSTs).
+    demoPage.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().includes('/api/calls/') && req.url().endsWith('/signal')) {
+        const body = req.postData() ?? '';
+        if (body.includes('"kind":"caption"')) serverCaptionSignals += 1;
+      }
+    });
+
+    await Promise.all([signInDemo(demoPage, 'demo'), signInDemo(samPage, 'sam')]);
+    const [demoVaults, samVaults] = await Promise.all([
+      demoPage.evaluate(async () => ((await (await fetch('/api/me')).json()) as { vaults: { id: string; members?: number; encryption?: unknown; lock?: string; withheld?: boolean; role?: string }[] }).vaults),
+      samPage.evaluate(async () => ((await (await fetch('/api/me')).json()) as { vaults: { id: string; members?: number; encryption?: unknown; lock?: string; withheld?: boolean; role?: string }[] }).vaults),
+    ]);
+    const writable = (role?: string) => !role || role === 'owner' || role === 'admin' || role === 'editor';
+    const samWritable = new Set(
+      samVaults.filter((v) => !v.encryption && v.lock !== 'pin' && !v.withheld && writable(v.role)).map((v) => v.id),
+    );
+    const shared = demoVaults.find(
+      (v) => (v.members ?? 1) > 1 && !v.encryption && v.lock !== 'pin' && !v.withheld && writable(v.role) && samWritable.has(v.id),
+    );
+    expect(shared).toBeTruthy();
+    sharedVaultId = shared!.id;
+
+    await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
+    const url = `/journal?vault=${encodeURIComponent(sharedVaultId)}`;
+    await Promise.all([demoPage.goto(url), samPage.goto(url)]);
+    await expect(demoPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
+    await expect(samPage.locator('[aria-label="Start voice room"]')).toBeVisible({ timeout: 15_000 });
+
+    // 1. Open drop-in room and connect both peers via WebRTC (E2EE shield confirms DTLS + DataChannel ready).
+    await demoPage.locator('[aria-label="Start voice room"]').click();
+    await expect(demoPage.locator('.call-overlay')).toBeVisible();
+    await samPage.locator('.call-banner--room').getByRole('button', { name: 'Drop in' }).click();
+    await expect(samPage.locator('.call-overlay')).toBeVisible();
+    await expect(demoPage.locator('.call-safety-pill__emojis')).toBeVisible({ timeout: 15_000 });
+    await expect(samPage.locator('.call-safety-pill__emojis')).toBeVisible({ timeout: 15_000 });
+
+    // 2. Both turn on Live Captions -> Demo immediately opens Deepgram Nova-3 WS (NOT legacy webkitSpeechRecognition).
+    await demoPage.locator('[aria-label="Turn on live captions"]').click();
+    await samPage.locator('[aria-label="Turn on live captions"]').click();
+    await expect.poll(() => wsUrls.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+    expect(wsUrls[0]).toContain('account=');
+
+    // 3. Switch Demo's speaker language to Traditional Chinese (zh-TW) -> reconnects with lang=zh-TW,
+    // streams real binary 16 kHz linear16 PCM frames, joins CJK segments cleanly, and delivers P2P to Sam!
+    await demoPage.locator('select[aria-label="Speaker language"]').selectOption('zh-TW');
+    await expect.poll(() => wsUrls.some((u) => u.includes('lang=zh-TW')), { timeout: 10_000 }).toBe(true);
+    await expect.poll(() => pcmBytesReceived, { timeout: 10_000 }).toBeGreaterThanOrEqual(3200);
+
+    await expect(demoPage.locator('.call-captions__lines')).toContainText('今天下午三點開會', { timeout: 10_000 });
+    await expect(samPage.locator('.call-captions__lines')).toContainText('今天下午三點開會', { timeout: 10_000 });
+    // Delivered purely P2P over DTLS DataChannel with zero D1 caption fallback POSTs.
+    expect(serverCaptionSignals).toBe(0);
+
+    // 4. Floating Reactions & Raise Hand over P2P DataChannel.
+    await demoPage.locator('[aria-label="Send reaction or raise hand"]').click();
+    await demoPage.locator('[aria-label="React with 👍"]').click();
+    await expect(demoPage.locator('.call-reaction-float')).toContainText('👍');
+    await expect(samPage.locator('.call-reaction-float')).toContainText('👍', { timeout: 5_000 });
+
+    await demoPage.keyboard.press('h');
+    await expect(demoPage.locator('.call-hands-queue')).toContainText('You');
+    await expect(samPage.locator('.call-hands-queue')).toBeVisible({ timeout: 5_000 });
+    await expect(samPage.locator('.call-tile__hand')).toBeVisible({ timeout: 5_000 });
+
+    await demoPage.locator('.call-hands-queue__lower').click();
+    await expect(demoPage.locator('.call-hands-queue')).toBeHidden();
+    await expect(samPage.locator('.call-hands-queue')).toBeHidden({ timeout: 5_000 });
+
+    // Clean leave
+    await demoPage.locator('[aria-label="Leave voice room"]').click();
+    await samPage.locator('[aria-label="Leave voice room"]').click();
+    demoGuard.assertClean();
+    samGuard.assertClean();
+  } finally {
+    if (sharedVaultId) {
+      await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
+    }
+    await demoCtx.close();
+    await samCtx.close();
+    await mediaBrowser.close();
   }
 });

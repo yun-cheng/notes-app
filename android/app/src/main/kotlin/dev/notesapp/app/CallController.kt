@@ -969,6 +969,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                     val curRtc = engine ?: return@launch
                     captionStream?.close()
                     captionStream = null
+                    captionNotice = "Using Whisper batch fallback (streaming captions unavailable)."
                     curRtc.setCaptionPcmListener(null)
                     curRtc.setCaptionChunkListener { wav -> handleLocalCaptionWav(gen, wav) }
                 }
@@ -1448,7 +1449,7 @@ class CallController(private val model: AppModel, private val context: Context) 
  * transcripts. Automatically invokes [onFallback] on handshake/transport errors so the controller
  * can seamlessly fall back to batch Whisper chunks.
  */
-private class CallCaptionStreamClient(
+internal class CallCaptionStreamClient(
     private val url: String,
     private val bearerToken: String?,
     private val scope: CoroutineScope,
@@ -1481,6 +1482,8 @@ private class CallCaptionStreamClient(
         }
         synchronized(lock) {
             if (closed.get()) return
+            committedPrefix = ""
+            utteranceId = nextUtteranceId()
             ws = sharedClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     if (closed.get() || !isCurrentSocket(webSocket)) {

@@ -420,28 +420,17 @@ class WebRtcCallEngine(
 
     private fun feedCaptionMonoSamples(mono: FloatArray, sampleRate: Int, rms: Float) {
         val pcmListener = captionPcmListener
-        if (pcmListener != null && !destroyed && !muted && !audioInterrupted && sampleRate > 0) {
+        val chunkListener = captionChunkListener
+        if (pcmListener == null && chunkListener == null) return
+        val resampled = if (sampleRate > 0) downsampleMonoTo16k(mono, sampleRate) else return
+
+        if (pcmListener != null && !destroyed && !muted && !audioInterrupted) {
             var frameToSend: ByteArray? = null
             synchronized(captionBufLock) {
-                if (sampleRate == Voice.RATE) {
-                    for (s in mono) {
-                        val v = (s.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767)
-                        captionPcmBuf.write(v and 0xFF)
-                        captionPcmBuf.write((v ushr 8) and 0xFF)
-                    }
-                } else {
-                    val ratio = sampleRate.toDouble() / Voice.RATE.toDouble()
-                    val outLen = maxOf(1, (mono.size / ratio).toInt())
-                    for (i in 0 until outLen) {
-                        val pos = i * ratio
-                        val idx = pos.toInt().coerceIn(0, mono.size - 1)
-                        val next = (idx + 1).coerceAtMost(mono.size - 1)
-                        val frac = (pos - idx).toFloat()
-                        val s = mono[idx] + (mono[next] - mono[idx]) * frac
-                        val v = (s.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767)
-                        captionPcmBuf.write(v and 0xFF)
-                        captionPcmBuf.write((v ushr 8) and 0xFF)
-                    }
+                for (s in resampled) {
+                    val v = (s.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767)
+                    captionPcmBuf.write(v and 0xFF)
+                    captionPcmBuf.write((v ushr 8) and 0xFF)
                 }
                 if (captionPcmBuf.size() >= 3200) { // ~100 ms @ 16 kHz Int16
                     frameToSend = captionPcmBuf.toByteArray()
@@ -451,7 +440,7 @@ class WebRtcCallEngine(
             frameToSend?.let { runCatching { pcmListener(it) } }
         }
 
-        val listener = captionChunkListener ?: return
+        val listener = chunkListener ?: return
         if (destroyed || muted || audioInterrupted) {
             synchronized(captionBufLock) {
                 if (captionHasSpeech) flushCaptionChunkLocked(listener)
@@ -469,22 +458,11 @@ class WebRtcCallEngine(
                 captionLastSpeechMs = now
             }
             if (!captionHasSpeech) return
-            if (sampleRate == Voice.RATE) {
-                for (s in mono) captionSamples.add(s)
-            } else if (sampleRate > 0) {
-                val ratio = sampleRate.toDouble() / Voice.RATE.toDouble()
-                val outLen = maxOf(1, (mono.size / ratio).toInt())
-                for (i in 0 until outLen) {
-                    val pos = i * ratio
-                    val idx = pos.toInt().coerceIn(0, mono.size - 1)
-                    val next = (idx + 1).coerceAtMost(mono.size - 1)
-                    val frac = (pos - idx).toFloat()
-                    captionSamples.add(mono[idx] + (mono[next] - mono[idx]) * frac)
-                }
-            }
+            for (s in resampled) captionSamples.add(s)
             val silenceMs = now - captionLastSpeechMs
             val spanMs = now - captionFirstSpeechMs
-            if (silenceMs >= 450L || spanMs >= 2_500L || captionSamples.size >= Voice.RATE * 3) {
+            // Give batch Whisper full phrase context (700ms pause / 4.5s max) so fallback never chops mid-word.
+            if (silenceMs >= 700L || spanMs >= 4_500L || captionSamples.size >= Voice.RATE * 5) {
                 flushCaptionChunkLocked(listener)
             }
         }
@@ -1943,4 +1921,30 @@ class WebRtcCallEngine(
             audioConfigured = false
         }
     }
+}
+
+/** Box-averaged anti-aliased mono resampler to 16 kHz (preserves speech sibilants when downsampling from 48 kHz). */
+internal fun downsampleMonoTo16k(mono: FloatArray, sampleRate: Int): FloatArray {
+    if (mono.isEmpty() || sampleRate <= 0 || sampleRate == Voice.RATE) return mono
+    val ratio = sampleRate.toDouble() / Voice.RATE.toDouble()
+    val outLen = maxOf(1, (mono.size / ratio).toInt())
+    val out = FloatArray(outLen)
+    if (sampleRate > Voice.RATE) {
+        for (i in 0 until outLen) {
+            val start = (i * ratio).toInt().coerceIn(0, mono.size - 1)
+            val end = maxOf(start + 1, ((i + 1) * ratio).toInt()).coerceAtMost(mono.size)
+            var sum = 0f
+            for (j in start until end) sum += mono[j]
+            out[i] = sum / (end - start).toFloat()
+        }
+    } else {
+        for (i in 0 until outLen) {
+            val pos = i * ratio
+            val idx = pos.toInt().coerceIn(0, mono.size - 1)
+            val next = (idx + 1).coerceAtMost(mono.size - 1)
+            val frac = (pos - idx).toFloat()
+            out[i] = mono[idx] + (mono[next] - mono[idx]) * frac
+        }
+    }
+    return out
 }

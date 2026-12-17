@@ -70,21 +70,61 @@ export function captionLangBadge(code: string | null | undefined): string {
   return norm.toUpperCase();
 }
 
-/** Downsamples arbitrary-rate mono PCM into 16 kHz PCM for Whisper. */
-function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
-  if (inputRate === VOICE_RATE) return new Float32Array(input);
+/** Downsamples arbitrary-rate mono PCM into 16 kHz PCM using box-averaging anti-aliasing (avoids aliasing sibilants). */
+export function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
+  if (inputRate <= 0 || inputRate === VOICE_RATE) return new Float32Array(input);
+  if (inputRate < VOICE_RATE) {
+    const ratio = inputRate / VOICE_RATE;
+    const outLen = Math.max(1, Math.floor(input.length / ratio));
+    const out = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const a = input[idx] ?? 0;
+      const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
   const ratio = inputRate / VOICE_RATE;
   const outLen = Math.max(1, Math.floor(input.length / ratio));
   const out = new Float32Array(outLen);
   for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    const a = input[idx] ?? 0;
-    const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
-    out[i] = a + (b - a) * frac;
+    const start = Math.floor(i * ratio);
+    const end = Math.min(input.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += input[j] ?? 0;
+    out[i] = sum / (end - start);
   }
   return out;
+}
+
+function isCjkChar(ch: string): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x3040 && code <= 0x30ff) ||
+    (code >= 0x3000 && code <= 0x303f) ||
+    (code >= 0xff00 && code <= 0xffef)
+  );
+}
+
+function joinTranscriptSegments(prefix: string, next: string): string {
+  if (!prefix) return next;
+  if (!next) return prefix;
+  if (isCjkChar(prefix[prefix.length - 1] ?? '') || isCjkChar(next[0] ?? '')) return `${prefix}${next}`;
+  return `${prefix} ${next}`;
+}
+
+function create16kAudioContext(AudioCtx: typeof AudioContext): AudioContext {
+  try {
+    return new AudioCtx({ sampleRate: VOICE_RATE });
+  } catch {
+    return new AudioCtx();
+  }
 }
 
 /**
@@ -121,7 +161,7 @@ class StreamChunkTranscriber {
         : undefined;
     if (!AudioCtx || this.stream.getAudioTracks().length === 0) return;
     try {
-      const ctx = new AudioCtx();
+      const ctx = create16kAudioContext(AudioCtx);
       if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
       const src = ctx.createMediaStreamSource(this.stream);
       const proc = ctx.createScriptProcessor(4096, 1, 1);
@@ -152,7 +192,8 @@ class StreamChunkTranscriber {
           this.totalSamples += resampled.length;
           const silenceMs = now - this.lastSpeechAt;
           const spanMs = now - this.firstSpeechAt;
-          if (silenceMs >= 450 || spanMs >= 2500) {
+          // Give Whisper full phrase context (700ms pause / 4.5s max) so fallback never chops words mid-syllable.
+          if (silenceMs >= 700 || spanMs >= 4500) {
             this.flush();
           }
         }
@@ -253,6 +294,7 @@ class StreamWsTranscriber {
   private opened = false;
   private everOpened = false;
   private reconnectAttempts = 0;
+  private committedPrefix = '';
   private stopped = false;
 
   constructor(
@@ -261,6 +303,7 @@ class StreamWsTranscriber {
     private shouldCapture: () => boolean,
     private onResult: (text: string, isFinal: boolean, lang: string | null) => void,
     private onFallback: () => void,
+    private onOpen?: () => void,
   ) {
     this.connect();
   }
@@ -281,6 +324,7 @@ class StreamWsTranscriber {
       return;
     }
     this.opened = false;
+    this.committedPrefix = '';
     try {
       const ws = new WebSocket(this.url);
       ws.binaryType = 'arraybuffer';
@@ -294,6 +338,7 @@ class StreamWsTranscriber {
         this.everOpened = true;
         this.reconnectAttempts = 0;
         this.lastAudioSentAt = Date.now();
+        this.onOpen?.();
         if (!this.ctx) this.startAudioTap(AudioCtx);
         if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
         this.keepAliveTimer = setInterval(() => {
@@ -322,11 +367,28 @@ class StreamWsTranscriber {
           };
           if (msg.type && msg.type !== 'Results') return;
           const alt = msg.channel?.alternatives?.[0];
-          const text = (alt?.transcript ?? '').trim();
-          if (!text) return;
-          const isFinal = Boolean(msg.is_final || msg.speech_final);
+          const transcript = (alt?.transcript ?? '').trim();
+          const isFinal = Boolean(msg.is_final);
+          const speechFinal = Boolean(msg.speech_final);
           const lang = msg.channel?.detected_language || alt?.languages?.[0] || null;
-          this.onResult(text, isFinal, lang);
+          if (transcript) {
+            const combined = joinTranscriptSegments(this.committedPrefix, transcript);
+            if (isFinal) {
+              this.committedPrefix = combined;
+              if (speechFinal || combined.length >= 160) {
+                this.committedPrefix = '';
+                this.onResult(combined, true, lang);
+              } else {
+                this.onResult(combined, false, lang);
+              }
+            } else {
+              this.onResult(combined, false, lang);
+            }
+          } else if (speechFinal && this.committedPrefix) {
+            const flushed = this.committedPrefix;
+            this.committedPrefix = '';
+            this.onResult(flushed, true, lang);
+          }
         } catch {
           // Ignore non-JSON or metadata frames.
         }
@@ -362,7 +424,7 @@ class StreamWsTranscriber {
 
   private startAudioTap(AudioCtx: typeof AudioContext): void {
     try {
-      const ctx = new AudioCtx();
+      const ctx = create16kAudioContext(AudioCtx);
       if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
       const src = ctx.createMediaStreamSource(this.stream);
       const proc = ctx.createScriptProcessor(2048, 1, 1);
@@ -568,6 +630,7 @@ export class CallCaptionsEngine {
         }
       }
     } else {
+      this.wsFallbackToBatch = false;
       this.stopLocalCapture();
       this.stopAllRemoteWhisperers();
     }
@@ -588,12 +651,13 @@ export class CallCaptionsEngine {
   setSpokenLang(lang: string): void {
     if (this.spokenLang === lang) return;
     this.spokenLang = lang;
+    this.wsFallbackToBatch = false;
     if (this.enabled) {
-      if (this.recognition || this.localWs) {
+      if (this.recognition || this.localWs || this.localWhisper) {
         this.stopLocalCapture();
         if (!this.muted) this.startLocalCapture();
       }
-      if (!this.wsFallbackToBatch && this.remoteWhispers.size > 0) {
+      if (this.remoteWhispers.size > 0) {
         this.stopAllRemoteWhisperers();
         this.syncRemoteWhisperers();
       }
@@ -625,7 +689,7 @@ export class CallCaptionsEngine {
     this.localStream = localStream;
     this.remoteStreams = remoteStreams;
     if (this.enabled) {
-      if (localChanged && this.speechFallbackToWhisper) {
+      if (localChanged && (this.speechFallbackToWhisper || !this.recognition)) {
         this.restartLocalWhisper();
       }
       this.syncRemoteWhisperers();
@@ -667,6 +731,14 @@ export class CallCaptionsEngine {
 
   private startLocalCapture(): void {
     this.stopLocalCapture();
+    // Prefer real-time Deepgram Nova-3 WebSocket streaming FIRST on Web too (far more accurate and faster than
+    // legacy browser webkitSpeechRecognition, which drops words on pauses and locks to navigator.language).
+    const preferWs = !this.wsFallbackToBatch && Boolean(this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined));
+    if (preferWs) {
+      this.speechFallbackToWhisper = true;
+      this.restartLocalWhisper();
+      return;
+    }
     const Ctor = getSpeechRecognitionCtor();
     if (Ctor && !this.speechFallbackToWhisper) {
       try {
@@ -787,7 +859,11 @@ export class CallCaptionsEngine {
           if (this.destroyed || !this.enabled) return;
           this.wsFallbackToBatch = true;
           this.localWs = null;
+          this.cfg.onNotice?.('Using Whisper batch fallback (streaming captions unavailable).');
           this.restartLocalWhisper();
+        },
+        () => {
+          if (!this.destroyed && this.enabled) this.cfg.onNotice?.(null);
         },
       );
       return;

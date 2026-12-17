@@ -173,6 +173,26 @@ export const postCallSignal = async (
     })
   ).id;
 
+function toWsUrl(path: string): string | null {
+  if (typeof window === 'undefined' || !window.location?.host) return null;
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}${path}`;
+}
+
+export const callTranscribeStreamUrl = (accountId: string, callId: string, lang?: string): string | null => {
+  const params = new URLSearchParams();
+  if (accountId) params.set('account', accountId);
+  if (lang) params.set('lang', lang);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return toWsUrl(`/api/calls/${encodeURIComponent(callId)}/transcribe/stream${qs}`);
+};
+
+export const publicCallTranscribeStreamUrl = (token: string, peerId: string, lang?: string): string | null => {
+  const params = new URLSearchParams({ peer: peerId });
+  if (lang) params.set('lang', lang);
+  return toWsUrl(`/api/public/calls/${encodeURIComponent(token)}/transcribe/stream?${params.toString()}`);
+};
+
 export const transcribeCallChunk = async (
   accountId: string,
   callId: string,

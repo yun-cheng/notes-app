@@ -88,8 +88,9 @@ function downsampleTo16k(input: Float32Array, inputRate: number): Float32Array {
 }
 
 /**
- * Lightweight VAD-gated audio chunker for a single MediaStream (local mic fallback or remote peer audio).
- * Buffers speech above an RMS threshold and flushes a 16 kHz mono WAV on trailing silence (~850 ms) or at 5 s max.
+ * Lightweight VAD-gated audio chunker for a single MediaStream (batch Whisper fallback when streaming WS is unavailable).
+ * Buffers speech above an RMS threshold and flushes a 16 kHz mono WAV on trailing silence (~450 ms) or at 2.5 s max,
+ * queuing the latest pending chunk if one upload is already in flight so speech is never dropped.
  */
 class StreamChunkTranscriber {
   private ctx: AudioContext | null = null;
@@ -102,6 +103,7 @@ class StreamChunkTranscriber {
   private lastSpeechAt = 0;
   private firstSpeechAt = 0;
   private inFlight = false;
+  private pendingWav: Uint8Array<ArrayBuffer> | null = null;
   private stopped = false;
 
   constructor(
@@ -150,7 +152,7 @@ class StreamChunkTranscriber {
           this.totalSamples += resampled.length;
           const silenceMs = now - this.lastSpeechAt;
           const spanMs = now - this.firstSpeechAt;
-          if (silenceMs >= 850 || spanMs >= 5000) {
+          if (silenceMs >= 450 || spanMs >= 2500) {
             this.flush();
           }
         }
@@ -175,8 +177,8 @@ class StreamChunkTranscriber {
     this.hasSpeech = false;
     this.firstSpeechAt = 0;
     this.lastSpeechAt = 0;
-    // Skip very short clicks/coughs (< 0.35s) or overlapping uploads.
-    if (this.stopped || this.inFlight || total < Math.floor(VOICE_RATE * 0.35)) return;
+    // Skip very short clicks/coughs (< 0.3s).
+    if (this.stopped || total < Math.floor(VOICE_RATE * 0.3)) return;
     const merged = new Float32Array(total);
     let off = 0;
     for (const c of chunks) {
@@ -184,9 +186,20 @@ class StreamChunkTranscriber {
       off += c.length;
     }
     const wav = wavBytes(merged, VOICE_RATE);
+    if (this.inFlight) {
+      this.pendingWav = wav;
+      return;
+    }
+    this.dispatchWav(wav);
+  }
+
+  private dispatchWav(wav: Uint8Array<ArrayBuffer>): void {
     this.inFlight = true;
     void this.onWavChunk(wav).finally(() => {
       this.inFlight = false;
+      const queued = this.pendingWav;
+      this.pendingWav = null;
+      if (queued && !this.stopped) this.dispatchWav(queued);
     });
   }
 
@@ -194,6 +207,7 @@ class StreamChunkTranscriber {
     this.stopped = true;
     this.chunks = [];
     this.totalSamples = 0;
+    this.pendingWav = null;
     try {
       if (this.proc) this.proc.onaudioprocess = null;
       this.src?.disconnect();
@@ -204,6 +218,211 @@ class StreamChunkTranscriber {
     }
     if (this.ctx) {
       void this.ctx.close().catch(() => undefined);
+    }
+    this.src = null;
+    this.proc = null;
+    this.sinkGain = null;
+    this.ctx = null;
+  }
+}
+
+/** Converts float32 PCM [-1, 1] into little-endian Int16 linear16 bytes for Deepgram Nova-3 WebSocket streaming. */
+function floatToLinear16(samples: Float32Array): ArrayBuffer {
+  const buf = new ArrayBuffer(samples.length * 2);
+  const view = new DataView(buf);
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i] ?? 0));
+    view.setInt16(i * 2, clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff), true);
+  }
+  return buf;
+}
+
+/**
+ * Real-time WebSocket PCM streamer to Workers AI `@cf/deepgram/nova-3` (~250–350ms word-by-word captions).
+ * Falls back cleanly via `onFallback()` if the browser/server cannot establish the WebSocket stream.
+ */
+class StreamWsTranscriber {
+  private ws: WebSocket | null = null;
+  private ctx: AudioContext | null = null;
+  private src: MediaStreamAudioSourceNode | null = null;
+  private proc: ScriptProcessorNode | null = null;
+  private sinkGain: GainNode | null = null;
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAudioSentAt = 0;
+  private opened = false;
+  private everOpened = false;
+  private reconnectAttempts = 0;
+  private stopped = false;
+
+  constructor(
+    private url: string,
+    private stream: MediaStream,
+    private shouldCapture: () => boolean,
+    private onResult: (text: string, isFinal: boolean, lang: string | null) => void,
+    private onFallback: () => void,
+  ) {
+    this.connect();
+  }
+
+  private scheduleFallback(): void {
+    if (this.stopped) return;
+    this.stop();
+    queueMicrotask(() => this.onFallback());
+  }
+
+  private connect(): void {
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+        : undefined;
+    if (typeof WebSocket === 'undefined' || !AudioCtx || this.stream.getAudioTracks().length === 0) {
+      this.scheduleFallback();
+      return;
+    }
+    this.opened = false;
+    try {
+      const ws = new WebSocket(this.url);
+      ws.binaryType = 'arraybuffer';
+      this.ws = ws;
+      ws.onopen = () => {
+        if (this.stopped || this.ws !== ws) {
+          ws.close();
+          return;
+        }
+        this.opened = true;
+        this.everOpened = true;
+        this.reconnectAttempts = 0;
+        this.lastAudioSentAt = Date.now();
+        if (!this.ctx) this.startAudioTap(AudioCtx);
+        if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
+        this.keepAliveTimer = setInterval(() => {
+          if (this.stopped || this.ws?.readyState !== WebSocket.OPEN) return;
+          if (Date.now() - this.lastAudioSentAt >= 7500) {
+            try {
+              this.ws.send(JSON.stringify({ type: 'KeepAlive' }));
+              this.lastAudioSentAt = Date.now();
+            } catch {
+              // Ignore keepalive send failures.
+            }
+          }
+        }, 4000);
+      };
+      ws.onmessage = (ev) => {
+        if (this.stopped || typeof ev.data !== 'string') return;
+        try {
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            is_final?: boolean;
+            speech_final?: boolean;
+            channel?: {
+              detected_language?: string;
+              alternatives?: { transcript?: string; languages?: string[] }[];
+            };
+          };
+          if (msg.type && msg.type !== 'Results') return;
+          const alt = msg.channel?.alternatives?.[0];
+          const text = (alt?.transcript ?? '').trim();
+          if (!text) return;
+          const isFinal = Boolean(msg.is_final || msg.speech_final);
+          const lang = msg.channel?.detected_language || alt?.languages?.[0] || null;
+          this.onResult(text, isFinal, lang);
+        } catch {
+          // Ignore non-JSON or metadata frames.
+        }
+      };
+      ws.onerror = () => {
+        if (!this.stopped && !this.opened && !this.everOpened) {
+          this.scheduleFallback();
+        }
+      };
+      ws.onclose = () => {
+        if (this.stopped || this.ws !== ws) return;
+        this.ws = null;
+        if (this.keepAliveTimer) {
+          clearInterval(this.keepAliveTimer);
+          this.keepAliveTimer = null;
+        }
+        // Reconnect briefly on mid-call idle timeout or network blip instead of permanently downgrading to batch Whisper.
+        if (this.everOpened && this.reconnectAttempts < 2) {
+          this.reconnectAttempts += 1;
+          const delayMs = this.reconnectAttempts * 1000;
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (!this.stopped) this.connect();
+          }, delayMs);
+          return;
+        }
+        this.scheduleFallback();
+      };
+    } catch {
+      this.scheduleFallback();
+    }
+  }
+
+  private startAudioTap(AudioCtx: typeof AudioContext): void {
+    try {
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
+      const src = ctx.createMediaStreamSource(this.stream);
+      const proc = ctx.createScriptProcessor(2048, 1, 1);
+      const sinkGain = ctx.createGain();
+      sinkGain.gain.value = 0;
+      proc.onaudioprocess = (ev) => {
+        if (this.stopped || !this.shouldCapture() || this.ws?.readyState !== WebSocket.OPEN) return;
+        const raw = ev.inputBuffer.getChannelData(0);
+        const pcm16k = downsampleTo16k(raw, ctx.sampleRate);
+        try {
+          this.ws.send(floatToLinear16(pcm16k));
+          this.lastAudioSentAt = Date.now();
+        } catch {
+          // Close handler will reconnect or trigger fallback.
+        }
+      };
+      src.connect(proc);
+      proc.connect(sinkGain);
+      sinkGain.connect(ctx.destination);
+      this.ctx = ctx;
+      this.src = src;
+      this.proc = proc;
+      this.sinkGain = sinkGain;
+    } catch {
+      this.scheduleFallback();
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+    try {
+      if (this.proc) this.proc.onaudioprocess = null;
+      this.src?.disconnect();
+      this.proc?.disconnect();
+      this.sinkGain?.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+    if (this.ctx) void this.ctx.close().catch(() => undefined);
+    if (this.ws) {
+      const ws = this.ws;
+      this.ws = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onerror = null;
+      ws.onclose = null;
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'CloseStream' }));
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
     }
     this.src = null;
     this.proc = null;
@@ -232,8 +451,16 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
   return g.SpeechRecognition ?? g.webkitSpeechRecognition ?? null;
 }
 
-/** Optional Chrome on-device Translator fallback for encrypted spaces or offline calls. */
-async function translateOnDeviceFallback(text: string, to: string, fromHint?: string | null): Promise<{ text: string; from: string } | null> {
+const cachedChromeTranslators = new Map<string, Promise<{ translate(t: string): Promise<string> }>>();
+let cachedChromeDetector: Promise<{ detect(t: string): Promise<{ detectedLanguage: string; confidence: number }[]> }> | null = null;
+
+/** Optional Chrome on-device Translator for instant (~30ms) private translation, cached per language pair. */
+async function translateOnDeviceFallback(
+  text: string,
+  to: string,
+  fromHint?: string | null,
+  onlyReady = false,
+): Promise<{ text: string; from: string } | null> {
   const g = globalThis as unknown as {
     Translator?: {
       availability(o: { sourceLanguage: string; targetLanguage: string }): Promise<string>;
@@ -247,16 +474,31 @@ async function translateOnDeviceFallback(text: string, to: string, fromHint?: st
   try {
     let source = fromHint ? normalizeCaptionLang(fromHint) : '';
     if (!source && g.LanguageDetector) {
-      const detector = await g.LanguageDetector.create();
+      if (!cachedChromeDetector) {
+        cachedChromeDetector = g.LanguageDetector.create().catch((err) => {
+          cachedChromeDetector = null;
+          throw err;
+        });
+      }
+      const detector = await cachedChromeDetector;
       const detected = await detector.detect(text);
       source = detected[0]?.detectedLanguage ? normalizeCaptionLang(detected[0].detectedLanguage) : '';
     }
     if (!source) return null;
     const target = to === 'zh-Hant' ? 'zh-Hant' : normalizeCaptionLang(to);
     if (source === normalizeCaptionLang(target)) return { text, from: source };
-    const avail = await g.Translator.availability({ sourceLanguage: source, targetLanguage: target });
-    if (avail !== 'available' && avail !== 'downloadable') return null;
-    const tr = await g.Translator.create({ sourceLanguage: source, targetLanguage: target });
+    const key = `${source}->${target}`;
+    let trPromise = cachedChromeTranslators.get(key);
+    if (!trPromise) {
+      const avail = await g.Translator.availability({ sourceLanguage: source, targetLanguage: target });
+      if (onlyReady ? avail !== 'available' : avail !== 'available' && avail !== 'downloadable') return null;
+      trPromise = g.Translator.create({ sourceLanguage: source, targetLanguage: target }).catch((err) => {
+        cachedChromeTranslators.delete(key);
+        throw err;
+      });
+      cachedChromeTranslators.set(key, trPromise);
+    }
+    const tr = await trPromise;
     const translated = await tr.translate(text);
     return { text: translated.trim() || text, from: source };
   } catch {
@@ -268,6 +510,8 @@ export interface CallCaptionsConfig {
   myPeerId: string;
   myName: string;
   sendCaption: (payload: CallCaptionPayload) => Promise<void>;
+  /** Optional WebSocket URL factory for real-time `@cf/deepgram/nova-3` streaming (returns null for E2EE spaces). */
+  streamTranscribeUrl?: (lang?: string) => string | null;
   transcribeChunk: (wav: Uint8Array<ArrayBuffer>, lang?: string) => Promise<CallTranscribeResponse>;
   translateText: (text: string, to: string, from?: string | null) => Promise<CallTranslateResponse>;
   onChange: (entries: CallCaptionEntry[]) => void;
@@ -298,8 +542,11 @@ export class CallCaptionsEngine {
   private lastInterimBroadcastMs = 0;
   private localStream: MediaStream | null = null;
   private localWhisper: StreamChunkTranscriber | null = null;
+  private localWs: StreamWsTranscriber | null = null;
+  private wsFallbackToBatch = false;
   private remoteStreams = new Map<string, { stream: MediaStream; speaker: string }>();
-  private remoteWhispers = new Map<string, { stream: MediaStream; transcriber: StreamChunkTranscriber }>();
+  private remoteWhispers = new Map<string, { stream: MediaStream; stop: () => void }>();
+  private remoteDraftIds = new Map<string, string>();
   private peerLastBroadcastMs = new Map<string, number>();
   private destroyed = false;
   private seq = 0;
@@ -333,7 +580,7 @@ export class CallCaptionsEngine {
     // Pause Web Speech recognition while muted so the browser doesn't keep capturing mic audio.
     if (muted) {
       if (this.recognition) this.stopLocalCapture();
-    } else if (!this.recognition && !this.localWhisper) {
+    } else if (!this.recognition && !this.localWhisper && !this.localWs) {
       this.startLocalCapture();
     }
   }
@@ -341,9 +588,15 @@ export class CallCaptionsEngine {
   setSpokenLang(lang: string): void {
     if (this.spokenLang === lang) return;
     this.spokenLang = lang;
-    if (this.enabled && this.recognition) {
-      this.stopLocalCapture();
-      if (!this.muted) this.startLocalCapture();
+    if (this.enabled) {
+      if (this.recognition || this.localWs) {
+        this.stopLocalCapture();
+        if (!this.muted) this.startLocalCapture();
+      }
+      if (!this.wsFallbackToBatch && this.remoteWhispers.size > 0) {
+        this.stopAllRemoteWhisperers();
+        this.syncRemoteWhisperers();
+      }
     }
   }
 
@@ -388,6 +641,8 @@ export class CallCaptionsEngine {
     if (!text) return;
     const lang = typeof p.lang === 'string' && p.lang.trim() ? p.lang.trim() : null;
     const isFinal = p.final !== false;
+    const existing = this.entries.find((e) => e.id === id);
+    if (existing?.final && (!isFinal || existing.text === text)) return;
     const at = typeof p.at === 'number' && Number.isFinite(p.at) ? p.at : Date.now();
     this.peerLastBroadcastMs.set(fromPeer, Date.now());
     this.upsertEntry({
@@ -447,7 +702,7 @@ export class CallCaptionsEngine {
               if (this.translateTo) {
                 void this.translateEntry(fullId, text, lang, this.translateTo);
               }
-            } else if (at - this.lastInterimBroadcastMs >= 900) {
+            } else if (at - this.lastInterimBroadcastMs >= 250) {
               this.lastInterimBroadcastMs = at;
               void this.cfg.sendCaption({ id: rawId, text, lang, final: false, at }).catch(() => undefined);
             }
@@ -488,9 +743,56 @@ export class CallCaptionsEngine {
   }
 
   private restartLocalWhisper(): void {
+    this.localWs?.stop();
+    this.localWs = null;
     this.localWhisper?.stop();
     this.localWhisper = null;
     if (!this.enabled || !this.localStream || this.localStream.getAudioTracks().length === 0) return;
+
+    const wsUrl = !this.wsFallbackToBatch ? this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined) : null;
+    if (wsUrl) {
+      this.localWs = new StreamWsTranscriber(
+        wsUrl,
+        this.localStream,
+        () => this.enabled && !this.muted,
+        (text, isFinal, detectedLang) => {
+          if (this.destroyed || !this.enabled || !text) return;
+          if (!this.speechDraftId) this.speechDraftId = this.nextId();
+          const rawId = this.speechDraftId;
+          const fullId = `${this.cfg.myPeerId}:${rawId}`;
+          const lang = detectedLang || (this.spokenLang || null);
+          const at = Date.now();
+          this.upsertEntry({
+            id: fullId,
+            peerId: this.cfg.myPeerId,
+            speaker: this.cfg.myName,
+            isLocal: true,
+            text,
+            lang,
+            final: isFinal,
+            at,
+          });
+          if (isFinal) {
+            this.speechDraftId = null;
+            void this.cfg.sendCaption({ id: rawId, text, lang, final: true, at }).catch(() => undefined);
+            if (this.translateTo) {
+              void this.translateEntry(fullId, text, lang, this.translateTo);
+            }
+          } else if (at - this.lastInterimBroadcastMs >= 250) {
+            this.lastInterimBroadcastMs = at;
+            void this.cfg.sendCaption({ id: rawId, text, lang, final: false, at }).catch(() => undefined);
+          }
+        },
+        () => {
+          if (this.destroyed || !this.enabled) return;
+          this.wsFallbackToBatch = true;
+          this.localWs = null;
+          this.restartLocalWhisper();
+        },
+      );
+      return;
+    }
+
     this.localWhisper = new StreamChunkTranscriber(
       this.localStream,
       () => this.enabled && !this.muted,
@@ -540,6 +842,8 @@ export class CallCaptionsEngine {
       }
     }
     this.speechDraftId = null;
+    this.localWs?.stop();
+    this.localWs = null;
     this.localWhisper?.stop();
     this.localWhisper = null;
   }
@@ -549,63 +853,123 @@ export class CallCaptionsEngine {
       this.stopAllRemoteWhisperers();
       return;
     }
-    // Remove whisperers for peers that left or changed stream.
+    // Remove transcribers for peers that left or changed stream.
     for (const [peerId, item] of this.remoteWhispers) {
       const next = this.remoteStreams.get(peerId);
       if (!next || next.stream !== item.stream) {
-        item.transcriber.stop();
+        item.stop();
         this.remoteWhispers.delete(peerId);
+        this.remoteDraftIds.delete(peerId);
       }
     }
-    // Start whisperers for remote peers with audio tracks.
+    // Start streaming (or batch Whisper fallback) transcribers for remote peers with audio tracks.
     for (const [peerId, { stream }] of this.remoteStreams) {
       if (this.remoteWhispers.has(peerId) || stream.getAudioTracks().length === 0) continue;
-      const transcriber = new StreamChunkTranscriber(
-        stream,
-        () => {
-          if (!this.enabled) return false;
-          // Skip Whisper fallback if this peer is actively broadcasting its own captions.
-          const lastSelf = this.peerLastBroadcastMs.get(peerId) ?? 0;
-          return Date.now() - lastSelf > REMOTE_SELF_CAPTION_GRACE_MS;
-        },
-        async (wav) => {
-          try {
-            const res = await this.cfg.transcribeChunk(wav, this.spokenLang || undefined);
-            if (this.destroyed || !this.enabled || !res.text) return;
-            const speaker = this.remoteStreams.get(peerId)?.speaker ?? 'Participant';
-            const detectedLang = res.language || (this.spokenLang || null);
-            const id = `${peerId}:w-${this.nextId()}`;
-            const at = Date.now();
-            this.upsertEntry({
-              id,
-              peerId,
-              speaker,
-              isLocal: false,
-              text: res.text,
-              lang: detectedLang,
-              final: true,
-              at,
-            });
-            if (this.translateTo) {
-              void this.translateEntry(id, res.text, detectedLang, this.translateTo);
-            }
-          } catch {
-            // Ignore transient chunk errors so live captions stay unobtrusive.
-          }
-        },
-      );
-      this.remoteWhispers.set(peerId, { stream, transcriber });
+      this.startRemoteTranscriber(peerId, stream);
     }
   }
 
+  private startRemoteTranscriber(peerId: string, stream: MediaStream): void {
+    const shouldCapture = () => {
+      if (!this.enabled) return false;
+      const lastSelf = this.peerLastBroadcastMs.get(peerId) ?? 0;
+      return Date.now() - lastSelf > REMOTE_SELF_CAPTION_GRACE_MS;
+    };
+    const wsUrl = !this.wsFallbackToBatch ? this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined) : null;
+    if (wsUrl) {
+      const ws = new StreamWsTranscriber(
+        wsUrl,
+        stream,
+        shouldCapture,
+        (text, isFinal, detectedLang) => {
+          if (this.destroyed || !this.enabled || !text) return;
+          const speaker = this.remoteStreams.get(peerId)?.speaker ?? 'Participant';
+          let rawId = this.remoteDraftIds.get(peerId);
+          if (!rawId) {
+            rawId = `s-${this.nextId()}`;
+            this.remoteDraftIds.set(peerId, rawId);
+          }
+          const id = `${peerId}:${rawId}`;
+          const lang = detectedLang || (this.spokenLang || null);
+          const at = Date.now();
+          this.upsertEntry({
+            id,
+            peerId,
+            speaker,
+            isLocal: false,
+            text,
+            lang,
+            final: isFinal,
+            at,
+          });
+          if (isFinal) {
+            this.remoteDraftIds.delete(peerId);
+            if (this.translateTo) void this.translateEntry(id, text, lang, this.translateTo);
+          }
+        },
+        () => {
+          if (this.destroyed || !this.enabled) return;
+          this.wsFallbackToBatch = true;
+          this.remoteWhispers.delete(peerId);
+          if (this.remoteStreams.get(peerId)?.stream === stream) {
+            this.startRemoteTranscriber(peerId, stream);
+          }
+        },
+      );
+      this.remoteWhispers.set(peerId, { stream, stop: () => ws.stop() });
+      return;
+    }
+
+    const transcriber = new StreamChunkTranscriber(
+      stream,
+      shouldCapture,
+      async (wav) => {
+        try {
+          const res = await this.cfg.transcribeChunk(wav, this.spokenLang || undefined);
+          if (this.destroyed || !this.enabled || !res.text) return;
+          const speaker = this.remoteStreams.get(peerId)?.speaker ?? 'Participant';
+          const detectedLang = res.language || (this.spokenLang || null);
+          const id = `${peerId}:w-${this.nextId()}`;
+          const at = Date.now();
+          this.upsertEntry({
+            id,
+            peerId,
+            speaker,
+            isLocal: false,
+            text: res.text,
+            lang: detectedLang,
+            final: true,
+            at,
+          });
+          if (this.translateTo) {
+            void this.translateEntry(id, res.text, detectedLang, this.translateTo);
+          }
+        } catch {
+          // Ignore transient chunk errors so live captions stay unobtrusive.
+        }
+      },
+    );
+    this.remoteWhispers.set(peerId, { stream, stop: () => transcriber.stop() });
+  }
+
   private stopAllRemoteWhisperers(): void {
-    for (const item of this.remoteWhispers.values()) item.transcriber.stop();
+    for (const item of this.remoteWhispers.values()) item.stop();
     this.remoteWhispers.clear();
+    this.remoteDraftIds.clear();
   }
 
   private async translateEntry(id: string, text: string, fromLang: string | null, toLang: string): Promise<void> {
     if (!toLang || this.destroyed) return;
     if (fromLang && normalizeCaptionLang(fromLang) === normalizeCaptionLang(toLang)) return;
+    // Try ready on-device Chrome Translator first (~30ms, free, works in E2EE spaces).
+    const fastLocal = await translateOnDeviceFallback(text, toLang, fromLang, true);
+    if (fastLocal) {
+      if (this.destroyed || this.translateTo !== toLang) return;
+      if (normalizeCaptionLang(fastLocal.from) !== normalizeCaptionLang(toLang)) {
+        this.patchEntry(id, { lang: fastLocal.from, translated: fastLocal.text, translatedTo: toLang });
+      }
+      return;
+    }
     try {
       const res = await this.cfg.translateText(text, toLang, fromLang);
       if (this.destroyed || this.translateTo !== toLang) return;
@@ -616,8 +980,8 @@ export class CallCaptionsEngine {
       }
       return;
     } catch {
-      // Server translation unavailable (e.g. encrypted space or offline): try Chrome on-device Translator.
-      const local = await translateOnDeviceFallback(text, toLang, fromLang);
+      // Server translation unavailable (e.g. encrypted space or offline): try downloadable on-device Translator.
+      const local = await translateOnDeviceFallback(text, toLang, fromLang, false);
       if (!local || this.destroyed || this.translateTo !== toLang) return;
       if (normalizeCaptionLang(local.from) !== normalizeCaptionLang(toLang)) {
         this.patchEntry(id, { lang: local.from, translated: local.text, translatedTo: toLang });

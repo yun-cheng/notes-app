@@ -50,6 +50,7 @@ interface PeerSlot {
   remoteStream: MediaStream;
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
+  captionChannel: RTCDataChannel | null;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
   prevLost: number;
   prevRecv: number;
@@ -141,6 +142,7 @@ export class CallEngine {
   private selectedVideoIn = '';
   private selectedAudioOut = '';
   private notice: string | null = null;
+  private captionListener: ((fromPeer: string, payload: unknown) => void) | null = null;
   private destroyed = false;
 
   constructor(
@@ -149,6 +151,53 @@ export class CallEngine {
     private sendSignal: SignalSender,
     private onChange: (snapshot: CallMediaSnapshot) => void,
   ) {}
+
+  setCaptionListener(listener: ((fromPeer: string, payload: unknown) => void) | null): void {
+    this.captionListener = listener;
+  }
+
+  /**
+   * Broadcasts a live caption payload directly over P2P DTLS-encrypted WebRTC DataChannels (~20–50ms).
+   * Returns true if every connected peer had an open channel (or no remote peers exist), so callers only
+   * need to fall back to D1 signaling when a legacy peer hasn't opened the channel.
+   */
+  broadcastCaption(payload: Record<string, unknown>): boolean {
+    if (this.destroyed) return true;
+    if (this.peers.size === 0) return true;
+    const msg = JSON.stringify({ kind: 'caption', ...payload });
+    let allDelivered = true;
+    for (const slot of this.peers.values()) {
+      const dc = slot.captionChannel;
+      if (dc && dc.readyState === 'open') {
+        try {
+          dc.send(msg);
+          continue;
+        } catch {
+          // Fall through to mark undelivered.
+        }
+      }
+      allDelivered = false;
+    }
+    return allDelivered;
+  }
+
+  private attachCaptionChannel(slot: PeerSlot, dc: RTCDataChannel): void {
+    slot.captionChannel = dc;
+    dc.onmessage = (ev) => {
+      if (this.destroyed || typeof ev.data !== 'string') return;
+      try {
+        const parsed = JSON.parse(ev.data) as { kind?: unknown };
+        if (parsed && typeof parsed === 'object' && parsed.kind === 'caption') {
+          this.captionListener?.(slot.peerId, parsed);
+        }
+      } catch {
+        // Ignore malformed DataChannel frames.
+      }
+    };
+    dc.onclose = () => {
+      if (slot.captionChannel === dc) slot.captionChannel = null;
+    };
+  }
 
   async initMedia(wantVideo: boolean): Promise<{ muted: boolean; video: boolean }> {
     let stream: MediaStream | null = null;
@@ -261,6 +310,7 @@ export class CallEngine {
       remoteStream,
       audioSender: null,
       videoSender: null,
+      captionChannel: null,
       disconnectTimer: null,
       prevLost: 0,
       prevRecv: 0,
@@ -279,6 +329,19 @@ export class CallEngine {
     } else {
       pc.addTransceiver('video', { direction: 'recvonly' });
     }
+    // Impolite peer creates the low-latency caption DataChannel before initial offer; polite peer receives it.
+    if (!slot.polite && typeof pc.createDataChannel === 'function') {
+      try {
+        this.attachCaptionChannel(slot, pc.createDataChannel('captions', { ordered: true }));
+      } catch {
+        // Older mocks/browsers without DataChannel fall back cleanly to D1 signaling.
+      }
+    }
+    pc.ondatachannel = (ev) => {
+      if (!this.destroyed && ev.channel?.label === 'captions') {
+        this.attachCaptionChannel(slot, ev.channel);
+      }
+    };
 
     pc.ontrack = (ev) => {
       if (this.destroyed) return;
@@ -370,8 +433,15 @@ export class CallEngine {
     this.detachAnalyser(remotePeerId);
     this.speakingPeers.delete(remotePeerId);
     try {
+      if (slot.captionChannel) {
+        slot.captionChannel.onmessage = null;
+        slot.captionChannel.onclose = null;
+        slot.captionChannel.close();
+        slot.captionChannel = null;
+      }
       slot.pc.onicecandidate = null;
       slot.pc.ontrack = null;
+      slot.pc.ondatachannel = null;
       slot.pc.onnegotiationneeded = null;
       slot.pc.onconnectionstatechange = null;
       slot.pc.close();

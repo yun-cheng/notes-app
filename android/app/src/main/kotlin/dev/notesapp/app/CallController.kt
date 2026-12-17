@@ -17,22 +17,35 @@ import dev.notesapp.core.Doc
 import dev.notesapp.core.IceServerEntry
 import dev.notesapp.core.PublicCallSession
 import dev.notesapp.core.Vault
+import dev.notesapp.core.arr
 import dev.notesapp.core.bool
+import dev.notesapp.core.get
 import dev.notesapp.core.j
 import dev.notesapp.core.joinedPeerIds
 import dev.notesapp.core.jobj
 import dev.notesapp.core.long
 import dev.notesapp.core.obj
+import dev.notesapp.core.parseJson
 import dev.notesapp.core.str
 import kotlinx.serialization.json.JsonElement
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString.Companion.toByteString
+import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class CallCaptionEntry(
     val id: String,
@@ -86,6 +99,9 @@ class CallController(private val model: AppModel, private val context: Context) 
     private var lastIncomingNotifId: String? = null
     private var wasMutedBeforeDeafen: Boolean = false
     private var prevRemotePeers: Set<String> = emptySet()
+    private var captionStream: CallCaptionStreamClient? = null
+    @Volatile private var lastInterimBroadcastMs: Long = 0L
+    @Volatile private var lastInterimBroadcastId: String = ""
 
     val myPeerId: String get() = peerId
 
@@ -302,6 +318,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     private fun teardownMedia() {
         sessionGen++
+        stopCaptionCapture()
         heartbeatJob?.cancel()
         heartbeatJob = null
         stream?.stop()
@@ -494,6 +511,12 @@ class CallController(private val model: AppModel, private val context: Context) 
             },
         )
         engine = rtc
+        rtc.setCaptionReceiveListener { fromPeer, rawJson ->
+            val el = parseJson(rawJson) ?: return@setCaptionReceiveListener
+            model.scope.launch(Dispatchers.Main) {
+                if (gen == sessionGen) handleIncomingCaption(fromPeer, el)
+            }
+        }
 
         val (actualMuted, actualVideo) = withContext(Dispatchers.Default) { rtc.initMedia(wantVideo) }
         if (gen != sessionGen) {
@@ -666,6 +689,12 @@ class CallController(private val model: AppModel, private val context: Context) 
             },
         )
         engine = rtc
+        rtc.setCaptionReceiveListener { fromPeer, rawJson ->
+            val el = parseJson(rawJson) ?: return@setCaptionReceiveListener
+            model.scope.launch(Dispatchers.Main) {
+                if (gen == sessionGen) handleIncomingCaption(fromPeer, el)
+            }
+        }
 
         val (actualMuted, actualVideo) = withContext(Dispatchers.Default) { rtc.initMedia(wantVideo) }
         if (gen != sessionGen) {
@@ -762,6 +791,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         savePeerVolumes(context, peerVolumes)
     }
 
+    private fun isCurrentCallPrivate(): Boolean =
+        currentCall?.let { call -> model.vault(call.vaultId)?.let { it.isEncrypted || it.isPrivate } } == true
+
     fun toggleCaptions() {
         val next = !captionsEnabled
         captionsEnabled = next
@@ -769,7 +801,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         val rtc = engine ?: return
         if (next) {
             val gen = sessionGen
-            rtc.setCaptionChunkListener { wav -> handleLocalCaptionWav(gen, wav) }
+            startCaptionCapture(gen, rtc)
             val target = captionTranslateTo
             if (target.isNotBlank()) {
                 val recent = captions.filter { it.final && it.translatedTo != target }.takeLast(5)
@@ -778,13 +810,88 @@ class CallController(private val model: AppModel, private val context: Context) 
                 }
             }
         } else {
-            rtc.setCaptionChunkListener(null)
+            stopCaptionCapture()
         }
+    }
+
+    private fun buildCaptionStreamUrl(): Pair<String, String?>? {
+        val site = model.api.site.trimEnd('/')
+        val wsBase = when {
+            site.startsWith("https://") -> "wss://${site.removePrefix("https://")}"
+            site.startsWith("http://") -> "ws://${site.removePrefix("http://")}"
+            else -> return null
+        }
+        val spoken = captionSpokenLang.trim()
+        val langQuery = if (spoken.isNotEmpty()) "lang=${URLEncoder.encode(spoken, "UTF-8")}" else ""
+        val call = currentCall
+        if (call != null) {
+            val bearer = model.api.token ?: return null
+            val q = if (langQuery.isNotEmpty()) "?$langQuery" else ""
+            return "$wsBase/api/calls/${URLEncoder.encode(call.id, "UTF-8")}/transcribe/stream$q" to bearer
+        }
+        val tok = guestToken
+        if (tok != null && guestCall != null) {
+            val peerQ = "peer=${URLEncoder.encode(peerId, "UTF-8")}"
+            val q = if (langQuery.isNotEmpty()) "?$peerQ&$langQuery" else "?$peerQ"
+            return "$wsBase/api/public/calls/${URLEncoder.encode(tok, "UTF-8")}/transcribe/stream$q" to null
+        }
+        return null
+    }
+
+    private fun startCaptionCapture(gen: Int, rtc: WebRtcCallEngine) {
+        stopCaptionCapture()
+        if (isCurrentCallPrivate()) {
+            captionNotice = "Private/encrypted spaces don't send audio to server AI. P2P captions from peers still appear."
+            return
+        }
+        val wsTarget = buildCaptionStreamUrl()
+        if (wsTarget == null) {
+            rtc.setCaptionChunkListener { wav -> handleLocalCaptionWav(gen, wav) }
+            return
+        }
+        val (url, bearer) = wsTarget
+        val fallbackTriggered = AtomicBoolean(false)
+        val client = CallCaptionStreamClient(
+            url = url,
+            bearerToken = bearer,
+            scope = model.scope,
+            onTranscript = { rawId, text, detectedLang, isFinal ->
+                if (gen != sessionGen || !captionsEnabled) return@CallCaptionStreamClient
+                emitLocalCaption(gen, rawId, text, detectedLang ?: captionSpokenLang.ifBlank { null }, isFinal)
+            },
+            onFallback = {
+                if (!fallbackTriggered.compareAndSet(false, true)) return@CallCaptionStreamClient
+                model.scope.launch(Dispatchers.Main) {
+                    if (gen != sessionGen || !captionsEnabled) return@launch
+                    val curRtc = engine ?: return@launch
+                    captionStream?.close()
+                    captionStream = null
+                    curRtc.setCaptionPcmListener(null)
+                    curRtc.setCaptionChunkListener { wav -> handleLocalCaptionWav(gen, wav) }
+                }
+            },
+        )
+        captionStream = client
+        client.start()
+        rtc.setCaptionPcmListener { pcm -> client.sendPcm(pcm) }
+    }
+
+    private fun stopCaptionCapture() {
+        engine?.setCaptionPcmListener(null)
+        engine?.setCaptionChunkListener(null)
+        captionStream?.close()
+        captionStream = null
+        lastInterimBroadcastId = ""
+        lastInterimBroadcastMs = 0L
     }
 
     fun updateCaptionSpokenLang(lang: String) {
         captionSpokenLang = lang
         saveCaptionSpokenLang(context, lang)
+        val rtc = engine
+        if (captionsEnabled && rtc != null) {
+            startCaptionCapture(sessionGen, rtc)
+        }
     }
 
     fun updateCaptionTranslateTo(lang: String) {
@@ -816,6 +923,68 @@ class CallController(private val model: AppModel, private val context: Context) 
         model.say("Transcript copied.")
     }
 
+    private fun emitLocalCaption(gen: Int, rawId: String, text: String, detectedLang: String?, isFinal: Boolean) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val myPeer = peerId
+        val fullId = "$myPeer:$rawId"
+        val at = System.currentTimeMillis()
+        // 1. Render locally immediately (zero wait on signaling or broadcast).
+        model.scope.launch(Dispatchers.Main) {
+            if (gen != sessionGen) return@launch
+            captionNotice = null
+            val myName = currentCall?.participants?.firstOrNull { it.peerId == myPeer }?.name
+                ?: guestCall?.participants?.firstOrNull { it.peerId == myPeer }?.name
+                ?: "You"
+            upsertCaption(
+                CallCaptionEntry(
+                    id = fullId,
+                    peerId = myPeer,
+                    speaker = myName,
+                    isLocal = true,
+                    text = clean,
+                    lang = detectedLang,
+                    final = isFinal,
+                    at = at,
+                ),
+            )
+            val target = captionTranslateTo
+            if (captionsEnabled && isFinal && target.isNotBlank()) {
+                translateCaptionEntry(gen, fullId, clean, detectedLang, target)
+            }
+        }
+
+        // 2. Broadcast over DTLS-encrypted WebRTC DataChannel (~20-50 ms); throttle interims to 250 ms.
+        if (!isFinal) {
+            if (rawId == lastInterimBroadcastId && at - lastInterimBroadcastMs < 250L) return
+            lastInterimBroadcastId = rawId
+            lastInterimBroadcastMs = at
+        }
+        val payload = jobj(
+            "kind" to j("caption"),
+            "id" to j(rawId),
+            "text" to j(clean),
+            "lang" to j(detectedLang),
+            "final" to j(isFinal),
+            "at" to j(at),
+        )
+        val deliveredP2P = engine?.broadcastCaption(payload.toString()) == true
+
+        // 3. Fall back to signaling server ONLY for finalized lines when any peer lacks an open DataChannel.
+        if (isFinal && !deliveredP2P && !isCurrentCallPrivate()) {
+            val call = currentCall
+            val tok = guestToken
+            model.scope.launch(Dispatchers.IO) {
+                runCatching {
+                    when {
+                        call != null -> model.api.postCallSignal(call.id, myPeer, null, "caption", payload)
+                        tok != null -> model.api.postPublicCallSignal(tok, myPeer, null, "caption", payload)
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun handleLocalCaptionWav(gen: Int, wav: ByteArray) {
         val call = currentCall
         val tok = guestToken
@@ -839,45 +1008,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (text.isEmpty()) return
         val detectedLang = res.language?.takeIf { it.isNotBlank() } ?: spokenHint
         val rawId = "c-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(4)}"
-        val fullId = "$myPeer:$rawId"
-        val at = System.currentTimeMillis()
-        val payload = jobj(
-            "id" to j(rawId),
-            "text" to j(text),
-            "lang" to j(detectedLang),
-            "final" to j(true),
-            "at" to j(at),
-        )
-        // Broadcast to all peers in the call so everyone sees our captions in real time.
-        runCatching {
-            when {
-                call != null -> model.api.postCallSignal(call.id, myPeer, null, "caption", payload)
-                tok != null -> model.api.postPublicCallSignal(tok, myPeer, null, "caption", payload)
-            }
-        }
-        withContext(Dispatchers.Main) {
-            if (gen != sessionGen) return@withContext
-            captionNotice = null
-            val myName = call?.participants?.firstOrNull { it.peerId == myPeer }?.name
-                ?: guestCall?.participants?.firstOrNull { it.peerId == myPeer }?.name
-                ?: "You"
-            upsertCaption(
-                CallCaptionEntry(
-                    id = fullId,
-                    peerId = myPeer,
-                    speaker = myName,
-                    isLocal = true,
-                    text = text,
-                    lang = detectedLang,
-                    final = true,
-                    at = at,
-                ),
-            )
-            val target = captionTranslateTo
-            if (captionsEnabled && target.isNotBlank()) {
-                translateCaptionEntry(gen, fullId, text, detectedLang, target)
-            }
-        }
+        emitLocalCaption(gen, rawId, text, detectedLang, isFinal = true)
     }
 
     private fun handleIncomingCaption(fromPeer: String, payload: JsonElement) {
@@ -886,8 +1017,10 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (text.isEmpty()) return
         val rawId = obj["id"].str?.takeIf { it.isNotBlank() } ?: "${System.currentTimeMillis()}"
         val fullId = "$fromPeer:$rawId"
+        val existing = captions.firstOrNull { it.id == fullId }
         val lang = obj["lang"].str?.takeIf { it.isNotBlank() }
         val isFinal = obj["final"].bool ?: true
+        if (existing != null && existing.final && (!isFinal || existing.text == text)) return
         val at = obj["at"].long ?: System.currentTimeMillis()
         val speaker = currentCall?.participants?.firstOrNull { it.peerId == fromPeer }?.name
             ?: guestCall?.participants?.firstOrNull { it.peerId == fromPeer }?.name
@@ -915,11 +1048,35 @@ class CallController(private val model: AppModel, private val context: Context) 
         if (toLang.isBlank()) return
         if (!fromLang.isNullOrBlank() && normLang(fromLang) == normLang(toLang)) return
         val call = currentCall
-        // Never send private/E2EE space call captions to the server for translation.
-        if (call != null && model.vault(call.vaultId)?.let { it.isEncrypted || it.isPrivate } == true) return
+        val isPrivate = isCurrentCallPrivate()
         val tok = guestToken
         val myPeer = peerId
         model.scope.launch(Dispatchers.IO) {
+            // 1. Try instant on-device ML Kit translation first (~20-50 ms, works offline and in E2EE spaces).
+            val local = runCatching {
+                Translations.translateCaptionOnDevice(
+                    text = text,
+                    fromHint = fromLang,
+                    toLang = toLang,
+                    allowSimplifiedForHant = isPrivate,
+                )
+            }.getOrNull()
+            if (local != null) {
+                val (translatedText, detectedFrom) = local
+                val unchanged = translatedText.trim() == text.trim() ||
+                    normLang(detectedFrom) == normLang(toLang)
+                model.scope.launch(Dispatchers.Main) {
+                    if (gen != sessionGen || captionTranslateTo != toLang) return@launch
+                    captions = captions.map { e ->
+                        if (e.id != id) e
+                        else if (unchanged) e.copy(lang = detectedFrom.ifBlank { e.lang })
+                        else e.copy(lang = detectedFrom.ifBlank { e.lang }, translated = translatedText, translatedTo = toLang)
+                    }
+                }
+                return@launch
+            }
+            // 2. Never send private/E2EE space call captions to the server for translation.
+            if (isPrivate) return@launch
             val res = runCatching {
                 when {
                     call != null -> model.api.translateCallCaption(call.id, text, toLang, fromLang)
@@ -1178,6 +1335,213 @@ class CallController(private val model: AppModel, private val context: Context) 
                 for ((k, v) in map) ed.putFloat(k, v)
                 ed.apply()
             }
+        }
+    }
+}
+
+/**
+ * Streams raw 16 kHz Int16 LE PCM frames over WebSocket to `/api/calls/:id/transcribe/stream`
+ * (Cloudflare Workers AI `@cf/deepgram/nova-3`), emitting live interim (~250-350 ms) and finalized
+ * transcripts. Automatically invokes [onFallback] on handshake/transport errors so the controller
+ * can seamlessly fall back to batch Whisper chunks.
+ */
+private class CallCaptionStreamClient(
+    private val url: String,
+    private val bearerToken: String?,
+    private val scope: CoroutineScope,
+    private val onTranscript: (id: String, text: String, detectedLang: String?, isFinal: Boolean) -> Unit,
+    private val onFallback: () -> Unit,
+) {
+    private val closed = AtomicBoolean(false)
+    private val lock = Any()
+    @Volatile private var ws: WebSocket? = null
+    @Volatile private var isOpen = false
+    @Volatile private var everOpened = false
+    @Volatile private var reconnectAttempts = 0
+    private var keepAliveJob: Job? = null
+    private var reconnectJob: Job? = null
+    private var utteranceId: String = nextUtteranceId()
+    private var committedPrefix: String = ""
+
+    fun start() {
+        if (closed.get()) return
+        connect()
+    }
+
+    private fun isCurrentSocket(webSocket: WebSocket): Boolean = synchronized(lock) { ws === webSocket }
+
+    private fun connect() {
+        if (closed.get()) return
+        val reqBuilder = Request.Builder().url(url)
+        if (!bearerToken.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $bearerToken")
+        }
+        synchronized(lock) {
+            if (closed.get()) return
+            ws = sharedClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (closed.get() || !isCurrentSocket(webSocket)) {
+                        runCatching { webSocket.close(1000, "closed") }
+                        return
+                    }
+                    isOpen = true
+                    everOpened = true
+                    reconnectAttempts = 0
+                    keepAliveJob?.cancel()
+                    keepAliveJob = scope.launch(Dispatchers.IO) {
+                        while (isActive && !closed.get() && isOpen && isCurrentSocket(webSocket)) {
+                            delay(7_500L)
+                            if (closed.get() || !isOpen || !isCurrentSocket(webSocket)) break
+                            runCatching { webSocket.send("""{"type":"KeepAlive"}""") }
+                        }
+                    }
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    if (closed.get() || !isCurrentSocket(webSocket)) return
+                    handleDeepgramMessage(text)
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    if (isCurrentSocket(webSocket)) isOpen = false
+                    runCatching { webSocket.close(code, reason) }
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (!isCurrentSocket(webSocket)) return
+                    isOpen = false
+                    keepAliveJob?.cancel()
+                    synchronized(lock) { if (ws === webSocket) ws = null }
+                    handleDisconnect()
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (!isCurrentSocket(webSocket)) return
+                    isOpen = false
+                    keepAliveJob?.cancel()
+                    synchronized(lock) { if (ws === webSocket) ws = null }
+                    handleDisconnect()
+                }
+            })
+        }
+    }
+
+    private fun handleDisconnect() {
+        if (closed.get()) return
+        // Reconnect briefly on mid-call idle timeout or network blip instead of permanently downgrading to batch Whisper.
+        if (everOpened && reconnectAttempts < 2) {
+            reconnectAttempts += 1
+            val delayMs = reconnectAttempts * 1_000L
+            reconnectJob?.cancel()
+            reconnectJob = scope.launch(Dispatchers.IO) {
+                delay(delayMs)
+                if (!closed.get()) connect()
+            }
+            return
+        }
+        onFallback()
+    }
+
+    fun sendPcm(pcm: ByteArray) {
+        if (closed.get() || !isOpen || pcm.isEmpty()) return
+        val socket = ws ?: return
+        if (socket.queueSize() > 262_144L) return
+        runCatching { socket.send(pcm.toByteString(0, pcm.size)) }
+    }
+
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        isOpen = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        keepAliveJob?.cancel()
+        keepAliveJob = null
+        val socket = synchronized(lock) {
+            val s = ws
+            ws = null
+            s
+        }
+        if (socket != null) {
+            runCatching { socket.send("""{"type":"CloseStream"}""") }
+            runCatching { socket.close(1000, "done") }
+        }
+    }
+
+    private fun handleDeepgramMessage(raw: String) {
+        val root = parseJson(raw)?.obj ?: return
+        val type = root["type"].str
+        if (type != null && type != "Results") return
+        val channel = root["channel"].obj ?: return
+        val alt = channel["alternatives"].arr?.firstOrNull()?.obj ?: return
+        val transcript = alt["transcript"].str?.trim().orEmpty()
+        val isFinal = root["is_final"].bool == true
+        val speechFinal = root["speech_final"].bool == true
+        val detectedLang = channel["detected_language"].str?.takeIf { it.isNotBlank() }
+            ?: alt["languages"].arr?.firstOrNull()?.str?.takeIf { it.isNotBlank() }
+
+        var emitId: String? = null
+        var emitText: String? = null
+        var emitFinal = false
+        synchronized(lock) {
+            if (transcript.isNotEmpty()) {
+                val combined = joinTranscriptSegments(committedPrefix, transcript)
+                if (isFinal) {
+                    committedPrefix = combined
+                    if (speechFinal || combined.length >= 160) {
+                        emitId = utteranceId
+                        emitText = combined
+                        emitFinal = true
+                        committedPrefix = ""
+                        utteranceId = nextUtteranceId()
+                    } else {
+                        emitId = utteranceId
+                        emitText = combined
+                        emitFinal = false
+                    }
+                } else {
+                    emitId = utteranceId
+                    emitText = combined
+                    emitFinal = false
+                }
+            } else if (speechFinal && committedPrefix.isNotEmpty()) {
+                emitId = utteranceId
+                emitText = committedPrefix
+                emitFinal = true
+                committedPrefix = ""
+                utteranceId = nextUtteranceId()
+            }
+        }
+        val id = emitId ?: return
+        val text = emitText ?: return
+        onTranscript(id, text, detectedLang, emitFinal)
+    }
+
+    private companion object {
+        val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(0, TimeUnit.MILLISECONDS) // Required for long-lived WebSockets
+                .pingInterval(20, TimeUnit.SECONDS)
+                .build()
+        }
+
+        fun nextUtteranceId(): String = "s-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(4)}"
+
+        fun isCjkChar(ch: Char): Boolean {
+            val block = Character.UnicodeBlock.of(ch)
+            return block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS ||
+                block == Character.UnicodeBlock.CJK_UNIFIED_IDEOGRAPHS_EXTENSION_A ||
+                block == Character.UnicodeBlock.CJK_COMPATIBILITY_IDEOGRAPHS ||
+                block == Character.UnicodeBlock.HIRAGANA ||
+                block == Character.UnicodeBlock.KATAKANA ||
+                block == Character.UnicodeBlock.CJK_SYMBOLS_AND_PUNCTUATION ||
+                block == Character.UnicodeBlock.HALFWIDTH_AND_FULLWIDTH_FORMS
+        }
+
+        fun joinTranscriptSegments(prefix: String, next: String): String {
+            if (prefix.isEmpty()) return next
+            if (isCjkChar(prefix.last()) || isCjkChar(next.first())) return "$prefix$next"
+            return "$prefix $next"
         }
     }
 }

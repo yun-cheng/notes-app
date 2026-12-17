@@ -65,6 +65,9 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.AudioDeviceModule
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -136,6 +139,7 @@ class WebRtcCallEngine(
         var videoTransceiver: RtpTransceiver? = null
         @Volatile var remoteVideo: VideoTrack? = null
         @Volatile var remoteAudio: AudioTrack? = null
+        @Volatile var captionChannel: DataChannel? = null
         @Volatile var connState: String = "new"
         var disconnectJob: Job? = null
         var prevLost: Long = 0L
@@ -217,14 +221,18 @@ class WebRtcCallEngine(
     private var soloMicJob: Job? = null
     private var audioMeterJob: Job? = null
 
-    // Live-caption VAD audio chunker fed directly by WebRTC mic PCM frames (zero extra AudioRecord conflict).
+    // Live-caption streaming PCM + VAD batch chunker fed directly by WebRTC mic PCM frames (zero extra AudioRecord conflict).
     private val captionBufLock = Any()
     @Volatile private var captionChunkListener: (suspend (ByteArray) -> Unit)? = null
+    @Volatile private var captionPcmListener: ((ByteArray) -> Unit)? = null
+    @Volatile private var captionReceiveListener: ((String, String) -> Unit)? = null
+    private val captionPcmBuf = ByteArrayOutputStream(3200)
     private val captionSamples = ArrayList<Float>(Voice.RATE * 5)
     private var captionHasSpeech = false
     private var captionFirstSpeechMs = 0L
     private var captionLastSpeechMs = 0L
     @Volatile private var captionUploadInFlight = false
+    private var pendingCaptionWav: FloatArray? = null
     @Volatile private var quality: String? = null
     @Volatile private var rttMs: Int? = null
     @Volatile private var frontCamera = true
@@ -326,6 +334,7 @@ class WebRtcCallEngine(
         if (listener == null) {
             synchronized(captionBufLock) {
                 captionSamples.clear()
+                pendingCaptionWav = null
                 captionHasSpeech = false
                 captionFirstSpeechMs = 0L
                 captionLastSpeechMs = 0L
@@ -333,7 +342,96 @@ class WebRtcCallEngine(
         }
     }
 
+    /** Registers a continuous 16 kHz Int16 LE PCM listener (~100 ms frames) for real-time streaming STT. */
+    fun setCaptionPcmListener(listener: ((ByteArray) -> Unit)?) {
+        captionPcmListener = listener
+        synchronized(captionBufLock) {
+            captionPcmBuf.reset()
+        }
+    }
+
+    /** Registers a callback invoked when a remote peer sends a caption JSON payload over the `"captions"` DataChannel. */
+    fun setCaptionReceiveListener(listener: ((peerId: String, payloadJson: String) -> Unit)?) {
+        captionReceiveListener = listener
+    }
+
+    /**
+     * Broadcasts a caption JSON payload over the DTLS-encrypted `"captions"` WebRTC DataChannel to every connected peer.
+     * Returns `true` when delivered to all active peers (or in a solo call with no remote peers yet), `false` if any
+     * peer lacks an open channel so the caller can fall back to the signaling server for finalized lines.
+     */
+    fun broadcastCaption(payloadJson: String): Boolean {
+        if (destroyed) return false
+        val activePeers = peers.values.toList()
+        if (activePeers.isEmpty()) return true
+        val bytes = payloadJson.toByteArray(StandardCharsets.UTF_8)
+        var allDelivered = true
+        for (slot in activePeers) {
+            val dc = slot.captionChannel
+            if (dc != null && dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() < 262_144L) {
+                val ok = runCatching { dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false)) }.getOrDefault(false)
+                if (!ok) allDelivered = false
+            } else {
+                allDelivered = false
+            }
+        }
+        return allDelivered
+    }
+
+    private fun attachCaptionChannel(slot: PeerSlot, dc: DataChannel) {
+        if (slot.captionChannel === dc) return
+        slot.captionChannel?.let { prev ->
+            runCatching { prev.unregisterObserver() }
+            runCatching { prev.close() }
+        }
+        slot.captionChannel = dc
+        dc.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) {}
+            override fun onStateChange() {}
+            override fun onMessage(buffer: DataChannel.Buffer?) {
+                if (destroyed || buffer == null || buffer.binary) return
+                val data = buffer.data ?: return
+                val bytes = ByteArray(data.remaining())
+                data.get(bytes)
+                val text = String(bytes, StandardCharsets.UTF_8)
+                captionReceiveListener?.invoke(slot.peerId, text)
+            }
+        })
+    }
+
     private fun feedCaptionMonoSamples(mono: FloatArray, sampleRate: Int, rms: Float) {
+        val pcmListener = captionPcmListener
+        if (pcmListener != null && !destroyed && !muted && !audioInterrupted && sampleRate > 0) {
+            var frameToSend: ByteArray? = null
+            synchronized(captionBufLock) {
+                if (sampleRate == Voice.RATE) {
+                    for (s in mono) {
+                        val v = (s.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767)
+                        captionPcmBuf.write(v and 0xFF)
+                        captionPcmBuf.write((v ushr 8) and 0xFF)
+                    }
+                } else {
+                    val ratio = sampleRate.toDouble() / Voice.RATE.toDouble()
+                    val outLen = maxOf(1, (mono.size / ratio).toInt())
+                    for (i in 0 until outLen) {
+                        val pos = i * ratio
+                        val idx = pos.toInt().coerceIn(0, mono.size - 1)
+                        val next = (idx + 1).coerceAtMost(mono.size - 1)
+                        val frac = (pos - idx).toFloat()
+                        val s = mono[idx] + (mono[next] - mono[idx]) * frac
+                        val v = (s.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32768, 32767)
+                        captionPcmBuf.write(v and 0xFF)
+                        captionPcmBuf.write((v ushr 8) and 0xFF)
+                    }
+                }
+                if (captionPcmBuf.size() >= 3200) { // ~100 ms @ 16 kHz Int16
+                    frameToSend = captionPcmBuf.toByteArray()
+                    captionPcmBuf.reset()
+                }
+            }
+            frameToSend?.let { runCatching { pcmListener(it) } }
+        }
+
         val listener = captionChunkListener ?: return
         if (destroyed || muted || audioInterrupted) {
             synchronized(captionBufLock) {
@@ -367,7 +465,7 @@ class WebRtcCallEngine(
             }
             val silenceMs = now - captionLastSpeechMs
             val spanMs = now - captionFirstSpeechMs
-            if (silenceMs >= 850L || spanMs >= 4_800L || captionSamples.size >= Voice.RATE * 6) {
+            if (silenceMs >= 450L || spanMs >= 2_500L || captionSamples.size >= Voice.RATE * 3) {
                 flushCaptionChunkLocked(listener)
             }
         }
@@ -375,7 +473,7 @@ class WebRtcCallEngine(
 
     private fun flushCaptionChunkLocked(listener: suspend (ByteArray) -> Unit) {
         val count = captionSamples.size
-        val copy = if (count >= (Voice.RATE * 35) / 100 && !captionUploadInFlight && !destroyed) {
+        val copy = if (count >= (Voice.RATE * 30) / 100 && !destroyed) {
             FloatArray(count) { captionSamples[it] }
         } else null
         captionSamples.clear()
@@ -383,15 +481,34 @@ class WebRtcCallEngine(
         captionFirstSpeechMs = 0L
         captionLastSpeechMs = 0L
         if (copy == null) return
+        if (captionUploadInFlight) {
+            // Queue latest utterance instead of dropping speech spoken while the previous chunk uploads.
+            pendingCaptionWav = copy
+            return
+        }
+        launchCaptionChunkUpload(copy, listener)
+    }
+
+    private fun launchCaptionChunkUpload(samples: FloatArray, listener: suspend (ByteArray) -> Unit) {
         captionUploadInFlight = true
         scope.launch(Dispatchers.IO) {
+            var current: FloatArray? = samples
             try {
-                val wav = Voice.wav(copy, 0, copy.size, Voice.RATE)
-                listener(wav)
-            } catch (_: Throwable) {
-                // Ignore transient caption upload errors.
+                while (current != null && !destroyed) {
+                    val wav = Voice.wav(current, 0, current.size, Voice.RATE)
+                    runCatching { listener(wav) }
+                    current = synchronized(captionBufLock) {
+                        val queued = pendingCaptionWav
+                        pendingCaptionWav = null
+                        if (queued == null) captionUploadInFlight = false
+                        queued
+                    }
+                }
             } finally {
-                captionUploadInFlight = false
+                synchronized(captionBufLock) {
+                    captionUploadInFlight = false
+                    pendingCaptionWav = null
+                }
             }
         }
     }
@@ -407,7 +524,7 @@ class WebRtcCallEngine(
         if (count <= 0) return
         val channels = samples.channelCount.coerceAtLeast(1)
         val frames = count / channels
-        val needCaption = captionChunkListener != null && frames > 0
+        val needCaption = (captionChunkListener != null || captionPcmListener != null) && frames > 0
         val mono = if (needCaption) FloatArray(frames) else null
         var sumSq = 0.0
         var i = 0
@@ -469,7 +586,7 @@ class WebRtcCallEngine(
                         continue
                     }
                     var sumSq = 0.0
-                    val mono = if (captionChunkListener != null) FloatArray(read) else null
+                    val mono = if (captionChunkListener != null || captionPcmListener != null) FloatArray(read) else null
                     for (j in 0 until read) {
                         val s = buf[j].toDouble() / 32768.0
                         sumSq += s * s
@@ -1149,7 +1266,12 @@ class WebRtcCallEngine(
                 slot.remoteAudio = null
                 emit()
             }
-            override fun onDataChannel(dc: DataChannel?) {}
+            override fun onDataChannel(dc: DataChannel?) {
+                if (destroyed || dc == null) return
+                if (dc.label() == "captions") {
+                    attachCaptionChannel(slot, dc)
+                }
+            }
 
             override fun onTrack(transceiver: RtpTransceiver?) {
                 if (destroyed) return
@@ -1212,6 +1334,11 @@ class WebRtcCallEngine(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
             )
+        }
+        if (!slot.polite) {
+            runCatching { pc.createDataChannel("captions", DataChannel.Init()) }
+                .getOrNull()
+                ?.let { attachCaptionChannel(slot, it) }
         }
         peers[remotePeerId] = slot
         // Re-assert user's chosen audio route (e.g. Speaker) shortly after WebRTC initializes audio I/O for this peer.
@@ -1617,6 +1744,12 @@ class WebRtcCallEngine(
         peerSpeakUntilMs.remove(remotePeerId)
         slot.disconnectJob?.cancel()
         slot.disconnectJob = null
+        slot.captionChannel?.let { dc ->
+            runCatching { dc.unregisterObserver() }
+            runCatching { dc.close() }
+            runCatching { dc.dispose() }
+        }
+        slot.captionChannel = null
         runCatching { slot.pc.close() }
         runCatching { slot.pc.dispose() }
         if (peers.isEmpty() && !destroyed && !muted && micTrack != null) {
@@ -1725,6 +1858,8 @@ class WebRtcCallEngine(
         if (destroyed) return
         destroyed = true
         setCaptionChunkListener(null)
+        setCaptionPcmListener(null)
+        setCaptionReceiveListener(null)
         stopSoloMicMonitor()
         runCatching {
             proximityLock?.let { lock ->

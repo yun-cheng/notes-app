@@ -6,6 +6,7 @@ import {
   joinPublicCall,
   leavePublicCall,
   postPublicCallSignal,
+  publicCallTranscribeStreamUrl,
   transcribePublicCallChunk,
   translatePublicCallCaption,
   updatePublicCallState,
@@ -353,13 +354,21 @@ export function GuestCallPage() {
         myPeerId: myPeer,
         myName: cleanName,
         sendCaption: async (payload) => {
-          await postPublicCallSignal(token, { fromPeer: myPeer, kind: 'caption', payload });
+          const deliveredP2P = webrtc.broadcastCaption(payload as unknown as Record<string, unknown>);
+          if (!deliveredP2P && payload.final) {
+            await postPublicCallSignal(token, { fromPeer: myPeer, kind: 'caption', payload });
+          }
         },
+        streamTranscribeUrl: (lang) => publicCallTranscribeStreamUrl(token, myPeer, lang),
         transcribeChunk: (wav, lang) => transcribePublicCallChunk(token, myPeer, wav, lang),
         translateText: (text, to, from) => translatePublicCallCaption(token, myPeer, { text, to, from }),
         onChange: (entries) => setCaptions(entries),
       });
       captionsEngineRef.current = capEngine;
+      webrtc.setCaptionListener((fromPeer, payload) => {
+        const speaker = callRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
+        captionsEngineRef.current?.handleIncomingCaption(fromPeer, speaker, payload);
+      });
 
       const actual = await webrtc.initMedia(joinWithVideo);
       void updatePublicCallState(token, myPeer, { muted: actual.muted, video: actual.video, screen: false }).catch(() => undefined);

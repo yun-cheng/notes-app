@@ -23,7 +23,7 @@ import type { Written } from './versions';
 
 /** Cloudflare's Workers AI, as a Worker reaches it through its `AI` binding: no key, the account's own. */
 export interface AiBinding {
-  run(model: string, input: unknown): Promise<unknown>;
+  run(model: string, input: unknown, options?: { websocket?: boolean }): Promise<unknown>;
 }
 
 /**

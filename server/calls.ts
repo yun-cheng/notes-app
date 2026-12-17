@@ -37,6 +37,7 @@ import type { SendPush } from './webpush';
 export const CALL_RING_TIMEOUT_MS = 45_000;
 export const CALL_INVITE_RING_TIMEOUT_MS = 15 * 60_000;
 export const CALL_STALE_PEER_MS = 35_000;
+export const STREAM_TRANSCRIBE_MODEL = '@cf/deepgram/nova-3';
 const SSE_DEFAULT_TIMEOUT_MS = 15_000;
 const SSE_MAX_TIMEOUT_MS = 15_000;
 const SSE_POLL_INTERVAL_MS = 2_000;
@@ -161,6 +162,25 @@ function cleanWhisperCaption(raw: string): string {
   const stripped = text.replace(/[.!?…,，。！？\s\-–—_[\]()（）]+/g, '');
   if (!stripped) return '';
   return text;
+}
+
+async function openCallTranscribeStream(ai: AiBinding, langHint?: string): Promise<Response | null> {
+  const input: Record<string, string | number | boolean> = {
+    encoding: 'linear16',
+    sample_rate: 16000,
+    channels: 1,
+    interim_results: true,
+    punctuate: true,
+    smart_format: true,
+    endpointing: 300,
+    language: langHint && BCP47_RE.test(langHint) ? langHint.split('-')[0].toLowerCase() : 'multi',
+  };
+  try {
+    const out = await ai.run(STREAM_TRANSCRIBE_MODEL, input, { websocket: true });
+    return out instanceof Response ? out : null;
+  } catch {
+    return null;
+  }
 }
 
 async function transcribeCallAudio(
@@ -1111,6 +1131,33 @@ export function callPublicRoutes(
     });
   });
 
+  /** Guest real-time streaming live captions via Workers AI Deepgram Nova-3 WebSocket (non-encrypted spaces only). */
+  app.get('/public/calls/:token/transcribe/stream', async (c) => {
+    if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') {
+      return c.json({ error: 'Expected WebSocket upgrade' }, 426);
+    }
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Live captions AI isn’t configured on this server' }, 501);
+    const token = c.req.param('token').trim();
+    const peerId = validPeerId(c.req.query('peer'));
+    if (!peerId) return c.json({ error: 'Missing peer' }, 400);
+    const callRow = await c.env.DB.prepare(`SELECT id FROM calls WHERE invite_token = ?`).bind(token).first<{ id: string }>();
+    if (!callRow) return c.json({ error: 'Call not found' }, 404);
+    const joined = await c.env.DB
+      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND peer_id = ? AND is_guest = 1 AND state = 'joined'`)
+      .bind(callRow.id, peerId)
+      .first<{ ok: number }>();
+    if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
+    const meta = await callVaultMeta(c.env.DB, callRow.id);
+    if (!meta) return c.json({ error: 'Call not found' }, 404);
+    if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
+    const langHint = c.req.query('lang')?.trim() || undefined;
+    const wsResp = await openCallTranscribeStream(ai, langHint);
+    if (!wsResp) return c.json({ error: 'Streaming live captions unavailable' }, 502);
+    return wsResp;
+  });
+
   /** Guest live-caption audio chunk transcription via Workers AI Whisper (non-encrypted spaces only). */
   app.post('/public/calls/:token/transcribe', async (c) => {
     const ai = c.env.AI;
@@ -1661,6 +1708,30 @@ export function callRoutes(
           .bind(now(), callId, peerId, user.id)
           .run(),
     });
+  });
+
+  /** Real-time streaming live captions via Workers AI Deepgram Nova-3 WebSocket (16 kHz linear16 PCM). */
+  app.get('/calls/:id/transcribe/stream', async (c) => {
+    if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') {
+      return c.json({ error: 'Expected WebSocket upgrade' }, 426);
+    }
+    const ai = c.env.AI;
+    if (!ai) return c.json({ error: 'Live captions AI isn’t configured on this server' }, 501);
+    const user = c.get('user');
+    const callId = c.req.param('id');
+    const joined = await c.env.DB
+      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
+      .bind(callId, user.id)
+      .first<{ ok: number }>();
+    if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
+    const meta = await callVaultMeta(c.env.DB, callId);
+    if (!meta) return c.json({ error: 'Call not found' }, 404);
+    if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
+    if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
+    const langHint = c.req.query('lang')?.trim() || undefined;
+    const wsResp = await openCallTranscribeStream(ai, langHint);
+    if (!wsResp) return c.json({ error: 'Streaming live captions unavailable' }, 502);
+    return wsResp;
   });
 
   /** Live-caption audio chunk transcription via Workers AI Whisper (16 kHz mono WAV, <= 16s). */

@@ -21,6 +21,7 @@ final class WebRtcCallEngine {
     struct Callbacks {
         let onSignal: @MainActor (_ toPeer: String, _ kind: CallSignalKind, _ payload: JSONValue) -> Void
         let onSafetyEmojis: @MainActor (_ emojis: [String]) -> Void
+        let onCaption: @MainActor (_ fromPeer: String, _ payload: JSONValue) -> Void
     }
 
     enum CallQuality: String, Sendable {
@@ -75,6 +76,7 @@ final class WebRtcCallEngine {
         var localFingerprint: String?
         var remoteFingerprint: String?
         var disconnectTask: Task<Void, Never>?
+        var captionChannel: RTCDataChannel?
         var prevLost: Double = 0
         var prevRecv: Double = 0
         weak var owner: WebRtcCallEngine?
@@ -417,7 +419,40 @@ final class WebRtcCallEngine {
             rxInit.direction = .recvOnly
             pc.addTransceiver(of: .video, init: rxInit)
         }
+        if !polite {
+            let dcConfig = RTCDataChannelConfiguration()
+            if let dc = pc.dataChannel(forLabel: "captions", configuration: dcConfig) {
+                attachCaptionChannel(dc, to: slot)
+            }
+        }
         return slot
+    }
+
+    private func attachCaptionChannel(_ channel: RTCDataChannel, to slot: PeerSlot) {
+        if slot.captionChannel === channel { return }
+        slot.captionChannel?.delegate = nil
+        slot.captionChannel?.close()
+        slot.captionChannel = channel
+        channel.delegate = slot
+    }
+
+    /// Broadcasts a caption JSON payload over the DTLS-encrypted `"captions"` DataChannel to all connected peers.
+    /// Returns `true` when delivered to every active peer (or in a solo call with no remote peers yet).
+    @discardableResult
+    func broadcastCaption(_ payload: JSONValue) -> Bool {
+        guard isActive else { return false }
+        if peers.isEmpty { return true }
+        guard let data = try? JSONEncoder().encode(payload) else { return false }
+        let buffer = RTCDataBuffer(data: data, isBinary: false)
+        var allDelivered = true
+        for (_, slot) in peers {
+            if let dc = slot.captionChannel, dc.readyState == .open, dc.bufferedAmount < 262_144 {
+                if !dc.sendData(buffer) { allDelivered = false }
+            } else {
+                allDelivered = false
+            }
+        }
+        return allDelivered
     }
 
     /// Whether `slot` still belongs to the live call, so work resumed after an `await` can drop a replaced or closed peer.
@@ -429,6 +464,9 @@ final class WebRtcCallEngine {
         if let slot = peers.removeValue(forKey: peerId) {
             slot.disconnectTask?.cancel()
             slot.disconnectTask = nil
+            slot.captionChannel?.delegate = nil
+            slot.captionChannel?.close()
+            slot.captionChannel = nil
             slot.connection.delegate = nil
             slot.connection.close()
         }
@@ -973,7 +1011,30 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 
-    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+    nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
+        guard dataChannel.label == "captions" else { return }
+        // Attach delegate synchronously on the WebRTC signaling thread so an immediate first caption isn't dropped.
+        dataChannel.delegate = self
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isCurrent(self) else { return }
+            owner.attachCaptionChannel(dataChannel, to: self)
+        }
+    }
+}
+
+extension WebRtcCallEngine.PeerSlot: RTCDataChannelDelegate {
+    nonisolated func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+
+    nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
+        guard !buffer.isBinary else { return }
+        let pid = remotePeerId
+        guard let payload = try? JSONDecoder().decode(JSONValue.self, from: buffer.data) else { return }
+        if let kind = payload["kind"]?.stringValue, kind != "caption" { return }
+        Task { @MainActor [weak owner, weak self] in
+            guard let owner, let self, owner.isCurrent(self) else { return }
+            owner.callbacks?.onCaption(pid, payload)
+        }
+    }
 }
 
 // MARK: - Cross-Platform SwiftUI WebRTC Video Surface

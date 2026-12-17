@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import {
   CallEventStream,
   callInviteUrl,
+  callTranscribeStreamUrl,
   createCallInvite,
   declineCallSession,
   fetchActiveCalls,
@@ -480,13 +481,30 @@ export function CallProvider({ children }: { children: ReactNode }) {
         }
       })();
       const isPrivateCall = !!callVault?.encryption || callVault?.lock === 'pin';
+      const webrtc = new CallEngine(
+        myPeer,
+        iceServers,
+        async (toPeer, kind, payload) => {
+          await postCallSignal(accountId, session.id, { fromPeer: myPeer, toPeer, kind, payload });
+        },
+        (snap) => {
+          if (gen === sessionGenRef.current) setMedia(snap);
+        },
+      );
+      engineRef.current = webrtc;
+
       const captionsEngine = new CallCaptionsEngine({
         myPeerId: myPeer,
         myName: selfParticipant?.name ?? 'You',
         sendCaption: async (payload) => {
-          if (isPrivateCall) return;
-          await postCallSignal(accountId, session.id, { fromPeer: myPeer, kind: 'caption', payload });
+          // Always send P2P over DTLS-encrypted DataChannel (~20-50ms, works in E2EE spaces too).
+          const deliveredP2P = webrtc.broadcastCaption(payload as unknown as Record<string, unknown>);
+          // Only fall back to D1 signaling for finalized lines when a peer lacks an open DataChannel.
+          if (!deliveredP2P && payload.final && !isPrivateCall) {
+            await postCallSignal(accountId, session.id, { fromPeer: myPeer, kind: 'caption', payload });
+          }
         },
+        streamTranscribeUrl: (lang) => (isPrivateCall ? null : callTranscribeStreamUrl(accountId, session.id, lang)),
         transcribeChunk: (wav, lang) =>
           isPrivateCall
             ? Promise.reject(new Error('Server transcription is disabled for private spaces'))
@@ -505,18 +523,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       captionsEngine.setTranslateTo(captionTranslateToRef.current);
       captionsEngine.setSpokenLang(captionSpokenLangRef.current);
       captionsEngineRef.current = captionsEngine;
-
-      const webrtc = new CallEngine(
-        myPeer,
-        iceServers,
-        async (toPeer, kind, payload) => {
-          await postCallSignal(accountId, session.id, { fromPeer: myPeer, toPeer, kind, payload });
-        },
-        (snap) => {
-          if (gen === sessionGenRef.current) setMedia(snap);
-        },
-      );
-      engineRef.current = webrtc;
+      webrtc.setCaptionListener((fromPeer, payload) => {
+        const speaker = currentCallRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
+        captionsEngineRef.current?.handleIncomingCaption(fromPeer, speaker, payload);
+      });
 
       const actual = await webrtc.initMedia(wantVideo);
       if (gen !== sessionGenRef.current) {

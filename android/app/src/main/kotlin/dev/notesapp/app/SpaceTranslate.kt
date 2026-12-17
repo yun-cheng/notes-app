@@ -969,6 +969,61 @@ object Translations {
 
     private data class DeviceOut(val from: String, val to: String, val pieces: List<String>, val same: Boolean)
 
+    private val captionTranslators = java.util.concurrent.ConcurrentHashMap<String, com.google.mlkit.nl.translate.Translator>()
+    private val captionLangId by lazy { LanguageIdentification.getClient() }
+
+    /**
+     * Low-latency (~20-50 ms) on-device ML Kit caption translator that caches active `(source -> target)` clients
+     * across live call utterances. Returns `(translatedText, detectedSourceLang)`, `(text, from)` when source and
+     * target match, or `null` when ML Kit cannot handle the pair (e.g. Traditional Chinese `zh-Hant` when cloud
+     * translation is allowed).
+     */
+    suspend fun translateCaptionOnDevice(
+        text: String,
+        fromHint: String?,
+        toLang: String,
+        allowSimplifiedForHant: Boolean = false,
+    ): Pair<String, String>? {
+        val clean = text.trim()
+        if (clean.isEmpty() || toLang.isBlank()) return null
+        val lowerTo = toLang.trim().lowercase()
+        val wantsHant = lowerTo.startsWith("zh-tw") || lowerTo.startsWith("zh-hk") ||
+            lowerTo.startsWith("zh-mo") || lowerTo.startsWith("zh-hant")
+        // ML Kit only ships Simplified Chinese; defer Traditional Chinese to server Gemma 4 unless in an E2EE space.
+        if (wantsHant && !allowSimplifiedForHant) return null
+        val from = fromHint?.trim()?.takeIf { it.isNotEmpty() && !it.equals("multi", ignoreCase = true) }
+            ?: runCatching {
+                suspendCancellableCoroutine<String?> { c ->
+                    captionLangId.identifyLanguage(clean)
+                        .addOnSuccessListener { c.resume(it.takeIf { l -> l != "und" }) }
+                        .addOnFailureListener { c.resume(null) }
+                }
+            }.getOrNull()
+            ?: return null
+        if (TranslationCore.sameLanguageCode(from, toLang)) return clean to from
+        val source = TranslateLanguage.fromLanguageTag(from.substringBefore("-")) ?: return null
+        val target = TranslateLanguage.fromLanguageTag(toLang.substringBefore("-")) ?: return null
+        if (source == target) return clean to from
+        val key = "$source->$target"
+        val translator = captionTranslators.computeIfAbsent(key) {
+            Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build())
+        }
+        return runCatching {
+            val ready = suspendCancellableCoroutine<Boolean> { c ->
+                translator.downloadModelIfNeeded()
+                    .addOnSuccessListener { c.resume(true) }
+                    .addOnFailureListener { c.resume(false) }
+            }
+            if (!ready) return@runCatching null
+            val out = suspendCancellableCoroutine<String?> { c ->
+                translator.translate(clean)
+                    .addOnSuccessListener { c.resume(it) }
+                    .addOnFailureListener { c.resume(null) }
+            } ?: return@runCatching null
+            out to from
+        }.getOrNull()
+    }
+
     private suspend fun onDevice(pieces: List<String>, to: String, skip: List<String>, explicitTo: String?): DeviceOut? {
         val joined = pieces.joinToString("\n")
         val from = runCatching {

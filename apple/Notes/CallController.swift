@@ -618,6 +618,7 @@ final class CallController {
         startMuted: Bool,
         remotePeerIds: Set<String>,
         gen: UInt64,
+        model: AppModel,
         onSignal: @escaping @MainActor (String, CallSignalKind, JSONValue) -> Void
     ) async -> Bool {
         localPeerId = peerId
@@ -638,6 +639,10 @@ final class CallController {
                 onSafetyEmojis: { [weak self] emojis in
                     guard let self, self.callGen == gen else { return }
                     self.safetyEmojis = emojis
+                },
+                onCaption: { [weak self, weak model] fromPeer, payload in
+                    guard let self, let model, self.callGen == gen else { return }
+                    self.handleIncomingCaption(fromPeer: fromPeer, payload: payload, model: model)
                 }
             )
         )
@@ -683,7 +688,8 @@ final class CallController {
             wantVideo: wantVideo,
             startMuted: startMuted,
             remotePeerIds: remotes,
-            gen: gen
+            gen: gen,
+            model: model
         ) { [weak self, weak model] toPeer, kind, payload in
             guard let self, let model, self.callGen == gen, let call = self.currentCall else { return }
             let from = self.localPeerId
@@ -715,7 +721,7 @@ final class CallController {
                     if signal.kind == .caption {
                         await MainActor.run {
                             guard let self, let model, self.callGen == gen else { return }
-                            self.handleIncomingCaption(signal, model: model)
+                            self.handleIncomingCaption(fromPeer: signal.fromPeer, payload: signal.payload, model: model)
                         }
                         return
                     }
@@ -751,7 +757,8 @@ final class CallController {
             wantVideo: wantVideo,
             startMuted: startMuted,
             remotePeerIds: remotes,
-            gen: gen
+            gen: gen,
+            model: model
         ) { [weak self, weak model] toPeer, kind, payload in
             guard let self, let model, self.callGen == gen, let guest = self.currentGuestCall else { return }
             let from = self.localPeerId
@@ -788,7 +795,7 @@ final class CallController {
                 if signal.kind == .caption {
                     await MainActor.run {
                         guard let self, let model, self.callGen == gen else { return }
-                        self.handleIncomingCaption(signal, model: model)
+                        self.handleIncomingCaption(fromPeer: signal.fromPeer, payload: signal.payload, model: model)
                     }
                     return
                 }
@@ -1018,20 +1025,23 @@ final class CallController {
             .joined(separator: "\n")
     }
 
-    private func handleIncomingCaption(_ signal: CallSignalEvent, model: AppModel) {
-        guard let text = signal.payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+    private func handleIncomingCaption(fromPeer: String, payload: JSONValue, model: AppModel) {
+        guard let text = payload["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else { return }
-        let rawId = signal.payload["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let id = "\(signal.fromPeer):\(rawId?.isEmpty == false ? rawId! : "\(Repository.milliseconds())")"
-        let lang = signal.payload["lang"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isFinal = signal.payload["final"]?.boolValue ?? true
-        let at = signal.payload["at"]?.intValue ?? Repository.milliseconds()
-        let speaker = currentCall?.participants.first(where: { $0.peerId == signal.fromPeer })?.name
-            ?? currentGuestCall?.session.participants.first(where: { $0.peerId == signal.fromPeer })?.name
+        let rawId = payload["id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = "\(fromPeer):\(rawId?.isEmpty == false ? rawId! : "\(Repository.milliseconds())")"
+        let lang = payload["lang"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isFinal = payload["final"]?.boolValue ?? true
+        if let existing = captions.first(where: { $0.id == id }), existing.final, (!isFinal || existing.text == text) {
+            return
+        }
+        let at = payload["at"]?.intValue ?? Repository.milliseconds()
+        let speaker = currentCall?.participants.first(where: { $0.peerId == fromPeer })?.name
+            ?? currentGuestCall?.session.participants.first(where: { $0.peerId == fromPeer })?.name
             ?? "Participant"
         let entry = CallCaptionEntry(
             id: id,
-            peerId: signal.fromPeer,
+            peerId: fromPeer,
             speaker: speaker,
             isLocal: false,
             text: text,

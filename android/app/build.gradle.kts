@@ -172,6 +172,8 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // Native WebRTC peer-to-peer mesh for voice, video, and group calls (compatible with Web & guest links).
     implementation("io.getstream:stream-webrtc-android:1.3.8")
+    // WebSocket client for real-time streaming call captions (Deepgram Nova-3 proxy).
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 

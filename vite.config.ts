@@ -333,8 +333,8 @@ export default defineConfig(({ command }) => ({
   // Telegram's library finds its WebAssembly next to its own file, which pre-bundling in development would move.
   optimizeDeps: { exclude: ['@mtcute/wasm'] },
   // Google sign-in allows this origin, so the port is fixed by default (overridable via NOTES_WEB_PORT / NOTES_API_PORT for CI).
-  server: { port: WEB_PORT, strictPort: true, proxy: { '/api': `http://localhost:${API_PORT}` } },
-  preview: { proxy: { '/api': `http://localhost:${API_PORT}` } },
+  server: { port: WEB_PORT, strictPort: true, proxy: { '/api': { target: `http://localhost:${API_PORT}`, ws: true } } },
+  preview: { proxy: { '/api': { target: `http://localhost:${API_PORT}`, ws: true } } },
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'server/**/*.test.ts'],

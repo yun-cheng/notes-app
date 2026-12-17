@@ -131,6 +131,8 @@ export function createApp({
   app.use(async (c, next) => {
     const started = Date.now();
     await next();
+    // Never mutate or clone a 101 WebSocket upgrade response (Workers strips `webSocket` / throws on immutable headers).
+    if (c.res.status === 101) return;
     if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'no-store');
     const status = c.res.status;
     if (status >= 500 && !c.error && typeof c.env?.DB?.prepare === 'function') {

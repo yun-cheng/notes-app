@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CallSession, CallSummaryResponse, CallTranscribeResponse, CallTranslateResponse, PublicCallSession } from '../src/calls/protocol';
 import { wavBytes } from '../src/domain/voice';
-import { CALL_INVITE_RING_TIMEOUT_MS, CALL_RING_TIMEOUT_MS, CALL_STALE_PEER_MS } from './calls';
+import { CALL_INVITE_RING_TIMEOUT_MS, CALL_RING_TIMEOUT_MS, CALL_STALE_PEER_MS, STREAM_TRANSCRIBE_MODEL } from './calls';
 import { removeExpired } from './cleanup';
 import { people, setup } from './testHarness';
 import { TRANSCRIBE_MODEL } from './transcribe';
@@ -480,9 +480,16 @@ describe('calls signaling & lifecycle API', () => {
 
   it('supports live caption signaling, Whisper chunk transcription, live translation, and AI summary', async () => {
     const aiCalls: string[] = [];
+    const streamInputs: { input: unknown; options: unknown }[] = [];
     const ai: AiBinding = {
-      run: async (model, input) => {
+      run: async (model, input, options) => {
         aiCalls.push(model);
+        if (model === STREAM_TRANSCRIBE_MODEL) {
+          streamInputs.push({ input, options });
+          const wsRes = new Response(null, { status: 200 });
+          Object.defineProperty(wsRes, 'status', { value: 101 });
+          return wsRes;
+        }
         if (model === TRANSCRIBE_MODEL) {
           return { text: '今天下午三点开会', transcription_info: { language: 'zh' } };
         }
@@ -614,6 +621,40 @@ describe('calls signaling & lifecycle API', () => {
     expect(aiCalls).toContain(TRANSCRIBE_MODEL);
     expect(aiCalls).toContain(TRANSLATE_MODEL);
 
+    // 5b. Real-time streaming WebSocket captions via Deepgram Nova-3 (member + ?account= + guest + 426 + 101 untouched).
+    expect((await t.call(`/api/calls/${callId}/transcribe/stream`, {}, ann.cookie)).status).toBe(426);
+    const wsMember = await t.call(
+      `/api/calls/${callId}/transcribe/stream?account=${encodeURIComponent(ann.user.id)}&lang=zh-CN`,
+      { headers: { Upgrade: 'websocket' } },
+      ann.cookie,
+    );
+    expect(wsMember.status).toBe(101);
+    expect(wsMember.headers.get('Cache-Control')).toBeNull();
+    const wsGuest = await t.call(`/api/public/calls/${token}/transcribe/stream?peer=g-guest`, {
+      headers: { Upgrade: 'websocket' },
+    });
+    expect(wsGuest.status).toBe(101);
+    expect(streamInputs).toEqual([
+      {
+        input: expect.objectContaining({
+          encoding: 'linear16',
+          sample_rate: 16000,
+          interim_results: true,
+          language: 'zh',
+        }),
+        options: { websocket: true },
+      },
+      {
+        input: expect.objectContaining({
+          encoding: 'linear16',
+          sample_rate: 16000,
+          interim_results: true,
+          language: 'multi',
+        }),
+        options: { websocket: true },
+      },
+    ]);
+
     // Leave to finish SSE stream and confirm caption signal arrived.
     await t.call(`/api/calls/${callId}/leave`, { method: 'POST', body: JSON.stringify({ peer_id: 'p-ann' }) }, ann.cookie);
     await t.call(`/api/calls/${callId}/leave`, { method: 'POST', body: JSON.stringify({ peer_id: 'p-ben' }) }, ben.cookie);
@@ -649,6 +690,9 @@ describe('calls signaling & lifecycle API', () => {
       )
     ).json()) as { call: CallSession };
     expect((await t.call(`/api/calls/${encCall.call.id}/transcribe`, { method: 'POST', body: wav }, ann.cookie)).status).toBe(403);
+    expect(
+      (await t.call(`/api/calls/${encCall.call.id}/transcribe/stream`, { headers: { Upgrade: 'websocket' } }, ann.cookie)).status,
+    ).toBe(403);
     expect(
       (await t.call(`/api/calls/${encCall.call.id}/translate`, { method: 'POST', body: JSON.stringify({ text: 'secret', to: 'en' }) }, ann.cookie)).status,
     ).toBe(403);

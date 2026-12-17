@@ -9,11 +9,22 @@ import {
   type ParsedFeedItem,
 } from '../src/domain/feedParser';
 import { fromMarkdown } from '../src/domain/markdownIn';
+import {
+  buildPttBoardUrl,
+  normalizePttBoardName,
+  parsePttArticleHtml,
+  parsePttArticleUrl,
+  parsePttBoardIndex,
+  parsePttBoardUrl,
+  type ParsedPttBoardUrl,
+} from '../src/domain/pttParser';
 import type { CardFeedSource, CardRecord, FeedPlatform, NoteCard } from '../src/domain/types';
 import {
   MAX_PAYLOAD_BYTES,
   PUSH_LIMIT,
   type CreateSpaceFeedResponse,
+  type PttCommentsResponse,
+  type PttCommentsSummaryResponse,
   type SpaceFeedItem,
   type SpaceFeedKind,
   type SpaceFeedListResponse,
@@ -21,7 +32,7 @@ import {
 } from '../src/sync/protocol';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
-import { autoDigestVaultCards } from './feedDigest';
+import { autoDigestVaultCards, getFeedAiUsageForAt, summarizePttCommentsWithAi } from './feedDigest';
 import { notifyVaultMembers } from './live';
 import { pushRecords } from './sync';
 import { isPublicWebUrl, type WebFetch } from './unfurl';
@@ -36,6 +47,13 @@ import { isPublicWebUrl, type WebFetch } from './unfurl';
 
 const MAX_FEEDS_PER_VAULT = 25;
 const MAX_FEED_BYTES = 512 * 1024;
+const MAX_PTT_HTML_BYTES = 1024 * 1024;
+const MAX_PTT_ARTICLES_PER_POLL = 8;
+const MAX_PTT_ARTICLES_PER_CRON = 4;
+const PTT_ARTICLE_CONCURRENCY = 2;
+const CRON_FEED_CONCURRENCY = 2;
+const PTT_COMMENTS_CACHE_TTL_MS = 15_000;
+const PTT_COMMENTS_CACHE_MAX = 40;
 const MAX_PUSH_BODY_BYTES = 256 * 1024;
 const MAX_FEED_REDIRECTS = 3;
 const FEED_FETCH_TIMEOUT_MS = 8_000;
@@ -173,15 +191,32 @@ type FetchFeedResult =
   | { status: 'ok'; body: string; finalUrl: string; etag: string | null; lastModified: string | null }
   | { status: 'error'; message: string };
 
+function isPttHost(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return host === 'www.ptt.cc' || host === 'ptt.cc';
+  } catch {
+    return false;
+  }
+}
+
 async function fetchFeedDocument(
   url: string,
   fetcher: WebFetch,
   cond: { etag: string | null; lastModified: string | null },
+  opts: { maxBytes?: number; onlyPttHost?: boolean } = {},
 ): Promise<FetchFeedResult> {
-  let current = url;
+  const maxBytes = opts.maxBytes ?? MAX_FEED_BYTES;
+  const onlyPttHost = opts.onlyPttHost === true;
+  let current: string;
   let initialOrigin: string;
   try {
-    initialOrigin = new URL(url).origin;
+    const u = new URL(url);
+    u.hash = '';
+    current = u.href;
+    initialOrigin = u.origin;
   } catch {
     return { status: 'error', message: 'Feed URL must be a public http(s) address' };
   }
@@ -191,15 +226,26 @@ async function fetchFeedDocument(
     if (!isPublicWebUrl(current)) {
       return { status: 'error', message: 'Feed URL must be a public http(s) address' };
     }
+    const ptt = isPttHost(current);
+    if (onlyPttHost && !ptt) {
+      return { status: 'error', message: 'PTT request redirected off ptt.cc' };
+    }
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
       return { status: 'error', message: 'Feed request timed out' };
     }
-
-    const headers: Record<string, string> = {
-      accept: 'application/feed+json, application/json;q=0.9, application/atom+xml, application/rss+xml, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5',
-      'user-agent': 'Mozilla/5.0 (compatible; notes-app feed reader)',
-    };
+    const headers: Record<string, string> = ptt
+      ? {
+          accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'user-agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          cookie: 'over18=1',
+        }
+      : {
+          accept:
+            'application/feed+json, application/json;q=0.9, application/atom+xml, application/rss+xml, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5',
+          'user-agent': 'Mozilla/5.0 (compatible; notes-app feed reader)',
+        };
     const sameOrigin = new URL(current).origin === initialOrigin;
     if (sameOrigin && cond.etag) headers['if-none-match'] = cond.etag;
     if (sameOrigin && cond.lastModified) headers['if-modified-since'] = cond.lastModified;
@@ -219,7 +265,9 @@ async function fetchFeedDocument(
     if (res.status >= 300 && res.status < 400 && res.status !== 304 && next) {
       await res.body?.cancel().catch(() => undefined);
       try {
-        current = new URL(next, current).href;
+        const nextUrl = new URL(next, current);
+        nextUrl.hash = '';
+        current = nextUrl.href;
       } catch {
         return { status: 'error', message: 'Invalid redirect URL' };
       }
@@ -247,7 +295,7 @@ async function fetchFeedDocument(
     }
 
     try {
-      const bytes = await readUpToBytes(res, MAX_FEED_BYTES);
+      const bytes = await readUpToBytes(res, maxBytes);
       return {
         status: 'ok',
         body: new TextDecoder().decode(bytes),
@@ -292,6 +340,10 @@ function buildFeedCardPayload(
     ...(item.author ? { author: item.author } : {}),
     ...(item.url ? { url: item.url } : {}),
     ...(item.images.length ? { images: item.images } : {}),
+    ...(item.pttBoard ? { pttBoard: item.pttBoard } : {}),
+    ...(item.pttPushLabel ? { pttPushLabel: item.pttPushLabel } : {}),
+    ...(typeof item.pttPushScore === 'number' ? { pttPushScore: item.pttPushScore } : {}),
+    ...(typeof item.pttCommentCount === 'number' ? { pttCommentCount: item.pttCommentCount } : {}),
     externalId: item.externalId,
   };
   const payload: Omit<NoteCard, 'id' | 'vaultId' | 'updatedAt' | 'deleted' | 'seq'> = {
@@ -450,13 +502,232 @@ async function ingestFeedItems(
   }
 }
 
-/** Fetches one RSS/Atom/JSON feed, imports new posts into its Space, and updates poll metadata. */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      results[idx] = await fn(items[idx]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * Polls a native Taiwan PTT board (`https://www.ptt.cc/bbs/<Board>/index.html`),
+ * filters by push threshold & announcements, skips already-imported articles before fetching
+ * full article HTML, and ingests new posts with full text, images, and push counts.
+ */
+async function syncPttBoardFeed(
+  db: Database,
+  feed: SpaceFeedRow,
+  pttBoard: ParsedPttBoardUrl,
+  fetcher: WebFetch,
+  now: number,
+  maxArticlesPerPoll = MAX_PTT_ARTICLES_PER_POLL,
+): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number }> {
+  const fetched = await fetchFeedDocument(
+    pttBoard.fetchUrl,
+    fetcher,
+    { etag: null, lastModified: null },
+    { maxBytes: MAX_PTT_HTML_BYTES, onlyPttHost: true },
+  );
+  if (fetched.status === 'error') {
+    const streak = feed.error_streak + 1;
+    const nextPoll = now + backoffDelayMs(feed.interval_minutes, streak);
+    const errText = fetched.message.slice(0, MAX_ERROR_CHARS);
+    await db
+      .prepare(
+        `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = ?, updated_at = ? WHERE id = ?`,
+      )
+      .bind(now, nextPoll, errText, streak, now, feed.id)
+      .run();
+    return {
+      feed: { ...feed, last_polled_at: now, next_poll_at: nextPoll, last_error: errText, error_streak: streak, updated_at: now },
+      imported: 0,
+      skipped: 0,
+    };
+  }
+
+  const nextPoll = now + feed.interval_minutes * 60_000;
+  if (fetched.status === 'not_modified') {
+    await db
+      .prepare(
+        `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = NULL, error_streak = 0, updated_at = ? WHERE id = ?`,
+      )
+      .bind(now, nextPoll, now, feed.id)
+      .run();
+    return {
+      feed: { ...feed, last_polled_at: now, next_poll_at: nextPoll, last_error: null, error_streak: 0, updated_at: now },
+      imported: 0,
+      skipped: 0,
+    };
+  }
+
+  const index = parsePttBoardIndex(fetched.body, pttBoard.board, now);
+  const hitAgeGate = /over18-notice|\/ask\/over18/i.test(fetched.body);
+  if (hitAgeGate || (!index.entries.length && !index.prevPageUrl && !/r-list-container|r-ent/i.test(fetched.body))) {
+    const streak = feed.error_streak + 1;
+    const backoffNext = now + backoffDelayMs(feed.interval_minutes, streak);
+    const errText = hitAgeGate
+      ? `PTT board "${pttBoard.board}" returned an age verification gate`
+      : `Could not parse PTT board "${pttBoard.board}"`;
+    await db
+      .prepare(
+        `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = ?, updated_at = ? WHERE id = ?`,
+      )
+      .bind(now, backoffNext, errText, streak, now, feed.id)
+      .run();
+    return {
+      feed: { ...feed, last_polled_at: now, next_poll_at: backoffNext, last_error: errText, error_streak: streak, updated_at: now },
+      imported: 0,
+      skipped: 0,
+    };
+  }
+
+  const allEntries = [...index.entries];
+  const seenExtIds = new Set(allEntries.map((e) => e.externalId));
+  const matchesFilter = (e: (typeof allEntries)[number]) =>
+    (!pttBoard.skipAnnouncements || !e.isAnnouncement) && e.pushScore >= pttBoard.minPush;
+
+  let matching = allEntries.filter(matchesFilter);
+
+  // When a push threshold is active and the latest page has few hot posts, look back 1 page.
+  if (
+    pttBoard.minPush > 0 &&
+    matching.length < maxArticlesPerPoll &&
+    index.prevPageUrl &&
+    isPttHost(index.prevPageUrl)
+  ) {
+    const prevFetched = await fetchFeedDocument(
+      index.prevPageUrl,
+      fetcher,
+      { etag: null, lastModified: null },
+      { maxBytes: MAX_PTT_HTML_BYTES, onlyPttHost: true },
+    );
+    if (prevFetched.status === 'ok') {
+      const prevIndex = parsePttBoardIndex(prevFetched.body, pttBoard.board, now);
+      for (const e of prevIndex.entries) {
+        if (seenExtIds.has(e.externalId)) continue;
+        seenExtIds.add(e.externalId);
+        if (matchesFilter(e)) matching.push(e);
+      }
+    }
+  }
+
+  // Skip already-imported articles BEFORE fetching individual article pages (using json_each to avoid D1's 100-param limit).
+  const existingIds = new Set<string>();
+  if (matching.length > 0) {
+    const extIdsJson = JSON.stringify(matching.map((e) => e.externalId));
+    const { results: existingRows } = await db
+      .prepare(
+        `SELECT external_id FROM space_feed_items WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?))`,
+      )
+      .bind(feed.vault_id, extIdsJson)
+      .all<{ external_id: string }>();
+    for (const r of existingRows) existingIds.add(r.external_id);
+    if (existingIds.size > 0) {
+      await db
+        .prepare(
+          `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?))`,
+        )
+        .bind(now, feed.vault_id, JSON.stringify([...existingIds]))
+        .run();
+    }
+  }
+
+  const unimported = matching
+    .filter((e) => !existingIds.has(e.externalId))
+    .sort((a, b) => b.publishedAt - a.publishedAt)
+    .slice(0, maxArticlesPerPoll);
+
+  const fetchedItems = await mapWithConcurrency(
+    unimported,
+    PTT_ARTICLE_CONCURRENCY,
+    async (entry): Promise<{ item: ParsedFeedItem; platform: FeedPlatform } | null> => {
+      const artRes = await fetchFeedDocument(
+        entry.url,
+        fetcher,
+        { etag: null, lastModified: null },
+        { maxBytes: MAX_PTT_HTML_BYTES, onlyPttHost: true },
+      );
+      if (artRes.status === 'ok') {
+        const parsed = parsePttArticleHtml(artRes.body, entry.url, now);
+        if (parsed) {
+          const hasComments = parsed.comments.length > 0;
+          return {
+            platform: 'ptt' as const,
+            item: {
+              externalId: entry.externalId,
+              title: parsed.title || entry.title,
+              markdown: parsed.markdown,
+              url: parsed.url,
+              author: parsed.author || entry.author,
+              publishedAt: parsed.publishedAt || entry.publishedAt,
+              images: parsed.images,
+              pttBoard: pttBoard.board,
+              pttPushLabel: hasComments ? parsed.pushLabel : entry.pushLabel,
+              pttPushScore: hasComments ? parsed.netScore : entry.pushScore,
+              pttCommentCount: parsed.comments.length,
+            },
+          };
+        }
+      }
+      // Skip transient article fetch errors so the next poll can retry instead of permanently importing an empty stub.
+      return null;
+    },
+  );
+  const items = fetchedItems.filter((x): x is { item: ParsedFeedItem; platform: FeedPlatform } => x !== null);
+
+  const result = await ingestFeedItems(db, feed, items, now);
+  const lastErr = result.rejected > 0 ? `Could not save ${result.rejected} feed item(s); will retry` : null;
+
+  await db
+    .prepare(
+      `UPDATE space_feeds
+       SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = 0,
+           last_item_count = last_item_count + ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(now, nextPoll, lastErr, result.imported, now, feed.id)
+    .run();
+
+  const updated = (await db.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(feed.id).first<SpaceFeedRow>()) ?? {
+    ...feed,
+    last_polled_at: now,
+    next_poll_at: nextPoll,
+    last_error: lastErr,
+    error_streak: 0,
+    last_item_count: feed.last_item_count + result.imported,
+    updated_at: now,
+  };
+
+  return {
+    feed: updated,
+    imported: result.imported,
+    skipped: existingIds.size + result.skipped,
+  };
+}
+
+/** Fetches one RSS/Atom/JSON feed (or native PTT board), imports new posts into its Space, and updates poll metadata. */
 export async function syncSpaceFeed(
   db: Database,
   feed: SpaceFeedRow,
   fetcher: WebFetch,
   now: number,
-  opts: { ignoreConditional?: boolean; autoTitle?: boolean; allowDiscover?: boolean; explicitPlatform?: boolean } = {},
+  opts: {
+    ignoreConditional?: boolean;
+    autoTitle?: boolean;
+    allowDiscover?: boolean;
+    explicitPlatform?: boolean;
+    maxPttArticlesPerPoll?: number;
+  } = {},
 ): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number; duplicateUrl?: string }> {
   if (feed.kind !== 'rss' || !feed.url) {
     return { feed, imported: 0, skipped: 0 };
@@ -477,6 +748,11 @@ export async function syncSpaceFeed(
       imported: 0,
       skipped: 0,
     };
+  }
+
+  const pttBoard = parsePttBoardUrl(feed.url);
+  if (pttBoard) {
+    return syncPttBoardFeed(db, feed, pttBoard, fetcher, now, opts.maxPttArticlesPerPoll ?? MAX_PTT_ARTICLES_PER_POLL);
   }
 
   const fetched = await fetchFeedDocument(feed.url, fetcher, {
@@ -658,30 +934,26 @@ export async function pollDueSpaceFeeds(
     .bind(now, MAX_CRON_FEEDS_PER_TICK)
     .all<SpaceFeedRow>();
 
-  const settled = await Promise.allSettled(
-    results.map(async (row) => {
-      try {
-        return await syncSpaceFeed(env.DB, row, fetcher, now);
-      } catch (err) {
-        // Never leave a crashing feed stuck at the front of the cron queue.
-        const streak = row.error_streak + 1;
-        const nextPoll = now + backoffDelayMs(row.interval_minutes, streak);
-        const msg = (err instanceof Error ? err.message : 'Unexpected sync error').slice(0, MAX_ERROR_CHARS);
-        await env.DB.prepare(
-          `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = ?, updated_at = ? WHERE id = ?`,
-        )
-          .bind(now, nextPoll, msg, streak, now, row.id)
-          .run()
-          .catch(() => undefined);
-        return { feed: row, imported: 0, skipped: 0 };
-      }
-    }),
-  );
+  const settled = await mapWithConcurrency(results, CRON_FEED_CONCURRENCY, async (row) => {
+    try {
+      return await syncSpaceFeed(env.DB, row, fetcher, now, { maxPttArticlesPerPoll: MAX_PTT_ARTICLES_PER_CRON });
+    } catch (err) {
+      // Never leave a crashing feed stuck at the front of the cron queue.
+      const streak = row.error_streak + 1;
+      const nextPoll = now + backoffDelayMs(row.interval_minutes, streak);
+      const msg = (err instanceof Error ? err.message : 'Unexpected sync error').slice(0, MAX_ERROR_CHARS);
+      await env.DB.prepare(
+        `UPDATE space_feeds SET last_polled_at = ?, next_poll_at = ?, last_error = ?, error_streak = ?, updated_at = ? WHERE id = ?`,
+      )
+        .bind(now, nextPoll, msg, streak, now, row.id)
+        .run()
+        .catch(() => undefined);
+      return { feed: row, imported: 0, skipped: 0 };
+    }
+  });
 
   let imported = 0;
-  for (const s of settled) {
-    if (s.status === 'fulfilled') imported += s.value.imported;
-  }
+  for (const s of settled) imported += s.imported;
   return { polled: results.length, imported };
 }
 
@@ -875,8 +1147,31 @@ function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem;
 
   if (!title && !markdown && !images.length && !url) return null;
   const platform = isFeedPlatform(o.platform) ? o.platform : undefined;
+  const pttBoard = typeof o.pttBoard === 'string' ? normalizePttBoardName(o.pttBoard) ?? undefined : undefined;
+  const pttPushLabel =
+    typeof o.pttPushLabel === 'string' && o.pttPushLabel.trim() ? o.pttPushLabel.trim().slice(0, 12) : undefined;
+  const pttPushScore =
+    typeof o.pttPushScore === 'number' && Number.isFinite(o.pttPushScore)
+      ? Math.max(-999, Math.min(9999, Math.round(o.pttPushScore)))
+      : undefined;
+  const pttCommentCount =
+    typeof o.pttCommentCount === 'number' && Number.isFinite(o.pttCommentCount) && o.pttCommentCount >= 0
+      ? Math.min(100_000, Math.round(o.pttCommentCount))
+      : undefined;
   return {
-    item: { externalId, title, markdown, url, author, publishedAt, images },
+    item: {
+      externalId,
+      title,
+      markdown,
+      url,
+      author,
+      publishedAt,
+      images,
+      ...(pttBoard ? { pttBoard } : {}),
+      ...(pttPushLabel ? { pttPushLabel } : {}),
+      ...(pttPushScore !== undefined ? { pttPushScore } : {}),
+      ...(pttCommentCount !== undefined ? { pttCommentCount } : {}),
+    },
     platform,
   };
 }
@@ -979,8 +1274,163 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
   });
 }
 
-/** Session-authenticated Space feed management routes (owners and admins only). */
+/** Session-authenticated Space feed management routes (owners and admins only) + live PTT comments. */
 export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, now: () => number) {
+  const pttCommentsCache = new Map<string, { data: PttCommentsResponse; expiresAt: number }>();
+
+  async function loadAuthorizedPttCard(
+    db: Database,
+    userId: string,
+    cardId: string,
+    requireCloudAi: boolean,
+  ): Promise<
+    | { ok: true; cardId: string; vaultId: string; articleUrl: string; cardTitle: string }
+    | { ok: false; status: 400 | 403 | 404 | 409; error: string }
+  > {
+    if (!cardId || cardId.length > 128) {
+      return { ok: false, status: 400, error: 'Missing or invalid cardId' };
+    }
+    const row = await db
+      .prepare(
+        `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate
+         FROM cards c
+         JOIN vaults v ON v.id = c.vault_id
+         JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
+         WHERE c.id = ? AND c.deleted = 0`,
+      )
+      .bind(userId, cardId)
+      .first<{ id: string; vault_id: string; payload: string; encryption: string | null; cloud_translate: number }>();
+    if (!row) return { ok: false, status: 404, error: 'Card not found' };
+    if (row.encryption) return { ok: false, status: 409, error: 'PTT comments are not available for encrypted spaces' };
+    if (requireCloudAi && row.cloud_translate !== 1) {
+      return { ok: false, status: 403, error: 'Enable cloud AI for this space to summarize PTT comments' };
+    }
+    let payload: { title?: unknown; feed?: { url?: unknown } } | null = null;
+    try {
+      payload = JSON.parse(row.payload) as { title?: unknown; feed?: { url?: unknown } };
+    } catch {
+      payload = null;
+    }
+    const rawUrl = typeof payload?.feed?.url === 'string' ? payload.feed.url : '';
+    const parsedArticle = parsePttArticleUrl(rawUrl);
+    if (!parsedArticle) {
+      return { ok: false, status: 400, error: 'This entry is not a PTT article' };
+    }
+    return {
+      ok: true,
+      cardId: row.id,
+      vaultId: row.vault_id,
+      articleUrl: parsedArticle.canonicalUrl,
+      cardTitle: typeof payload?.title === 'string' ? payload.title : '',
+    };
+  }
+
+  async function fetchLivePttComments(
+    articleUrl: string,
+    at: number,
+    refresh: boolean,
+  ): Promise<{ ok: true; data: PttCommentsResponse } | { ok: false; status: 502; error: string }> {
+    if (!refresh) {
+      const hit = pttCommentsCache.get(articleUrl);
+      if (hit && hit.expiresAt > at) {
+        return { ok: true, data: { ...hit.data, cached: true } };
+      }
+    }
+    const fetched = await fetchFeedDocument(
+      articleUrl,
+      webFetch,
+      { etag: null, lastModified: null },
+      { maxBytes: MAX_PTT_HTML_BYTES, onlyPttHost: true },
+    );
+    if (fetched.status !== 'ok') {
+      return { ok: false, status: 502, error: fetched.status === 'error' ? fetched.message : 'Could not fetch PTT article' };
+    }
+    const parsed = parsePttArticleHtml(fetched.body, articleUrl, at);
+    if (!parsed) {
+      return { ok: false, status: 502, error: 'Could not parse PTT article comments' };
+    }
+    const data: PttCommentsResponse = {
+      board: parsed.board,
+      articleId: parsed.articleId,
+      url: parsed.url,
+      author: parsed.author,
+      authorId: parsed.authorId,
+      title: parsed.title,
+      publishedAt: parsed.publishedAt,
+      pushCount: parsed.pushCount,
+      booCount: parsed.booCount,
+      arrowCount: parsed.arrowCount,
+      netScore: parsed.netScore,
+      pushLabel: parsed.pushLabel,
+      comments: parsed.comments,
+      fetchedAt: at,
+      cached: false,
+    };
+    if (pttCommentsCache.has(articleUrl)) pttCommentsCache.delete(articleUrl);
+    if (pttCommentsCache.size >= PTT_COMMENTS_CACHE_MAX) {
+      const oldestKey = pttCommentsCache.keys().next().value;
+      if (oldestKey !== undefined) pttCommentsCache.delete(oldestKey);
+    }
+    pttCommentsCache.set(articleUrl, { data, expiresAt: at + PTT_COMMENTS_CACHE_TTL_MS });
+    return { ok: true, data };
+  }
+
+  app.get('/feeds/ptt/comments', async (c) => {
+    const userId = c.get('user').id;
+    const cardId = (c.req.query('cardId') ?? '').trim();
+    const refresh = c.req.query('refresh') === '1' || c.req.query('refresh') === 'true';
+
+    const auth = await loadAuthorizedPttCard(c.env.DB, userId, cardId, false);
+    if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+
+    const fetched = await fetchLivePttComments(auth.articleUrl, now(), refresh);
+    if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
+    return c.json<PttCommentsResponse>(fetched.data);
+  });
+
+  app.post('/feeds/ptt/comments/summarize', async (c) => {
+    const userId = c.get('user').id;
+    const body = await c.req
+      .json<{ cardId?: unknown; lang?: unknown; refresh?: unknown }>()
+      .catch(() => null);
+    if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
+
+    const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
+    const lang = typeof body.lang === 'string' ? body.lang.trim() : undefined;
+    const refresh = body.refresh === true;
+
+    const auth = await loadAuthorizedPttCard(c.env.DB, userId, cardId, true);
+    if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+    if (!c.env.AI) return c.json({ error: 'Cloud AI is not configured on this server' }, 501);
+
+    const at = now();
+    const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
+    if (currentUsage.remaining <= 0) {
+      return c.json(
+        { error: `Daily AI digest limit reached (${currentUsage.limit}/day)`, usage: currentUsage },
+        429,
+      );
+    }
+
+    const fetched = await fetchLivePttComments(auth.articleUrl, at, refresh);
+    if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
+
+    const summary = await summarizePttCommentsWithAi(c.env.DB, c.env.AI, userId, {
+      board: fetched.data.board,
+      title: fetched.data.title || auth.cardTitle,
+      pushCount: fetched.data.pushCount,
+      booCount: fetched.data.booCount,
+      arrowCount: fetched.data.arrowCount,
+      comments: fetched.data.comments,
+      lang,
+      at,
+    });
+    if (!summary.ok) {
+      return c.json({ error: summary.error, ...(summary.usage ? { usage: summary.usage } : {}) }, summary.status);
+    }
+    return c.json<PttCommentsSummaryResponse>(summary.data);
+  });
+
   app.get('/vaults/:vaultId/feeds', async (c) => {
     const vaultId = c.req.param('vaultId');
     const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, c.get('user').id);
@@ -1019,6 +1469,9 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         platform?: unknown;
         intervalMinutes?: unknown;
         syncNow?: unknown;
+        pttBoard?: unknown;
+        minPush?: unknown;
+        skipAnnouncements?: unknown;
       }>()
       .catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
@@ -1053,30 +1506,84 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       );
     }
 
-    const url = typeof body.url === 'string' ? body.url.trim() : '';
+    const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+    const rawPttBoard = typeof body.pttBoard === 'string' ? body.pttBoard.trim() : '';
+    const parsedFromUrl = rawUrl ? parsePttBoardUrl(rawUrl) : null;
+    let url = rawUrl;
+    let pttConfig: ParsedPttBoardUrl | null = null;
+
+    if (rawPttBoard || parsedFromUrl) {
+      const board = rawPttBoard ? normalizePttBoardName(rawPttBoard) : parsedFromUrl!.board;
+      if (!board) {
+        return c.json({ error: 'Enter a valid PTT board name (e.g. Gossiping, Stock, Soft_Job)' }, 400);
+      }
+      const minPush =
+        typeof body.minPush === 'number' && Number.isFinite(body.minPush)
+          ? Math.max(0, Math.min(100, Math.round(body.minPush)))
+          : parsedFromUrl?.minPush ?? 0;
+      const skipAnnouncements =
+        typeof body.skipAnnouncements === 'boolean'
+          ? body.skipAnnouncements
+          : parsedFromUrl?.skipAnnouncements ?? true;
+      const builtUrl = buildPttBoardUrl(board, { minPush, skipAnnouncements });
+      if (!builtUrl) {
+        return c.json({ error: 'Enter a valid PTT board name (e.g. Gossiping, Stock, Soft_Job)' }, 400);
+      }
+      url = builtUrl;
+      pttConfig = parsePttBoardUrl(url);
+    }
+
     if (!isPublicWebUrl(url)) {
       return c.json({ error: 'Enter a valid public http(s) feed URL' }, 400);
     }
-    const existingDup = await c.env.DB.prepare(
-      `SELECT id FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND url = ?`,
-    )
-      .bind(vaultId, url)
-      .first<{ id: string }>();
-    if (existingDup) {
-      return c.json({ error: 'That feed URL is already connected to this space' }, 409);
+
+    if (pttConfig) {
+      const { results: existingVaultFeeds } = await c.env.DB.prepare(
+        `SELECT url FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND url IS NOT NULL`,
+      )
+        .bind(vaultId)
+        .all<{ url: string }>();
+      const boardLower = pttConfig.board.toLowerCase();
+      if (existingVaultFeeds.some((r) => parsePttBoardUrl(r.url)?.board.toLowerCase() === boardLower)) {
+        return c.json({ error: `PTT board "${pttConfig.board}" is already connected to this space` }, 409);
+      }
+    } else {
+      const existingDup = await c.env.DB.prepare(
+        `SELECT id FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND url = ?`,
+      )
+        .bind(vaultId, url)
+        .first<{ id: string }>();
+      if (existingDup) {
+        return c.json({ error: 'That feed URL is already connected to this space' }, 409);
+      }
     }
 
-    const platform: FeedPlatform = isFeedPlatform(body.platform) ? body.platform : detectFeedPlatform(url, rawTitle);
+    const platform: FeedPlatform = pttConfig
+      ? 'ptt'
+      : isFeedPlatform(body.platform)
+        ? body.platform
+        : detectFeedPlatform(url, rawTitle);
     const intervalMinutes = clampInterval(body.intervalMinutes);
-    const fallbackTitle = rawTitle || new URL(url).hostname;
+    const defaultPttTitle = pttConfig
+      ? `PTT ${pttConfig.board}${pttConfig.minPush >= 100 ? ' (爆)' : pttConfig.minPush > 0 ? ` (≥${pttConfig.minPush}推)` : ''}`
+      : '';
+    const fallbackTitle = rawTitle || defaultPttTitle || new URL(url).hostname;
 
-    await c.env.DB.prepare(
-      `INSERT INTO space_feeds
-       (id, vault_id, user_id, kind, platform, url, title, token_hash, interval_minutes, next_poll_at, created_at, updated_at)
-       VALUES (?, ?, ?, 'rss', ?, ?, ?, NULL, ?, ?, ?, ?)`,
-    )
-      .bind(id, vaultId, userId, platform, url, fallbackTitle, intervalMinutes, at, at, at)
-      .run();
+    try {
+      await c.env.DB.prepare(
+        `INSERT INTO space_feeds
+         (id, vault_id, user_id, kind, platform, url, title, token_hash, interval_minutes, next_poll_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'rss', ?, ?, ?, NULL, ?, ?, ?, ?)`,
+      )
+        .bind(id, vaultId, userId, platform, url, fallbackTitle, intervalMinutes, at, at, at)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/UNIQUE constraint failed/i.test(msg)) {
+        return c.json({ error: 'That feed URL is already connected to this space' }, 409);
+      }
+      throw err;
+    }
 
     const created = (await c.env.DB.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(id).first<SpaceFeedRow>())!;
     if (body.syncNow === false) {

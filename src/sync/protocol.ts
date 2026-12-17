@@ -5,6 +5,7 @@ import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
 import type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
+import type { PttComment } from '../domain/pttParser';
 import type { AiAccess, CardRecord, FeedPlatform, Vault } from '../domain/types';
 
 export const PUSH_LIMIT = 40;
@@ -723,4 +724,30 @@ export interface FeedAskResponse {
   usage: FeedAiUsage;
 }
 
-export type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile };
+export interface PttCommentsResponse {
+  board: string;
+  articleId: string;
+  url: string;
+  author: string;
+  authorId: string;
+  title: string;
+  publishedAt: number;
+  pushCount: number;
+  booCount: number;
+  arrowCount: number;
+  netScore: number;
+  pushLabel: string;
+  comments: PttComment[];
+  fetchedAt: number;
+  cached: boolean;
+}
+
+export interface PttCommentsSummaryResponse {
+  summary: string;
+  highlights: string[];
+  contrarian: string;
+  commentCount: number;
+  usage: FeedAiUsage;
+}
+
+export type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile, PttComment };

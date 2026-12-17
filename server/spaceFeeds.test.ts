@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import type { CreateSpaceFeedResponse, PullResponse, SpaceFeedListResponse, SyncSpaceFeedResponse } from '../src/sync/protocol';
+import type {
+  CreateSpaceFeedResponse,
+  PttCommentsResponse,
+  PttCommentsSummaryResponse,
+  PullResponse,
+  SpaceFeedListResponse,
+  SyncSpaceFeedResponse,
+} from '../src/sync/protocol';
 import { pollDueSpaceFeeds, pruneExpiredFeedCards } from './spaceFeeds';
 import { setup } from './testHarness';
+import type { AiBinding } from './translate';
 import type { WebFetch } from './unfurl';
 
 const SAMPLE_JSON_FEED = (extra = false) =>
@@ -493,5 +501,257 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     const pulled2 = (await pull(ann.cookie, pulled1.next)) as PullResponse;
     const deletedIds = pulled2.records.filter((r) => r.deleted).map((r) => r.id);
     expect(deletedIds).toEqual([byExt.get('old-plain')!.id]);
+  });
+
+  it('subscribes to a native Taiwan PTT board, sends over18=1, filters by minPush/announcements, serves live cached comments & AI summary, and preserves PTT fields on push', async () => {
+    const requestedUrls: string[] = [];
+    const seenCookies: Record<string, string | null> = {};
+    let extraLiveComment = false;
+
+    const indexHtml = `
+      <div class="btn-group btn-group-paging">
+        <a class="btn wide" href="/bbs/Gossiping/index39000.html">&lsaquo; 上頁</a>
+      </div>
+      <div class="r-list-container action-bar-margin bbs-screen">
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f1">爆</span></div>
+          <div class="title"><a href="/bbs/Gossiping/M.1765872000.A.111.html">[問卦] 台灣半導體最新突破</a></div>
+          <div class="meta"><div class="author">opuser</div><div class="date">12/16</div></div>
+        </div>
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f2">5</span></div>
+          <div class="title"><a href="/bbs/Gossiping/M.1765872100.A.222.html">[問卦] 冷門廢文</a></div>
+          <div class="meta"><div class="author">quietuser</div><div class="date">12/16</div></div>
+        </div>
+        <div class="r-list-sep"></div>
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f1">爆</span></div>
+          <div class="title"><a href="/bbs/Gossiping/M.1765800000.A.999.html">[公告] 八卦板規</a></div>
+          <div class="meta"><div class="author">mod</div><div class="date">12/01</div></div>
+        </div>
+      </div>
+    `;
+
+    const prevIndexHtml = `
+      <div class="r-list-container action-bar-margin bbs-screen">
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f3">42</span></div>
+          <div class="title"><a href="/bbs/Gossiping/M.1765871000.A.333.html">[新聞] 昨日熱門新聞</a></div>
+          <div class="meta"><div class="author">newsbot</div><div class="date">12/16</div></div>
+        </div>
+      </div>
+    `;
+
+    const articleHtml = (id: string, title: string, extraComment = false) => `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">opuser (原PO)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Gossiping</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">${title}</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Wed Dec 16 12:00:00 2026</span></div>
+        這是正文內容 (${id})
+        https://i.imgur.com/pttimg1.jpg
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">alice</span><span class="f3 push-content">: 太神啦！</span><span class="push-ipdatetime"> 12/16 12:01</span></div>
+        <div class="push"><span class="f1 hl push-tag">噓 </span><span class="f3 hl push-userid">bob</span><span class="f3 push-content">: 還好吧</span><span class="push-ipdatetime"> 12/16 12:02</span></div>
+        <div class="push"><span class="f1 hl push-tag">→ </span><span class="f3 hl push-userid">opuser</span><span class="f3 push-content">: 補充說明一下</span><span class="push-ipdatetime"> 12/16 12:03</span></div>
+        ${extraComment ? '<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">carol</span><span class="f3 push-content">: 最新即時推文</span><span class="push-ipdatetime"> 12/16 12:05</span></div>' : ''}
+      </div>
+    `;
+
+    const webFetch: WebFetch = async (url, init) => {
+      requestedUrls.push(url);
+      const headers = new Headers(init.headers);
+      seenCookies[url] = headers.get('cookie');
+      if (url === 'https://www.ptt.cc/bbs/Gossiping/index.html') {
+        return new Response(indexHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      if (url === 'https://www.ptt.cc/bbs/Gossiping/index39000.html') {
+        return new Response(prevIndexHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      if (url === 'https://www.ptt.cc/bbs/Gossiping/M.1765872000.A.111.html') {
+        return new Response(articleHtml('111', '[問卦] 台灣半導體最新突破', extraLiveComment), {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === 'https://www.ptt.cc/bbs/Gossiping/M.1765871000.A.333.html') {
+        return new Response(articleHtml('333', '[新聞] 昨日熱門新聞', false), {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const ai: AiBinding = {
+      run: async () => ({
+        response: JSON.stringify({
+          summary: '鄉民普遍正面看好，原PO補充了更多細節。',
+          highlights: ['alice 稱讚太神啦', 'opuser 補充說明背景'],
+          contrarian: 'bob 認為反應過度、還好而已。',
+        }),
+      }),
+    };
+
+    const start = Date.parse('2026-12-16T12:10:00Z');
+    const { db, signIn, call, pull, advance } = setup({ startAt: start, webFetch, ai });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+    const carol = await signIn('carol');
+
+    // Create PTT Space with cloud AI disabled initially; add Bob as viewer.
+    const vRes = await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PTT 八卦' }) }, ann.cookie);
+    const pttSpace = (await vRes.json()) as { id: string };
+    await call(
+      `/api/vaults/${pttSpace.id}/members`,
+      { method: 'POST', body: JSON.stringify({ email: 'bob@example.com', role: 'viewer' }) },
+      ann.cookie,
+    );
+
+    // Subscribe to Gossiping with minPush=30 and skipAnnouncements=true.
+    const addRes = await call(
+      `/api/vaults/${pttSpace.id}/feeds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ kind: 'rss', pttBoard: 'Gossiping', minPush: 30, skipAnnouncements: true }),
+      },
+      ann.cookie,
+    );
+    expect(addRes.status).toBe(201);
+    const added = (await addRes.json()) as CreateSpaceFeedResponse;
+    expect(added.feed.platform).toBe('ptt');
+    expect(added.feed.title).toBe('PTT Gossiping (≥30推)');
+    expect(added.feed.url).toBe('https://www.ptt.cc/bbs/Gossiping/index.html#minPush=30');
+    // Imports the `爆` post from index.html + the `42` post from prevPageUrl (skips `5` post & `[公告]`).
+    expect(added.imported).toBe(2);
+    expect(seenCookies['https://www.ptt.cc/bbs/Gossiping/index.html']).toBe('over18=1');
+    expect(seenCookies['https://www.ptt.cc/bbs/Gossiping/M.1765872000.A.111.html']).toBe('over18=1');
+
+    // Duplicate board (case-insensitive) returns 409.
+    const dupBoard = await call(
+      `/api/vaults/${pttSpace.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', pttBoard: 'gossiping', minPush: 10 }) },
+      ann.cookie,
+    );
+    expect(dupBoard.status).toBe(409);
+
+    // Manual re-sync skips already-imported articles WITHOUT re-fetching their article HTML!
+    const countBeforeResync = requestedUrls.length;
+    const resync = await call(`/api/vaults/${pttSpace.id}/feeds/${added.feed.id}/sync`, { method: 'POST' }, ann.cookie);
+    expect(resync.status).toBe(200);
+    expect((await resync.json()) as SyncSpaceFeedResponse).toMatchObject({ imported: 0, skipped: 2 });
+    const urlsDuringResync = requestedUrls.slice(countBeforeResync);
+    expect(urlsDuringResync.every((u) => !u.includes('/M.'))).toBe(true);
+
+    // Verify synced card metadata.
+    const pulled = (await pull(ann.cookie, 0)) as PullResponse;
+    const pttCards = pulled.records.filter((r) => r.vault_id === pttSpace.id && !r.deleted);
+    expect(pttCards).toHaveLength(2);
+    const hotCard = pttCards.find((r) => r.payload.includes('M.1765872000.A.111'))!;
+    const hotPayload = JSON.parse(hotCard.payload) as {
+      feed?: { platform: string; pttBoard?: string; pttPushLabel?: string; pttCommentCount?: number; images?: string[] };
+    };
+    expect(hotPayload.feed).toMatchObject({
+      platform: 'ptt',
+      pttBoard: 'Gossiping',
+      pttCommentCount: 3,
+      images: ['https://i.imgur.com/pttimg1.jpg'],
+    });
+
+    // Live comments endpoint: viewer Bob is authorized, non-member Carol gets 404.
+    const carolDenied = await call(`/api/feeds/ptt/comments?cardId=${hotCard.id}`, {}, carol.cookie);
+    expect(carolDenied.status).toBe(404);
+
+    const c1Res = await call(`/api/feeds/ptt/comments?cardId=${hotCard.id}`, {}, bob.cookie);
+    expect(c1Res.status).toBe(200);
+    const c1 = (await c1Res.json()) as PttCommentsResponse;
+    expect(c1.cached).toBe(false);
+    expect(c1.board).toBe('Gossiping');
+    expect(c1.authorId).toBe('opuser');
+    expect(c1.pushCount).toBe(1);
+    expect(c1.booCount).toBe(1);
+    expect(c1.arrowCount).toBe(1);
+    expect(c1.comments).toHaveLength(3);
+
+    // 2nd call within 15s returns cached result; refresh=1 fetches live new comment.
+    extraLiveComment = true;
+    const c2 = (await (await call(`/api/feeds/ptt/comments?cardId=${hotCard.id}`, {}, bob.cookie)).json()) as PttCommentsResponse;
+    expect(c2.cached).toBe(true);
+    expect(c2.comments).toHaveLength(3);
+
+    const c3 = (await (await call(`/api/feeds/ptt/comments?cardId=${hotCard.id}&refresh=1`, {}, bob.cookie)).json()) as PttCommentsResponse;
+    expect(c3.cached).toBe(false);
+    expect(c3.comments).toHaveLength(4);
+    expect(c3.comments[3].userId).toBe('carol');
+
+    // Non-PTT card returns 400.
+    await db
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999, ?)`)
+      .bind('non-ptt-card', pttSpace.id, start, JSON.stringify({ type: 'note', title: 'Hi', content: { type: 'doc', content: [] }, tags: [], createdAt: start }))
+      .run();
+    const nonPtt = await call(`/api/feeds/ptt/comments?cardId=non-ptt-card`, {}, ann.cookie);
+    expect(nonPtt.status).toBe(400);
+
+    // AI comment summary requires cloud_translate = 1.
+    await db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(pttSpace.id).run();
+    const sumBlocked = await call(
+      '/api/feeds/ptt/comments/summarize',
+      { method: 'POST', body: JSON.stringify({ cardId: hotCard.id }) },
+      ann.cookie,
+    );
+    expect(sumBlocked.status).toBe(403);
+
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(pttSpace.id).run();
+    advance(20_000);
+    const sumRes = await call(
+      '/api/feeds/ptt/comments/summarize',
+      { method: 'POST', body: JSON.stringify({ cardId: hotCard.id, lang: 'zh-Hant' }) },
+      ann.cookie,
+    );
+    expect(sumRes.status).toBe(200);
+    const sumData = (await sumRes.json()) as PttCommentsSummaryResponse;
+    expect(sumData.summary).toContain('鄉民');
+    expect(sumData.highlights).toHaveLength(2);
+    expect(sumData.contrarian).toContain('bob');
+    expect(sumData.commentCount).toBe(4);
+    expect(sumData.usage.used).toBe(1);
+
+    // Push bridge preserves PTT fields for future PyPtt real-time bridge compatibility.
+    const pushBridgeRes = await call(
+      `/api/vaults/${pttSpace.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PyPtt Real-time' }) },
+      ann.cookie,
+    );
+    const bridge = (await pushBridgeRes.json()) as CreateSpaceFeedResponse;
+    const pttPush = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:Stock:M.1765879999.A.ABC',
+            platform: 'ptt',
+            title: '[情報] 即時盤中快訊',
+            text: '來自 PyPtt WebSocket',
+            url: 'https://www.ptt.cc/bbs/Stock/M.1765879999.A.ABC.html',
+            pttBoard: 'Stock',
+            pttPushLabel: '爆',
+            pttPushScore: 100,
+            pttCommentCount: 152,
+          },
+        ],
+      }),
+    });
+    expect(pttPush.status).toBe(200);
+    const pulledPush = (await pull(ann.cookie, pulled.next)) as PullResponse;
+    const pushedCard = pulledPush.records.find((r) => r.payload.includes('M.1765879999.A.ABC'))!;
+    expect(JSON.parse(pushedCard.payload).feed).toMatchObject({
+      platform: 'ptt',
+      pttBoard: 'Stock',
+      pttPushLabel: '爆',
+      pttPushScore: 100,
+      pttCommentCount: 152,
+    });
   });
 });

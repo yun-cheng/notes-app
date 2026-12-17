@@ -98,6 +98,7 @@ public enum BigEmoji {
               !card.isService,
               !card.isStack,
               card.forwardedFrom == nil,
+              card.feed == nil,
               card.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               card.morePages.isEmpty else {
             return nil

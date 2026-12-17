@@ -130,6 +130,9 @@ struct BubbleView: View {
                         inlineMedia(media: media, facts: facts, style: photoStyle)
                         attachments(voices: voices, files: files)
                     }
+                    if page == 0 && card.feed?.isPttArticle == true {
+                        PttBubbleCommentsToggle(card: card)
+                    }
                     BubbleTags(card: card)
                     BubbleMeta(card: card, page: page, pages: pages.count, fold: fold, translateMark: translateMarkView)
                 }
@@ -389,12 +392,13 @@ private struct BubbleHeader: View {
     }
 
     private var hasAny: Bool {
-        showSender || card.forwardedFrom != nil || card.replyTo != nil
+        showSender || card.feed != nil || card.forwardedFrom != nil || card.replyTo != nil
     }
 
     @ViewBuilder
     private var rows: some View {
         if showSender, let author = card.author { SenderHeaderView(author: author) }
+        if let feed = card.feed { FeedSourceHeaderView(feed: feed) }
         if let fwd = card.forwardedFrom { ForwardedHeaderView(from: fwd) }
         if let reply = card.replyTo {
             if let maxW = replyMaxWidth {

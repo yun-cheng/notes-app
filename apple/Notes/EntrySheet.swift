@@ -147,6 +147,7 @@ struct EntrySheet: View {
                             .font(.callout).foregroundStyle(Theme.muted)
                     }
                     if card.template { TemplateNote(card: card) }
+                    if let feed = card.feed { FeedSourceHeaderView(feed: feed) }
                     if showTitle {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             if isTodo { TodoCheck(card: card).scaleEffect(1.25) }
@@ -184,6 +185,7 @@ struct EntrySheet: View {
                     }
                     FlowLayout(spacing: 6) { Reactions(card: card, large: true) }
                     if card.isStack && page == 0 { StackList(stack: card) }
+                    if card.feed?.isPttArticle == true && page == 0 { PttCommentsView(card: card) }
                     CommentsSection(card: card)
                     Backlinks(card: card)
                 }

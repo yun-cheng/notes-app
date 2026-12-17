@@ -859,6 +859,9 @@ struct VaultDetail: View {
                             placeChoiceRow(vault)
                         }
                     }
+                    if !vault.isWithheld, vault.isAdmin {
+                        PttFeedSourcesSection(vault: vault)
+                    }
                     if !vault.isWithheld, vault.chat?.telegram != nil {
                         TelegramSpaceSection(vault: vault)
                     }

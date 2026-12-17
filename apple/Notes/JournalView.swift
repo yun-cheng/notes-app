@@ -1058,7 +1058,7 @@ struct JournalView: View {
                 highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,
                 picking: isPicking, selection: selection, stopPicking: stopPicking
             )
-        } else if let big = BigEmoji.of(card), Translations.shared.savedOf(card.id)?.shown != true {
+        } else if card.feed == nil, let big = BigEmoji.of(card), Translations.shared.savedOf(card.id)?.shown != true {
             BigEmojiBubbleView(
                 card: card, match: big, mine: mine, grouped: grouped, hideSender: hideSender,
                 highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,

@@ -23,6 +23,7 @@ import {
   type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
+import { formatFeedHeader } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { extractPttTitleTag } from '../domain/pttParser';
@@ -882,11 +883,14 @@ export default function FeedNewsroom({
             aria-expanded={expandedPttComments.has(card.id)}
             onClick={() => toggleSet(setExpandedPttComments, card.id)}
           >
-            {expandedPttComments.has(card.id)
-              ? '收起推文'
-              : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
-                ? `💬 推文 (${card.feed.pttCommentCount})`
-                : '💬 推文'}
+            <Icon name="comment" size={13} />
+            <span>
+              {expandedPttComments.has(card.id)
+                ? 'Hide comments'
+                : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
+                  ? `${card.feed.pttCommentCount}`
+                  : 'Comments'}
+            </span>
           </button>
         )}
         <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
@@ -909,18 +913,29 @@ export default function FeedNewsroom({
 
   const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
     const { card, ai } = item;
-    const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
     const excerpt = plainText(card.content).slice(0, isRelated ? 180 : 320);
+    const header = card.feed ? formatFeedHeader(card.feed) : null;
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
 
     return (
       <div className={isRelated ? 'newsroom-related__item' : 'newsroom-card__inner'}>
         <div className="newsroom-card__meta">
-          <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
-          {platform === 'ptt' && card.feed?.pttBoard && <span className="ptt-board-pill">{card.feed.pttBoard}</span>}
-          {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
-          {author && <span className="newsroom-card__author">{author}</span>}
+          {header && (
+            <span className="bubble__feed-trail">
+              <span className="bubble__feed-author" title={header.primaryTitle}>
+                {header.primary}
+              </span>
+              {header.destination && (
+                <>
+                  <span className="bubble__feed-sep" aria-hidden="true">
+                    ›
+                  </span>
+                  <span className="bubble__feed-source">{header.destination}</span>
+                </>
+              )}
+            </span>
+          )}
           <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
           {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
           {onHideMuted && (
@@ -950,7 +965,9 @@ export default function FeedNewsroom({
           </h3>
         )}
         {excerpt && (!ai?.summary || excerpt.toLowerCase() !== ai.summary.toLowerCase()) && (
-          <p className="newsroom-card__excerpt">{excerpt}</p>
+          <p className="newsroom-card__excerpt" onClick={() => { if (!String(window.getSelection() ?? '')) handleOpenCard(card); }}>
+            {excerpt}
+          </p>
         )}
 
         {!isRelated && (

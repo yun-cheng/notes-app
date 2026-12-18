@@ -426,6 +426,19 @@ export function formatPttPushLabel(netScore: number): string {
   return '';
 }
 
+const LEADING_IPV4 = String.raw`\d{1,3}(?:\.\d{1,3}){3}`;
+const LEADING_IPV6_FULL = String.raw`[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){7}`;
+const LEADING_IPV6_COMP = String.raw`(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:(?:[0-9a-f]{1,4}:)*(?:${LEADING_IPV4}|[0-9a-f]{1,4}))?`;
+const LEADING_IP_RE = new RegExp(`^(?:${LEADING_IPV4}|${LEADING_IPV6_FULL}|${LEADING_IPV6_COMP})(?:\\s+|$)`, 'i');
+
+/** Strips useless IPv4/IPv6 prefixes from PTT comment `push-ipdatetime` values, leaving clean date/time (e.g. `12/18 14:20`). */
+export function cleanPttCommentTime(raw: string | undefined | null): string {
+  const normalized = (raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!normalized) return '';
+  // Remove leading IPv4 (`114.32.12.5`) or IPv6 (`2001:b011:3800::1`, `::ffff:114.32.12.5`) tokens often prepended by www.ptt.cc.
+  return normalized.replace(LEADING_IP_RE, '').trim();
+}
+
 /** Extracts bare PTT user ID from `askaleroux (Falcon)` -> `askaleroux`. */
 export function extractPttAuthorId(author: string | undefined | null): string {
   if (!author) return '';
@@ -678,7 +691,7 @@ export function parsePttArticleHtml(
         const rawTag = tagMatch ? stripTags(tagMatch[1]).trim() : '';
         const tag: PttCommentTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
         const rawContent = contentMatch ? stripTags(contentMatch[1]).replace(/^\s*:\s?/, '').trim() : '';
-        const time = timeMatch ? stripTags(timeMatch[1]).replace(/\s+/g, ' ').trim() : '';
+        const time = timeMatch ? cleanPttCommentTime(stripTags(timeMatch[1])) : '';
         if (tag === '推') pushCount++;
         else if (tag === '噓') booCount++;
         else arrowCount++;

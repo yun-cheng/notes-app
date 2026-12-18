@@ -101,7 +101,17 @@ export function EntrySheet() {
   else if (card.deleted) body = <Empty>This is in the Trash.</Empty>;
   else if (!entry) body = <Empty>That isn't a note or a todo.</Empty>;
   else if (entry.viewOnce) body = <Empty>View-once entries can only be opened once in the chat stream.</Empty>;
-  else body = <EntryDetail key={entry.id} card={entry} fresh={!!state?.fresh} edit={!!state?.edit} comments={!!state?.comments} onClose={close} />;
+  else body = (
+    <EntryDetail
+      key={entry.id}
+      card={entry}
+      fresh={!!state?.fresh}
+      edit={!!state?.edit}
+      comments={!!state?.comments}
+      feedComments={!!state?.feedComments}
+      onClose={close}
+    />
+  );
 
   return (
     <div className="dialog-backdrop" {...backdrop}>
@@ -122,7 +132,21 @@ export function EntrySheet() {
   );
 }
 
-function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard | TodoCard; fresh: boolean; edit: boolean; comments: boolean; onClose: () => void }) {
+function EntryDetail({
+  card,
+  fresh,
+  edit,
+  comments,
+  feedComments,
+  onClose,
+}: {
+  card: NoteCard | TodoCard;
+  fresh: boolean;
+  edit: boolean;
+  comments: boolean;
+  feedComments: boolean;
+  onClose: () => void;
+}) {
   const { repo, vaults, keyring } = useCards();
   const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const scheduleExisting = useScheduleExistingEntry();
@@ -197,7 +221,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       {card.template && <TemplateNote card={card} />}
       {card.feed && (
         <div className="note-sheet__feed">
-          <FeedSourceHead card={card} />
+          <FeedSourceHead card={card} alwaysShowSource />
           <FeedMedia card={card} />
         </div>
       )}
@@ -304,7 +328,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       {isPttArticleCard(card) && !onLaterPage && !card.deleted && card.seq > 0 && (
         <>
           <PttSeriesNav card={card} />
-          <PttComments card={card} defaultCollapsed={comments} />
+          <PttComments card={card} defaultCollapsed={comments && !feedComments} scrollIntoView={feedComments} />
         </>
       )}
       <Comments card={card} focus={comments} />

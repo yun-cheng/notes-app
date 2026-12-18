@@ -235,6 +235,8 @@ export interface SheetState {
   edit?: boolean;
   /** Opened from a bubble's comment button or count, so it starts at its comments, with the box focused. */
   comments?: boolean;
+  /** Opened from a feed card's source-comments button in the bottom bar, scrolling directly to its comments section. */
+  feedComments?: boolean;
 }
 
 /** Keeps the page under an open sheet when one sheet links to another. */

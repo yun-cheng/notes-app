@@ -75,6 +75,7 @@ struct BubbleView: View {
         }
     }
 
+    @ViewBuilder
     private var standardBubbleBody: some View {
         let pages = BubbleMemo.value(model, card, "pages") { [card.content] + card.turnPages }
         let shown = min(page, pages.count - 1)

@@ -13,30 +13,90 @@ import { parseFilter } from '../domain/stream';
  * own; one that goes somewhere else leaves the marked entry behind it, passed over on the way back.
  */
 const MARK = 'overlay';
-const stack: { close: () => void }[] = [];
+const stack: { close: () => void; path: string | null }[] = [];
 let navigateTo: NavigateFunction | null = null;
 /** Where to go, in the page's own entry's place, once back from the marked one. */
 let thenReplace: { to: string; state: unknown } | null = null;
 /** True while `useBackToClose` is popping its own marked entry after a non-Back close, so that POP never closes a newly opened overlay. */
 let unwinding = false;
+let settleScheduled = false;
+let pendingAfterClose: (() => void)[] = [];
+let waitingPopstate = false;
 
 /** Whether a step in the history is only something opened over the page, not a step to anywhere. */
 export const marked = (location: Pick<Location, 'state'>) => !!(location.state as Record<string, unknown> | null)?.[MARK];
 const markedNow = () => !!(window.history.state as { usr?: Record<string, unknown> } | null)?.usr?.[MARK];
+const currentPath = () => window.location.pathname;
+const matchesHere = (entry: { path: string | null }, path = currentPath()) => entry.path === null || entry.path === path;
+const hasStackHere = () => {
+  const path = currentPath();
+  return stack.some((e) => matchesHere(e, path));
+};
 const here = () => window.location.pathname + window.location.search + window.location.hash;
 const usr = () => ((window.history.state as { usr?: Record<string, unknown> } | null)?.usr ?? {}) as Record<string, unknown>;
+
+function popHere() {
+  const path = currentPath();
+  for (let i = stack.length - 1; i >= 0; i--) {
+    if (matchesHere(stack[i], path)) return stack.splice(i, 1)[0];
+  }
+  return undefined;
+}
+
+function flushAfterClose() {
+  if (waitingPopstate) {
+    window.removeEventListener('popstate', onAfterClosePop);
+    waitingPopstate = false;
+  }
+  const callbacks = pendingAfterClose;
+  pendingAfterClose = [];
+  for (const go of callbacks) go();
+}
+
+function onAfterClosePop() {
+  if (markedNow()) return;
+  window.removeEventListener('popstate', onAfterClosePop);
+  waitingPopstate = false;
+  setTimeout(flushAfterClose, 0);
+}
+
+/** Coalesces overlay cleanups from the same commit so we unwind at most once and never flush early. */
+function scheduleSettle() {
+  if (settleScheduled) return;
+  settleScheduled = true;
+  setTimeout(() => {
+    settleScheduled = false;
+    if (!hasStackHere() && markedNow()) {
+      if (!unwinding) {
+        unwinding = true;
+        void navigateTo?.(-1);
+      }
+    } else if (pendingAfterClose.length) {
+      flushAfterClose();
+    }
+  }, 0);
+}
 
 function mark() {
   if (!markedNow()) void navigateTo?.(here(), { state: { ...usr(), [MARK]: true } });
 }
 
+/** Closes every `useBackToClose` overlay registered on the current route (plus global overlays) so a route sheet can close cleanly. */
+export function dismissOverlaysHere() {
+  const path = currentPath();
+  for (const entry of [...stack]) {
+    if (matchesHere(entry, path)) entry.close();
+  }
+}
+
 /** While `active`, back calls `close` before anything else that's open under it. */
-export function useBackToClose(close: () => void, active = true) {
+export function useBackToClose(close: () => void, active = true, options?: { global?: boolean }) {
   const latest = useRef(close);
   latest.current = close;
+  const global = !!options?.global;
   useEffect(() => {
     if (!active) return;
-    const entry = { close: () => latest.current() };
+    const entry = { close: () => latest.current(), path: global ? null : currentPath() };
     stack.push(entry);
     mark();
     return () => {
@@ -45,32 +105,37 @@ export function useBackToClose(close: () => void, active = true) {
       if (at < 0) return;
       stack.splice(at, 1);
       // Closed another way: the marked entry goes, unless the close went somewhere (seen after it, so wait a turn).
-      if (!stack.length)
-        setTimeout(() => {
-          if (!stack.length && markedNow()) {
-            unwinding = true;
-            void navigateTo?.(-1);
-          }
-        }, 0);
+      scheduleSettle();
     };
-  }, [active]);
+  }, [active, global]);
 }
 
 /**
  * Runs `go`, a step to another page from a menu or sheet just closed, once its marked entry is off and the page's
  * own is back: the step then comes right after the page's, and back from it returns there. Going at once leaves the
  * marked entry between them, which back passes over only as far as the page's own entry allows.
+ * Returns a cancel function so unmounting callers never run stale navigations later.
  */
-export function afterClosing(go: () => void) {
-  if (!markedNow()) return go();
+export function afterClosing(go: () => void): () => void {
+  if (!markedNow() && !pendingAfterClose.length) {
+    go();
+    return () => {};
+  }
   // The browser's back off the marked entry lands after the step is asked for, so it waits for that landing, and a
   // turn more for the router to have read it.
-  const landed = () => {
-    if (markedNow()) return;
-    window.removeEventListener('popstate', landed);
-    setTimeout(go, 0);
+  pendingAfterClose.push(go);
+  if (markedNow() && !waitingPopstate) {
+    waitingPopstate = true;
+    window.addEventListener('popstate', onAfterClosePop);
+  }
+  return () => {
+    const at = pendingAfterClose.indexOf(go);
+    if (at >= 0) pendingAfterClose.splice(at, 1);
+    if (!pendingAfterClose.length && waitingPopstate) {
+      window.removeEventListener('popstate', onAfterClosePop);
+      waitingPopstate = false;
+    }
   };
-  window.addEventListener('popstate', landed);
 }
 
 /** Whether a phone's first page is one that goes back to the list of spaces: any page of the app but the list. */
@@ -117,19 +182,19 @@ export function BackStack() {
         void navigate(next.to, { replace: true, state: next.state });
       } else if (unwinding && !on) {
         unwinding = false;
-        if (stack.length) mark();
-      } else if (!on && stack.length) {
+        if (hasStackHere()) mark();
+      } else if (!on && hasStackHere()) {
         // Back, with something open: it closes, and the next one under it, if any, gets its entry back.
-        stack.pop()?.close();
-        if (stack.length) mark();
-      } else if (on && !stack.length) {
+        popHere()?.close();
+        if (hasStackHere()) mark();
+      } else if (on && !hasStackHere()) {
         // A marked entry left behind by a pick that went somewhere: passed over.
         void navigate(-1);
       }
     } else {
       unwinding = false;
       if (type === 'REPLACE' && marked(was) && !on) {
-        if (stack.length) mark();
+        if (hasStackHere()) mark();
         else {
           // A pick in place (a filter) from a menu or sheet: it takes the page's own entry's place.
           thenReplace = { to: location.pathname + location.search + location.hash, state: location.state };

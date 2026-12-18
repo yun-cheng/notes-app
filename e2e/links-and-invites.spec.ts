@@ -56,9 +56,16 @@ test('invite links for shared spaces and Copy direct link to an entry', async ({
     expect(copiedEntryUrl).toContain('/journal/');
 
     await demoPage.goto(copiedEntryUrl);
-    await expect(demoPage.getByRole('dialog')).toBeVisible({ timeout: 10_000 });
-    await expect(demoPage.getByRole('dialog')).toContainText(noteText);
-    await expect(demoPage.getByRole('button', { name: 'Copy link' })).toBeVisible();
+    const sheet = demoPage.getByRole('dialog');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    await expect(sheet).toContainText(noteText);
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await expect(sheet.getByRole('menuitem', { name: 'Copy link' })).toBeVisible();
+    await demoPage.keyboard.press('Escape');
+    await expect(sheet.getByRole('menuitem', { name: 'Copy link' })).toBeHidden();
+    await expect
+      .poll(() => demoPage.evaluate(() => !(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay))
+      .toBe(true);
 
     // 3. Demo opens Space settings → People and creates a 1-person invite link.
     await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}`);

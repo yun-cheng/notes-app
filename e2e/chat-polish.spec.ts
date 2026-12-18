@@ -56,7 +56,9 @@ test('chat-room polish: Mark as unread, Unread divider, Reply to selection, and 
     ]);
     await expect(demoPage.locator('.boot')).toHaveCount(0);
     await expect(samPage.locator('.boot')).toHaveCount(0);
-    await expect(demoPage.getByRole('button', { name: 'Sync: Synced' })).toBeVisible({ timeout: 15_000 });
+    // Wait until initial pull finishes so background sync batches don't re-sort the sidebar mid-context-menu.
+    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
+    await expect(samPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 20_000 });
 
     // 2. Mark as unread + Mark as read via sidebar space context menu on the personal dest space.
     const destRow = demoPage.locator('.nav-chat', { hasText: destName }).first();

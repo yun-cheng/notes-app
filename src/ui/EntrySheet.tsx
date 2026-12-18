@@ -34,6 +34,7 @@ import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
 import { usePopover } from './usePopover';
+import { afterClosing, dismissOverlaysHere } from './backStack';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
@@ -49,9 +50,26 @@ export function EntrySheet() {
   const lockedIn = id ? index.lockedCards.get(id) : undefined;
   const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
 
+  const closingRef = useRef(false);
+  const cancelCloseRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    closingRef.current = false;
+    return () => {
+      cancelCloseRef.current?.();
+      cancelCloseRef.current = null;
+    };
+  }, [id]);
   const close = () => {
-    if (state?.background) void navigate(-1);
-    else void navigate('/journal', { replace: true });
+    if (closingRef.current) return;
+    closingRef.current = true;
+    // Dismiss any still-open popover or dialog on this route (e.g. keyboard Done/Discard or hidden-vault auto-lock)
+    // so its overlay entry unwinds before popping the sheet route itself.
+    dismissOverlaysHere();
+    cancelCloseRef.current = afterClosing(() => {
+      cancelCloseRef.current = null;
+      if (state?.background) void navigate(-1);
+      else void navigate('/journal', { replace: true });
+    });
   };
   const closeRef = useRef(close);
   closeRef.current = close;
@@ -612,14 +630,14 @@ function EntryOverflowMenu({
             void writeClipboard(entryLink(card.id)).then((ok) => toast(ok ? 'Copied link to entry' : "Couldn't copy here."));
           },
         })}
-        {canScheduleLater && item({ icon: 'clock', label: 'Schedule for later', onSelect: onSchedule })}
+        {canScheduleLater && item({ icon: 'clock', label: 'Schedule for later', onSelect: () => afterClosing(onSchedule) })}
         {item({
           icon: 'history',
           label: 'Version history',
           title: 'See every version',
-          onSelect: () => void navigate(`/card/${card.id}/history`),
+          onSelect: () => afterClosing(() => void navigate(`/card/${card.id}/history`)),
         })}
-        {can.share && item({ icon: 'share', label: 'Share', onSelect: onShare })}
+        {can.share && item({ icon: 'share', label: 'Share', onSelect: () => afterClosing(onShare) })}
       </div>
       {can.manage && (
         <div className="style-menu__group">
@@ -636,8 +654,8 @@ function EntryOverflowMenu({
             label: 'Move to Trash',
             danger: true,
             onSelect: () => {
-              remove(card, null);
               onCloseWithoutSaving();
+              remove(card, null);
             },
           })}
         </div>

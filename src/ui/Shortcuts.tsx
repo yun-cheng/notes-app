@@ -86,7 +86,7 @@ const GROUPS: { title: string; keys: [string, string][] }[] = [
 export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(onClose);
-  useBackToClose(onClose);
+  useBackToClose(onClose, true, { global: true });
   useDialogFocus(dialogRef);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

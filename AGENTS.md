@@ -35,11 +35,13 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
   over all of it against common UI and UX practice (platform menus and sheets, filter chips as Gmail or GitHub have
   them, and the like): naming, states, sizes and alignment, order, what each control shows, keyboard and back, phone
   and computer. Fix what's found, and say what was found beyond what was named.
-- **Work on `main`.** No feature branches unless asked, online agents included (the owner's decision, 2026-12-11).
-  Several agents work at once, each on its own platform: web (`src/`, `server/`), Apple (`apple/`), Android
-  (`android/`). Keep to your platform's folder; before every push run `git pull --rebase` and resolve any clash in the
-  shared files (PARITY.md, README.md, PLAN.md, AGENTS.md) by keeping both sides, each platform's cells its own. A push
-  to `main` releases: the web deploys, and `apple/` or `android/` changes publish a Mac or Android release.
+- **Work in isolated PR branches, never push directly to `main`** (the owner's decision, 2026-12-18, superseding the
+  2026-12-11 direct-to-`main` rule). Several agents work in parallel in separate git worktrees:
+  - Always branch from latest `origin/main` (`git fetch origin`) in your own worktree/branch. Never edit sibling
+    worktrees, never run `git checkout main`, and never kill existing dev servers on ports `8788` or `5191`.
+  - Resolve any merge clashes in shared files (`PARITY.md`, `README.md`, `PLAN.md`, `AGENTS.md`) by keeping both sides.
+  - Once local checks and the 4-gate review pass, push your PR branch explicitly (`git push -u origin HEAD:refs/heads/<branch>`),
+    open a PR against `main`, and watch all CI checks until green.
 - **Finish every task unasked:** small commits, one idea each, each one typechecking, passing its tests and building.
   Update README.md and PLAN.md in the same commit as what they describe, and PARITY.md with every feature or behavior
   change, web or native (a web change rewrites its row; a native change updates that app's cell). Fold a fix to an
@@ -47,9 +49,10 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
 - **Co-author trailer:** commits made by Antigravity / Gemini end with
   `Co-Authored-By: Gemini <200291788+gemini-code-assist@users.noreply.github.com>` so GitHub lists Google's Gemini user
   account in the Contributors sidebar.
-- **Never push, deploy, apply remote migrations or change Google or Cloudflare settings until the user says so.** A
-  push to `main` deploys (Cloudflare Workers Builds) and applies new D1 migrations. "Push" covers only the commits that
-  exist when it's said, never later ones, not even a fix for what was just pushed.
+- **Never merge to `main`, push directly to `main`, deploy, apply remote migrations, or change Google or Cloudflare
+  settings until the user says so.** Merging or pushing to `main` automatically deploys the web app (GitHub Actions /
+  Cloudflare) and publishes Mac/Android releases when `apple/` or `android/` changed. Opening and updating a PR branch
+  for CI verification is encouraged; merging requires the owner's explicit go-ahead.
 - **Verify before claiming.** Before saying what's done or missing, read the web code, the native code and the
   PARITY.md rows together, and try it. A ✅ marked C (checked in code) isn't proof; correct a row found wrong. Mark T
   only once tried.
@@ -79,12 +82,11 @@ not depend on the owner manually clicking through four clients:
      `e2e/layoutInvariants.ts`, plus Compose / `NotesTests` coverage whenever native platforms are touched, respecting
      **Web first**) asserting zero console/page/HTTP errors, zero horizontal overflow, no overlapping header actions,
      and persistence across reloads.
-3. **Visual check before asking to push/release:** For UI changes, capture targeted Light and Dark screenshots/videos
-   locally (Playwright/simulator/emulator) or via `screenshots.yml` on a PR branch when using PRs, and have an agent
-   inspect the rendered output—fixing clipping, contrast, truncation, and parity flaws—before asking the owner to push
-   or merge.
-4. **Multi-pass code review, adversarial second pass, and CI verification:**
-   - **Before committing / asking to push**, run these passes in order and auto-fix valid findings after each:
+3. **Visual check before asking to merge:** For UI changes, capture targeted Light and Dark screenshots/videos
+   locally (Playwright/simulator/emulator) or via `screenshots.yml` on your PR branch, and have an agent inspect the
+   rendered output—fixing clipping, contrast, truncation, and parity flaws—before asking the owner to merge.
+4. **Multi-pass code review, adversarial second pass, and green CI:**
+   - **Before pushing your PR branch**, run these passes in order and auto-fix valid findings after each:
      - **Pass 1 (Code):** Logical correctness (bugs, edge cases, contracts) → Performance → Simplicity.
      - **Pass 2 (Presentation & Tests):** Overall readability → Comments necessity (explain *why*, never narrate *what*)
        → Tests necessity (missing edge cases, brittle or silent-pass assertions).
@@ -95,10 +97,10 @@ not depend on the owner manually clicking through four clients:
        host cannot build (such as Swift 6 strict concurrency/types when working on Linux). Run this autonomously
        end-to-end unless the owner asks to pause for a manual model switch.
      - **Local checks:** Run `npm run check` (includes `check:spec`), affected Playwright E2E (`npm run e2e:layout`), and
-       Android `:core:test` / `:app:testDebugUnitTest` locally before asking to push.
-   - **After pushing (PR or `main`):** Confirm Web (`check:spec`, unit, build, Playwright E2E + layout invariants), Apple
-     (`NotesKit` + macOS `NotesTests` + iOS Simulator tests), and Android (`:core` + Robolectric + `androidTest` compile,
-     plus nightly/main KVM emulator E2E) are green.
+       Android `:core:test` / `:app:testDebugUnitTest` / `:app:compileDebugAndroidTestKotlin` locally.
+   - **PR CI gate:** Push your PR branch, open a PR against `main`, and watch Web (`check:spec`, unit, build, Playwright
+     E2E + layout invariants), Apple (`NotesKit` + macOS `NotesTests` + iOS Simulator tests), and Android (`:core` +
+     Robolectric + `androidTest` compile) until 100% green before asking the owner to merge.
 
 ## Reports from people using the app
 

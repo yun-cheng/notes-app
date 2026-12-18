@@ -424,7 +424,9 @@ export function JournalBox({
       setNowSec(t);
       setSlowUntil(t + latest.current.slowSeconds * 1000);
     }
-    if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+    const sentSort = f.sort ?? 'written';
+    if (sentSort === 'written') requestAnimationFrame(() => toEnd('bottom'));
+    else if (sentSort === 'newest') requestAnimationFrame(() => toEnd('top'));
   };
 
   const targetVaultIds = (entries: readonly Entry[], f: StreamFilter, vs: typeof vaults) => {
@@ -898,7 +900,9 @@ export function JournalBox({
           setNowSec(t);
           setSlowUntil(t + latest.current.slowSeconds * 1000);
         }
-        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        const sentSort = f.sort ?? 'written';
+        if (sentSort === 'written') requestAnimationFrame(() => toEnd('bottom'));
+        else if (sentSort === 'newest') requestAnimationFrame(() => toEnd('top'));
         if (result.action) said('Sticker sent', result.action);
       }
     } catch (err) {
@@ -955,7 +959,9 @@ export function JournalBox({
           setNowSec(t);
           setSlowUntil(t + latest.current.slowSeconds * 1000);
         }
-        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        const sentSort = f.sort ?? 'written';
+        if (sentSort === 'written') requestAnimationFrame(() => toEnd('bottom'));
+        else if (sentSort === 'newest') requestAnimationFrame(() => toEnd('top'));
         if (result.action) said('GIF sent', result.action);
         void photos.upload();
         return true;
@@ -1018,7 +1024,9 @@ export function JournalBox({
           setNowSec(t);
           setSlowUntil(t + latest.current.slowSeconds * 1000);
         }
-        if (!f.sort) requestAnimationFrame(() => toEnd('bottom'));
+        const sentSort = f.sort ?? 'written';
+        if (sentSort === 'written') requestAnimationFrame(() => toEnd('bottom'));
+        else if (sentSort === 'newest') requestAnimationFrame(() => toEnd('top'));
         toast(`Sharing live location for ${formatDuration(minutes * 60)}`);
       }
     } catch (err) {

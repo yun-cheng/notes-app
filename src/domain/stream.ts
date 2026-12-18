@@ -95,7 +95,7 @@ export function parseFilter(params: URLSearchParams): StreamFilter {
   const rawSort = params.get('sort');
   const sort = rawSort && /^group:./.test(rawSort) ? (rawSort as StreamSort) : pick<StreamSort>('sort', SORTS);
   return {
-    sort: sort === 'written' ? undefined : sort,
+    sort,
     type: pick<EntryType>('type', TYPES),
     status: pick<TodoStatus>('status', STATUSES),
     when: when && (WHENS.includes(when) || isDateKey(when) || dayRange(when)) ? when : undefined,
@@ -127,7 +127,7 @@ export function missingFromFilter(filter: StreamFilter, has: { vault: (id: strin
 
 export function filterParams(filter: StreamFilter): URLSearchParams {
   const params = new URLSearchParams();
-  if (filter.sort && filter.sort !== 'written') params.set('sort', filter.sort);
+  if (filter.sort) params.set('sort', filter.sort);
   if (filter.type) params.set('type', filter.type);
   if (filter.status) params.set('status', filter.status);
   if (filter.when) params.set('when', filter.when);

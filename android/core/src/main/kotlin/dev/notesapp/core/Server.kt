@@ -1199,6 +1199,9 @@ class ServerApi(
         skipAnnouncements: Boolean = true,
         title: String? = null,
         intervalMinutes: Int = 30,
+        titleTags: List<String> = emptyList(),
+        keywords: List<String> = emptyList(),
+        authors: List<String> = emptyList(),
     ): CreateSpaceFeedResponse {
         val fields = mutableMapOf<String, JsonElement>(
             "kind" to j("rss"),
@@ -1209,6 +1212,9 @@ class ServerApi(
             "intervalMinutes" to j(intervalMinutes),
         )
         title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
+        if (titleTags.isNotEmpty()) fields["titleTags"] = JsonArray(titleTags.map { j(it) })
+        if (keywords.isNotEmpty()) fields["keywords"] = JsonArray(keywords.map { j(it) })
+        if (authors.isNotEmpty()) fields["authors"] = JsonArray(authors.map { j(it) })
         return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))
     }
 

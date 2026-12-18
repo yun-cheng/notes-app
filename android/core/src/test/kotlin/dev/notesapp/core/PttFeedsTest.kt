@@ -103,4 +103,26 @@ class PttFeedsTest {
         assertEquals(15, summary.commentCount)
         assertEquals(3, seen.size)
     }
+
+    @Test
+    fun extractsTitleTagsSeriesKeysAndCommentMedia() {
+        assertEquals("標的", PttFeeds.extractTitleTag("Re: [標的] 2330 台積電多"))
+        assertEquals("情報", PttFeeds.extractTitleTag("Fw: [情報] 限時折扣"))
+        assertNull(PttFeeds.extractTitleTag("Plain title"))
+
+        val k1 = PttFeeds.normalizeSeriesKey("Stock", "[標的] 2330 台積電多")
+        val k2 = PttFeeds.normalizeSeriesKey("stock", "Re: [標的] 2330   台積電多")
+        assertEquals(k1, k2)
+        assertEquals("stock::[標的] 2330 台積電多", k1)
+
+        val media = PttFeeds.extractCommentMedia(
+            "看圖 https://imgur.com/AbCd123 和 https://meee.com.tw/XyZ98765 影片 https://youtu.be/dQw4w9WgXcQ",
+        )
+        assertEquals(
+            listOf("https://i.imgur.com/AbCd123.jpg", "https://i.meee.com.tw/XyZ98765.jpg"),
+            media.images,
+        )
+        assertEquals(listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), media.youtubeUrls)
+        assertNull(PttFeeds.normalizeImageUrl("https://imgur.com/a/album123"))
+    }
 }

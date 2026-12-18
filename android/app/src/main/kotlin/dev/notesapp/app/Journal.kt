@@ -468,7 +468,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (canCall && (!compact || hasActiveCall)) {
                 SpaceCallButtons(openReadableVault!!)
             }
-            if (liveSharedVault != null) {
+            if (liveSharedVault != null && !compact) {
                 val silenced = liveSharedVault.notify?.isMuted() == true
                 IconButton(onClick = { showNotify = true }) {
                     Icon(
@@ -493,10 +493,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 IconButton(onClick = { searching = !searching; if (!searching) query = "" }) { Icon(Icons.Outlined.Search, "Search", tint = Theme.text) }
             }
             if (inSpaceId != null && locked == null) {
+                val compactShared = compact && liveSharedVault != null
                 SpaceMenuButton(
                     inSpaceId,
                     here = if (filter.archived) SpacePlace.Archive else null,
                     includeCalls = compact && canCall && !hasActiveCall,
+                    onNotify = if (compactShared) ({ showNotify = true }) else null,
+                    notifySilenced = liveSharedVault?.notify?.isMuted() == true,
+                    onRoomInfo = if (compactShared) ({ showRoomInfo = true }) else null,
                 )
             }
         }

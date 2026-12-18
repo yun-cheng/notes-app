@@ -43,6 +43,21 @@ struct EntryOverlay: View {
         }
     }
 }
+#else
+/// Uses content-sized bottom-sheet detents on compact iPhone while letting iPad present a standard centered page sheet.
+private struct EntrySheetPresentation: ViewModifier {
+    let compact: Bool
+    let contentHeight: CGFloat
+    let barHeight: CGFloat
+
+    func body(content: Content) -> some View {
+        if compact {
+            content.presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720)), .large])
+        } else {
+            content.presentationSizing(.page)
+        }
+    }
+}
 #endif
 
 /// An entry opened to read or change, over the page it was opened from, as the web app's sheet at `/journal/:id`:
@@ -51,6 +66,9 @@ struct EntrySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     let id: String
     #if os(macOS)
     var maxScrollHeight: CGFloat = 640
@@ -205,8 +223,7 @@ struct EntrySheet: View {
             #endif
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
-            // As tall as what's in it, plus .large so iOS can auto-expand the sheet when an input opens the keyboard.
-            .presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720)), .large])
+            .modifier(EntrySheetPresentation(compact: sizeClass == .compact, contentHeight: contentHeight, barHeight: barHeight))
             #endif
             VStack(spacing: 0) {
                 if edit && tools {
@@ -223,6 +240,7 @@ struct EntrySheet: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
         }
+        .foregroundStyle(Theme.text)
         .pageBackground()
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)

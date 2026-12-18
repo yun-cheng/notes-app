@@ -114,10 +114,15 @@ export function formatMoment(ms: number, locale?: string): string {
   return formatDate(new Date(ms), { dateStyle: 'medium', timeStyle: 'short' }, locale);
 }
 
-/** Two days as one short range, with the year when either isn't this one: "Nov 3 – 9", "Dec 28, 2026 – Jan 3, 2027". */
-export function formatRange(from: string, to: string, today: string, locale?: string): string {
-  const year = today.slice(0, 4);
+/** Two days as one short range, with the year when either isn't this one (unless `compact` omits the year for narrow phones). */
+export function formatRange(from: string, to: string, today: string, locale?: string, compact = false): string {
   const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
+  if (compact) {
+    // Intl.DateTimeFormat.formatRange auto-injects years across a year boundary; format endpoints individually to stay compact.
+    const fmt = new Intl.DateTimeFormat(locale, opts);
+    return `${fmt.format(parseDateKey(from))} – ${fmt.format(parseDateKey(to))}`;
+  }
+  const year = today.slice(0, 4);
   if (from.slice(0, 4) !== year || to.slice(0, 4) !== year) opts.year = 'numeric';
   return new Intl.DateTimeFormat(locale, opts).formatRange(parseDateKey(from), parseDateKey(to));
 }

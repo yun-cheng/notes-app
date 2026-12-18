@@ -1387,14 +1387,30 @@ fun TopBar(
             if (leading != null) {
                 Box(Modifier.padding(end = 8.dp)) { leading() }
             }
-            // The name first, the count or members in the room left after it.
-            PageTitle(title)
-            if (subtitle != null) {
-                Text(
-                    subtitle,
-                    Modifier.weight(1f, fill = false).padding(start = 10.dp, top = 2.dp),
-                    fontSize = 14.sp, fontWeight = FontWeight.Medium, color = subtitleColor ?: Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+            // Stack presence subtitle below the space name in shared spaces so narrow phone headers never crush the title.
+            if (subtitle != null && onTitleClick != null) {
+                Column(Modifier.weight(1f)) {
+                    PageTitle(title)
+                    Text(
+                        subtitle,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = subtitleColor ?: Theme.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                // The name first, the count left after it.
+                PageTitle(title)
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        Modifier.weight(1f, fill = false).padding(start = 10.dp, top = 2.dp),
+                        fontSize = 14.sp, fontWeight = FontWeight.Medium, color = subtitleColor ?: Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {

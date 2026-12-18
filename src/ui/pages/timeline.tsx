@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { endPatch, placeIn, type Span } from '../../domain/calendar';
 import { displayTitle } from '../../domain/content';
@@ -50,7 +50,22 @@ interface Drag {
  * day and Shift with them moves its due date. Its name opens it. The arrows in the title bar move two weeks at a
  * time, and the address keeps where it starts (`?from=2026-11-16`).
  */
+const NARROW_TIMELINE = '(max-width: 640px)';
+function useNarrowTimeline(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      if (typeof window === 'undefined') return () => {};
+      const media = window.matchMedia(NARROW_TIMELINE);
+      media.addEventListener('change', onChange);
+      return () => media.removeEventListener('change', onChange);
+    },
+    () => typeof window !== 'undefined' && window.matchMedia(NARROW_TIMELINE).matches,
+    () => false,
+  );
+}
+
 export function TimelinePage() {
+  const narrow = useNarrowTimeline();
   const { index, repo } = useCards();
   const today = useToday();
   const may = usePermissions();
@@ -97,7 +112,7 @@ export function TimelinePage() {
   // Other weeks keep the filter.
   const go = (day: string) => setParams(datedParams(filter, { from: day }), { replace: true });
   const nav = dateNav({
-    label: formatRange(days[0], days[days.length - 1], today),
+    label: formatRange(days[0], days[days.length - 1], today, undefined, narrow),
     earlier: 'Two weeks earlier',
     later: 'Two weeks later',
     onEarlier: () => go(addDays(from, -STEP)),
@@ -132,7 +147,7 @@ export function TimelinePage() {
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || todayIndex < 0 || !el.clientWidth) return;
-    const cornerW = el.querySelector<HTMLElement>('.timeline__corner')?.offsetWidth || 128; // mobile --names (styles.css)
+    const cornerW = el.querySelector<HTMLElement>('.timeline__corner')?.offsetWidth || 144; // mobile --names (styles.css)
     const visibleDays = Math.max(1, (el.clientWidth - cornerW) / dayWidth);
     const leadDays = Math.min(7, Math.floor(visibleDays / 3));
     el.scrollLeft = Math.max(0, (todayIndex - leadDays) * dayWidth);

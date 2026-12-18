@@ -14,10 +14,14 @@ const within = (y: number) => Math.max(0.06, Math.min(0.96, y));
 let place: Place = (() => {
   // Clear of the date rail: below it on a computer, at the other edge on a phone.
   const wide = typeof window !== 'undefined' && window.matchMedia('(min-width: 860px)').matches;
-  const start: Place = wide ? { side: 'right', y: 0.96 } : { side: 'left', y: 0.62 };
+  const start: Place = wide ? { side: 'right', y: 0.96, off: true } : { side: 'left', y: 0.62, off: true };
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Place>;
-    return { side: raw.side === 'left' || raw.side === 'right' ? raw.side : start.side, y: typeof raw.y === 'number' ? within(raw.y) : start.y, off: raw.off === true };
+    return {
+      side: raw.side === 'left' || raw.side === 'right' ? raw.side : start.side,
+      y: typeof raw.y === 'number' ? within(raw.y) : start.y,
+      off: typeof raw.off === 'boolean' ? raw.off : true,
+    };
   } catch {
     return start;
   }

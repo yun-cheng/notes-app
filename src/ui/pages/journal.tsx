@@ -432,6 +432,7 @@ function JournalStream() {
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
   const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
   const [roomInfoAnchor, setRoomInfoAnchor] = useState<DOMRect | null>(null);
+  const [notifyOpen, setNotifyOpen] = useState(false);
   const activeLiveShares = useActiveLiveShares();
   const activeVaultLiveShare = openReadableVaultId ? activeLiveShares.find((s) => s.vaultId === openReadableVaultId) : undefined;
   const [liveClock, setLiveClock] = useState(() => Date.now());
@@ -653,7 +654,7 @@ function JournalStream() {
         <>
           <AiSessionBadge vault={vault} />
           <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
-          {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
+          {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} open={notifyOpen} onOpenChange={setNotifyOpen} />}
         </>
       )}
       {vault && vault.lock === 'pin' && !vaultLocked && !vault.withheld && (
@@ -671,7 +672,20 @@ function JournalStream() {
         </button>
       )}
       {/* A space's own: its Archive, Trash, History and settings. */}
-      {!selecting && <SpaceMenuFor filter={filter} />}
+      {!selecting && (
+        <SpaceMenuFor
+          filter={filter}
+          onNotify={vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (vault.members ?? 1) > 1 ? () => setNotifyOpen(true) : undefined}
+          onRoomInfo={
+            vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (vault.members ?? 1) > 1
+              ? () => {
+                  const head = document.querySelector<HTMLElement>('.page__head h1');
+                  setRoomInfoAnchor(head?.getBoundingClientRect() ?? new DOMRect(16, 56, 200, 32));
+                }
+              : undefined
+          }
+        />
+      )}
     </>
   );
 
@@ -738,49 +752,53 @@ function JournalStream() {
                 <SpaceAvatar vault={vault} avatarUrl={vaultLocked ? undefined : tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
               </span>
             )}
-            {selecting
-              ? `${selection.ids.length} selected`
-              : vault && vaultLocked
-                ? (lockedDisplay?.name ?? '')
-                : filter.archived
-                  ? archiveTitle
-                  : filter.template
-                    ? 'Templates'
-                    : vault
-                      ? vault.name
-                    : filter.reminder
-                      ? 'Reminders'
-                    : filter.feeds
-                      ? 'Feeds'
-                    : tag
-                      ? tag.title
-                      : // A view across spaces is named by what it shows: Due today, Waiting, a day.
-                        filter.status
-                        ? STATUS_LABEL[filter.status]
-                        : filter.when
-                          ? whenLabel(filter.when, today)
-                          : 'Journal'}
-            {count}
-            {!selecting && vault && !vaultLocked && !filter.archived && presenceLabel && (
-              showPresenceLink ? (
-                <button
-                  type="button"
-                  className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
-                  title="Room info · Members & notifications"
-                  aria-expanded={!!roomInfoAnchor}
-                  onClick={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setRoomInfoAnchor((prev) => (prev ? null : rect));
-                  }}
-                >
-                  {presenceLabel}
-                </button>
-              ) : (
-                <span className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}>
-                  {presenceLabel}
-                </span>
-              )
-            )}
+            <span className={presenceLabel && !selecting && vault && !vaultLocked && !filter.archived ? 'page__title-stack' : 'page__title-text'}>
+              <span className="page__title-name">
+                {selecting
+                  ? `${selection.ids.length} selected`
+                  : vault && vaultLocked
+                    ? (lockedDisplay?.name ?? '')
+                    : filter.archived
+                      ? archiveTitle
+                      : filter.template
+                        ? 'Templates'
+                        : vault
+                          ? vault.name
+                        : filter.reminder
+                          ? 'Reminders'
+                        : filter.feeds
+                          ? 'Feeds'
+                        : tag
+                          ? tag.title
+                          : // A view across spaces is named by what it shows: Due today, Waiting, a day.
+                            filter.status
+                            ? STATUS_LABEL[filter.status]
+                            : filter.when
+                              ? whenLabel(filter.when, today)
+                              : 'Journal'}
+                {count}
+              </span>
+              {!selecting && vault && !vaultLocked && !filter.archived && presenceLabel && (
+                showPresenceLink ? (
+                  <button
+                    type="button"
+                    className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
+                    title="Room info · Members & notifications"
+                    aria-expanded={!!roomInfoAnchor}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setRoomInfoAnchor((prev) => (prev ? null : rect));
+                    }}
+                  >
+                    {presenceLabel}
+                  </button>
+                ) : (
+                  <span className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}>
+                    {presenceLabel}
+                  </span>
+                )
+              )}
+            </span>
             {roomInfoAnchor && vault && !vaultLocked && (
               <RoomInfoPopover
                 vault={vault}

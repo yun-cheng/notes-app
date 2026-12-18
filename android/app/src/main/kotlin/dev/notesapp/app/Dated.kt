@@ -463,13 +463,16 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
         } else 0
         hScroll.scrollTo(targetPx)
     }
-    val rangeLabel = remember(days) {
+    val rangeLabel = remember(days, narrow) {
         val d0 = LocalDate.parse(days.first())
         val d1 = LocalDate.parse(days.last())
         val m0 = d0.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
         val m1 = d1.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-        if (d0.year == d1.year) "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}, ${d1.year}"
-        else "$m0 ${d0.dayOfMonth}, ${d0.year} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+        when {
+            narrow -> "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}"
+            d0.year == d1.year -> "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+            else -> "$m0 ${d0.dayOfMonth}, ${d0.year} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+        }
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -509,7 +512,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
         val headHeight = with(density) { monthBand + weekdayLine.toDp() + maxOf(dayPillMinHeight, dayLine.toDp()) + 4.dp }.coerceAtLeast(56.dp)
         // Apply imePadding before verticalScroll so search results can scroll above the keyboard.
         Row(Modifier.navigationBarsPadding().imePadding().padding(16.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState())) {
-            Column(Modifier.width(names)) {
+            Column(Modifier.width(names).background(Theme.surface)) {
                 Spacer(Modifier.height(headHeight))
                 for ((s, _, _) in rows) Row(
                     Modifier.fillMaxWidth().height(34.dp).clickable { model.openEntry = s.card.id }.padding(horizontal = if (narrow) 8.dp else 10.dp),
@@ -526,7 +529,7 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                 }
             }
             Box(Modifier.width(1.dp).height(headHeight + 34.dp * rows.size + 8.dp).background(Theme.line))
-            Column(Modifier.weight(1f).horizontalScroll(hScroll)) {
+            Column(Modifier.weight(1f).clipToBounds().horizontalScroll(hScroll)) {
                 Row {
                     for (cell in dayCells) {
                         val today = cell.key == model.today

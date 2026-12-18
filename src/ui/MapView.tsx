@@ -292,15 +292,21 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
         el.type = 'button';
         if (props.cluster) {
           const count = props.point_count ?? 0;
-          el.className = props.photos ? 'map-pin map-pin--cluster has-photo' : 'map-pin map-pin--cluster';
+          el.className = 'map-pin map-pin--cluster';
           el.setAttribute('aria-label', `${count} here: zoom in`);
           el.innerHTML = `<span class="map-pin__count">${count >= 1000 ? `${Math.round(count / 100) / 10}k` : count}</span>`;
           el.style.setProperty('--size', `${Math.min(64, 34 + Math.log2(count) * 4)}px`);
           if (props.photos) {
-            // The newest photo in it on its face (shape already `.has-photo` so it never jumps from a circle).
+            // Apply `.has-photo` only once a real thumbnail URL resolves on a still-mounted cluster marker,
+            // so posterless videos or slow/interrupted loads stay a clean count circle instead of a blank square.
             void source.getClusterLeaves(props.cluster_id!, Math.min(count, 200), 0).then((leaves) => {
+              if (gen !== dataGen.current || !el.isConnected) return;
               const newest = leaves.map((l) => l.properties as { id: string; kind: string; at: number; thumb: string }).filter((l) => l.kind === 'photo' && l.thumb).sort((a, b) => b.at - a.at)[0];
-              if (newest) resolveThumb(newest.thumb, (url) => cover(el, url));
+              if (newest) {
+                resolveThumb(newest.thumb, (url) => {
+                  if (gen === dataGen.current && el.isConnected) cover(el, url);
+                });
+              }
             }, () => undefined);
           }
           el.addEventListener('click', (e) => {
@@ -313,7 +319,11 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
           if (point) el.dataset.card = point.card.id;
           el.setAttribute('aria-label', point?.video ? 'Video: open' : props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
           const face = point?.thumb;
-          if (face) resolveThumb(face, (url) => cover(el, url));
+          if (face) {
+            resolveThumb(face, (url) => {
+              if (gen === dataGen.current && el.isConnected) cover(el, url);
+            });
+          }
           el.addEventListener('click', (e) => {
             e.stopPropagation();
             const now = byId.current.get(props.id!) ?? point;

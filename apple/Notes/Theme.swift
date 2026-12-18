@@ -193,7 +193,7 @@ final class DisplayPrefs {
         #endif
         feedbackLeft = d.object(forKey: "feedbackLeft") as? Bool ?? !wide
         feedbackY = d.object(forKey: "feedbackY") as? Double ?? (wide ? 0.94 : 0.62)
-        feedbackOff = d.bool(forKey: "feedbackOff")
+        feedbackOff = d.object(forKey: "feedbackOff") as? Bool ?? true
         unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
         photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
         telemetryEnabled = d.object(forKey: Self.telemetryEnabledKey) as? Bool ?? true
@@ -276,7 +276,15 @@ final class DisplayPrefs {
 
 extension View {
     /// The web's page background behind a scrolling page.
-    func pageBackground() -> some View { background(Theme.bg.ignoresSafeArea()) }
+    func pageBackground() -> some View {
+        #if os(iOS)
+        background(Theme.bg.ignoresSafeArea())
+            .toolbarBackground(Theme.bg, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        #else
+        background(Theme.bg.ignoresSafeArea())
+        #endif
+    }
 
     /// Grouped form on `Theme.bg` instead of the default system grouped-form background.
     func themedForm() -> some View {

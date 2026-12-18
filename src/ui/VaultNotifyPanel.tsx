@@ -241,8 +241,21 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
 }
 
 /** Bell button in a shared vault's header that opens per-vault notification controls. */
-export function VaultNotifyButton({ vault }: { vault: Vault }) {
-  const [open, setOpen] = useState(false);
+export function VaultNotifyButton({
+  vault,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  vault: Vault;
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+}) {
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = controlledOpen ?? localOpen;
+  const setOpen = (next: boolean) => {
+    setLocalOpen(next);
+    onOpenChange?.(next);
+  };
   const backdrop = useBackdropClose(() => setOpen(false));
   useBackToClose(() => setOpen(false), open);
   const now = Date.now();
@@ -267,7 +280,7 @@ export function VaultNotifyButton({ vault }: { vault: Vault }) {
     <>
       <button
         type="button"
-        className={`icon-btn${silenced ? ' is-muted' : ''}`}
+        className={`icon-btn vault-notify-btn${silenced ? ' is-muted' : ''}`}
         aria-label={`Notifications: ${summary}`}
         title={`Notifications: ${summary}`}
         onClick={() => setOpen(true)}

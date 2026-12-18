@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, addMonths, daysBetween, formatTime, isDateKey, isTimeKey, monthGrid, parseDateKey, parseTime, relativeDay, relativeDayInSentence, toDateKey } from './dates';
+import { addDays, addMonths, daysBetween, formatRange, formatTime, isDateKey, isTimeKey, monthGrid, parseDateKey, parseTime, relativeDay, relativeDayInSentence, toDateKey } from './dates';
 
 describe('dates', () => {
   it('round-trips local date keys', () => {
@@ -34,6 +34,16 @@ describe('dates', () => {
   it('lowercases only the nearby day names inside a sentence', () => {
     expect(relativeDayInSentence('2026-11-10', '2026-11-10')).toBe('today');
     expect(relativeDayInSentence('2026-11-20', '2026-11-10', 'en-US')).toBe('Fri, Nov 20');
+  });
+  it('omits cross-year digits in compact date ranges', () => {
+    const full = formatRange('2026-12-06', '2027-01-30', '2026-12-17', 'en-US');
+    const compact = formatRange('2026-12-06', '2027-01-30', '2026-12-17', 'en-US', true);
+    expect(full).toContain('2026');
+    expect(full).toContain('2027');
+    expect(compact).not.toContain('2026');
+    expect(compact).not.toContain('2027');
+    expect(compact).toContain('Dec 6');
+    expect(compact).toContain('Jan 30');
   });
 });
 

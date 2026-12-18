@@ -145,6 +145,8 @@ final class WindowState: Identifiable {
     var focusBox = 0
     var replyingTo: ReplyTarget?
     var clearSelectionTick = 0
+    /// Pre-seeded selection applied by `JournalView` on appear/change (used by multi-select preview/screenshot capture).
+    var pendingPicked: Set<String>?
     var jumpToEntry: (id: String, n: Int)?
     var pastedToBox: String?
     var pastePictureToBox = 0

@@ -225,32 +225,35 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                         Text(countLine(all.count == 1 ? "1 \(noun.0)" : "\(all.count) \(noun.1)", entries: Set(all.map(\.card.id)).count))
                             .font(.subheadline).foregroundStyle(Theme.muted).padding(.bottom, 8)
                         ForEach(shown) { day in
-                            Button { datesFrom = day.day } label: {
-                                Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.top, 12).padding(.bottom, 6)
-                            ForEach(day.items, id: \.item.id) { pair in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    row(pair.item, pair.card)
-                                    Button { window.openEntry = pair.card.id } label: {
-                                        HStack(spacing: 2) {
-                                            Text(pair.card.displayTitle.isEmpty ? "Untitled" : pair.card.displayTitle).lineLimit(1)
-                                            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            Section {
+                                ForEach(day.items, id: \.item.id) { pair in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        row(pair.item, pair.card)
+                                        Button { window.openEntry = pair.card.id } label: {
+                                            HStack(spacing: 2) {
+                                                Text(pair.card.displayTitle.isEmpty ? "Untitled" : pair.card.displayTitle).lineLimit(1)
+                                                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                                            }
+                                            .font(.caption).foregroundStyle(Theme.muted)
                                         }
-                                        .font(.caption).foregroundStyle(Theme.muted)
+                                        .buttonStyle(.plain)
+                                        .help("Open the entry")
+                                        .padding(.leading, 4)
                                     }
-                                    .buttonStyle(.plain)
-                                    .help("Open the entry")
-                                    .padding(.leading, 4)
+                                    .padding(.bottom, 10)
+                                    .contextMenu {
+                                        Button("Open entry") { window.openEntry = pair.card.id }
+                                        Button("Show in journal") { window.page = .journal(StreamFilter()); window.lastSaved = pair.card.id }
+                                    }
+                                    .id(pair.item.id)
+                                    .railRow(pair.item.id, rail)
                                 }
-                                .padding(.bottom, 10)
-                                .contextMenu {
-                                    Button("Open entry") { window.openEntry = pair.card.id }
-                                    Button("Show in journal") { window.page = .journal(StreamFilter()); window.lastSaved = pair.card.id }
+                            } header: {
+                                Button { datesFrom = day.day } label: {
+                                    Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text)
                                 }
-                                .id(pair.item.id)
-                                .railRow(pair.item.id, rail)
+                                .buttonStyle(.plain)
+                                .padding(.top, 12).padding(.bottom, 6)
                             }
                         }
                     }
@@ -311,18 +314,24 @@ struct LinksPage: View {
         _filter = State(initialValue: initialFilter)
     }
 
-    struct Link: Identifiable { let id: String }
+    struct Link: Identifiable {
+        let id: String
+        let url: String
+    }
 
     var body: some View {
         let days = HeldDay<Link>.of(model, window, filter, once: false) { card in
-            ([card.content] + card.morePages).flatMap { Doc.linkUrls($0) }.map(Link.init)
+            ([card.content] + card.morePages)
+                .flatMap { Doc.linkUrls($0) }
+                .enumerated()
+                .map { Link(id: "\(card.id)|\($0.offset)|\($0.element)", url: $0.element) }
         }
-        HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isNarrowed, text: { $0.id },
+        HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isNarrowed, text: { $0.url },
             empty: "Paste or type a web address into an entry and it shows here.",
             emptyFiltered: "Take a filter off above, or pick another.", mode: .links) {
             EmptyView()
         } row: { link, card in
-            LinkCard(url: link.id, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
+            LinkCard(url: link.url, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
         }
     }
 }

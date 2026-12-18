@@ -74,7 +74,7 @@ fun PlacePicker(doing: String, initial: PhotoPlace?, dismiss: () -> Unit, save: 
         at = place
         go = MapGo(place, 12.0)
     }
-    FullScreen("Where it was $doing", dismiss, actions = {
+    FullScreen("Pick a place", dismiss, actions = {
         TextButton(enabled = moved, onClick = {
             at?.let { save(PhotoPlace((it.lat * 1e6).roundToLong() / 1e6, (it.lng * 1e6).roundToLong() / 1e6)) }
             dismiss()

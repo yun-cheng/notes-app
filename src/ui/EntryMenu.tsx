@@ -1000,7 +1000,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
         <div className="style-menu__group">
           {/* An entry shared only to read, or set to view only, just opens. */}
           {extras.open && (
-            <Item icon={can.edit ? 'edit' : 'open'} hint="Enter" onClick={run(() => extras.open!(can.edit))}>
+            <Item icon={can.edit ? 'edit' : 'open'} shortcut="Enter" onClick={run(() => extras.open!(can.edit))}>
               {can.edit ? 'Edit' : 'Open'}
             </Item>
           )}
@@ -1165,12 +1165,14 @@ interface ItemProps {
   onClick: () => void;
   children: ReactNode;
   hint?: string;
+  /** Keyboard shortcut label — hidden on touch/narrow mobile devices. */
+  shortcut?: string;
   /** A switch, ticked while it's on. */
   checked?: boolean;
   danger?: boolean;
 }
 
-export function Item({ icon, onClick, children, hint, checked, danger }: ItemProps) {
+export function Item({ icon, onClick, children, hint, shortcut, checked, danger }: ItemProps) {
   return (
     <button
       type="button"
@@ -1183,6 +1185,7 @@ export function Item({ icon, onClick, children, hint, checked, danger }: ItemPro
       <Icon name={icon} size={16} />
       {children}
       {hint && <span className="style-menu__hint">{hint}</span>}
+      {shortcut && <span className="style-menu__hint style-menu__key">{shortcut}</span>}
       {checked && (
         <span className="context-menu__tick">
           <Icon name="check" size={14} />

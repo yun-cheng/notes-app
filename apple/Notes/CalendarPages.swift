@@ -412,11 +412,15 @@ struct TimelinePage: View {
     private var names: CGFloat { narrow ? 144 : 220 }
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
-    private static func rangeLabel(from a: String, to b: String) -> String {
+    private static func rangeLabel(from a: String, to b: String, compact: Bool = false) -> String {
         guard let d0 = DateKey.date(a), let d1 = DateKey.date(b) else { return "\(a) – \(b)" }
+        let short = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        if compact {
+            return "\(d0.formatted(short)) – \(d1.formatted(short))"
+        }
         let withYear = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
         let sameYear = Calendar.current.isDate(d0, equalTo: d1, toGranularity: .year)
-        return "\(d0.formatted(sameYear ? .dateTime.month(.abbreviated).day() : withYear)) – \(d1.formatted(withYear))"
+        return "\(d0.formatted(sameYear ? short : withYear)) – \(d1.formatted(withYear))"
     }
 
     @MainActor
@@ -436,7 +440,7 @@ struct TimelinePage: View {
         let doneCount = placed.count { $0.span.card.isDone }
         let includeDone = showDone || filter.status == .done
         let rows = includeDone ? placed : placed.filter { !$0.span.card.isDone }
-        let label = Self.rangeLabel(from: days[0], to: days[days.count - 1])
+        let label = Self.rangeLabel(from: days[0], to: days[days.count - 1], compact: narrow)
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Timeline"
         let anchorDay = days.firstIndex(of: model.today).map { days[max(0, $0 - (narrow ? 2 : 5))] } ?? days[0]
         VStack(spacing: 0) {
@@ -517,6 +521,7 @@ struct TimelinePage: View {
                                 .frame(width: CGFloat(Self.length) * Self.day)
                             }
                             .clipped()
+                            .clipShape(Rectangle())
                             // Default window (`from == nil`) opens near today; paged windows start at `days[0]`. `jumpToToday` re-scrolls when `from` is already nil.
                             .onChange(of: start, initial: true) { proxy.scrollTo(from == nil ? anchorDay : days[0], anchor: .leading) }
                             .onChange(of: jumpToToday) { proxy.scrollTo(anchorDay, anchor: .leading) }

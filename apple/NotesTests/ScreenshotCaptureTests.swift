@@ -178,19 +178,27 @@ final class ScreenshotCaptureTests: XCTestCase {
                             List {
                                 EntryMenu(card: card, picked: false, onPick: {})
                             }
+                            .buttonStyle(.plain)
                             #if os(iOS)
-                            .listStyle(.insetGrouped)
+                            .listStyle(.plain)
+                            .environment(\.defaultMinListRowHeight, 36)
+                            .frame(maxWidth: 300, maxHeight: 740)
                             #else
-                            .listStyle(.sidebar)
+                            .listStyle(.plain)
+                            .environment(\.defaultMinListRowHeight, 26)
+                            .frame(width: 260, height: 440)
                             #endif
                             .scrollContentBackground(.hidden)
-                            .frame(maxWidth: 320, maxHeight: 680)
                         }
                     }
                 case .contextMenuMoreOverlay:
                     modalCardOverlay(cornerRadius: 14) {
-                        PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: Self.contextMenuMoreItems, close: {})
-                            .frame(width: 280, height: 460)
+                        PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: Self.contextMenuMoreItems, backTitle: "More", onBack: {}, close: {})
+                            #if os(iOS)
+                            .frame(width: 280, height: 420)
+                            #else
+                            .frame(width: 260, height: 320)
+                            #endif
                     }
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
                     modalCardOverlay(
@@ -207,19 +215,14 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 includeCalls: includeCalls
                             )
                             PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, close: {})
-                                .frame(width: 260, height: includeCalls ? 460 : 340)
+                                .frame(width: 260, height: includeCalls ? 540 : 380)
                         }
                     }
                 case .multiSelectOverlay(let ids):
                     mainContent
-                        .overlay(alignment: .bottom) {
-                            BatchBar(picked: .constant(Set(ids)), all: ids)
-                                .background(Theme.surface)
-                                .shadow(color: Color.black.opacity(0.18), radius: 14, y: -4)
-                                #if os(macOS)
-                                .padding(.leading, Self.macSidebarSpan)
-                                #endif
-                        }
+                        .onAppear { window.pendingPicked = Set(ids) }
+                        .onChange(of: ids) { _, next in window.pendingPicked = Set(next) }
+                        .onDisappear { window.clearSelectionTick += 1 }
                 case .editorFormattingOverlay(let cardId):
                     #if os(macOS)
                     mainContent
@@ -554,7 +557,10 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("feature-multi-select", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                let pickIds = m.index.live.filter { $0.vaultId == prepared.personalVaultId && !$0.archived && $0.isEntry }.prefix(2).map { $0.id }
+                let visibleEntries = m.index.live
+                    .filter { $0.vaultId == prepared.personalVaultId && !$0.archived && $0.isEntry }
+                    .sorted { $0.createdAt < $1.createdAt }
+                let pickIds = Array(visibleEntries.suffix(2).map(\.id))
                 hostState.mode = .multiSelectOverlay(pickIds.isEmpty ? [prepared.sampleNoteId] : pickIds)
             },
             CaptureStep("feature-reply-composer", settleMs: 650) {

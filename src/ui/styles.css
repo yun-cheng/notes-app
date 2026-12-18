@@ -97,7 +97,25 @@ h1, h2, p { margin: 0; }
   margin: 0 -16px 14px; padding: max(14px, env(safe-area-inset-top)) max(16px, calc((100% - 720px) / 2 + 16px)) 10px;
   background: var(--bg); box-shadow: 0 1px 0 var(--line);
 }
+/* Wide-canvas pages align their sticky header and filter bar to the full content width instead of a 720px center track. */
+.page:is(:has(> .board), :has(> .board-setup), :has(> .timeline), :has(.photos), :has(> .map-page), :has(> .history)) .page__head {
+  padding-inline: 16px;
+}
 .page__head h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 28px/1.2 var(--serif); letter-spacing: -0.01em; }
+.page__title-stack, .page__title-text { display: inline; }
+.page__title-name { display: inline; }
+@media (max-width: 639px) {
+  .page__head h1:has(.page__title-stack) { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+  .page__head h1:has(.page__title-stack) .page__title-avatar { margin-right: 0; flex: none; }
+  .page__title-stack { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+  .page__title-stack .page__title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 22px; line-height: 1.15; }
+  .page__title-stack .page__members {
+    align-self: flex-start; margin-left: 0; padding: 0; border-radius: 0; background: none;
+    color: var(--muted); font: 500 12px/1.2 var(--sans); letter-spacing: 0;
+  }
+  .page__title-stack .page__members.page__presence--online { color: var(--accent); }
+  .vault-notify-btn { display: none; }
+}
 /* As tall as an icon button whatever it holds, so swapping its buttons (picking entries) doesn't move the page. */
 .page__actions { display: flex; align-items: center; gap: 6px; flex: none; min-height: 40px; }
 /* A second row of the title bar: the filters, in one line that scrolls sideways, out to the screen's edges. */
@@ -1736,6 +1754,9 @@ button.reaction:hover { border-color: var(--muted); color: var(--text); }
 .style-menu__note { margin: 0; padding: 4px 8px; color: var(--muted); font-size: 13px; line-height: 1.4; }
 .style-menu__note + .style-menu__group { border-top: 1px solid var(--line); padding-top: 6px; }
 .style-menu__hint { margin-left: auto; color: var(--muted); font-size: 12px; }
+@media (pointer: coarse), (max-width: 859px) {
+  .style-menu__key, .context-menu__note { display: none; }
+}
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 8px 4px; }
 .swatch { width: 22px; height: 22px; padding: 0; border: 1px solid color-mix(in srgb, var(--tint, var(--line)) 70%, var(--text)); border-radius: 50%; background: var(--tint); cursor: pointer; }
 .swatch[aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
@@ -2040,7 +2061,7 @@ span.bubble__template { color: var(--muted); cursor: default; }
 /* The timeline: names in a column that stays put, and a bar for each todo on a strip of days that scrolls sideways. */
 .page:has(> .timeline) { max-width: none; }
 .timeline { --names: 240px; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-@media (max-width: 640px) { .timeline { --names: 128px; } }
+@media (max-width: 640px) { .timeline { --names: 144px; } }
 .timeline__inner { position: relative; }
 .timeline__head { position: sticky; top: 0; z-index: 3; display: flex; border-bottom: 1px solid var(--line); background: var(--surface); }
 .timeline__corner { position: sticky; left: 0; z-index: 2; flex: none; width: var(--names); border-right: 1px solid var(--line); background: var(--surface); }
@@ -2058,7 +2079,9 @@ span.bubble__template { color: var(--muted); cursor: default; }
 .timeline__now { position: absolute; top: 0; bottom: 0; z-index: 1; width: 2px; margin-left: -1px; background: var(--accent); opacity: 0.5; pointer-events: none; }
 .timeline__controls { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .timeline__zoom button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
-@media (max-width: 640px) { .timeline__zoom { display: none; } }
+@media (max-width: 640px) {
+  .timeline__zoom, .timeline__label { display: none; }
+}
 .timeline__row { position: relative; height: 34px; }
 .timeline__row:hover { background: color-mix(in srgb, var(--sunken) 50%, transparent); }
 .timeline__name { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 7px; width: var(--names); height: 34px; padding: 0 10px; overflow: hidden; border: 0; border-right: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }

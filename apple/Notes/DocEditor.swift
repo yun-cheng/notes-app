@@ -190,6 +190,7 @@ struct DocEditor: View {
                     }
                 } else if editable {
                     TextEditor(text: $part.doc.text, selection: $part.selection)
+                        .foregroundStyle(Theme.text)
                         .scrollContentBackground(.hidden)
                         .scrollDisabled(true)
                         .focused($focus, equals: part.id)
@@ -430,6 +431,11 @@ struct DocEditor: View {
     /// drawn as nothing (the space after them keeps the heading's size for what's typed there), a ticked box in the
     /// accent, and hidden words covered unless shown.
     static func dress(_ text: inout AttributedString, showHidden: Bool) {
+        // Explicit dynamic foreground color prevents iOS 26 TextEditor in a Dark Mode sheet from bridging nil runs to black.
+        let nilColorRanges = text.runs.compactMap { $0.foregroundColor == nil ? $0.range : nil }
+        for range in nilColorRanges {
+            text[range].foregroundColor = Theme.text
+        }
         var start = text.startIndex
         while start < text.endIndex {
             var end = start
@@ -448,7 +454,7 @@ struct DocEditor: View {
             start = end < text.endIndex ? text.characters.index(after: end) : end
         }
         for run in text.runs where run.backgroundColor != nil {
-            text[run.range].foregroundColor = showHidden ? nil : .clear
+            text[run.range].foregroundColor = showHidden ? Theme.text : .clear
             text[run.range].backgroundColor = showHidden ? DocText.hiddenTint : Theme.muted.opacity(0.55)
         }
     }

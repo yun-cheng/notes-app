@@ -32,8 +32,11 @@ export function BatchBar({ selection }: { selection: Selection }) {
   const { undoButton } = useUndo();
   const [panel, setPanel] = useState<'tags' | 'due' | null>(null);
   const cards = selection.ids.map((id) => index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
-  const editable = cards.filter((c) => may(c).edit);
+  const isFeed = (c: Card) => c.type !== 'tag' && !!c.feed;
+  const allUnarchivedFeed = cards.length > 0 && cards.every((c) => isFeed(c) && !c.archived);
+  const editable = cards.filter((c) => !isFeed(c) && may(c).edit);
   const manageable = cards.filter((c) => may(c).manage);
+  const movable = manageable.filter((c) => !isFeed(c));
   const pinnable = cards.filter((c) => c.type !== 'tag' && !c.archived && !c.template && may(c).pin);
   const allPinned = pinnable.length > 0 && pinnable.every((c) => !!c.pinnedAt);
   const todos = editable.filter((c) => c.type === 'todo');
@@ -42,7 +45,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
   const waiting = openTodos.length > 0 && openTodos.every((c) => c.type === 'todo' && c.waiting);
   const stackIt = useStacking();
   // Two entries or more make a stack; with a stack among them, the rest go into it.
-  const stackable = cards.filter((c) => c.type !== 'tag');
+  const stackable = cards.filter((c) => c.type !== 'tag' && !isFeed(c));
   const canStack = stackable.some(isStack) ? stackable.some((c) => !isStack(c)) : stackable.length > 1;
   const stack = () => {
     const ids = selection.ids;
@@ -77,7 +80,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
   };
 
   const targets = vaults.filter((v) => canWriteIn(v, locked));
-  const move = (vaultId: string) => void actions.move(cards.map((c) => c.id), vaultId);
+  const move = (vaultId: string) => void actions.move(movable.map((c) => c.id), vaultId);
 
   const toggle = (p: 'tags' | 'due') => setPanel(panel === p ? null : p);
   const none = cards.length === 0;
@@ -88,9 +91,11 @@ export function BatchBar({ selection }: { selection: Selection }) {
       {panel === 'due' && todos.length > 0 && <BatchDue onPick={(due) => void apply({ kind: 'due', due }, (n) => `Changed the due date of ${count(n, 'todo')}`)} />}
       <div className="batch__bar">
         <span className="batch__count">{none ? 'Pick entries' : `${cards.length} selected`}</span>
-        <button type="button" className={`icon-btn${panel === 'tags' ? ' is-active' : ''}`} disabled={none} aria-label="Tags" title="Add or remove tags" onClick={() => toggle('tags')}>
-          <Icon name="tag" />
-        </button>
+        {editable.length > 0 && (
+          <button type="button" className={`icon-btn${panel === 'tags' ? ' is-active' : ''}`} disabled={none} aria-label="Tags" title="Add or remove tags" onClick={() => toggle('tags')}>
+            <Icon name="tag" />
+          </button>
+        )}
         {todos.length > 0 && (
           <>
             <button type="button" className="btn" onClick={() => void apply({ kind: 'status', status: 'done' }, (n) => `Marked ${n} done`)}>
@@ -126,7 +131,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
             <Icon name="note" />
           </button>
         )}
-        {targets.length > 1 && manageable.length > 0 && (
+        {targets.length > 1 && movable.length > 0 && (
           <select
             className="batch__vault"
             aria-label="Move to space"
@@ -169,9 +174,11 @@ export function BatchBar({ selection }: { selection: Selection }) {
         <button type="button" className="icon-btn" disabled={none} aria-label="Copy" title={`Copy (${MOD}C)`} onClick={(e) => actions.copy(selection.ids, undefined, e.currentTarget)}>
           <Icon name="copy" />
         </button>
-        <button type="button" className="icon-btn" disabled={!manageable.length} aria-label={archiving ? 'Archive' : 'Unarchive'} title={archiving ? 'Archive: out of the journal, still in search' : 'Unarchive: back to the journal'} onClick={archive}>
-          <Icon name="archive" />
-        </button>
+        {!allUnarchivedFeed && (
+          <button type="button" className="icon-btn" disabled={!manageable.length} aria-label={archiving ? 'Archive' : 'Unarchive'} title={archiving ? 'Archive: out of the journal, still in search' : 'Unarchive: back to the journal'} onClick={archive}>
+            <Icon name="archive" />
+          </button>
+        )}
         <button type="button" className="icon-btn" disabled={!manageable.length} aria-label="Move to Trash" title="Move to Trash (Delete)" onClick={trash}>
           <Icon name="trash" />
         </button>

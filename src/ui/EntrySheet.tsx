@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import type { Permissions } from '../domain/access';
 import { cardPages, displayTitle, formatLocation, storedPages, withoutPage, withPage } from '../domain/content';
@@ -18,7 +19,11 @@ import { Icon, type IconName } from './Icon';
 import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
-import { canRemindEveryone } from '../domain/entryReminders';
+import { isFeedSpace } from '../domain/chatSettings';
+import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
+import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
+import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
+import { openOutside } from './translate';
 import { ReminderDialog } from './ReminderPicker';
 import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { StyleMenu } from './EntryStyle';
@@ -34,7 +39,7 @@ import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
 import { usePopover } from './usePopover';
-import { afterClosing, dismissOverlaysHere } from './backStack';
+import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
@@ -149,7 +154,7 @@ function EntryDetail({
   feedComments: boolean;
   onClose: () => void;
 }) {
-  const { repo, vaults, keyring } = useCards();
+  const { repo, vaults, keyring, accountId, locked } = useCards();
   const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const scheduleExisting = useScheduleExistingEntry();
   const navigate = useNavigate();
@@ -164,8 +169,23 @@ function EntryDetail({
   const [titled, setTitled] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
+  const [reminding, setReminding] = useState(false);
+  const [savingToSpace, setSavingToSpace] = useState(false);
   const viewOnly = useViewOnly();
   const homeVault = vaults.find((v) => v.id === card.vaultId);
+  const isFeedReader = !!card.feed;
+  const canEditHere = can.edit && !isFeedReader;
+  const forwardTo = useForwardEntries();
+  const saveDestinations = isFeedReader ? forwardDestinations(vaults, locked) : [];
+  const cardReminders = useCardReminders(card.id);
+  const activeReminder = cardReminders.find((r) => r.userId === accountId && r.scope === 'me') ?? cardReminders[0] ?? null;
+  const canEditActiveReminder =
+    !!activeReminder &&
+    (activeReminder.userId === accountId || (activeReminder.scope === 'everyone' && !!homeVault && homeVault.role !== 'viewer'));
+  const editableReminder = canEditActiveReminder ? activeReminder : null;
+  const safeFeedUrl = card.feed?.url && /^https?:\/\//i.test(card.feed.url) ? card.feed.url : undefined;
+  const toast = useToast();
+  const { pin } = useEntryActions();
   useFeedDwellTracker(
     card.id,
     !viewOnly &&
@@ -213,9 +233,9 @@ function EntryDetail({
   const isTodo = card.type === 'todo';
   const showTitle = isTodo || !!card.title.trim() || titled;
   // Opened to edit, the cursor waits at the end of the text: a todo's title, a note's body.
-  const focusTitle = titled || ((fresh || edit) && isTodo);
-  const focusBody = (fresh || edit) && !isTodo;
-  const isDirty = fresh || discard.changed;
+  const focusTitle = canEditHere && (titled || ((fresh || edit) && isTodo));
+  const focusBody = canEditHere && (fresh || edit) && !isTodo;
+  const isDirty = canEditHere && (fresh || discard.changed);
 
   return (
     <>
@@ -223,6 +243,9 @@ function EntryDetail({
         card={card}
         homeVault={homeVault}
         can={can}
+        isFeedReader={isFeedReader}
+        safeFeedUrl={safeFeedUrl}
+        canSaveToSpace={!viewOnly && saveDestinations.length > 0}
         page={page}
         storedCount={stored.length}
         showTitle={showTitle}
@@ -231,10 +254,12 @@ function EntryDetail({
         onAddTitle={() => setTitled(true)}
         onShare={() => setSharing(true)}
         onSchedule={() => setScheduling(true)}
+        onRemind={() => setReminding(true)}
+        onSaveToSpace={() => setSavingToSpace(true)}
         onClose={onClose}
         onCloseWithoutSaving={closeWithoutSaving}
       />
-      {can.note && <p className="access-note">{can.note}</p>}
+      {!isFeedReader && can.note && <p className="access-note">{can.note}</p>}
       {card.template && <TemplateNote card={card} />}
       {card.feed && (
         <div className="note-sheet__feed">
@@ -242,29 +267,33 @@ function EntryDetail({
           <FeedMedia card={card} />
         </div>
       )}
-      {showTitle && (
-        <div className={`title-row${isTodo ? ' title-row--todo' : ''}`}>
-          {isTodo && (
-            <label className={`check check--large${card.status === 'open' && card.waiting ? ' check--waiting' : ''}`}>
-              <input
-                type="checkbox"
-                checked={card.status === 'done'}
-                disabled={!can.edit}
-                aria-label="Done"
-                onChange={() => tick(card)}
-              />
-            </label>
-          )}
-          <TitleField
-            value={card.title}
-            autoFocus={focusTitle}
-            readOnly={!can.edit}
-            onSave={(title) => {
-              if (discardedRef.current || isSealedNow()) return;
-              void repo.update(card.id, { title, ...(card.type === 'note' && card.media && title.trim() ? { media: null, batch: null } : {}) });
-            }}
-          />
-        </div>
+      {isFeedReader ? (
+        card.title.trim() ? <h2 className="note-sheet__feed-title">{card.title}</h2> : null
+      ) : (
+        showTitle && (
+          <div className={`title-row${isTodo ? ' title-row--todo' : ''}`}>
+            {isTodo && (
+              <label className={`check check--large${card.status === 'open' && card.waiting ? ' check--waiting' : ''}`}>
+                <input
+                  type="checkbox"
+                  checked={card.status === 'done'}
+                  disabled={!canEditHere}
+                  aria-label="Done"
+                  onChange={() => tick(card)}
+                />
+              </label>
+            )}
+            <TitleField
+              value={card.title}
+              autoFocus={focusTitle}
+              readOnly={!canEditHere}
+              onSave={(title) => {
+                if (discardedRef.current || isSealedNow()) return;
+                void repo.update(card.id, { title, ...(card.type === 'note' && card.media && title.trim() ? { media: null, batch: null } : {}) });
+              }}
+            />
+          </div>
+        )
       )}
       {/* One editor for each page, so each has its own undo. */}
       <div key={page} className={`note-sheet__page${slide}`}>
@@ -272,15 +301,15 @@ function EntryDetail({
           content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
           selfId={card.id}
           vaultId={card.vaultId}
-          editable={can.edit}
-          toolbar={tools}
-          toolbarHost={toolbarHost}
-          historyHost={historyHost}
-          autofocus={onLaterPage ? can.edit : focusBody}
-          placeholder={onLaterPage ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
+          editable={canEditHere}
+          toolbar={canEditHere && tools}
+          toolbarHost={canEditHere ? toolbarHost : null}
+          historyHost={canEditHere ? historyHost : null}
+          autofocus={onLaterPage ? canEditHere : focusBody}
+          placeholder={isFeedReader ? '' : onLaterPage ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
           // A blank page is skipped in the bubble, and one at the end is taken off.
           onChange={(content) => {
-            if (discardedRef.current || isSealedNow()) return;
+            if (!canEditHere || discardedRef.current || isSealedNow()) return;
             if (onLaterPage) {
               const patch = withPage(card, page - 1, content);
               void repo.update(card.id, { ...patch, ...(card.type === 'note' && card.media && patch.pages?.length ? { media: null, batch: null } : {}) });
@@ -292,19 +321,21 @@ function EntryDetail({
           }}
         />
       </div>
-      {tagging && can.edit ? (
-        <TagPicker tagIds={card.tags} vaultId={card.vaultId} onChange={(tags) => void repo.update(card.id, { tags })} />
-      ) : (
-        (card.tags.length > 0 || can.edit) && (
-          <div className="note-sheet__tags">
-            <TagChips tagIds={card.tags} onChange={can.edit ? (tags) => void repo.update(card.id, { tags }) : undefined} inSheet />
-          </div>
+      {!isFeedReader && (
+        tagging && canEditHere ? (
+          <TagPicker tagIds={card.tags} vaultId={card.vaultId} onChange={(tags) => void repo.update(card.id, { tags })} />
+        ) : (
+          (card.tags.length > 0 || canEditHere) && (
+            <div className="note-sheet__tags">
+              <TagChips tagIds={card.tags} onChange={canEditHere ? (tags) => void repo.update(card.id, { tags }) : undefined} inSheet />
+            </div>
+          )
         )
       )}
-      {card.location && (
+      {!isFeedReader && card.location && (
         <div className="note-sheet__location">
           <span className="location-chip">
-            {can.edit ? (
+            {canEditHere ? (
               <>
                 <button type="button" className="location-chip__edit" title="Change where it was written" onClick={() => setPlacing(true)}>
                   <Icon name="location" size={14} />
@@ -331,7 +362,7 @@ function EntryDetail({
                 <span>{card.location.label?.trim() || placeName || formatLocation(card.location)}</span>
               </button>
             )}
-            {can.edit && (
+            {canEditHere && (
               <button type="button" className="location-chip__clear" aria-label="Remove location" onClick={() => void repo.update(card.id, { location: null })}>
                 <Icon name="close" size={12} />
               </button>
@@ -339,8 +370,8 @@ function EntryDetail({
           </span>
         </div>
       )}
-      {placing && <PlacePicker initial={card.location} onSave={(location) => void repo.update(card.id, { location })} onClose={() => setPlacing(false)} />}
-      <ReactionsRow card={card} look="sheet" />
+      {!isFeedReader && placing && <PlacePicker initial={card.location} onSave={(location) => void repo.update(card.id, { location })} onClose={() => setPlacing(false)} />}
+      {!isFeedReader && <ReactionsRow card={card} look="sheet" />}
       {isStack(card) && !onLaterPage && <StackList stack={card} />}
       {isPttArticleCard(card) && !onLaterPage && !card.deleted && card.seq > 0 && (
         <>
@@ -348,59 +379,142 @@ function EntryDetail({
           <PttComments card={card} defaultCollapsed={comments && !feedComments} scrollIntoView={feedComments} />
         </>
       )}
-      <Comments card={card} focus={comments} />
-      <Backlinks cardId={card.id} />
-      <div className="note-sheet__bar">
-        {can.edit && <div ref={setToolbarHost} className="note-sheet__format" />}
-        <div className="note-sheet__bar-row">
-          <div className="note-sheet__tools">
-            {can.edit && (
-              <button
-                type="button"
-                className={`icon-btn icon-btn--text${tools ? ' is-active' : ''}`}
-                aria-pressed={tools}
-                aria-label="Formatting"
-                title="Formatting"
-                onClick={() => setTools(!tools)}
-              >
-                Aa
-              </button>
+      {!isFeedReader && <Comments card={card} focus={comments} />}
+      {!isFeedReader && <Backlinks cardId={card.id} />}
+      {isFeedReader ? (
+        <div className="note-sheet__bar note-sheet__reader-bar">
+          <div className="note-sheet__bar-row">
+            <div className="note-sheet__tools">
+              {!viewOnly && can.pin && !card.archived && !card.template && (
+                <button
+                  type="button"
+                  className={`btn btn--quiet${card.pinnedAt ? ' is-active' : ''}`}
+                  aria-pressed={!!card.pinnedAt}
+                  onClick={() => void pin([card.id], !card.pinnedAt)}
+                >
+                  <Icon name="pin" size={14} />
+                  <span>{card.pinnedAt ? 'Pinned' : 'Pin'}</span>
+                </button>
+              )}
+              {!viewOnly && saveDestinations.length > 0 && (
+                <button type="button" className="btn btn--quiet" onClick={() => setSavingToSpace(true)}>
+                  <Icon name="forward" size={14} />
+                  <span>Save to Space…</span>
+                </button>
+              )}
+              {!viewOnly && !card.archived && (
+                <button type="button" className="btn btn--quiet" onClick={() => setReminding(true)}>
+                  <Icon name="bell" size={14} />
+                  <span>{activeReminder ? formatReminderTime(activeReminder.remindAt) : 'Remind'}</span>
+                </button>
+              )}
+            </div>
+            {safeFeedUrl && (
+              <a className="btn btn--quiet" href={safeFeedUrl} target="_blank" rel="noopener noreferrer">
+                Original ↗
+              </a>
             )}
-            {isTodo && can.edit && <DueMenu card={card} />}
-            {can.edit && (
-              <button
-                type="button"
-                className={`icon-btn${tagging ? ' is-active' : ''}`}
-                aria-pressed={tagging}
-                aria-label="Tags"
-                title="Tags"
-                onClick={() => setTagging(!tagging)}
-              >
-                <Icon name="tag" />
-              </button>
-            )}
-            {can.edit && <StyleMenu card={card} inBar />}
-            {can.edit && <span ref={setHistoryHost} className="note-sheet__history" />}
           </div>
-          <Link className="note-sheet__when" to={`/card/${card.id}/history`} title="See every version">
-            {edited(card)}
-          </Link>
-          {can.edit && isDirty && (
-            <button
-              type="button"
-              className="btn btn--quiet note-sheet__discard"
-              title={fresh ? 'Move this new entry to the Trash' : 'Put back how it was when opened, and close'}
-              onClick={() => {
-                discard.run();
-                closeWithoutSaving();
-              }}
-            >
-              Discard
-            </button>
-          )}
         </div>
-      </div>
+      ) : (
+        <div className="note-sheet__bar">
+          {canEditHere && <div ref={setToolbarHost} className="note-sheet__format" />}
+          <div className="note-sheet__bar-row">
+            <div className="note-sheet__tools">
+              {canEditHere && (
+                <button
+                  type="button"
+                  className={`icon-btn icon-btn--text${tools ? ' is-active' : ''}`}
+                  aria-pressed={tools}
+                  aria-label="Formatting"
+                  title="Formatting"
+                  onClick={() => setTools(!tools)}
+                >
+                  Aa
+                </button>
+              )}
+              {isTodo && canEditHere && <DueMenu card={card} />}
+              {canEditHere && (
+                <button
+                  type="button"
+                  className={`icon-btn${tagging ? ' is-active' : ''}`}
+                  aria-pressed={tagging}
+                  aria-label="Tags"
+                  title="Tags"
+                  onClick={() => setTagging(!tagging)}
+                >
+                  <Icon name="tag" />
+                </button>
+              )}
+              {canEditHere && <StyleMenu card={card} inBar />}
+              {canEditHere && <span ref={setHistoryHost} className="note-sheet__history" />}
+            </div>
+            <Link className="note-sheet__when" to={`/card/${card.id}/history`} title="See every version">
+              {edited(card)}
+            </Link>
+            {canEditHere && isDirty && (
+              <button
+                type="button"
+                className="btn btn--quiet note-sheet__discard"
+                title={fresh ? 'Move this new entry to the Trash' : 'Put back how it was when opened, and close'}
+                onClick={() => {
+                  discard.run();
+                  closeWithoutSaving();
+                }}
+              >
+                Discard
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       {sharing && <ShareDialog card={card} onClose={() => setSharing(false)} />}
+      {savingToSpace && (
+        <SaveToSpaceDialog
+          destinations={saveDestinations}
+          onClose={() => setSavingToSpace(false)}
+          onPick={(dest) => {
+            setSavingToSpace(false);
+            void forwardTo([card], dest);
+          }}
+        />
+      )}
+      {reminding && (
+        <ReminderDialog
+          title={editableReminder ? 'Edit reminder' : 'Remind me about this post'}
+          subtitle={displayTitle(card) || undefined}
+          mode="remind"
+          initialAt={editableReminder?.remindAt}
+          initialScope={editableReminder?.scope ?? 'me'}
+          canRemindEveryone={canRemindEveryone(homeVault) && !isFeedSpace(homeVault)}
+          onClose={() => setReminding(false)}
+          onPick={async ({ at: remindAt, scope }) => {
+            const label = displayTitle(card);
+            if (editableReminder && (editableReminder.scope === scope || editableReminder.userId === accountId)) {
+              await rescheduleEntryReminder(editableReminder.id, { remindAt, scope });
+            } else {
+              await setEntryReminder({
+                cardId: card.id,
+                vaultId: card.vaultId,
+                remindAt,
+                scope,
+                title: homeVault?.encryption ? '' : label,
+              });
+            }
+            toast(`Reminder set · ${formatReminderTime(remindAt)}`);
+            setReminding(false);
+          }}
+          onClear={
+            editableReminder
+              ? async () => {
+                  await deleteEntryReminder(editableReminder.id);
+                  toast('Reminder cleared');
+                  setReminding(false);
+                }
+              : undefined
+          }
+        />
+      )}
       {scheduling && (
         <ReminderDialog
           title="Schedule for later"
@@ -426,6 +540,9 @@ function EntrySheetHeader({
   card,
   homeVault,
   can,
+  isFeedReader,
+  safeFeedUrl,
+  canSaveToSpace,
   page,
   storedCount,
   showTitle,
@@ -434,12 +551,17 @@ function EntrySheetHeader({
   onAddTitle,
   onShare,
   onSchedule,
+  onRemind,
+  onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
 }: {
   card: NoteCard | TodoCard;
   homeVault: Vault | undefined;
   can: Permissions;
+  isFeedReader: boolean;
+  safeFeedUrl?: string;
+  canSaveToSpace: boolean;
   page: number;
   storedCount: number;
   showTitle: boolean;
@@ -448,6 +570,8 @@ function EntrySheetHeader({
   onAddTitle: () => void;
   onShare: () => void;
   onSchedule: () => void;
+  onRemind: () => void;
+  onSaveToSpace: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
 }) {
@@ -476,8 +600,12 @@ function EntrySheetHeader({
   return (
     <header className="note-sheet__head">
       <div className="note-sheet__head-left">
-        <VaultField card={card} compact fallback={homeVault ? <span className="note-sheet__space">{homeVault.name}</span> : null} />
-        {behind > 0 && (
+        {isFeedReader ? (
+          homeVault ? <span className="note-sheet__space">{homeVault.name}</span> : null
+        ) : (
+          <VaultField card={card} compact fallback={homeVault ? <span className="note-sheet__space">{homeVault.name}</span> : null} />
+        )}
+        {!isFeedReader && behind > 0 && (
           <div className="page-tabs" role="tablist" aria-label="Pages">
             {Array.from({ length: behind + 1 }, (_, i) => (
               <button key={i} type="button" role="tab" aria-selected={page === i} className={`page-tabs__tab${page === i ? ' is-on' : ''}`} onClick={() => goTo(i)}>
@@ -511,6 +639,9 @@ function EntrySheetHeader({
               card={card}
               homeVault={homeVault}
               can={can}
+              isFeedReader={isFeedReader}
+              safeFeedUrl={safeFeedUrl}
+              canSaveToSpace={canSaveToSpace}
               page={page}
               behind={behind}
               showTitle={showTitle}
@@ -524,6 +655,8 @@ function EntrySheetHeader({
               onAttachLocation={() => void attachLocation()}
               onShare={onShare}
               onSchedule={onSchedule}
+              onRemind={onRemind}
+              onSaveToSpace={onSaveToSpace}
               onClose={onClose}
               onCloseWithoutSaving={onCloseWithoutSaving}
             />
@@ -546,6 +679,9 @@ function EntryOverflowMenu({
   card,
   homeVault,
   can,
+  isFeedReader,
+  safeFeedUrl,
+  canSaveToSpace,
   page,
   behind,
   showTitle,
@@ -559,12 +695,17 @@ function EntryOverflowMenu({
   onAttachLocation,
   onShare,
   onSchedule,
+  onRemind,
+  onSaveToSpace,
   onClose,
   onCloseWithoutSaving,
 }: {
   card: NoteCard | TodoCard;
   homeVault: Vault | undefined;
   can: Permissions;
+  isFeedReader: boolean;
+  safeFeedUrl?: string;
+  canSaveToSpace: boolean;
   page: number;
   behind: number;
   showTitle: boolean;
@@ -578,6 +719,8 @@ function EntryOverflowMenu({
   onAttachLocation: () => void;
   onShare: () => void;
   onSchedule: () => void;
+  onRemind: () => void;
+  onSaveToSpace: () => void;
   onClose: () => void;
   onCloseWithoutSaving: () => void;
 }) {
@@ -633,6 +776,52 @@ function EntryOverflowMenu({
       }}
     />
   );
+
+  if (isFeedReader) {
+    return (
+      <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
+        <div className="style-menu__group">
+          {safeFeedUrl && item({ icon: 'open', label: 'Open original', onSelect: () => openOutside(safeFeedUrl) })}
+          {canPin && item({ icon: 'pin', label: card.pinnedAt ? 'Unpin' : 'Pin', onSelect: () => void pin([card.id], !card.pinnedAt) })}
+          {canSaveToSpace && item({ icon: 'forward', label: 'Save to Space…', onSelect: () => afterClosing(onSaveToSpace) })}
+          {!viewOnly && !card.archived && item({ icon: 'bell', label: 'Remind…', onSelect: () => afterClosing(onRemind) })}
+        </div>
+        <div className="style-menu__group">
+          {item({ icon: 'copy', label: 'Copy', onSelect: () => copy([card.id]) })}
+          {item({
+            icon: 'link',
+            label: safeFeedUrl ? 'Copy original link' : 'Copy link',
+            onSelect: () => {
+              void writeClipboard(safeFeedUrl ?? entryLink(card.id)).then((ok) => toast(ok ? 'Copied link' : "Couldn't copy here."));
+            },
+          })}
+          {can.share && item({ icon: 'share', label: 'Share', onSelect: () => afterClosing(onShare) })}
+        </div>
+        {can.manage && (
+          <div className="style-menu__group">
+            {card.archived &&
+              item({
+                icon: 'archive',
+                label: 'Unarchive',
+                onSelect: () => {
+                  void archive([card.id], false);
+                  onClose();
+                },
+              })}
+            {item({
+              icon: 'trash',
+              label: 'Move to Trash',
+              danger: true,
+              onSelect: () => {
+                onCloseWithoutSaving();
+                remove(card, null);
+              },
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
@@ -735,6 +924,56 @@ function OverflowMenuItem({ icon, label, onSelect, danger, checked, disabled, ti
         </span>
       )}
     </button>
+  );
+}
+
+/** Compact picker dialog to save an editable copy of a read-only feed post into a note/chat Space. */
+function SaveToSpaceDialog({
+  destinations,
+  onPick,
+  onClose,
+}: {
+  destinations: readonly Vault[];
+  onPick: (dest: Vault) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const backdrop = useBackdropClose(() => closeRef.current());
+  useDialogFocus(ref);
+  useBackToClose(() => closeRef.current());
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      closeRef.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  return createPortal(
+    <div className="dialog-backdrop" {...backdrop}>
+      <div ref={ref} tabIndex={-1} className="dialog dialog--narrow" role="dialog" aria-modal="true" aria-label="Save to Space">
+        <div className="dialog__head">
+          <h2>Save to Space</h2>
+          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+        <p className="prose-note">Save an editable copy of this feed post into one of your note spaces.</p>
+        <div className="note-sheet__save-list" role="menu" aria-label="Spaces">
+          {destinations.map((dest) => (
+            <button key={dest.id} type="button" role="menuitem" className="context-menu__item" onClick={() => onPick(dest)}>
+              <Icon name={forwardSpaceIcon(dest)} size={15} />
+              <span>{dest.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 

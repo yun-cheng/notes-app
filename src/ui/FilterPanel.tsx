@@ -16,7 +16,7 @@ import {
 } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
 import { quickNotesId } from '../domain/access';
-import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
+import { isChatSpace, isFeedSpace, isSavedMessages } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { canOpenAiSession, quickAiSessionAccess, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { sortVaults } from '../domain/locks';
@@ -986,6 +986,10 @@ export function SpaceMenu({
 }) {
   const navigate = useNavigate();
   const { locked, locks } = useCards();
+  const feedSpace = isFeedSpace(vault);
+  const hasArchivedInFeedSpace = useCardsSelect(
+    (v) => feedSpace && v.index.live.some((c) => c.type !== 'tag' && c.vaultId === vault.id && !!c.archived && !c.template),
+  );
   const viewOnly = useViewOnly();
   const meetingsOn = useFeature('meetings');
   const aiMcpOn = useFeature('ai_mcp');
@@ -1015,7 +1019,7 @@ export function SpaceMenu({
     // owner's call). Only once the menu's own back entry is off, or the replacing would take the space's place.
     afterClosing(() => void navigate(to, { state: { fromSpace: here ? fromSpace : true }, replace: !!here }));
   };
-  const canCall = sheet && !here && !locked.has(vault.id) && !vault.withheld;
+  const canCall = sheet && !feedSpace && !here && !locked.has(vault.id) && !vault.withheld;
   const activeList = canCall ? activeCallsForVault(vault.id) : [];
   const activeCall = activeList.find((c) => !c.dropIn);
   const activeRoom = activeList.find((c) => c.dropIn);
@@ -1122,17 +1126,19 @@ export function SpaceMenu({
           </button>
         </span>
       )}
+      {!feedSpace && (
+        <span className="style-menu__group pick-menu__list">
+          <button type="button" role="menuitemcheckbox" aria-checked={viewOnly} onClick={() => { close(); setViewOnly(!viewOnly); }}>
+            <Icon name="eye" size={14} />
+            <span className="pick-menu__name">View only</span>
+            {viewOnly && <Icon name="check" size={14} />}
+          </button>
+        </span>
+      )}
       <span className="style-menu__group pick-menu__list">
-        <button type="button" role="menuitemcheckbox" aria-checked={viewOnly} onClick={() => { close(); setViewOnly(!viewOnly); }}>
-          <Icon name="eye" size={14} />
-          <span className="pick-menu__name">View only</span>
-          {viewOnly && <Icon name="check" size={14} />}
-        </button>
-      </span>
-      <span className="style-menu__group pick-menu__list">
-        {row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
+        {(!feedSpace || hasArchivedInFeedSpace) && row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
         {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}
-        {row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
+        {!feedSpace && row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
       </span>
       <span className="style-menu__group pick-menu__list">
         {vault.lock === 'pin' && !locked.has(vault.id) && (
@@ -1149,7 +1155,7 @@ export function SpaceMenu({
             <span className="pick-menu__name">Lock now</span>
           </button>
         )}
-        {aiMcpOn && !locked.has(vault.id) && (tempAi || canOpenAiSession(vault)) && (
+        {!feedSpace && aiMcpOn && !locked.has(vault.id) && (tempAi || canOpenAiSession(vault)) && (
           tempAi ? (
             <button
               type="button"

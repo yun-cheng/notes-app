@@ -1,7 +1,8 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
-import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
+import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
+import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
 import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
@@ -92,7 +93,8 @@ import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
 import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
-import { reportVaultRead } from '../../sync/http';
+import { listSpaceFeeds, reportVaultRead, syncSpaceFeedNow } from '../../sync/http';
+import { useToast } from '../Toast';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import {
   formatTelegramStatus,
@@ -222,7 +224,8 @@ function parseNewsroomModeParam(search: string): NewsroomMode | null {
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
-  const { keyring } = useServices();
+  const { keyring, engine } = useServices();
+  const toast = useToast();
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const viewOnly = useViewOnly();
   const today = useToday();
@@ -244,14 +247,41 @@ function JournalStream() {
       .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
   }, [vault, vaultLocked, filter.archived, filter.template, scheduleView, filter.board, index.live, sharedInto]);
   const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
+  const feedSpace = !!vault && isFeedSpace(vault);
+  const inFeedSpace = feedSpace && !!openReadableVaultId && !filter.archived && !filter.template && !scheduleView;
   const spaceHasFeeds = useMemo(() => {
     if (!openReadableVaultId) return false;
+    if (feedSpace) return true;
     return index.live.some((c) => c.type !== 'tag' && !c.archived && !c.template && c.vaultId === openReadableVaultId && !!c.feed);
-  }, [openReadableVaultId, index.live]);
+  }, [openReadableVaultId, feedSpace, index.live]);
   // Feed-linked spaces and the unified Feeds view scroll top-to-bottom (newest at the top) like normal news/social feeds.
-  const isFeedStream = !!filter.feeds || (!!openReadableVaultId && spaceHasFeeds && !isChatSpace(vault!));
+  const isFeedStream = !!filter.feeds || feedSpace || (!!openReadableVaultId && spaceHasFeeds && !isChatSpace(vault!));
   const defaultSort: StreamSort = isFeedStream ? 'newest' : 'written';
   const effectiveSort: StreamSort = filter.sort ?? defaultSort;
+
+  // Lightweight feed-native filters inside a dedicated Feed Space (replaces note/todo FilterBar).
+  const [feedSourceFilter, setFeedSourceFilter] = useState<string>('');
+  const [feedTimeRange, setFeedTimeRange] = useState<'all' | '24h' | '3d' | '7d'>('all');
+  const [feedPinnedOnly, setFeedPinnedOnly] = useState(false);
+  const [feedStreamSort, setFeedStreamSort] = useState<'newest' | 'hot' | 'oldest'>('newest');
+  const [syncingFeeds, setSyncingFeeds] = useState(false);
+  const feedSyncMountedRef = useRef(true);
+  const feedSyncGenRef = useRef(0);
+  useEffect(() => {
+    feedSyncMountedRef.current = true;
+    return () => {
+      feedSyncMountedRef.current = false;
+      feedSyncGenRef.current++;
+    };
+  }, []);
+  useEffect(() => {
+    feedSyncGenRef.current++;
+    setFeedSourceFilter('');
+    setFeedTimeRange('all');
+    setFeedPinnedOnly(false);
+    setFeedStreamSort('newest');
+    setSyncingFeeds(false);
+  }, [openReadableVaultId, accountId]);
 
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
   // The field takes the title's place, so it names the space it searches.
@@ -399,20 +429,21 @@ function JournalStream() {
   // Shown as a board, by todo state or by a group that still has tags; otherwise the board asks which.
   const board = useBoardKind(filter, all);
   // In the list, a stack's entries are in it; the board shows each on its own.
-  const items = useMemo(() => (filter.board ? all : foldStacks(all, stacksOf(index))), [all, filter.board, index]);
-  const order = useMemo(() => (board ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : items.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))), [board, items]);
+  const items = useMemo(() => (filter.board && !inFeedSpace ? all : foldStacks(all, stacksOf(index))), [all, filter.board, inFeedSpace, index]);
   const navigate = useNavigate();
   const location = useLocation();
-  const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>(() => parseNewsroomModeParam(location.search) ?? 'for-you');
+  const showFeedNewsroom = !!filter.feeds || inFeedSpace;
+  const defaultNewsroomMode: NewsroomMode = inFeedSpace && vault?.chat?.feed?.defaultMode === 'latest' ? 'stream' : 'for-you';
+  const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>(() => parseNewsroomModeParam(location.search) ?? defaultNewsroomMode);
   useEffect(() => {
     const paramMode = parseNewsroomModeParam(location.search);
-    if (paramMode) setNewsroomMode(paramMode);
-  }, [location.search]);
+    setNewsroomMode(paramMode ?? defaultNewsroomMode);
+  }, [location.search, filter.vaultId, defaultNewsroomMode]);
   const handleNewsroomModeChange = useCallback(
     (next: NewsroomMode) => {
       setNewsroomMode(next);
       const nextParams = new URLSearchParams(location.search);
-      if (next === 'for-you') nextParams.delete('mode');
+      if (next === defaultNewsroomMode) nextParams.delete('mode');
       else nextParams.set('mode', next);
       if (next !== 'briefing') nextParams.delete('window');
       const nextSearch = nextParams.toString();
@@ -421,9 +452,70 @@ function JournalStream() {
         void navigate(target, { replace: true });
       }
     },
-    [location.pathname, location.search, navigate],
+    [location.pathname, location.search, navigate, defaultNewsroomMode],
   );
-  const inNewsroomPanel = !!filter.feeds && newsroomMode !== 'stream';
+  const inNewsroomPanel = showFeedNewsroom && newsroomMode !== 'stream';
+  const feedSpaceSources = useMemo(() => {
+    if (!inFeedSpace) return [] as Array<{ key: string; label: string; count: number }>;
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      const k = feedSourceKey(item.card.feed);
+      if (k) counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    const vaultNameLow = vault?.name.trim().toLowerCase() ?? '';
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 12)
+      .map(([key, count]) => {
+        let label = formatFeedSourceKeyLabel(key) || key;
+        if (label.toLowerCase().startsWith('ptt ') && vaultNameLow.startsWith('ptt')) {
+          label = label.slice(4);
+        }
+        return { key, label, count };
+      });
+  }, [inFeedSpace, items, vault?.name]);
+  const feedSpaceFilteredItems = useMemo(() => {
+    if (!inFeedSpace) return items;
+    const cutoff =
+      feedTimeRange === '24h'
+        ? Date.now() - 86_400_000
+        : feedTimeRange === '3d'
+          ? Date.now() - 3 * 86_400_000
+          : feedTimeRange === '7d'
+            ? Date.now() - 7 * 86_400_000
+            : 0;
+    let out = items;
+    if (feedSourceFilter || cutoff > 0 || feedPinnedOnly) {
+      out = items.filter((item) => {
+        const c = item.card;
+        if (feedSourceFilter && feedSourceKey(c.feed) !== feedSourceFilter) return false;
+        if (cutoff > 0 && c.createdAt < cutoff) return false;
+        if (feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
+        return true;
+      });
+    }
+    if (newsroomMode === 'stream' && feedStreamSort !== 'newest') {
+      const nowMs = Date.now();
+      return [...out].sort((a, b) => {
+        if (feedStreamSort === 'oldest') return a.card.createdAt - b.card.createdAt;
+        const engA = computeRawEngagement(a.card.feed);
+        const engB = computeRawEngagement(b.card.feed);
+        const va = engA !== null ? computePostVelocity(engA, Math.max(0, nowMs - a.card.createdAt)) : 0;
+        const vb = engB !== null ? computePostVelocity(engB, Math.max(0, nowMs - b.card.createdAt)) : 0;
+        if (vb !== va) return vb - va;
+        const pa = a.card.feed?.pttPushScore ?? 0;
+        const pb = b.card.feed?.pttPushScore ?? 0;
+        if (pb !== pa) return pb - pa;
+        return b.card.createdAt - a.card.createdAt;
+      });
+    }
+    return out;
+  }, [inFeedSpace, items, feedSourceFilter, feedTimeRange, feedPinnedOnly, newsroomMode, feedStreamSort]);
+  const visibleStreamItems = inFeedSpace ? feedSpaceFilteredItems : items;
+  const order = useMemo(
+    () => (board && !inFeedSpace ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : visibleStreamItems.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))),
+    [board, inFeedSpace, visibleStreamItems],
+  );
   const selection = useSelectionState(order);
   useEffect(() => {
     if (inNewsroomPanel && selection.selecting) selection.clear();
@@ -609,33 +701,35 @@ function JournalStream() {
   useEffect(() => setPendingJump(null), [filterKey]);
   // What a jump reads, kept current without changing `jumpToEntry`: the bubbles take it through `chatActions`, and a
   // new one on every edit or navigation would draw every bubble again past its `memo`.
-  const jumpFrom = useRef({ index, items, location });
-  jumpFrom.current = { index, items, location };
+  const jumpFrom = useRef({ index, items: visibleStreamItems, inNewsroomPanel, location });
+  jumpFrom.current = { index, items: visibleStreamItems, inNewsroomPanel, location };
   const jumpToEntry = useCallback(
     (id: string) => {
-      const { index, items, location } = jumpFrom.current;
-      const el = document.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(id)}"], [data-entry-id="${CSS.escape(id)}"]`);
-      if (el) {
-        el.scrollIntoView({ behavior: 'instant', block: 'center' });
-        const bubble = el.querySelector<HTMLElement>('[role="article"]');
-        if (bubble) revealBubble(bubble);
-        el.classList.remove('is-shown');
-        void el.offsetWidth;
-        el.classList.add('is-shown');
-        setTimeout(() => el.classList.remove('is-shown'), 2400);
-        return;
-      }
-      const holder = items.some((i) => i.card.id === id) ? id : stacksOf(index).get(id);
-      if (holder && items.some((i) => i.card.id === holder)) {
-        setPendingJump((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
-        return;
+      const { index, items, inNewsroomPanel, location } = jumpFrom.current;
+      if (!inNewsroomPanel) {
+        const el = document.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(id)}"], [data-entry-id="${CSS.escape(id)}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'instant', block: 'center' });
+          const bubble = el.querySelector<HTMLElement>('[role="article"]');
+          if (bubble) revealBubble(bubble);
+          el.classList.remove('is-shown');
+          void el.offsetWidth;
+          el.classList.add('is-shown');
+          setTimeout(() => el.classList.remove('is-shown'), 2400);
+          return;
+        }
+        const holder = items.some((i) => i.card.id === id) ? id : stacksOf(index).get(id);
+        if (holder && items.some((i) => i.card.id === holder)) {
+          setPendingJump((prev) => ({ id, n: (prev?.n ?? 0) + 1 }));
+          return;
+        }
       }
       const target = index.byId.get(id);
       if (target && target.type !== 'tag' && !target.deleted) void navigate(cardPath(target), { state: sheetState(location, target) });
     },
     [navigate],
   );
-  const hideComposer = !!filter.archived || !!filter.feeds;
+  const hideComposer = !!filter.archived || !!filter.feeds || feedSpace;
   const chatActions = useMemo(
     () => ({
       reply: hideComposer ? undefined : (card: NoteCard | TodoCard, quote?: string) => setReplyingTo({ card, quote: normalizeReplyQuote(quote) }),
@@ -680,8 +774,66 @@ function JournalStream() {
     const rect = titleRef.current?.getBoundingClientRect();
     if (rect) setRoomInfoAnchor(rect);
   };
+  const handleSyncFeedSpace = useCallback(async () => {
+    if (!openReadableVaultId || syncingFeeds || viewOnly) return;
+    const targetVaultId = openReadableVaultId;
+    const gen = ++feedSyncGenRef.current;
+    const isStale = () => !feedSyncMountedRef.current || gen !== feedSyncGenRef.current;
+    setSyncingFeeds(true);
+    try {
+      const feeds = await listSpaceFeeds(targetVaultId);
+      if (isStale()) return;
+      const activeRss = feeds.filter((f) => f.kind === 'rss' && !f.paused);
+      if (!activeRss.length) {
+        toast('No active RSS or PTT feeds to sync in this space.');
+        return;
+      }
+      let imported = 0;
+      let failed = 0;
+      for (const feed of activeRss) {
+        if (isStale()) return;
+        try {
+          const res = await syncSpaceFeedNow(targetVaultId, feed.id);
+          imported += res.imported ?? 0;
+        } catch {
+          failed++;
+        }
+      }
+      if (isStale()) return;
+      await engine.sync().catch(() => undefined);
+      if (isStale()) return;
+      if (failed > 0 && imported === 0) {
+        toast(`Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
+      } else if (imported > 0) {
+        toast(`Synced ${activeRss.length} ${activeRss.length === 1 ? 'feed' : 'feeds'} · ${imported} new ${imported === 1 ? 'post' : 'posts'}`);
+      } else {
+        toast('Feeds are up to date');
+      }
+    } catch (err) {
+      if (!isStale()) {
+        toast(err instanceof Error ? err.message : 'Could not sync feeds.');
+      }
+    } finally {
+      if (!isStale()) {
+        setSyncingFeeds(false);
+      }
+    }
+  }, [openReadableVaultId, syncingFeeds, viewOnly, engine, toast]);
+
   const actions = (
     <>
+      {inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) && (
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label="Sync feeds"
+          title="Sync feeds now"
+          disabled={syncingFeeds}
+          onClick={() => void handleSyncFeedSpace()}
+        >
+          <Icon name="sync" />
+        </button>
+      )}
       {search.button}
       {!vaultLocked && tag && (
         <Link className="icon-btn" to={`/card/${tag.id}`} aria-label={`About the ${tag.title} tag`} title="Rename, describe or pin this tag">
@@ -694,7 +846,7 @@ function JournalStream() {
         </Link>
       )}
       {/* `vault` is set whenever `inSpaceStream` is; checked again only to narrow its type. */}
-      {inSpaceStream && vault && (
+      {inSpaceStream && vault && !feedSpace && (
         <>
           <AiSessionBadge vault={vault} />
           <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={isSharedOpen} telegram={!!vault.chat?.telegram} />
@@ -719,7 +871,7 @@ function JournalStream() {
       {!selecting && (
         <SpaceMenuFor
           filter={filter}
-          onNotify={inSharedSpaceStream ? () => setNotifyOpen(true) : undefined}
+          onNotify={inSharedSpaceStream && !feedSpace ? () => setNotifyOpen(true) : undefined}
           onRoomInfo={inSharedSpaceStream ? openRoomInfoFromMenu : undefined}
         />
       )}
@@ -757,6 +909,12 @@ function JournalStream() {
 
   const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template && !scheduleView ? openReadableVaultId : null;
   const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
+  const feedNewsroomCards = useMemo(
+    () => (inFeedSpace ? feedSpaceFilteredItems.map((i) => i.card) : translatableCards),
+    [inFeedSpace, feedSpaceFilteredItems, translatableCards],
+  );
+  const feedSpaceNarrowed = inFeedSpace && (!!feedSourceFilter || feedTimeRange !== 'all' || feedPinnedOnly);
+  const feedSpaceEffectiveSort: StreamSort = inFeedSpace ? 'newest' : effectiveSort;
   // A locked space must not leak its Telegram group photo, so the header gets no photo at all while it's locked.
   const headerAvatarUrl = vaultLocked ? undefined : tgPresence?.avatarUrl;
   const showTitleAvatar =
@@ -778,7 +936,7 @@ function JournalStream() {
     tagTitle: tag?.title,
     today,
   });
-  const pageClassName = [vault && 'page--space', filter.board && 'page--wide'].filter(Boolean).join(' ') || undefined;
+  const pageClassName = [vault && 'page--space', !inFeedSpace && filter.board && 'page--wide'].filter(Boolean).join(' ') || undefined;
 
   return (
     <SelectionProvider value={selection}>
@@ -842,15 +1000,92 @@ function JournalStream() {
         below={
           !vaultLocked && (
             <>
-              <FilterBar
-                filter={filter}
-                end={
-                  <>
-                    {filter.board ? <BoardMenu filter={filter} /> : !inNewsroomPanel ? <SortMenu filter={filter} defaultSort={defaultSort} /> : null}
-                    {!scheduleView && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
-                  </>
-                }
-              />
+              {inFeedSpace ? (
+                (feedSpaceSources.length > 1 || items.length > 0 || feedSpaceNarrowed) && (
+                  <div className="feed-space-bar" role="toolbar" aria-label="Feed filters">
+                    {(feedSpaceSources.length > 1 || !!feedSourceFilter) && (
+                      <div className="feed-space-bar__group" role="group" aria-label="Filter by source">
+                        <button
+                          type="button"
+                          className={`chip filter-chip${!feedSourceFilter ? ' is-set' : ''}`}
+                          onClick={() => setFeedSourceFilter('')}
+                        >
+                          All
+                        </button>
+                        {feedSpaceSources.map((src) => (
+                          <button
+                            key={src.key}
+                            type="button"
+                            className={`chip filter-chip${feedSourceFilter === src.key ? ' is-set' : ''}`}
+                            onClick={() => setFeedSourceFilter((cur) => (cur === src.key ? '' : src.key))}
+                          >
+                            {src.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="feed-space-bar__group" role="group" aria-label="Filter by time">
+                      {(
+                        [
+                          ['all', 'All time'],
+                          ['24h', '24h'],
+                          ['3d', '3d'],
+                          ['7d', '7d'],
+                        ] as const
+                      ).map(([val, label]) => (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`chip filter-chip${feedTimeRange === val ? ' is-set' : ''}`}
+                          onClick={() => setFeedTimeRange(val)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      {(pinnedEntries.length > 0 || feedPinnedOnly) && (
+                        <button
+                          type="button"
+                          className={`chip filter-chip${feedPinnedOnly ? ' is-set' : ''}`}
+                          aria-pressed={feedPinnedOnly}
+                          onClick={() => setFeedPinnedOnly((v) => !v)}
+                        >
+                          Pinned
+                        </button>
+                      )}
+                    </div>
+                    {newsroomMode === 'stream' && (
+                      <div className="feed-space-bar__end" role="group" aria-label="Sort posts">
+                        {(
+                          [
+                            ['newest', 'Newest'],
+                            ['hot', 'Hot'],
+                            ['oldest', 'Oldest'],
+                          ] as const
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            className={`chip filter-chip${feedStreamSort === val ? ' is-set' : ''}`}
+                            onClick={() => setFeedStreamSort(val)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              ) : (
+                <FilterBar
+                  filter={filter}
+                  end={
+                    <>
+                      {filter.board ? <BoardMenu filter={filter} /> : !inNewsroomPanel ? <SortMenu filter={filter} defaultSort={defaultSort} /> : null}
+                      {!scheduleView && !filter.feeds && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
+                    </>
+                  }
+                />
+              )}
               {vault && !vault.withheld && vault.chat?.description && !filter.archived && !filter.template && !scheduleView && (
                 <div className="vault-topic">{vault.chat.description}</div>
               )}
@@ -905,45 +1140,49 @@ function JournalStream() {
               <SetOwnPin vault={vault} />
             </Suspense>
           </div>
-        ) : filter.board ? (
+        ) : filter.board && !inFeedSpace ? (
           <>
             {board ? <Board kind={board} filter={filter} /> : <BoardSetup filter={filter} />}
             <FloatDock open={selecting}>
               <BatchBar selection={selection} />
             </FloatDock>
           </>
-        ) : filter.feeds ? (
+        ) : showFeedNewsroom ? (
           <StreamChatProvider value={chatActions}>
             <SpaceMembersProvider members={spaceMembers}>
             <SpacePresenceProvider value={spacePresence}>
             <OneOnOneProvider value={effectiveOneOnOne}>
               <Suspense fallback={null}>
                 <FeedNewsroom
-                  cards={translatableCards}
+                  cards={feedNewsroomCards}
                   vaultId={filter.vaultId}
                   mode={newsroomMode}
                   onModeChange={handleNewsroomModeChange}
-                  filtered={filtered || !!filter.feedPlatform || !!filter.vaultIds?.length}
+                  filtered={filtered || feedSpaceNarrowed || !!filter.feedPlatform || !!filter.vaultIds?.length}
                   searchWords={words}
                   chronologicalView={
                     <>
                       <Stream
-                        key={`stream:${journalPath(filter)}:${effectiveSort}`}
+                        key={`stream:${journalPath(filter)}:${feedSpaceEffectiveSort}:${feedStreamSort}`}
                         place={`stream:${journalPath(filter)}`}
-                        items={items}
-                        sort={effectiveSort}
-                        chatRoom={chatRoom}
+                        items={inFeedSpace ? feedSpaceFilteredItems : items}
+                        sort={feedSpaceEffectiveSort}
+                        chatRoom={false}
                         vaultAliasId={vault?.my_alias_id}
                         jumpTo={pendingJump}
                         unreadDivider={activeUnreadDivider}
                         empty={
                           words
                             ? `Nothing here has “${words}” in it.`
-                            : 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or create a Push bridge.'
+                            : feedSpaceNarrowed
+                              ? 'No feed posts match the current filters.'
+                              : inFeedSpace
+                                ? 'No feed posts yet. Open Space settings to add or sync feed sources.'
+                                : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, RSS, or social feeds.'
                         }
                       />
                       <FloatDock open={selecting || viewOnly}>
-                        {viewOnly && !selecting ? <ViewOnlyBar to={effectiveSort === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
+                        {viewOnly && !selecting ? <ViewOnlyBar to="top" /> : <BatchBar selection={selection} />}
                       </FloatDock>
                       {!selecting && !viewOnly && <ScrollJump to="both" floating />}
                     </>

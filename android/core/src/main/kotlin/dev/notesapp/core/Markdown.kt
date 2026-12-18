@@ -89,7 +89,8 @@ object Markdown {
         "file" -> {
             val link = "[${(n["attrs"]["name"].str?.takeIf { it.isNotEmpty() } ?: "File").replace(BRACKETS, "")}](attachment:${n["attrs"]["id"].str ?: ""})"
             val words = n["attrs"]["transcript"].str?.trim() ?: ""
-            if (words.isEmpty()) link else "$link\n\n> ${words.replace(NEWLINES, " ")}"
+            // A voice message's words follow it as a plain paragraph, matching Web's `toMarkdown` (since 2026-12-09).
+            if (words.isEmpty()) link else "$link\n\n${words.replace(NEWLINES, " ")}"
         }
         "horizontalRule" -> "---"
         else -> renderInline(n["content"].arr, title)

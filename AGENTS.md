@@ -60,6 +60,46 @@ Plan and build to that bar, and don't trade it away for simplicity or storage wi
 - **Speed:** results live in PERFORMANCE.md with how they were measured (`scripts/perf/`). Read it before measuring,
   and update it rather than measuring from scratch. Measure Android with the bench build, never the debug one.
 
+## Self-verifying delivery (4 gates)
+
+Every non-trivial feature, bug-hunter sweep, or UI change must prove itself through automated checks so quality does
+not depend on the owner manually clicking through four clients:
+
+1. **Mini-spec and State Matrix before coding:** Before writing code for a feature or redesign, list how it behaves
+   across every applicable state: desktop (`1280px`+), narrow phone (`390px` / `412dp`), Web mid-width compact seam
+   (`768px`, still `<=859px`), Android wide threshold (`840dp`), dark mode (both system `prefers-color-scheme` and
+   explicit `[data-theme="dark"]`), empty, 10k-entry demo scale, long/CJK text, soft keyboard open, offline/flaky
+   network, locked/E2EE space, and view-only/member roles.
+2. **Contracts, interactive E2E, and layout invariants:**
+   - Any change to shared breakpoints, sheet height caps, or default toggles updates `spec/tokens.json` and passes
+     `npm run check:spec`.
+   - Any change to shared core rules (dates, entry parsing, markdown, etc.) adds golden cases to `spec/vectors/`,
+     which Web Vitest, Swift `NotesKit`, and Android `:core` all execute in CI.
+   - UI changes add or extend an interactive E2E test (Playwright desktop + mobile + dark mode with
+     `e2e/layoutInvariants.ts`, plus Compose / `NotesTests` coverage whenever native platforms are touched, respecting
+     **Web first**) asserting zero console/page/HTTP errors, zero horizontal overflow, no overlapping header actions,
+     and persistence across reloads.
+3. **Visual check before asking to push/release:** For UI changes, capture targeted Light and Dark screenshots/videos
+   locally (Playwright/simulator/emulator) or via `screenshots.yml` on a PR branch when using PRs, and have an agent
+   inspect the rendered output—fixing clipping, contrast, truncation, and parity flaws—before asking the owner to push
+   or merge.
+4. **Multi-pass code review, adversarial second pass, and CI verification:**
+   - **Before committing / asking to push**, run these passes in order and auto-fix valid findings after each:
+     - **Pass 1 (Code):** Logical correctness (bugs, edge cases, contracts) → Performance → Simplicity.
+     - **Pass 2 (Presentation & Tests):** Overall readability → Comments necessity (explain *why*, never narrate *what*)
+       → Tests necessity (missing edge cases, brittle or silent-pass assertions).
+     - **Pass 3 (Fresh Adversarial + Readability Second Pass):** Launch a fresh, zero-context reviewer (without author
+       bias toward Pass 1–2 rewrites) specifically to hunt for: (a) **false-green blind spots** ("how could a real bug
+       still pass these checks or CI rules?"), (b) **regressions or readability clutter introduced by Pass 1–2 fixes**,
+       (c) **cross-platform and State-Matrix seams**, and (d) **static compiler/CI checks** for platforms the current
+       host cannot build (such as Swift 6 strict concurrency/types when working on Linux). Run this autonomously
+       end-to-end unless the owner asks to pause for a manual model switch.
+     - **Local checks:** Run `npm run check` (includes `check:spec`), affected Playwright E2E (`npm run e2e:layout`), and
+       Android `:core:test` / `:app:testDebugUnitTest` locally before asking to push.
+   - **After pushing (PR or `main`):** Confirm Web (`check:spec`, unit, build, Playwright E2E + layout invariants), Apple
+     (`NotesKit` + macOS `NotesTests` + iOS Simulator tests), and Android (`:core` + Robolectric + `androidTest` compile,
+     plus nightly/main KVM emulator E2E) are green.
+
 ## Reports from people using the app
 
 People send problems and suggestions from inside the app; the owner's agent reads them over MCP (`notes-reports`, see

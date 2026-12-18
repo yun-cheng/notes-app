@@ -14,6 +14,7 @@ on:
   pull_request:
     paths:
       - 'apple/**'
+      - 'spec/**'
       - '.github/workflows/apple-ci.yml'
       - '.github/workflows/mac-release.yml'
       - 'scripts/ci/**'
@@ -21,6 +22,7 @@ on:
     branches: [main]
     paths:
       - 'apple/**'
+      - 'spec/**'
       - '.github/workflows/apple-ci.yml'
       - 'scripts/ci/**'
   workflow_dispatch:
@@ -40,11 +42,17 @@ permissions:
 
 jobs:
   where:
+    name: Select runner & verify spec tokens
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     outputs:
       runner: ${{ steps.pick.outputs.runner }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify cross-platform spec tokens
+        run: node scripts/ci/check-spec-tokens.mjs
       - id: pick
         env:
           REPO: ${{ github.repository }}
@@ -78,6 +86,7 @@ jobs:
         run: swift test --scratch-path "$CACHE/noteskit-build"
 
   build-macos:
+    name: Build and test macOS
     needs: where
     runs-on: ${{ fromJSON(needs.where.outputs.runner) }}
     timeout-minutes: 25
@@ -101,16 +110,39 @@ jobs:
       - name: Generate Xcode project
         working-directory: apple
         run: xcodegen -q
-      - name: Build macOS
+      - name: Reset self-hosted macOS test host state
+        # `notes-runner` is a dedicated CI user; wiping dev prefs & app support before testing prevents an earlier
+        # cancelled unsandboxed test run from leaking orphaned `u-test-*` accounts into `SyncConflictAndMultiAccountTests`.
+        if: runner.environment == 'self-hosted'
+        run: |
+          defaults delete dev.notesapp.notes.dev 2>/dev/null || true
+          rm -rf "$HOME/Library/Application Support/Notes"
+      - name: Build and test macOS
         working-directory: apple
         run: |
+          # Skip ScreenshotCaptureTests (requires seeded demo server + output dir) and NotesUITests (iOS-only target in
+          # the shared scheme), and disable app sandbox / iOS SDK signing so unsigned local Debug test hosts launch cleanly.
           xcodebuild -project Notes.xcodeproj -scheme Notes -configuration Debug \
-            -destination 'generic/platform=macOS' \
+            -destination 'platform=macOS' \
             -derivedDataPath "$CACHE/dd-macos" \
             -clonedSourcePackagesDirPath "$CACHE/spm-cache" \
-            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
-            DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO \
-            build
+            -only-testing:NotesTests \
+            -skip-testing:NotesTests/ScreenshotCaptureTests \
+            -skip-testing:NotesUITests \
+            'CODE_SIGN_IDENTITY[sdk=macosx*]=-' \
+            'CODE_SIGNING_ALLOWED[sdk=iphoneos*]=NO' \
+            'CODE_SIGNING_ALLOWED[sdk=iphonesimulator*]=NO' \
+            CODE_SIGNING_REQUIRED=NO \
+            DEVELOPMENT_TEAM="" ENABLE_HARDENED_RUNTIME=NO ENABLE_APP_SANDBOX=NO \
+            test
+      - name: Clean up Xcode test logs and self-hosted macOS test host state
+        if: always()
+        run: |
+          if [ -n "${CACHE:-}" ]; then rm -rf "$CACHE/dd-macos/Logs/Test" || true; fi
+          if [ "${{ runner.environment }}" = "self-hosted" ]; then
+            defaults delete dev.notesapp.notes.dev 2>/dev/null || true
+            rm -rf "$HOME/Library/Application Support/Notes" || true
+          fi
 
   build-ios-sim:
     needs: where

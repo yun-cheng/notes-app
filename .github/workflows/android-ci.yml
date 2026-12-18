@@ -1,19 +1,27 @@
-# Runs Android :core JVM tests, :app Robolectric + Compose UI integration tests, and compiles the
-# instrumented androidTest E2E APK on pull requests and pushes to main touching android/.
-# Full emulator execution (`connectedDebugAndroidTest`) can also be triggered manually via workflow_dispatch.
+# Runs Android :core JVM tests, :app Robolectric + Compose UI integration tests, spec-token checks, and
+# androidTest compilation on pull requests and pushes to main touching android/ or spec/.
+# Real KVM emulator E2E (`connectedDebugAndroidTest`, excluding the screenshot harvester) runs automatically
+# on pushes to main, nightly on schedule, and on manual workflow_dispatch with `run_emulator=true`.
 name: Android CI
 
 on:
   pull_request:
     paths:
       - 'android/**'
+      - 'spec/**'
+      - 'scripts/ci/check-spec-tokens.mjs'
       - '.github/workflows/android-ci.yml'
       - '.github/workflows/android-release.yml'
   push:
     branches: [main]
     paths:
       - 'android/**'
+      - 'spec/**'
+      - 'scripts/ci/check-spec-tokens.mjs'
       - '.github/workflows/android-ci.yml'
+  schedule:
+    # Nightly real-emulator E2E check on main (09:00 UTC).
+    - cron: '0 9 * * *'
   workflow_dispatch:
     inputs:
       run_emulator:
@@ -30,15 +38,19 @@ permissions:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel stale PR runs, but never cancel in-flight main pushes or nightly emulator sweeps.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   unit-and-ui:
     name: Core tests, Robolectric UI suite & compile checks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify cross-platform spec tokens
+        run: node scripts/ci/check-spec-tokens.mjs
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -50,7 +62,10 @@ jobs:
 
   emulator-e2e:
     name: Instrumented E2E on Android emulator
-    if: github.event_name == 'workflow_dispatch' && inputs.run_emulator == 'true'
+    if: >-
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_emulator == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -72,6 +87,12 @@ jobs:
           target: default
           arch: x86_64
           profile: pixel_6
+          ram-size: 4096M
+          heap-size: 1024M
           disable-animations: true
           working-directory: android
-          script: ./gradlew :app:connectedDebugAndroidTest
+          # Exclude EmulatorScreenshotTest (needs the capture harness & seeded server) and CallVideoInstrumentedTest
+          # (requires GPU SurfaceTexture frame callbacks unavailable under headless SwiftShader) so all other E2E tests run.
+          script: >-
+            ./gradlew :app:connectedDebugAndroidTest
+            -Pandroid.testInstrumentationRunnerArguments.notClass=dev.notesapp.app.EmulatorScreenshotTest,dev.notesapp.app.CallVideoInstrumentedTest

@@ -1,0 +1,149 @@
+{
+  "titles": {
+    "c1": "Project Alpha"
+  },
+  "cases": [
+    {
+      "name": "escaped special characters, underscores, and inline marks",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Use foo_bar and _baz_ with " },
+              { "type": "text", "text": "a*b", "marks": [{ "type": "code" }] },
+              { "type": "text", "text": " " },
+              { "type": "text", "text": "bold", "marks": [{ "type": "bold" }] },
+              { "type": "text", "text": " " },
+              { "type": "text", "text": "italic", "marks": [{ "type": "italic" }] },
+              { "type": "text", "text": " " },
+              { "type": "text", "text": "cut", "marks": [{ "type": "strike" }] }
+            ]
+          }
+        ]
+      },
+      "markdown": "Use foo_bar and \\_baz\\_ with `a*b` **bold** *italic* ~~cut~~",
+      "plain": "Use foo_bar and _baz_ with a*b bold italic cut"
+    },
+    {
+      "name": "adjacent hidden runs merge in markdown while literal bars survive in plain text",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "a||||b " },
+              { "type": "text", "text": "secret ", "marks": [{ "type": "hidden" }] },
+              { "type": "text", "text": "word", "marks": [{ "type": "bold" }, { "type": "hidden" }] }
+            ]
+          }
+        ]
+      },
+      "markdown": "a\\|\\|\\||b ||secret **word**||",
+      "plain": "a||||b secret word"
+    },
+    {
+      "name": "links (labeled and bare-URL collapsing), hardBreak, and cardLink resolution with fallback",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "See " },
+              { "type": "text", "text": "Docs", "marks": [{ "type": "link", "attrs": { "href": "https://example.com" } }] },
+              { "type": "text", "text": " or " },
+              { "type": "text", "text": "example.org", "marks": [{ "type": "link", "attrs": { "href": "https://example.org" } }] },
+              { "type": "hardBreak" },
+              { "type": "cardLink", "attrs": { "id": "c1", "label": "Old Title" } },
+              { "type": "text", "text": " & " },
+              { "type": "cardLink", "attrs": { "id": "missing", "label": "Fallback" } }
+            ]
+          }
+        ]
+      },
+      "markdown": "See [Docs](https://example.com) or [example.org](https://example.org)  \n[[Project Alpha]] & [[Fallback]]",
+      "plain": "See Docs (https://example.com) or https://example.org\nProject Alpha & Fallback"
+    },
+    {
+      "name": "heading, bullet list, task list, ordered list, blockquote, code block, and horizontal rule",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "heading",
+            "attrs": { "level": 2 },
+            "content": [{ "type": "text", "text": "Plan" }]
+          },
+          {
+            "type": "bulletList",
+            "content": [
+              { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "First" }] }] }
+            ]
+          },
+          {
+            "type": "taskList",
+            "content": [
+              {
+                "type": "taskItem",
+                "attrs": { "checked": false },
+                "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Open item" }] }]
+              },
+              {
+                "type": "taskItem",
+                "attrs": { "checked": true },
+                "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Done item" }] }]
+              }
+            ]
+          },
+          {
+            "type": "orderedList",
+            "attrs": { "start": 3 },
+            "content": [
+              { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Third" }] }] },
+              { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Fourth" }] }] }
+            ]
+          },
+          {
+            "type": "blockquote",
+            "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Quoted line" }] }]
+          },
+          {
+            "type": "codeBlock",
+            "attrs": { "language": "ts" },
+            "content": [{ "type": "text", "text": "const x = 1;" }]
+          },
+          {
+            "type": "horizontalRule"
+          }
+        ]
+      },
+      "markdown": "## Plan\n\n- First\n\n- [ ] Open item\n- [x] Done item\n\n3. Third\n4. Fourth\n\n> Quoted line\n\n```ts\nconst x = 1;\n```\n\n---",
+      "plain": "Plan\n\n- First\n\n☐ Open item\n☑ Done item\n\n3. Third\n4. Fourth\n\nQuoted line\n\nconst x = 1;"
+    },
+    {
+      "name": "photo, transcript-less file, and multiline voice transcript",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "photo",
+            "attrs": { "id": "p1", "alt": "Sunset [trip]" }
+          },
+          {
+            "type": "file",
+            "attrs": { "id": "f0", "name": "notes [v1].pdf" }
+          },
+          {
+            "type": "file",
+            "attrs": { "id": "f1", "name": "voice.webm", "transcript": "pick up\n\nmilk" }
+          }
+        ]
+      },
+      "markdown": "![Sunset trip](attachment:p1)\n\n[notes v1.pdf](attachment:f0)\n\n[voice.webm](attachment:f1)\n\npick up milk",
+      "plain": "pick up\n\nmilk"
+    }
+  ]
+}

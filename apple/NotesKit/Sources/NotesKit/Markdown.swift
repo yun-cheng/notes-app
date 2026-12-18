@@ -38,7 +38,7 @@ public enum Markdown {
     }
 
     static func renderInline(_ nodes: [JSONValue]?, _ title: Doc.TitleOf, plain: Bool = false) -> String {
-        (nodes ?? []).map { n -> String in
+        let joined = (nodes ?? []).map { n -> String in
             switch n["type"]?.stringValue {
             case "text": return plain ? plainInline(n) : renderText(n)
             case "hardBreak": return plain ? "\n" : "  \n"
@@ -47,7 +47,8 @@ public enum Markdown {
                 return plain ? t : "[[\(t)]]"
             default: return ""
             }
-        }.joined().replacingOccurrences(of: "||||", with: "")
+        }.joined()
+        return plain ? joined : joined.replacingOccurrences(of: "||||", with: "")
     }
 
     static func indent(_ text: String, _ by: String) -> String {
@@ -110,7 +111,8 @@ public enum Markdown {
             let name = (node["attrs"]?["name"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 } ?? "File"
             let link = "[\(name.replacing(/[\[\]]/, with: ""))](attachment:\(node["attrs"]?["id"]?.stringValue ?? ""))"
             let words = node["attrs"]?["transcript"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return words.isEmpty ? link : "\(link)\n\n> \(words.replacing(/\n+/, with: " "))"
+            // A voice message's words follow it as a plain paragraph, matching Web's `toMarkdown` (since 2026-12-09).
+            return words.isEmpty ? link : "\(link)\n\n\(words.replacing(/\n+/, with: " "))"
         case "horizontalRule": return "---"
         default: return renderInline(node["content"]?.arrayValue, title)
         }

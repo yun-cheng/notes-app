@@ -167,7 +167,7 @@ export function isMutedNow(notify: VaultNotify | null | undefined, now: number, 
   if (!notify) return false;
   if (notify.mode === 'off') return true;
   if (notify.mutedUntil && notify.mutedUntil > now) return true;
-  if (notify.quiet && isQuietNow(notify.quiet, now, notify.timeZone || timeZone)) return true;
+  if (notify.quiet && isQuietNow(notify.quiet, now, validTimeZone(notify.timeZone) ? notify.timeZone : timeZone)) return true;
   return false;
 }
 
@@ -183,7 +183,7 @@ export function shouldNotifyVault(notify: VaultNotify | null | undefined, check:
   if (notify?.mode === 'replies' && !check.isReplyToMe) return false;
   if (isMutedNow(notify, check.now, check.timeZone)) return false;
   const throttle = notify?.throttleSeconds ?? 0;
-  if (throttle > 0 && check.lastNotifiedAt && check.now - check.lastNotifiedAt < throttle * 1000) return false;
+  if (throttle > 0 && check.lastNotifiedAt !== null && check.lastNotifiedAt !== undefined && check.now - check.lastNotifiedAt < throttle * 1000) return false;
   return true;
 }
 
@@ -195,7 +195,7 @@ export function describeNotify(notify: VaultNotify | null | undefined, now: numb
   const parts: string[] = [notify.mode === 'replies' ? 'Replies only' : 'All messages'];
   if (notify.throttleSeconds && notify.throttleSeconds > 0) parts.push(`every ${formatDuration(notify.throttleSeconds)}`);
   if (notify.quiet) {
-    parts.push(isQuietNow(notify.quiet, now, notify.timeZone || timeZone) ? `Quiet until ${notify.quiet.end}` : `Quiet ${notify.quiet.start}–${notify.quiet.end}`);
+    parts.push(isQuietNow(notify.quiet, now, validTimeZone(notify.timeZone) ? notify.timeZone : timeZone) ? `Quiet until ${notify.quiet.end}` : `Quiet ${notify.quiet.start}–${notify.quiet.end}`);
   }
   return parts.join(' · ');
 }

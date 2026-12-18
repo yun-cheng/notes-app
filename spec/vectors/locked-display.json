@@ -1,0 +1,134 @@
+{
+  "normalize": [
+    {
+      "name": "discreet mode normalizes to null and strips fields",
+      "input": { "style": "discreet", "name": "Ignored", "icon": "🔒", "preview": "Ignored" },
+      "expected": null
+    },
+    {
+      "name": "locked mode keeps style only and strips disguise fields",
+      "input": { "style": "locked", "name": "Ignored", "icon": "🔒", "preview": "Custom" },
+      "expected": { "style": "locked", "name": null, "icon": null, "preview": null }
+    },
+    {
+      "name": "disguise trims whitespace, collapses runs, and replaces control chars",
+      "input": { "style": "disguise", "name": "  Groceries\t\nlist  ", "icon": " 🛒 ", "preview": "Milk\u0007\u001feggs   bread\u007f" },
+      "expected": { "style": "disguise", "name": "Groceries list", "icon": "🛒", "preview": "Milk eggs bread" }
+    },
+    {
+      "name": "disguise drops whitespace-only and control-char-only fields",
+      "input": { "style": "disguise", "name": "   \t\n  ", "icon": "\u0000\u0007", "preview": "   " },
+      "expected": { "style": "disguise", "name": null, "icon": null, "preview": null }
+    },
+    {
+      "name": "disguise caps lengths at 60/16/80 UTF-16 code units without splitting surrogate pairs or leaving trailing spaces",
+      "input": {
+        "style": "disguise",
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bcdef",
+        "icon": "aaaaaaaaaaaaaaa🛒",
+        "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxYZ"
+      },
+      "expected": {
+        "style": "disguise",
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "icon": "aaaaaaaaaaaaaaa",
+        "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    },
+    {
+      "name": "disguise emoji icon caps cleanly at 8 surrogate-pair emojis (16 UTF-16 units)",
+      "input": { "style": "disguise", "name": "Notes", "icon": "🛒🛒🛒🛒🛒🛒🛒🛒🛒", "preview": null },
+      "expected": { "style": "disguise", "name": "Notes", "icon": "🛒🛒🛒🛒🛒🛒🛒🛒", "preview": null }
+    }
+  ],
+  "resolve": [
+    {
+      "name": "unlocked vault shows real name and chat icon even when hidden or disguised",
+      "vault": {
+        "name": "Secret Diary",
+        "hidden": true,
+        "chatIcon": "📓",
+        "lockedDisplay": { "style": "disguise", "name": "Groceries", "icon": "🛒", "preview": "Milk" }
+      },
+      "isLocked": false,
+      "expected": { "style": "discreet", "name": "Secret Diary", "icon": "📓", "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked hidden vault stays completely neutral and ignores disguise or locked mode",
+      "vault": {
+        "name": "Secret Bunker",
+        "hidden": true,
+        "chatIcon": "📓",
+        "lockedDisplay": { "style": "disguise", "name": "Groceries", "icon": "🛒", "preview": "Milk" }
+      },
+      "isLocked": true,
+      "expected": { "style": "discreet", "name": "Notes", "icon": null, "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked hidden vault with locked style still hides padlock and real name",
+      "vault": {
+        "name": "Hidden Taxes",
+        "hidden": true,
+        "chatIcon": null,
+        "lockedDisplay": { "style": "locked", "name": null, "icon": null, "preview": null }
+      },
+      "isLocked": true,
+      "expected": { "style": "discreet", "name": "Notes", "icon": null, "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked discreet default keeps name and chat icon with blank preview and no lock icon",
+      "vault": {
+        "name": "Diary",
+        "hidden": false,
+        "chatIcon": "📓",
+        "lockedDisplay": null
+      },
+      "isLocked": true,
+      "expected": { "style": "discreet", "name": "Diary", "icon": "📓", "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked mode shows padlock icon, Locked preview, and clears chat icon",
+      "vault": {
+        "name": "Finance",
+        "hidden": false,
+        "chatIcon": "💰",
+        "lockedDisplay": { "style": "locked", "name": null, "icon": null, "preview": null }
+      },
+      "isLocked": true,
+      "expected": { "style": "locked", "name": "Finance", "icon": null, "preview": "Locked", "showLockIcon": true }
+    },
+    {
+      "name": "locked disguise shows custom name, icon, and preview with no lock icon",
+      "vault": {
+        "name": "Therapy Notes",
+        "hidden": false,
+        "chatIcon": "📓",
+        "lockedDisplay": { "style": "disguise", "name": "Groceries", "icon": "🛒", "preview": "Milk, eggs" }
+      },
+      "isLocked": true,
+      "expected": { "style": "disguise", "name": "Groceries", "icon": "🛒", "preview": "Milk, eggs", "showLockIcon": false }
+    },
+    {
+      "name": "locked disguise falls back to vault name and chat icon when custom fields are missing or whitespace-only",
+      "vault": {
+        "name": "Private Space",
+        "hidden": false,
+        "chatIcon": "🌿",
+        "lockedDisplay": { "style": "disguise", "name": "   ", "icon": "\t", "preview": " \u0007 " }
+      },
+      "isLocked": true,
+      "expected": { "style": "disguise", "name": "Private Space", "icon": "🌿", "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked disguise cleans control characters in raw un-normalized fields",
+      "vault": {
+        "name": "Private Space",
+        "hidden": false,
+        "chatIcon": null,
+        "lockedDisplay": { "style": "disguise", "name": "  Work\nDocs  ", "icon": " 📁 ", "preview": "Q4\tplan" }
+      },
+      "isLocked": true,
+      "expected": { "style": "disguise", "name": "Work Docs", "icon": "📁", "preview": "Q4 plan", "showLockIcon": false }
+    }
+  ]
+}

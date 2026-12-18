@@ -105,18 +105,27 @@ export function forgetVaultSeen(accountId: string): void {
   for (const fn of listeners) fn();
 }
 
+/**
+ * Pure merge of a remote `seen` watermark from another device (newer timestamp or explicit manual unread toggle wins).
+ * Returns the merged entry when local state should change, or `null` when no update is needed.
+ */
+export function mergeRemoteSeen(local: SeenEntry | undefined, remote: SeenEntry): SeenEntry | null {
+  if (local && local.at === remote.at && !!local.unread === !!remote.unread) return null;
+  // Never regress a read watermark unless remote explicitly toggled manual unread.
+  if (local && remote.at < local.at && !remote.unread) return null;
+  const nextAt = Math.max(local?.at ?? 0, remote.at);
+  const merged: SeenEntry = remote.unread ? { at: nextAt, unread: true } : { at: nextAt };
+  if (local && local.at === merged.at && !!local.unread === !!merged.unread) return null;
+  return merged;
+}
+
 /** Merges a remote `seen` watermark from another device (newer timestamp or explicit unread toggle wins). */
 function applyRemote(accountId: string, vaultId: string, raw: unknown): void {
   const remote = parseEntry(raw);
   if (!remote) return;
   const current = load(accountId);
-  const local = current[vaultId];
-  if (local && local.at === remote.at && !!local.unread === !!remote.unread) return;
-  // Never regress a read watermark unless remote explicitly toggled manual unread at >= our local watermark.
-  if (local && remote.at < local.at && !remote.unread) return;
-  const merged: SeenEntry = remote.unread
-    ? { at: Math.max(local?.at ?? 0, remote.at), unread: true }
-    : { at: Math.max(local?.at ?? 0, remote.at) };
+  const merged = mergeRemoteSeen(current[vaultId], remote);
+  if (!merged) return;
   persist(accountId, { ...current, [vaultId]: merged });
 }
 
@@ -172,7 +181,7 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   const lockedEligibleIds = new Set<string>();
   const ownAliasByVault = new Map<string, string>();
   for (const v of vaults) {
-    if (v.withheld || (v.hidden && locked.has(v.id))) continue;
+    if (v.withheld || (v.archived_at ?? 0) > 0 || (v.hidden && locked.has(v.id))) continue;
     // Always keep the space eligible for explicit manual "Mark as unread", even in Calm Mode.
     eligibleIds.add(v.id);
     // Reeder Calm Mode: suppress automatic unread counts on high-volume feed spaces.

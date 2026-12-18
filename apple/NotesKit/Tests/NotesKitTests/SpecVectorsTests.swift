@@ -72,6 +72,209 @@ import Testing
         let cases: [Case]
     }
 
+    private struct LockedDisplaySpec: Decodable {
+        let style: String
+        let name: String?
+        let icon: String?
+        let preview: String?
+
+        func toModel(context: String) throws -> Vault.LockedDisplay {
+            let mode = try #require(Vault.LockedDisplay.Mode(rawValue: style), "Unknown locked display style '\(style)' in \(context)")
+            return Vault.LockedDisplay(mode: mode, name: name, icon: icon, preview: preview)
+        }
+    }
+
+    private struct LockedDisplayFile: Decodable {
+        struct NormalizeCase: Decodable {
+            let name: String
+            let input: LockedDisplaySpec
+            let expected: LockedDisplaySpec?
+        }
+        struct VaultInput: Decodable {
+            let name: String
+            let hidden: Bool
+            let chatIcon: String?
+            let lockedDisplay: LockedDisplaySpec?
+        }
+        struct ResolvedExpected: Decodable {
+            let style: String
+            let name: String
+            let icon: String?
+            let preview: String
+            let showLockIcon: Bool
+        }
+        struct ResolveCase: Decodable {
+            let name: String
+            let vault: VaultInput
+            let isLocked: Bool
+            let expected: ResolvedExpected
+        }
+        let normalize: [NormalizeCase]
+        let resolve: [ResolveCase]
+    }
+
+    private struct SeenSpec: Decodable {
+        let at: Int64
+        let unread: Bool
+    }
+
+    private struct UnreadCountsFile: Decodable {
+        struct MergeCase: Decodable {
+            let name: String
+            let local: SeenSpec?
+            let remote: SeenSpec
+            let expectedChanged: Bool
+            let expected: SeenSpec?
+        }
+        struct VaultSpec: Decodable {
+            let id: String
+            let members: Int?
+            let lock: String?
+            let hidden: Bool?
+            let withheld: Bool?
+            let archivedAt: Int64?
+            let calmMode: Bool?
+            let notifyMode: String?
+            let myAliasId: String?
+            let telegramChat: String?
+            let telegramSaved: Bool?
+        }
+        struct CardSpec: Decodable {
+            let id: String
+            let vaultId: String
+            let type: String?
+            let createdAt: Int64
+            let updatedAt: Int64?
+            let authorId: String?
+            let archived: Bool?
+            let template: Bool?
+            let deleted: Bool?
+            let isFeed: Bool?
+            let sealed: Bool?
+        }
+        struct UnreadCase: Decodable {
+            let name: String
+            let accountId: String
+            let locked: [String]
+            let vaults: [VaultSpec]
+            let cards: [CardSpec]
+            let sharedInto: [String: [String]]
+            let seen: [String: SeenSpec]
+            let expected: [String: Int]
+        }
+        let mergeRemote: [MergeCase]
+        let unreadCounts: [UnreadCase]
+    }
+
+    private struct TodosAndRepeatFile: Decodable {
+        struct OverdueCardSpec: Decodable {
+            let type: String
+            let status: String
+            let due: String?
+            let dueTime: String?
+            let waiting: Bool
+        }
+        struct OverdueCase: Decodable {
+            let name: String
+            let card: OverdueCardSpec
+            let today: String
+            let now: String
+            let expected: Bool
+        }
+        struct CompleteInput: Decodable {
+            let due: String?
+            let start: String?
+            let waiting: Bool
+            let repeatSpec: RepeatSpec?
+            enum CodingKeys: String, CodingKey { case due, start, waiting, repeatSpec = "repeat" }
+        }
+        struct CompleteExpected: Decodable {
+            let status: String
+            let due: String?
+            let start: String?
+            let waiting: Bool
+        }
+        struct CompleteCase: Decodable {
+            let name: String
+            let todo: CompleteInput
+            let today: String
+            let expected: CompleteExpected
+        }
+        struct FirstDueCase: Decodable {
+            let repeatSpec: RepeatSpec
+            let today: String
+            let expected: String
+            enum CodingKeys: String, CodingKey { case repeatSpec = "repeat", today, expected }
+        }
+        struct NextDueCase: Decodable {
+            let name: String
+            let due: String?
+            let repeatSpec: RepeatSpec
+            let today: String
+            let expected: String
+            enum CodingKeys: String, CodingKey { case name, due, repeatSpec = "repeat", today, expected }
+        }
+        struct FormatCase: Decodable {
+            let repeatSpec: RepeatSpec
+            let label: String
+            let word: String
+            enum CodingKeys: String, CodingKey { case repeatSpec = "repeat", label, word }
+        }
+        let isOverdue: [OverdueCase]
+        let completeTodo: [CompleteCase]
+        let firstDue: [FirstDueCase]
+        let nextDue: [NextDueCase]
+        let repeatFormatting: [FormatCase]
+    }
+
+    private struct NotificationsFile: Decodable {
+        struct EffectiveModeCase: Decodable {
+            let name: String
+            let notifyMode: String?
+            let defaultMode: String?
+            let expected: String
+        }
+        struct QuietSpec: Decodable {
+            let start: String
+            let end: String
+            let days: [Int]?
+        }
+        struct QuietCase: Decodable {
+            let name: String
+            let quiet: QuietSpec
+            let nowIso: String
+            let timeZone: String
+            let expected: Bool
+        }
+        struct NotifySpec: Decodable {
+            let mode: String?
+            let throttleSeconds: Int?
+            let mutedUntilIso: String?
+            let quiet: QuietSpec?
+            let timeZone: String?
+        }
+        struct ShouldNotifyCase: Decodable {
+            let name: String
+            let notify: NotifySpec?
+            let defaultMode: String
+            let isReplyToMe: Bool
+            let lastNotifiedAtIso: String?
+            let nowIso: String
+            let deviceTimeZone: String
+            let expectedMuted: Bool
+            let expectedNotify: Bool
+        }
+        let effectiveMode: [EffectiveModeCase]
+        let isQuietNow: [QuietCase]
+        let shouldNotify: [ShouldNotifyCase]
+    }
+
+    private static func parseIsoDate(_ iso: String, context: String) throws -> Date {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return try #require(formatter.date(from: iso), "Invalid ISO timestamp '\(iso)' in \(context)")
+    }
+
     private static func loadVector<T: Decodable>(_ name: String, as type: T.Type) throws -> T {
         // Walk up from `#filePath` to find the repo root containing `spec/vectors/<name>`.
         var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -165,6 +368,230 @@ import Testing
         for c in v.cases {
             #expect(Markdown.from(c.doc, title: resolver) == c.markdown, "\(c.name) (markdown)")
             #expect(Markdown.plain(c.doc, title: resolver) == c.plain, "\(c.name) (plain)")
+        }
+    }
+
+    @Test func matchesLockedDisplayVectors() throws {
+        let v = try Self.loadVector("locked-display.json", as: LockedDisplayFile.self)
+        #expect(!v.normalize.isEmpty)
+        for c in v.normalize {
+            let model = try c.input.toModel(context: c.name)
+            let normalized = model.normalized
+            guard let expected = c.expected else {
+                #expect(normalized == nil, "\(c.name)")
+                continue
+            }
+            let actual = try #require(normalized, "\(c.name)")
+            #expect(actual.mode.rawValue == expected.style, "\(c.name): style")
+            #expect(actual.name == expected.name, "\(c.name): name")
+            #expect(actual.icon == expected.icon, "\(c.name): icon")
+            #expect(actual.preview == expected.preview, "\(c.name): preview")
+        }
+        #expect(!v.resolve.isEmpty)
+        for c in v.resolve {
+            let ld = try c.vault.lockedDisplay?.toModel(context: c.name)
+            let chat = c.vault.chatIcon.map { Vault.ChatSettings(icon: $0) }
+            let vault = Vault(
+                id: "v-test",
+                name: c.vault.name,
+                owner_id: "u1",
+                lock: .pin,
+                ai_access: .off,
+                created_at: 1,
+                pin: nil,
+                hidden: c.vault.hidden,
+                chat: chat,
+                locked_display: ld
+            )
+            let resolved = vault.resolveLockedDisplay(locked: c.isLocked)
+            #expect(resolved.style.rawValue == c.expected.style, "\(c.name): style")
+            #expect(resolved.name == c.expected.name, "\(c.name): name")
+            #expect(resolved.icon == c.expected.icon, "\(c.name): icon")
+            #expect((resolved.preview ?? "") == c.expected.preview, "\(c.name): preview")
+            #expect(resolved.showLockIcon == c.expected.showLockIcon, "\(c.name): showLockIcon")
+        }
+    }
+
+    @Test func matchesUnreadCountsVectors() throws {
+        let v = try Self.loadVector("unread-counts.json", as: UnreadCountsFile.self)
+        #expect(!v.mergeRemote.isEmpty)
+        for c in v.mergeRemote {
+            let local = c.local.map { SeenEntry(at: $0.at, unread: $0.unread ? true : nil) }
+            let remote = SeenEntry(at: c.remote.at, unread: c.remote.unread ? true : nil)
+            let merged = VaultSeen.mergeRemote(local: local, remote: remote)
+            #expect((merged != nil) == c.expectedChanged, "\(c.name): changed")
+            if let expected = c.expected {
+                let actual = try #require(merged, "\(c.name)")
+                #expect(actual.at == expected.at, "\(c.name): at")
+                #expect(actual.isUnread == expected.unread, "\(c.name): unread")
+            } else {
+                #expect(merged == nil, "\(c.name)")
+            }
+        }
+        #expect(!v.unreadCounts.isEmpty)
+        for c in v.unreadCounts {
+            let vaults: [Vault] = try c.vaults.map { vs in
+                let lock = try #require(Vault.Lock(rawValue: vs.lock ?? "none"), "Unknown lock in \(c.name)")
+                let notify: VaultNotify? = try vs.notifyMode.map { raw in
+                    let mode = try #require(NotifyMode(rawValue: raw), "Unknown notifyMode in \(c.name)")
+                    return VaultNotify(mode: mode)
+                }
+                let tg = vs.telegramChat.map { Vault.TelegramMeta(chat: $0, saved: vs.telegramSaved == true ? true : nil) }
+                let feed = vs.calmMode == true ? Vault.FeedSettings(calmMode: true) : nil
+                let chat = (tg != nil || feed != nil) ? Vault.ChatSettings(telegram: tg, feed: feed) : nil
+                return Vault(
+                    id: vs.id,
+                    name: vs.id,
+                    owner_id: c.accountId,
+                    lock: lock,
+                    ai_access: .off,
+                    created_at: 1,
+                    pin: nil,
+                    hidden: vs.hidden ?? false,
+                    members: vs.members ?? 1,
+                    withheld: vs.withheld,
+                    notify: notify,
+                    chat: chat,
+                    archived_at: vs.archivedAt,
+                    my_alias_id: vs.myAliasId
+                )
+            }
+            let cards: [Card] = c.cards.map { cs in
+                let isSealed = cs.sealed == true
+                var payload: [String: JSONValue] = [
+                    "type": .string(cs.type ?? "note"),
+                    "title": .string(isSealed ? "" : cs.id),
+                    "content": isSealed ? Doc.empty : Doc.fromText(cs.id),
+                    "tags": .array([]),
+                    "createdAt": .int(cs.createdAt),
+                ]
+                if cs.archived == true { payload["archived"] = .bool(true) }
+                if cs.template == true { payload["template"] = .bool(true) }
+                if let authorId = cs.authorId {
+                    payload["author"] = CardAuthor(id: authorId, name: authorId).json
+                }
+                if cs.isFeed == true {
+                    payload["feed"] = .object(["platform": .string("rss"), "externalId": .string(cs.id)])
+                }
+                return Card(
+                    id: cs.id,
+                    vaultId: cs.vaultId,
+                    updatedAt: cs.updatedAt ?? cs.createdAt,
+                    deleted: cs.deleted ?? false,
+                    seq: 1,
+                    payload: payload,
+                    sealed: isSealed
+                )
+            }
+            let lockedSet = Set(c.locked)
+            let index = CardIndex(cards, locked: lockedSet)
+            var seen: [String: SeenEntry] = [:]
+            for (vid, s) in c.seen {
+                seen[vid] = SeenEntry(at: s.at, unread: s.unread ? true : nil)
+            }
+            let actual = VaultSeen.unreadCounts(
+                index: index,
+                sharedInto: c.sharedInto,
+                vaults: vaults,
+                locked: lockedSet,
+                accountId: c.accountId,
+                seen: seen
+            )
+            #expect(actual == c.expected, "\(c.name)")
+        }
+    }
+
+    @Test func matchesTodosAndRepeatVectors() throws {
+        let v = try Self.loadVector("todos-and-repeat.json", as: TodosAndRepeatFile.self)
+        #expect(!v.isOverdue.isEmpty)
+        for c in v.isOverdue {
+            var payload: [String: JSONValue] = [
+                "type": .string(c.card.type),
+                "title": .string("Card"),
+                "content": Doc.empty,
+                "tags": .array([]),
+                "status": .string(c.card.status),
+                "waiting": .bool(c.card.waiting),
+            ]
+            if let due = c.card.due { payload["due"] = .string(due) }
+            if let dueTime = c.card.dueTime { payload["dueTime"] = .string(dueTime) }
+            let card = Card(id: "c1", vaultId: "v1", updatedAt: 1, deleted: false, seq: 1, payload: payload)
+            #expect(card.isOverdue(today: c.today, now: c.now) == c.expected, "\(c.name)")
+        }
+        #expect(!v.completeTodo.isEmpty)
+        for c in v.completeTodo {
+            var payload: [String: JSONValue] = [
+                "type": .string("todo"),
+                "title": .string("Todo"),
+                "content": Doc.empty,
+                "tags": .array([]),
+                "status": .string("open"),
+                "waiting": .bool(c.todo.waiting),
+            ]
+            if let due = c.todo.due { payload["due"] = .string(due) }
+            if let start = c.todo.start { payload["start"] = .string(start) }
+            if let repSpec = c.todo.repeatSpec {
+                payload["repeat"] = try repSpec.toRepeat(context: c.name).json
+            }
+            var card = Card(id: "t1", vaultId: "v1", updatedAt: 1, deleted: false, seq: 1, payload: payload)
+            card.complete(today: c.today, at: 1_000)
+            #expect((card.isDone ? "done" : "open") == c.expected.status, "\(c.name): status")
+            #expect(card.due == c.expected.due, "\(c.name): due")
+            #expect(card.start == c.expected.start, "\(c.name): start")
+            #expect(card.waiting == c.expected.waiting, "\(c.name): waiting")
+        }
+        #expect(!v.firstDue.isEmpty)
+        for c in v.firstDue {
+            let rep = try c.repeatSpec.toRepeat(context: "firstDue(\(c.today))")
+            #expect(rep.firstDue(today: c.today) == c.expected, "firstDue(\(c.repeatSpec.unit), \(c.today))")
+        }
+        #expect(!v.nextDue.isEmpty)
+        for c in v.nextDue {
+            let rep = try c.repeatSpec.toRepeat(context: c.name)
+            #expect(rep.nextDue(after: c.due, today: c.today) == c.expected, "\(c.name)")
+        }
+        #expect(!v.repeatFormatting.isEmpty)
+        for c in v.repeatFormatting {
+            let rep = try c.repeatSpec.toRepeat(context: c.word)
+            #expect(rep.label == c.label, "\(c.word): label")
+            #expect(rep.word == c.word, "\(c.word): word")
+            #expect(Repeat.parse(c.word) == rep, "\(c.word): roundtrip")
+        }
+    }
+
+    @Test func matchesNotificationsVectors() throws {
+        let v = try Self.loadVector("notifications.json", as: NotificationsFile.self)
+        #expect(!v.effectiveMode.isEmpty)
+        for c in v.effectiveMode {
+            let notifyMode = try c.notifyMode.map { try #require(NotifyMode(rawValue: $0), "Unknown mode in \(c.name)") }
+            let defaultMode = try c.defaultMode.map { try #require(NotifyMode(rawValue: $0), "Unknown defaultMode in \(c.name)") } ?? .all
+            let actual = VaultNotify(mode: notifyMode).effectiveMode(defaultMode)
+            #expect(actual.rawValue == c.expected, "\(c.name)")
+        }
+        #expect(!v.isQuietNow.isEmpty)
+        for c in v.isQuietNow {
+            let tz = try #require(TimeZone(identifier: c.timeZone), "Unknown timezone '\(c.timeZone)' in \(c.name)")
+            let now = try Self.parseIsoDate(c.nowIso, context: c.name)
+            let schedule = QuietSchedule(start: c.quiet.start, end: c.quiet.end, days: c.quiet.days)
+            #expect(schedule.isQuiet(at: now, timeZone: tz) == c.expected, "\(c.name)")
+        }
+        #expect(!v.shouldNotify.isEmpty)
+        for c in v.shouldNotify {
+            let defaultMode = try #require(NotifyMode(rawValue: c.defaultMode), "Unknown defaultMode in \(c.name)")
+            let deviceTz = try #require(TimeZone(identifier: c.deviceTimeZone), "Unknown deviceTimeZone in \(c.name)")
+            let now = try Self.parseIsoDate(c.nowIso, context: c.name)
+            let lastMs = try c.lastNotifiedAtIso.map { Int64(try Self.parseIsoDate($0, context: c.name).timeIntervalSince1970 * 1000) }
+            let notify: VaultNotify
+            if let n = c.notify {
+                let mode = try n.mode.map { try #require(NotifyMode(rawValue: $0), "Unknown mode in \(c.name)") }
+                let mutedUntilMs = try n.mutedUntilIso.map { Int64(try Self.parseIsoDate($0, context: c.name).timeIntervalSince1970 * 1000) }
+                let quiet = n.quiet.map { QuietSchedule(start: $0.start, end: $0.end, days: $0.days) }
+                notify = VaultNotify(mode: mode, throttleSeconds: n.throttleSeconds, mutedUntil: mutedUntilMs, quiet: quiet, timeZone: n.timeZone)
+            } else {
+                notify = VaultNotify()
+            }
+            #expect(notify.isMuted(at: now, timeZone: deviceTz, defaultMode: defaultMode) == c.expectedMuted, "\(c.name): muted")
+            #expect(notify.shouldNotify(isReplyToMe: c.isReplyToMe, lastNotifiedAt: lastMs, at: now, timeZone: deviceTz, defaultMode: defaultMode) == c.expectedNotify, "\(c.name): shouldNotify")
         }
     }
 }

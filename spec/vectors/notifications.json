@@ -1,0 +1,267 @@
+{
+  "effectiveMode": [
+    { "name": "both unset defaults to all", "notifyMode": null, "defaultMode": null, "expected": "all" },
+    { "name": "unset vault mode inherits account replies default", "notifyMode": null, "defaultMode": "replies", "expected": "replies" },
+    { "name": "unset vault mode inherits account off default", "notifyMode": null, "defaultMode": "off", "expected": "off" },
+    { "name": "explicit vault all overrides account off default", "notifyMode": "all", "defaultMode": "off", "expected": "all" },
+    { "name": "explicit vault off overrides account all default", "notifyMode": "off", "defaultMode": "all", "expected": "off" },
+    { "name": "explicit vault replies overrides account all default", "notifyMode": "replies", "defaultMode": "all", "expected": "replies" }
+  ],
+  "isQuietNow": [
+    {
+      "name": "same-day window inclusive at exact start",
+      "quiet": { "start": "09:00", "end": "17:00", "days": null },
+      "nowIso": "2026-12-03T09:00:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "same-day window exclusive at exact end",
+      "quiet": { "start": "09:00", "end": "17:00", "days": null },
+      "nowIso": "2026-12-03T17:00:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "same-day window respects weekday filter",
+      "quiet": { "start": "09:00", "end": "17:00", "days": [1, 2, 3, 5] },
+      "nowIso": "2026-12-03T12:00:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "empty days array means every day",
+      "quiet": { "start": "09:00", "end": "17:00", "days": [] },
+      "nowIso": "2026-12-03T12:00:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "equal start and end disables quiet hours",
+      "quiet": { "start": "09:00", "end": "09:00", "days": null },
+      "nowIso": "2026-12-03T09:00:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "overnight window active at exact start 22:00",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-12-03T22:00:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "overnight window active at midnight 00:00",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-12-04T00:00:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "overnight window exclusive at exact end 08:00",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-12-04T08:00:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "overnight Thursday-only schedule covers Friday early morning",
+      "quiet": { "start": "22:00", "end": "08:00", "days": [4] },
+      "nowIso": "2026-12-04T06:30:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "overnight Thursday-only schedule does not cover Friday evening",
+      "quiet": { "start": "22:00", "end": "08:00", "days": [4] },
+      "nowIso": "2026-12-04T23:00:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "overnight Saturday-only schedule wraps across week boundary into Sunday morning",
+      "quiet": { "start": "22:00", "end": "08:00", "days": [6] },
+      "nowIso": "2026-12-06T01:30:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "Asia/Taipei timezone (UTC+8) evaluates 15:00 UTC as 23:00 local",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-12-03T15:00:00Z",
+      "timeZone": "Asia/Taipei",
+      "expected": true
+    },
+    {
+      "name": "America/Los_Angeles PDT summer (UTC-7) evaluates 05:30 UTC as 22:30 local",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-07-08T05:30:00Z",
+      "timeZone": "America/Los_Angeles",
+      "expected": true
+    },
+    {
+      "name": "America/Los_Angeles PST winter (UTC-8) evaluates 05:30 UTC as 21:30 local",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-12-03T05:30:00Z",
+      "timeZone": "America/Los_Angeles",
+      "expected": false
+    }
+  ],
+  "shouldNotify": [
+    {
+      "name": "default all mode notifies regular messages",
+      "notify": null,
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "inherited off default mutes even replies to me",
+      "notify": null,
+      "defaultMode": "off",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": true,
+      "expectedNotify": false
+    },
+    {
+      "name": "explicit all overrides account off default",
+      "notify": { "mode": "all", "throttleSeconds": null, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "off",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "replies mode blocks non-reply without marking space muted",
+      "notify": null,
+      "defaultMode": "replies",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": false
+    },
+    {
+      "name": "replies mode allows reply to me",
+      "notify": { "mode": "replies", "throttleSeconds": null, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "active temporary mute blocks replies to me",
+      "notify": { "mode": "all", "throttleSeconds": null, "mutedUntilIso": "2026-12-03T12:00:01Z", "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": true,
+      "expectedNotify": false
+    },
+    {
+      "name": "temporary mute ending at exact now is no longer muted",
+      "notify": { "mode": "all", "throttleSeconds": null, "mutedUntilIso": "2026-12-03T12:00:00Z", "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "quiet hours use vault timeZone over deviceTimeZone",
+      "notify": {
+        "mode": "all",
+        "throttleSeconds": null,
+        "mutedUntilIso": null,
+        "quiet": { "start": "22:00", "end": "08:00", "days": null },
+        "timeZone": "Asia/Taipei"
+      },
+      "defaultMode": "all",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T15:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": true,
+      "expectedNotify": false
+    },
+    {
+      "name": "invalid vault timeZone falls back to deviceTimeZone",
+      "notify": {
+        "mode": "all",
+        "throttleSeconds": null,
+        "mutedUntilIso": null,
+        "quiet": { "start": "22:00", "end": "08:00", "days": null },
+        "timeZone": "Not/A_Zone"
+      },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T15:00:00Z",
+      "deviceTimeZone": "Asia/Taipei",
+      "expectedMuted": true,
+      "expectedNotify": false
+    },
+    {
+      "name": "throttle blocks inside cooldown window without marking space muted",
+      "notify": { "mode": "all", "throttleSeconds": 300, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": "2026-12-03T11:55:01Z",
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": false
+    },
+    {
+      "name": "throttle allows notification at exact cooldown boundary",
+      "notify": { "mode": "all", "throttleSeconds": 300, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": "2026-12-03T11:55:00Z",
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "throttleSeconds 0 does not block back-to-back notifications",
+      "notify": { "mode": "all", "throttleSeconds": 0, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": "2026-12-03T12:00:00Z",
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "throttle respects epoch-0 lastNotifiedAt timestamp",
+      "notify": { "mode": "all", "throttleSeconds": 300, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": "1970-01-01T00:00:00Z",
+      "nowIso": "1970-01-01T00:01:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": false
+    }
+  ]
+}

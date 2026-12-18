@@ -2,12 +2,17 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { buildIndex } from './cardIndex';
 import { plainText } from './content';
 import { addDays, addMonths, daysBetween, isDateKey, monthGrid, parseTime } from './dates';
 import { parseDue, parseEntry } from './entry';
+import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplay, type LockedDisplayStyle } from './lockedDisplay';
 import { toMarkdown, toPlainText } from './markdown';
-import { nextDue, parseRepeat } from './repeat';
-import type { JSONNode, Repeat } from './types';
+import { effectiveNotify, isMutedNow, isQuietNow, shouldNotifyVault, type NotifyMode, type QuietSchedule, type VaultNotify } from './notifications';
+import { firstDue, nextDue, parseRepeat, repeatLabel, repeatWord } from './repeat';
+import { completeTodo, isOverdue } from './todos';
+import type { Card, JSONNode, Repeat, TodoCard, Vault } from './types';
+import { mergeRemoteSeen, unreadBySpace, type SeenEntry } from '../ui/vaultSeen';
 
 const VECTORS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../../spec/vectors');
 const loadJson = <T,>(name: string): T => JSON.parse(readFileSync(resolve(VECTORS_DIR, name), 'utf8')) as T;
@@ -51,6 +56,155 @@ interface EntryParserVectors {
 interface MarkdownVectors {
   titles: Record<string, string>;
   cases: { name: string; doc: JSONNode; markdown: string; plain: string }[];
+}
+
+interface LockedDisplaySpec {
+  style: LockedDisplayStyle;
+  name: string | null;
+  icon: string | null;
+  preview: string | null;
+}
+
+interface LockedDisplayVectors {
+  normalize: {
+    name: string;
+    input: LockedDisplaySpec;
+    expected: LockedDisplaySpec | null;
+  }[];
+  resolve: {
+    name: string;
+    vault: {
+      name: string;
+      hidden: boolean;
+      chatIcon: string | null;
+      lockedDisplay: LockedDisplaySpec | null;
+    };
+    isLocked: boolean;
+    expected: {
+      style: LockedDisplayStyle;
+      name: string;
+      icon: string | null;
+      preview: string;
+      showLockIcon: boolean;
+    };
+  }[];
+}
+
+interface SeenSpec {
+  at: number;
+  unread: boolean;
+}
+
+interface UnreadCountsVectors {
+  mergeRemote: {
+    name: string;
+    local: SeenSpec | null;
+    remote: SeenSpec;
+    expectedChanged: boolean;
+    expected: SeenSpec | null;
+  }[];
+  unreadCounts: {
+    name: string;
+    accountId: string;
+    locked: string[];
+    vaults: {
+      id: string;
+      members?: number;
+      lock?: 'none' | 'pin';
+      hidden?: boolean;
+      withheld?: boolean;
+      archivedAt?: number;
+      calmMode?: boolean;
+      notifyMode?: NotifyMode;
+      myAliasId?: string;
+      telegramChat?: string;
+      telegramSaved?: boolean;
+    }[];
+    cards: {
+      id: string;
+      vaultId: string;
+      type?: 'note' | 'todo' | 'tag';
+      createdAt: number;
+      updatedAt?: number;
+      authorId?: string;
+      archived?: boolean;
+      template?: boolean;
+      deleted?: boolean;
+      isFeed?: boolean;
+      sealed?: boolean;
+    }[];
+    sharedInto: Record<string, string[]>;
+    seen: Record<string, SeenSpec>;
+    expected: Record<string, number>;
+  }[];
+}
+
+interface TodosAndRepeatVectors {
+  isOverdue: {
+    name: string;
+    card: {
+      type: 'todo' | 'note';
+      status: 'open' | 'done';
+      due: string | null;
+      dueTime: string | null;
+      waiting: boolean;
+    };
+    today: string;
+    now: string;
+    expected: boolean;
+  }[];
+  completeTodo: {
+    name: string;
+    todo: {
+      due: string | null;
+      start: string | null;
+      waiting: boolean;
+      repeat: Repeat | null;
+    };
+    today: string;
+    expected: {
+      status: 'open' | 'done';
+      due: string | null;
+      start: string | null;
+      waiting: boolean;
+    };
+  }[];
+  firstDue: { repeat: Repeat; today: string; expected: string }[];
+  nextDue: { name: string; due: string | null; repeat: Repeat; today: string; expected: string }[];
+  repeatFormatting: { repeat: Repeat; label: string; word: string }[];
+}
+
+interface NotificationsVectors {
+  effectiveMode: {
+    name: string;
+    notifyMode: NotifyMode | null;
+    defaultMode: NotifyMode | null;
+    expected: NotifyMode;
+  }[];
+  isQuietNow: {
+    name: string;
+    quiet: { start: string; end: string; days: number[] | null };
+    nowIso: string;
+    timeZone: string;
+    expected: boolean;
+  }[];
+  shouldNotify: {
+    name: string;
+    notify: {
+      mode: NotifyMode | null;
+      throttleSeconds: number | null;
+      mutedUntilIso: string | null;
+      quiet: { start: string; end: string; days: number[] | null } | null;
+      timeZone: string | null;
+    } | null;
+    defaultMode: NotifyMode;
+    isReplyToMe: boolean;
+    lastNotifiedAtIso: string | null;
+    nowIso: string;
+    deviceTimeZone: string;
+    expectedMuted: boolean;
+    expectedNotify: boolean;
+  }[];
 }
 
 describe('shared spec vectors (Web)', () => {
@@ -99,6 +253,234 @@ describe('shared spec vectors (Web)', () => {
     for (const c of requireNonEmpty(v.cases, 'markdown cases')) {
       expect(toMarkdown(c.doc, resolveTitle), `${c.name} (markdown)`).toBe(c.markdown);
       expect(toPlainText(c.doc, resolveTitle), `${c.name} (plain)`).toBe(c.plain);
+    }
+  });
+
+  it('matches spec/vectors/locked-display.json', () => {
+    const v = loadJson<LockedDisplayVectors>('locked-display.json');
+    for (const c of requireNonEmpty(v.normalize, 'locked-display normalize')) {
+      const parsed = parseLockedDisplay(c.input);
+      if (c.expected === null) {
+        expect(parsed, c.name).toBeNull();
+      } else {
+        expect(parsed, c.name).not.toBeNull();
+        expect(parsed, c.name).not.toBeUndefined();
+        expect(parsed!.style ?? 'discreet', c.name).toBe(c.expected.style);
+        expect(parsed!.name ?? null, c.name).toBe(c.expected.name);
+        expect(parsed!.icon ?? null, c.name).toBe(c.expected.icon);
+        expect(parsed!.preview ?? null, c.name).toBe(c.expected.preview);
+      }
+    }
+    for (const c of requireNonEmpty(v.resolve, 'locked-display resolve')) {
+      const ld: LockedDisplay | null = c.vault.lockedDisplay
+        ? {
+            style: c.vault.lockedDisplay.style,
+            ...(c.vault.lockedDisplay.name !== null ? { name: c.vault.lockedDisplay.name } : {}),
+            ...(c.vault.lockedDisplay.icon !== null ? { icon: c.vault.lockedDisplay.icon } : {}),
+            ...(c.vault.lockedDisplay.preview !== null ? { preview: c.vault.lockedDisplay.preview } : {}),
+          }
+        : null;
+      const resolved = resolveLockedDisplay(
+        {
+          name: c.vault.name,
+          hidden: c.vault.hidden,
+          chat: c.vault.chatIcon !== null ? { icon: c.vault.chatIcon } : null,
+          locked_display: ld,
+        },
+        c.isLocked,
+      );
+      expect(resolved.style, `${c.name}: style`).toBe(c.expected.style);
+      expect(resolved.name, `${c.name}: name`).toBe(c.expected.name);
+      expect(resolved.icon ?? null, `${c.name}: icon`).toBe(c.expected.icon);
+      expect(resolved.preview, `${c.name}: preview`).toBe(c.expected.preview);
+      expect(resolved.showLockIcon, `${c.name}: showLockIcon`).toBe(c.expected.showLockIcon);
+    }
+  });
+
+  it('matches spec/vectors/unread-counts.json', () => {
+    const v = loadJson<UnreadCountsVectors>('unread-counts.json');
+    const toSeen = (s: SeenSpec): SeenEntry => (s.unread ? { at: s.at, unread: true } : { at: s.at });
+    for (const c of requireNonEmpty(v.mergeRemote, 'unread-counts mergeRemote')) {
+      const merged = mergeRemoteSeen(c.local ? toSeen(c.local) : undefined, toSeen(c.remote));
+      expect(merged !== null, c.name).toBe(c.expectedChanged);
+      if (c.expected === null) {
+        expect(merged, c.name).toBeNull();
+      } else {
+        expect(merged, c.name).not.toBeNull();
+        expect(merged!.at, c.name).toBe(c.expected.at);
+        expect(Boolean(merged!.unread), c.name).toBe(c.expected.unread);
+      }
+    }
+    for (const c of requireNonEmpty(v.unreadCounts, 'unread-counts unreadCounts')) {
+      const vaults: Vault[] = c.vaults.map((vs) => ({
+        id: vs.id,
+        name: vs.id,
+        owner_id: c.accountId,
+        lock: vs.lock ?? 'none',
+        ai_access: 'off',
+        created_at: 1,
+        pin: null,
+        hidden: vs.hidden ?? false,
+        members: vs.members ?? 1,
+        withheld: vs.withheld,
+        archived_at: vs.archivedAt ?? null,
+        my_alias_id: vs.myAliasId ?? null,
+        notify: vs.notifyMode ? { mode: vs.notifyMode } : null,
+        chat:
+          vs.calmMode || vs.telegramChat
+            ? {
+                ...(vs.calmMode ? { feed: { calmMode: true } } : {}),
+                ...(vs.telegramChat
+                  ? { telegram: { chat: vs.telegramChat, ...(vs.telegramSaved ? { saved: true as const } : {}) } }
+                  : {}),
+              }
+            : null,
+      }));
+      const cards: Card[] = c.cards.map((cs): Card => {
+        const content: JSONNode = cs.sealed
+          ? { type: 'doc', content: [] }
+          : { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: cs.id }] }] };
+        const base = {
+          id: cs.id,
+          vaultId: cs.vaultId,
+          title: cs.sealed ? '' : cs.id,
+          content,
+          tags: [] as string[],
+          createdAt: cs.createdAt,
+          updatedAt: cs.updatedAt ?? cs.createdAt,
+          deleted: cs.deleted ?? false,
+          seq: 1,
+          ...(cs.archived ? { archived: true } : {}),
+          ...(cs.template ? { template: true } : {}),
+          ...(cs.authorId ? { author: { id: cs.authorId, name: cs.authorId } } : {}),
+          ...(cs.isFeed ? { feed: { platform: 'rss' as const, externalId: cs.id } } : {}),
+        };
+        if (cs.type === 'tag') return { ...base, type: 'tag', pinned: false };
+        if (cs.type === 'todo') return { ...base, type: 'todo', status: 'open', due: null, completedAt: null };
+        return { ...base, type: 'note' };
+      });
+      const lockedSet = new Set(c.locked);
+      const index = buildIndex(cards, lockedSet);
+      const sharedInto = new Map<string, string[]>(Object.entries(c.sharedInto));
+      const seen: Record<string, SeenEntry> = {};
+      for (const [vid, s] of Object.entries(c.seen)) seen[vid] = toSeen(s);
+      const counts = unreadBySpace({
+        index,
+        sharedInto,
+        vaults,
+        locked: lockedSet,
+        accountId: c.accountId,
+        seen,
+      });
+      expect(Object.fromEntries(counts), c.name).toEqual(c.expected);
+    }
+  });
+
+  it('matches spec/vectors/todos-and-repeat.json', () => {
+    const v = loadJson<TodosAndRepeatVectors>('todos-and-repeat.json');
+    for (const c of requireNonEmpty(v.isOverdue, 'todos isOverdue')) {
+      const candidate = {
+        id: 't1',
+        vaultId: 'v1',
+        type: c.card.type,
+        title: 'Card',
+        content: { type: 'doc', content: [] } as JSONNode,
+        tags: [] as string[],
+        createdAt: 1,
+        updatedAt: 1,
+        deleted: false,
+        seq: 1,
+        status: c.card.status,
+        due: c.card.due,
+        completedAt: null,
+        ...(c.card.dueTime !== null ? { dueTime: c.card.dueTime } : {}),
+        ...(c.card.waiting ? { waiting: true } : {}),
+      };
+      expect(isOverdue(candidate as unknown as TodoCard, c.today, c.now), c.name).toBe(c.expected);
+    }
+    for (const c of requireNonEmpty(v.completeTodo, 'todos completeTodo')) {
+      const todo: TodoCard = {
+        id: 't1',
+        vaultId: 'v1',
+        type: 'todo',
+        title: 'Todo',
+        content: { type: 'doc', content: [] },
+        tags: [],
+        createdAt: 1,
+        updatedAt: 1,
+        deleted: false,
+        seq: 1,
+        status: 'open',
+        due: c.todo.due,
+        completedAt: null,
+        ...(c.todo.start !== null ? { start: c.todo.start } : {}),
+        ...(c.todo.waiting ? { waiting: true } : {}),
+        ...(c.todo.repeat !== null ? { repeat: c.todo.repeat } : {}),
+      };
+      const { patch } = completeTodo(todo, c.today);
+      expect(patch.status ?? todo.status, `${c.name}: status`).toBe(c.expected.status);
+      expect(patch.due !== undefined ? patch.due : todo.due, `${c.name}: due`).toBe(c.expected.due);
+      expect(patch.start !== undefined ? patch.start : todo.start ?? null, `${c.name}: start`).toBe(c.expected.start);
+      expect(patch.waiting !== undefined ? patch.waiting : Boolean(todo.waiting), `${c.name}: waiting`).toBe(c.expected.waiting);
+    }
+    for (const c of requireNonEmpty(v.firstDue, 'todos firstDue')) {
+      expect(firstDue(c.repeat, c.today), `${c.repeat.unit}@${c.today}`).toBe(c.expected);
+    }
+    for (const c of requireNonEmpty(v.nextDue, 'todos nextDue')) {
+      expect(nextDue(c.due, c.repeat, c.today), c.name).toBe(c.expected);
+    }
+    for (const c of requireNonEmpty(v.repeatFormatting, 'todos repeatFormatting')) {
+      expect(repeatLabel(c.repeat), `${c.word}: label`).toBe(c.label);
+      expect(repeatWord(c.repeat), `${c.word}: word`).toBe(c.word);
+      expect(parseRepeat(c.word), `${c.word}: roundtrip`).toEqual(c.repeat);
+    }
+  });
+
+  it('matches spec/vectors/notifications.json', () => {
+    const v = loadJson<NotificationsVectors>('notifications.json');
+    for (const c of requireNonEmpty(v.effectiveMode, 'notifications effectiveMode')) {
+      const resolved = effectiveNotify(c.notifyMode ? { mode: c.notifyMode } : null, c.defaultMode);
+      expect(resolved.mode, c.name).toBe(c.expected);
+    }
+    for (const c of requireNonEmpty(v.isQuietNow, 'notifications isQuietNow')) {
+      const schedule: QuietSchedule = {
+        start: c.quiet.start,
+        end: c.quiet.end,
+        ...(c.quiet.days !== null ? { days: c.quiet.days } : {}),
+      };
+      expect(isQuietNow(schedule, Date.parse(c.nowIso), c.timeZone), c.name).toBe(c.expected);
+    }
+    for (const c of requireNonEmpty(v.shouldNotify, 'notifications shouldNotify')) {
+      const rawNotify: VaultNotify | null = c.notify
+        ? {
+            ...(c.notify.mode !== null ? { mode: c.notify.mode } : {}),
+            ...(c.notify.throttleSeconds !== null ? { throttleSeconds: c.notify.throttleSeconds } : {}),
+            ...(c.notify.mutedUntilIso !== null ? { mutedUntil: Date.parse(c.notify.mutedUntilIso) } : {}),
+            ...(c.notify.quiet !== null
+              ? {
+                  quiet: {
+                    start: c.notify.quiet.start,
+                    end: c.notify.quiet.end,
+                    ...(c.notify.quiet.days !== null ? { days: c.notify.quiet.days } : {}),
+                  },
+                }
+              : {}),
+            ...(c.notify.timeZone !== null ? { timeZone: c.notify.timeZone } : {}),
+          }
+        : null;
+      const effective = effectiveNotify(rawNotify, c.defaultMode);
+      const now = Date.parse(c.nowIso);
+      const lastNotifiedAt = c.lastNotifiedAtIso !== null ? Date.parse(c.lastNotifiedAtIso) : null;
+      expect(isMutedNow(effective, now, c.deviceTimeZone), `${c.name}: muted`).toBe(c.expectedMuted);
+      expect(
+        shouldNotifyVault(effective, {
+          isReplyToMe: c.isReplyToMe,
+          lastNotifiedAt,
+          now,
+          timeZone: c.deviceTimeZone,
+        }),
+        `${c.name}: shouldNotify`,
+      ).toBe(c.expectedNotify);
     }
   });
 });

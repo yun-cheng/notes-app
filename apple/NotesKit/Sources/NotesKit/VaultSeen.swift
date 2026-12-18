@@ -80,11 +80,13 @@ public enum VaultSeen {
         if let local, local.at == remote.at, local.isUnread == remote.isUnread { return nil }
         if let local, remote.at < local.at, !remote.isUnread { return nil }
         let nextAt = max(local?.at ?? 0, remote.at)
-        return SeenEntry(at: nextAt, unread: remote.isUnread ? true : nil)
+        let merged = SeenEntry(at: nextAt, unread: remote.isUnread ? true : nil)
+        return merged == local ? nil : merged
     }
 
-    /// Counts unread entries from other members in shared spaces and visited Telegram chats (keeping fresh archive
-    /// imports calm), plus any visible (non-withheld, non-locked-hidden) space manually marked as unread.
+    /// Counts unread entries from other members in shared spaces, visited Telegram chats, and visited personal
+    /// feed-linked spaces (unless Calm Mode is enabled), plus any visible (non-withheld, non-archived,
+    /// non-locked-hidden) space manually marked as unread.
     public static func unreadCounts(
         index: CardIndex,
         sharedInto: SharedInto,
@@ -95,6 +97,7 @@ public enum VaultSeen {
     ) -> [String: Int] {
         var sharedIds = Set<String>()
         var telegramIds = Set<String>()
+        var feedEligibleIds = Set<String>()
         var readableIds = Set<String>()
         var lockedSharedIds = Set<String>()
         var ownAliasByVault: [String: String] = [:]
@@ -102,7 +105,9 @@ public enum VaultSeen {
             if v.isWithheld || v.isArchived { continue }
             // Hidden spaces that are locked must never inflate unread counts or badges.
             if v.hidden && locked.contains(v.id) { continue }
+            // Always keep the space eligible for explicit manual "Mark as unread", even in Calm Mode.
             readableIds.insert(v.id)
+            if v.chat?.feed?.calmMode == true { continue }
             if let aliasId = v.my_alias_id, !aliasId.isEmpty { ownAliasByVault[v.id] = aliasId }
             if locked.contains(v.id) {
                 if (v.members ?? 1) > 1 || (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?? 0) > 0) {
@@ -114,24 +119,31 @@ public enum VaultSeen {
                 sharedIds.insert(v.id)
             } else if v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?? 0) > 0 {
                 telegramIds.insert(v.id)
+            } else if (seen[v.id]?.at ?? 0) > 0 {
+                feedEligibleIds.insert(v.id)
             }
         }
         var counts: [String: Int] = [:]
-        if !sharedIds.isEmpty || !telegramIds.isEmpty {
-            func countIfUnread(_ card: Card, authorId: String, in vaultId: String) {
-                guard sharedIds.contains(vaultId) || telegramIds.contains(vaultId) else { return }
-                if let aliasId = ownAliasByVault[vaultId], authorId == aliasId { return }
+        if !sharedIds.isEmpty || !telegramIds.isEmpty || !feedEligibleIds.isEmpty {
+            func countIfUnread(_ card: Card, authorId: String, isFeed: Bool, in vaultId: String) {
+                let tracked = sharedIds.contains(vaultId) || telegramIds.contains(vaultId) || (isFeed && feedEligibleIds.contains(vaultId))
+                guard tracked else { return }
+                if !isFeed, let aliasId = ownAliasByVault[vaultId], authorId == aliasId { return }
                 if card.createdAt > (seen[vaultId]?.at ?? 0) {
                     counts[vaultId, default: 0] += 1
                 }
             }
             for card in index.live {
-                guard card.isEntry, !card.archived, !card.template,
-                      let author = card.author, author.id != accountId else { continue }
-                countIfUnread(card, authorId: author.id, in: card.vaultId)
+                guard card.isEntry, !card.archived, !card.template else { continue }
+                let isFeed = card.feed != nil
+                if !isFeed {
+                    guard let author = card.author, author.id != accountId else { continue }
+                }
+                let authorId = card.author?.id ?? ""
+                countIfUnread(card, authorId: authorId, isFeed: isFeed, in: card.vaultId)
                 if let extras = sharedInto[card.id] {
                     for vaultId in extras where vaultId != card.vaultId {
-                        countIfUnread(card, authorId: author.id, in: vaultId)
+                        countIfUnread(card, authorId: authorId, isFeed: isFeed, in: vaultId)
                     }
                 }
             }

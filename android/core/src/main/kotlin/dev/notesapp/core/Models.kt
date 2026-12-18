@@ -34,6 +34,24 @@ data class WhatsAppSpaceLink(
     val personal: Boolean? = null,
 )
 
+/** Reader settings for a Feed-Linked Space (`calmMode`, retention, soft-mute mufflers). */
+@Serializable
+data class SpaceFeedSettings(
+    val retentionDays: Int? = null,
+    val mutedKeywords: List<String>? = null,
+    val mutedAuthors: List<String>? = null,
+    val calmMode: Boolean? = null,
+) {
+    fun normalized(): SpaceFeedSettings? {
+        val ret = retentionDays?.takeIf { it > 0 }
+        val kw = mutedKeywords?.takeIf { it.isNotEmpty() }
+        val au = mutedAuthors?.takeIf { it.isNotEmpty() }
+        val calm = calmMode?.takeIf { it }
+        return if (ret == null && kw == null && au == null && calm == null) null
+        else SpaceFeedSettings(ret, kw, au, calm)
+    }
+}
+
 /** Admin-controlled settings for a shared vault / chat room. */
 @Serializable
 data class VaultChatSettings(
@@ -55,6 +73,8 @@ data class VaultChatSettings(
     val telegram: TelegramSpaceLink? = null,
     /** Set when this space holds an imported WhatsApp chat. */
     val whatsapp: WhatsAppSpaceLink? = null,
+    /** Reader settings for a Feed-Linked Space (`calmMode`, retention, soft-mute mufflers). */
+    val feed: SpaceFeedSettings? = null,
 ) {
     /** Whether any shared-room field (not `archiveDoneDays`/`defaultLayout`) is set. */
     val hasRoomSettings: Boolean
@@ -72,8 +92,9 @@ data class VaultChatSettings(
         val places = sharePlaces?.takeIf { it }
         val tg = telegram?.takeIf { it.chat.isNotBlank() }
         val wa = whatsapp?.takeIf { it.chat.isNotBlank() }
-        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && autoDel == null && archive == null && places == null && tg == null && wa == null) null
-        else VaultChatSettings(desc, ic, layout, post, pin, slow, autoDel, archive, places, tg, wa)
+        val fd = feed?.normalized()
+        return if (desc == null && ic == null && layout == null && post == null && pin == null && slow == null && autoDel == null && archive == null && places == null && tg == null && wa == null && fd == null) null
+        else VaultChatSettings(desc, ic, layout, post, pin, slow, autoDel, archive, places, tg, wa, fd)
     }
 
     companion object {

@@ -73,14 +73,14 @@ export function resolveLockedDisplay(
   vault: Pick<Vault, 'name' | 'hidden' | 'chat' | 'locked_display'>,
   isLocked: boolean,
 ): ResolvedLockedDisplay {
-  const baseIcon = vault.chat?.icon ?? undefined;
+  const baseIcon = vault.chat?.icon || undefined;
   if (!isLocked) {
     return { style: 'discreet', name: vault.name, icon: baseIcon, preview: '', showLockIcon: false };
   }
   if (vault.hidden) {
     return { style: 'discreet', name: 'Notes', icon: undefined, preview: '', showLockIcon: false };
   }
-  const ld = vault.locked_display;
+  const ld = vault.locked_display ? parseLockedDisplay(vault.locked_display) : null;
   const style: LockedDisplayStyle = ld?.style ?? 'discreet';
   if (style === 'disguise') {
     return {

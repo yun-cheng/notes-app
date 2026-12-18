@@ -278,7 +278,14 @@ async function pushToTargets(
     if (gone.has(sub.id)) continue;
     attempted++;
     const payload = formatRedactedPush(sub, { title, body, url, tag });
-    const outcome = await send(sub, payload);
+    let outcome: 'sent' | 'gone' | 'failed';
+    try {
+      outcome = await send(sub, payload);
+    } catch (err) {
+      console.error('Entry reminder push failed for subscription', sub.id, err);
+      failed++;
+      continue;
+    }
     if (outcome === 'gone') {
       gone.add(sub.id);
       continue;
@@ -411,8 +418,12 @@ export async function deliverDueScheduledCards(
         .all<ScheduledCardRow>();
   let published = 0;
   for (const row of results) {
-    const out = await publishScheduledRow(db, env, row, now, send);
-    if (out.published) published++;
+    try {
+      const out = await publishScheduledRow(db, env, row, now, send);
+      if (out.published) published++;
+    } catch (err) {
+      console.error('Scheduled card delivery failed', row.id, err);
+    }
   }
   return published;
 }
@@ -458,57 +469,70 @@ export async function sendEntryReminders(
            FROM entry_reminders r
            LEFT JOIN cards c ON c.id = r.card_id
            WHERE r.sent_at IS NULL AND r.remind_at <= ? AND r.remind_at >= ?
-           ORDER BY r.remind_at LIMIT ?`,
+           ORDER BY CASE WHEN r.updated_at > r.remind_at THEN 1 ELSE 0 END, r.updated_at ASC, r.remind_at ASC
+           LIMIT ?`,
         )
         .bind(now, now - LATE, CRON_BATCH_LIMIT)
         .all<EntryReminderRow & { card_deleted: number | null; card_vault_id: string | null; card_payload: string | null }>();
 
   let sent = 0;
   for (const row of results) {
-    // Discard reminders for deleted cards or cards moved to another space.
-    if (row.card_deleted === 1 || (row.card_vault_id !== null && row.card_vault_id !== row.vault_id)) {
-      await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
-      continue;
+    try {
+      // Discard reminders for deleted cards or cards moved to another space.
+      if (row.card_deleted === 1 || (row.card_vault_id !== null && row.card_vault_id !== row.vault_id)) {
+        await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
+        continue;
+      }
+
+      // Re-verify access at delivery time: removed/demoted users must never receive or broadcast reminders.
+      const scope: EntryReminderScope = row.scope === 'everyone' ? 'everyone' : 'me';
+      const allowed =
+        scope === 'everyone'
+          ? !!(await writableVault(db, row.vault_id, row.user_id))
+          : await hasCurrentCardReadAccess(db, row.user_id, row.card_id, row.vault_id);
+      if (!allowed) {
+        await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
+        continue;
+      }
+
+      // On cron with VAPID unconfigured, leave pending so foreground tabs can still deliver it.
+      if (!send && !onlyUserId) continue;
+
+      const claimed = await db
+        .prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`)
+        .bind(now, now, row.id)
+        .first<{ id: string }>();
+      if (!claimed) continue;
+
+      if (!send) continue;
+      const title = row.title.trim() || (row.card_payload ? titleFromPayload(row.card_payload) : '') || 'Reminder';
+      try {
+        const result = await pushToTargets(db, send, {
+          vaultId: row.vault_id,
+          cardId: row.card_id,
+          userId: row.user_id,
+          scope,
+          title,
+          body: scope === 'everyone' ? 'Shared reminder' : 'Reminder',
+          url: `/journal/${row.card_id}`,
+          tag: `erem:${row.id}`,
+        });
+        // Transient push failure on cron (e.g. network hiccup or subrequest limit): unclaim and bump updated_at so it
+        // rotates behind freshly due reminders instead of starving other users for 6 hours.
+        if (!onlyUserId && result.failed > 0 && result.sent === 0) {
+          await db.prepare(`UPDATE entry_reminders SET sent_at = NULL, updated_at = ? WHERE id = ? AND sent_at = ?`).bind(now, row.id, now).run().catch(() => undefined);
+          continue;
+        }
+        sent += result.sent;
+      } catch (err) {
+        console.error('Entry reminder push failed', row.id, err);
+        if (!onlyUserId) {
+          await db.prepare(`UPDATE entry_reminders SET sent_at = NULL, updated_at = ? WHERE id = ? AND sent_at = ?`).bind(now, row.id, now).run().catch(() => undefined);
+        }
+      }
+    } catch (err) {
+      console.error('Entry reminder processing failed', row.id, err);
     }
-
-    // Re-verify access at delivery time: removed/demoted users must never receive or broadcast reminders.
-    const scope: EntryReminderScope = row.scope === 'everyone' ? 'everyone' : 'me';
-    const allowed =
-      scope === 'everyone'
-        ? !!(await writableVault(db, row.vault_id, row.user_id))
-        : await hasCurrentCardReadAccess(db, row.user_id, row.card_id, row.vault_id);
-    if (!allowed) {
-      await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
-      continue;
-    }
-
-    // On cron with VAPID unconfigured, leave pending so foreground tabs can still deliver it.
-    if (!send && !onlyUserId) continue;
-
-    const claimed = await db
-      .prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`)
-      .bind(now, now, row.id)
-      .first<{ id: string }>();
-    if (!claimed) continue;
-
-    if (!send) continue;
-    const title = row.title.trim() || (row.card_payload ? titleFromPayload(row.card_payload) : '') || 'Reminder';
-    const result = await pushToTargets(db, send, {
-      vaultId: row.vault_id,
-      cardId: row.card_id,
-      userId: row.user_id,
-      scope,
-      title,
-      body: scope === 'everyone' ? 'Shared reminder' : 'Reminder',
-      url: `/journal/${row.card_id}`,
-      tag: `erem:${row.id}`,
-    });
-    // Transient push failure on cron (e.g. network hiccup or subrequest limit): unclaim to retry until LATE.
-    if (!onlyUserId && result.failed > 0 && result.sent === 0) {
-      await db.prepare(`UPDATE entry_reminders SET sent_at = NULL WHERE id = ? AND sent_at = ?`).bind(row.id, now).run().catch(() => undefined);
-      continue;
-    }
-    sent += result.sent;
   }
   return sent;
 }

@@ -48,26 +48,26 @@ export async function notifyVaultMembers(db: Database, vaultIds: string[], cardI
   const uniqVaults = [...new Set(vaultIds.filter(Boolean))];
   if (uniqVaults.length) {
     const { results } = await db
-      .prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id IN (${uniqVaults.map(() => '?').join(',')})`)
-      .bind(...uniqVaults)
+      .prepare(`SELECT DISTINCT user_id FROM vault_access WHERE vault_id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(uniqVaults))
       .all<{ user_id: string }>();
     for (const r of results) targets.add(r.user_id);
   }
   const uniqCards = [...new Set(cardIds.filter(Boolean))];
   if (uniqCards.length) {
-    const placeholders = uniqCards.map(() => '?').join(',');
+    const cardsJson = JSON.stringify(uniqCards);
     const [direct, viaVault] = await Promise.all([
       db
-        .prepare(`SELECT DISTINCT target_id AS user_id FROM card_shares WHERE card_id IN (${placeholders}) AND target_type = 'user'`)
-        .bind(...uniqCards)
+        .prepare(`SELECT DISTINCT target_id AS user_id FROM card_shares WHERE card_id IN (SELECT value FROM json_each(?)) AND target_type = 'user'`)
+        .bind(cardsJson)
         .all<{ user_id: string }>(),
       db
         .prepare(
           `SELECT DISTINCT m.user_id FROM card_shares s
            JOIN vault_access m ON m.vault_id = s.target_id
-           WHERE s.card_id IN (${placeholders}) AND s.target_type = 'vault'`,
+           WHERE s.card_id IN (SELECT value FROM json_each(?)) AND s.target_type = 'vault'`,
         )
-        .bind(...uniqCards)
+        .bind(cardsJson)
         .all<{ user_id: string }>(),
     ]);
     for (const r of direct.results) targets.add(r.user_id);
@@ -157,6 +157,7 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
     const signal = c.req.raw.signal;
 
     let cleanup: (() => void) | null = null;
+    let cancelStream: (() => void) | null = null;
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         let closed = false;
@@ -185,6 +186,7 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
           fn?.();
           close();
         };
+        cancelStream = onAbort;
         signal.addEventListener('abort', onAbort, { once: true });
         cleanup = () => {
           unsub();
@@ -249,6 +251,8 @@ export function liveRoutes(app: Hono<AppEnv>, now: () => number = Date.now) {
         }
       },
       cancel() {
+        cancelStream?.();
+        cancelStream = null;
         cleanup?.();
         cleanup = null;
       },

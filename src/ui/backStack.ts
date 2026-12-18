@@ -19,6 +19,10 @@ let navigateTo: NavigateFunction | null = null;
 let thenReplace: { to: string; state: unknown } | null = null;
 /** True while `useBackToClose` is popping its own marked entry after a non-Back close, so that POP never closes a newly opened overlay. */
 let unwinding = false;
+/** Key of the marked history entry pushed by `mark()` that `BackStack` has not yet committed in its location effect. */
+let pendingMarkKey: string | null = null;
+/** Pop already handled synchronously by `onPop` before React Router committed its location effect, to prevent double-handling. */
+let handledPop: { landedKey: string; poppedMark: string } | null = null;
 let settleScheduled = false;
 let pendingAfterClose: (() => void)[] = [];
 let waitingPopstate = false;
@@ -26,6 +30,7 @@ let waitingPopstate = false;
 /** Whether a step in the history is only something opened over the page, not a step to anywhere. */
 export const marked = (location: Pick<Location, 'state'>) => !!(location.state as Record<string, unknown> | null)?.[MARK];
 const markedNow = () => !!(window.history.state as { usr?: Record<string, unknown> } | null)?.usr?.[MARK];
+const historyKey = () => (window.history.state as { key?: string } | null)?.key ?? null;
 const currentPath = () => window.location.pathname;
 const matchesHere = (entry: { path: string | null }, path = currentPath()) => entry.path === null || entry.path === path;
 const hasStackHere = () => {
@@ -78,7 +83,11 @@ function scheduleSettle() {
 }
 
 function mark() {
-  if (!markedNow()) void navigateTo?.(here(), { state: { ...usr(), [MARK]: true } });
+  if (!markedNow() && navigateTo) {
+    void navigateTo(here(), { state: { ...usr(), [MARK]: true } });
+    // React Router calls history.pushState synchronously, so historyKey() holds the pushed mark's key.
+    pendingMarkKey = historyKey() ?? '__marked__';
+  }
 }
 
 /** Closes every `useBackToClose` overlay registered on the current route (plus global overlays) so a route sheet can close cleanly. */
@@ -149,6 +158,22 @@ function opensOverHome(location: Location): boolean {
   return !!(f.vaultId || f.tagId || f.status || f.template || f.reminder || f.when || f.archived);
 }
 
+function handleUnmarkedPop() {
+  if (thenReplace) {
+    unwinding = false;
+    const next = thenReplace;
+    thenReplace = null;
+    void navigateTo?.(next.to, { replace: true, state: next.state });
+  } else if (unwinding) {
+    unwinding = false;
+    if (hasStackHere()) mark();
+  } else if (hasStackHere()) {
+    // Back, with something open: it closes, and the next one under it, if any, gets its entry back.
+    popHere()?.close();
+    if (hasStackHere()) mark();
+  }
+}
+
 /** Watches the history for `useBackToClose`. Placed after the routes, so what a page opens registers first. */
 export function BackStack() {
   const location = useLocation();
@@ -156,6 +181,24 @@ export function BackStack() {
   const navigate = useNavigate();
   navigateTo = navigate;
   const last = useRef<Location | null>(null);
+  useEffect(() => {
+    // React Router wraps history updates in `startTransition` and memoizes LocationContext by
+    // (pathname, search, hash, state, key, navigationType). If an overlay pushes a marked entry and
+    // Back pops it before that transition commits — especially when navigationType was already POP —
+    // Router can coalesce PUSH+POP into identical memo deps and never re-render BackStack. Catch that
+    // fast bounce directly on popstate so Back always closes the overlay.
+    const onPop = () => {
+      if (pendingMarkKey === null || markedNow()) return;
+      // Snapshot the popped mark & landed key BEFORE handleUnmarkedPop(), which may call mark() again
+      // for a nested overlay still on `stack`.
+      const poppedMark = pendingMarkKey;
+      pendingMarkKey = null;
+      handledPop = { landedKey: historyKey() ?? '__pop__', poppedMark };
+      handleUnmarkedPop();
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
   useEffect(() => {
     const was = last.current;
     last.current = location;
@@ -172,26 +215,35 @@ export function BackStack() {
       }
       return;
     }
-    if (was.key === location.key) return;
     const on = marked(location);
     if (type === 'POP') {
-      if (thenReplace && !on) {
-        unwinding = false;
-        const next = thenReplace;
-        thenReplace = null;
-        void navigate(next.to, { replace: true, state: next.state });
-      } else if (unwinding && !on) {
-        unwinding = false;
-        if (hasStackHere()) mark();
-      } else if (!on && hasStackHere()) {
-        // Back, with something open: it closes, and the next one under it, if any, gets its entry back.
-        popHere()?.close();
-        if (hasStackHere()) mark();
-      } else if (on && !hasStackHere()) {
+      // Deduplicate a POP that `onPop` already handled synchronously (e.g. PUSH -> POP navigationType
+      // change, multi-step Back jump, or a late passive k1 effect followed by k0).
+      if (handledPop && !on && (handledPop.landedKey === location.key || handledPop.landedKey === '__pop__')) {
+        handledPop = null;
+        return;
+      }
+      if (on && pendingMarkKey !== null && (pendingMarkKey === location.key || pendingMarkKey === '__marked__')) {
+        pendingMarkKey = null;
+      }
+      if (was.key === location.key) return;
+      if (!on) {
+        handleUnmarkedPop();
+      } else if (!hasStackHere()) {
         // A marked entry left behind by a pick that went somewhere: passed over.
         void navigate(-1);
       }
     } else {
+      // Preserve `handledPop` only if this PUSH is the stale late passive effect of the mark `onPop`
+      // just popped; any newer navigation clears it so a later slow Back to the same key still works.
+      const isStalePoppedMark = !!handledPop && on && (location.key === handledPop.poppedMark || handledPop.poppedMark === '__marked__');
+      if (!isStalePoppedMark) handledPop = null;
+      // Only clear pendingMarkKey if this PUSH/REPLACE matches the pending mark (or leaves to an
+      // unmarked route), never clobbering a newer pendingMarkKey created by a re-mark in `onPop`.
+      if (pendingMarkKey !== null && (!on || pendingMarkKey === location.key || pendingMarkKey === '__marked__')) {
+        pendingMarkKey = null;
+      }
+      if (was.key === location.key) return;
       unwinding = false;
       if (type === 'REPLACE' && marked(was) && !on) {
         if (hasStackHere()) mark();

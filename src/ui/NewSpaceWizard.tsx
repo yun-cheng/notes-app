@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { createVaultKey } from '../crypto/vaultKeys';
 import {
   buildFeedSpacePayload,
+  DEFAULT_FEED_SPACE_RETENTION_DAYS,
   FEED_SOURCE_CATALOG,
   getFeedSourcePreset,
   suggestFeedSpaceName,
@@ -10,7 +11,7 @@ import {
 } from '../domain/feedSourcesCatalog';
 import { hashPin, MIN_PIN_LENGTH } from '../domain/pin';
 import type { PrivacyTier } from '../domain/privacyTiers';
-import { PTT_BOARD_PRESETS, PTT_COMMON_TAGS, PTT_MIN_PUSH_OPTIONS } from '../domain/pttParser';
+import { PTT_BOARD_PRESETS } from '../domain/pttParser';
 import { useCards } from '../state/CardsContext';
 import { useFeature } from '../state/features';
 import { trackEvent } from '../state/telemetry';
@@ -23,13 +24,6 @@ import { RecoveryKeyDialog } from './RecoveryKeyDialog';
 import { useToast } from './Toast';
 
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
-
-const INTERVAL_OPTIONS = [
-  { minutes: 15, label: 'Every 15 min' },
-  { minutes: 30, label: 'Every 30 min' },
-  { minutes: 60, label: 'Every hour' },
-  { minutes: 360, label: 'Every 6 hours' },
-] as const;
 
 type SpaceKind = 'normal' | 'feed';
 
@@ -66,19 +60,14 @@ export function NewSpaceWizard() {
   const [pin, setPin] = useState('');
   const [recovery, setRecovery] = useState<{ key: string; vaultId: string } | null>(null);
 
-  // Feed space state
+  // Feed space state (zero-config onboarding: just pick boards/source and go)
   const [presetId, setPresetId] = useState<FeedSourcePresetId>(initialPreset);
   const [feedSpaceName, setFeedSpaceName] = useState(() => suggestFeedSpaceName(initialPreset));
   const [feedNameTouched, setFeedNameTouched] = useState(false);
+  const [pttBoards, setPttBoards] = useState<string[]>([]);
   const [pttBoard, setPttBoard] = useState('');
-  const [pttMinPush, setPttMinPush] = useState(0);
-  const [pttSkipAnn, setPttSkipAnn] = useState(true);
-  const [pttTags, setPttTags] = useState<string[]>([]);
-  const [pttKeywords, setPttKeywords] = useState('');
-  const [pttAuthors, setPttAuthors] = useState('');
   const [feedUrl, setFeedUrl] = useState('');
   const [subreddit, setSubreddit] = useState('');
-  const [intervalMinutes, setIntervalMinutes] = useState(30);
 
   // Shared submission & bridge token state
   const [submitting, setSubmitting] = useState(false);
@@ -97,7 +86,7 @@ export function NewSpaceWizard() {
 
   const updateSuggestedName = (
     nextPreset: FeedSourcePresetId,
-    nextOpts: { pttBoard?: string; url?: string; subreddit?: string },
+    nextOpts: { pttBoard?: string; pttBoards?: readonly string[]; url?: string; subreddit?: string },
     forceReset = false,
   ) => {
     if (feedNameTouched && !forceReset) return;
@@ -107,7 +96,17 @@ export function NewSpaceWizard() {
   const selectPreset = (nextId: FeedSourcePresetId) => {
     setPresetId(nextId);
     setError(null);
-    updateSuggestedName(nextId, { pttBoard, url: feedUrl, subreddit });
+    updateSuggestedName(nextId, { pttBoard, pttBoards, url: feedUrl, subreddit });
+  };
+
+  const togglePttBoard = (board: string) => {
+    const low = board.toLowerCase();
+    const next = pttBoards.some((b) => b.toLowerCase() === low)
+      ? pttBoards.filter((b) => b.toLowerCase() !== low)
+      : [...pttBoards, board];
+    setPttBoards(next);
+    setError(null);
+    updateSuggestedName('ptt', { pttBoard, pttBoards: next });
   };
 
   const onKindKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -119,11 +118,6 @@ export function NewSpaceWizard() {
       setSpaceKind(next);
       setError(null);
     }
-  };
-
-  const toggleTag = (tag: string) => {
-    const low = tag.toLowerCase();
-    setPttTags((cur) => (cur.some((t) => t.toLowerCase() === low) ? cur.filter((t) => t.toLowerCase() !== low) : [...cur, tag]));
   };
 
   const copyText = (value: string, label: string) => {
@@ -172,7 +166,7 @@ export function NewSpaceWizard() {
     }
   };
 
-  // Feed space submit: create server vault -> attach feed -> persist locally -> sync -> open space (or show one-time push token)
+  // Feed space submit: create server vault (14-day default Auto-Prune) -> attach feed(s) -> persist locally -> sync -> open space
   const submitFeed = async (e: FormEvent) => {
     e.preventDefault();
     if (submittingRef.current || submitting) return;
@@ -180,14 +174,9 @@ export function NewSpaceWizard() {
     const built = buildFeedSpacePayload({
       presetId,
       pttBoard,
-      minPush: pttMinPush,
-      skipAnnouncements: pttSkipAnn,
-      titleTags: pttTags,
-      keywordsText: pttKeywords,
-      authorsText: pttAuthors,
+      pttBoards,
       url: feedUrl,
       subreddit,
-      intervalMinutes,
       spaceName: feedSpaceName,
     });
     if (!built.ok) {
@@ -199,35 +188,66 @@ export function NewSpaceWizard() {
     setSubmitting(true);
     let createdVaultId: string | null = null;
     try {
-      const created = await createVault({ name: built.spaceName });
+      const created = await createVault({
+        name: built.spaceName,
+        chat: { feed: { retentionDays: DEFAULT_FEED_SPACE_RETENTION_DAYS } },
+      });
       createdVaultId = created.id;
-      const res = await createSpaceFeed(created.id, built.feed);
-      // Feed is attached — never roll back the vault if a subsequent local persist or sync blips.
-      createdVaultId = null;
+
+      let totalImported = 0;
+      let firstSyncError: string | null = null;
+      const failedAttachLabels: string[] = [];
+      let bridgeToken: string | undefined;
+      let bridgePushUrl: string | undefined;
+      let attachedCount = 0;
+
+      // Attach feeds sequentially so multi-board PTT gets a fresh Worker request & CPU budget per board.
+      for (const spec of built.feeds) {
+        try {
+          const res = await createSpaceFeed(created.id, spec);
+          attachedCount++;
+          // Once at least one feed is attached, never roll back the vault if a later board or sync blips.
+          createdVaultId = null;
+          totalImported += res.imported ?? 0;
+          if (!firstSyncError && res.feed.lastError) firstSyncError = res.feed.lastError;
+          if (spec.kind === 'push' && res.token && res.pushUrl) {
+            bridgeToken = res.token;
+            bridgePushUrl = res.pushUrl;
+          }
+        } catch (err) {
+          if (attachedCount === 0) throw err;
+          failedAttachLabels.push(spec.pttBoard || spec.title || 'feed');
+          if (!firstSyncError) {
+            firstSyncError = err instanceof Error ? err.message : 'failed to attach';
+          }
+        }
+      }
+
       trackEvent('space_created');
       await repo.putVaults([created]).catch(() => undefined);
       await engine.sync().catch(() => undefined);
       if (!mountedRef.current) return;
 
-      if (built.feed.kind === 'push' && res.token && res.pushUrl) {
+      if (built.feed.kind === 'push' && bridgeToken && bridgePushUrl) {
         setCreatedBridge({
           vaultId: created.id,
           spaceName: created.name,
           presetId,
-          token: res.token,
-          pushUrl: res.pushUrl,
+          token: bridgeToken,
+          pushUrl: bridgePushUrl,
         });
         toast(`Created “${created.name}” — copy your bridge token`);
         return;
       }
 
-      const count = res.imported ?? 0;
-      if (res.feed.lastError) {
-        toast(`Created “${created.name}”, but first sync failed: ${res.feed.lastError}`);
+      if (failedAttachLabels.length > 0) {
+        toast(`Created “${created.name}”, but couldn't attach ${failedAttachLabels.join(', ')} (${firstSyncError ?? 'error'})`);
+      } else if (firstSyncError) {
+        toast(`Created “${created.name}”, but first sync had an issue: ${firstSyncError}`);
       } else {
         toast(
-          count > 0
-            ? `Created “${created.name}” · imported ${count} ${count === 1 ? 'post' : 'posts'}`
+          totalImported > 0
+            ? `Created “${created.name}” · imported ${totalImported} ${totalImported === 1 ? 'post' : 'posts'}`
             : `Created “${created.name}”`,
         );
       }
@@ -449,9 +469,12 @@ export function NewSpaceWizard() {
           <div className="new-space__config">
             {preset.mode === 'ptt' && (
               <div className="feed-cfg__ptt">
+                <p className="prose-note">
+                  Pick one or more popular boards to follow{pttBoards.length > 0 ? ` (${pttBoards.length} selected)` : ''}:
+                </p>
                 <div className="feed-cfg__ptt-presets" role="group" aria-label="Popular PTT boards">
                   {PTT_BOARD_PRESETS.map((b) => {
-                    const selected = pttBoard.trim().toLowerCase() === b.board.toLowerCase();
+                    const selected = pttBoards.some((x) => x.toLowerCase() === b.board.toLowerCase());
                     return (
                       <button
                         key={b.board}
@@ -459,11 +482,7 @@ export function NewSpaceWizard() {
                         aria-pressed={selected}
                         className={`feed-cfg__ptt-chip${selected ? ' is-active' : ''}`}
                         disabled={submitting}
-                        onClick={() => {
-                          setPttBoard(b.board);
-                          setError(null);
-                          updateSuggestedName('ptt', { pttBoard: b.board });
-                        }}
+                        onClick={() => togglePttBoard(b.board)}
                       >
                         <strong>{b.board}</strong>
                         <span>{b.label}</span>
@@ -471,88 +490,20 @@ export function NewSpaceWizard() {
                     );
                   })}
                 </div>
-                <div className="feed-cfg__row">
-                  <input
-                    type="text"
-                    className="text-input"
-                    aria-label="PTT board name"
-                    placeholder={preset.placeholder}
-                    value={pttBoard}
-                    maxLength={120}
-                    disabled={submitting}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setPttBoard(next);
-                      updateSuggestedName('ptt', { pttBoard: next });
-                    }}
-                  />
-                  <select
-                    aria-label="Minimum push count"
-                    value={pttMinPush}
-                    disabled={submitting}
-                    onChange={(e) => setPttMinPush(Number(e.target.value))}
-                  >
-                    {PTT_MIN_PUSH_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <label className="feed-cfg__ptt-check">
-                  <input
-                    type="checkbox"
-                    checked={pttSkipAnn}
-                    disabled={submitting}
-                    onChange={(e) => setPttSkipAnn(e.target.checked)}
-                  />
-                  <span>Skip pinned [公告] announcements (live 推文 included)</span>
-                </label>
-                <details className="feed-cfg__ptt-adv">
-                  <summary>
-                    Advanced board filters (tags, keywords, authors)
-                    {(pttTags.length > 0 || pttKeywords.trim() || pttAuthors.trim()) && ' · active'}
-                  </summary>
-                  <div className="feed-cfg__ptt-adv-body">
-                    <div className="feed-cfg__ptt-tags" role="group" aria-label="Filter by PTT title tags">
-                      {PTT_COMMON_TAGS.map((tag) => {
-                        const active = pttTags.some((t) => t.toLowerCase() === tag.toLowerCase());
-                        return (
-                          <button
-                            key={tag}
-                            type="button"
-                            aria-pressed={active}
-                            className={`ptt-filter-chip${active ? ' is-active' : ''}`}
-                            disabled={submitting}
-                            onClick={() => toggleTag(tag)}
-                          >
-                            [{tag}]
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <div className="feed-cfg__row">
-                      <input
-                        type="text"
-                        className="text-input"
-                        aria-label="PTT title keywords"
-                        placeholder="Title keywords (optional, e.g. 台積電, 特價)"
-                        value={pttKeywords}
-                        disabled={submitting}
-                        onChange={(e) => setPttKeywords(e.target.value)}
-                      />
-                      <input
-                        type="text"
-                        className="text-input"
-                        aria-label="PTT author IDs"
-                        placeholder="Author IDs (optional)"
-                        value={pttAuthors}
-                        disabled={submitting}
-                        onChange={(e) => setPttAuthors(e.target.value)}
-                      />
-                    </div>
-                  </div>
-                </details>
+                <input
+                  type="text"
+                  className="text-input"
+                  aria-label="PTT board name"
+                  placeholder="Other board name or URL (optional)"
+                  value={pttBoard}
+                  maxLength={120}
+                  disabled={submitting}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setPttBoard(next);
+                    updateSuggestedName('ptt', { pttBoard: next, pttBoards });
+                  }}
+                />
               </div>
             )}
 
@@ -598,39 +549,23 @@ export function NewSpaceWizard() {
               </p>
             )}
 
-            <div className="feed-cfg__row">
-              <input
-                type="text"
-                className="text-input"
-                aria-label="Space name"
-                placeholder="Space name"
-                maxLength={80}
-                value={feedSpaceName}
-                disabled={submitting}
-                onChange={(e) => {
-                  setFeedSpaceName(e.target.value);
-                  setFeedNameTouched(e.target.value.trim().length > 0);
-                }}
-              />
-              {preset.mode !== 'push' && (
-                <select
-                  aria-label="Poll interval"
-                  value={intervalMinutes}
-                  disabled={submitting}
-                  onChange={(e) => setIntervalMinutes(Number(e.target.value))}
-                >
-                  {INTERVAL_OPTIONS.map((opt) => (
-                    <option key={opt.minutes} value={opt.minutes}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+            <input
+              type="text"
+              className="text-input"
+              aria-label="Space name"
+              placeholder="Space name"
+              maxLength={80}
+              value={feedSpaceName}
+              disabled={submitting}
+              onChange={(e) => {
+                setFeedSpaceName(e.target.value);
+                setFeedNameTouched(e.target.value.trim().length > 0);
+              }}
+            />
 
             <p className="prose-note">
-              Feed-linked spaces use standard (non-encrypted) storage so the server can sync new posts. You can add more
-              feeds or adjust filters anytime in Space Settings.
+              Untouched posts auto-prune after {DEFAULT_FEED_SPACE_RETENTION_DAYS} days (anything you pin, save, or edit
+              stays forever). You can add or remove sources anytime in Space Settings.
             </p>
           </div>
 

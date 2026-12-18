@@ -117,11 +117,13 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 15_000 });
 
-    const textBubble = page.locator('.bubble', { hasText: postCaption });
+    const textBubble = page.locator('.bubble--feed', { hasText: postCaption });
     await expect(textBubble).toBeVisible({ timeout: 15_000 });
-    await expect(textBubble.locator('.bubble__feed-badge')).toHaveText('Instagram');
+    // Inside an "Instagram ..." space, redundant › Instagram is omitted; header shows just @natgeo + subtle ↗ link.
     await expect(textBubble.locator('.bubble__feed-author')).toHaveText('@natgeo');
+    await expect(textBubble.locator('.bubble__feed-source')).toHaveCount(0);
     await expect(textBubble.locator('.bubble__feed-link')).toHaveAttribute('href', 'https://www.instagram.com/p/DEMO123/');
+    await expect(textBubble.locator('.bubble__fold')).toHaveCount(0);
 
     const photoOnlyBubble = page.locator('.bubble', { hasText: '@photoonly' });
     await expect(photoOnlyBubble).toBeVisible();
@@ -636,8 +638,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       const url = new URL(route.request().url());
       const refresh = url.searchParams.get('refresh') === '1';
       const comments = [
-        { tag: '推', userId: 'alice', content: '感謝分享，超詳細！https://youtu.be/dQw4w9WgXcQ', time: '12/16 11:53' },
-        { tag: '噓', userId: 'bob', content: '這薪水也太低了吧', time: '12/16 11:55' },
+        { tag: '推', userId: 'alice', content: '感謝分享，超詳細！https://youtu.be/dQw4w9WgXcQ', time: '114.32.12.5 12/16 11:53' },
+        { tag: '噓', userId: 'bob', content: '這薪水也太低了吧', time: '2001:b011:3800::1 12/16 11:55' },
         { tag: '→', userId: 'opdev', content: '補充一下底薪不含股票', time: '12/16 11:58' },
         ...(refresh ? [{ tag: '推', userId: 'carol', content: '剛刷新看到的最新推文！', time: '12/16 12:02' }] : []),
       ];
@@ -682,22 +684,60 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       });
     });
 
-    // 3. Open the PTT Space stream -> verify badges, inline comments, filters, Refresh, and AI 整理推文.
+    // 3. Open the PTT Space stream -> verify top-to-bottom newest-first order, Threads-style header, native bottom bar,
+    //    single-click EntrySheet open, and live comments (with IP addresses stripped).
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 15_000 });
+    await expect(page.locator('.stream')).toHaveClass(/stream--top/);
 
-    const pttBubble = page.locator('.bubble', { hasText: postTitle }).filter({ hasNotText: `Re: ${postTitle}` });
-    await expect(pttBubble).toBeVisible({ timeout: 15_000 });
-    await expect(pttBubble.locator('.bubble__feed-badge--ptt')).toHaveText('PTT');
-    await expect(pttBubble.locator('.ptt-board-pill')).toHaveText('Soft_Job');
-    await expect(pttBubble.locator('.ptt-push-badge--boom')).toHaveText('爆');
-    await expect(pttBubble.getByRole('button', { name: /同標題串 \(1\/2\)/ })).toBeVisible();
+    // Newest post (`Re: ...`) appears ABOVE the older original post (top-to-bottom normal feed order).
+    const feedBubbles = page.locator('.bubble--feed');
+    await expect(feedBubbles).toHaveCount(2, { timeout: 15_000 });
+    await expect(feedBubbles.nth(0)).toContainText(`Re: ${postTitle}`);
+    await expect(feedBubbles.nth(1)).toContainText(postTitle);
 
-    await pttBubble.getByRole('button', { name: '💬 推文 (3)' }).click();
-    const commentsBox = pttBubble.getByRole('region', { name: 'PTT comments' });
+    // Switching SortMenu to "Oldest first" sets ?sort=written and reverses the feed order; switching back clears ?sort.
+    await page.getByRole('button', { name: /Sort: Newest first/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Oldest first' }).click();
+    await expect(page).toHaveURL(/sort=written/);
+    await expect(feedBubbles.nth(0)).toContainText(postTitle);
+    await expect(feedBubbles.nth(1)).toContainText(`Re: ${postTitle}`);
+    await page.getByRole('button', { name: /Sort: Oldest first/ }).click();
+    await page.getByRole('menuitemradio', { name: 'Newest first' }).click();
+    await expect(page).not.toHaveURL(/sort=/);
+    await expect(feedBubbles.nth(0)).toContainText(`Re: ${postTitle}`);
+
+    const pttBubble = page.locator('.bubble--feed', { hasText: postTitle }).filter({ hasNotText: `Re: ${postTitle}` });
+    await expect(pttBubble).toBeVisible();
+    // Modifier-clicking a feed card selects it instead of opening EntrySheet.
+    await pttBubble.click({ modifiers: ['Control'] });
+    await expect(pttBubble).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('.note-sheet')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(pttBubble).not.toHaveAttribute('aria-current', 'true');
+    // Threads-style header: inside a "PTT Soft_Job ..." space, redundant › PTT Soft_Job is omitted in the stream.
+    await expect(pttBubble.locator('.bubble__feed-author')).toHaveText('opdev');
+    await expect(pttBubble.locator('.bubble__feed-source')).toHaveCount(0);
+    // Zero legacy pill soup or More/Less fold buttons in stream feed cards.
+    await expect(pttBubble.locator('.bubble__feed-badge')).toHaveCount(0);
+    await expect(pttBubble.locator('.ptt-board-pill')).toHaveCount(0);
+    await expect(pttBubble.locator('.bubble__fold')).toHaveCount(0);
+    // Engagement & comments live natively in the bottom bar.
+    await expect(pttBubble.locator('.bubble__feed-heat--boom')).toHaveText('爆');
+    const commentsBtn = pttBubble.getByRole('button', { name: 'Comments (3)' });
+    await expect(commentsBtn).toBeVisible();
+
+    // Clicking the bottom-bar comments button opens EntrySheet with live comments, IP addresses stripped.
+    await commentsBtn.click();
+    const sheet = page.locator('.note-sheet');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    const commentsBox = sheet.getByRole('region', { name: 'PTT comments' });
     await expect(commentsBox).toBeVisible();
     await expect(commentsBox.locator('.ptt-source-badge')).toHaveText('BBS 即時');
     await expect(commentsBox).toContainText('感謝分享，超詳細！');
+    await expect(commentsBox).toContainText('12/16 11:53');
+    await expect(commentsBox).not.toContainText('114.32.12.5');
+    await expect(commentsBox).not.toContainText('2001:b011');
     await expect(commentsBox.locator('.ptt-comment__yt')).toHaveText('▶ YouTube');
     await expect(commentsBox).toContainText('原PO');
 
@@ -728,10 +768,6 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).toContainText('剛刷新看到的最新推文！');
     await expect(commentsBox.locator('.ptt-comment')).toHaveCount(4);
 
-    // Double-clicking comment text inside inline PTT comments must NOT open EntrySheet.
-    await commentsBox.locator('.ptt-comment__text').first().dblclick();
-    await expect(page.locator('.note-sheet')).toHaveCount(0);
-
     // AI 整理推文 -> shows Gemma 4 comment summary and sends real cardId.
     await commentsBox.getByRole('button', { name: 'AI 整理推文' }).click();
     const aiSummary = commentsBox.getByRole('region', { name: 'AI comment summary' });
@@ -740,13 +776,17 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(aiSummary).toContainText('bob 質疑薪資水準偏低');
     expect(summarizeCardId.length).toBeGreaterThan(8);
 
-    // 4. Open EntrySheet -> PTT 推文 + 同標題串 navigation render natively inside the entry view too.
-    await pttBubble.locator('.bubble__title').dblclick();
-    const sheet = page.locator('.note-sheet');
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet.getByRole('region', { name: 'PTT comments' })).toContainText('感謝分享，超詳細！');
+    // 同標題串 navigation renders cleanly inside EntrySheet.
     await sheet.getByRole('button', { name: /同標題串 \(1\/2\)/ }).click();
     await expect(sheet.locator('.ptt-series__list')).toContainText(`Re: ${postTitle}`);
+
+    // 4. Close EntrySheet and verify single-clicking the collapsed feed card opens EntrySheet directly.
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+    await pttBubble.locator('.bubble__title').click();
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    await expect(sheet.locator('.bubble__feed-author')).toHaveText('opdev');
+    await expect(sheet.locator('.bubble__feed-source')).toHaveText('PTT Soft_Job');
 
     guard.assertClean();
   } finally {
@@ -777,9 +817,11 @@ test('Sidebar + New space wizard: create a space directly from a feed source', a
     // Switch from Normal space to From a feed source.
     await page.getByRole('tab', { name: /From a feed source/ }).click();
 
-    // Selecting PTT board preset auto-suggests Space name ("PTT Stock").
+    // Selecting 1 PTT board auto-suggests "PTT Stock"; selecting a 2nd multi-board switches to "PTT".
     await page.getByRole('button', { name: /Stock 股板/ }).click();
     await expect(page.getByLabel('Space name')).toHaveValue('PTT Stock');
+    await page.getByRole('button', { name: /Soft_Job 軟體工作/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('PTT');
 
     // Selecting PTT Real-Time BBS bridge creates the space + token in one step and opens the space.
     await page.getByRole('radio', { name: /PTT 即時 BBS/ }).click();
@@ -796,6 +838,15 @@ test('Sidebar + New space wizard: create a space directly from a feed source', a
     await expect(page.getByRole('heading', { level: 1 })).toContainText(bridgeSpaceName, { timeout: 15_000 });
     createdVaultId = new URL(page.url()).searchParams.get('vault') ?? '';
     expect(createdVaultId.length).toBeGreaterThan(8);
+
+    // Verify 14-day Auto-Prune default was saved on the newly created Feed-Linked Space.
+    const retentionDays = await page.evaluate(async (id) => {
+      const res = await fetch('/api/me');
+      if (!res.ok) return null;
+      const list = (await res.json()) as { vaults?: Array<{ id: string; chat?: { feed?: { retentionDays?: number } } }> };
+      return list.vaults?.find((v) => v.id === id)?.chat?.feed?.retentionDays ?? null;
+    }, createdVaultId);
+    expect(retentionDays).toBe(14);
 
     guard.assertClean();
   } finally {

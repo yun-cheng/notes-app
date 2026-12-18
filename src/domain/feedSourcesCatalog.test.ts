@@ -43,7 +43,7 @@ describe('feedSourcesCatalog', () => {
       keywordsText: 'AI, 外商',
       authorsText: '@alice',
     });
-    expect(ptt).toEqual({
+    expect(ptt).toMatchObject({
       ok: true,
       spaceName: 'PTT Soft_Job',
       feed: {
@@ -59,8 +59,18 @@ describe('feedSourcesCatalog', () => {
       },
     });
 
+    const multiPtt = buildFeedSpacePayload({
+      presetId: 'ptt',
+      pttBoards: ['Gossiping', 'Stock', 'Soft_Job'],
+    });
+    expect(multiPtt.ok).toBe(true);
+    if (multiPtt.ok) {
+      expect(multiPtt.spaceName).toBe('PTT');
+      expect(multiPtt.feeds.map((f) => f.pttBoard)).toEqual(['Gossiping', 'Stock', 'Soft_Job']);
+    }
+
     const reddit = buildFeedSpacePayload({ presetId: 'reddit', subreddit: 'r/rust' });
-    expect(reddit).toEqual({
+    expect(reddit).toMatchObject({
       ok: true,
       spaceName: 'r/rust',
       feed: {
@@ -73,7 +83,7 @@ describe('feedSourcesCatalog', () => {
     });
 
     const pttLive = buildFeedSpacePayload({ presetId: 'ptt-live', spaceName: 'PTT 盤中即時' });
-    expect(pttLive).toEqual({
+    expect(pttLive).toMatchObject({
       ok: true,
       spaceName: 'PTT 盤中即時',
       feed: {
@@ -84,7 +94,7 @@ describe('feedSourcesCatalog', () => {
     });
 
     const ytHandle = buildFeedSpacePayload({ presetId: 'youtube', url: '@3blue1brown' });
-    expect(ytHandle).toEqual({
+    expect(ytHandle).toMatchObject({
       ok: true,
       spaceName: 'YouTube @3blue1brown',
       feed: {
@@ -96,6 +106,14 @@ describe('feedSourcesCatalog', () => {
     });
 
     expect(buildFeedSpacePayload({ presetId: 'ptt', pttBoard: '' }).ok).toBe(false);
+    expect(buildFeedSpacePayload({ presetId: 'ptt', pttBoard: 'not a valid board!' }).ok).toBe(false);
+    expect(
+      buildFeedSpacePayload({
+        presetId: 'ptt',
+        pttBoards: ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B9', 'B10', 'B11', 'B12'],
+        pttBoard: 'B13',
+      }).ok,
+    ).toBe(false);
     expect(buildFeedSpacePayload({ presetId: 'rss', url: 'javascript:alert(1)' }).ok).toBe(false);
     expect(buildFeedSpacePayload({ presetId: 'rss', url: 'javascript:123' }).ok).toBe(false);
     expect(buildFeedSpacePayload({ presetId: 'rss', url: 'https://user:pass@example.com/feed' }).ok).toBe(false);

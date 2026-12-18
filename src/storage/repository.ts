@@ -645,6 +645,9 @@ export class CardRepository {
 
   moveToVault(id: string, vaultId: string): Promise<void> {
     const action = this.acting();
+    // Mark as secret immediately so any synchronous follow-up `update(id, ...)` before the queued move lands
+    // skips the plaintext crash journal instead of leaking the card's restored fields to localStorage.
+    if (this.codec.isEncrypted?.(vaultId)) this.encryptedIds.add(id);
     return this.enqueue(async () => {
       const card = await this.read(id);
       if (card && card.vaultId !== vaultId) await this.write({ ...card, vaultId, updatedAt: this.nextUpdatedAt(card.updatedAt) }, action, card);

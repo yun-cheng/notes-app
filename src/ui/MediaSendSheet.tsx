@@ -7,6 +7,7 @@ import { isAndroidBrowser, isPictureFile, isRawFile, mediaPickerAccept } from '.
 import { fileSize } from '../photos/service';
 import { isVideoFile } from '../photos/video';
 import { useBackToClose } from './backStack';
+import { composing } from './composing';
 import { Icon } from './Icon';
 import { useTouchSwipe } from './photoZoom';
 import { useBackdropClose } from './useBackdrop';
@@ -432,7 +433,7 @@ export function MediaSendSheet({
             value={current.caption}
             onChange={(e) => setCaptionAt(currentIndex, e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              if (e.key !== 'Enter' || composing(e)) return;
               if (e.metaKey || e.ctrlKey || (!e.shiftKey && enterSaves())) {
                 e.preventDefault();
                 submit();

@@ -743,9 +743,61 @@ function StackList({ stack }: { stack: NoteCard }) {
 }
 
 /** What Discard puts back: everything about an entry its sheet can change. */
-const DISCARDED: (keyof TodoCard)[] = ['type', 'title', 'content', 'pages', 'back', 'tags', 'color', 'preview', 'location', 'vaultId', 'status', 'due', 'dueTime', 'start', 'repeat'];
+const DISCARDED: (keyof NoteCard | keyof TodoCard)[] = [
+  'type',
+  'title',
+  'content',
+  'pages',
+  'back',
+  'tags',
+  'color',
+  'preview',
+  'location',
+  'vaultId',
+  'status',
+  'due',
+  'dueTime',
+  'start',
+  'repeat',
+  'waiting',
+  'media',
+  'batch',
+];
+const discardFieldValue = (card: NoteCard | TodoCard, k: (typeof DISCARDED)[number]) =>
+  k === 'waiting' ? Boolean((card as TodoCard).waiting) : ((card as unknown as Record<string, unknown>)[k] ?? null);
 const sameAs = (a: NoteCard | TodoCard, b: NoteCard | TodoCard) =>
-  DISCARDED.every((k) => JSON.stringify((a as TodoCard)[k] ?? null) === JSON.stringify((b as TodoCard)[k] ?? null));
+  DISCARDED.every((k) => JSON.stringify(discardFieldValue(a, k)) === JSON.stringify(discardFieldValue(b, k)));
+
+/** Builds the patch that restores an entry back to its opened snapshot, including `waiting`, `media`, and `batch`. */
+export function buildDiscardPatch(opened: NoteCard | TodoCard) {
+  return {
+    type: opened.type,
+    title: opened.title,
+    content: opened.content,
+    pages: opened.pages ?? null,
+    back: opened.back ?? null,
+    tags: opened.tags,
+    color: opened.color ?? null,
+    preview: opened.preview ?? {},
+    location: opened.location ?? null,
+    ...(opened.type === 'todo'
+      ? {
+          status: opened.status,
+          due: opened.due,
+          dueTime: opened.dueTime ?? null,
+          start: opened.start ?? null,
+          repeat: opened.repeat ?? null,
+          waiting: !!opened.waiting,
+        }
+      : {
+          media: opened.media ?? null,
+          batch: opened.batch ?? null,
+        }),
+  };
+}
+
+/** Whether any discardable field changed since the sheet opened. */
+export const isDiscardDirty = (current: NoteCard | TodoCard, opened: NoteCard | TodoCard) => !sameAs(current, opened);
 
 /**
  * Discard in an entry's sheet: puts the entry back as it was when the sheet opened, as one action that Undo in its
@@ -757,25 +809,15 @@ function useDiscard(card: NoteCard | TodoCard, fresh: boolean) {
   const remove = useDeleteCard();
   const [opened] = useState(card);
   return {
-    changed: !sameAs(card, opened),
+    changed: isDiscardDirty(card, opened),
     run: () => {
       if (fresh) return remove(card, null);
-      const was = opened as TodoCard;
       const action = repo.action();
+      // Move back to the original vault BEFORE logging the field restore so moving back into an encrypted vault
+      // doesn't wipe the field-restore change-log entry (which would break Undo of Discard).
+      if (card.vaultId !== opened.vaultId) void repo.moveToVault(card.id, opened.vaultId);
       // Its words come with the type, so a note turned todo gets back its own title and text.
-      void repo.update(card.id, {
-        type: was.type,
-        title: was.title,
-        content: was.content,
-        pages: was.pages ?? null,
-        back: was.back ?? null,
-        tags: was.tags,
-        color: was.color ?? null,
-        preview: was.preview ?? {},
-        location: was.location ?? null,
-        ...(was.type === 'todo' ? { status: was.status, due: was.due, dueTime: was.dueTime ?? null, start: was.start ?? null, repeat: was.repeat ?? null } : {}),
-      });
-      if (card.vaultId !== was.vaultId) void repo.moveToVault(card.id, was.vaultId);
+      void repo.update(card.id, buildDiscardPatch(opened));
       said('Discarded changes', action);
     },
   };

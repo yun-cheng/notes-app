@@ -15,6 +15,7 @@ import type { CardIndex } from '../../domain/cardIndex';
 import type { JSONNode } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
 import { Icon, type IconName } from '../Icon';
+import { composing } from '../composing';
 import { useToast } from '../Toast';
 import { linkTitle } from '../../domain/cardIndex';
 import { CardLink, insertCardLink, type LinkOption } from './cardLink';
@@ -335,7 +336,7 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
                 setMenu({ ...current, selected: (current.selected + step + count) % count });
                 return true;
               }
-              if (event.key === 'Enter' || event.key === 'Tab') {
+              if ((event.key === 'Enter' || event.key === 'Tab') && !composing(event)) {
                 const item = current.items[current.selected];
                 if (item) command.current?.(item);
                 return !!item;

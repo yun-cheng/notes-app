@@ -237,9 +237,15 @@ export interface SheetState {
   comments?: boolean;
 }
 
-/** Keeps the page under an open sheet when one sheet links to another. */
+/** Keeps the page under an open sheet when one sheet links to another, stripping any transient overlay marker. */
 export function sheetState(location: Location, card: Card, extra: Omit<SheetState, 'background'> = {}): SheetState | undefined {
   if (!opensInSheet(card)) return undefined;
-  const background = (location.state as SheetState | null)?.background ?? location;
+  const raw = (location.state as SheetState | null)?.background ?? location;
+  const rawState = raw.state;
+  let background = raw;
+  if (rawState && typeof rawState === 'object' && 'overlay' in rawState) {
+    const { overlay: _overlay, ...rest } = rawState as Record<string, unknown>;
+    background = { ...raw, state: Object.keys(rest).length ? rest : null };
+  }
   return { ...extra, background };
 }

@@ -69,6 +69,17 @@ describe('cards in an encrypted vault', () => {
     await repo.update(open.id, { title: 'fine' });
     expect(JSON.stringify(saved)).toContain('fine');
   });
+  it('keep synchronous updates right after moveToVault into an encrypted vault out of the plaintext journal', async () => {
+    const { repo, saved } = await setup();
+    const card = await repo.createNote({ title: 'Was open' });
+    saved.length = 0;
+    // Mirrors EntrySheet Discard moving a card back into an encrypted vault and immediately queuing update().
+    const moving = repo.moveToVault(card.id, 'secret');
+    const updating = repo.update(card.id, { title: 'Restored secret' });
+    await Promise.all([moving, updating]);
+    expect(saved.flat()).toHaveLength(0);
+    expect(JSON.stringify(saved)).not.toContain('Restored secret');
+  });
   it('are re-stored when a vault is encrypted later', async () => {
     const { store, repo, keyring } = await setup();
     const plain = vault('later', false);

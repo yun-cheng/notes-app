@@ -3,6 +3,7 @@ import { PluginKey } from '@tiptap/pm/state';
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionOptions, type SuggestionProps } from '@tiptap/suggestion';
 import { useEffect, useRef, useState } from 'react';
 import { Icon, type IconName } from '../Icon';
+import { composing } from '../composing';
 import { computeLinkMenuPosition, linkMenuViewport, sameLinkMenuPosition, type LinkMenuPosition } from './linkMenuPosition';
 import { onVisualViewportChange } from '../useVisualViewport';
 
@@ -106,7 +107,7 @@ export function useTypeaheadMenu() {
           setMenu({ ...current, selected: (current.selected + step + count) % count });
           return true;
         }
-        if (event.key === 'Enter' || event.key === 'Tab') {
+        if ((event.key === 'Enter' || event.key === 'Tab') && !composing(event)) {
           const item = current.items[current.selected];
           if (item) pick.current?.(item);
           return !!item;

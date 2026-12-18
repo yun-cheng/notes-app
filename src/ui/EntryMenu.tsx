@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { useBackToClose } from './backStack';
+import { afterClosing, useBackToClose } from './backStack';
 import { currentVisualViewport, isEditableElement, onVisualViewportChange } from './useVisualViewport';
 import { endOf, offerWordStyles, styledWords } from './bubbleWords';
 import type { ChipAnchor } from './clipboardChoice';
@@ -68,7 +68,18 @@ export interface Point {
 /** Events inside a portal still reach the bubble through React, so they're stopped before they open or pick it. */
 const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 export const Shield = ({ children }: { children: ReactNode }) => (
-  <div onClick={stop} onPointerDown={stop} onKeyDown={stop} onContextMenu={(e) => (e.preventDefault(), stop(e))}>
+  <div
+    style={{ display: 'contents' }}
+    onClick={stop}
+    onDoubleClick={stop}
+    onMouseDown={stop}
+    onPointerDown={stop}
+    onKeyDown={stop}
+    onContextMenu={(e) => {
+      if (!(e.target instanceof Element && e.target.closest('input, textarea, a[href]'))) e.preventDefault();
+      stop(e);
+    }}
+  >
     {children}
   </div>
 );
@@ -152,7 +163,7 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
             ) : words ? (
               <TextMenu card={card} words={words.text} end={words.end} at={at} onReply={extras.reply} onClose={() => setAt(null)} />
             ) : (
-              <EntryMenu card={card} at={at} extras={extras} onShare={() => setSharing(true)} onPlace={() => setPlacing(true)} onClose={() => setAt(null)} />
+              <EntryMenu card={card} at={at} extras={extras} onShare={() => afterClosing(() => setSharing(true))} onPlace={() => afterClosing(() => setPlacing(true))} onClose={() => setAt(null)} />
             )}
           </Shield>,
           document.body,
@@ -165,15 +176,17 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
           document.body,
         )}
       {placing && (
-        <PlacePicker
-          initial={card.location}
-          onSave={(location) => {
-            const action = repo.action();
-            void repo.update(card.id, { location });
-            said(location ? 'Location saved' : 'Location removed', action);
-          }}
-          onClose={() => setPlacing(false)}
-        />
+        <Shield>
+          <PlacePicker
+            initial={card.location}
+            onSave={(location) => {
+              const action = repo.action();
+              void repo.update(card.id, { location });
+              said(location ? 'Location saved' : 'Location removed', action);
+            }}
+            onClose={() => setPlacing(false)}
+          />
+        </Shield>
       )}
     </>
   );
@@ -341,7 +354,7 @@ export function LocationItems({
         onClick={() => {
           onClose();
           onBeforeNavigate?.();
-          void navigate(mapFocusPath(place, { cardId, photoId }));
+          afterClosing(() => void navigate(mapFocusPath(place, { cardId, photoId })));
         }}
       >
         Show on map
@@ -1000,7 +1013,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
         <div className="style-menu__group">
           {/* An entry shared only to read, or set to view only, just opens. */}
           {extras.open && (
-            <Item icon={can.edit ? 'edit' : 'open'} shortcut="Enter" onClick={run(() => extras.open!(can.edit))}>
+            <Item icon={can.edit ? 'edit' : 'open'} shortcut="Enter" onClick={run(() => afterClosing(() => extras.open!(can.edit)))}>
               {can.edit ? 'Edit' : 'Open'}
             </Item>
           )}
@@ -1053,7 +1066,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             </Item>
           )}
           {useIt && (
-            <Item icon="template" onClick={run(() => startFrom(card))}>
+            <Item icon="template" onClick={run(() => afterClosing(() => void startFrom(card)))}>
               Use this template
             </Item>
           )}

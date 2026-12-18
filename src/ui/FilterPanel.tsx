@@ -1,6 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { afterClosing, useBackToClose } from './backStack';
+import { composing } from './composing';
 import { STATE_BOARD } from '../domain/board';
 import { canShowVoiceRoom } from '../domain/calls';
 import { useBackdropClose } from './useBackdrop';
@@ -676,7 +677,7 @@ export function PickMenu({
     else if (e.key === 'ArrowUp') go(at - 1);
     else if (e.key === 'Home' && at >= 0) go(0);
     else if (e.key === 'End' && at >= 0) go(rows.length - 1);
-    else if (e.key === 'Enter' && document.activeElement === search) {
+    else if (e.key === 'Enter' && !composing(e) && document.activeElement === search) {
       const first = groups.flatMap((g) => g.items)[0];
       if (first) {
         e.preventDefault();
@@ -1979,7 +1980,7 @@ function SpaceRowMenu({
       </div>
       {!locked && (
         <div className="style-menu__group">
-          <Item icon="settings" onClick={run(() => void navigate(`/vault/${encodeURIComponent(vault.id)}`))}>
+          <Item icon="settings" onClick={run(() => afterClosing(() => void navigate(`/vault/${encodeURIComponent(vault.id)}`)))}>
             Space settings
           </Item>
         </div>

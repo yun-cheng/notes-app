@@ -1310,6 +1310,9 @@ export const createSpaceFeed = (
     pttBoard?: string;
     minPush?: number;
     skipAnnouncements?: boolean;
+    titleTags?: string[];
+    keywords?: string[];
+    authors?: string[];
   },
 ) =>
   jsonApiRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds`, {
@@ -1326,6 +1329,11 @@ export const updateSpaceFeed = (
     paused?: boolean;
     intervalMinutes?: number;
     rotateToken?: boolean;
+    minPush?: number;
+    skipAnnouncements?: boolean;
+    titleTags?: string[];
+    keywords?: string[];
+    authors?: string[];
   },
 ) =>
   jsonApiRequest<CreateSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}`, {

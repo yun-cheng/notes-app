@@ -27,7 +27,7 @@ import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../dom
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
-import { isPttArticleCard, PttComments, PttPushBadge } from './PttComments';
+import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
 import { useKeptHere } from './useKeptHere';
@@ -1851,24 +1851,27 @@ function PttBubbleComments({ card }: { card: NoteCard | TodoCard }) {
   const count = card.feed?.pttCommentCount;
   return (
     <div className="bubble__ptt-wrap">
-      <button
-        type="button"
-        className={`bubble__ptt-toggle${open ? ' is-open' : ''}`}
-        aria-expanded={open}
-        onMouseDown={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation();
-          setOpen((v) => !v);
-        }}
-      >
-        {open
-          ? '收起推文'
-          : typeof count === 'number' && count > 0
-            ? `💬 推文 (${count})`
-            : '💬 查看推文'}
-      </button>
+      <div className="bubble__ptt-bar">
+        <button
+          type="button"
+          className={`bubble__ptt-toggle${open ? ' is-open' : ''}`}
+          aria-expanded={open}
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setOpen((v) => !v);
+          }}
+        >
+          {open
+            ? '收起推文'
+            : typeof count === 'number' && count > 0
+              ? `💬 推文 (${count})`
+              : '💬 查看推文'}
+        </button>
+        <PttSeriesNav card={card} compact />
+      </div>
       {open && <PttComments card={card} compact />}
     </div>
   );

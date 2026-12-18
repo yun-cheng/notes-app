@@ -25,6 +25,7 @@ import {
 } from '../domain/feedDigest';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { extractPttTitleTag } from '../domain/pttParser';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
@@ -38,7 +39,7 @@ import {
 import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
-import { isPttArticleCard, PttComments, PttPushBadge } from './PttComments';
+import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';
@@ -187,7 +188,16 @@ export default function FeedNewsroom({
   }, []);
 
   const [selectedLabel, setSelectedLabel] = useState<string>('');
+  const [selectedPttTag, setSelectedPttTag] = useState<string>('');
+  const [pttMinPushFilter, setPttMinPushFilter] = useState<0 | 30 | 100>(0);
+  const [pttSortHot, setPttSortHot] = useState(false);
   const [tasteOpen, setTasteOpen] = useState(false);
+
+  useEffect(() => {
+    setSelectedPttTag('');
+    setPttMinPushFilter(0);
+    setPttSortHot(false);
+  }, [vaultId]);
 
   // Server digest state
   const [loading, setLoading] = useState(true);
@@ -262,6 +272,56 @@ export default function FeedNewsroom({
 
   const unmutedCards = useMemo(() => cards.filter((c) => !muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
   const mutedCards = useMemo(() => cards.filter((c) => muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
+
+  const pttCards = useMemo(() => unmutedCards.filter((c) => c.feed?.platform === 'ptt'), [unmutedCards]);
+  const pttTagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of pttCards) {
+      const tag = extractPttTitleTag(c.title);
+      if (tag) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 8)
+      .map(([tag, count]) => ({ tag, count }));
+  }, [pttCards]);
+
+  const pttHotDigest = useMemo(() => {
+    if (!pttCards.length) return [] as (NoteCard | TodoCard)[];
+    const cutoff = nowTick - WINDOW_MS[briefingWindow];
+    const lblKey = selectedLabel ? feedLabelKey(selectedLabel) : '';
+    let pool = pttCards.filter((c) => {
+      if (c.createdAt < cutoff) return false;
+      if (!lblKey) return true;
+      const ai = enrichments.get(c.id);
+      return ai?.labels.some((l) => feedLabelKey(l) === lblKey) ?? false;
+    });
+    const nonNegative = pool.filter((c) => (c.feed?.pttPushScore ?? 0) >= 0);
+    if (nonNegative.length > 0) pool = nonNegative;
+    return pool
+      .sort((a, b) => {
+        const scoreDiff = (b.feed?.pttPushScore ?? 0) - (a.feed?.pttPushScore ?? 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        const cntDiff = (b.feed?.pttCommentCount ?? 0) - (a.feed?.pttCommentCount ?? 0);
+        if (cntDiff !== 0) return cntDiff;
+        return b.createdAt - a.createdAt;
+      })
+      .slice(0, 6);
+  }, [pttCards, nowTick, briefingWindow, selectedLabel, enrichments]);
+
+  const newsroomSourceCards = useMemo(() => {
+    if (!selectedPttTag && pttMinPushFilter === 0) return unmutedCards;
+    const tagLower = selectedPttTag.toLowerCase();
+    return unmutedCards.filter((c) => {
+      if (c.feed?.platform !== 'ptt') return false;
+      if (pttMinPushFilter > 0 && (c.feed.pttPushScore ?? 0) < pttMinPushFilter) return false;
+      if (tagLower) {
+        const tag = extractPttTitleTag(c.title)?.toLowerCase() ?? '';
+        if (tag !== tagLower) return false;
+      }
+      return true;
+    });
+  }, [unmutedCards, selectedPttTag, pttMinPushFilter]);
 
   const effectiveLang = profile.lang || defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
 
@@ -686,17 +746,32 @@ export default function FeedNewsroom({
   const needsClusters = mode !== 'stream' && mode !== 'briefing';
   const highSignalOnly = mode === 'high-signal';
   const exploreMode = mode === 'explore';
-  const clusters = useMemo(
-    () =>
-      needsClusters
-        ? groupAndRankFeedCards(unmutedCards, enrichments, profile, votes, nowTick, {
-            filterLabel: selectedLabel || undefined,
-            highSignalOnly,
-            exploreMode,
-          })
-        : [],
-    [needsClusters, unmutedCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode],
-  );
+  const clusters = useMemo(() => {
+    if (!needsClusters) return [] as FeedStoryCluster[];
+    const ranked = groupAndRankFeedCards(newsroomSourceCards, enrichments, profile, votes, nowTick, {
+      filterLabel: selectedLabel || undefined,
+      highSignalOnly,
+      exploreMode,
+    });
+    if (!pttSortHot) return ranked;
+    const clusterPeakScore = (cl: FeedStoryCluster) =>
+      Math.max(
+        cl.primary.card.feed?.pttPushScore ?? -9999,
+        ...cl.related.map((r) => r.card.feed?.pttPushScore ?? -9999),
+      );
+    const clusterPeakComments = (cl: FeedStoryCluster) =>
+      Math.max(
+        cl.primary.card.feed?.pttCommentCount ?? 0,
+        ...cl.related.map((r) => r.card.feed?.pttCommentCount ?? 0),
+      );
+    return [...ranked].sort((a, b) => {
+      const scoreDiff = clusterPeakScore(b) - clusterPeakScore(a);
+      if (scoreDiff !== 0) return scoreDiff;
+      const cntDiff = clusterPeakComments(b) - clusterPeakComments(a);
+      if (cntDiff !== 0) return cntDiff;
+      return b.latestAt - a.latestAt;
+    });
+  }, [needsClusters, newsroomSourceCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode, pttSortHot]);
 
   const visualItems = useMemo(() => {
     if (mode !== 'visual') return [] as RankedFeedItem[];
@@ -950,6 +1025,7 @@ export default function FeedNewsroom({
         )}
 
         {renderCardActions(item)}
+        {isPttArticleCard(card) && <PttSeriesNav card={card} compact />}
         {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
           <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
         )}
@@ -959,7 +1035,8 @@ export default function FeedNewsroom({
 
   const showLabelStrip = trends.length > 0 || !!selectedLabel;
   const visibleUnenrichedCount = visibleUnenrichedIds.length;
-  const showMutedStubs = mode === 'for-you' && !selectedLabel && mutedCards.length > 0;
+  const hasPttFilter = !!selectedPttTag || pttMinPushFilter > 0;
+  const showMutedStubs = mode === 'for-you' && !selectedLabel && !hasPttFilter && mutedCards.length > 0;
   const unenrichedBanner =
     visibleUnenrichedCount > 0 && aiAvailable ? (
       <div className="newsroom-banner">
@@ -1251,6 +1328,71 @@ export default function FeedNewsroom({
             </div>
           )}
 
+          {mode !== 'briefing' && (pttCards.length > 0 || hasPttFilter) && (
+            <div className="ptt-filter-bar" role="group" aria-label="PTT quick filters">
+              <span className="ptt-filter-bar__label">PTT 快捷篩選</span>
+              <button
+                type="button"
+                aria-pressed={!hasPttFilter}
+                className={`ptt-filter-chip${!hasPttFilter ? ' is-active' : ''}`}
+                onClick={() => {
+                  setPttMinPushFilter(0);
+                  setSelectedPttTag('');
+                }}
+              >
+                全部
+              </button>
+              <button
+                type="button"
+                aria-pressed={pttMinPushFilter === 30}
+                className={`ptt-filter-chip${pttMinPushFilter === 30 ? ' is-active' : ''}`}
+                onClick={() => setPttMinPushFilter((cur) => (cur === 30 ? 0 : 30))}
+              >
+                熱門 ≥30推
+              </button>
+              <button
+                type="button"
+                aria-pressed={pttMinPushFilter === 100}
+                className={`ptt-filter-chip${pttMinPushFilter === 100 ? ' is-active' : ''}`}
+                onClick={() => setPttMinPushFilter((cur) => (cur === 100 ? 0 : 100))}
+              >
+                爆文
+              </button>
+              {pttTagCounts.map(({ tag, count }) => {
+                const active = selectedPttTag.toLowerCase() === tag.toLowerCase();
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-pressed={active}
+                    className={`ptt-filter-chip${active ? ' is-active' : ''}`}
+                    onClick={() => setSelectedPttTag(active ? '' : tag)}
+                  >
+                    [{tag}] ({count})
+                  </button>
+                );
+              })}
+              {selectedPttTag && !pttTagCounts.some((t) => t.tag.toLowerCase() === selectedPttTag.toLowerCase()) && (
+                <button
+                  type="button"
+                  aria-pressed
+                  className="ptt-filter-chip is-active"
+                  onClick={() => setSelectedPttTag('')}
+                >
+                  [{selectedPttTag}] ×
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={pttSortHot}
+                className={`ptt-filter-chip${pttSortHot ? ' is-active' : ''}`}
+                onClick={() => setPttSortHot((v) => !v)}
+              >
+                {pttSortHot ? '🔥 推文熱度排序' : '依推文熱度排序'}
+              </button>
+            </div>
+          )}
+
           {mode === 'briefing' ? (
             <div className="newsroom-briefing-wrap">
               <div className="newsroom-briefing-controls">
@@ -1283,6 +1425,60 @@ export default function FeedNewsroom({
                   </button>
                 </div>
               </div>
+
+              {pttHotDigest.length > 0 && (
+                <section className="ptt-hot-strip" aria-label="PTT 熱門與爆文精選">
+                  <div className="newsroom-section-head">
+                    <strong>🔥 PTT 熱門 / 爆文精選 ({WINDOW_OPTIONS.find((w) => w.key === briefingWindow)?.label})</strong>
+                    <span className="prose-note">依推文熱度與樓數排序</span>
+                  </div>
+                  <div className="ptt-hot-strip__grid">
+                    {pttHotDigest.map((card) => {
+                      const openComments = expandedPttComments.has(card.id);
+                      return (
+                        <article key={card.id} className="ptt-hot-card">
+                          <div className="ptt-hot-card__top">
+                            {card.feed?.pttBoard && (
+                              <span className="ptt-board-pill">{card.feed.pttBoard}</span>
+                            )}
+                            <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />
+                            <span className="ptt-hot-card__age">{formatAge(card.createdAt, nowTick)}</span>
+                          </div>
+                          <button
+                            type="button"
+                            className="ptt-hot-card__title"
+                            onClick={() => handleOpenCard(card)}
+                          >
+                            {card.title || '(Untitled PTT post)'}
+                          </button>
+                          <div className="ptt-hot-card__foot">
+                            {card.feed?.author && (
+                              <span className="prose-note">{card.feed.author}</span>
+                            )}
+                            {isPttArticleCard(card) && (
+                              <button
+                                type="button"
+                                className={`newsroom-act${openComments ? ' is-on' : ''}`}
+                                aria-expanded={openComments}
+                                onClick={() => toggleSet(setExpandedPttComments, card.id)}
+                              >
+                                {openComments
+                                  ? '收起推文'
+                                  : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
+                                    ? `💬 ${card.feed.pttCommentCount}`
+                                    : '💬 推文'}
+                              </button>
+                            )}
+                          </div>
+                          {openComments && isPttArticleCard(card) && (
+                            <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+                          )}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
 
               {trends.length > 0 && (
                 <section className="newsroom-radar" aria-label="Topic trend radar">
@@ -1454,10 +1650,24 @@ export default function FeedNewsroom({
               {visualItems.length === 0 ? (
                 <div className="newsroom-empty">
                   <p>
-                    {selectedLabel
-                      ? `No visual posts labeled #${selectedLabel} match your current filters.`
-                      : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
+                    {hasPttFilter
+                      ? 'No visual PTT posts match your current PTT filters.'
+                      : selectedLabel
+                        ? `No visual posts labeled #${selectedLabel} match your current filters.`
+                        : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
                   </p>
+                  {hasPttFilter && (
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      onClick={() => {
+                        setPttMinPushFilter(0);
+                        setSelectedPttTag('');
+                      }}
+                    >
+                      Clear PTT filters
+                    </button>
+                  )}
                   {selectedLabel && (
                     <button type="button" className="btn btn--quiet" onClick={() => setSelectedLabel('')}>
                       Show all topics
@@ -1604,16 +1814,32 @@ export default function FeedNewsroom({
                   <p>
                     {searchWords
                       ? `Nothing in your feeds has “${searchWords}” in it.`
-                      : cards.length === 0 && filtered
-                        ? 'No feed posts match the current filters.'
-                        : cards.length === 0
-                          ? 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or connect the browser extension.'
-                          : mode === 'high-signal'
-                            ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
-                            : mode === 'explore'
-                              ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
-                              : `No posts labeled #${selectedLabel} match your current filters.`}
+                      : hasPttFilter
+                        ? 'No PTT posts match your current PTT filters.'
+                        : cards.length === 0 && filtered
+                          ? 'No feed posts match the current filters.'
+                          : cards.length === 0
+                            ? 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or connect the browser extension.'
+                            : mode === 'high-signal'
+                              ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
+                              : mode === 'explore'
+                                ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
+                                : selectedLabel
+                                  ? `No posts labeled #${selectedLabel} match your current filters.`
+                                  : 'No feed posts match your current filters.'}
                   </p>
+                  {hasPttFilter && (
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      onClick={() => {
+                        setPttMinPushFilter(0);
+                        setSelectedPttTag('');
+                      }}
+                    >
+                      Clear PTT filters
+                    </button>
+                  )}
                   {selectedLabel && (
                     <button type="button" className="btn btn--quiet" onClick={() => setSelectedLabel('')}>
                       Show all topics

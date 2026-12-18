@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router';
 import { splitLinks } from '../domain/content';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
-import { extractPttAuthorId, formatPttPushLabel, parsePttArticleUrl } from '../domain/pttParser';
+import {
+  extractPttAuthorId,
+  extractPttCommentMedia,
+  formatPttPushLabel,
+  normalizePttSeriesKey,
+  parsePttArticleUrl,
+} from '../domain/pttParser';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import {
@@ -11,6 +18,7 @@ import {
   type PttCommentsSummaryResponse,
 } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
+import { cardPath, sheetState } from './paths';
 
 export function isPttArticleCard(card: NoteCard | TodoCard): boolean {
   return !!card.feed?.url && parsePttArticleUrl(card.feed.url) !== null;
@@ -48,29 +56,174 @@ function safeCommentHref(raw: string): string | null {
   }
 }
 
-function CommentBodyText({ text }: { text: string }) {
+function CommentBodyText({ text, showImages }: { text: string; showImages: boolean }) {
   const parts = useMemo(() => splitLinks(text), [text]);
-  if (parts.length === 1 && !parts[0].href) return <>{text}</>;
+  const media = useMemo(() => extractPttCommentMedia(text), [text]);
+  const [broken, setBroken] = useState<Set<string>>(() => new Set());
+
+  const visibleImages = showImages ? media.images.filter((src) => !broken.has(src)) : [];
+
   return (
     <>
-      {parts.map((part, i) => {
-        const href = part.href ? safeCommentHref(part.href) : null;
-        return href ? (
-          <a
-            key={i}
-            className="ptt-comment__link"
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {part.text}
-          </a>
-        ) : (
-          <span key={i}>{part.text}</span>
-        );
-      })}
+      <span>
+        {parts.length === 1 && !parts[0].href
+          ? text
+          : parts.map((part, i) => {
+              const href = part.href ? safeCommentHref(part.href) : null;
+              return href ? (
+                <a
+                  key={i}
+                  className="ptt-comment__link"
+                  href={href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {part.text}
+                </a>
+              ) : (
+                <span key={i}>{part.text}</span>
+              );
+            })}
+      </span>
+      {(visibleImages.length > 0 || media.youtube.length > 0) && (
+        <span className="ptt-comment__media">
+          {visibleImages.map((src) => (
+            <a
+              key={src}
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ptt-comment__thumb-link"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={src}
+                alt="PTT 推文圖片"
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="ptt-comment__thumb"
+                onError={() =>
+                  setBroken((cur) => {
+                    if (cur.has(src)) return cur;
+                    const next = new Set(cur);
+                    next.add(src);
+                    return next;
+                  })
+                }
+              />
+            </a>
+          ))}
+          {media.youtube.map((yt) => (
+            <a
+              key={yt.id}
+              href={yt.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="ptt-comment__yt"
+              onClick={(e) => e.stopPropagation()}
+            >
+              ▶ YouTube
+            </a>
+          ))}
+        </span>
+      )}
     </>
+  );
+}
+
+const PTT_INLINE_IMAGES_KEY = 'notes.ptt.inlineImages';
+
+function readInlineImagesPref(): boolean {
+  try {
+    return window.localStorage.getItem(PTT_INLINE_IMAGES_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
+
+const EXPLICIT_FLOOR_JUMP_RE = /^(?:#(\d{1,5})|(\d{1,5})[fF樓])$/;
+const BARE_DIGITS_RE = /^\d{1,5}$/;
+
+/** 同標題串 (`Re:` / `Fw:` series) navigator for PTT posts sharing the same board & normalized base title. */
+export function PttSeriesNav({
+  card,
+  compact = false,
+  defaultExpanded = false,
+}: {
+  card: NoteCard | TodoCard;
+  compact?: boolean;
+  defaultExpanded?: boolean;
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const series = useMemo(
+    () => (card.feed?.platform === 'ptt' ? normalizePttSeriesKey(card.feed.pttBoard, card.title) : null),
+    [card.feed?.platform, card.feed?.pttBoard, card.title],
+  );
+  const index = useCardsSelect((v) => v.index);
+  const siblings = useMemo(() => {
+    if (!series) return [] as (NoteCard | TodoCard)[];
+    const out: (NoteCard | TodoCard)[] = [];
+    for (const c of index.byId.values()) {
+      if (c.type === 'tag' || c.deleted || c.vaultId !== card.vaultId) continue;
+      if (c.feed?.platform !== 'ptt') continue;
+      const other = normalizePttSeriesKey(c.feed.pttBoard, c.title);
+      if (other && other.key === series.key) out.push(c);
+    }
+    out.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    return out;
+  }, [index, card.vaultId, series]);
+
+  useEffect(() => {
+    setExpanded(defaultExpanded);
+  }, [card.id, defaultExpanded]);
+
+  if (!series || siblings.length < 2) return null;
+  const currentIdx = Math.max(0, siblings.findIndex((s) => s.id === card.id));
+
+  return (
+    <div className={`ptt-series${compact ? ' ptt-series--compact' : ''}`} {...stopBubblePropagation}>
+      <button
+        type="button"
+        className={`ptt-series__toggle${expanded ? ' is-open' : ''}`}
+        aria-expanded={expanded}
+        onClick={() => setExpanded((v) => !v)}
+      >
+        <span>
+          🧵 同標題串 ({currentIdx + 1}/{siblings.length})
+        </span>
+        <span className="ptt-series__chevron">{expanded ? '▴' : '▾'}</span>
+      </button>
+      {expanded && (
+        <ol className="ptt-series__list">
+          {siblings.map((sib, idx) => {
+            const isCurrent = sib.id === card.id;
+            return (
+              <li key={sib.id} className={`ptt-series__item${isCurrent ? ' is-current' : ''}`}>
+                <button
+                  type="button"
+                  className="ptt-series__btn"
+                  aria-current={isCurrent ? 'page' : undefined}
+                  onClick={() => {
+                    if (!isCurrent) void navigate(cardPath(sib), { state: sheetState(location, sib) });
+                  }}
+                >
+                  <span className="ptt-series__num">{idx + 1}.</span>
+                  <PttPushBadge label={sib.feed?.pttPushLabel} score={sib.feed?.pttPushScore} />
+                  <span className="ptt-series__title">{sib.title || '(Untitled)'}</span>
+                  {sib.feed?.author && (
+                    <span className="ptt-series__author">{extractPttAuthorId(sib.feed.author)}</span>
+                  )}
+                  {isCurrent && <span className="ptt-comment__op">目前</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </div>
   );
 }
 
@@ -106,6 +259,9 @@ export function PttComments({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<CommentFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [focusUser, setFocusUser] = useState<string | null>(null);
+  const [showImages, setShowImages] = useState<boolean>(() => readInlineImagesPref());
   const [showAll, setShowAll] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
   const [summarizing, setSummarizing] = useState(false);
@@ -156,6 +312,7 @@ export function PttComments({
   );
 
   useEffect(() => {
+    reqSeqRef.current++;
     summarySeqRef.current++;
     summarizingRef.current = false;
     setCollapsed(defaultCollapsed);
@@ -167,9 +324,23 @@ export function PttComments({
     setSummarizing(false);
     setSummaryError(null);
     setFilter('all');
+    setSearchQuery('');
+    setFocusUser(null);
     setShowAll(false);
     if (!defaultCollapsed) void load(false);
   }, [card.id, defaultCollapsed, load]);
+
+  const toggleInlineImages = () => {
+    setShowImages((cur) => {
+      const next = !cur;
+      try {
+        window.localStorage.setItem(PTT_INLINE_IMAGES_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore private browsing storage errors.
+      }
+      return next;
+    });
+  };
 
   const authorId = useMemo(
     () => (data?.authorId || extractPttAuthorId(card.feed?.author ?? '')).toLowerCase(),
@@ -187,11 +358,34 @@ export function PttComments({
   );
 
   const filtered = useMemo(() => {
-    if (filter === '推') return indexedComments.filter((c) => c.tag === '推');
-    if (filter === '噓') return indexedComments.filter((c) => c.tag === '噓');
-    if (filter === 'op') return authorId ? indexedComments.filter((c) => c.userId.toLowerCase() === authorId) : [];
-    return indexedComments;
-  }, [indexedComments, filter, authorId]);
+    let list = indexedComments;
+    if (filter === '推') list = list.filter((c) => c.tag === '推');
+    else if (filter === '噓') list = list.filter((c) => c.tag === '噓');
+    else if (filter === 'op') list = authorId ? list.filter((c) => c.userId.toLowerCase() === authorId) : [];
+
+    if (focusUser) {
+      const targetUser = focusUser.toLowerCase();
+      list = list.filter((c) => c.userId.toLowerCase() === targetUser);
+    }
+
+    const q = searchQuery.trim();
+    if (q) {
+      const explicitFloor = q.match(EXPLICIT_FLOOR_JUMP_RE);
+      if (explicitFloor) {
+        const targetFloor = Number(explicitFloor[1] ?? explicitFloor[2]);
+        list = list.filter((c) => c.floor === targetFloor);
+      } else if (BARE_DIGITS_RE.test(q)) {
+        const targetFloor = Number(q);
+        list = list.filter((c) => c.floor === targetFloor || c.content.includes(q) || c.userId.includes(q));
+      } else {
+        const low = q.toLowerCase();
+        list = list.filter(
+          (c) => c.content.toLowerCase().includes(low) || c.userId.toLowerCase().includes(low),
+        );
+      }
+    }
+    return list;
+  }, [indexedComments, filter, authorId, focusUser, searchQuery]);
 
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
@@ -250,6 +444,11 @@ export function PttComments({
       <div className="ptt-comments__head">
         <div className="ptt-comments__title-wrap">
           <strong className="ptt-comments__title">PTT 推文</strong>
+          {data?.source === 'bbs' && (
+            <span className="ptt-source-badge" title="即時來自 PyPtt BBS 連線，無 www.ptt.cc 延遲">
+              BBS 即時
+            </span>
+          )}
           {data && (
             <>
               <PttPushBadge label={data.pushLabel} score={data.netScore} />
@@ -365,6 +564,39 @@ export function PttComments({
                 原PO ({opCount})
               </button>
             )}
+            <button
+              type="button"
+              aria-pressed={showImages}
+              className={`ptt-filter-chip${showImages ? ' is-active' : ''}`}
+              title="自動載入推文內的 Imgur / meee / HTTPS 圖片預覽"
+              onClick={toggleInlineImages}
+            >
+              圖片 {showImages ? '開' : '關'}
+            </button>
+            {focusUser && (
+              <button
+                type="button"
+                className="ptt-filter-chip is-active"
+                onClick={() => setFocusUser(null)}
+              >
+                只看 {focusUser} ×
+              </button>
+            )}
+            <input
+              type="search"
+              className="ptt-comments__search"
+              aria-label="Search PTT comments or jump to floor"
+              placeholder="搜尋推文 / ID / #50"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery('');
+                }
+              }}
+            />
           </div>
 
           {filtered.length === 0 ? (
@@ -374,16 +606,22 @@ export function PttComments({
               {visible.map((c) => {
                 const isOp = !!authorId && c.userId.toLowerCase() === authorId;
                 const tagClass = c.tag === '推' ? 'push' : c.tag === '噓' ? 'boo' : 'arrow';
+                const isFocusedUser = !!focusUser && c.userId.toLowerCase() === focusUser.toLowerCase();
                 return (
                   <li key={`${c.floor}-${c.userId}-${c.time}`} className={`ptt-comment${isOp ? ' is-op' : ''}`}>
                     <span className="ptt-comment__floor">{c.floor}F</span>
                     <span className={`ptt-comment__tag ptt-comment__tag--${tagClass}`}>{c.tag}</span>
-                    <span className="ptt-comment__user">
+                    <button
+                      type="button"
+                      className={`ptt-comment__user ptt-comment__user-btn${isFocusedUser ? ' is-active' : ''}`}
+                      title={`只看 ${c.userId} 的推文`}
+                      onClick={() => setFocusUser((cur) => (cur?.toLowerCase() === c.userId.toLowerCase() ? null : c.userId))}
+                    >
                       {c.userId}
                       {isOp && <span className="ptt-comment__op">原PO</span>}
-                    </span>
+                    </button>
                     <span className="ptt-comment__text">
-                      <CommentBodyText text={c.content} />
+                      <CommentBodyText text={c.content} showImages={showImages} />
                     </span>
                     {c.time && <span className="ptt-comment__time">{c.time}</span>}
                   </li>

@@ -2,7 +2,6 @@ import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { hashToken } from './auth';
 import type { AppEnv } from './db';
-import type { GoogleFetch } from './drive';
 import { attachmentHeaders } from './photos';
 
 const OAUTH_COOKIE_PREFIX = 'notes_oauth_';
@@ -36,21 +35,21 @@ export function parseSafeHttpsUrl(raw: string, base?: string): URL | null {
  * Sets a SameSite=Lax HttpOnly cookie binding the OAuth `state` to the browser that started the flow,
  * blocking cross-account OAuth CSRF / consent phishing on top-level callback redirects.
  */
-export function setOAuthBindingCookie(c: Context<AppEnv>, provider: string, nonce: string, ttlSeconds: number) {
+export function setOAuthBindingCookie(c: Context<AppEnv>, provider: string, nonce: string, ttlSeconds: number, path = '/api/integrations') {
   setCookie(c, `${OAUTH_COOKIE_PREFIX}${provider}`, nonce, {
     httpOnly: true,
     sameSite: 'Lax',
     secure: isHttpsRequest(c.req.url),
-    path: '/api/integrations',
+    path,
     maxAge: ttlSeconds,
   });
 }
 
 /** Reads and clears the OAuth browser-binding nonce cookie on callback. */
-export function takeOAuthBindingCookie(c: Context<AppEnv>, provider: string): string | null {
+export function takeOAuthBindingCookie(c: Context<AppEnv>, provider: string, path = '/api/integrations'): string | null {
   const name = `${OAUTH_COOKIE_PREFIX}${provider}`;
   const nonce = getCookie(c, name) ?? null;
-  deleteCookie(c, name, { path: '/api/integrations' });
+  deleteCookie(c, name, { path });
   return nonce;
 }
 
@@ -61,7 +60,7 @@ export function boundStateHash(state: string, nonce: string): Promise<string> {
 
 /** Wraps an upstream fetch with an AbortSignal timeout so hung external APIs fail fast. */
 export function fetchWithTimeout(
-  fetcher: GoogleFetch,
+  fetcher: (input: string, init: RequestInit) => Promise<Response>,
   url: string,
   init: RequestInit = {},
   timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,

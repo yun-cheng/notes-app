@@ -71,71 +71,140 @@ interface Subscription extends PushTarget, ReminderSettings {
 }
 
 const dateKeyUtc = (at: number) => new Date(at).toISOString().slice(0, 10);
+/** Cap push subrequests per 5-minute cron invocation to stay well inside Cloudflare Workers' 50-subrequest limit. */
+const MAX_PUSHES_PER_RUN = 25;
+const REMINDER_PAGE_SIZE = 200;
+const MAX_SCAN_PAGES = 10;
 
 /**
  * Sends the reminders that have come due and not been sent, to the browsers of the people who can change each todo
  * (owners and editors of its vault). A browser that's gone for good is forgotten. Gives how many were sent.
  */
 export async function sendReminders(db: Database, send: SendPush, now: number): Promise<number> {
-  // Due dates are local days, so the window is wide enough for any time zone.
-  const { results } = await db
-    .prepare(
-      `SELECT r.card_id, r.title, r.due, r.due_time, (v.lock = 'pin' OR vm.pin_hash IS NOT NULL) AS pinned,
-              s.id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, s.locale, s.remind_at, s.lead_minutes
-       FROM reminders r
-       JOIN vaults v ON v.id = r.vault_id
-       JOIN vault_access m ON m.vault_id = r.vault_id AND m.role != 'viewer'
-       JOIN vault_members vm ON vm.vault_id = r.vault_id AND vm.user_id = m.user_id
-       JOIN push_subscriptions s ON s.user_id = m.user_id
-       WHERE r.due BETWEEN ? AND ?
-         AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = r.due || ' ' || COALESCE(r.due_time, ''))`,
-    )
-    .bind(dateKeyUtc(now - 2 * DAY), dateKeyUtc(now + 2 * DAY))
-    .all<Reminder & Subscription & { card_id: string; pinned: number }>();
   let sent = 0;
+  let pushes = 0;
   const gone = new Set<string>();
-  for (const row of results) {
-    if (gone.has(row.id)) continue;
-    const at = fireAt(row, row);
-    if (at > now || now - at > LATE) continue;
-    const outcome = await send(row, notification(row.card_id, row.pinned ? { ...row, title: 'Private reminder' } : row, row));
-    if (outcome === 'gone') {
-      gone.add(row.id);
-      continue;
-    }
-    // A failed send is tried again on the next run, until it's too late.
-    if (outcome === 'failed') continue;
-    sent++;
-    await db.prepare(`INSERT OR IGNORE INTO reminders_sent (card_id, subscription_id, due_key, sent_at) VALUES (?, ?, ?, ?)`).bind(row.card_id, row.id, dueKey(row), now).run();
-  }
+  const sentRows: { cardId: string; subId: string; dueKey: string }[] = [];
+  const corruptSealed: { cardId: string; subId: string }[] = [];
 
-  // Those a device sealed, for todos in an encrypted vault: sent as they are, to the browser each was sealed for, while
-  // the todo is still in that vault and its owner (or an editor) still in it.
-  const { results: sealed } = await db
-    .prepare(
-      `SELECT r.card_id, r.fire_at, r.body, s.id, s.endpoint, s.p256dh, s.auth
-       FROM sealed_reminders r
-       JOIN push_subscriptions s ON s.id = r.subscription_id
-       JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NOT NULL
-       JOIN vault_access m ON m.vault_id = r.vault_id AND m.user_id = s.user_id AND m.role != 'viewer'
-       JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
-       WHERE r.fire_at <= ? AND r.fire_at >= ?
-         AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = 'sealed ' || r.fire_at)`,
-    )
-    .bind(now, now - LATE)
-    .all<PushTarget & { id: string; card_id: string; fire_at: number; body: string }>();
-  for (const row of sealed) {
-    if (gone.has(row.id)) continue;
-    const outcome = await send(row, b64url.decode(row.body));
-    if (outcome === 'gone') {
-      gone.add(row.id);
-      continue;
+  // Due dates are local days; [now - DAY - LATE, now + DAY] covers UTC-12..UTC+14 plus the LATE grace window.
+  const minDue = dateKeyUtc(now - DAY - LATE);
+  const maxDue = dateKeyUtc(now + DAY);
+
+  try {
+    let cursorDue = '';
+    let cursorCard = '';
+    let cursorSub = '';
+    for (let page = 0; page < MAX_SCAN_PAGES && pushes < MAX_PUSHES_PER_RUN; page++) {
+      const { results } = await db
+        .prepare(
+          `SELECT r.card_id, r.title, r.due, r.due_time, (v.lock = 'pin' OR vm.pin_hash IS NOT NULL) AS pinned,
+                  s.id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, s.locale, s.remind_at, s.lead_minutes
+           FROM reminders r
+           JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
+           JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NULL
+           JOIN vault_access m ON m.vault_id = r.vault_id AND m.role != 'viewer'
+           JOIN vault_members vm ON vm.vault_id = r.vault_id AND vm.user_id = m.user_id
+           JOIN push_subscriptions s ON s.user_id = m.user_id
+           WHERE r.due BETWEEN ? AND ?
+             AND (r.due > ? OR (r.due = ? AND (r.card_id > ? OR (r.card_id = ? AND s.id > ?))))
+             AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = r.due || ' ' || COALESCE(r.due_time, ''))
+           ORDER BY r.due ASC, r.card_id ASC, s.id ASC
+           LIMIT ?`,
+        )
+        .bind(minDue, maxDue, cursorDue, cursorDue, cursorCard, cursorCard, cursorSub, REMINDER_PAGE_SIZE)
+        .all<Reminder & Subscription & { card_id: string; pinned: number }>();
+      if (!results.length) break;
+
+      for (const row of results) {
+        cursorDue = row.due;
+        cursorCard = row.card_id;
+        cursorSub = row.id;
+        if (pushes >= MAX_PUSHES_PER_RUN) break;
+        if (gone.has(row.id)) continue;
+        const at = fireAt(row, row);
+        if (at > now) continue;
+        if (now - at > LATE) {
+          // Record expired reminders as handled so stale rows don't accumulate and starve future scans.
+          sentRows.push({ cardId: row.card_id, subId: row.id, dueKey: dueKey(row) });
+          continue;
+        }
+        pushes++;
+        let outcome: 'sent' | 'gone' | 'failed';
+        try {
+          outcome = await send(row, notification(row.card_id, row.pinned ? { ...row, title: 'Private reminder' } : row, row));
+        } catch (err) {
+          console.error('Reminder push failed', err);
+          continue;
+        }
+        if (outcome === 'gone') {
+          gone.add(row.id);
+          continue;
+        }
+        // A failed send is tried again on the next run, until it's too late.
+        if (outcome === 'failed') continue;
+        sent++;
+        sentRows.push({ cardId: row.card_id, subId: row.id, dueKey: dueKey(row) });
+      }
+      if (results.length < REMINDER_PAGE_SIZE) break;
     }
-    if (outcome === 'failed') continue;
-    sent++;
-    await db.prepare(`INSERT OR IGNORE INTO reminders_sent (card_id, subscription_id, due_key, sent_at) VALUES (?, ?, ?, ?)`).bind(row.card_id, row.id, `sealed ${row.fire_at}`, now).run();
+
+    if (pushes < MAX_PUSHES_PER_RUN) {
+      // Those a device sealed, for todos in an encrypted vault: sent as they are, to the browser each was sealed for, while
+      // the todo is still in that vault and its owner (or an editor) still in it.
+      const { results: sealed } = await db
+        .prepare(
+          `SELECT r.card_id, r.fire_at, r.body, s.id, s.endpoint, s.p256dh, s.auth
+           FROM sealed_reminders r
+           JOIN push_subscriptions s ON s.id = r.subscription_id
+           JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NOT NULL
+           JOIN vault_access m ON m.vault_id = r.vault_id AND m.user_id = s.user_id AND m.role != 'viewer'
+           JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
+           WHERE r.fire_at <= ? AND r.fire_at >= ?
+             AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = 'sealed ' || r.fire_at)
+           ORDER BY r.fire_at ASC
+           LIMIT ?`,
+        )
+        .bind(now, now - LATE, REMINDER_PAGE_SIZE)
+        .all<PushTarget & { id: string; card_id: string; fire_at: number; body: string }>();
+      for (const row of sealed) {
+        if (pushes >= MAX_PUSHES_PER_RUN) break;
+        if (gone.has(row.id)) continue;
+        let payload: Uint8Array;
+        try {
+          if (row.body.length % 4 === 1) throw new Error('Invalid base64url length');
+          payload = b64url.decode(row.body);
+        } catch {
+          corruptSealed.push({ cardId: row.card_id, subId: row.id });
+          continue;
+        }
+        pushes++;
+        let outcome: 'sent' | 'gone' | 'failed';
+        try {
+          outcome = await send(row, payload);
+        } catch (err) {
+          console.error('Sealed reminder push failed', err);
+          continue;
+        }
+        if (outcome === 'gone') {
+          gone.add(row.id);
+          continue;
+        }
+        if (outcome === 'failed') continue;
+        sent++;
+        sentRows.push({ cardId: row.card_id, subId: row.id, dueKey: `sealed ${row.fire_at}` });
+      }
+    }
+  } finally {
+    const writes = [
+      ...sentRows.map((r) =>
+        db.prepare(`INSERT OR IGNORE INTO reminders_sent (card_id, subscription_id, due_key, sent_at) VALUES (?, ?, ?, ?)`).bind(r.cardId, r.subId, r.dueKey, now),
+      ),
+      ...corruptSealed.map((r) => db.prepare(`DELETE FROM sealed_reminders WHERE card_id = ? AND subscription_id = ?`).bind(r.cardId, r.subId)),
+      ...(gone.size ? [db.prepare(`DELETE FROM push_subscriptions WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify([...gone]))] : []),
+    ];
+    if (writes.length) await db.batch(writes);
   }
-  if (gone.size) await db.batch([...gone].map((id) => db.prepare(`DELETE FROM push_subscriptions WHERE id = ?`).bind(id)));
   return sent;
 }
 
@@ -165,7 +234,7 @@ async function replaceSealed(db: Database, userId: string, vaultId: string, inpu
   const rows: { card_id: string; subscription_id: string; fire_at: number; body: string }[] = [];
   for (const item of list as SealedBody[]) {
     const { card_id, subscription_id, fire_at, body } = item ?? {};
-    if (typeof card_id !== 'string' || typeof subscription_id !== 'string' || !Number.isSafeInteger(fire_at) || !isKey(body, MAX_SEALED_BODY)) return { error: 'Not a sealed reminder', status: 400 };
+    if (typeof card_id !== 'string' || typeof subscription_id !== 'string' || !Number.isSafeInteger(fire_at) || !isValidB64Url(body, MAX_SEALED_BODY)) return { error: 'Not a sealed reminder', status: 400 };
     // A card not synced yet, or a browser turned off since: left for the next time.
     if (here.has(card_id) && mine.has(subscription_id)) rows.push({ card_id, subscription_id, fire_at: fire_at as number, body });
   }
@@ -222,6 +291,16 @@ const isPushEndpoint = (v: unknown): v is string => {
 };
 
 const isKey = (v: unknown, max: number): v is string => typeof v === 'string' && /^[A-Za-z0-9_-]+=*$/.test(v) && v.length <= max;
+
+const isValidB64Url = (v: unknown, max: number): v is string => {
+  if (!isKey(v, max) || v.length % 4 === 1) return false;
+  try {
+    b64url.decode(v);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Routes for a signed-in browser: the server's public key (null until reminders are set up), keeping this browser's

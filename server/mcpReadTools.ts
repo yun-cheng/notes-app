@@ -82,7 +82,7 @@ function attachesFile(card: Card, attachmentId: string): boolean {
  * The name of the open space whose live card attaches `attachmentId`, or null when no card visible to AI holds it
  * (moved to a closed space, trashed, or never attached), so a known ID alone never unlocks a file.
  */
-async function findAttachmentSpace(w: Writer, attachmentId: string): Promise<string | null> {
+async function findAttachmentSpace(w: Writer, attachmentId: string, attachmentVaultId: string): Promise<string | null> {
   const { db, scope } = w;
   const openIds = [...scope.vaults.keys()];
   if (!openIds.length) return null;
@@ -91,7 +91,7 @@ async function findAttachmentSpace(w: Writer, attachmentId: string): Promise<str
       `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload
        FROM cards c
        JOIN vaults v ON v.id = c.vault_id
-       WHERE c.deleted = 0 AND c.payload NOT LIKE 'e1:%' AND instr(c.payload, ?) > 0
+       WHERE c.deleted = 0 AND c.vault_id = ? AND c.payload NOT LIKE 'e1:%' AND instr(c.payload, ?) > 0
          AND v.encryption IS NULL
          AND (
            c.vault_id IN ${IN_JSON}
@@ -106,7 +106,7 @@ async function findAttachmentSpace(w: Writer, attachmentId: string): Promise<str
          )
        LIMIT 20`,
     )
-    .bind(attachmentId, JSON.stringify(openIds), w.caller.user.id, w.now(), JSON.stringify(closedVaultIds(scope)), JSON.stringify(openIds))
+    .bind(attachmentVaultId, attachmentId, JSON.stringify(openIds), w.caller.user.id, w.now(), JSON.stringify(closedVaultIds(scope)), JSON.stringify(openIds))
     .all<RawCardRow>();
 
   for (const row of holders) {
@@ -629,7 +629,7 @@ export const READ_TOOLS: Tool[] = [
         .bind(id)
         .first<{ id: string; owner_id: string; vault_id: string; drive_file_id: string; mime: string; size: number; name: string | null; sealed: number }>();
 
-      const holderVaultName = row ? await findAttachmentSpace(w, row.id) : null;
+      const holderVaultName = row ? await findAttachmentSpace(w, row.id, row.vault_id) : null;
       if (!row || !holderVaultName) throw new ToolError(`No readable attachment with ID "${id}" is visible in spaces open to AI.`);
       if (!isTextReadableAttachment(row.mime, row.name)) {
         throw new ToolError(`"${row.name ?? row.id}" (${row.mime}) is not a plain-text file. Only text, Markdown, CSV, JSON, YAML, XML, and code files can be read directly.`);

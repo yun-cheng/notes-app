@@ -255,13 +255,21 @@ export function memberRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!mine) return c.json({ error: 'Member not found' }, 404);
     const canRemove = target === me || canManageRole(mine, resolved.role);
     if (!canRemove) return c.json({ error: 'Member not found' }, 404);
+    const at = now();
     await c.env.DB.batch([
       c.env.DB.prepare(`DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM entry_reminders WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND user_id = ? AND sent_at IS NULL`).bind(vaultId, target),
       c.env.DB.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(target),
+      c.env.DB
+        .prepare(
+          `UPDATE call_participants SET state = 'left', last_seen = ?
+           WHERE user_id = ? AND state IN ('joined', 'waiting')
+             AND call_id IN (SELECT id FROM calls WHERE vault_id = ? AND state IN ('ringing', 'active'))`,
+        )
+        .bind(at, target, vaultId),
     ]);
-    await logSettings(c.env.DB, { id: me }, now(), [
+    await logSettings(c.env.DB, { id: me }, at, [
       peopleChange(vaultId, me, resolved.alias ?? resolved.email, resolved.role, null),
     ]);
     return c.json(target === me ? { ok: true } : await vaultPeople(c.env.DB, vaultId, me));

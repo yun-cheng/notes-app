@@ -34,13 +34,26 @@ export async function pruneExpiredDisappearingCards(db: Database, now: number): 
       if (toDelete.size >= PRUNE_BATCH) break;
       const chat = jsonColumn(v.chat_settings, parseVaultChatSettings);
       if (!chat?.autoDeleteSeconds) continue;
+      const autoCutoff = now - chat.autoDeleteSeconds * 1000;
       const { results: candidates } = await db
         .prepare(
           `SELECT id, payload FROM cards
-           WHERE vault_id = ? AND deleted = 0 AND expires_at IS NULL AND payload NOT LIKE 'e1:%'
+           WHERE vault_id = ? AND deleted = 0 AND expires_at IS NULL AND NOT (payload GLOB 'e1:*')
+             AND json_valid(payload)
+             AND (
+               (json_extract(payload, '$.expiresAt') IS NOT NULL AND json_extract(payload, '$.expiresAt') <= ?)
+               OR (
+                 COALESCE(json_extract(payload, '$.type'), '') != 'tag'
+                 AND COALESCE(json_extract(payload, '$.pinnedAt'), 0) = 0
+                 AND COALESCE(json_extract(payload, '$.archived'), 0) = 0
+                 AND COALESCE(json_extract(payload, '$.template'), 0) = 0
+                 AND json_extract(payload, '$.service') IS NULL
+                 AND json_extract(payload, '$.createdAt') <= ?
+               )
+             )
            ORDER BY updated_at ASC LIMIT ?`,
         )
-        .bind(v.id, PRUNE_BATCH - toDelete.size)
+        .bind(v.id, now, autoCutoff, PRUNE_BATCH - toDelete.size)
         .all<{ id: string; payload: string }>();
       for (const c of candidates) {
         try {
@@ -60,6 +73,9 @@ export async function pruneExpiredDisappearingCards(db: Database, now: number): 
   if (!toDelete.size) return 0;
 
   const entries = [...toDelete.entries()];
+  const cardIds = entries.map(([id]) => id);
+  const idsJson = JSON.stringify(cardIds);
+  const inIds = `SELECT value FROM json_each(?)`;
   const stmts: Statement[] = [db.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(entries.length)];
   entries.forEach(([cardId], i) => {
     const offset = entries.length - 1 - i;
@@ -68,18 +84,22 @@ export async function pruneExpiredDisappearingCards(db: Database, now: number): 
       db
         .prepare(`UPDATE cards SET deleted = 1, updated_at = MAX(updated_at + 1, ?), seq = ${seq}, payload = '{}', expires_at = NULL WHERE id = ? AND deleted = 0`)
         .bind(now, cardId),
-      db.prepare(`DELETE FROM card_versions WHERE card_id = ?`).bind(cardId),
-      db.prepare(`DELETE FROM card_view_once WHERE card_id = ?`).bind(cardId),
-      db.prepare(`DELETE FROM card_translations WHERE card_id = ?`).bind(cardId),
-      db.prepare(`DELETE FROM entry_reminders WHERE card_id = ?`).bind(cardId),
-      db.prepare(`DELETE FROM feed_card_ai WHERE card_id = ?`).bind(cardId),
-      db.prepare(`DELETE FROM comments WHERE card_id = ?`).bind(cardId),
-      ...unshare(db, `?`, cardId),
     );
   });
+  stmts.push(
+    db.prepare(`DELETE FROM card_versions WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM card_view_once WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM card_translations WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM entry_reminders WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM reminders WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM sealed_reminders WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM feed_card_ai WHERE card_id IN (${inIds})`).bind(idsJson),
+    db.prepare(`DELETE FROM comments WHERE card_id IN (${inIds})`).bind(idsJson),
+    ...unshare(db, inIds, idsJson),
+  );
 
   await db.batch(stmts);
   const vaults = [...new Set(entries.map(([, vid]) => vid))];
-  await notifyVaultMembers(db, vaults, entries.map(([id]) => id)).catch(() => undefined);
+  await notifyVaultMembers(db, vaults, cardIds).catch(() => undefined);
   return entries.length;
 }

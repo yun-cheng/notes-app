@@ -131,14 +131,22 @@ function fakeGoogle() {
   };
 }
 
+function driveBindCookie(res: Response): string {
+  const raw = res.headers.getSetCookie?.() ?? [res.headers.get('set-cookie') ?? ''];
+  const hit = raw.find((h) => h.startsWith('notes_oauth_drive='));
+  return hit ? hit.split(';')[0] : '';
+}
+
 async function connected(secret = 'shh') {
   const google = fakeGoogle();
   const t = setup({ googleFetch: google.fetcher, clientSecret: secret });
   const ann = await t.signIn('ann');
-  const start = (await (await t.call('/api/drive/connect', { method: 'POST' }, ann.cookie)).json()) as { url: string };
+  const startRes = await t.call('/api/drive/connect', { method: 'POST' }, ann.cookie);
+  const start = (await startRes.json()) as { url: string };
+  const bindCookie = driveBindCookie(startRes);
   const state = new URL(start.url).searchParams.get('state')!;
-  const back = await t.call(`/api/drive/callback?code=good&state=${state}`);
-  return { ...t, ...google, ann, start, back, state };
+  const back = await t.call(`/api/drive/callback?code=good&state=${state}`, {}, bindCookie);
+  return { ...t, ...google, ann, start, back, state, bindCookie };
 }
 
 const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3, 0xff, 0xd9]);
@@ -156,12 +164,34 @@ describe('photos in Google Drive', () => {
     expect(t.back.status).toBe(302);
     expect(t.back.headers.get('location')).toBe('/settings?drive=connected');
     expect(await (await t.call('/api/drive', {}, t.ann.cookie)).json()).toEqual({ configured: true, connected: true, email: 'ann@gmail.com' });
-    expect((await t.call(`/api/drive/callback?code=good&state=${t.state}`)).headers.get('location')).toBe('/settings?drive=expired');
+    expect((await t.call(`/api/drive/callback?code=good&state=${t.state}`, {}, t.bindCookie)).headers.get('location')).toBe('/settings?drive=expired');
+  });
+  it('blocks cross-account Drive OAuth CSRF on web and native flows', async () => {
+    const t = setup({ googleFetch: fakeGoogle().fetcher, clientSecret: 'shh' });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    // Web flow requires the HttpOnly binding cookie set by /drive/connect.
+    const webStart = await t.call('/api/drive/connect', { method: 'POST' }, ann.cookie);
+    const webState = new URL(((await webStart.json()) as { url: string }).url).searchParams.get('state')!;
+    expect((await t.call(`/api/drive/callback?code=good&state=${webState}`)).headers.get('location')).toBe('/settings?drive=expired');
+    expect((await t.call(`/api/drive/callback?code=good&state=${webState}`, {}, 'notes_oauth_drive=wrong')).headers.get('location')).toBe('/settings?drive=expired');
+    // Even if a web session tries to pass app:true, it is still cookie-bound.
+    const webAppStart = await t.call('/api/drive/connect', { method: 'POST', body: '{"app":true}' }, ann.cookie);
+    const webAppState = new URL(((await webAppStart.json()) as { url: string }).url).searchParams.get('state')!;
+    expect((await t.call(`/api/drive/callback?code=good&state=${webAppState}`)).headers.get('location')).toBe('notesapp://drive?result=expired');
+    // Native Bearer flow rejects a callback carrying another user's web session cookie (phishing) without burning state.
+    const annBearer = ann.cookie.replace(/^session=/, '');
+    const nativeStart = await t.call('/api/drive/connect', { method: 'POST', body: '{"app":true}', headers: { Authorization: `Bearer ${annBearer}` } });
+    const nativeState = new URL(((await nativeStart.json()) as { url: string }).url).searchParams.get('state')!;
+    expect((await t.call(`/api/drive/callback?code=good&state=${nativeState}`, {}, ben.cookie)).headers.get('location')).toBe('notesapp://drive?result=expired');
+    // The real native callback (ASWebAuthenticationSession with no cookie, or same-user cookie) still succeeds.
+    expect((await t.call(`/api/drive/callback?code=good&state=${nativeState}`)).headers.get('location')).toBe('notesapp://drive?result=connected');
   });
   it('sends a native app back to itself once Drive is connected', async () => {
     const t = setup({ googleFetch: fakeGoogle().fetcher, clientSecret: 'shh' });
     const ann = await t.signIn('ann');
-    const start = (await (await t.call('/api/drive/connect', { method: 'POST', body: '{"app":true}' }, ann.cookie)).json()) as { url: string };
+    const annBearer = ann.cookie.replace(/^session=/, '');
+    const start = (await (await t.call('/api/drive/connect', { method: 'POST', body: '{"app":true}', headers: { Authorization: `Bearer ${annBearer}` } })).json()) as { url: string };
     const state = new URL(start.url).searchParams.get('state')!;
     expect((await t.call(`/api/drive/callback?code=good&state=${state}`)).headers.get('location')).toBe('notesapp://drive?result=connected');
     expect((await t.call(`/api/drive/callback?error=access_denied&state=${state}`)).headers.get('location')).toBe('notesapp://drive?result=denied');
@@ -169,7 +199,8 @@ describe('photos in Google Drive', () => {
   it('sends a dev build back to its own scheme, beside the released app', async () => {
     const t = setup({ googleFetch: fakeGoogle().fetcher, clientSecret: 'shh' });
     const ann = await t.signIn('ann');
-    const start = (await (await t.call('/api/drive/connect', { method: 'POST', body: '{"app":"dev"}' }, ann.cookie)).json()) as { url: string };
+    const annBearer = ann.cookie.replace(/^session=/, '');
+    const start = (await (await t.call('/api/drive/connect', { method: 'POST', body: '{"app":"dev"}', headers: { Authorization: `Bearer ${annBearer}` } })).json()) as { url: string };
     const state = new URL(start.url).searchParams.get('state')!;
     expect((await t.call(`/api/drive/callback?code=good&state=${state}`)).headers.get('location')).toBe('notesapp-dev://drive?result=connected');
     // Anything else asked for goes back to the web app.
@@ -206,8 +237,9 @@ describe('photos in Google Drive', () => {
     const t = await connected();
     await upload(t, 'photo-0001', t.ann.cookie, t.ann.vault);
     const reconnect = async () => {
-      const start = (await (await t.call('/api/drive/connect', { method: 'POST' }, t.ann.cookie)).json()) as { url: string };
-      await t.call(`/api/drive/callback?code=good&state=${new URL(start.url).searchParams.get('state')}`);
+      const startRes = await t.call('/api/drive/connect', { method: 'POST' }, t.ann.cookie);
+      const start = (await startRes.json()) as { url: string };
+      await t.call(`/api/drive/callback?code=good&state=${new URL(start.url).searchParams.get('state')}`, {}, driveBindCookie(startRes));
     };
     await reconnect();
     await upload(t, 'photo-0002', t.ann.cookie, t.ann.vault);
@@ -394,8 +426,9 @@ describe('photos in Google Drive', () => {
     const ben = await t.signIn('ben');
     expect((await start(4, 'video/mp4', t.ann.vault, ben.cookie)).status).toBe(404);
     // Nor can he take Ann's upload over by starting it again in his own vault, with his own Drive connected.
-    const link = (await (await t.call('/api/drive/connect', { method: 'POST' }, ben.cookie)).json()) as { url: string };
-    await t.call(`/api/drive/callback?code=good&state=${new URL(link.url).searchParams.get('state')}`);
+    const linkRes = await t.call('/api/drive/connect', { method: 'POST' }, ben.cookie);
+    const link = (await linkRes.json()) as { url: string };
+    await t.call(`/api/drive/callback?code=good&state=${new URL(link.url).searchParams.get('state')}`, {}, driveBindCookie(linkRes));
     const sessions = t.sessions.size;
     expect((await start(4, 'video/mp4', `vault-${ben.user.id}`, ben.cookie)).status).toBe(409);
     expect(t.sessions.size).toBe(sessions);
@@ -426,9 +459,10 @@ describe('photos in Google Drive', () => {
   it('sends a declined or broken connection back to settings', async () => {
     const t = await connected();
     expect((await t.call('/api/drive/callback?error=access_denied&state=x')).headers.get('location')).toBe('/settings?drive=denied');
-    const again = (await (await t.call('/api/drive/connect', { method: 'POST' }, t.ann.cookie)).json()) as { url: string };
+    const againRes = await t.call('/api/drive/connect', { method: 'POST' }, t.ann.cookie);
+    const again = (await againRes.json()) as { url: string };
     const state = new URL(again.url).searchParams.get('state')!;
-    expect((await t.call(`/api/drive/callback?code=bad&state=${state}`)).headers.get('location')).toBe('/settings?drive=failed');
+    expect((await t.call(`/api/drive/callback?code=bad&state=${state}`, {}, driveBindCookie(againRes))).headers.get('location')).toBe('/settings?drive=failed');
   });
 });
 

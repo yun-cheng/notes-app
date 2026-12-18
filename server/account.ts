@@ -1,5 +1,6 @@
 import type { Database } from './db';
 import type { DriveConfig } from './drive';
+import { fetchWithTimeout } from './integrationUtils';
 import { wakeUsers } from './live';
 import { PHOTOS_CHANGED } from './photoVersions';
 import type { AccountSummary } from '../src/sync/protocol';
@@ -78,7 +79,12 @@ export async function deleteAccount(db: Database, drive: DriveConfig | null, use
       if (row.refresh_token) toRevoke.add(row.refresh_token);
     }
     for (const refreshToken of toRevoke) {
-      await drive.fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(refreshToken)}`, { method: 'POST' }).catch(() => undefined);
+      await fetchWithTimeout(
+        drive.fetch,
+        `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(refreshToken)}`,
+        { method: 'POST' },
+        5_000,
+      ).catch(() => undefined);
     }
   }
 }

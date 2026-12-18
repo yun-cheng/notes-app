@@ -160,6 +160,16 @@ export async function changeReport(db: Database, env: PushEnv, id: number, chang
 
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
+function isDecodableBase64(data: string): boolean {
+  if (data.length % 4 === 1 || !BASE64.test(data)) return false;
+  try {
+    atob(data);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The screenshots in a request, or null when one isn't a picture the app would send. */
 function readShots(value: unknown): NewShot[] | null {
   if (value === undefined) return [];
@@ -167,12 +177,14 @@ function readShots(value: unknown): NewShot[] | null {
   const side = (n: unknown) => Number.isInteger(n) && (n as number) > 0 && (n as number) <= 10_000;
   const ok = (s: Partial<NewShot> | null): s is NewShot =>
     !!s &&
+    typeof s === 'object' &&
+    !Array.isArray(s) &&
     (s.mime === 'image/jpeg' || s.mime === 'image/png' || s.mime === 'image/webp') &&
     side(s.width) &&
     side(s.height) &&
     typeof s.data === 'string' &&
     s.data.length <= Math.ceil(SHOT_BYTES / 3) * 4 &&
-    BASE64.test(s.data);
+    isDecodableBase64(s.data);
   return value.every(ok) ? value : null;
 }
 
@@ -210,7 +222,8 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
   app.post('/reports', async (c) => {
     const user = c.get('user');
     const db = c.env.DB;
-    const p = await c.req.json<Record<string, unknown>>().catch(() => null);
+    const raw = await c.req.json<unknown>().catch(() => null);
+    const p = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
     const body = words(p?.body);
     const shots = readShots(p?.shots);
     if (!p || !isReportKind(p.kind) || !body || !shots || typeof p.client_id !== 'string' || !/^[\w-]{8,64}$/.test(p.client_id)) return c.json({ error: 'That report can’t be sent as it is' }, 400);
@@ -221,13 +234,21 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
     const today = await db.prepare(`SELECT COUNT(*) AS n FROM reports WHERE user_id = ? AND created_at > ?`).bind(user.id, at - DAY).first<{ n: number }>();
     if ((today?.n ?? 0) >= REPORTS_A_DAY) return c.json({ error: 'That’s a lot for one day. Try again tomorrow.' }, 429);
     const details = parseDetails(p.details);
-    await db.batch([
-      db
-        .prepare(`INSERT INTO reports (user_id, client_id, kind, body, details, platform, version, created_at, updated_at, owner_unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        // The owner's own isn't news to them.
-        .bind(user.id, p.client_id, p.kind, body, details && JSON.stringify(details), label(p.platform, 'web'), label(p.version, 'unknown'), at, at, isOwner(c.env, user) ? 0 : 1),
-      ...keepShots(db, shots, `(SELECT id FROM reports WHERE user_id = ? AND client_id = ?)`, 'NULL', [user.id, p.client_id]),
-    ]);
+    try {
+      await db.batch([
+        db
+          .prepare(`INSERT INTO reports (user_id, client_id, kind, body, details, platform, version, created_at, updated_at, owner_unread) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          // The owner's own isn't news to them.
+          .bind(user.id, p.client_id, p.kind, body, details && JSON.stringify(details), label(p.platform, 'web'), label(p.version, 'unknown'), at, at, isOwner(c.env, user) ? 0 : 1),
+        ...keepShots(db, shots, `(SELECT id FROM reports WHERE user_id = ? AND client_id = ?)`, 'NULL', [user.id, p.client_id]),
+      ]);
+    } catch (err) {
+      if (String(err).includes('UNIQUE') || String(err).includes('SQLITE_CONSTRAINT')) {
+        const raced = await sent();
+        if (raced) return c.json({ id: raced.id });
+      }
+      throw err;
+    }
     const { id } = (await sent())!;
     await later(c, fillReportsSpace(db, c.env, at, sendPush));
     return c.json({ id }, 201);
@@ -240,7 +261,13 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
       .bind(c.req.param('id'))
       .first<{ mime: string; data: string; user_id: string }>();
     if (!shot || shot.user_id !== c.get('user').id) return missing(c);
-    return c.body(Uint8Array.from(atob(shot.data), (ch) => ch.charCodeAt(0)), 200, {
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = Uint8Array.from(atob(shot.data), (ch) => ch.charCodeAt(0));
+    } catch {
+      return missing(c);
+    }
+    return c.body(bytes, 200, {
       'Content-Type': shot.mime,
       'Cache-Control': 'private, max-age=86400',
       'X-Content-Type-Options': 'nosniff',

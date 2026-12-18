@@ -2,6 +2,7 @@ import { Extension, wrappingInputRule, type Editor as TiptapEditor, type Range }
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Plugin } from '@tiptap/pm/state';
 import { ScrollJump, toEnd } from './ScrollJump';
+import { composing } from './composing';
 import { useKeyboardLift } from './useKeyboardLift';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
@@ -409,16 +410,30 @@ export function JournalBox({
   photoInputRef.current = photoInput;
 
   /** What was in the box is saved: it's empty again, and the journal shows its end. */
-  const sent = (f: StreamFilter, clearReply?: () => void, { triggerSlow = true }: { triggerSlow?: boolean } = {}) => {
+  const sent = (
+    f: StreamFilter,
+    clearReply?: () => void,
+    { triggerSlow = true, expectedDocJson }: { triggerSlow?: boolean; expectedDocJson?: string } = {},
+  ) => {
     stopTyping();
-    editorRef.current?.commands.setContent(start, { emitUpdate: false });
+    const savedDraftKey = journalPath({ ...f, sort: undefined });
+    const ed = editorRef.current;
+    // If the user switched spaces / unmounted while save was in flight, only drop the saved space's draft.
+    if (!ed || ed.isDestroyed) {
+      drafts.set('journal', savedDraftKey, null);
+      return;
+    }
+    const unchanged = !expectedDocJson || JSON.stringify(ed.getJSON()) === expectedDocJson;
+    if (unchanged) {
+      ed.commands.setContent(start, { emitUpdate: false });
+      drafts.set('journal', savedDraftKey, null);
+    }
     setDraftPreview(null);
     setLocation(null);
     setDisappearSec(0);
     setViewOnce(false);
     clearReply?.();
     latest.current.onSent?.();
-    drafts.set('journal', draftKey, null);
     if (triggerSlow && latest.current.slowSeconds > 0) {
       const t = Date.now();
       setNowSec(t);
@@ -487,6 +502,8 @@ export function JournalBox({
   };
 
   const submittingRef = useRef(false);
+  /** Blocks doc-changing transactions during an in-flight submit/schedule without blurring or dismissing mobile keyboards. */
+  const lockingComposerRef = useRef(false);
   const submit = async (
     skipOutgoingTranslate = false,
     afterSaveReminder?: { at: number; scope: EntryReminderScope },
@@ -525,10 +542,11 @@ export function JournalBox({
     }
 
     submittingRef.current = true;
+    lockingComposerRef.current = true;
+    const docJsonStr = JSON.stringify(docJsonObj);
     try {
       const server = cloudTranslates(entries, f, vs);
       const targetTo = latest.current.effectiveSendTo;
-      const docJsonStr = JSON.stringify(docJsonObj);
       const previewHit =
         latest.current.draftPreview &&
         st?.sendEnabled &&
@@ -637,13 +655,15 @@ export function JournalBox({
               .catch(() => toast('Sent, but couldn’t set reminder'));
           }
         }
-        sent(f, clearReply);
+        lockingComposerRef.current = false;
+        sent(f, clearReply, { expectedDocJson: docJsonStr });
       }
     } catch (err) {
       console.error('Saving failed', err);
       // Part of it may have been saved, so the text stays to compare against.
       toast("Couldn't save all of it. Check the journal before saving again.");
     } finally {
+      lockingComposerRef.current = false;
       submittingRef.current = false;
       setSaving(false);
     }
@@ -700,6 +720,7 @@ export function JournalBox({
     };
 
     submittingRef.current = true;
+    lockingComposerRef.current = true;
     setSaving(true);
     try {
       // Preserve Translate-on-send parity for scheduled drafts when enabled in this space.
@@ -805,7 +826,8 @@ export function JournalBox({
       }
       if (scheduledCount > 0) {
         setSendMenuMode(null);
-        sent(f, clearReply, { triggerSlow: false });
+        lockingComposerRef.current = false;
+        sent(f, clearReply, { triggerSlow: false, expectedDocJson: docJson });
         toast(
           scheduledCount > 1
             ? `Scheduled ${scheduledCount} entries · ${formatReminderTime(sendAt)}`
@@ -815,13 +837,14 @@ export function JournalBox({
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Couldn’t schedule message.');
     } finally {
+      lockingComposerRef.current = false;
       submittingRef.current = false;
       setSaving(false);
     }
   };
 
   const sendSticker = async (picked: PickedSticker) => {
-    if (latest.current.saving) return;
+    if (submittingRef.current || latest.current.saving) return;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return;
@@ -833,6 +856,7 @@ export function JournalBox({
       setStickersOpen(false);
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     try {
       let node: JSONNode;
@@ -904,12 +928,13 @@ export function JournalBox({
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Couldn’t send that sticker.');
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
 
   const sendGif = async (gif: GifItem): Promise<boolean> => {
-    if (latest.current.saving) return false;
+    if (submittingRef.current || latest.current.saving) return false;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return false;
@@ -921,6 +946,7 @@ export function JournalBox({
       setStickersOpen(false);
       return false;
     }
+    submittingRef.current = true;
     setSaving(true);
     try {
       const { blob, mime } = await fetchGifBlob(gif.url);
@@ -965,12 +991,13 @@ export function JournalBox({
       toast(err instanceof Error ? err.message : 'Couldn’t send that GIF.');
       return false;
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
 
   const shareLiveLocation = async (minutes: number) => {
-    if (latest.current.saving || locating) return;
+    if (submittingRef.current || latest.current.saving || locating) return;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return;
@@ -981,6 +1008,7 @@ export function JournalBox({
       setUnlock(vault);
       return;
     }
+    submittingRef.current = true;
     setLocating(true);
     try {
       const initial = await getCurrentLocation();
@@ -1024,12 +1052,13 @@ export function JournalBox({
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not get your current location.');
     } finally {
+      submittingRef.current = false;
       setLocating(false);
     }
   };
 
   const sendStagedMedia = async (items: StagedMediaSendItem[], opts?: MediaSendOptions) => {
-    if (!items.length || latest.current.saving) return;
+    if (!items.length || submittingRef.current || latest.current.saving) return;
     if (latest.current.slowRemaining > 0) {
       toast(`Slow mode is on — wait ${latest.current.slowRemaining}s before sending again.`);
       return;
@@ -1042,6 +1071,7 @@ export function JournalBox({
       setUnlock(vault);
       return;
     }
+    submittingRef.current = true;
     setSaving(true);
     setSendProgress({ done: 0, total: items.length });
     const batch = items.length > 1 ? crypto.randomUUID() : undefined;
@@ -1106,6 +1136,7 @@ export function JournalBox({
         void photos.upload().then(() => keptHere(result.saved > 1 ? 'These stay' : 'This stays', vault, result.action));
       }
     } finally {
+      submittingRef.current = false;
       setSaving(false);
       setSendProgress(null);
     }
@@ -1222,6 +1253,12 @@ export function JournalBox({
       typeahead('tagMenu', '#', tagItems, menu.render('Tags')),
       typeahead('dateMenu', '@', atItems, menu.render('Mention or due date')),
       typeahead('emojiMenu', ':', emojiItems, menu.render('Emoji'), { allowSpaces: false }),
+      Extension.create({
+        name: 'submitLock',
+        addProseMirrorPlugins() {
+          return [new Plugin({ filterTransaction: (tr) => !lockingComposerRef.current || !tr.docChanged })];
+        },
+      }),
     ],
     content: draft ?? start,
     onUpdate: ({ editor: e }) => {
@@ -1235,7 +1272,7 @@ export function JournalBox({
     editorProps: {
       attributes: { class: 'composer__prose', 'aria-label': 'Write in the journal', role: 'textbox', 'aria-multiline': 'true' },
       handleKeyDown: (_view, event) => {
-        if (event.key !== 'Enter' || event.isComposing || menu.open()) return false;
+        if (event.key !== 'Enter' || composing(event) || menu.open()) return false;
         const ed = editorRef.current;
         if (!ed) return false;
         // In code, Enter is a new line, as in any code editor; three in a row leave the block. Cmd+Enter still saves.

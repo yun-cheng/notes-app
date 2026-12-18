@@ -208,4 +208,23 @@ describe('backStack', () => {
     vi.advanceTimersByTime(0);
     expect(order).toEqual(['first', 'second']);
   });
+
+  it('defers menu-triggered navigation via afterClosing so the new route is not popped by overlay unwind', async () => {
+    const unmountMenu = mountOverlay(() => {});
+    expect((window.history.state as { usr?: { overlay?: boolean } }).usr?.overlay).toBe(true);
+
+    // ContextMenu closes and queues navigation via afterClosing (e.g. Use this template / Edit / Space settings).
+    unmountMenu();
+    mod.afterClosing(() => {
+      mockNavigate('/journal/new-entry', { state: { background: { pathname: '/journal' } } });
+    });
+
+    vi.advanceTimersByTime(0);
+    await Promise.resolve();
+    vi.advanceTimersByTime(0);
+
+    expect(currentLocation.pathname).toBe('/journal/new-entry');
+    expect(historyEntries.map((e) => e.path)).toEqual(['/journal', '/journal/new-entry']);
+    expect((historyEntries[0].state as { overlay?: boolean } | null)?.overlay).toBeFalsy();
+  });
 });

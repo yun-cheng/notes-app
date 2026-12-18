@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FILES_PATH, libraryFilter, libraryPath, LINKS_PATH, MAP_FOCUS_ZOOM, mapFocusIn, mapFocusPath, PHOTOS_PATH, spacePath } from './paths';
+import { FILES_PATH, libraryFilter, libraryPath, LINKS_PATH, MAP_FOCUS_ZOOM, mapFocusIn, mapFocusPath, PHOTOS_PATH, sheetState, spacePath } from './paths';
 
 describe('libraryPath', () => {
   it("leaves out the type and a todo status, which the Photos, Links and Files pages don't take", () => {
@@ -45,5 +45,19 @@ describe('spacePath', () => {
     expect(spacePath({ id: 'road', chat: { defaultLayout: 'timeline' } })).toBe('/timeline?vault=road');
     expect(spacePath({ id: 'read', chat: { defaultLayout: 'links' } })).toBe('/links?vault=read');
     expect(spacePath({ id: 'work', chat: { defaultLayout: 'board' } })).toBe('/journal?vault=work&board=state');
+  });
+});
+
+describe('sheetState', () => {
+  it('strips transient overlay markers from background location state while preserving other fields', () => {
+    const note = { id: 'n1', type: 'note', deleted: false } as Parameters<typeof sheetState>[1];
+    const loc = { pathname: '/journal', search: '?vault=v1', hash: '', state: { overlay: true, fromSpace: true }, key: 'k1' };
+    const result = sheetState(loc, note, { edit: true });
+    expect(result?.edit).toBe(true);
+    expect(result?.background?.state).toEqual({ fromSpace: true });
+    expect((result?.background?.state as Record<string, unknown>)?.overlay).toBeUndefined();
+
+    const onlyOverlay = { pathname: '/journal', search: '', hash: '', state: { overlay: true }, key: 'k2' };
+    expect(sheetState(onlyOverlay, note)?.background?.state).toBeNull();
   });
 });

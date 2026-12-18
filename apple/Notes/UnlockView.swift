@@ -1,3 +1,4 @@
+import CryptoKit
 import NotesKit
 import SwiftUI
 
@@ -270,22 +271,36 @@ extension AppModel {
     func unlock(_ vault: Vault, pin: String, recoveryKey: Bool) async -> Bool {
         let encryption = vault.encryption
         let stored = vault.pin
-        let keyring = repo.keyring
+        let repoRef = repo
         let vaultId = vault.id
+        let epoch = lockEpoch
         // Argon2id takes a moment, so it runs off the main thread.
-        let opened: Bool = await Task.detached {
+        enum UnlockOutcome: Sendable {
+            case failed
+            case verified
+            case decrypted(SymmetricKey)
+        }
+        let outcome: UnlockOutcome = await Task.detached {
             if let encryption, !encryption.isNull {
                 let key = recoveryKey ? VaultCrypto.unlock(encryption: encryption, recoveryKey: pin) : VaultPin.unlock(encryption: encryption, pin: pin, vaultId: vaultId)
-                guard let key else { return false }
-                keyring.set(vaultId, key: key)
-                return true
+                guard let key else { return .failed }
+                return .decrypted(key)
             }
-            return stored.map { VaultPin.verify(pin, against: $0) } ?? false
+            return (stored.map { VaultPin.verify(pin, against: $0) } ?? false) ? .verified : .failed
         }.value
-        if opened {
+        guard lockEpoch == epoch, repo === repoRef else { return false }
+        switch outcome {
+        case .failed:
+            return false
+        case .verified:
             pinFailures = 0
             await open(vault.id)
+            return true
+        case .decrypted(let key):
+            repoRef.keyring.set(vaultId, key: key)
+            pinFailures = 0
+            await open(vault.id)
+            return true
         }
-        return opened
     }
 }

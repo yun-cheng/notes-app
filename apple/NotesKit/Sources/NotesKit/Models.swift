@@ -580,12 +580,12 @@ public enum PushResult: Sendable {
     /// Both sides changed; the server's newer version was kept.
     case serverWon(id: String, server: CardRecord)
     case retry(id: String)
-    /// Forbidden or too large: the server won't take it as it is.
-    case refused(id: String)
+    /// Forbidden or too large: the server won't take it as it is. Includes `server` when the account can still read it.
+    case refused(id: String, server: CardRecord? = nil)
 
     public var id: String {
         switch self {
-        case .ok(let id, _), .clientWon(let id, _, _), .serverWon(let id, _), .retry(let id), .refused(let id): id
+        case .ok(let id, _), .clientWon(let id, _, _), .serverWon(let id, _), .retry(let id), .refused(let id, _): id
         }
     }
 }
@@ -602,7 +602,8 @@ extension PushResult: Decodable {
             self = .clientWon(id: id, seq: try c.decode(Int64.self, forKey: .seq), loser: try c.decode(CardRecord.self, forKey: .loser))
         case "conflict_server_won": self = .serverWon(id: id, server: try c.decode(CardRecord.self, forKey: .server))
         case "retry": self = .retry(id: id)
-        default: self = .refused(id: id)
+        case "forbidden": self = .refused(id: id, server: try c.decodeIfPresent(CardRecord.self, forKey: .server))
+        default: self = .refused(id: id, server: nil)
         }
     }
 }

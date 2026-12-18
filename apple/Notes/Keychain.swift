@@ -29,11 +29,6 @@ enum Keychain {
         return generations.withLock { $0[key, default: 0] }
     }
 
-    private static func bumpGeneration(service: String, account: String) {
-        let key = genKey(service: service, account: account)
-        generations.withLock { $0[key, default: 0] &+= 1 }
-    }
-
     /// True when this macOS binary has no Apple Developer Team ID (ad-hoc signed, e.g. GitHub Actions Mac releases).
     static let isAdHocMacBuild: Bool = {
         var code: SecCode?
@@ -154,12 +149,11 @@ enum Keychain {
             // One-time migration from legacy CDHash-locked login Keychain item so future Sparkle updates don't prompt/drop.
             if let legacy = readOSKeychain(service: service, account: account), !legacy.isEmpty {
                 let key = genKey(service: service, account: account)
-                let migrated: Bool = generations.withLock { map in
-                    guard map[key, default: 0] == gen else { return false }
-                    return writeSandboxFile(legacy, service: service, account: account)
-                }
-                if migrated && currentGeneration(service: service, account: account) == gen {
-                    SecItemDelete(query(service: service, account: account) as CFDictionary)
+                generations.withLock { map in
+                    guard map[key, default: 0] == gen else { return }
+                    if writeSandboxFile(legacy, service: service, account: account) {
+                        SecItemDelete(query(service: service, account: account) as CFDictionary)
+                    }
                 }
                 return legacy
             }
@@ -168,10 +162,12 @@ enum Keychain {
         if let kept = readOSKeychain(service: service, account: account), !kept.isEmpty { return kept }
         // Migrate back into OS Keychain if an ad-hoc Mac install later upgrades to a Developer ID Team-signed build.
         if let sandboxed = readSandboxFile(service: service, account: account) {
-            if currentGeneration(service: service, account: account) == gen,
-               saveOSKeychain(sandboxed, service: service, account: account),
-               currentGeneration(service: service, account: account) == gen {
-                deleteSandboxFile(service: service, account: account)
+            let key = genKey(service: service, account: account)
+            generations.withLock { map in
+                guard map[key, default: 0] == gen else { return }
+                if saveOSKeychain(sandboxed, service: service, account: account) {
+                    deleteSandboxFile(service: service, account: account)
+                }
             }
             return sandboxed
         }
@@ -184,15 +180,18 @@ enum Keychain {
     @discardableResult
     static func saveSecret(_ value: String, service: String, account: String) -> Bool {
         #if os(macOS)
-        bumpGeneration(service: service, account: account)
-        if isAdHocMacBuild {
-            let ok = writeSandboxFile(value, service: service, account: account)
-            if ok { SecItemDelete(query(service: service, account: account) as CFDictionary) }
+        let key = genKey(service: service, account: account)
+        return generations.withLock { map in
+            map[key, default: 0] &+= 1
+            if isAdHocMacBuild {
+                let ok = writeSandboxFile(value, service: service, account: account)
+                if ok { SecItemDelete(query(service: service, account: account) as CFDictionary) }
+                return ok
+            }
+            let ok = saveOSKeychain(value, service: service, account: account)
+            if ok { deleteSandboxFile(service: service, account: account) }
             return ok
         }
-        let ok = saveOSKeychain(value, service: service, account: account)
-        if ok { deleteSandboxFile(service: service, account: account) }
-        return ok
         #else
         return saveOSKeychain(value, service: service, account: account)
         #endif
@@ -200,10 +199,15 @@ enum Keychain {
 
     static func clearSecret(service: String, account: String) {
         #if os(macOS)
-        bumpGeneration(service: service, account: account)
-        deleteSandboxFile(service: service, account: account)
-        #endif
+        let key = genKey(service: service, account: account)
+        generations.withLock { map in
+            map[key, default: 0] &+= 1
+            deleteSandboxFile(service: service, account: account)
+            SecItemDelete(query(service: service, account: account) as CFDictionary)
+        }
+        #else
         SecItemDelete(query(service: service, account: account) as CFDictionary)
+        #endif
     }
 
     /// The token for an account; `session` is where the one account signed in before several could be was kept.

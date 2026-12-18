@@ -101,16 +101,48 @@ final class CallController {
 
     var isInCall: Bool { currentCall != nil || currentGuestCall != nil }
 
+    /// Returns a privacy-safe call title that never exposes hidden or disguised space names.
+    /// Pass `forceLocked: true` for OS surfaces (CallKit / Lock Screen) that persist or display when locked.
+    static func safeCallTitle(vaultId: String, fallback: String, model: AppModel?, forceLocked: Bool = false) -> String {
+        guard let model, let vault = model.vault(vaultId) else { return fallback }
+        let isLocked = forceLocked || model.lockedVaults.contains(vaultId)
+        if vault.hidden && isLocked {
+            return "Notes call"
+        }
+        if isLocked || (forceLocked && (vault.isPrivate || vault.isEncrypted)) {
+            return vault.resolveLockedDisplay(locked: true).name
+        }
+        return vault.name
+    }
+
     /// The joined call's title: room + space for drop-in voice rooms, space name, or host name for guest links.
     var displayTitle: String {
         if let currentCall {
-            if currentCall.dropIn == true {
-                return "\(currentCall.roomName ?? "Voice Room") · \(currentCall.vaultName)"
+            let spaceName = Self.safeCallTitle(vaultId: currentCall.vaultId, fallback: currentCall.vaultName, model: activeModel)
+            let isLocked = activeModel?.lockedVaults.contains(currentCall.vaultId) == true
+            if currentCall.dropIn == true && !isLocked {
+                return "\(currentCall.roomName ?? "Voice Room") · \(spaceName)"
             }
-            return currentCall.vaultName
+            return spaceName
         }
         if let currentGuestCall { return "\(currentGuestCall.session.hostName)’s call" }
         return "Call"
+    }
+
+    /// Dismisses call pre-join sheets and withdraws CallKit incoming rings when spaces are locked.
+    func onVaultsLocked(_ lockedIds: Set<String>, model: AppModel) {
+        guard !lockedIds.isEmpty else { return }
+        if let green = greenRoom {
+            let targetVaultId: String
+            switch green {
+            case .start(let vault, _): targetVaultId = vault.id
+            case .join(let call, _): targetVaultId = call.vaultId
+            }
+            if lockedIds.contains(targetVaultId) {
+                greenRoom = nil
+            }
+        }
+        syncRingtoneAndCallKit(model: model)
     }
 
     /// Incoming ringing call from another member (when not already in a call, not dismissed, and vault is visible/unlocked).
@@ -187,6 +219,10 @@ final class CallController {
                 onAnswer: { [weak self, weak model] callId, hasVideo in
                     guard let self, let model else { return }
                     guard let call = self.activeCalls.first(where: { $0.id == callId }) else { return }
+                    if let vault = model.vault(call.vaultId), vault.isWithheld || model.lockedVaults.contains(vault.id) {
+                        self.callKit.endCall(callId: callId)
+                        return
+                    }
                     Task { await self.joinCall(call, video: hasVideo, model: model) }
                 },
                 onEnd: { [weak self, weak model] callId in
@@ -861,7 +897,8 @@ final class CallController {
         currentCall = session
         currentGuestCall = nil
         if session.createdBy == model.account?.id, session.dropIn != true {
-            callKit.startOutgoingCall(callId: session.id, title: session.vaultName, hasVideo: wantVideo)
+            let callKitTitle = Self.safeCallTitle(vaultId: session.vaultId, fallback: session.vaultName, model: model, forceLocked: true)
+            callKit.startOutgoingCall(callId: session.id, title: callKitTitle, hasVideo: wantVideo)
         }
         syncRingtoneAndCallKit(model: model)
 

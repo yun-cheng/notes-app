@@ -1095,7 +1095,7 @@ struct CommandPalette: View {
                             first.run()
                             dismiss()
                         } else if let hit = hits.first {
-                            if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
+                            if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntryAfterDismiss(hit.card.id) }
                             dismiss()
                         } else if !q.isEmpty && !model.viewOnly {
                             saveTyped(text: q)
@@ -1161,7 +1161,7 @@ struct CommandPalette: View {
                         ForEach(hits, id: \.card.id) { hit in
                             let meta = searchResultMeta(for: hit.card, vaultNames: vaultNames, today: model.today)
                             Button {
-                                if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntry = hit.card.id }
+                                if hit.card.type == .tag { window.page = .journal(StreamFilter(tagId: hit.card.id)) } else { window.openEntryAfterDismiss(hit.card.id) }
                                 dismiss()
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {

@@ -711,9 +711,21 @@ public struct AccountSummary: Codable, Sendable {
         public var name: String
         public var cards: Int
         public var others: Int
+
+        public init(id: String, name: String, cards: Int, others: Int) {
+            self.id = id
+            self.name = name
+            self.cards = cards
+            self.others = others
+        }
     }
     public var vaults: [OwnedVault]
     public var joined: Int
+
+    public init(vaults: [OwnedVault], joined: Int) {
+        self.vaults = vaults
+        self.joined = joined
+    }
 }
 
 extension ServerAPI {

@@ -361,17 +361,22 @@ struct SettingsHistoryView: View {
     @State private var round = 0
 
     var body: some View {
+        let locked = model.lockedVaults
+        let visibleChanges = changes?.filter { c in
+            guard let vid = c.vault_id, let v = model.vault(vid) else { return true }
+            return !(v.hidden && locked.contains(vid))
+        }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if failed {
                     Text("Settings history needs a connection. Try again once online.")
                         .foregroundStyle(Theme.muted).padding(.vertical, 24)
-                } else if let changes {
-                    if changes.isEmpty {
+                } else if let visibleChanges {
+                    if visibleChanges.isEmpty {
                         Text("No settings have been changed \(vaultId != nil ? "in this space " : "")yet.")
                             .foregroundStyle(Theme.muted).padding(.vertical, 24)
                     } else {
-                        let days = Self.groupByDay(changes)
+                        let days = Self.groupByDay(visibleChanges)
                         ForEach(days, id: \.day) { group in
                             Text(DateKey.relativeDay(group.day, today: model.today))
                                 .font(.system(size: 13, weight: .semibold))
@@ -392,12 +397,7 @@ struct SettingsHistoryView: View {
         }
         .task(id: "\(vaultId ?? ""):\(round)") {
             do {
-                let raw = try await model.api.settingsHistory(vaultId: vaultId)
-                let locked = model.lockedVaults
-                changes = raw.filter { c in
-                    guard let vid = c.vault_id, let v = model.vault(vid) else { return true }
-                    return !(v.hidden && locked.contains(vid))
-                }
+                changes = try await model.api.settingsHistory(vaultId: vaultId)
                 failed = false
             } catch {
                 failed = true
@@ -416,10 +416,10 @@ struct SettingsHistoryView: View {
 
     @ViewBuilder
     private func row(_ c: SettingsChange) -> some View {
-        let desc = SettingsChanges.describe(c)
+        let vaultLocked = c.vault_id.map { model.lockedVaults.contains($0) } ?? false
+        let desc = SettingsChanges.describe(c, locked: vaultLocked)
         let who = c.actor_id == model.accountId ? "You" : (c.actor_name ?? "Someone")
         let time = Date(ms: c.at).formatted(date: .omitted, time: .shortened)
-        let vaultLocked = c.vault_id.map { model.lockedVaults.contains($0) } ?? false
         let displayVaultName: String? = {
             guard vaultId == nil else { return nil }
             if let vid = c.vault_id, let v = model.vault(vid) {

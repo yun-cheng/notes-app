@@ -36,13 +36,13 @@ struct MainView: View {
         // the end of a shorter list or short of the newest entries in a longer one.
         .id(model.accountId)
         #if os(macOS)
-        .overlay { if let id = window.openEntry { EntryOverlay(id: id) } }
+        .overlay { if let id = window.openEntry { EntryOverlay(id: id).id(id) } }
         .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
         #else
-        .fullScreenCover(item: $window.viewer) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.clear) }
-        .sheet(id: $window.openEntry) { id in EntrySheet(id: id) }
+        .fullScreenCover(item: $window.viewer, onDismiss: { window.flushPendingOpenEntry() }) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.clear) }
+        .sheet(id: $window.openEntry) { id in EntrySheet(id: id).id(id) }
         #endif
-        .sheet(isPresented: $window.showPalette) { CommandPalette() }
+        .sheet(isPresented: $window.showPalette, onDismiss: { window.flushPendingOpenEntry() }) { CommandPalette() }
         .sheet(isPresented: $window.showShortcuts) { ShortcutsSheet() }
         .sheet(isPresented: $model.addingAccount) { SignInView() }
         // While an entry is open on a phone its panels (tags, dates, sharing) open from it: iOS shows one sheet at a time

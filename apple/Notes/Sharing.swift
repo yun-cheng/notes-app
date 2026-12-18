@@ -66,9 +66,13 @@ struct SharePanel: View {
                             .buttonStyle(.borderedProminent)
                         }
                         ForEach(shares?.vaults ?? [], id: \.vault_id) { v in
-                            // Only a vault the sharer is in can have its access changed by them.
-                            if model.vault(v.vault_id) != nil {
-                                row(v.name, detail: people(v.members), role: v.role) { remove("vault", v.vault_id) } change: { changeVault(v.vault_id, $0) }
+                            // Only a vault the sharer is in can have its access changed by them; omit hidden locked vaults and mask disguised ones.
+                            if let localVault = model.vault(v.vault_id) {
+                                let isLocked = model.lockedVaults.contains(v.vault_id)
+                                if !(localVault.hidden && isLocked) {
+                                    let displayName = isLocked ? localVault.resolveLockedDisplay(locked: true).name : v.name
+                                    row(displayName, detail: people(v.members), role: v.role) { remove("vault", v.vault_id) } change: { changeVault(v.vault_id, $0) }
+                                }
                             } else {
                                 HStack {
                                     VStack(alignment: .leading) { Text(v.name); Text(people(v.members)).font(.caption).foregroundStyle(Theme.muted) }

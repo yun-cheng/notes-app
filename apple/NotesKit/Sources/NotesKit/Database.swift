@@ -21,6 +21,8 @@ final class Database {
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             throw DatabaseError(description: "Couldn't open the database at \(path)")
         }
+        // Wait up to 5s on concurrent WAL/writer locks instead of immediately failing with SQLITE_BUSY.
+        sqlite3_busy_timeout(handle, 5_000)
         try execute("PRAGMA journal_mode = WAL")
     }
 

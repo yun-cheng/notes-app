@@ -49,15 +49,39 @@ enum Reminders {
     private static var scheduled: String?
     private static var rescheduleTask: Task<Void, Never>?
 
+    /// Whether an already-pending `due:` notification for a currently locked vault should be preserved.
+    /// Hidden spaces are never preserved once locked, and plaintext (unmasked) notifications are never preserved.
+    nonisolated static func shouldPreservePending(
+        userInfo: [AnyHashable: Any],
+        locked: Set<String>,
+        hiddenVaultIds: Set<String>
+    ) -> Bool {
+        let vid = (userInfo["reminderVaultId"] as? String) ?? (userInfo["vaultId"] as? String)
+        let alreadyMasked = userInfo["isPrivate"] as? Bool == true
+        let wasHidden = (userInfo["isHidden"] as? Bool == true) || (vid.map { hiddenVaultIds.contains($0) } ?? false)
+        guard let vid, locked.contains(vid), alreadyMasked, !wasHidden else { return false }
+        return true
+    }
+
     /// Schedules the soonest reminders again from the todos as they are now, masking private spaces and preserving
-    /// already-scheduled reminders for vaults that are currently locked so backgrounding does not drop them.
+    /// already-scheduled reminders for non-hidden vaults that are currently locked so backgrounding does not drop them.
     static func reschedule(_ index: CardIndex, vaults: [Vault] = [], locked: Set<String> = []) {
         let now = Date()
         let privateVaultIds = Set(vaults.filter { $0.isPrivate || $0.isEncrypted }.map(\.id))
         let hiddenVaultIds = Set(vaults.filter(\.hidden).map(\.id))
         let enabled = on
-        let soon = enabled ? Array(index.todos.compactMap { card in fireAt(card).map { (card, $0) } }.filter { $0.1 > now }.sorted { $0.1 < $1.1 }.prefix(most)) : []
-        let signature = ([enabled ? "1" : "0"] + soon.map { "\($0.0.id)|\(privateVaultIds.contains($0.0.vaultId) ? "p" : $0.0.title)|\($0.1.timeIntervalSince1970)" } + locked.sorted()).joined(separator: ",")
+        let soon = enabled
+            ? Array(index.todos
+                .filter { !(hiddenVaultIds.contains($0.vaultId) && locked.contains($0.vaultId)) }
+                .compactMap { card in fireAt(card).map { (card, $0) } }
+                .filter { $0.1 > now }
+                .sorted { $0.1 < $1.1 }
+                .prefix(most))
+            : []
+        let signature = ([enabled ? "1" : "0"]
+            + soon.map { "\($0.0.id)|\(privateVaultIds.contains($0.0.vaultId) ? "p" : $0.0.title)|\($0.1.timeIntervalSince1970)" }
+            + locked.sorted()
+            + hiddenVaultIds.sorted().map { "h:\($0)" }).joined(separator: ",")
         guard signature != scheduled else { return }
         scheduled = signature
         rescheduleTask?.cancel()
@@ -73,10 +97,7 @@ enum Reminders {
                 guard !Task.isCancelled else { return }
                 let stale = pending.compactMap { req -> String? in
                     guard req.identifier.hasPrefix("due:") else { return nil }
-                    let vid = (req.content.userInfo["reminderVaultId"] as? String) ?? (req.content.userInfo["vaultId"] as? String)
-                    let alreadyMasked = req.content.userInfo["isPrivate"] as? Bool == true
-                    // Only preserve locked reminders that were already masked as private; never keep plaintext reminders after cross-device locking.
-                    if let vid, locked.contains(vid), alreadyMasked { return nil }
+                    if Self.shouldPreservePending(userInfo: req.content.userInfo, locked: locked, hiddenVaultIds: hiddenVaultIds) { return nil }
                     return req.identifier
                 }
                 if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
@@ -90,7 +111,7 @@ enum Reminders {
                 content.title = isPrivate ? "Private reminder" : (card.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Todo" : card.title)
                 content.body = isPrivate ? "Due reminder" : (card.dueTime.map { "Due at \(TimeKey.format($0))" } ?? "Due today")
                 content.sound = .default
-                var info: [AnyHashable: Any] = ["reminderVaultId": card.vaultId, "isPrivate": isPrivate]
+                var info: [AnyHashable: Any] = ["reminderVaultId": card.vaultId, "isPrivate": isPrivate, "isHidden": isHidden]
                 if !isHidden && !isPrivate {
                     info["cardId"] = card.id
                 }

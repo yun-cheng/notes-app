@@ -128,7 +128,7 @@ enum TagEdits {
                     for v in besides where !shared.contains(v) { _ = try await api.share(tag.id, vaultId: v, role: .edit) }
                 }
                 await model.sync?.sync()
-                let names = next.map { $0.compactMap { model.vault($0)?.name }.joined(separator: ", ") } ?? "all spaces"
+                let names = next.map { $0.compactMap { model.visibleVaultDisplay($0)?.name }.joined(separator: ", ") } ?? "all spaces"
                 model.say("\(tag.title) is offered in \(names)")
             } catch {
                 model.say(error as? APIError == .offline ? "Offering a tag in more than one space needs a connection." : "That didn't work. A new tag can go in more spaces once it has synced.")
@@ -164,7 +164,7 @@ struct TagRow: View {
                     Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.muted)
                 }
                 let countLabel = count == 1 ? "1 entry" : "\(count) entries"
-                let spacesLabel = vaults?.compactMap { model.vault($0)?.name }.joined(separator: ", ") ?? "All spaces"
+                let spacesLabel = vaults.map { $0.compactMap { model.visibleVaultDisplay($0)?.name }.joined(separator: ", ") } ?? "All spaces"
                 Button { window.page = .journal(StreamFilter(tagId: tag.id)) } label: {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(tag.displayTitle).fontWeight(.semibold).lineLimit(1)

@@ -94,13 +94,21 @@ public actor Repository {
 
     public func vaults() throws -> [Vault] { try store.listVaults() }
 
-    /// Saves vaults as changed here. One no longer withheld has its cards pulled again, as they're older than the cursor.
+    /// Saves vaults as changed here. Any newly reachable or un-withheld vault resets the pull cursor so older cards aren't missed.
     public func putVaults(_ vaults: [Vault]) throws {
         let known = Dictionary(try store.listVaults().map { ($0.id, $0) }) { a, _ in a }
         try store.putVaults(vaults)
         keyring.setVaults(try store.listVaults())
-        if vaults.contains(where: { !$0.isWithheld && (known[$0.id]?.isWithheld ?? false) }) { try store.setMeta("cursor", Int64(0)) }
+        if vaults.contains(where: { !$0.isWithheld && (known[$0.id]?.isWithheld ?? true) }) { try store.setMeta("cursor", Int64(0)) }
         changeHandler?()
+    }
+
+    /// Actor barrier: awaiting this ensures every prior enqueued repository write has committed.
+    public func settled() {}
+
+    /// Guarantees every mutation gets a strictly newer timestamp so in-flight `markSynced`/`forceRemote` never drops rapid edits.
+    private func nextTimestamp(after prior: Int64) -> Int64 {
+        max(now(), prior + 1)
     }
 
     /// Stores a card from a backup as it is, to be pushed.
@@ -117,7 +125,7 @@ public actor Repository {
         let before = card
         change(&card)
         guard card != before else { return }
-        card.updatedAt = now()
+        card.updatedAt = nextTimestamp(after: before.updatedAt)
         try write(card)
     }
 
@@ -288,7 +296,7 @@ public actor Repository {
         let before = card
         change(&card)
         guard card != before else { return card }
-        card.updatedAt = now()
+        card.updatedAt = nextTimestamp(after: before.updatedAt)
         return try write(card, group: undoable ? (group ?? action()) : nil, typed: typed && group == nil, auto: auto, before: before, notify: notify)
     }
 
@@ -393,7 +401,7 @@ public actor Repository {
             guard var entry = try store.getChange(n), let current = try card(entry.cardId), !current.sealed else { continue }
             let change = decodeChange(entry)
             guard undo ? Changes.canUndo(change, current) : Changes.canRedo(change, current) else { continue }
-            let at = now()
+            let at = nextTimestamp(after: current.updatedAt)
             var next = Changes.revert(current, change, undo: undo)
             next.updatedAt = at
             guard (try? write(next)) != nil else { continue }
@@ -439,7 +447,7 @@ public actor Repository {
     public func takeBack(_ change: Change) throws -> Bool {
         guard let current = try card(change.cardId), !current.sealed, Changes.canUndo(change, current) else { return false }
         var next = Changes.revert(current, change, undo: true)
-        next.updatedAt = now()
+        next.updatedAt = nextTimestamp(after: current.updatedAt)
         try write(next, group: action(), before: current)
         return true
     }
@@ -457,8 +465,19 @@ public actor Repository {
                 record = try encode(decode(record))
                 try store.putCards([record])
                 mirrorPut([record])
+            } else if !keyring.isEncrypted(record.vault_id) && VaultCrypto.isEncrypted(record.payload), keyring.hasKey(record.vault_id) {
+                // Written as ciphertext offline before another device turned encryption off: decode with open key and push plaintext.
+                let decoded = decode(record)
+                if !decoded.sealed {
+                    record = try encode(decoded)
+                    try store.putCards([record])
+                    mirrorPut([record])
+                }
             }
-            if record.seq == 0 && decode(record).isBlank { continue }
+            if record.seq == 0 {
+                let decoded = decode(record)
+                if !decoded.sealed && decoded.isBlank { continue }
+            }
             out.append(record)
         }
         return out
@@ -751,8 +770,17 @@ public actor Repository {
     public func cursor() throws -> Int64 { try store.getMeta("cursor", as: Int64.self) ?? 0 }
     public func setCursor(_ seq: Int64) throws { try store.setMeta("cursor", seq) }
 
+    /// Advances the pull cursor only when it still equals `expected`, preventing an in-flight pull from clobbering a concurrent reset to 0.
+    @discardableResult
+    public func advanceCursor(from expected: Int64, to next: Int64) throws -> Bool {
+        guard try cursor() == expected else { return false }
+        try store.setMeta("cursor", next)
+        return true
+    }
+
     /// Keeps the losing side of a conflict as its own card, when it holds text the winner doesn't.
-    public func saveConflictCopy(loser loserRecord: CardRecord, winner winnerRecord: CardRecord) throws {
+    /// Pass `home: true` when the card's original vault is read-only or refused writes so the conflict copy lands in the user's own vault.
+    public func saveConflictCopy(loser loserRecord: CardRecord, winner winnerRecord: CardRecord, home: Bool = false) throws {
         let loser = decode(loserRecord)
         let winner = decode(winnerRecord)
         if loser.sealed || loser.deleted || loser.type == .tag || loser.isBlank { return }
@@ -766,7 +794,39 @@ public actor Repository {
             fields["due"] = loser.payload["due"] ?? .null
             fields["completedAt"] = loser.payload["completedAt"] ?? .null
         }
-        try write(newCard(vaultId: loser.vaultId, fields))
+        let targetVault = home ? (try defaultVaultId()) : loser.vaultId
+        try write(newCard(vaultId: targetVault, fields))
+    }
+
+    /// Safely resolves a server-refused (`forbidden`) push when the server returned a canonical `server` copy:
+    /// - Never discards sealed edits while locked.
+    /// - Never downgrades a private, hidden, or encrypted vault's edit into an unprotected home vault.
+    /// - Writes any conflict copy BEFORE overwriting the local card with `server` so a locked target vault cannot drop data.
+    public func resolveRefusedPush(local: CardRecord, server: CardRecord) throws -> Bool {
+        let decodedLocal = decode(local)
+        let decodedServer = decode(server)
+        if decodedLocal.sealed || (VaultCrypto.isEncrypted(local.payload) && keyring.key(local.vault_id) == nil) {
+            return false
+        }
+        guard let current = try store.getCard(local.id), current.updated_at == local.updated_at else {
+            return false
+        }
+        let sourceVault = try store.listVaults().first { $0.id == local.vault_id }
+        let needsConflictCopy = !decodedLocal.deleted
+            && decodedLocal.type != .tag
+            && !decodedLocal.isBlank
+            && (decodedLocal.title != decodedServer.title || decodedLocal.content != decodedServer.content)
+        if needsConflictCopy {
+            if let sourceVault, sourceVault.isPrivate || sourceVault.hidden || sourceVault.isEncrypted {
+                return false
+            }
+            let targetVaultId = try defaultVaultId()
+            if keyring.isEncrypted(targetVaultId) && keyring.key(targetVaultId) == nil {
+                return false
+            }
+            try saveConflictCopy(loser: local, winner: server, home: true)
+        }
+        return try forceRemote(server, ifUpdatedAt: local.updated_at)
     }
 
     // MARK: Meta

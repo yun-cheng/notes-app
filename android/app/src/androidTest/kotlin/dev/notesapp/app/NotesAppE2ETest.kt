@@ -262,20 +262,17 @@ class NotesAppE2ETest {
         }
         composeRule.onNodeWithText("Final quarterly plan").assertDoesNotExist()
 
-        // 5. Navigate to Trash, open the deleted entry, and Restore it -> back in Personal stream.
+        // 5. Navigate to Trash, select the deleted entry, and Restore it via the Trash selection bar -> back in Personal stream.
         composeRule.runOnUiThread { model.page = Page.Trash() }
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Final quarterly plan").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Final quarterly plan").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == cardId }
-        composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Restore").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Restore").performScrollTo().performClick()
+        composeRule.onNodeWithText("Restore").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) { model.card(cardId)?.deleted == false }
-        composeRule.onNodeWithText("Done").performClick()
         composeRule.runOnUiThread { model.page = Page.Journal(StreamFilter(vaultId = personalId)) }
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Final quarterly plan").fetchSemanticsNodes().isNotEmpty()

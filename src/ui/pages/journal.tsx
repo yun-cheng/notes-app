@@ -90,7 +90,7 @@ import type { ShowState } from '../showInJournal';
 import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
 import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
-import { SpaceAvatar } from '../Avatar';
+import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
 import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
 import { reportVaultRead } from '../../sync/http';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
@@ -651,7 +651,7 @@ function JournalStream() {
   const shown = vaultLocked ? 0 : selecting ? order.length : order.length + visibleScheduled.length;
   const count = shown > 0 && (
     <span className="page__count" title={entries(shown)}>
-      {selecting ? `of ${shown}` : shown}
+      {selecting ? `of ${shown.toLocaleString()}` : shown.toLocaleString()}
     </span>
   );
 
@@ -752,16 +752,14 @@ function JournalStream() {
 
   const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template && !scheduleView ? openReadableVaultId : null;
   const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
+  // A locked space must not leak its Telegram group photo, so the header gets no photo at all while it's locked.
+  const headerAvatarUrl = vaultLocked ? undefined : tgPresence?.avatarUrl;
   const showTitleAvatar =
     !selecting &&
     !filter.archived &&
     !filter.template &&
     !!vault &&
-    Boolean(
-      lockedDisplay?.icon ||
-        lockedDisplay?.showLockIcon ||
-        (vaultLocked ? !vault.hidden && lockedDisplay?.style !== 'disguise' && !!vault.peer : vault.chat?.icon || vault.peer || tgPresence?.avatarUrl),
-    );
+    resolveSpaceAvatar(vault, { locked: vaultLocked, avatarUrl: headerAvatarUrl }).kind !== 'fallback';
 
   const showPresence = !selecting && !!vault && !vaultLocked && !filter.archived && !!presenceLabel;
   const titleText = resolveJournalTitle({
@@ -795,7 +793,7 @@ function JournalStream() {
           <>
             {showTitleAvatar && vault && (
               <span className="page__title-avatar">
-                <SpaceAvatar vault={vault} avatarUrl={vaultLocked ? undefined : tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
+                <SpaceAvatar vault={vault} avatarUrl={headerAvatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
               </span>
             )}
             <span ref={titleRef} className={showPresence ? 'page__title-stack' : undefined}>

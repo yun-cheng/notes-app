@@ -176,7 +176,7 @@ struct CalendarPage: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(title)
+        .macSerifTitle(title, inlineOnIOS: true)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -536,7 +536,7 @@ struct TimelinePage: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(title)
+        .macSerifTitle(title, inlineOnIOS: true)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search \(title)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

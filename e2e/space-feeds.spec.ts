@@ -45,7 +45,8 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     // 1. Open Space Settings -> Feed sources -> create an Instagram Push bridge & configure a soft-mute muffler.
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
-    await page.getByRole('tab', { name: 'Push bridge token' }).click();
+    await page.getByRole('button', { name: '+ Add feed source' }).click();
+    await page.getByRole('tab', { name: 'Advanced / Import' }).click();
     await page.getByLabel('Feed label').fill('My IG Home Feed');
     await page.getByLabel('Platform').selectOption('instagram');
     await page.getByRole('button', { name: 'Create bridge' }).click();
@@ -565,7 +566,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     // 1. Add a PTT board using preset chip + minPush filter in Space Settings.
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
-    await page.getByRole('tab', { name: 'PTT Board (批踢踢)' }).click();
+    await page.getByRole('button', { name: '+ Add feed source' }).click();
+    await page.getByRole('tab', { name: 'PTT Board' }).click();
     await page.getByRole('group', { name: 'Popular PTT boards' }).getByRole('button', { name: /Soft_Job/ }).click();
     await page.getByLabel('Minimum push count').selectOption('30');
     await page.getByRole('button', { name: 'Add & sync' }).click();

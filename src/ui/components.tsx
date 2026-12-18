@@ -512,10 +512,10 @@ export function useVaultMove(card: Card) {
   return { options, move };
 }
 
-/** Moves a card between the vaults that are open. Hidden when there's nowhere to move it. `compact` is the select alone, for a toolbar. */
-export function VaultField({ card, compact = false }: { card: Card; compact?: boolean }) {
+/** Moves a card between the vaults that are open. Hidden when there's nowhere to move it unless `fallback` is given. `compact` is the select alone, for a toolbar. */
+export function VaultField({ card, compact = false, fallback = null }: { card: Card; compact?: boolean; fallback?: ReactNode }) {
   const vaultMove = useVaultMove(card);
-  if (!vaultMove) return null;
+  if (!vaultMove) return fallback;
   const { options, move } = vaultMove;
   const select = (
     <select className={compact ? 'vault-select' : undefined} value={card.vaultId} aria-label={compact ? 'Space' : undefined} title={compact ? 'Move to another space' : undefined} onChange={(e) => move(e.target.value)}>

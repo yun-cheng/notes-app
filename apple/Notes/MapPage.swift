@@ -281,6 +281,12 @@ struct MapPage: View {
         let towns = points.isEmpty && q.isEmpty ? nil : PlaceNames.shared.ready
         let found = q.isEmpty ? [] : towns?.find(q, limit: 4) ?? []
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Map"
+        let countText = points.isEmpty ? nil : shown.count.formatted()
+        #if os(iOS)
+        let iosSubtitle: String? = countText
+        #else
+        let iosSubtitle: String? = nil
+        #endif
         VStack(spacing: 0) {
             FilterRow(filter: $filter, pickDates: .constant(false), mode: .map, space: filter.vaultId == nil || filter.across,
                       leadOn: show != .all || pickedPlace != nil, onClear: { show = .all; showAll() }, inView: tagged, lead: { chips(points, towns) }, end: {
@@ -299,9 +305,8 @@ struct MapPage: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(title)
+        .macSerifTitle(title, subtitle: iosSubtitle, count: countText, inlineOnIOS: true)
         .pageSearchBar(isPresented: $searching, query: $query, placeholder: "Search the map")
-        .navigationSubtitle(points.isEmpty ? "" : shown.count.formatted())
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if !searching {

@@ -305,31 +305,17 @@ struct JournalView: View {
         ChatDisplay.isGrouped(current: item, after: prev, accountId: model.accountId, sort: filter.sort)
     }
 
-    private func subtitleText(count: Int) -> String {
-        if lockedVault != nil { return "" }
+    private var presenceSubtitle: String? {
+        if lockedVault != nil { return nil }
         if let vault = liveSharedVault,
            let sub = Presence.sharedHeaderSubtitle(vault: vault, presence: model.presence.presence(for: vault.id)) {
-            #if os(macOS)
-            return "\(sub.label) · \(count)"
-            #else
             return sub.label
-            #endif
         }
         if let vault = openReadableVault, vault.chat?.telegram != nil, !vault.isSavedMessages {
             let tgStatus = Presence.formatTelegramStatus(model.telegram.presence(forVault: vault.id))
-            if !tgStatus.label.isEmpty {
-                #if os(macOS)
-                return "\(tgStatus.label) · \(count)"
-                #else
-                return tgStatus.label
-                #endif
-            }
+            if !tgStatus.label.isEmpty { return tgStatus.label }
         }
-        #if os(macOS)
-        return "\(count)"
-        #else
-        return ""
-        #endif
+        return nil
     }
 
     private var activeTypingLabel: String? {
@@ -421,6 +407,11 @@ struct JournalView: View {
         let batchInfo = batchMaps(for: visibleGroups)
         let batchLead = batchInfo.leadByCard
         let batchMembers = batchInfo.membersByLead
+        #if os(macOS)
+        let macCount = macCountText(all: all, pickableCount: pickableAllIds.count)
+        #else
+        let macCount: String? = nil
+        #endif
         VStack(spacing: 0) {
             if locked == nil {
                 FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
@@ -758,7 +749,6 @@ struct JournalView: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(picked.isEmpty ? title : "\(picked.count) selected")
         .pageSearchBar(
             isPresented: $searching,
             when: locked == nil && picked.isEmpty,
@@ -766,6 +756,12 @@ struct JournalView: View {
             placeholder: "Search \(title)"
         )
         .toolbar { toolbar(all: pickableAllIds) }
+        .macSerifTitle(
+            picked.isEmpty ? title : "\(picked.count) selected",
+            subtitle: picked.isEmpty ? presenceSubtitle : nil,
+            count: macCount,
+            inlineOnIOS: true
+        )
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
         .onChange(of: window.clearSelectionTick) { _, _ in picked = [] }
@@ -892,8 +888,23 @@ struct JournalView: View {
                 query = ""
             }
         }
-        .navigationSubtitle(subtitleText(count: filter.board == Board.state ? all.count { $0.card.type == .todo } : pickableAllIds.count))
     }
+
+    #if os(macOS)
+    /// The count beside the Mac's serif title: nothing in a locked space, "of N" while picking (after "3 selected"),
+    /// else how many entries there are, counting only todos on the state board since that board shows nothing else.
+    private func macCountText(all: [StreamItem], pickableCount: Int) -> String? {
+        if lockedVault != nil {
+            return nil
+        } else if !picked.isEmpty {
+            return "of \(pickableCount.formatted())"
+        } else if filter.board == Board.state {
+            return all.count(where: { $0.card.type == .todo }).formatted()
+        } else {
+            return pickableCount.formatted()
+        }
+    }
+    #endif
 
     /// What the read-state task depends on: the space, the unread scope, and the newest entry shown.
     private func readStateTaskID(all: [StreamItem]) -> String {

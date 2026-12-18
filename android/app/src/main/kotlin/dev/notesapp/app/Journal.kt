@@ -416,21 +416,26 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
         }
     }
-    val subtitle = when {
-        locked != null -> null
-        picked.isNotEmpty() -> if (openDrawer == null && !partial) "of $shownCount" else null
-        presenceLabel.isNotEmpty() -> if (openDrawer == null && !partial) "$presenceLabel · $shownCount" else presenceLabel
-        openDrawer == null && !partial -> "$shownCount"
-        else -> null
+    val formattedCount = remember(shownCount) { formatCount(shownCount) }
+    val (subtitle, showCountPill) = when {
+        locked != null -> null to false
+        picked.isNotEmpty() -> (if (openDrawer == null && !partial) "of $formattedCount" else null) to false
+        presenceLabel.isNotEmpty() -> (if (openDrawer == null && !partial) "$presenceLabel · $formattedCount" else presenceLabel) to false
+        openDrawer == null && !partial -> formattedCount to true
+        else -> null to false
     }
 
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         val inSpaceId = if (!filter.across) filter.vaultId else null
         val compact = openDrawer != null
-        val headerAvatar: (@Composable () -> Unit)? = if (picked.isEmpty() && !filter.archived && !filter.template && openVault != null &&
-            ((lockedDisplay != null && (lockedDisplay.icon != null || lockedDisplay.showLockIcon)) ||
-                (locked == null && (openVault.chat?.icon != null || openVault.peer != null || !tgPresence?.avatarUrl.isNullOrBlank())))
-        ) {
+        val avatarKind = openVault?.let { resolveSpaceAvatarKind(it, locked = locked != null, hasTelegram = !tgPresence?.avatarUrl.isNullOrBlank()) }
+        // A locked space's header keeps only the icon its locked display chooses, never a face or monogram.
+        val hasAvatar = when (avatarKind) {
+            SpaceAvatarKind.LockIcon, is SpaceAvatarKind.CustomIcon -> true
+            SpaceAvatarKind.Telegram, SpaceAvatarKind.Peer, SpaceAvatarKind.Monogram -> locked == null
+            SpaceAvatarKind.Disguise, SpaceAvatarKind.Badge, null -> false
+        }
+        val headerAvatar: (@Composable () -> Unit)? = if (picked.isEmpty() && !filter.archived && !filter.template && openVault != null && hasAvatar) {
             {
                 SpaceAvatar(
                     vault = openVault,
@@ -454,6 +459,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             leading = headerAvatar,
             subtitleColor = if (presenceOnline && picked.isEmpty()) OnlineGreen else null,
             stackedSubtitle = compact && presenceLabel.isNotEmpty() && picked.isEmpty(),
+            countPill = showCountPill,
             onTitleClick = if (liveSharedVault != null && picked.isEmpty()) ({ showRoomInfo = true }) else null,
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.

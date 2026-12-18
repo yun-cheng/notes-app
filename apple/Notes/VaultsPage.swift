@@ -48,7 +48,7 @@ struct VaultsPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Spaces and folders")
+        .macSerifTitle("Spaces and folders")
         .navigationDestination(item: $route) { dest in
             switch dest {
             case .space(let id): VaultDetail(id: id)
@@ -376,55 +376,74 @@ private struct AiTemporarySessionControls: View {
     @ViewBuilder
     private func content(_ session: AiSession?) -> some View {
         if let session {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Temporary AI access")
-                    .font(.subheadline.weight(.semibold))
-                Text("Active: \(session.access.label) · \(session.timeWords). Turns off by itself when time is up.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.accent)
-                    .monospacedDigit()
-                HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text("Temporary AI access")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("\(session.access.label) · \(session.timeWords)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.accent)
+                        .monospacedDigit()
+                }
+                HStack(spacing: 6) {
                     if !session.ending {
                         ForEach(PrivacyTiers.aiSessionExtensions, id: \.self) { mins in
-                            Button("+\(mins) min") { change(session.access, minutes: mins, extend: true) }
+                            durationPill("+\(mins) min") { change(session.access, minutes: mins, extend: true) }
                         }
                     }
-                    Button("Revoke now", role: .destructive) { change(nil) }
+                    Spacer(minLength: 0)
+                    Button("Revoke", role: .destructive) { change(nil) }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.borderless)
                 }
-                .buttonStyle(.borderless)
                 .disabled(busy)
             }
             .padding(.vertical, 2)
         } else if vault.canOpenTempAi {
             let choices = vault.tempAiChoices
             let access = choices.contains(chosen) ? chosen : choices[0]
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Temporary AI access")
                     .font(.subheadline.weight(.semibold))
-                Text("Open this space to your AI app for a few minutes without leaving permanent access on.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.muted)
+                Text(
+                    choices.count > 1
+                        ? "Grant short-term access without leaving permanent access on."
+                        : "Temporarily allow \(access.label.lowercased()) without leaving permanent access on."
+                )
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
                 if choices.count > 1 {
                     Picker("Temporary AI level", selection: Binding(get: { access }, set: { chosen = $0 })) {
                         ForEach(choices, id: \.self) { a in Text(a.label).tag(a) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                } else {
-                    Text("Temporarily grant \(access.label):")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.text)
                 }
-                HStack(spacing: 10) {
-                    ForEach(PrivacyTiers.aiSessionDurations, id: \.self) { mins in
-                        Button("Allow \(mins) min") { change(access, minutes: mins) }
+                HStack(spacing: 6) {
+                    ForEach(Array(PrivacyTiers.aiSessionDurations.enumerated()), id: \.element) { idx, mins in
+                        durationPill(idx == 0 ? "Allow \(mins) min" : "\(mins) min") { change(access, minutes: mins) }
+                            .accessibilityLabel("Allow \(mins) minutes")
                     }
                 }
-                .buttonStyle(.borderless)
                 .disabled(busy)
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private func durationPill(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Theme.sunken))
+                .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private func change(_ access: Vault.AIAccess?, minutes: Int = 5, extend: Bool = false) {
@@ -1124,12 +1143,33 @@ struct RecoveryKeySheet: View {
     }
 }
 
+/// Attaches the optional macOS space-back toolbar item ahead of `.macSerifTitle` so both locked and unlocked views keep it.
+private struct VaultDetailHeader: ViewModifier {
+    let vaultId: String
+    let title: String
+    let showSpaceBack: Bool
+
+    func body(content: Content) -> some View {
+        content
+            #if os(macOS)
+            .toolbar {
+                if showSpaceBack {
+                    ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
+                }
+            }
+            #endif
+            .macSerifTitle(title)
+    }
+}
+
 /// A vault's settings, as the web app's VaultSettings and VaultPeopleSection: its name, the lock (a PIN, encryption,
 /// members' own PINs, hidden), AI access, and who's in it.
 struct VaultDetail: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let id: String
+    var titleOverride: String? = nil
+    var showSpaceBack: Bool = false
     @State private var name = ""
     @State private var editingName = false
     @State private var pin = ""
@@ -1159,7 +1199,11 @@ struct VaultDetail: View {
                         .task(id: vault.id) { dismiss() }
                 } else {
                     UnlockView(vault: vault)
-                        .navigationTitle(vault.resolveLockedDisplay(locked: true).name)
+                        .modifier(VaultDetailHeader(
+                            vaultId: id,
+                            title: vault.resolveLockedDisplay(locked: true).name,
+                            showSpaceBack: showSpaceBack
+                        ))
                 }
             } else {
                 let owner = vault.isOwner
@@ -1303,7 +1347,11 @@ struct VaultDetail: View {
                     if let busy { Section { HStack { ProgressView(); Text(busy) } } }
                 }
                 .themedForm()
-                .navigationTitle(vault.name)
+                .modifier(VaultDetailHeader(
+                    vaultId: id,
+                    title: titleOverride ?? vault.name,
+                    showSpaceBack: showSpaceBack
+                ))
                 .onChange(of: id, initial: true) {
                     if let v = model.vault(id) { resetDrafts(for: v) }
                 }

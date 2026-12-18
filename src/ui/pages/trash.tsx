@@ -67,7 +67,7 @@ export function TrashPage() {
               {selection.selecting ? `${selection.ids.length} selected` : title}
               {shown.length > 0 && (
                 <span className="page__count" title={entries(shown.length)}>
-                  {selection.selecting ? `of ${items.length}` : shown.length}
+                  {selection.selecting ? `of ${items.length.toLocaleString()}` : shown.length.toLocaleString()}
                 </span>
               )}
             </>

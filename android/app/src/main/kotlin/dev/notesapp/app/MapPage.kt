@@ -277,7 +277,8 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     val barTitle = inSpace?.let { model.vault(it)?.name } ?: "Map"
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
-            barTitle, openDrawer, subtitle = if (points.isEmpty()) null else "%,d".format(count), eye = false,
+            barTitle, openDrawer, subtitle = if (points.isEmpty()) null else formatCount(count), eye = false,
+            countPill = true,
             search = if (searching) TopBarSearch(query, "Search the map", { query = it }) { searching = false; query = "" } else null,
         ) {
             IconButton(onClick = { searching = true }) { Icon(Icons.Outlined.Search, "Search the map", tint = Theme.text) }

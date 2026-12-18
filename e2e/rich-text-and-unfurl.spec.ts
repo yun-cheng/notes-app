@@ -71,7 +71,8 @@ test('compound: multi-page note + inline checklist + ||spoiler|| + link preview 
     await checkInputs.first().click();
 
     // Add a second page and write content on Page 2.
-    await sheet.getByRole('button', { name: 'Add a page' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Add a page' }).click();
     const page2Editor = sheet.locator('.ProseMirror').first();
     await page2Editor.click();
     await page.keyboard.type(page2Text);

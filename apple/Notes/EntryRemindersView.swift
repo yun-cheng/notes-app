@@ -1023,7 +1023,7 @@ struct RemindersPage: View {
                 }
             }
         }
-        .navigationTitle("Reminders")
+        .macSerifTitle("Reminders")
         .task { model.entryReminders.refresh(model: model) }
         .onChange(of: model.lockedVaults) { _, locked in
             if let id = editingSchedId?.id,

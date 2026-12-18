@@ -59,7 +59,8 @@ test('compound: single-card sharing from private Personal space (without sharing
     await demoPage.goto(`/journal/${encodeURIComponent(cardId)}`);
     const sheet = demoPage.getByRole('dialog');
     await expect(sheet).toBeVisible();
-    await sheet.getByRole('button', { name: 'Share' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Share' }).click();
 
     const shareDialog = demoPage.getByRole('dialog', { name: /^Share / });
     await expect(shareDialog).toBeVisible();
@@ -96,7 +97,8 @@ test('compound: single-card sharing from private Personal space (without sharing
     await demoPage.keyboard.press('Escape'); // close ShareDialog
     await expect(sheet.locator('.reaction:not(.reaction--add)')).toHaveCount(1, { timeout: 15_000 });
 
-    await sheet.getByRole('button', { name: 'Share' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Share' }).click();
     await expect(shareDialog).toBeVisible();
     await shareDialog.getByRole('button', { name: 'Remove' }).click();
     await expect(shareDialog.getByText(/sam@demo\.test/)).toHaveCount(0, { timeout: 15_000 });

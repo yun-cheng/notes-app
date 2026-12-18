@@ -73,10 +73,14 @@ class OrganizeMoreUiTest {
             composeRule.onAllNodesWithText("Trip packing").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Open EntrySheet -> save copy as template -> verify Templates list and Use it.
+        // Open EntrySheet -> overflow menu -> save copy as template -> verify Templates list and Use it.
         composeRule.onNodeWithText("Trip packing").performSemanticsAction(SemanticsActions.OnClick)
         NotesUiTestEnv.waitUntilUi(composeRule) { model.openEntry != null }
-        composeRule.onNodeWithContentDescription("Save a copy as a template").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithContentDescription("More options").performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Save a copy as a template").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Save a copy as a template").performSemanticsAction(SemanticsActions.OnClick)
 
         NotesUiTestEnv.waitUntilUi(composeRule) { model.index.live.any { it.template && it.title == "Trip packing" } }
         val tplId = model.index.live.first { it.template && it.title == "Trip packing" }.id

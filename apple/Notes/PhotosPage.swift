@@ -70,7 +70,7 @@ struct LibraryFilterRow<Lead: View>: View {
 
 /// "17 photos and 2 videos, in 12 entries", "3 links, in 2 entries".
 func countLine(_ what: String, entries: Int) -> String {
-    "\(what), in \(entries == 1 ? "1 entry" : "\(entries) entries")"
+    "\(what), in \(entries == 1 ? "1 entry" : "\(entries.formatted()) entries")"
 }
 
 /// Each photo's width over its height, once it's been shown, kept on this device, so the Photos page lays out at once
@@ -553,7 +553,7 @@ struct PhotosPage: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(pageTitle)
+        .macSerifTitle(pageTitle, inlineOnIOS: true)
         .pageSearchBar(isPresented: $searching, when: picked.isEmpty, query: $query, placeholder: "Search \(pageTitle)")
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {

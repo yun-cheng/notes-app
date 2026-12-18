@@ -210,4 +210,106 @@ final class ParityRound2Tests: XCTestCase {
         DocEditor.dress(&revealed, showHidden: true)
         XCTAssertEqual(try color(of: "secret", in: revealed), Theme.text)
     }
+
+    // MARK: - SpaceAvatar resolution & locked/hidden privacy
+
+    func testSpaceAvatarResolutionAndLockedHiddenPrivacy() {
+        func makeSpace(
+            id: String,
+            name: String,
+            members: Int = 1,
+            peer: Vault.Peer? = nil,
+            icon: String? = nil,
+            hidden: Bool = false,
+            lockedDisplay: Vault.LockedDisplay? = nil
+        ) -> Vault {
+            var vault = FakeNotesHttpServer.makeVault(
+                id: id,
+                name: name,
+                ownerId: "u-me",
+                lock: (hidden || lockedDisplay != nil) ? .pin : .none,
+                hidden: hidden,
+                members: members,
+                chat: icon.map { Vault.ChatSettings(icon: $0) }
+            )
+            vault.peer = peer
+            vault.locked_display = lockedDisplay
+            return vault
+        }
+
+        let sam = Vault.Peer(id: "u-sam", name: "Sam", picture: "https://example.com/sam.png")
+
+        // Peer-named 1:1 DM (case-insensitive, trimmed) resolves to the peer's avatar.
+        let dm = makeSpace(id: "v-dm", name: "  sam ", members: 2, peer: sam)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: dm, locked: false), .peer(sam))
+
+        // Topical 2-member shared space and multi-member shared space resolve to per-space monograms.
+        let family = makeSpace(id: "v-family", name: "Family", members: 2, peer: sam)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: family, locked: false), .monogram(id: "v-family", name: "Family"))
+
+        let work = makeSpace(id: "v-work", name: "Work", members: 4)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: work, locked: false), .monogram(id: "v-work", name: "Work"))
+
+        // Personal 1-member space without emoji or Telegram photo stays on the fallback icon.
+        let personal = makeSpace(id: "v-me", name: "Personal", members: 1)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: personal, locked: false), .fallback)
+
+        // Blank space + blank peer names must never match as a peer-named DM.
+        let blankPeer = Vault.Peer(id: "u-blank", name: "   ")
+        let blankDm = makeSpace(id: "v-blank", name: "  ", members: 2, peer: blankPeer)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: blankDm, locked: false), .monogram(id: "v-blank", name: "  "))
+
+        // Custom emoji takes precedence over Telegram avatar, DM peer, and shared monogram.
+        let emojiSpace = makeSpace(id: "v-emoji", name: "Sam", members: 2, peer: sam, icon: "🏡")
+        XCTAssertEqual(SpaceAvatar.resolve(vault: emojiSpace, locked: false, hasTelegramAvatar: true), .emoji("🏡"))
+
+        // Linked Telegram avatar takes precedence over peer/monogram when unlocked and no custom emoji is set.
+        XCTAssertEqual(SpaceAvatar.resolve(vault: dm, locked: false, hasTelegramAvatar: true), .telegram)
+
+        // Locked padlock mode overrides emoji, Telegram photo, and peer avatar.
+        let padlock = makeSpace(
+            id: "v-lock",
+            name: "Sam",
+            members: 2,
+            peer: sam,
+            icon: "🏡",
+            lockedDisplay: Vault.LockedDisplay(mode: .locked)
+        )
+        XCTAssertEqual(SpaceAvatar.resolve(vault: padlock, locked: true, hasTelegramAvatar: true), .lock)
+
+        // Disguised locked spaces use the disguise emoji if configured, otherwise neutral fallback (never peer/monogram/Telegram).
+        let disguisedIcon = makeSpace(
+            id: "v-disguise-icon",
+            name: "Sam",
+            members: 2,
+            peer: sam,
+            lockedDisplay: Vault.LockedDisplay(mode: .disguise, name: "Groceries", icon: "🛒")
+        )
+        XCTAssertEqual(SpaceAvatar.resolve(vault: disguisedIcon, locked: true, hasTelegramAvatar: true), .emoji("🛒"))
+
+        let disguisedPlain = makeSpace(
+            id: "v-disguise-plain",
+            name: "Sam",
+            members: 2,
+            peer: sam,
+            lockedDisplay: Vault.LockedDisplay(mode: .disguise, name: "Groceries")
+        )
+        XCTAssertEqual(SpaceAvatar.resolve(vault: disguisedPlain, locked: true, hasTelegramAvatar: true), .fallback)
+
+        // Locked + hidden spaces MUST always return `.fallback` (never leak peer, monogram, emoji, or Telegram photo)
+        // on both peer-named DMs and topical shared spaces, while resolving normally once unlocked.
+        let hiddenDm = makeSpace(id: "v-hidden-dm", name: "Sam", members: 2, peer: sam, hidden: true)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenDm, locked: true), .fallback)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenDm, locked: true, hasTelegramAvatar: true), .fallback)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenDm, locked: false), .peer(sam))
+
+        let hiddenShared = makeSpace(id: "v-hidden-shared", name: "Family", members: 3, icon: "🏡", hidden: true)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenShared, locked: true), .fallback)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenShared, locked: true, hasTelegramAvatar: true), .fallback)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenShared, locked: false), .emoji("🏡"))
+
+        let hiddenSharedMonogram = makeSpace(id: "v-hidden-monogram", name: "Work", members: 4, hidden: true)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenSharedMonogram, locked: true), .fallback)
+        XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenSharedMonogram, locked: false), .monogram(id: "v-hidden-monogram", name: "Work"))
+    }
 }

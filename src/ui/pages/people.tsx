@@ -18,6 +18,7 @@ import type { VaultInviteLink, VaultPeople } from '../../sync/protocol';
 import { formatDate } from '../../domain/dates';
 import { canManageRole, isVaultAdmin, type MemberRole } from '../../domain/chatSettings';
 import { Empty, Section } from '../components';
+import { SettingToggle } from '../DisplaySection';
 import { PersonAvatar } from '../Avatar';
 import { writeClipboard } from '../entryActions';
 import { joinLink } from '../paths';
@@ -300,14 +301,13 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
             Cancel
           </button>
           {!vault.encryption && (
-            <label className="check-row invite-links__anon-toggle">
-              <input
-                type="checkbox"
+            <div className="invite-links__anon-toggle">
+              <SettingToggle
+                label="Allow joining anonymously (with an alias)"
                 checked={allowAnonymous}
-                onChange={(e) => setAllowAnonymous(e.target.checked)}
+                onChange={setAllowAnonymous}
               />
-              <span>Allow joining anonymously (with an alias)</span>
-            </label>
+            </div>
           )}
         </form>
       )}

@@ -111,10 +111,30 @@ test('compound: create todo, edit in EntrySheet, move between spaces, trash, and
     const movedBubble = page.getByRole('article').filter({ hasText: editedSuffix });
     await expect(movedBubble).toBeVisible();
 
-    // 3. Re-open the entry via double-click and move it to Trash, waiting for the soft-delete to persist & sync before reloading.
+    // 3. Verify conditional Discard: absent on a clean entry, appears after editing, closes sheet, and keeps original text intact.
+    const discardedText = `discarded-${stamp}`;
     await movedBubble.dblclick();
     await expect(sheet).toBeVisible();
-    await sheet.getByRole('button', { name: 'Move to Trash' }).click();
+    const discardBtn = sheet.getByRole('button', { name: 'Discard' });
+    await expect(discardBtn).toHaveCount(0);
+
+    const reopenEditor = sheet.locator('.ProseMirror').first();
+    await reopenEditor.click();
+    await page.keyboard.type(` ${discardedText}`);
+    await expect(discardBtn).toBeVisible();
+    await discardBtn.click();
+    await expect(sheet).toHaveCount(0);
+    await expect(movedBubble).toBeVisible();
+    await expect(movedBubble).not.toContainText(discardedText);
+
+    // 4. Re-open the entry via double-click, confirm Discard left no late unmount flush, and move it to Trash.
+    await movedBubble.dblclick();
+    await expect(sheet).toBeVisible();
+    await expect(sheet.locator('.ProseMirror').first()).toContainText(editedSuffix);
+    await expect(sheet.locator('.ProseMirror').first()).not.toContainText(discardedText);
+    await expect(discardBtn).toHaveCount(0);
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Move to Trash' }).click();
     await expect(sheet).toHaveCount(0);
     await expect(movedBubble).toHaveCount(0);
     await expect
@@ -142,7 +162,7 @@ test('compound: create todo, edit in EntrySheet, move between spaces, trash, and
       )
       .toBe(true);
 
-    // 4. Open the trashed card directly and restore it from Trash.
+    // 5. Open the trashed card directly and restore it from Trash.
     await page.goto(`/card/${encodeURIComponent(cardId)}`);
     await expect(page.getByText('This card is in the Trash.')).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Restore' }).click();

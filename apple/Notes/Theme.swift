@@ -304,8 +304,75 @@ extension View {
             #endif
     }
 
+    /// Sets `.navigationTitle` (and `.navigationSubtitle` on iOS) and, on macOS when a single tab is open, renders the
+    /// title in warm serif with an optional quiet subtitle and count pill; omits the custom title item when multiple tabs
+    /// own the titlebar.
+    func macSerifTitle(_ title: String, subtitle: String? = nil, count: String? = nil, inlineOnIOS: Bool = false) -> some View {
+        modifier(MacSerifTitle(title: title, subtitle: subtitle, count: count, inlineOnIOS: inlineOnIOS))
+    }
+
     /// `.borderedProminent` with `Theme.onAccent` text, muted while disabled (the outer `.disabled` reaches `isEnabled`).
     func prominentOnAccent() -> some View { modifier(ProminentOnAccent()) }
+}
+
+private struct MacSerifTitle: ViewModifier {
+    #if os(macOS)
+    @Environment(WindowState.self) private var window: WindowState?
+    #endif
+    let title: String
+    let subtitle: String?
+    let count: String?
+    let inlineOnIOS: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        let showSerif = (window?.tabs.count ?? 1) <= 1
+        content
+            .navigationTitle(title)
+            .toolbar(removing: showSerif ? .title : nil)
+            .toolbar {
+                if showSerif {
+                    ToolbarItem(placement: .navigation) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(title)
+                                .font(.system(size: 17, weight: .semibold, design: .serif))
+                                .foregroundStyle(Theme.text)
+                                .lineLimit(1)
+                            if let subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
+                            }
+                            if let count, !count.isEmpty {
+                                Text(count)
+                                    .font(.caption.weight(.medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Capsule().fill(Theme.sunken))
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+            }
+        #else
+        if inlineOnIOS {
+            content
+                .navigationTitle(title)
+                .navigationSubtitle(subtitle ?? "")
+                .navigationBarTitleDisplayMode(.inline)
+        } else {
+            content
+                .navigationTitle(title)
+                .navigationSubtitle(subtitle ?? "")
+        }
+        #endif
+    }
 }
 
 private struct ProminentOnAccent: ViewModifier {

@@ -75,15 +75,19 @@ struct SettingsPage: View {
                     Button { model.addingAccount = true } label: { Label("Add another account", systemImage: "plus") }
                 }
             }
-            Section {
+            Section("Workspace") {
                 OpenRow(title: "Account and sync", icon: "gearshape", detail: "Profile photo, sync now, storage, sign out") { route = .account }
                 OpenRow(title: "Features", icon: "slider.horizontal.3", detail: "Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks") { route = .features }
                 OpenRow(title: "Spaces and folders", icon: "square.stack.3d.up", detail: "Who can see a note, locks, people; the folder tabs and their order") { route = .vaults }
                 OpenRow(title: "Tags", icon: "tag", detail: "Groups, colors and pinned tags") { route = .tags }
+            }
+            Section("Experience") {
                 OpenRow(title: "Notifications", icon: "bell", detail: "Reminders on this device, and each shared space") { route = .notifications }
                 OpenRow(title: "Appearance", icon: "photo", detail: "Theme, text size, previews, calendar") { route = .appearance }
                 OpenRow(title: "Writing", icon: "pencil", detail: "Copy as, paste as, location") { route = .writing }
                 OpenRow(title: "Stickers", icon: "face.smiling", detail: "Favorites, collections, photo cutouts and Telegram packs") { route = .stickers }
+            }
+            Section("Trust & data") {
                 OpenRow(title: "Privacy and security", icon: "lock", detail: "Online & read status, locks, hidden spaces, AI apps") { route = .privacy }
                 OpenRow(title: "Your data", icon: "archivebox", detail: "Backup, restore, export, import, Google Drive") { route = .data }
             }
@@ -101,7 +105,7 @@ struct SettingsPage: View {
             }
         }
         .themedForm()
-        .navigationTitle(switcher ? "Account" : "Settings")
+        .macSerifTitle(switcher ? "Account" : "Settings")
         .onChange(of: window.openYourData, initial: true) { _, open in
             // The phone's Account tab may be there behind it: only the page itself goes on.
             guard open, !switcher else { return }
@@ -259,7 +263,7 @@ private struct SettingsFeaturesPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Features")
+        .macSerifTitle("Features")
     }
 }
 
@@ -386,7 +390,7 @@ private struct SettingsAccountPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Account and sync")
+        .macSerifTitle("Account and sync")
         .sheet(isPresented: $deleting) {
             DeleteAccountSheet()
         }
@@ -489,7 +493,7 @@ private struct SettingsNotificationsPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Notifications")
+        .macSerifTitle("Notifications")
         .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
 }
@@ -588,7 +592,7 @@ private struct SettingsAppearancePage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Appearance")
+        .macSerifTitle("Appearance")
     }
 }
 
@@ -707,7 +711,7 @@ private struct SettingsWritingPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Writing")
+        .macSerifTitle("Writing")
         .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
 }
@@ -758,15 +762,8 @@ private struct ActiveAiSessions: View {
 
 private struct SettingsPrivacyPage: View {
     @Environment(AppModel.self) private var model
-    @State private var apps: [ConnectedApp]?
-    @State private var counts7d: [String: Int] = [:]
-    @State private var expandedAppId: String?
-    @State private var defaultAiAccess: Vault.AIAccess?
-    @State private var settingsAllowed: Bool?
-    @State private var savingAiDefault = false
-    @State private var aiVaultFilter = ""
-    @State private var filteringAiVaults = false
     @State private var openHidden = false
+    @State private var openAiApps = false
     @State private var openSettingsHistory = false
     @State private var shareOnline: Bool?
     @State private var shareRead: Bool?
@@ -833,13 +830,101 @@ private struct SettingsPrivacyPage: View {
             }
             if model.isFeatureEnabled(FeatureFlags.aiMcp) {
                 Section {
-                    LabeledContent("Connector address") {
+                    OpenRow(
+                        title: "AI apps",
+                        icon: "sparkles",
+                        detail: "Connector address, per-space access, temporary sessions and activity"
+                    ) {
+                        openAiApps = true
+                    }
+                } header: {
+                    Text("AI apps")
+                } footer: {
+                    Text("Connect Claude or other AI apps and choose which spaces they can read or edit.")
+                }
+            }
+            Section {
+                OpenRow(title: "See settings history", icon: "clock.arrow.circlepath") { openSettingsHistory = true }
+            } header: {
+                Text("Settings history")
+            } footer: {
+                Text("What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.")
+            }
+        }
+        .themedForm()
+        .macSerifTitle("Privacy and security")
+        .navigationDestination(isPresented: $openHidden) { HiddenSpacePage { openHidden = false } }
+        .navigationDestination(isPresented: $openAiApps) { SettingsAiAppsPage() }
+        .navigationDestination(isPresented: $openSettingsHistory) {
+            SettingsHistoryView(vaultId: nil)
+                .pageBackground()
+                .macSerifTitle("Settings history")
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        if let p = await model.presence.loadPrivacy(model: model) {
+            shareOnline = p.shareOnline
+            shareRead = p.shareRead
+        }
+    }
+
+    private func togglePresencePrivacy(shareOnline newOnline: Bool? = nil, shareRead newRead: Bool? = nil) async {
+        let prevOnline = shareOnline
+        let prevRead = shareRead
+        if let newOnline { shareOnline = newOnline }
+        if let newRead { shareRead = newRead }
+        savingPresencePrivacy = true
+        defer { savingPresencePrivacy = false }
+        do {
+            let updated = try await model.presence.updatePrivacy(shareOnline: newOnline, shareRead: newRead, model: model)
+            shareOnline = updated.shareOnline
+            shareRead = updated.shareRead
+        } catch {
+            shareOnline = prevOnline
+            shareRead = prevRead
+            model.say("Connect to the internet to change this.")
+        }
+    }
+}
+
+// MARK: - AI apps
+
+private struct SettingsAiAppsPage: View {
+    @Environment(AppModel.self) private var model
+    @State private var apps: [ConnectedApp]?
+    @State private var counts7d: [String: Int] = [:]
+    @State private var expandedAppId: String?
+    @State private var defaultAiAccess: Vault.AIAccess?
+    @State private var settingsAllowed: Bool?
+    @State private var savingAiDefault = false
+    @State private var aiVaultFilter = ""
+    @State private var filteringAiVaults = false
+
+    var body: some View {
+        let ownedOpen = model.vaults.filter { $0.isOwner && !$0.isPrivate }
+        let ownedConfigurable = model.vaults.filter { $0.isOwner && !$0.isEncrypted && (!$0.isPrivate || !model.lockedVaults.contains($0.id)) }
+        let shownDefault = defaultAiAccess ?? ownedOpen.first(where: { $0.ai_access_override == nil })?.ai_access ?? .write
+        let q = (ownedConfigurable.count > 6 && filteringAiVaults) ? aiVaultFilter.trimmingCharacters(in: .whitespaces).lowercased() : ""
+        let shownVaults = q.isEmpty ? ownedConfigurable : ownedConfigurable.filter { $0.name.lowercased().contains(q) }
+        let lockedPrivateCount = model.vaults.filter { $0.isOwner && $0.isPrivate && !$0.isEncrypted && model.lockedVaults.contains($0.id) && !$0.hidden }.count
+        let encryptedCount = model.vaults.filter { $0.isEncrypted && !($0.hidden && model.lockedVaults.contains($0.id)) }.count
+        let sharedOpen = model.vaults.filter { !$0.isOwner && !$0.isPrivate && !$0.isWithheld && $0.ai_access != .off }
+
+        Form {
+            Section {
+                LabeledContent("Connector address") {
                     Text(model.api.mcpURL.absoluteString).textSelection(.enabled)
                 }
                 Button("Copy address") { Clipboard.copy(model.api.mcpURL.absoluteString); model.say("Copied") }
-                let ownedOpen = model.vaults.filter { $0.isOwner && !$0.isPrivate }
-                let ownedConfigurable = model.vaults.filter { $0.isOwner && !$0.isEncrypted && (!$0.isPrivate || !model.lockedVaults.contains($0.id)) }
-                let shownDefault = defaultAiAccess ?? ownedOpen.first(where: { $0.ai_access_override == nil })?.ai_access ?? .write
+            } header: {
+                Text("Connector")
+            } footer: {
+                Text("Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.")
+            }
+
+            Section("Access") {
                 Picker("Default for open spaces", selection: Binding(get: { shownDefault }, set: { next in Task { await changeAiDefault(next) } })) {
                     ForEach(Vault.AIAccess.allCases, id: \.self) { a in Text(a.label).tag(a) }
                 }
@@ -854,6 +939,9 @@ private struct SettingsPrivacyPage: View {
                 .disabled(settingsAllowed == nil)
                 Text("In spaces they may read and write: a space's name, description, rules and archiving (where you're its owner or an admin), your notifications for it, and pinning it; and your default for shared spaces' notifications. Never AI access, PINs, encryption, hidden spaces or people.")
                     .font(.caption).foregroundStyle(Theme.muted)
+            }
+
+            Section("Per-space access") {
                 if ownedConfigurable.count > 6 {
                     if filteringAiVaults {
                         HStack {
@@ -863,15 +951,13 @@ private struct SettingsPrivacyPage: View {
                         }
                     } else {
                         HStack {
-                            Text("Per-space access (\(ownedConfigurable.count))").font(.caption).foregroundStyle(Theme.muted)
+                            Text("Spaces (\(ownedConfigurable.count))").font(.caption).foregroundStyle(Theme.muted)
                             Spacer()
                             Button("Filter") { filteringAiVaults = true }
                                 .buttonStyle(.borderless)
                         }
                     }
                 }
-                let q = (ownedConfigurable.count > 6 && filteringAiVaults) ? aiVaultFilter.trimmingCharacters(in: .whitespaces).lowercased() : ""
-                let shownVaults = q.isEmpty ? ownedConfigurable : ownedConfigurable.filter { $0.name.lowercased().contains(q) }
                 ForEach(shownVaults) { vault in
                     if vault.isPrivate {
                         Picker("\(vault.name) (Screen-Locked)", selection: Binding(
@@ -894,21 +980,21 @@ private struct SettingsPrivacyPage: View {
                 if !q.isEmpty && shownVaults.isEmpty {
                     Text("No space matches “\(aiVaultFilter)”.").foregroundStyle(Theme.muted)
                 }
-                let lockedPrivateCount = model.vaults.filter { $0.isOwner && $0.isPrivate && !$0.isEncrypted && model.lockedVaults.contains($0.id) && !$0.hidden }.count
                 if lockedPrivateCount > 0 {
                     Text("\(lockedPrivateCount) Screen-Locked \(lockedPrivateCount == 1 ? "space is locked" : "spaces are locked") — unlock \(lockedPrivateCount == 1 ? "it" : "them") first to change AI access (off by default).")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
-                let encryptedCount = model.vaults.filter { $0.isEncrypted && !($0.hidden && model.lockedVaults.contains($0.id)) }.count
                 if encryptedCount > 0 {
                     Text("\(encryptedCount) \(encryptedCount == 1 ? "encrypted space is" : "encrypted spaces are") always off.")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
-                let sharedOpen = model.vaults.filter { !$0.isOwner && !$0.isPrivate && !$0.isWithheld && $0.ai_access != .off }
                 if !sharedOpen.isEmpty {
                     Text("Shared spaces open to AI (read only): " + sharedOpen.map(\.name).joined(separator: ", ") + ".")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
+            }
+
+            Section("Connected apps") {
                 ForEach(apps ?? []) { app in
                     let expanded = expandedAppId == app.id
                     let recent = counts7d[app.name] ?? 0
@@ -936,50 +1022,28 @@ private struct SettingsPrivacyPage: View {
                     }
                     .padding(.vertical, 2)
                 }
-                if apps?.isEmpty == true { Text("No AI app is connected.").foregroundStyle(Theme.muted) }
-            } header: {
-                Text("AI apps")
-            } footer: {
-                Text("Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.")
-            }
-            }
-            Section {
-                OpenRow(title: "See settings history", icon: "clock.arrow.circlepath") { openSettingsHistory = true }
-            } header: {
-                Text("Settings history")
-            } footer: {
-                Text("What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.")
+                if apps?.isEmpty == true {
+                    Text("No AI app is connected.").foregroundStyle(Theme.muted)
+                }
             }
         }
         .themedForm()
-        .navigationTitle("Privacy and security")
-        .navigationDestination(isPresented: $openHidden) { HiddenSpacePage { openHidden = false } }
-        .navigationDestination(isPresented: $openSettingsHistory) {
-            SettingsHistoryView(vaultId: nil)
-                .pageBackground()
-                .navigationTitle("Settings history")
-        }
+        .macSerifTitle("AI apps")
         .task { await load() }
     }
 
     private func load() async {
-        if model.isFeatureEnabled(FeatureFlags.aiMcp) {
-            if let stored = try? await model.repo.meta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) {
-                defaultAiAccess = defaultAiAccess ?? stored
-            }
-            if let info = try? await model.api.aiAppsInfo() {
-                apps = info.apps
-                defaultAiAccess = info.default_access ?? .write
-                settingsAllowed = info.settings == true
-                try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
-            }
-            if let act = try? await model.api.aiActivity(limit: 0) {
-                counts7d = act.counts_7d
-            }
+        if let stored = try? await model.repo.meta(VaultOps.defaultAiKey, as: Vault.AIAccess.self) {
+            defaultAiAccess = defaultAiAccess ?? stored
         }
-        if let p = await model.presence.loadPrivacy(model: model) {
-            shareOnline = p.shareOnline
-            shareRead = p.shareRead
+        if let info = try? await model.api.aiAppsInfo() {
+            apps = info.apps
+            defaultAiAccess = info.default_access ?? .write
+            settingsAllowed = info.settings == true
+            try? await model.repo.setMeta(VaultOps.defaultAiKey, defaultAiAccess)
+        }
+        if let act = try? await model.api.aiActivity(limit: 0) {
+            counts7d = act.counts_7d
         }
     }
 
@@ -991,24 +1055,6 @@ private struct SettingsPrivacyPage: View {
             parts.append("\(recentCount) \(recentCount == 1 ? "change" : "changes") in last 7 days")
         }
         return parts.joined(separator: " · ")
-    }
-
-    private func togglePresencePrivacy(shareOnline newOnline: Bool? = nil, shareRead newRead: Bool? = nil) async {
-        let prevOnline = shareOnline
-        let prevRead = shareRead
-        if let newOnline { shareOnline = newOnline }
-        if let newRead { shareRead = newRead }
-        savingPresencePrivacy = true
-        defer { savingPresencePrivacy = false }
-        do {
-            let updated = try await model.presence.updatePrivacy(shareOnline: newOnline, shareRead: newRead, model: model)
-            shareOnline = updated.shareOnline
-            shareRead = updated.shareRead
-        } catch {
-            shareOnline = prevOnline
-            shareRead = prevRead
-            model.say("Connect to the internet to change this.")
-        }
     }
 
     private func toggleAiSettings(_ on: Bool) async {
@@ -1236,7 +1282,7 @@ private struct SettingsDataPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Your data")
+        .macSerifTitle("Your data")
         .task { await load() }
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .json, defaultFilename: exporting?.name) { _ in
             exporting = nil

@@ -18,6 +18,7 @@ import {
 } from '../domain/notifications';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
+import { SettingToggle } from './DisplaySection';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
@@ -179,10 +180,7 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
           </label>
 
           <div className="notify-group">
-            <label className="check-row">
-              <input type="checkbox" checked={!!quiet} onChange={(e) => toggleQuiet(e.target.checked)} />
-              <span>Scheduled quiet hours</span>
-            </label>
+            <SettingToggle label="Scheduled quiet hours" checked={!!quiet} onChange={toggleQuiet} />
             {quiet && (
               <div className="notify-quiet">
                 <div className="notify-time-row">

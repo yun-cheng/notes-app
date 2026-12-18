@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router';
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
@@ -31,6 +31,9 @@ import { DeleteAccountSection } from '../DeleteAccountSection';
 import { applyAppUpdate, checkForAppUpdates, useAppUpdate } from '../appUpdate';
 import { APP_VERSION } from '../reportDetails';
 import { useTelegramStatus } from '../../telegram/status';
+import { aiSessionListVaults } from '../../domain/privacyTiers';
+import type { Vault } from '../../domain/types';
+import { useAiSessions } from '../AiSession';
 
 const GooglePhotosPicker = lazy(() => import('../GooglePhotosPicker').then((m) => ({ default: m.GooglePhotosPicker })));
 const NotesImport = lazy(() => import('../NotesImport').then((m) => ({ default: m.NotesImport })));
@@ -71,17 +74,32 @@ export function AccountTab() {
 
 type Group = { to: string; icon: IconName; title: string; about: string };
 
-const GROUPS: readonly Group[] = [
-  { to: '/settings/account', icon: 'settings', title: 'Account and sync', about: 'Profile photo, sync now, storage, sign out' },
-  { to: '/settings/features', icon: 'filter', title: 'Features', about: 'Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks' },
-  { to: '/vaults', icon: 'vault', title: 'Spaces and folders', about: 'Who can see a note, locks, people; the folder tabs and their order' },
-  { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
-  { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
-  { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, photo stacks, map, calendar' },
-  { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
-  { to: '/settings/stickers', icon: 'sticker', title: 'Stickers', about: 'Make stickers from photos, manage saved favorites' },
-  { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'Online & read status, locks, hidden spaces, AI apps' },
-  { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, Telegram, Notion, Google Photos, WhatsApp, Keep, Drive' },
+const SETTINGS_SECTIONS: readonly { title: string; groups: readonly Group[] }[] = [
+  {
+    title: 'Workspace',
+    groups: [
+      { to: '/settings/account', icon: 'settings', title: 'Account and sync', about: 'Profile photo, sync now, storage, sign out' },
+      { to: '/settings/features', icon: 'filter', title: 'Features', about: 'Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks' },
+      { to: '/vaults', icon: 'vault', title: 'Spaces and folders', about: 'Who can see a note, locks, people; the folder tabs and their order' },
+      { to: '/tags', icon: 'tag', title: 'Tags', about: 'Groups, colors and pinned tags' },
+    ],
+  },
+  {
+    title: 'Experience',
+    groups: [
+      { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
+      { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, photo stacks, map, calendar' },
+      { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
+      { to: '/settings/stickers', icon: 'sticker', title: 'Stickers', about: 'Make stickers from photos, manage saved favorites' },
+    ],
+  },
+  {
+    title: 'Trust & data',
+    groups: [
+      { to: '/settings/privacy', icon: 'lock', title: 'Privacy and security', about: 'Online & read status, locks, hidden spaces, AI apps' },
+      { to: '/settings/data', icon: 'archive', title: 'Your data', about: 'Backup, restore, Telegram, Notion, Google Photos, WhatsApp, Keep, Drive' },
+    ],
+  },
 ];
 
 /** The groups of settings, followed by help and feedback and app version. */
@@ -89,22 +107,27 @@ function SettingsGroups() {
   const { unread, owner } = useReportsSummary();
   return (
     <>
-      <div className="list settings-groups">
-        {GROUPS.map((g) => (
-          <Link key={g.to} className="row row--link" to={g.to}>
-            <span className="row__icon">
-              <Icon name={g.icon} size={18} />
-            </span>
-            <span className="row__body">
-              <span className="row__title">{g.title}</span>
-              <span className="row__preview">{g.about}</span>
-            </span>
-            <span className="row__chevron" aria-hidden="true">
-              <Icon name="right" size={16} />
-            </span>
-          </Link>
-        ))}
-      </div>
+      {SETTINGS_SECTIONS.map((section) => (
+        <section key={section.title} className="settings-section">
+          <h2 className="settings-group-heading">{section.title}</h2>
+          <div className="list settings-groups">
+            {section.groups.map((g) => (
+              <Link key={g.to} className="row row--link" to={g.to}>
+                <span className="row__icon">
+                  <Icon name={g.icon} size={18} />
+                </span>
+                <span className="row__body">
+                  <span className="row__title">{g.title}</span>
+                  <span className="row__preview">{g.about}</span>
+                </span>
+                <span className="row__chevron" aria-hidden="true">
+                  <Icon name="right" size={16} />
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ))}
       <div className="list settings-groups">
         <Link className="row row--link" to="/feedback">
           <span className="row__icon">
@@ -208,14 +231,46 @@ const GROUP_PAGES: Record<string, { title: string; body: () => ReactNode }> = {
     ),
   },
   privacy: { title: 'Privacy and security', body: () => <PrivacySettings /> },
+  ai: {
+    title: 'AI apps',
+    body: () => (
+      <Suspense fallback={null}>
+        <AiAppsSection />
+      </Suspense>
+    ),
+  },
   data: { title: 'Your data', body: () => <DataSettings /> },
   delete: { title: 'Delete account', body: () => <DeleteSettings /> },
 };
 
+/** Whether `/settings/<group>` resolves to an available settings page given feature gates. */
+export function isSettingsGroupAvailable(group: string, aiMcpOn: boolean): boolean {
+  if (group === 'ai' && !aiMcpOn) return false;
+  return Object.prototype.hasOwnProperty.call(GROUP_PAGES, group);
+}
+
+/**
+ * Counts owned, unencrypted, currently unlocked spaces that allow permanent AI access. Hidden spaces need no clause of
+ * their own: they are always PIN-locked, so the lock check already leaves them out while they're locked.
+ */
+export function countAiOpenSpaces(
+  vaults: readonly Pick<Vault, 'id' | 'role' | 'encryption' | 'lock' | 'ai_access'>[],
+  locked: ReadonlySet<string>,
+): number {
+  return vaults.filter(
+    (v) =>
+      (v.role ?? 'owner') === 'owner' &&
+      !v.encryption &&
+      (v.lock === 'none' || !locked.has(v.id)) &&
+      v.ai_access !== 'off',
+  ).length;
+}
+
 /** One group of settings, at `/settings/<group>`. */
 export function SettingsGroupPage() {
   const { group = '' } = useParams();
-  const page = GROUP_PAGES[group];
+  const aiMcpOn = useFeature('ai_mcp');
+  const page = isSettingsGroupAvailable(group, aiMcpOn) ? GROUP_PAGES[group] : undefined;
   if (!page) {
     return (
       <Page title="Not found" viewOnly={false}>
@@ -223,8 +278,9 @@ export function SettingsGroupPage() {
       </Page>
     );
   }
+  const back = group === 'delete' ? '/settings/account' : group === 'ai' ? '/settings/privacy' : '/settings';
   return (
-    <Page title={page.title} up={group === 'delete' ? '/settings/account' : '/settings'} viewOnly={false}>
+    <Page title={page.title} up={back} viewOnly={false}>
       {page.body()}
     </Page>
   );
@@ -476,34 +532,20 @@ function ChatPrivacySection() {
   return (
     <Section title="Shared spaces activity">
       <div className="setting-toggles">
-        <label className="setting-toggle">
-          <input
-            type="checkbox"
-            checked={shareOnline}
-            disabled={saving || !privacy}
-            onChange={(e) => void toggle('shareOnline', e.target.checked)}
-          />
-          <span>
-            <strong>Share online status</strong>
-            <span className="prose-note">
-              Show when you’re online or last seen in shared spaces. Turning this off also hides others’ online status from you.
-            </span>
-          </span>
-        </label>
-        <label className="setting-toggle">
-          <input
-            type="checkbox"
-            checked={shareRead}
-            disabled={saving || !privacy}
-            onChange={(e) => void toggle('shareRead', e.target.checked)}
-          />
-          <span>
-            <strong>Share read status</strong>
-            <span className="prose-note">
-              Show double checks (✓✓) when you’ve read messages in shared spaces. Turning this off also hides whether others have read your messages.
-            </span>
-          </span>
-        </label>
+        <SettingToggle
+          label="Share online status"
+          note="Show when you’re online or last seen in shared spaces. Turning this off also hides others’ online status from you."
+          checked={shareOnline}
+          disabled={saving || !privacy}
+          onChange={(on) => void toggle('shareOnline', on)}
+        />
+        <SettingToggle
+          label="Share read status"
+          note="Show double checks (✓✓) when you’ve read messages in shared spaces. Turning this off also hides whether others have read your messages."
+          checked={shareRead}
+          disabled={saving || !privacy}
+          onChange={(on) => void toggle('shareRead', on)}
+        />
       </div>
     </Section>
   );
@@ -625,6 +667,37 @@ function FeaturesSettings() {
   );
 }
 
+function AiAppsLinkSection() {
+  const { vaults, locked } = useCards();
+  const candidates = useMemo(() => aiSessionListVaults(vaults, locked), [vaults, locked]);
+  const sessions = useAiSessions(candidates);
+  const openCount = countAiOpenSpaces(vaults, locked);
+  const summary =
+    sessions.length > 0
+      ? `${count(sessions.length, 'active temporary session')} · Manage AI apps and space access`
+      : openCount > 0
+        ? `Connect Claude, ChatGPT or other AI apps · ${count(openCount, 'space')} open`
+        : 'Connect Claude, ChatGPT or other AI apps';
+  return (
+    <Section title="AI apps">
+      <div className="list">
+        <Link className="row row--link" to="/settings/ai">
+          <span className="row__icon">
+            <Icon name="sparkle" size={18} />
+          </span>
+          <span className="row__body">
+            <span className="row__title">AI apps</span>
+            <span className="row__preview">{summary}</span>
+          </span>
+          <span className="row__chevron" aria-hidden="true">
+            <Icon name="right" size={16} />
+          </span>
+        </Link>
+      </div>
+    </Section>
+  );
+}
+
 function PrivacySettings() {
   const { vaults } = useCards();
   const privateSpacesOn = useFeature('private_spaces');
@@ -646,11 +719,7 @@ function PrivacySettings() {
           </div>
         </Section>
       )}
-      {aiMcpOn && (
-        <Suspense fallback={null}>
-          <AiAppsSection />
-        </Suspense>
-      )}
+      {aiMcpOn && <AiAppsLinkSection />}
       <Section title="Settings history">
         <p className="prose-note">What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.</p>
         <div className="button-row">

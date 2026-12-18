@@ -445,7 +445,7 @@ struct PageView: View {
         } else if let locked = lockedPageVault {
             UnlockView(vault: locked)
                 .pageBackground()
-                .inlineNavigationTitle(locked.resolveLockedDisplay(locked: true).name)
+                .macSerifTitle(locked.resolveLockedDisplay(locked: true).name, inlineOnIOS: true)
         } else {
             switch page {
             case .journal(let filter) where filter.mixesSpaces: HomeSpace(filter: filter)
@@ -475,12 +475,8 @@ struct SpaceSettingsPage: View {
 
     var body: some View {
         let name = model.vault(vaultId)?.name ?? "Space"
-        VaultDetail(id: vaultId)
-            .navigationTitle("\(name) · Settings")
+        VaultDetail(id: vaultId, titleOverride: "\(name) · Settings", showSpaceBack: true)
             .toolbar {
-                #if os(macOS)
-                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
-                #endif
                 ToolbarItemGroup(placement: .primaryAction) {
                     SpaceMenuButton(vaultId: vaultId, here: .settings)
                 }
@@ -861,14 +857,15 @@ struct Sidebar: View {
                     }
                 }
                 .padding(.leading, 12)
-                .padding(.trailing, 8)
+                // Past the right-edge fade below so the last scrolled folder pill reads cleanly before + New.
+                .padding(.trailing, 20)
                 .padding(.vertical, 6)
             }
             .mask {
                 HStack(spacing: 0) {
                     Color.black
                     LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 14)
+                        .frame(width: 18)
                 }
             }
             Button {
@@ -898,9 +895,12 @@ struct Sidebar: View {
     }
 
     private func sidebarTabButton(_ id: String, _ label: String, _ icon: String, selected: Bool, badge: Int, dot: Bool) -> some View {
-        Button { savedTab = id } label: {
+        // Per-digit horizontal overhang past the 22pt icon so 1-, 2-, and 3-character ("99+") pills sit clear of the glyph.
+        let badgeOffsetX: CGFloat = badge > 99 ? 18 : badge > 9 ? 14 : 10
+        let cutoutColor = selected ? Theme.accentSoft : Theme.surface
+        return Button { savedTab = id } label: {
             VStack(spacing: 2) {
-                ZStack(alignment: .topTrailing) {
+                Group {
                     if id == "account", let account = model.account {
                         Avatar(account: account, size: 20).clipShape(Circle()).frame(width: 22, height: 20)
                     } else {
@@ -908,15 +908,19 @@ struct Sidebar: View {
                             .font(.system(size: 15))
                             .frame(width: 22, height: 20)
                     }
+                }
+                .overlay(alignment: .topTrailing) {
                     if badge > 0 {
                         Text(badge > 99 ? "99+" : "\(badge)")
-                            .font(.system(size: 9.5, weight: .bold))
+                            .font(.system(size: 9, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle(Theme.onAccent)
-                            .padding(.horizontal, 4)
+                            .padding(.horizontal, 4.5)
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Theme.accent))
-                            .offset(x: 9, y: -4)
+                            .overlay(Capsule().stroke(cutoutColor, lineWidth: 1.5))
+                            .fixedSize()
+                            .offset(x: badgeOffsetX, y: -3)
                     } else if dot {
                         Circle()
                             .fill(Theme.accent)
@@ -929,7 +933,8 @@ struct Sidebar: View {
             }
             .foregroundStyle(selected ? Theme.accent : Theme.muted)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
+            .padding(.top, 6)
+            .padding(.bottom, 5)
             .background(RoundedRectangle(cornerRadius: 8).fill(selected ? Theme.accentSoft : .clear))
             .contentShape(Rectangle())
         }

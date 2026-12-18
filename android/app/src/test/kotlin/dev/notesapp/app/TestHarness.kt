@@ -459,6 +459,7 @@ class FakeNotesHttpServer : AutoCloseable {
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
                     }
                 }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds") && method == "GET" -> Triple(200, "application/json", """{"feeds":[]}""")
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
                 purePath == "/api/translations" && method == "GET" -> Triple(200, "application/json", """{"translations":[],"next":0,"more":false}""")

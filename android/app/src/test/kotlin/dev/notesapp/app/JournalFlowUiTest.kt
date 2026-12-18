@@ -106,6 +106,7 @@ class JournalFlowUiTest {
         }
 
         composeRule.onNodeWithText("Privacy and security").performScrollTo().performClick()
+        composeRule.onNodeWithText("AI apps").performScrollTo().performClick()
         composeRule.onNodeWithText("Copy address").performScrollTo().assertIsDisplayed().performClick()
 
         val cm = context.getSystemService(ClipboardManager::class.java)

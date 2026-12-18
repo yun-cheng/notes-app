@@ -65,7 +65,8 @@ test('compound: multi-device version history, multi-page entry, restore earlier 
     await pageB.keyboard.press('End');
     await pageB.keyboard.type(` ${v2Marker}`);
 
-    await sheetB.getByRole('button', { name: 'Add a page' }).click();
+    await sheetB.getByRole('button', { name: 'More options' }).click();
+    await sheetB.getByRole('menuitem', { name: 'Add a page' }).click();
     const page2Editor = sheetB.locator('.ProseMirror').first();
     await page2Editor.click();
     await pageB.keyboard.type(page2Marker);

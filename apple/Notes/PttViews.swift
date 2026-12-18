@@ -827,7 +827,7 @@ private struct PttCommentThumbView: View {
     }
 }
 
-/// Space Settings section for managing Taiwan PTT board subscriptions and connected feeds.
+/// Space Settings section for viewing connected feed sources (RSS and PTT) and adding PTT boards.
 struct PttFeedSourcesSection: View {
     @Environment(AppModel.self) private var model
     let vault: Vault
@@ -835,6 +835,7 @@ struct PttFeedSourcesSection: View {
     @State private var feeds: [SpaceFeedItem] = []
     @State private var loading = true
     @State private var loadError: String?
+    @State private var adding = false
     @State private var boardInput = ""
     @State private var minPush = 0
     @State private var skipAnnouncements = true
@@ -848,53 +849,61 @@ struct PttFeedSourcesSection: View {
     var body: some View {
         if vault.isAdmin && !vault.isWithheld {
             if vault.isEncrypted {
-                Section("Feed sources / PTT 批踢踢") {
-                    Text("Feed sources aren’t available on end-to-end encrypted spaces because feeds sync on the server. Create a regular space to follow PTT boards or RSS feeds.")
-                        .font(.callout)
+                Section("Feed sources") {
+                    Text("Not available in encrypted spaces because feeds sync on the server.")
+                        .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
             } else {
                 Section {
-                    presetPicker
-                    TextField("PTT board name or URL (e.g. Gossiping, Stock, Soft_Job)", text: $boardInput)
-                        .disabled(submitting)
-                        .autocorrectionDisabled()
-                        .onSubmit {
-                            Task { await addBoard() }
-                        }
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                    Picker("Minimum push count", selection: $minPush) {
-                        ForEach(PttFeeds.minPushOptions, id: \.value) { opt in
-                            Text(opt.label).tag(opt.value)
-                        }
-                    }
-                    .disabled(submitting)
-                    Toggle("Skip pinned [公告] announcements", isOn: $skipAnnouncements)
-                        .disabled(submitting)
-                    tagFilterPicker
-                    TextField("Title keywords (optional, e.g. 台積電, 特價)", text: $keywordsInput)
-                        .disabled(submitting)
-                        .autocorrectionDisabled()
-                        .onSubmit {
-                            Task { await addBoard() }
-                        }
-                    if let errorMessage {
-                        Text(errorMessage)
+                    if loading {
+                        Text("Checking feed sources…")
                             .font(.callout)
-                            .foregroundStyle(Theme.alert)
+                            .foregroundStyle(Theme.muted)
+                    } else if let loadError {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(loadError)
+                                .font(.callout)
+                                .foregroundStyle(Theme.alert)
+                            Button("Retry") {
+                                Task { await reloadFeeds() }
+                            }
+                        }
+                    } else if feeds.isEmpty && !adding {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("None connected")
+                                    .foregroundStyle(Theme.text)
+                                Text("Follow PTT boards in this space.")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            Spacer()
+                            Button("Add feed source", action: startAdding)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                        .padding(.vertical, 2)
+                    } else {
+                        ForEach(feeds) { feed in
+                            feedRow(feed)
+                        }
+                        if !adding {
+                            Button(action: startAdding) {
+                                Label("Add feed source", systemImage: "plus")
+                            }
+                        }
                     }
-                    Button(submitting ? "Adding PTT board…" : "Add PTT board & sync") {
-                        Task { await addBoard() }
-                    }
-                    .disabled(submitting)
 
-                    feedsList
+                    if adding {
+                        addFeedForm
+                    }
                 } header: {
-                    Text("Feed sources / PTT 批踢踢")
+                    Text("Feed sources")
                 } footer: {
-                    Text("Subscribe to any Taiwan PTT board without a PTT login. Posts import with full text, images, and live 推文.")
+                    if adding {
+                        Text("Follow PTT boards without logging in. New posts import automatically with text, images, and comments.")
+                    }
                 }
                 .confirmationDialog(
                     pendingRemove.map { "Remove \($0.title)?" } ?? "Remove feed?",
@@ -915,6 +924,7 @@ struct PttFeedSourcesSection: View {
                     feeds = []
                     loading = true
                     loadError = nil
+                    adding = false
                     boardInput = ""
                     minPush = 0
                     skipAnnouncements = true
@@ -928,6 +938,59 @@ struct PttFeedSourcesSection: View {
                 }
             }
         }
+    }
+
+    /// Opens the add form with no error left over from an earlier attempt.
+    private func startAdding() {
+        errorMessage = nil
+        adding = true
+    }
+
+    @ViewBuilder
+    private var addFeedForm: some View {
+        presetPicker
+        TextField("PTT board name or URL (e.g. Gossiping, Stock, Soft_Job)", text: $boardInput)
+            .disabled(submitting)
+            .autocorrectionDisabled()
+            .onSubmit {
+                Task { await addBoard() }
+            }
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+        Picker("Minimum push count", selection: $minPush) {
+            ForEach(PttFeeds.minPushOptions, id: \.value) { opt in
+                Text(opt.label).tag(opt.value)
+            }
+        }
+        .disabled(submitting)
+        Toggle("Skip pinned announcements", isOn: $skipAnnouncements)
+            .disabled(submitting)
+        tagFilterPicker
+        TextField("Title keywords (optional)", text: $keywordsInput)
+            .disabled(submitting)
+            .autocorrectionDisabled()
+            .onSubmit {
+                Task { await addBoard() }
+            }
+        if let errorMessage {
+            Text(errorMessage)
+                .font(.callout)
+                .foregroundStyle(Theme.alert)
+        }
+        HStack(spacing: 12) {
+            Button(submitting ? "Adding…" : "Add & sync") {
+                Task { await addBoard() }
+            }
+            .disabled(submitting)
+            Button("Cancel") {
+                adding = false
+                errorMessage = nil
+            }
+            .foregroundStyle(Theme.muted)
+            .disabled(submitting)
+        }
+        .buttonStyle(.borderless)
     }
 
     private var tagFilterPicker: some View {
@@ -977,32 +1040,6 @@ struct PttFeedSourcesSection: View {
             }
         }
         .padding(.vertical, 4)
-    }
-
-    @ViewBuilder
-    private var feedsList: some View {
-        if loading {
-            Text("Loading connected feeds…")
-                .font(.callout)
-                .foregroundStyle(Theme.muted)
-        } else if let loadError {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(loadError)
-                    .font(.callout)
-                    .foregroundStyle(Theme.alert)
-                Button("Retry") {
-                    Task { await reloadFeeds() }
-                }
-            }
-        } else if feeds.isEmpty {
-            Text("No feeds connected to this space yet.")
-                .font(.callout)
-                .foregroundStyle(Theme.muted)
-        } else {
-            ForEach(feeds) { feed in
-                feedRow(feed)
-            }
-        }
     }
 
     private func feedRow(_ feed: SpaceFeedItem) -> some View {
@@ -1097,6 +1134,7 @@ struct PttFeedSourcesSection: View {
             boardInput = ""
             selectedTags = []
             keywordsInput = ""
+            adding = false
             let count = res.imported ?? 0
             if count > 0 { await model.sync?.sync() }
             if let err = res.feed.lastError, !err.isEmpty {

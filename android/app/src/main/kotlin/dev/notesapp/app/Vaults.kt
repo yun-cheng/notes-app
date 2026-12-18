@@ -57,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -699,6 +700,30 @@ fun AiSessionBadge(vault: Vault) {
     }
 }
 
+@Composable
+private fun AiSessionActionPill(
+    label: String,
+    enabled: Boolean,
+    tint: Color = Theme.accent,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Text(
+        label,
+        modifier
+            // The pill is drawn compact, but it still needs a full 48dp tap target and to read as a button to TalkBack.
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(999.dp))
+            .background(Theme.sunken)
+            .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = if (enabled) tint else Theme.muted,
+    )
+}
+
 /**
  * Space settings: start a timed AI session where it adds access, or add time to or revoke the running one (shown
  * whatever the space's own AI access).
@@ -720,60 +745,62 @@ private fun AiTemporarySessionControls(vault: Vault) {
     }
 
     FormDivider()
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Temporary AI access", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Temporary AI access", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+            if (session == null && choices.size == 1) {
+                Text(AI_ACCESS_LABELS[access] ?: access, fontSize = 12.sp, color = Theme.muted)
+            }
+        }
         if (session != null) {
             Text(
-                "Active: ${AI_ACCESS_LABELS[session.access]} · ${session.timeWords()}. Turns off by itself when time is up.",
-                fontSize = 13.sp,
+                "Active: ${AI_ACCESS_LABELS[session.access]} · ${session.timeWords()}. Turns off automatically.",
+                fontSize = 12.5.sp,
                 color = Theme.accent,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (!session.ending) {
                     for (mins in AI_SESSION_EXTENSIONS) {
-                        TextButton(enabled = !busy, onClick = { change(session.access, mins, extend = true) }) { Text("+$mins min") }
+                        AiSessionActionPill("+$mins min", enabled = !busy) { change(session.access, mins, extend = true) }
                     }
                 }
-                TextButton(enabled = !busy, onClick = { change(null) }) { Text("Revoke now", color = Theme.alert) }
+                AiSessionActionPill("Revoke now", enabled = !busy, tint = Theme.alert) { change(null) }
             }
         } else {
             Text(
-                "Open this space to your AI app for a few minutes without leaving permanent access on.",
-                fontSize = 13.sp,
+                "Temporarily open this space to AI without changing its permanent setting.",
+                fontSize = 12.5.sp,
                 color = Theme.muted,
             )
             if (choices.size > 1) {
-                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     for (k in choices) {
                         val picked = access == k
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (picked) Theme.accent.copy(alpha = 0.14f) else Theme.sunken)
-                                .border(1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (picked) Theme.accentSoft else Theme.sunken)
+                                .border(1.dp, if (picked) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
                                 .selectable(selected = picked, enabled = !busy, role = Role.RadioButton) { chosen = k }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
                                 AI_ACCESS_LABELS[k] ?: k,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = if (picked) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (picked) Theme.accent else Theme.text,
                             )
                         }
                     }
                 }
-            } else {
-                Text(
-                    "Temporarily grant ${AI_ACCESS_LABELS[access] ?: access}:",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Theme.text,
-                )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (mins in AI_SESSION_DURATIONS) {
-                    TextButton(enabled = !busy, onClick = { change(access, mins) }) { Text("Allow $mins min") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                AI_SESSION_DURATIONS.forEachIndexed { idx, mins ->
+                    AiSessionActionPill(if (idx == 0) "Allow $mins min" else "$mins min", enabled = !busy) { change(access, mins) }
                 }
             }
         }

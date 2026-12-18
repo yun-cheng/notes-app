@@ -310,6 +310,7 @@ class VaultLockUiTest {
         showRoot()
 
         composeRule.onNodeWithText("Privacy and security").performScrollTo().performClick()
+        composeRule.onNodeWithText("AI apps").performScrollTo().performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) {
             composeRule.onAllNodesWithText("Active temporary AI sessions").fetchSemanticsNodes().isNotEmpty()
         }

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import type { Permissions } from '../domain/access';
 import { cardPages, displayTitle, formatLocation, storedPages, withoutPage, withPage } from '../domain/content';
 import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
-import { EMPTY_DOC, type NoteCard, type TodoCard } from '../domain/types';
+import { EMPTY_DOC, type NoteCard, type TodoCard, type Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { usePermissions, useViewOnly } from './viewOnly';
 import { Comments } from './Comments';
@@ -13,7 +14,7 @@ import { ReactionsRow } from './Reactions';
 import { Backlinks, Empty, TagChips, TagPicker, TitleField, useDeleteCard, VaultField } from './components';
 import { NotHere } from './NotHere';
 import { Editor } from './editor/Editor';
-import { Icon } from './Icon';
+import { Icon, type IconName } from './Icon';
 import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
@@ -22,7 +23,7 @@ import { ReminderDialog } from './ReminderPicker';
 import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { StyleMenu } from './EntryStyle';
 import { useEntryActions, writeClipboard } from './entryActions';
-import { TypeSwitch, ViewOnlyButton } from './BubbleTools';
+import { useEntryViewOnly } from './BubbleTools';
 import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
@@ -32,6 +33,8 @@ import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { usePopover } from './usePopover';
+import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
 
@@ -88,10 +91,12 @@ export function EntrySheet() {
         {body}
         {!entry && (
           <div className="note-sheet__bar">
-            <span className="note-sheet__spacer" />
-            <button type="button" className="btn" onClick={close}>
-              Close
-            </button>
+            <div className="note-sheet__bar-row">
+              <span className="note-sheet__spacer" />
+              <button type="button" className="btn" onClick={close}>
+                Close
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -100,8 +105,7 @@ export function EntrySheet() {
 }
 
 function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard | TodoCard; fresh: boolean; edit: boolean; comments: boolean; onClose: () => void }) {
-  const { repo, vaults, locked } = useCards();
-  const viewOnly = useViewOnly();
+  const { repo, vaults } = useCards();
   const scheduleExisting = useScheduleExistingEntry();
   const navigate = useNavigate();
   const may = usePermissions();
@@ -110,34 +114,21 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
   // Where it was written, named on the device when it has no name of its own.
   const placeName = usePlaceName(card.location && !card.location.label?.trim() ? card.location : null);
   const [placing, setPlacing] = useState(false);
-  const remove = useDeleteCard();
-  const { copy, archive } = useEntryActions();
-  const saveAsTemplate = useSaveAsTemplate();
-  const { stackOf, takeOut } = useTakeOut();
   const [tools, setTools] = useState(false);
   const [tagging, setTagging] = useState(false);
   const [titled, setTitled] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const homeVault = vaults.find((v) => v.id === card.vaultId);
-  const canScheduleLater = canScheduleExistingCard(card, homeVault, locked, can.manage, viewOnly);
-  const [locating, setLocating] = useState(false);
-  const toast = useToast();
-  const attachLocation = async () => {
-    if (locating) return;
-    setLocating(true);
-    try {
-      const loc = await getCurrentLocation();
-      void repo.update(card.id, { location: loc });
-    } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not get your current location.');
-    } finally {
-      setLocating(false);
-    }
-  };
-  // The formatting toolbar shows in the bottom bar, by the other tools, not over the text; Undo and Redo, at its end.
+  // The formatting toolbar docks above the bottom bar; Undo and Redo mount inline at the end of the left tool strip.
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);
+  // Blocks late onSave/onChange flushes from TitleField or Editor while unmounting after Discard or Trash.
+  const discardedRef = useRef(false);
+  const closeWithoutSaving = () => {
+    discardedRef.current = true;
+    onClose();
+  };
   const discard = useDiscard(card, fresh);
   const { said } = useUndo();
   // Which page of the entry the text below is: 0 for the first. One past the pages it has is a new one, kept once
@@ -150,9 +141,8 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
     setSlide(to > page ? ' page-in-next' : ' page-in-prev');
     setPage(to);
   };
-  const onBack = page > 0;
+  const onLaterPage = page > 0;
   const stored = storedPages(card);
-  const behind = Math.max(stored.length, page);
   const removePage = () => {
     goTo(page - 1);
     if (page > stored.length) return;
@@ -165,9 +155,25 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
   // Opened to edit, the cursor waits at the end of the text: a todo's title, a note's body.
   const focusTitle = titled || ((fresh || edit) && isTodo);
   const focusBody = (fresh || edit) && !isTodo;
+  const isDirty = fresh || discard.changed;
 
   return (
     <>
+      <EntrySheetHeader
+        card={card}
+        homeVault={homeVault}
+        can={can}
+        page={page}
+        storedCount={stored.length}
+        showTitle={showTitle}
+        goTo={goTo}
+        removePage={removePage}
+        onAddTitle={() => setTitled(true)}
+        onShare={() => setSharing(true)}
+        onSchedule={() => setScheduling(true)}
+        onClose={onClose}
+        onCloseWithoutSaving={closeWithoutSaving}
+      />
       {can.note && <p className="access-note">{can.note}</p>}
       {card.template && <TemplateNote card={card} />}
       {card.feed && (
@@ -193,45 +199,29 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
             value={card.title}
             autoFocus={focusTitle}
             readOnly={!can.edit}
-            onSave={(title) => void repo.update(card.id, { title, ...(card.type === 'note' && card.media && title.trim() ? { media: null, batch: null } : {}) })}
+            onSave={(title) => {
+              if (discardedRef.current) return;
+              void repo.update(card.id, { title, ...(card.type === 'note' && card.media && title.trim() ? { media: null, batch: null } : {}) });
+            }}
           />
-        </div>
-      )}
-      {behind > 0 && (
-        <div className="page-tabs" role="tablist" aria-label="Pages">
-          <Icon name="pages" size={14} />
-          {Array.from({ length: behind + 1 }, (_, i) => (
-            <button key={i} type="button" role="tab" aria-selected={page === i} className={`page-tabs__tab${page === i ? ' is-on' : ''}`} onClick={() => goTo(i)}>
-              {i + 1}
-            </button>
-          ))}
-          {can.edit && page <= stored.length && (
-            <button type="button" className="page-tabs__tab" aria-label="Add a page" title="Add a page after the others" onClick={() => goTo(behind + 1)}>
-              <Icon name="plus" size={13} />
-            </button>
-          )}
-          {can.edit && onBack && (
-            <button type="button" className="page-tabs__remove" onClick={removePage}>
-              Take out page {page + 1}
-            </button>
-          )}
         </div>
       )}
       {/* One editor for each page, so each has its own undo. */}
       <div key={page} className={`note-sheet__page${slide}`}>
         <Editor
-          content={onBack ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
+          content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
           selfId={card.id}
           vaultId={card.vaultId}
           editable={can.edit}
           toolbar={tools}
           toolbarHost={toolbarHost}
           historyHost={historyHost}
-          autofocus={onBack ? can.edit : focusBody}
-          placeholder={onBack ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
+          autofocus={onLaterPage ? can.edit : focusBody}
+          placeholder={onLaterPage ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
           // A blank page is skipped in the bubble, and one at the end is taken off.
           onChange={(content) => {
-            if (onBack) {
+            if (discardedRef.current) return;
+            if (onLaterPage) {
               const patch = withPage(card, page - 1, content);
               void repo.update(card.id, { ...patch, ...(card.type === 'note' && card.media && patch.pages?.length ? { media: null, batch: null } : {}) });
               return;
@@ -291,8 +281,8 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       )}
       {placing && <PlacePicker initial={card.location} onSave={(location) => void repo.update(card.id, { location })} onClose={() => setPlacing(false)} />}
       <ReactionsRow card={card} look="sheet" />
-      {isStack(card) && !onBack && <StackList stack={card} />}
-      {isPttArticleCard(card) && !onBack && !card.deleted && card.seq > 0 && (
+      {isStack(card) && !onLaterPage && <StackList stack={card} />}
+      {isPttArticleCard(card) && !onLaterPage && !card.deleted && card.seq > 0 && (
         <>
           <PttSeriesNav card={card} />
           <PttComments card={card} defaultCollapsed={comments} />
@@ -301,137 +291,54 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
       <Comments card={card} focus={comments} />
       <Backlinks cardId={card.id} />
       <div className="note-sheet__bar">
-        <div ref={setToolbarHost} className="note-sheet__format" />
-        {can.edit && !isStack(card) && <TypeSwitch card={card} className="icon-btn" />}
-        {isTodo && can.edit && <DueMenu card={card} />}
-        {can.edit && (
-          <button
-            type="button"
-            className={`icon-btn icon-btn--text${tools ? ' is-active' : ''}`}
-            aria-pressed={tools}
-            aria-label="Formatting"
-            title="Formatting"
-            onClick={() => setTools(!tools)}
-          >
-            Aa
-          </button>
-        )}
-        {can.edit && (
-          <button
-            type="button"
-            className={`icon-btn${tagging ? ' is-active' : ''}`}
-            aria-pressed={tagging}
-            aria-label="Tags"
-            title="Tags"
-            onClick={() => setTagging(!tagging)}
-          >
-            <Icon name="tag" />
-          </button>
-        )}
-        {can.edit && behind === 0 && (
-          <button type="button" className="icon-btn" aria-label="Add a page" title="Add a second page" onClick={() => goTo(1)}>
-            <Icon name="pages" />
-          </button>
-        )}
-        {can.edit && !showTitle && (
-          <button type="button" className="icon-btn icon-btn--text" aria-label="Add title" title="Add title" onClick={() => setTitled(true)}>
-            T
-          </button>
-        )}
-        {can.edit && (
-          <button
-            type="button"
-            className={`icon-btn${card.location ? ' is-active' : ''}`}
-            disabled={locating}
-            aria-label={card.location ? 'Update location' : 'Add current location'}
-            title={card.location ? 'Update to current location' : 'Add current location'}
-            onClick={() => void attachLocation()}
-          >
-            <Icon name="location" />
-          </button>
-        )}
-        {can.edit && <StyleMenu card={card} inBar />}
-        {can.protect && <ViewOnlyButton card={card} className="icon-btn" />}
-        {can.edit && !isStack(card) && !card.template && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Save as template"
-            title="Save a copy as a template, to start new entries from"
-            onClick={() => saveAsTemplate(card)}
-          >
-            <Icon name="template" />
-          </button>
-        )}
-        {stackOf(card) && (
-          <button type="button" className="icon-btn" aria-label="Take out of the stack" title="Take out of the stack, back into the journal" onClick={() => takeOut(card)}>
-            <Icon name="stack" />
-          </button>
-        )}
-        <button type="button" className="icon-btn" aria-label="Copy" title="Copy" onClick={(e) => copy([card.id], undefined, e.currentTarget)}>
-          <Icon name="copy" />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Copy link"
-          title="Copy link to this entry"
-          onClick={() =>
-            void writeClipboard(entryLink(card.id)).then((ok) =>
-              toast(ok ? 'Copied link to entry' : "Couldn't copy here."),
-            )
-          }
-        >
-          <Icon name="link" />
-        </button>
-        {canScheduleLater && (
-          <button type="button" className="icon-btn" aria-label="Schedule for later" title="Schedule for later…" onClick={() => setScheduling(true)}>
-            <Icon name="clock" />
-          </button>
-        )}
-        {can.share && (
-          <button type="button" className="icon-btn" aria-label="Share" title="Share" onClick={() => setSharing(true)}>
-            <Icon name="share" />
-          </button>
-        )}
-        {can.manage && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={card.archived ? 'Unarchive' : 'Archive'}
-            title={card.archived ? 'Unarchive: back to the journal' : 'Archive: out of the journal, still in search'}
-            onClick={() => (void archive([card.id], !card.archived), onClose())}
-          >
-            <Icon name="archive" />
-          </button>
-        )}
-        {can.manage && (
-          <button type="button" className="icon-btn" aria-label="Move to Trash" title="Move to Trash" onClick={() => (remove(card, null), onClose())}>
-            <Icon name="trash" />
-          </button>
-        )}
-        <VaultField card={card} compact />
-        <span className="note-sheet__spacer" />
-        <Link className="note-sheet__when" to={`/card/${card.id}/history`} title="See every version">
-          {edited(card)}
-        </Link>
-        {/* Changes save as they're made, so there's no Done: Escape or a press outside closes the sheet. */}
-        <span ref={setHistoryHost} className="note-sheet__history" />
-        {can.edit && (
-          <button
-            type="button"
-            className="btn btn--quiet"
-            // An entry made in the sheet, like one started from a template, can always go again.
-            disabled={!fresh && !discard.changed}
-            title={fresh ? 'Move this new entry to the Trash' : 'Put back how it was when opened, and close'}
-            onClick={() => {
-              discard.run();
-              onClose();
-            }}
-          >
-            Discard
-          </button>
-        )}
+        {can.edit && <div ref={setToolbarHost} className="note-sheet__format" />}
+        <div className="note-sheet__bar-row">
+          <div className="note-sheet__tools">
+            {can.edit && (
+              <button
+                type="button"
+                className={`icon-btn icon-btn--text${tools ? ' is-active' : ''}`}
+                aria-pressed={tools}
+                aria-label="Formatting"
+                title="Formatting"
+                onClick={() => setTools(!tools)}
+              >
+                Aa
+              </button>
+            )}
+            {isTodo && can.edit && <DueMenu card={card} />}
+            {can.edit && (
+              <button
+                type="button"
+                className={`icon-btn${tagging ? ' is-active' : ''}`}
+                aria-pressed={tagging}
+                aria-label="Tags"
+                title="Tags"
+                onClick={() => setTagging(!tagging)}
+              >
+                <Icon name="tag" />
+              </button>
+            )}
+            {can.edit && <StyleMenu card={card} inBar />}
+            {can.edit && <span ref={setHistoryHost} className="note-sheet__history" />}
+          </div>
+          <Link className="note-sheet__when" to={`/card/${card.id}/history`} title="See every version">
+            {edited(card)}
+          </Link>
+          {can.edit && isDirty && (
+            <button
+              type="button"
+              className="btn btn--quiet note-sheet__discard"
+              title={fresh ? 'Move this new entry to the Trash' : 'Put back how it was when opened, and close'}
+              onClick={() => {
+                discard.run();
+                closeWithoutSaving();
+              }}
+            >
+              Discard
+            </button>
+          )}
+        </div>
       </div>
       {sharing && <ShareDialog card={card} onClose={() => setSharing(false)} />}
       {scheduling && (
@@ -451,6 +358,323 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
         />
       )}
     </>
+  );
+}
+
+/** Top bar of an entry sheet: space selector, inline page switcher, overflow actions menu, and Done button. */
+function EntrySheetHeader({
+  card,
+  homeVault,
+  can,
+  page,
+  storedCount,
+  showTitle,
+  goTo,
+  removePage,
+  onAddTitle,
+  onShare,
+  onSchedule,
+  onClose,
+  onCloseWithoutSaving,
+}: {
+  card: NoteCard | TodoCard;
+  homeVault: Vault | undefined;
+  can: Permissions;
+  page: number;
+  storedCount: number;
+  showTitle: boolean;
+  goTo: (to: number) => void;
+  removePage: () => void;
+  onAddTitle: () => void;
+  onShare: () => void;
+  onSchedule: () => void;
+  onClose: () => void;
+  onCloseWithoutSaving: () => void;
+}) {
+  const { repo } = useCards();
+  const more = usePopover<HTMLDivElement>();
+  const moreButton = useRef<HTMLButtonElement>(null);
+  // Lives here rather than in the menu: the menu closes as soon as the item is picked, but the location lookup keeps
+  // running, and reopening the menu meanwhile must still show the item as busy.
+  const [locating, setLocating] = useState(false);
+  const toast = useToast();
+  const attachLocation = async () => {
+    if (locating) return;
+    setLocating(true);
+    try {
+      const loc = await getCurrentLocation();
+      void repo.update(card.id, { location: loc });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not get your current location.');
+    } finally {
+      setLocating(false);
+    }
+  };
+
+  const behind = Math.max(storedCount, page);
+
+  return (
+    <header className="note-sheet__head">
+      <div className="note-sheet__head-left">
+        <VaultField card={card} compact fallback={homeVault ? <span className="note-sheet__space">{homeVault.name}</span> : null} />
+        {behind > 0 && (
+          <div className="page-tabs" role="tablist" aria-label="Pages">
+            {Array.from({ length: behind + 1 }, (_, i) => (
+              <button key={i} type="button" role="tab" aria-selected={page === i} className={`page-tabs__tab${page === i ? ' is-on' : ''}`} onClick={() => goTo(i)}>
+                {i + 1}
+              </button>
+            ))}
+            {can.edit && page <= storedCount && (
+              <button type="button" className="page-tabs__tab" aria-label="Add a page" title="Add a page after the others" onClick={() => goTo(behind + 1)}>
+                <Icon name="plus" size={12} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <div className="note-sheet__head-right">
+        <div ref={more.root} className="note-sheet__more">
+          <button
+            ref={moreButton}
+            type="button"
+            className="icon-btn"
+            aria-label="More options"
+            aria-haspopup="menu"
+            aria-expanded={!!more.open}
+            title="More options"
+            onClick={more.toggle}
+          >
+            <Icon name="more" size={18} />
+          </button>
+          {more.open && (
+            <EntryOverflowMenu
+              card={card}
+              homeVault={homeVault}
+              can={can}
+              page={page}
+              behind={behind}
+              showTitle={showTitle}
+              locating={locating}
+              style={more.fixedStyle(240, true)}
+              returnFocusTo={moreButton}
+              closeMenu={more.close}
+              goTo={goTo}
+              removePage={removePage}
+              onAddTitle={onAddTitle}
+              onAttachLocation={() => void attachLocation()}
+              onShare={onShare}
+              onSchedule={onSchedule}
+              onClose={onClose}
+              onCloseWithoutSaving={onCloseWithoutSaving}
+            />
+          )}
+        </div>
+        <button type="button" className="btn btn--quiet note-sheet__done" onClick={onClose}>
+          Done
+        </button>
+      </div>
+    </header>
+  );
+}
+
+/**
+ * The entry sheet's "More options" menu. It takes the focus on its first item when it opens and arrow keys move
+ * between items, the same as the stream's ContextMenu, so it can be used without a pointer; when it closes with the
+ * focus still inside, the focus goes back to the button that opened it instead of being dropped on the page.
+ */
+function EntryOverflowMenu({
+  card,
+  homeVault,
+  can,
+  page,
+  behind,
+  showTitle,
+  locating,
+  style,
+  returnFocusTo,
+  closeMenu,
+  goTo,
+  removePage,
+  onAddTitle,
+  onAttachLocation,
+  onShare,
+  onSchedule,
+  onClose,
+  onCloseWithoutSaving,
+}: {
+  card: NoteCard | TodoCard;
+  homeVault: Vault | undefined;
+  can: Permissions;
+  page: number;
+  behind: number;
+  showTitle: boolean;
+  locating: boolean;
+  style: CSSProperties | undefined;
+  returnFocusTo: RefObject<HTMLElement | null>;
+  closeMenu: () => void;
+  goTo: (to: number) => void;
+  removePage: () => void;
+  onAddTitle: () => void;
+  onAttachLocation: () => void;
+  onShare: () => void;
+  onSchedule: () => void;
+  onClose: () => void;
+  onCloseWithoutSaving: () => void;
+}) {
+  const { locked } = useCards();
+  const viewOnly = useViewOnly();
+  const navigate = useNavigate();
+  const remove = useDeleteCard();
+  const { copy, archive, retype, pin } = useEntryActions();
+  const toggleViewOnly = useEntryViewOnly(card);
+  const templatesOn = useFeature('templates');
+  const saveAsTemplate = useSaveAsTemplate();
+  const { stackOf, takeOut } = useTakeOut();
+  const toast = useToast();
+  const ref = useRef<HTMLDivElement>(null);
+  const menuItems = () => [...(ref.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled)') ?? [])];
+
+  // A layout effect, so on close the focus is handed back before anything opened by the picked item (a dialog, the
+  // title field) takes it during the same commit.
+  useLayoutEffect(() => {
+    const back = returnFocusTo.current;
+    menuItems()[0]?.focus();
+    return () => {
+      if (ref.current?.contains(document.activeElement)) back?.focus();
+    };
+    // Runs once per opening; the menu is unmounted on close.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const items = menuItems();
+    if (!items.length) return;
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const go = { ArrowDown: i + 1, ArrowUp: (i < 0 ? items.length : i) - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (go === undefined) return;
+    e.preventDefault();
+    items[(go + items.length) % items.length].focus();
+  };
+
+  const onLaterPage = page > 0;
+  const isTodo = card.type === 'todo';
+  const inStack = !!stackOf(card);
+  const canRetype = can.edit && !isStack(card);
+  const canPin = can.pin && !card.archived && !card.template;
+  const canTemplate = can.edit && !isStack(card) && !card.template && templatesOn;
+  const canScheduleLater = canScheduleExistingCard(card, homeVault, locked, can.manage, viewOnly);
+  const hasOrgGroup = canPin || can.protect || canTemplate || inStack;
+  const item = ({ onSelect, ...rest }: OverflowMenuItemProps) => (
+    <OverflowMenuItem
+      {...rest}
+      onSelect={() => {
+        closeMenu();
+        onSelect();
+      }}
+    />
+  );
+
+  return (
+    <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
+      {can.edit && (
+        <div className="style-menu__group">
+          {canRetype &&
+            item({
+              icon: isTodo ? 'note' : 'todo',
+              label: isTodo ? 'Make it a note' : 'Make it a todo',
+              onSelect: () => void retype(card.id, isTodo ? 'note' : 'todo'),
+            })}
+          {!showTitle && item({ icon: 'edit', label: 'Add title', onSelect: onAddTitle })}
+          {behind === 0 && item({ icon: 'pages', label: 'Add a page', onSelect: () => goTo(1) })}
+          {onLaterPage && item({ icon: 'pages', label: `Take out page ${page + 1}`, onSelect: removePage })}
+          {item({
+            icon: 'location',
+            label: card.location ? 'Update location' : 'Add current location',
+            disabled: locating,
+            onSelect: onAttachLocation,
+          })}
+        </div>
+      )}
+      {hasOrgGroup && (
+        <div className="style-menu__group">
+          {canPin && item({ icon: 'pin', label: card.pinnedAt ? 'Unpin' : 'Pin', onSelect: () => void pin([card.id], !card.pinnedAt) })}
+          {can.protect && item({ icon: 'eye', label: 'View only', checked: !!card.viewOnly, onSelect: toggleViewOnly })}
+          {canTemplate && item({ icon: 'template', label: 'Save as template', onSelect: () => saveAsTemplate(card) })}
+          {inStack && item({ icon: 'stack', label: 'Take out of the stack', onSelect: () => takeOut(card) })}
+        </div>
+      )}
+      <div className="style-menu__group">
+        {item({ icon: 'copy', label: 'Copy', onSelect: () => copy([card.id]) })}
+        {item({
+          icon: 'link',
+          label: 'Copy link',
+          onSelect: () => {
+            void writeClipboard(entryLink(card.id)).then((ok) => toast(ok ? 'Copied link to entry' : "Couldn't copy here."));
+          },
+        })}
+        {canScheduleLater && item({ icon: 'clock', label: 'Schedule for later', onSelect: onSchedule })}
+        {item({
+          icon: 'history',
+          label: 'Version history',
+          title: 'See every version',
+          onSelect: () => void navigate(`/card/${card.id}/history`),
+        })}
+        {can.share && item({ icon: 'share', label: 'Share', onSelect: onShare })}
+      </div>
+      {can.manage && (
+        <div className="style-menu__group">
+          {item({
+            icon: 'archive',
+            label: card.archived ? 'Unarchive' : 'Archive',
+            onSelect: () => {
+              void archive([card.id], !card.archived);
+              onClose();
+            },
+          })}
+          {item({
+            icon: 'trash',
+            label: 'Move to Trash',
+            danger: true,
+            onSelect: () => {
+              remove(card, null);
+              onCloseWithoutSaving();
+            },
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface OverflowMenuItemProps {
+  icon: IconName;
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  checked?: boolean;
+  disabled?: boolean;
+  title?: string;
+}
+
+function OverflowMenuItem({ icon, label, onSelect, danger, checked, disabled, title }: OverflowMenuItemProps) {
+  return (
+    <button
+      type="button"
+      role={checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+      aria-checked={checked}
+      className={`context-menu__item${danger ? ' context-menu__item--danger' : ''}`}
+      disabled={disabled}
+      title={title}
+      onClick={onSelect}
+    >
+      <Icon name={icon} size={15} />
+      <span>{label}</span>
+      {checked && (
+        <span className="context-menu__tick" aria-hidden="true">
+          <Icon name="check" size={14} />
+        </span>
+      )}
+    </button>
   );
 }
 

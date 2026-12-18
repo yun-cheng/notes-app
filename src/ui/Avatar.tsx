@@ -35,6 +35,65 @@ export function Avatar({ account, size = 28 }: { account: Account; size?: number
   );
 }
 
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+/** First grapheme cluster of a label, uppercased, or `?` when empty. */
+export function monogramInitial(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return '?';
+  const first = graphemeSegmenter ? graphemeSegmenter.segment(trimmed)[Symbol.iterator]().next().value?.segment : Array.from(trimmed)[0];
+  return first ? first.toUpperCase() : '?';
+}
+
+/**
+ * True when a space is a peer-named DM (exactly two members, named after its peer) rather than a topical shared space.
+ * The server only attaches `peer` to two-member spaces, but the member check is spelled out so this matches Apple's
+ * `dmPeer` and Android exactly instead of relying on that server detail.
+ */
+export function isPeerNamedSpace<T extends Pick<Vault, 'name' | 'peer' | 'members'>>(
+  vault: T,
+): vault is T & { peer: NonNullable<Vault['peer']> } {
+  const name = vault.name.trim().toLowerCase();
+  return (vault.members ?? 1) === 2 && !!vault.peer && name.length > 0 && name === vault.peer.name.trim().toLowerCase();
+}
+
+export type SpaceAvatarKind =
+  | { kind: 'lock' }
+  | { kind: 'emoji'; emoji: string }
+  | { kind: 'fallback' }
+  | { kind: 'peer'; id: string; name: string; picture?: string | null }
+  | { kind: 'image'; id: string; name: string; picture: string }
+  | { kind: 'monogram'; id: string; name: string };
+
+/**
+ * Resolves which visual avatar a space renders in sidebars and headers. The order is shared with Apple and Android so a
+ * space looks the same everywhere: custom emoji, then the lock/disguise redactions, then the Telegram group photo, then
+ * the peer's avatar (only for a peer-named DM), then a monogram for shared spaces, else the standard icon.
+ */
+export function resolveSpaceAvatar(
+  vault: Pick<Vault, 'id' | 'name' | 'chat' | 'peer' | 'members' | 'hidden' | 'locked_display'>,
+  { locked = false, avatarUrl }: { locked?: boolean; avatarUrl?: string | null } = {},
+): SpaceAvatarKind {
+  const lockedDisplay = locked ? resolveLockedDisplay(vault, true) : null;
+  if (lockedDisplay?.showLockIcon) return { kind: 'lock' };
+  const customIcon = lockedDisplay ? lockedDisplay.icon : vault.chat?.icon;
+  if (customIcon) return { kind: 'emoji', emoji: customIcon };
+  if (lockedDisplay?.style === 'disguise' || (locked && vault.hidden)) return { kind: 'fallback' };
+  if (avatarUrl) {
+    return { kind: 'image', id: vault.id, name: vault.name, picture: avatarUrl };
+  }
+  if (isPeerNamedSpace(vault)) {
+    return { kind: 'peer', id: vault.peer.id, name: vault.peer.name, picture: vault.peer.picture };
+  }
+  if ((vault.members ?? 1) > 1) {
+    return { kind: 'monogram', id: vault.id, name: vault.name };
+  }
+  return { kind: 'fallback' };
+}
+
 /**
  * Any person's avatar (member, anonymous alias, or 1-on-1 peer): circular photo, emoji icon, or colored initial,
  * with an optional green online dot.
@@ -53,7 +112,7 @@ export function PersonAvatar({
   online?: boolean;
 }) {
   const [broken, setBroken] = useState<string | null>(null);
-  const initial = (name.trim()[0] || '?').toUpperCase();
+  const initial = monogramInitial(name);
   const baseStyle = { width: size, height: size, fontSize: Math.round(size * 0.46) };
   const inner =
     isImageAvatar(picture) && broken !== picture ? (
@@ -77,8 +136,9 @@ export function PersonAvatar({
 }
 
 /**
- * A space's avatar in the sidebar or header: its custom emoji icon if set, else the other person's avatar in a
- * 2-member shared space, else the standard space icon — with an optional online indicator dot.
+ * A space's avatar in the sidebar or header, picked by `resolveSpaceAvatar`: custom emoji, else a Telegram photo, else
+ * the peer's avatar in a peer-named DM, else a per-space colored monogram for shared spaces, else the standard icon —
+ * with an optional online indicator dot.
  */
 export function SpaceAvatar({
   vault,
@@ -95,15 +155,14 @@ export function SpaceAvatar({
   online?: boolean;
   locked?: boolean;
 }) {
-  const lockedDisplay = locked ? resolveLockedDisplay(vault, true) : null;
-  if (lockedDisplay?.showLockIcon) {
+  const resolved = resolveSpaceAvatar(vault, { locked, avatarUrl });
+  if (resolved.kind === 'lock') {
     return <Icon name="lock" />;
   }
-  const customIcon = lockedDisplay ? lockedDisplay.icon : vault.chat?.icon;
-  if (customIcon) {
+  if (resolved.kind === 'emoji') {
     const emoji = (
       <span className="avatar avatar--emoji avatar--space" aria-hidden="true" style={{ width: size, height: size, fontSize: Math.round(size * 0.6) }}>
-        {customIcon}
+        {resolved.emoji}
       </span>
     );
     return online ? (
@@ -115,14 +174,11 @@ export function SpaceAvatar({
       emoji
     );
   }
-  if (lockedDisplay?.style === 'disguise' || (locked && vault.hidden)) {
-    return <Icon name={fallbackIcon} />;
+  if (resolved.kind === 'peer' || resolved.kind === 'image') {
+    return <PersonAvatar id={resolved.id} name={resolved.name} picture={resolved.picture} size={size} online={online} />;
   }
-  if (vault.peer) {
-    return <PersonAvatar id={vault.peer.id} name={vault.peer.name} picture={vault.peer.picture} size={size} online={online} />;
-  }
-  if (avatarUrl) {
-    return <PersonAvatar id={vault.id} name={vault.name} picture={avatarUrl} size={size} online={online} />;
+  if (resolved.kind === 'monogram') {
+    return <PersonAvatar id={resolved.id} name={resolved.name} size={size} online={online} />;
   }
   if (!online) return <Icon name={fallbackIcon} />;
   return (

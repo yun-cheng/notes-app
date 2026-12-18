@@ -13,6 +13,10 @@ struct EntryOverlay: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        // Room kept outside the scrolling text for the header, the bottom bar and the formatting row. It's reserved even
+        // while the formatting row is closed: the row's open state lives inside the sheet, and a fixed reserve keeps
+        // the text from jumping when Aa toggles it.
+        let sheetChromeHeight: CGFloat = 150
         GeometryReader { geo in
             ZStack {
                 Rectangle()
@@ -22,7 +26,7 @@ struct EntryOverlay: View {
                     .onTapGesture { window.openEntry = nil }
                     .accessibilityLabel("Close")
                     .accessibilityAddTraits(.isButton)
-                EntrySheet(id: id, maxScrollHeight: min(640, max(160, geo.size.height * 0.88 - 120)), initialTools: initialTools)
+                EntrySheet(id: id, maxScrollHeight: min(640, max(160, geo.size.height * 0.88 - sheetChromeHeight)), initialTools: initialTools)
                     .id(id)
                     .frame(width: min(660, geo.size.width - 32))
                     .frame(maxHeight: geo.size.height * 0.88)
@@ -62,8 +66,9 @@ struct EntrySheet: View {
     /// Measured content height for macOS overlay sizing and iPhone sheet detents (unused on iPad).
     @State private var contentHeight: CGFloat = 240
     #if os(iOS)
-    /// How tall the bar is, so a phone's sheet fits the entry and its bar, as the web's does.
-    @State private var barHeight: CGFloat = 96
+    /// Measured heights of the top header and bottom bar so a phone's sheet detent fits the entry cleanly.
+    @State private var headerHeight: CGFloat = 46
+    @State private var barHeight: CGFloat = 48
     #endif
     @State private var title = ""
     /// The title as last taken from the card: the field differs from it only once something is typed there.
@@ -72,10 +77,12 @@ struct EntrySheet: View {
     @State private var tools = false
     @State private var formatTrigger: DocFormatTrigger?
     @State private var showHidden = false
-    /// A title added to a note from the bar's T.
+    /// Whether the title field was explicitly revealed on a note from the header overflow menu.
     @State private var titled = false
     /// The entry as it was when opened, for Discard to put back.
     @State private var original: [String: JSONValue]?
+    /// Set when discarding or trashing so `.onDisappear` flushes from `DocEditor` or the title field don't write back.
+    @State private var discarded = false
 
     #if os(macOS)
     init(id: String, maxScrollHeight: CGFloat = 640, initialTools: Bool = false) {
@@ -100,7 +107,10 @@ struct EntrySheet: View {
             #endif
         }
         .onChange(of: page) { showHidden = false }
-        .onChange(of: id) { showHidden = false }
+        .onChange(of: id) {
+            showHidden = false
+            discarded = false
+        }
     }
 
     #if os(iOS)
@@ -111,7 +121,7 @@ struct EntrySheet: View {
             root.presentationSizing(.page)
         } else {
             // Fit content height, plus .large so iOS can auto-expand the sheet when the keyboard opens.
-            root.presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720)), .large])
+            root.presentationDetents([.height(min(max(contentHeight, 140) + headerHeight + barHeight + 12, 720)), .large])
         }
     }
     #endif
@@ -162,10 +172,42 @@ struct EntrySheet: View {
         // Its pages, and a blank one being added: kept only once something is written on it.
         let stored = [card.content] + card.morePages
         let pages = stored + Array(repeating: Doc.empty, count: max(0, page + 1 - stored.count))
-        let behind = max(stored.count - 1, page)
         let isTodo = card.type == .todo
         let showTitle = isTodo || !card.title.trimmingCharacters(in: .whitespaces).isEmpty || titled || card.isStack
         VStack(spacing: 0) {
+            EntrySheetHeader(
+                card: card,
+                edit: edit,
+                showTitle: showTitle,
+                titled: $titled,
+                page: $page,
+                storedCount: stored.count,
+                removeCurrentPage: { removePage(card, stored: stored.count) },
+                onDone: {
+                    saveTitle(card)
+                    close()
+                },
+                onArchive: {
+                    saveTitle(card)
+                    model.archive([card.id], !card.archived)
+                    close()
+                },
+                onTrash: {
+                    // The title is flushed first so Undo brings it back with the entry. The last <400ms of body typing
+                    // is dropped on purpose: DocEditor's pending save would otherwise write onto a trashed card.
+                    saveTitle(card)
+                    model.trash([card.id])
+                    discarded = true
+                    close()
+                }
+            )
+            #if os(iOS)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { next in
+                guard !Self.isPad else { return }
+                headerHeight = next
+            }
+            #endif
+            Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     if card.viewOnly || !model.canWrite(card) {
@@ -182,11 +224,6 @@ struct EntrySheet: View {
                                 .textFieldStyle(.plain)
                                 .disabled(!edit)
                                 .onSubmit { saveTitle(card) }
-                        }
-                    }
-                    if behind > 0 {
-                        PageTabs(page: $page, count: behind + 1, canAdd: edit && page <= stored.count - 1 + 1 && page < stored.count, canRemove: edit && page > 0) {
-                            removePage(card, stored: stored.count)
                         }
                     }
                     DocEditor(
@@ -240,10 +277,21 @@ struct EntrySheet: View {
                     }
                 }
                 Divider()
-                SheetBar(card: card, edit: edit, tools: $tools, titled: $titled, showTitle: showTitle, addPage: { page = stored.count }, behind: behind, original: original) {
-                    saveTitle(card)
-                    close()
-                }
+                SheetBar(
+                    card: card,
+                    edit: edit,
+                    tools: $tools,
+                    original: original,
+                    titleDirty: title != opened,
+                    onDiscard: {
+                        // Suppress `.onDisappear` flushes from both `DocEditor` and `saveTitle` before closing.
+                        discarded = true
+                        // Not needed for saving (`discarded` already blocks it): it shows the put-back title and hides
+                        // Discard while the sheet animates away, instead of the typed title lingering on screen.
+                        title = opened
+                        close()
+                    }
+                )
             }
             #if os(iOS)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { next in
@@ -291,12 +339,14 @@ struct EntrySheet: View {
 
     private func saveTitle(_ card: Card) {
         // Only what was typed here: a title it opened with mustn't undo a rename made elsewhere since.
-        guard model.canEdit(card), title != opened, title != card.title else { return }
+        guard !discarded, model.canEdit(card), title != opened, title != card.title else { return }
         let t = title
+        opened = t
         model.updateText(card.id, typed: true) { $0.title = t }
     }
 
     private func savePage(_ id: String, _ page: Int, _ doc: JSONValue) {
+        guard !discarded else { return }
         model.updateText(id, typed: true) { card in
             if page == 0 {
                 card.content = doc
@@ -362,39 +412,250 @@ struct TemplateNote: View {
     }
 }
 
-/// The sheet's pages, as the web's tabs: numbered, + for another after them, and a way to take the one shown out.
+/// Quiet top header bar for an open entry: space pill and inline page switcher on the left,
+/// overflow lifecycle menu and explicit Done button on the right.
+private struct EntrySheetHeader: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    let card: Card
+    let edit: Bool
+    let showTitle: Bool
+    @Binding var titled: Bool
+    @Binding var page: Int
+    let storedCount: Int
+    let removeCurrentPage: () -> Void
+    /// Saves any pending title edits and closes the sheet (used by Done).
+    let onDone: () -> Void
+    /// Flushes any pending title edits before archiving/unarchiving and closing the sheet.
+    let onArchive: () -> Void
+    /// Flushes any pending title edits before moving it to the Trash and closing the sheet.
+    let onTrash: () -> Void
+
+    var body: some View {
+        let spaceLabel = model.vaultNames(card).joined(separator: ", ")
+        let behind = max(storedCount - 1, page)
+        HStack(spacing: 8) {
+            if !spaceLabel.isEmpty {
+                spacePill(spaceLabel)
+            }
+            if behind > 0 {
+                PageTabs(page: $page, count: behind + 1, canAdd: edit && page < storedCount)
+            }
+            Spacer(minLength: 8)
+            EntryOverflowMenu(
+                card: card,
+                edit: edit,
+                showTitle: showTitle,
+                titled: $titled,
+                page: $page,
+                storedCount: storedCount,
+                behind: behind,
+                removeCurrentPage: removeCurrentPage,
+                onArchive: onArchive,
+                onTrash: onTrash
+            )
+
+            Button("Done", action: onDone)
+                .buttonStyle(.plain)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+                .lineLimit(1)
+                .padding(.horizontal, 6)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+                .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.surface)
+    }
+
+    /// The entry's spaces: a pill that opens the spaces panel for whoever may manage it, plain text for anyone else.
+    @ViewBuilder
+    private func spacePill(_ spaceLabel: String) -> some View {
+        if model.canManage(card) {
+            Button { window.panel = .vaults(card.id) } label: {
+                HStack(spacing: 4) {
+                    Text(spaceLabel)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(Theme.muted)
+                .padding(.horizontal, 9)
+                .frame(height: 28)
+                .background(Capsule().fill(Theme.sunken.opacity(0.75)))
+                .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("Spaces")
+            .accessibilityLabel("Spaces: \(spaceLabel)")
+        } else {
+            Text(spaceLabel)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .padding(.horizontal, 2)
+        }
+    }
+}
+
+/// The open entry's "More options" menu, in three sections as the web's: changing the entry, copying and sharing it,
+/// and its lifecycle (archive, trash) for whoever may manage it.
+private struct EntryOverflowMenu: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    let card: Card
+    let edit: Bool
+    let showTitle: Bool
+    @Binding var titled: Bool
+    @Binding var page: Int
+    let storedCount: Int
+    /// How many pages follow the first, counting a blank one being added.
+    let behind: Int
+    let removeCurrentPage: () -> Void
+    let onArchive: () -> Void
+    let onTrash: () -> Void
+
+    var body: some View {
+        Menu {
+            Section { editSection }
+            Section { shareSection }
+            if model.canManage(card) {
+                Section { lifecycleSection }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .frame(width: 30, height: 28)
+                .background(Circle().fill(Theme.sunken.opacity(0.6)))
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More options")
+        .accessibilityLabel("More options")
+    }
+
+    @ViewBuilder
+    private var editSection: some View {
+        let isStack = card.isStack
+        // Only from the second page on is there a page of its own to take out; the first is the entry itself.
+        let onLaterPage = page > 0
+        if edit && !isStack {
+            Button {
+                let id = card.id
+                let to: CardType = card.type == .todo ? .note : .todo
+                model.perform { try await $0.retype(id, to: to) }
+            } label: {
+                Label(card.type == .todo ? "Make it a note" : "Make it a todo", systemImage: card.type == .todo ? "doc.text" : "checkmark.circle")
+            }
+        }
+        if edit && !showTitle {
+            Button { titled = true } label: { Label("Add title", systemImage: "textformat") }
+        }
+        if edit && behind == 0 {
+            Button { page = storedCount } label: { Label("Add a page", systemImage: "book.pages") }
+        }
+        if edit && onLaterPage {
+            Button(action: removeCurrentPage) { Label("Take out page \(page + 1)", systemImage: "minus.rectangle") }
+        }
+        if edit {
+            Button { window.panel = .place(card.id) } label: {
+                Label(card.location == nil ? "Add location" : "Location", systemImage: "mappin.and.ellipse")
+            }
+        }
+        if model.canPin(card) && !card.archived && !card.template {
+            let pinning = card.pinnedAt == nil
+            Button { model.pin([card], pinning) } label: {
+                Label(pinning ? "Pin" : "Unpin", systemImage: pinning ? "pin" : "pin.slash")
+            }
+        }
+        if model.canWrite(card) && !model.viewOnly {
+            Button {
+                let on = !card.viewOnly
+                model.update(card.id) { $0.viewOnly = on }
+            } label: {
+                Label(card.viewOnly ? "Turn off view only" : "View only", systemImage: card.viewOnly ? "eye.slash" : "eye")
+            }
+        }
+        if edit && !isStack && !card.template && model.isFeatureEnabled(FeatureFlags.templates) {
+            Button { model.saveAsTemplate(card) } label: { Label("Save as template", systemImage: "doc.on.doc") }
+        }
+        if let stack = model.index.stackOf[card.id], edit {
+            Button {
+                let id = card.id
+                model.update(stack) { $0.stack = ($0.stack ?? []).filter { $0 != id } }
+            } label: { Label("Take out of the stack", systemImage: "square.stack") }
+        }
+    }
+
+    @ViewBuilder
+    private var shareSection: some View {
+        Button { Clipboard.copyEntry(card, model: model) } label: { Label("Copy", systemImage: "square.on.square") }
+        Button { model.copyEntryLink(card) } label: { Label("Copy link", systemImage: "link") }
+        if !model.viewOnly && !card.deleted && !card.archived && !card.template && !card.isService {
+            let hasRem = !model.entryReminders.remindersForCard(card.id).isEmpty
+            Button { window.panel = .remind(card.id) } label: { Label(hasRem ? "Edit reminder" : "Remind", systemImage: "bell") }
+        }
+        if model.canManage(card) && EntryReminders.canScheduleExistingCard(card, vault: model.vault(card.vaultId), lockedVaults: model.lockedVaults, canManage: true, viewOnly: model.viewOnly) {
+            Button { window.panel = .scheduleExisting(card.id) } label: { Label("Schedule for later", systemImage: "clock") }
+        }
+        Button { window.panel = .history(card.id) } label: { Label("Version history", systemImage: "clock.arrow.circlepath") }
+        if model.canManage(card) {
+            Button { window.panel = .share(card.id) } label: { Label("Share", systemImage: "square.and.arrow.up") }
+        }
+    }
+
+    @ViewBuilder
+    private var lifecycleSection: some View {
+        Button(action: onArchive) {
+            Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox")
+        }
+        Button(role: .destructive, action: onTrash) {
+            Label("Move to Trash", systemImage: "trash")
+        }
+    }
+}
+
+/// Compact inline page switcher (`1 2 3 +`) shown in the entry sheet header once a second page exists.
 struct PageTabs: View {
     @Binding var page: Int
     let count: Int
     let canAdd: Bool
-    let canRemove: Bool
-    let remove: () -> Void
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "book.pages").font(.caption).foregroundStyle(Theme.muted)
             ForEach(0..<count, id: \.self) { i in
                 Button { withAnimation(.easeOut(duration: 0.2)) { page = i } } label: {
-                    Text("\(i + 1)").font(.footnote.weight(.semibold)).monospacedDigit()
-                        .frame(minWidth: 26, minHeight: 26)
+                    Text("\(i + 1)").font(.caption.weight(.semibold)).monospacedDigit()
+                        .frame(minWidth: 24, minHeight: 24)
                         .background(Circle().fill(page == i ? Theme.accentSoft : .clear))
                         .overlay(Circle().stroke(page == i ? Theme.accent : Theme.line))
                         .foregroundStyle(page == i ? Theme.text : Theme.muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Page \(i + 1)")
+                .accessibilityAddTraits(page == i ? .isSelected : [])
             }
             if canAdd {
                 Button { page = count } label: {
-                    Image(systemName: "plus").font(.caption.weight(.semibold)).frame(width: 26, height: 26).overlay(Circle().stroke(Theme.line))
+                    Image(systemName: "plus").font(.caption2.weight(.semibold))
+                        .frame(width: 24, height: 24)
+                        .overlay(Circle().stroke(Theme.line))
                 }
-                .buttonStyle(.plain).foregroundStyle(Theme.muted)
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.muted)
                 .help("Add a page after the others")
                 .accessibilityLabel("Add a page")
             }
-            if canRemove {
-                Button("Take out page \(page + 1)", action: remove).buttonStyle(.plain).font(.footnote).foregroundStyle(Theme.muted).padding(.leading, 6)
-            }
         }
+        .fixedSize()
     }
 }
 
@@ -473,157 +734,100 @@ struct GroupChipMenu<ChipLabel: View>: View {
     }
 }
 
-/// The sheet's bar, as the web's: note or todo, the due date, Aa for formatting, tags, a page, a title, the color and
-/// previews, view only, save as template, take out of the stack, copy, share, archive, trash and the vault; then when
-/// it was edited (its history), Undo and Redo, and Discard, which puts it back as it was when opened, and closes.
+/// Single calm writing-focused bottom bar for an open entry: formatting, due date (for todos), tags, style,
+/// and undo/redo on the left; last-edited timestamp and dirty-only Discard on the right.
 struct SheetBar: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     let card: Card
     let edit: Bool
     @Binding var tools: Bool
-    @Binding var titled: Bool
-    let showTitle: Bool
-    let addPage: () -> Void
-    let behind: Int
     let original: [String: JSONValue]?
-    let close: () -> Void
+    let titleDirty: Bool
+    let onDiscard: () -> Void
+
+    private var isDirty: Bool {
+        titleDirty || (original != nil && original != card.payload)
+    }
 
     var body: some View {
-        // As the web's: the tools, wrapping, with when it was edited on the right; under them Undo and Redo, and Discard.
-        VStack(alignment: .leading, spacing: 4) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 2) { buttons; Spacer(minLength: 8); edited }
-                FlowLayout(spacing: 2) { buttons; edited }
+        HStack(spacing: 6) {
+            if edit {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        Button { tools.toggle() } label: {
+                            Text("Aa")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(tools ? Theme.accent : Theme.muted)
+                                .frame(minWidth: 32, minHeight: 30)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(tools ? Theme.accentSoft : .clear))
+                        }
+                        .help("Formatting")
+                        .accessibilityLabel("Formatting")
+                        if card.type == .todo {
+                            Button { window.panel = .due(card.id) } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "calendar")
+                                    let text = DueLabel.text(card, today: model.today, short: true)
+                                    Text(text.isEmpty ? "Due date" : text)
+                                        .font(.footnote)
+                                        .lineLimit(1)
+                                        .foregroundStyle(card.isOverdue(today: model.today) ? Theme.alert : Theme.muted)
+                                }
+                                .padding(.horizontal, 6)
+                                .frame(height: 30)
+                                .contentShape(Rectangle())
+                            }
+                            .help("Due date, start date, time, repeat and waiting")
+                        }
+                        icon("tag", "Tags") { window.panel = .tags(card.id) }
+                        StyleMenu(card: card)
+                        icon("arrow.uturn.backward", "Undo") { model.undo() }
+                        icon("arrow.uturn.forward", "Redo") { model.redo() }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 6)
             }
-            HStack(spacing: 6) { history; Spacer(minLength: 0); discard }
+            Button { window.panel = .history(card.id) } label: {
+                Text(Self.edited(card))
+                    .font(.footnote)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .frame(height: 30)
+            }
+            .help("See every version")
+            if edit && isDirty {
+                Button("Discard") {
+                    if let original, original != card.payload {
+                        let back = original
+                        model.update(card.id) { $0.payload = back }
+                        model.say("Discarded changes", undoable: true)
+                    } else {
+                        model.say("Discarded changes")
+                    }
+                    onDiscard()
+                }
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Theme.alert)
+                .help("Put back how it was when opened, and close")
+                .padding(.leading, 6)
+                .fixedSize()
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(Theme.muted)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .background(Theme.surface)
     }
 
-    @ViewBuilder
-    private var buttons: some View {
-        let isStack = card.isStack
-        if edit && !isStack {
-            icon(card.type == .todo ? "doc.text" : "checkmark.circle", card.type == .todo ? "Make it a note" : "Make it a todo") {
-                let id = card.id
-                let to: CardType = card.type == .todo ? .note : .todo
-                model.perform { try await $0.retype(id, to: to) }
-            }
-        }
-        if card.type == .todo && edit {
-            Button { window.panel = .due(card.id) } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "calendar")
-                    let text = DueLabel.text(card, today: model.today, short: true)
-                    Text(text.isEmpty ? "Due date" : text).font(.footnote)
-                        .foregroundStyle(card.isOverdue(today: model.today) ? Theme.alert : Theme.muted)
-                }
-                .padding(.horizontal, 8).frame(height: 32).contentShape(Rectangle())
-            }
-            .help("Due date, start date, time, repeat and waiting")
-        }
-        if edit {
-            Button { tools.toggle() } label: {
-                Text("Aa").font(.system(size: 15, weight: .semibold)).frame(minWidth: 34, minHeight: 32)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(tools ? Theme.accentSoft : .clear))
-            }
-            .help("Formatting")
-            icon("tag", "Tags") { window.panel = .tags(card.id) }
-            if behind == 0 { icon("book.pages", "Add a second page", action: addPage) }
-            if !showTitle {
-                Button { titled = true } label: { Text("T").font(.system(size: 15, weight: .semibold)).frame(minWidth: 34, minHeight: 32) }.help("Add title")
-            }
-            icon("mappin.and.ellipse", card.location == nil ? "Add location" : "Location", on: card.location != nil) { window.panel = .place(card.id) }
-            StyleMenu(card: card)
-        }
-        if model.canWrite(card) && !model.viewOnly {
-            icon("eye", card.viewOnly ? "Turn off view only" : "View only", on: card.viewOnly) {
-                let on = !card.viewOnly
-                model.update(card.id) { $0.viewOnly = on }
-            }
-        }
-        if edit && !isStack && !card.template && model.isFeatureEnabled(FeatureFlags.templates) {
-            icon("doc.on.doc", "Save a copy as a template, to start new entries from") { model.saveAsTemplate(card) }
-        }
-        if let stack = model.index.stackOf[card.id], edit {
-            icon("square.stack", "Take out of the stack, back into the journal") {
-                let id = card.id
-                model.update(stack) { $0.stack = ($0.stack ?? []).filter { $0 != id } }
-            }
-        }
-        icon("square.on.square", "Copy") { Clipboard.copyEntry(card, model: model) }
-        icon("link", "Copy link") { model.copyEntryLink(card) }
-        if !model.viewOnly && !card.deleted && !card.archived && !card.template && !card.isService {
-            let hasRem = !model.entryReminders.remindersForCard(card.id).isEmpty
-            icon("bell", hasRem ? "Edit reminder" : "Remind", on: hasRem) { window.panel = .remind(card.id) }
-        }
-        if model.canManage(card) {
-            if EntryReminders.canScheduleExistingCard(card, vault: model.vault(card.vaultId), lockedVaults: model.lockedVaults, canManage: true, viewOnly: model.viewOnly) {
-                icon("clock", "Schedule for later") { window.panel = .scheduleExisting(card.id) }
-            }
-            icon("square.and.arrow.up", "Share") { window.panel = .share(card.id) }
-            icon("archivebox", card.archived ? "Unarchive: back to the journal" : "Archive: out of the journal, still in search") {
-                model.archive([card.id], !card.archived)
-                close()
-            }
-            icon("trash", "Move to Trash") {
-                model.trash([card.id])
-                close()
-            }
-            Button { window.panel = .vaults(card.id) } label: {
-                HStack(spacing: 3) {
-                    Text(model.vaultNames(card).joined(separator: ", ")).font(.footnote).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2)
-                }
-                .padding(.horizontal, 8).frame(height: 28)
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line))
-            }
-            .help("Spaces")
-            .padding(.leading, 4)
-        }
-    }
-
-    private var edited: some View {
-        Button { window.panel = .history(card.id) } label: { Text(Self.edited(card)).font(.footnote).frame(height: 32) }.help("See every version")
-    }
-
-    @ViewBuilder
-    private var history: some View {
-        icon("arrow.uturn.backward", "Undo") { model.undo() }
-        icon("arrow.uturn.forward", "Redo") { model.redo() }
-    }
-
-    @ViewBuilder
-    private var discard: some View {
-        HStack(spacing: 6) {
-            if edit {
-                Button("Discard") {
-                    if let original {
-                        let back = original
-                        model.update(card.id) { $0.payload = back }
-                        model.say("Discarded changes", undoable: true)
-                    }
-                    close()
-                }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(original == card.payload ? Theme.muted.opacity(0.5) : Theme.text)
-                .disabled(original == card.payload)
-                .help("Put back how it was when opened, and close")
-                .padding(.horizontal, 6)
-            }
-        }
-    }
-
-    private func icon(_ name: String, _ label: String, on: Bool = false, action: @escaping () -> Void) -> some View {
+    private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).font(.system(size: 15))
-                .frame(width: 34, height: 32)
-                .background(RoundedRectangle(cornerRadius: 7).fill(on ? Theme.accentSoft : .clear))
+            Image(systemName: name).font(.system(size: 14))
+                .frame(width: 32, height: 30)
                 .contentShape(Rectangle())
         }
         .help(label)
@@ -666,8 +870,8 @@ struct StyleMenu: View {
         } label: {
             Circle().fill(card.color.map(Theme.tint) ?? .clear)
                 .overlay(Circle().stroke(card.color.map { Theme.tint($0) } ?? Theme.muted, lineWidth: 1.5))
-                .frame(width: 18, height: 18)
-                .frame(width: 34, height: 32)
+                .frame(width: 17, height: 17)
+                .frame(width: 32, height: 30)
         }
         .menuIndicator(.hidden)
         .fixedSize()

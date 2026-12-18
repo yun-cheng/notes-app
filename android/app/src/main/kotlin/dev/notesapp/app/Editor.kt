@@ -64,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.combinedClickable
+import androidx.annotation.VisibleForTesting
 import dev.notesapp.core.Doc
 import dev.notesapp.core.str
 import dev.notesapp.core.jobj
@@ -81,10 +82,12 @@ import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
 
 /** Colors the editor shows styles in. */
-private data class EditorColors(val accent: Color, val sunken: Color, val hidden: Color, val muted: Color, val cover: Color? = null)
+@VisibleForTesting
+internal data class EditorColors(val accent: Color, val sunken: Color, val hidden: Color, val muted: Color, val cover: Color? = null)
 
 /** Rich text as the editor shows it: marks as styles, headings large, links tinted, markers quiet. */
-private fun styled(rich: RichText, c: EditorColors): AnnotatedString = buildAnnotatedString {
+@VisibleForTesting
+internal fun styled(rich: RichText, c: EditorColors, scale: Float): AnnotatedString = buildAnnotatedString {
     append(rich.text)
     for ((from, to, style) in rich.runs()) {
         style ?: continue
@@ -102,17 +105,32 @@ private fun styled(rich: RichText, c: EditorColors): AnnotatedString = buildAnno
             from, to,
         )
     }
-    // Headings by their markers, a line at a time.
+    // Headings, checked tasks, and code fences by their markers, a line at a time. This runs on every keystroke, so a
+    // line's first character (the ones DocText's headingLevel and taskMarker can start with) decides whether it is worth
+    // cutting out as a substring at all; plain prose lines never allocate one.
+    val text = rich.text
     var start = 0
-    for (line in rich.text.split('\n')) {
-        DocText.headingLevel(line)?.let { level ->
-            addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = when (level) { 1 -> 24.sp; 2 -> 21.sp; else -> 18.sp }), start, start + line.length)
-            // Its # marks drawn as nothing, as the web shows a heading.
-            addStyle(SpanStyle(fontSize = 1.sp, color = Color.Transparent), start, start + level)
+    while (start <= text.length) {
+        val nl = text.indexOf('\n', start)
+        val end = if (nl < 0) text.length else nl
+        if (start < end) {
+            when (text[start]) {
+                '#' -> DocText.headingLevel(text.substring(start, end))?.let { level ->
+                    val baseSize = when (level) { 1 -> 24f; 2 -> 21f; else -> 18f }
+                    addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = (baseSize * scale).sp), start, end)
+                    // Its # marks drawn as nothing, as the web shows a heading.
+                    addStyle(SpanStyle(fontSize = 1.sp, color = Color.Transparent), start, start + level)
+                }
+                ' ', '☐', '☑', '[' -> DocText.taskMarker(text.substring(start, end))?.let { task ->
+                    if (task.checked) addStyle(SpanStyle(color = c.accent), start + task.indent * 2, start + task.indent * 2 + 1)
+                }
+                '`' -> if (text.startsWith("```", startIndex = start)) {
+                    addStyle(SpanStyle(fontFamily = Theme.mono, color = c.muted), start, end)
+                }
+            }
         }
-        DocText.taskMarker(line)?.let { task -> if (task.checked) addStyle(SpanStyle(color = c.accent), start + task.indent * 2, start + task.indent * 2 + 1) }
-        if (line.startsWith("```")) addStyle(SpanStyle(fontFamily = Theme.mono, color = c.muted), start, start + line.length)
-        start += line.length + 1
+        if (nl < 0) break
+        start = nl + 1
     }
 }
 
@@ -276,8 +294,10 @@ private fun TextStretch(
         dirty++
     }
 
+    val scale = Settings.entryScale
     if (!editable) {
-        SelectionContainer(modifier) { Text(styled(rich, colors), color = Theme.text, fontSize = 17.sp, lineHeight = 24.sp) }
+        val rendered = remember(rich, colors, scale) { styled(rich, colors, scale) }
+        SelectionContainer(modifier) { Text(rendered, color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(25f)) }
         return
     }
 
@@ -425,7 +445,7 @@ private fun TextStretch(
     DisposableEffect(Unit) { onDispose { onTools(null) } }
     // The formatting row is offered to the sheet, which shows it from its Aa.
     LaunchedEffect(showHidden) { onTools(tools) }
-    val transformed = remember(rich, colors) { TransformedText(styled(rich, colors), OffsetMapping.Identity) }
+    val transformed = remember(rich, colors, scale) { TransformedText(styled(rich, colors, scale), OffsetMapping.Identity) }
     val visual = remember(transformed) { VisualTransformation { transformed } }
     val wiki = remember(value.text, value.selection) {
         if (value.selection.collapsed) activeWikiLinkQuery(value.text, value.selection.start) else null
@@ -436,8 +456,8 @@ private fun TextStretch(
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         BasicTextField(
             value, ::changed, Modifier.fillMaxWidth().heightIn(min = minHeight).onFocusChanged { if (it.isFocused) onTools(tools) },
-            decorationBox = { inner -> Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f)); inner() } },
-            textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(24f)),
+            decorationBox = { inner -> Box { if (value.text.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, color = Theme.muted.copy(alpha = 0.7f), fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(25f)); inner() } },
+            textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(25f)),
             cursorBrush = SolidColor(Theme.accent),
             visualTransformation = visual,
         )

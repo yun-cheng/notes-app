@@ -96,7 +96,7 @@ struct PersonAvatar: View {
     private var color: Color { Theme.senderColor(for: id) }
 
     var body: some View {
-        let initial = name.trimmingCharacters(in: .whitespaces).first.map { String($0).uppercased() } ?? "?"
+        let initial = name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
         AvatarGraphic(
             picture: picture,
             avatarData: avatarData,
@@ -110,9 +110,24 @@ struct PersonAvatar: View {
     }
 }
 
-/// A space's avatar in the sidebar or header: custom emoji icon if set, else linked Telegram chat photo,
-/// else the other person's avatar in a 2-member shared space, else the standard space SF Symbol — with optional online dot.
+/// A space's avatar in the sidebar or header, with optional online dot. `resolve` picks the first that applies, in
+/// the same order as the Web and Android resolvers:
+/// 1. the emoji icon the (possibly locked) display shows — a disguise's own emoji when disguised;
+/// 2. the locked-space rules: a padlock in padlock mode, else a neutral icon for disguised or hidden spaces;
+/// 3. the linked Telegram chat photo;
+/// 4. the other person's avatar, only in a 2-member DM named after that peer;
+/// 5. a per-space initial monogram for shared spaces;
+/// 6. the standard space SF Symbol.
 struct SpaceAvatar: View {
+    enum Resolution: Equatable, Sendable {
+        case lock
+        case emoji(String)
+        case fallback
+        case telegram
+        case peer(Vault.Peer)
+        case monogram(id: String, name: String)
+    }
+
     let vault: Vault
     let fallbackIcon: String
     var telegramAvatarData: Data? = nil
@@ -120,29 +135,53 @@ struct SpaceAvatar: View {
     var locked: Bool = false
     var online: Bool = false
 
-    var body: some View {
+    nonisolated static func resolve(vault: Vault, locked: Bool, hasTelegramAvatar: Bool = false) -> Resolution {
         let display = vault.resolveLockedDisplay(locked: locked)
+        // Emoji can lead because the locked display already drops it in padlock mode and for hidden spaces, so it
+        // never shows through a lock that's meant to hide it.
+        if let emoji = display.icon, !emoji.isEmpty {
+            return .emoji(emoji)
+        }
+        if locked && display.showLockIcon {
+            return .lock
+        }
+        // Disguised and hidden locked spaces stay neutral — never leak a Telegram photo, peer identity, or colored monogram.
+        if locked && (display.isDisguised || vault.hidden) {
+            return .fallback
+        }
+        if hasTelegramAvatar {
+            return .telegram
+        }
+        if let peer = dmPeer(for: vault) {
+            return .peer(peer)
+        }
+        if (vault.members ?? 1) > 1 {
+            return .monogram(id: vault.id, name: display.name)
+        }
+        return .fallback
+    }
+
+    var body: some View {
+        let tgImage = telegramAvatarData.flatMap { AvatarImageCache.image(forData: $0, key: "tg-vault:\(vault.id)") }
         Group {
-            if locked && display.showLockIcon {
-                Image(systemName: "lock")
-                    .font(.system(size: max(13, size * 0.54)))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: size, height: size)
-            } else if let emoji = display.icon, !emoji.isEmpty {
+            switch Self.resolve(vault: vault, locked: locked, hasTelegramAvatar: tgImage != nil) {
+            case .lock:
+                symbolIcon("lock")
+            case .emoji(let emoji):
                 emojiBadge(emoji)
-            } else if locked && display.isDisguised {
-                Image(systemName: fallbackIcon)
-                    .font(.system(size: max(13, size * 0.54)))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: size, height: size)
-            } else if let tgData = telegramAvatarData,
-                      let img = AvatarImageCache.image(forData: tgData, key: "tg-vault:\(vault.id)") {
-                Image(platform: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: size, height: size)
-                    .clipShape(Circle())
-            } else if (vault.members ?? 1) == 2, let peer = vault.peer {
+            case .fallback:
+                symbolIcon(fallbackIcon)
+            case .telegram:
+                if let tgImage {
+                    Image(platform: tgImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: size, height: size)
+                        .clipShape(Circle())
+                } else {
+                    symbolIcon(fallbackIcon)
+                }
+            case .peer(let peer):
                 PersonAvatar(
                     id: peer.id,
                     name: peer.name,
@@ -150,14 +189,26 @@ struct SpaceAvatar: View {
                     size: size,
                     online: false
                 )
-            } else {
-                Image(systemName: fallbackIcon)
-                    .font(.system(size: max(13, size * 0.54)))
-                    .foregroundStyle(Theme.muted)
-                    .frame(width: size, height: size)
+            case .monogram(let id, let name):
+                PersonAvatar(id: id, name: name, size: size, online: false)
             }
         }
         .onlineDot(online, size: size)
+    }
+
+    private nonisolated static func dmPeer(for vault: Vault) -> Vault.Peer? {
+        guard (vault.members ?? 1) == 2, let peer = vault.peer else { return nil }
+        let trimmedVaultName = vault.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPeerName = peer.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedVaultName.isEmpty, trimmedVaultName.lowercased() == trimmedPeerName.lowercased() else { return nil }
+        return peer
+    }
+
+    private func symbolIcon(_ systemName: String) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: max(13, size * 0.54)))
+            .foregroundStyle(Theme.muted)
+            .frame(width: size, height: size)
     }
 
     private func emojiBadge(_ emoji: String) -> some View {

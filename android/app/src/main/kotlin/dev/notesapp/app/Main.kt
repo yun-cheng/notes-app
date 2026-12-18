@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,6 +30,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -90,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -225,6 +229,9 @@ private fun SessionBanner() {
 }
 
 /** On a phone, the way back to the list of spaces from any other page, which its top bar shows as an arrow. */
+/** Width of the fade over the folder tabs' scrolling edge. */
+private val FolderFadeWidth = 18.dp
+
 private val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
@@ -478,6 +485,7 @@ private fun Sidebar(
     val unreadCounts = model.unreadCounts()
     val totalUnread = remember(rawVaults, unreadCounts) { rawVaults.sumOf { unreadCounts[it.id] ?: 0 } }
     val tabsRow = @Composable {
+        val tabBarBg = if (home) Theme.surface else Theme.bg
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -486,11 +494,13 @@ private fun Sidebar(
                 "Spaces", Icons.Outlined.Layers, activeTab == "vaults",
                 badge = totalUnread, dot = activeTab != "vaults" && totalUnread == 0 && filter?.vaultId != null,
                 modifier = Modifier.weight(1f),
+                cutoutColor = tabBarBg,
             ) { Settings.sidebarTabAs("vaults") }
             SidebarTabButton(
                 "More", Icons.Outlined.MoreHoriz, activeTab == "views",
                 badge = 0, dot = false,
                 modifier = Modifier.weight(1f),
+                cutoutColor = tabBarBg,
             ) { Settings.sidebarTabAs("views") }
             // The phone's list of spaces' third tab, the account and its settings, with the account's photo for its icon.
             if (home) SidebarTabButton(
@@ -498,6 +508,7 @@ private fun Sidebar(
                 badge = 0, dot = Feedback.unread > 0,
                 modifier = Modifier.weight(1f),
                 avatar = model.account,
+                cutoutColor = tabBarBg,
             ) { Settings.sidebarTabAs("account") }
         }
     }
@@ -518,34 +529,44 @@ private fun Sidebar(
         LaunchedEffect(validFolder) { val i = folderTabs.indexOfFirst { it.id == validFolder }; if (i >= 0 && i != pager.settledPage) pager.animateScrollToPage(i) }
     }
     // The folders as tabs, with more than one space, and Edit, to the page that edits the spaces and the folders.
+    // The row's end padding is the fade plus a little, so the last pill can scroll fully clear of the fade.
     val folderTabsRow = @Composable {
-        Row(Modifier.fillMaxWidth().background(Theme.bg), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (rawVaults.size > 1) for (tab in folderTabs) {
-                    val active = validFolder == tab.id
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) Theme.accent else Theme.surface)
-                            .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                            .clickable { pickFolder(tab.id) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            tab.label,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) Theme.onAccent else Theme.muted,
-                            maxLines = 1,
-                        )
+        val folderScroll = rememberScrollState()
+        val bg = Theme.bg
+        val edgeFade = remember(bg) { Brush.horizontalGradient(listOf(Color.Transparent, bg)) }
+        Row(Modifier.fillMaxWidth().background(bg), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(folderScroll)
+                        .padding(start = 8.dp, end = FolderFadeWidth + 2.dp, top = 4.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (rawVaults.size > 1) for (tab in folderTabs) {
+                        val active = validFolder == tab.id
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) Theme.accent else Theme.surface)
+                                .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                                .clickable { pickFolder(tab.id) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                tab.label,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (active) Theme.onAccent else Theme.muted,
+                                maxLines = 1,
+                            )
+                        }
                     }
+                }
+                if (rawVaults.size > 1 && folderScroll.canScrollForward) {
+                    // Soft right-edge fade so scrolled folder pills disappear smoothly into the divider rather than hard-clipping.
+                    Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(FolderFadeWidth).background(edgeFade))
                 }
             }
             if (rawVaults.size > 1) Box(Modifier.width(1.dp).height(18.dp).background(Theme.line.copy(alpha = 0.6f)))
@@ -807,8 +828,11 @@ private fun SidebarTabButton(
     modifier: Modifier = Modifier,
     /** The account whose photo is the icon, for the Account tab. */
     avatar: Account? = null,
+    /** Background color used to paint the unread badge's cutout ring when the tab is unselected. */
+    cutoutColor: Color = Theme.bg,
     onClick: () -> Unit,
 ) {
+    val badgeCutout = if (selected) Theme.accentSoft else cutoutColor
     Column(
         modifier
             .clip(RoundedCornerShape(8.dp))
@@ -818,26 +842,34 @@ private fun SidebarTabButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Box(Modifier.width(38.dp).height(22.dp), contentAlignment = Alignment.Center) {
-            if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+        Box(Modifier.widthIn(min = 48.dp).heightIn(min = 24.dp), contentAlignment = Alignment.BottomCenter) {
+            Box(Modifier.padding(bottom = 1.dp)) {
+                if (avatar != null) Avatar(avatar, 20.dp) else Icon(icon, null, Modifier.size(18.dp), tint = if (selected) Theme.accent else Theme.muted)
+            }
             if (badge > 0) {
                 Text(
                     if (badge > 99) "99+" else "$badge",
                     Modifier
                         .align(Alignment.TopEnd)
                         .clip(RoundedCornerShape(999.dp))
+                        .background(badgeCutout)
+                        .padding(1.5.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(Theme.accent)
-                        .padding(horizontal = 4.dp),
+                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
                     color = Theme.onAccent,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
-                    lineHeight = 13.sp,
+                    lineHeight = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             } else if (dot) {
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)
-                        .padding(end = 6.dp, top = 1.dp)
+                        // The box is 48dp wide for the tap target, so the dot is pulled in onto the icon's own corner.
+                        .padding(end = 10.dp, top = 2.dp)
                         .size(6.dp)
                         .clip(CircleShape)
                         .background(Theme.accent),
@@ -1141,12 +1173,23 @@ object WebImages {
     }
 }
 
+/** First user-perceived grapheme cluster (uppercased) for avatar monograms, keeping emoji/flag/surrogate pairs intact. */
+internal fun firstGraphemeMonogram(name: String, fallback: String = "?"): String {
+    val trimmed = name.trim()
+    if (trimmed.isEmpty()) return fallback
+    val graphemes = android.icu.text.BreakIterator.getCharacterInstance()
+    graphemes.setText(trimmed)
+    val end = graphemes.next().takeIf { it != android.icu.text.BreakIterator.DONE } ?: trimmed.length
+    return trimmed.substring(0, end).uppercase(java.util.Locale.getDefault())
+}
+
 /** An account's photo, custom emoji icon, or its first letter. */
 @Composable
 fun Avatar(account: Account, size: Dp) {
     val pic = account.picture
     val isImg = dev.notesapp.core.SpacePresence.isImageAvatar(pic)
     val image by produceState<ImageBitmap?>(null, pic) { value = if (isImg) WebImages.load(pic!!) else null }
+    val monogram = remember(account.name) { firstGraphemeMonogram(account.name, fallback = "") }
     Box(
         Modifier.size(size).clip(CircleShape).background(if (pic != null && !isImg) Theme.sunken else Color(0xFFED8C73)),
         contentAlignment = Alignment.Center,
@@ -1155,18 +1198,46 @@ fun Avatar(account: Account, size: Dp) {
         when {
             i != null -> Image(i, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             pic != null && !isImg -> Text(pic, fontSize = (size.value * 0.58f).sp)
-            else -> Text(account.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.45f).sp)
+            else -> Text(monogram, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = (size.value * 0.45f).sp)
         }
     }
 }
 
 val OnlineGreen = Color(0xFF22C55E)
 
+@Composable
+private fun OnlineDotBadge(avatarSize: Dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .size((avatarSize.value * 0.34f).coerceIn(7f, 11f).dp)
+            .clip(CircleShape)
+            .background(Theme.bg)
+            .padding(1.5.dp)
+            .clip(CircleShape)
+            .background(OnlineGreen),
+    )
+}
+
+/** Glyph-to-circle ratio that keeps the same ring of background around a badge icon at every avatar size. */
+private const val BADGE_ICON_SCALE = 0.57f
+
+@Composable
+private fun SpaceBadgeIcon(icon: ImageVector, size: Dp, selected: Boolean, showOnline: Boolean = false) {
+    val badgeIconSize = (size.value * BADGE_ICON_SCALE).dp
+    Box(Modifier.size(size)) {
+        Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(badgeIconSize), tint = if (selected) Theme.accent else Theme.muted)
+        }
+        if (showOnline) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
+    }
+}
+
 /** Any person's avatar (member, anonymous alias, or 1-on-1 peer): photo, emoji, or colored initial + optional green online dot. */
 @Composable
 fun PersonAvatar(id: String, name: String, picture: String? = null, size: Dp = 28.dp, online: Boolean = false) {
     val isImg = dev.notesapp.core.SpacePresence.isImageAvatar(picture)
     val image by produceState<ImageBitmap?>(null, picture) { value = if (isImg) WebImages.load(picture!!) else null }
+    val monogram = remember(name) { firstGraphemeMonogram(name) }
     val tint = Theme.sender(id)
     Box(Modifier.size(size)) {
         Box(
@@ -1181,29 +1252,53 @@ fun PersonAvatar(id: String, name: String, picture: String? = null, size: Dp = 2
                 bmp != null -> Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 picture != null && !isImg -> Text(picture, fontSize = (size.value * 0.58f).sp)
                 else -> Text(
-                    name.trim().firstOrNull()?.uppercase() ?: "?",
+                    monogram,
                     fontSize = (size.value * 0.45f).sp,
                     fontWeight = FontWeight.Bold,
                     color = tint,
                 )
             }
         }
-        if (online) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .size((size.value * 0.34f).coerceIn(7f, 11f).dp)
-                    .clip(CircleShape)
-                    .background(Theme.bg)
-                    .padding(1.5.dp)
-                    .clip(CircleShape)
-                    .background(OnlineGreen),
-            )
-        }
+        if (online) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
     }
 }
 
-/** A space's avatar in the sidebar or header: custom emoji icon, Telegram chat photo, 1-on-1 peer avatar, or fallback icon, plus optional green online dot. */
+/**
+ * True when a space is still named after its peer, i.e. a 1:1 DM. Only those show the peer's own face: a named topic
+ * space that happens to have two members must not show the other member as its avatar. Same rule as Web's
+ * isPeerNamedSpace and Apple's avatar resolution.
+ */
+internal fun Vault.isPeerNamedDm(): Boolean {
+    val peerName = peer?.name?.trim().orEmpty()
+    return peerName.isNotEmpty() && name.trim().equals(peerName, ignoreCase = true)
+}
+
+/** What [SpaceAvatar] draws for a space, so callers that only need to know whether there is an avatar agree with it. */
+internal sealed interface SpaceAvatarKind {
+    data object LockIcon : SpaceAvatarKind
+    data class CustomIcon(val icon: String) : SpaceAvatarKind
+    data object Disguise : SpaceAvatarKind
+    data object Telegram : SpaceAvatarKind
+    data object Peer : SpaceAvatarKind
+    data object Monogram : SpaceAvatarKind
+    data object Badge : SpaceAvatarKind
+}
+
+internal fun resolveSpaceAvatarKind(vault: Vault, locked: Boolean, hasTelegram: Boolean): SpaceAvatarKind {
+    val lockedDisplay = if (locked) vault.resolveLockedDisplay(true) else null
+    if (lockedDisplay?.showLockIcon == true) return SpaceAvatarKind.LockIcon
+    val customIcon = if (lockedDisplay != null) lockedDisplay.icon else vault.chat?.icon?.takeIf { it.isNotBlank() }
+    if (customIcon != null) return SpaceAvatarKind.CustomIcon(customIcon)
+    if (lockedDisplay?.style == "disguise") return SpaceAvatarKind.Disguise
+    if (!locked && hasTelegram) return SpaceAvatarKind.Telegram
+    // A locked hidden space must not hint at who is in it.
+    if (locked && vault.hidden) return SpaceAvatarKind.Badge
+    if (vault.isPeerNamedDm()) return SpaceAvatarKind.Peer
+    if ((vault.members ?: 1) > 1) return SpaceAvatarKind.Monogram
+    return SpaceAvatarKind.Badge
+}
+
+/** A space's avatar in the sidebar or header: custom emoji icon, Telegram photo, peer-named DM avatar, per-space shared monogram, or circular badge icon, plus optional green online dot. */
 @Composable
 fun SpaceAvatar(
     vault: Vault,
@@ -1214,63 +1309,22 @@ fun SpaceAvatar(
     telegramAvatar: String? = null,
     locked: Boolean = false,
 ) {
-    val lockedDisplay = if (locked) vault.resolveLockedDisplay(true) else null
-    if (lockedDisplay?.showLockIcon == true) {
-        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Lock, null, Modifier.size(19.dp), tint = if (selected) Theme.accent else Theme.muted)
-        }
-        return
-    }
-    val customIcon = if (lockedDisplay != null) lockedDisplay.icon else vault.chat?.icon?.takeIf { it.isNotBlank() }
-    if (customIcon != null) {
-        Box(Modifier.size(size)) {
+    when (val kind = resolveSpaceAvatarKind(vault, locked, hasTelegram = !telegramAvatar.isNullOrBlank())) {
+        SpaceAvatarKind.LockIcon -> SpaceBadgeIcon(Icons.Outlined.Lock, size, selected)
+        is SpaceAvatarKind.CustomIcon -> Box(Modifier.size(size)) {
             Box(Modifier.fillMaxSize().clip(CircleShape).background(Theme.sunken), contentAlignment = Alignment.Center) {
-                Text(customIcon, fontSize = (size.value * 0.56f).sp)
+                Text(kind.icon, fontSize = (size.value * 0.56f).sp)
             }
-            if (online) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(Theme.bg)
-                        .padding(1.5.dp)
-                        .clip(CircleShape)
-                        .background(OnlineGreen),
-                )
-            }
+            if (online) OnlineDotBadge(size, Modifier.align(Alignment.BottomEnd))
         }
-        return
-    }
-    if (lockedDisplay?.style == "disguise") {
-        Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-            Icon(fallbackIcon, null, Modifier.size(19.dp), tint = if (selected) Theme.accent else Theme.muted)
+        SpaceAvatarKind.Disguise -> SpaceBadgeIcon(fallbackIcon, size, selected)
+        SpaceAvatarKind.Telegram -> PersonAvatar(vault.id, vault.name, telegramAvatar, size = size, online = online)
+        SpaceAvatarKind.Peer -> {
+            val peer = vault.peer!!
+            PersonAvatar(peer.id, peer.name, peer.picture, size = size, online = online)
         }
-        return
-    }
-    if (!locked && !telegramAvatar.isNullOrBlank()) {
-        PersonAvatar(vault.id, vault.name, telegramAvatar, size = size, online = online)
-        return
-    }
-    val peer = if (locked && vault.hidden) null else vault.peer
-    if (peer != null) {
-        PersonAvatar(peer.id, peer.name, peer.picture, size = size, online = online)
-        return
-    }
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-        Icon(fallbackIcon, null, Modifier.size(19.dp), tint = if (selected) Theme.accent else Theme.muted)
-        if (online) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .size(9.dp)
-                    .clip(CircleShape)
-                    .background(Theme.bg)
-                    .padding(1.5.dp)
-                    .clip(CircleShape)
-                    .background(OnlineGreen),
-            )
-        }
+        SpaceAvatarKind.Monogram -> PersonAvatar(vault.id, vault.name, picture = null, size = size, online = online)
+        SpaceAvatarKind.Badge -> SpaceBadgeIcon(fallbackIcon, size, selected, showOnline = online)
     }
 }
 
@@ -1394,6 +1448,7 @@ fun TopBar(
     leading: (@Composable () -> Unit)? = null,
     subtitleColor: Color? = null,
     stackedSubtitle: Boolean = false,
+    countPill: Boolean = false,
     onTitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
@@ -1445,9 +1500,7 @@ fun TopBar(
                 }
             } else {
                 PageTitle(title)
-                if (subtitle != null) {
-                    TopBarSubtitle(subtitle, subtitleColor, Modifier.weight(1f, fill = false).padding(start = 10.dp, top = 2.dp))
-                }
+                if (subtitle != null) TopBarSubtitle(subtitle, subtitleColor, Modifier.weight(1f, fill = false), countPill = countPill)
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1462,12 +1515,35 @@ fun TopBar(
     }
 }
 
-/** A title's count or presence line: beside the title, or smaller and tighter when stacked beneath it. */
+/** A count as the title bars show it, with thousands separators. */
+internal fun formatCount(n: Int): String = "%,d".format(n)
+
+/**
+ * A title's count or presence line: quiet sunken pill for pure numeric counts, or muted text beside/below the title.
+ * A colored subtitle is presence, not a count, so it never becomes a pill.
+ */
 @Composable
-private fun TopBarSubtitle(text: String, color: Color?, modifier: Modifier = Modifier, stacked: Boolean = false) {
+private fun TopBarSubtitle(text: String, color: Color?, modifier: Modifier = Modifier, stacked: Boolean = false, countPill: Boolean = false) {
+    if (!stacked && countPill && color == null) {
+        Text(
+            text,
+            modifier
+                .padding(start = 8.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Theme.sunken)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = Theme.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+        )
+        return
+    }
     Text(
         text,
-        modifier,
+        if (stacked) modifier else modifier.padding(start = 10.dp, top = 2.dp),
         fontSize = if (stacked) 12.sp else 14.sp,
         lineHeight = if (stacked) 14.sp else TextUnit.Unspecified,
         fontWeight = FontWeight.Medium,

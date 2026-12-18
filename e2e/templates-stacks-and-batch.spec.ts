@@ -52,7 +52,8 @@ test('compound: template creation & instantiation ({date} substitution) + multi-
     await page.goto(`/journal/${encodeURIComponent(tplSourceId)}`);
     const sheet = page.getByRole('dialog');
     await expect(sheet).toBeVisible();
-    await sheet.getByRole('button', { name: 'Save as template' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Save as template' }).click();
 
     // Saving as template displays a toast with "Show" to jump to the Templates view.
     const showTemplates = page.locator('.toast').getByRole('button', { name: 'Show', exact: true });

@@ -66,7 +66,7 @@ struct TagsPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Tags")
+        .macSerifTitle("Tags")
     }
 
     /// The usual Priority group, one per entry and ordered: High, Medium, Low.

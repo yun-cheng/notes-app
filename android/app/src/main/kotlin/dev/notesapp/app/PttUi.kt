@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -21,7 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -845,8 +845,15 @@ private fun PttCommentRow(
     }
 }
 
-/** Space Settings section for managing Taiwan PTT board subscriptions & connected feeds. */
-@OptIn(ExperimentalLayoutApi::class)
+private data class FeedSourceDraft(
+    val boardInput: String = "",
+    val minPush: Int = 0,
+    val skipAnnouncements: Boolean = true,
+    val selectedTags: List<String> = emptyList(),
+    val keywordsInput: String = "",
+)
+
+/** Space Settings section for managing connected feed sources (PTT boards). */
 @Composable
 fun PttFeedSourcesSection(vault: Vault) {
     if (!vault.isAdmin || vault.isWithheld) return
@@ -854,8 +861,8 @@ fun PttFeedSourcesSection(vault: Vault) {
     val scope = rememberCoroutineScope()
 
     if (vault.isEncrypted) {
-        FormSection("Feed sources / PTT 批踢踢") {
-            FormText("Feed sources aren’t available on end-to-end encrypted spaces because feeds sync on the server. Create a regular space to follow PTT boards or RSS feeds.")
+        FormSection("Feed sources") {
+            FormText("Feed sources aren’t available in end-to-end encrypted spaces. Use a standard space to follow PTT boards.")
         }
         return
     }
@@ -863,11 +870,8 @@ fun PttFeedSourcesSection(vault: Vault) {
     var feeds by remember(vault.id) { mutableStateOf<List<SpaceFeedItem>>(emptyList()) }
     var loading by remember(vault.id) { mutableStateOf(true) }
     var loadError by remember(vault.id) { mutableStateOf<String?>(null) }
-    var boardInput by remember(vault.id) { mutableStateOf("") }
-    var minPush by remember(vault.id) { mutableIntStateOf(0) }
-    var skipAnnouncements by remember(vault.id) { mutableStateOf(true) }
-    var selectedTags by remember(vault.id) { mutableStateOf<List<String>>(emptyList()) }
-    var keywordsInput by remember(vault.id) { mutableStateOf("") }
+    var adding by remember(vault.id) { mutableStateOf(false) }
+    var draft by remember(vault.id) { mutableStateOf(FeedSourceDraft()) }
     var submitting by remember(vault.id) { mutableStateOf(false) }
     var busyById by remember(vault.id) { mutableStateOf<Map<String, FeedBusyAction>>(emptyMap()) }
     var confirmRemove by remember(vault.id) { mutableStateOf<SpaceFeedItem?>(null) }
@@ -891,7 +895,7 @@ fun PttFeedSourcesSection(vault: Vault) {
 
     fun submitBoard() {
         if (submitting) return
-        val board = PttFeeds.normalizeBoardName(boardInput)
+        val board = PttFeeds.normalizeBoardName(draft.boardInput)
         if (board == null) {
             error = "Enter a valid PTT board name (e.g. Gossiping, Stock, Soft_Job)."
             return
@@ -899,10 +903,10 @@ fun PttFeedSourcesSection(vault: Vault) {
         submitting = true
         error = null
         val targetVaultId = vault.id
-        val chosenMinPush = minPush
-        val chosenSkipAnn = skipAnnouncements
-        val chosenTags = selectedTags
-        val chosenKeywords = keywordsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+        val chosenMinPush = draft.minPush
+        val chosenSkipAnn = draft.skipAnnouncements
+        val chosenTags = draft.selectedTags
+        val chosenKeywords = draft.keywordsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
         scope.launch {
             try {
                 val res = model.api.createPttBoardFeed(
@@ -916,9 +920,8 @@ fun PttFeedSourcesSection(vault: Vault) {
                 feeds = listOf(res.feed) + feeds
                 loadError = null
                 loading = false
-                boardInput = ""
-                selectedTags = emptyList()
-                keywordsInput = ""
+                draft = draft.copy(boardInput = "", selectedTags = emptyList(), keywordsInput = "")
+                adding = false
                 val count = res.imported ?: 0
                 if (count > 0) model.sync?.sync()
                 model.say(
@@ -972,110 +975,26 @@ fun PttFeedSourcesSection(vault: Vault) {
     }
 
     FormSection(
-        title = "Feed sources / PTT 批踢踢",
-        footer = "Subscribe to any Taiwan PTT board without a PTT login. Posts import with full text, images, and live 推文.",
+        title = "Feed sources",
+        footer = if (adding) "Follow a public PTT board to sync new posts, images, and comments into this space automatically." else null,
     ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            for (preset in PttFeeds.BOARD_PRESETS) {
-                val active = boardInput.trim().equals(preset.board, ignoreCase = true)
-                Text(
-                    text = "${preset.board} ${preset.label}",
-                    fontSize = 12.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) Theme.text else Theme.muted,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (active) Theme.accentSoft else Theme.sunken)
-                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                        .clickable(enabled = !submitting) {
-                            boardInput = preset.board
-                            error = null
-                        }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                )
-            }
-        }
-
-        FormField(
-            value = boardInput,
-            set = { if (!submitting) { boardInput = it.take(120); error = null } },
-            placeholder = "PTT board name or URL (e.g. Gossiping, Stock, Soft_Job)",
-            onDone = { submitBoard() },
-        )
-
-        val minPushLabel = PttFeeds.MIN_PUSH_OPTIONS.firstOrNull { it.first == minPush }?.second ?: "All posts"
-        ChoiceRow("Minimum push count", minPushLabel) { close ->
-            for ((value, label) in PttFeeds.MIN_PUSH_OPTIONS) {
-                MenuCheck(label, minPush == value) {
-                    if (!submitting) minPush = value
-                    close()
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .toggleable(
-                    value = skipAnnouncements,
-                    enabled = !submitting,
-                    role = Role.Checkbox,
-                    onValueChange = { skipAnnouncements = it },
-                )
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Checkbox(checked = skipAnnouncements, onCheckedChange = null, enabled = !submitting)
-            Text("Skip pinned [公告] announcements", fontSize = 14.sp, color = Theme.text)
-        }
-
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            for (tag in PttFeeds.COMMON_TAGS) {
-                val active = tag in selectedTags
-                PttFilterChip("[$tag]", active) {
-                    if (!submitting) {
-                        selectedTags = if (active) selectedTags - tag else selectedTags + tag
-                    }
-                }
-            }
-        }
-
-        FormField(
-            value = keywordsInput,
-            set = { if (!submitting) keywordsInput = it.take(160) },
-            placeholder = "Title keywords (optional, e.g. 台積電, 特價)",
-            onDone = { submitBoard() },
-        )
-
-        error?.let {
-            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp)
-        }
-
-        FormButton(if (submitting) "Adding PTT board…" else "Add PTT board & sync", enabled = !submitting) {
-            submitBoard()
-        }
-
         if (loading) {
-            FormText("Loading connected feeds…")
+            FormText("Loading feed sources…")
         } else if (loadError != null) {
             Text(loadError!!, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Theme.alert, fontSize = 13.sp)
             FormButton("Retry") {
                 val targetVaultId = vault.id
                 scope.launch { loadFeeds(targetVaultId) }
             }
-        } else if (feeds.isEmpty()) {
-            FormText("No feeds connected to this space yet.")
+        } else if (feeds.isEmpty() && !adding) {
+            FormRow("None connected", "Follow PTT boards in this space.") {
+                TextButton(onClick = { adding = true; error = null }) {
+                    Text("Add feed source")
+                }
+            }
         } else {
-            for (feed in feeds) {
-                HorizontalDivider(color = Theme.line)
+            feeds.forEachIndexed { idx, feed ->
+                if (idx > 0) FormDivider()
                 val busyAction = busyById[feed.id]
                 val isBusy = busyAction != null
                 Column(
@@ -1141,5 +1060,132 @@ fun PttFeedSourcesSection(vault: Vault) {
                 }
             }
         }
+
+        if (!loading && !adding && (loadError != null || feeds.isNotEmpty())) {
+            FormDivider()
+            FormButton("Add feed source") { adding = true; error = null }
+        }
+
+        if (adding) {
+            if (feeds.isNotEmpty() || loadError != null) FormDivider()
+            AddFeedSourceForm(
+                draft = draft,
+                submitting = submitting,
+                error = error,
+                onDraftChange = { next ->
+                    if (next.boardInput != draft.boardInput) error = null
+                    draft = next
+                },
+                onCancel = {
+                    if (!submitting) {
+                        adding = false
+                        error = null
+                        // Cancel abandons the board being set up, as Web and Apple do, so reopening starts clean.
+                        draft = FeedSourceDraft()
+                    }
+                },
+                onSubmit = ::submitBoard,
+            )
+        }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ColumnScope.AddFeedSourceForm(
+    draft: FeedSourceDraft,
+    submitting: Boolean,
+    error: String?,
+    onDraftChange: (FeedSourceDraft) -> Unit,
+    onCancel: () -> Unit,
+    onSubmit: () -> Unit,
+) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (preset in PttFeeds.BOARD_PRESETS) {
+            val active = draft.boardInput.trim().equals(preset.board, ignoreCase = true)
+            Text(
+                text = "${preset.board} ${preset.label}",
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) Theme.text else Theme.muted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (active) Theme.accentSoft else Theme.sunken)
+                    .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
+                    .clickable(enabled = !submitting) { onDraftChange(draft.copy(boardInput = preset.board)) }
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+            )
+        }
+    }
+
+    FormField(
+        value = draft.boardInput,
+        set = { if (!submitting) onDraftChange(draft.copy(boardInput = it.take(120))) },
+        placeholder = "PTT board name or URL (e.g. Gossiping, Stock, Soft_Job)",
+        onDone = onSubmit,
+    )
+
+    val minPushLabel = PttFeeds.MIN_PUSH_OPTIONS.firstOrNull { it.first == draft.minPush }?.second ?: "All posts"
+    ChoiceRow("Minimum push count", minPushLabel) { close ->
+        for ((value, label) in PttFeeds.MIN_PUSH_OPTIONS) {
+            MenuCheck(label, draft.minPush == value) {
+                if (!submitting) onDraftChange(draft.copy(minPush = value))
+                close()
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = draft.skipAnnouncements,
+                enabled = !submitting,
+                role = Role.Checkbox,
+                onValueChange = { onDraftChange(draft.copy(skipAnnouncements = it)) },
+            )
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = draft.skipAnnouncements, onCheckedChange = null, enabled = !submitting)
+        Text("Skip pinned announcements", fontSize = 14.sp, color = Theme.text)
+    }
+
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        for (tag in PttFeeds.COMMON_TAGS) {
+            val active = tag in draft.selectedTags
+            PttFilterChip("[$tag]", active) {
+                if (!submitting) {
+                    val nextTags = if (active) draft.selectedTags - tag else draft.selectedTags + tag
+                    onDraftChange(draft.copy(selectedTags = nextTags))
+                }
+            }
+        }
+    }
+
+    FormField(
+        value = draft.keywordsInput,
+        set = { if (!submitting) onDraftChange(draft.copy(keywordsInput = it.take(160))) },
+        placeholder = "Title keywords (optional, comma-separated)",
+        onDone = onSubmit,
+    )
+
+    error?.let {
+        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp)
+    }
+
+    FormActions(
+        confirm = if (submitting) "Adding…" else "Add & sync",
+        onCancel = onCancel,
+        onConfirm = onSubmit,
+        enabled = !submitting,
+    )
 }

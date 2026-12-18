@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,10 +38,12 @@ import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FormatQuote
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RestoreFromTrash
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.DropdownMenu
@@ -70,6 +74,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -161,10 +167,9 @@ fun FullScreen(title: String, dismiss: () -> Unit, actions: @Composable () -> Un
 }
 
 /**
- * An entry opened to read or change, as the web app's sheet: a todo's checkbox and title, its pages as numbered tabs,
- * the text, its tags and reactions, comments and what links to it; then a bar of the web's tools (note or todo, the
- * due date, Aa for formatting, tags, a page, a title, color and previews, view only, template, copy, share, archive,
- * trash, the vault), when it was edited, Undo, Redo and Discard, which puts it back as it was when opened.
+ * An entry opened to read or change: a quiet top header with its space, compact page switcher (when multi-page),
+ * overflow menu for lifecycle/secondary actions, and Done; the scrollable body with title, rich-text editor, tags,
+ * location, reactions, comments, and backlinks; and one calm bottom writing bar with formatting tools docked above it.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -196,7 +201,8 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
         }
         return
     }
-    val edit = model.canEdit(card)
+    val edit = model.canEdit(card) && !card.deleted
+    val canManage = model.canManage(card) && !card.deleted
     var page by remember(id) { mutableIntStateOf(0) }
     var title by remember(id) { mutableStateOf(card.title) }
     // The title as last taken from the card: the field differs from it only once something is typed there.
@@ -206,9 +212,10 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
         if (title == opened) title = card.title
         opened = card.title
     }
-    var showTools by remember { mutableStateOf(false) }
-    var titled by remember { mutableStateOf(false) }
-    var tools by remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+    var showTools by remember(id) { mutableStateOf(false) }
+    var titled by remember(id) { mutableStateOf(false) }
+    var discarded by remember(id) { mutableStateOf(false) }
+    var tools by remember(id) { mutableStateOf<(@Composable () -> Unit)?>(null) }
     // As it was when opened, for Discard to put back.
     val original = remember(id) { card.payload }
     // Its pages, and a blank one being added: kept only once something is written on it.
@@ -217,15 +224,38 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     val behind = maxOf(stored.size - 1, page)
     val isTodo = card.type == CardType.todo
     val showTitle = isTodo || card.title.isNotBlank() || titled || card.isStack
+    val isDirty = title != opened || original != card.payload
     fun saveTitle() {
+        if (discarded) return
         val c = model.card(id) ?: return
         // Only what was typed here: a title it opened with mustn't undo a rename made elsewhere since.
-        if (!model.canEdit(c) || title == opened || title == c.title) return
+        if (!model.canEdit(c) || c.deleted || title == opened || title == c.title) return
         val t = title
         model.update(id, typed = true) { x -> x.withTitle(t) }
     }
     DisposableEffect(id) { onDispose { saveTitle() } }
     val close = { saveTitle(); dismiss() }
+    val discard = {
+        // Without this flag the title save on dispose and the editor's still-pending debounced page save would write
+        // the abandoned edits straight back over the revert.
+        discarded = true
+        // Keeps isDirty false for the frames before the sheet goes away.
+        title = opened
+        // Only a typed title made it dirty: the payload is untouched, so a revert would just be a no-op write.
+        if (model.card(id)?.payload != original) model.update(id) { c -> c.copy(payload = original) }
+        model.say("Discarded changes")
+        dismiss()
+    }
+    val takeOutCurrentPage = {
+        val at = page
+        if (at > 0) {
+            page -= 1
+            if (at < stored.size) {
+                model.update(id) { c -> c.withMorePages(c.morePages.toMutableList().also { if (at - 1 < it.size) it.removeAt(at - 1) }) }
+                model.say("Took out page ${at + 1}")
+            }
+        }
+    }
 
     // As the web's on a phone: a sheet from the foot as tall as what's in it (up to most of the screen), over the dimmed
     // page, closed by a tap above it.
@@ -239,10 +269,41 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(Theme.bg).clickable(interactionSource = null, indication = null) {}
                     .navigationBarsPadding(),
             ) {
+                val addPage = { page = behind + 1 }
+                EntrySheetHeader(
+                    card = card,
+                    edit = edit,
+                    canManage = canManage,
+                    page = page,
+                    lastPageIndex = behind,
+                    savedPageCount = stored.size,
+                    onSelectPage = { page = it },
+                    onAddPage = addPage,
+                    onClose = close,
+                ) { expanded, onDismiss ->
+                    EntryOverflowMenu(
+                        expanded = expanded,
+                        card = card,
+                        edit = edit,
+                        canManage = canManage,
+                        showTitle = showTitle,
+                        page = page,
+                        lastPageIndex = behind,
+                        onAddTitle = { titled = true },
+                        onAddPage = addPage,
+                        onTakeOutPage = takeOutCurrentPage,
+                        onClose = close,
+                        onDismiss = onDismiss,
+                    )
+                }
+                HorizontalDivider(color = Theme.line.copy(alpha = 0.6f))
                 val entryScroll = rememberScrollState()
                 LaunchedEffect(card.id) { entryScroll.scrollTo(0) }
-                Column(Modifier.weight(1f, fill = false).verticalScroll(entryScroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (card.viewOnly || !model.canWrite(card)) {
+                Column(Modifier.weight(1f, fill = false).verticalScroll(entryScroll).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (card.deleted) {
+                        val canRestore = model.canWrite(card) && !model.viewOnly
+                        IconText(Icons.Outlined.Delete, if (canRestore) "In Trash. Restore it from the menu to make changes." else "In Trash.")
+                    } else if (card.viewOnly || !model.canWrite(card)) {
                         IconText(Icons.Outlined.Visibility, if (card.viewOnly) "View only. Turn it off in the entry's menu to change it." else "You can view this entry.")
                     }
                     if (card.template) {
@@ -259,33 +320,8 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                             TitleField(title, if (isTodo) "Todo" else if (card.isStack) "Stack" else "Title", edit, bold = !isTodo) { title = it }
                         }
                     }
-                    if (behind > 0) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.AutoMirrored.Outlined.MenuBook, null, Modifier.size(14.dp), tint = Theme.muted)
-                            for (i in 0..behind) {
-                                Text(
-                                    "${i + 1}",
-                                    Modifier.size(28.dp).clip(CircleShape).background(if (page == i) Theme.accentSoft else Color.Transparent).border(1.dp, if (page == i) Theme.accent else Theme.line, CircleShape).clickable { page = i }.wrapContentHeight(),
-                                    textAlign = TextAlign.Center, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (page == i) Theme.text else Theme.muted,
-                                )
-                            }
-                            if (edit && page < stored.size) {
-                                Box(Modifier.size(28.dp).clip(CircleShape).border(1.dp, Theme.line, CircleShape).clickable { page = behind + 1 }, contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Outlined.Add, "Add a page", Modifier.size(14.dp), tint = Theme.muted)
-                                }
-                            }
-                            if (edit && page > 0) Text("Take out page ${page + 1}", Modifier.padding(start = 6.dp).clickable {
-                                val at = page
-                                page -= 1
-                                if (at < stored.size) {
-                                    model.update(id) { c -> c.withMorePages(c.morePages.toMutableList().also { if (at - 1 < it.size) it.removeAt(at - 1) }) }
-                                    model.say("Took out page ${at + 1}")
-                                }
-                            }, fontSize = 13.sp, color = Theme.muted)
-                        }
-                    }
                     androidx.compose.runtime.key("$id:$page") {
-                        DocEditor(pages[page], edit, { doc -> savePage(model, id, page, doc) }, onTools = { tools = it }, placeholder = if (page > 0) "Page ${page + 1}" else if (isTodo) "Details" else "Note", card = card)
+                        DocEditor(pages[page], edit, { doc -> if (!discarded) savePage(model, id, page, doc) }, onTools = { tools = it }, placeholder = if (page > 0) "Page ${page + 1}" else if (isTodo) "Details" else "Note", card = card)
                     }
                     // Its photos, voice messages and files are in the text, where they are (`DocEditor`); its links' previews
                     // under it, as the journal shows them.
@@ -315,11 +351,277 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     CommentsSection(card)
                     Backlinks(card)
                 }
-                if (showTools) tools?.let { HorizontalDivider(color = Theme.line); it() }
+                if (edit && showTools) tools?.let { HorizontalDivider(color = Theme.line); it() }
                 HorizontalDivider(color = Theme.line)
-                SheetBar(card, edit, showTools, { showTools = !showTools }, showTitle, { titled = true }, behind, { page = stored.size }, original, close)
+                SheetBar(
+                    card = card,
+                    edit = edit,
+                    tools = showTools,
+                    isDirty = isDirty,
+                    onToggleTools = { showTools = !showTools },
+                    onDiscard = discard,
+                )
             }
         }
+    }
+}
+
+/**
+ * Quiet top header bar for [EntrySheet]: space pill + compact page switcher on the left, overflow menu and Done on the
+ * right. The header owns only whether the menu is open; [overflowMenu] draws it, so the menu's actions stay with the sheet.
+ */
+@Composable
+private fun EntrySheetHeader(
+    card: Card,
+    edit: Boolean,
+    canManage: Boolean,
+    page: Int,
+    lastPageIndex: Int,
+    savedPageCount: Int,
+    onSelectPage: (Int) -> Unit,
+    onAddPage: () -> Unit,
+    onClose: () -> Unit,
+    overflowMenu: @Composable (expanded: Boolean, onDismiss: () -> Unit) -> Unit,
+) {
+    val model = LocalModel.current
+    var overflowOpen by remember(card.id) { mutableStateOf(false) }
+    val spaceLabel = model.vaultNames(card).joinToString(", ")
+
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (spaceLabel.isNotEmpty()) {
+                if (canManage) {
+                    Row(
+                        Modifier
+                            .widthIn(min = 64.dp)
+                            .weight(1f, fill = false)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Theme.sunken)
+                            .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                            .clickable { model.panel = EntryPanel.Vaults(card.id) }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(spaceLabel, Modifier.weight(1f, fill = false), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = Theme.muted)
+                    }
+                } else {
+                    Text(spaceLabel, Modifier.widthIn(min = 64.dp).weight(1f, fill = false), fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (lastPageIndex > 0) {
+                val pageScroll = rememberScrollState()
+                LaunchedEffect(card.id) { pageScroll.scrollTo(0) }
+                // Cap page-switcher width instead of sharing weight with the space pill so the pill shrinks smoothly without a 50/50 split.
+                Row(
+                    Modifier.widthIn(max = 128.dp).horizontalScroll(pageScroll),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (i in 0..lastPageIndex) {
+                        Text(
+                            "${i + 1}",
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(if (page == i) Theme.accentSoft else Color.Transparent)
+                                .border(1.dp, if (page == i) Theme.accent else Theme.line, CircleShape)
+                                .clickable { onSelectPage(i) }
+                                .wrapContentHeight(),
+                            textAlign = TextAlign.Center,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (page == i) Theme.text else Theme.muted,
+                        )
+                    }
+                    if (edit && page < savedPageCount) {
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, Theme.line, CircleShape)
+                                .clickable(onClick = onAddPage),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Outlined.Add, "Add a page", Modifier.size(14.dp), tint = Theme.muted)
+                        }
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box {
+                IconButton(onClick = { overflowOpen = true }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.MoreHoriz, "More options", tint = Theme.muted)
+                }
+                overflowMenu(overflowOpen) { overflowOpen = false }
+            }
+            TextButton(onClick = onClose, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                Text("Done", color = Theme.accent, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** Overflow menu for [EntrySheet] secondary and lifecycle actions: bottom [Sheet] on compact phones, anchored [DropdownMenu] on wide screens. */
+@Composable
+private fun EntryOverflowMenu(
+    expanded: Boolean,
+    card: Card,
+    edit: Boolean,
+    canManage: Boolean,
+    showTitle: Boolean,
+    page: Int,
+    lastPageIndex: Int,
+    onAddTitle: () -> Unit,
+    onAddPage: () -> Unit,
+    onTakeOutPage: () -> Unit,
+    onClose: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val onLaterPage = page > 0
+    val overflowContent: @Composable () -> Unit = {
+        val canPin = model.canPin(card) && !card.archived && !card.template && !card.deleted
+        val canViewOnly = model.canWrite(card) && !model.viewOnly && !card.deleted
+        val canSaveTemplate = edit && !card.isStack && !card.template && model.isFeatureEnabled(FeatureFlags.TEMPLATES)
+        val canRestore = card.deleted && model.canWrite(card) && !model.viewOnly
+        val stack = model.index.stackOf[card.id]
+        val hasStructureItems = edit || canPin || canViewOnly
+
+        if (edit && !card.isStack) {
+            EntryOverflowItem(
+                onDismiss,
+                if (card.type == CardType.todo) "Make it a note" else "Make it a todo",
+                if (card.type == CardType.todo) Icons.Outlined.Description else Icons.Outlined.CheckBox,
+            ) {
+                model.perform { it.retype(card.id, if (card.type == CardType.todo) CardType.note else CardType.todo) }
+            }
+        }
+        if (edit && !showTitle) {
+            EntryOverflowItem(onDismiss, "Add title", Icons.Outlined.Title, action = onAddTitle)
+        }
+        if (edit && lastPageIndex == 0) {
+            EntryOverflowItem(onDismiss, "Add a page", Icons.AutoMirrored.Outlined.MenuBook, action = onAddPage)
+        }
+        if (edit && onLaterPage) {
+            EntryOverflowItem(onDismiss, "Take out page ${page + 1}", Icons.AutoMirrored.Outlined.MenuBook, action = onTakeOutPage)
+        }
+        if (edit) {
+            EntryOverflowItem(onDismiss, "Location", Icons.Outlined.LocationOn) { model.panel = EntryPanel.Place(card.id) }
+        }
+        if (canPin) {
+            val pinning = card.pinnedAt == null
+            EntryOverflowItem(onDismiss, if (pinning) "Pin" else "Unpin", Icons.Outlined.PushPin) { model.togglePin(card, pinning) }
+        }
+        if (canViewOnly) {
+            EntryOverflowItem(
+                onDismiss,
+                if (card.viewOnly) "Turn off view only" else "View only",
+                Icons.Outlined.Visibility,
+            ) {
+                model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) }
+            }
+        }
+        if (canSaveTemplate) {
+            EntryOverflowItem(onDismiss, "Save a copy as a template", Icons.Outlined.FileCopy) { model.saveAsTemplate(card) }
+        }
+        if (stack != null && edit) {
+            EntryOverflowItem(onDismiss, "Take out of the stack", Icons.Outlined.Layers) {
+                model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) }
+            }
+        }
+
+        if (hasStructureItems) HorizontalDivider(color = Theme.line)
+
+        EntryOverflowItem(onDismiss, "Copy", Icons.Outlined.ContentCopy) { copyEntry(context, model, card) }
+        if (!card.deleted) {
+            EntryOverflowItem(onDismiss, "Copy link", Icons.Outlined.Link) { copyEntryLink(context, model, card) }
+        }
+        if (!model.viewOnly && !card.deleted && !card.archived && !card.template && !card.isService) {
+            val hasRem = model.entryReminders.remindersForCard(card.id).isNotEmpty()
+            EntryOverflowItem(onDismiss, if (hasRem) "Edit reminder" else "Remind", Icons.Outlined.Notifications) {
+                model.panel = EntryPanel.Remind(card.id)
+            }
+        }
+        if (canManage && EntryReminders.canScheduleExistingCard(
+                card = card,
+                vault = model.vault(card.vaultId),
+                lockedVaults = model.lockedVaults,
+                canManage = true,
+                viewOnly = model.viewOnly,
+            )
+        ) {
+            EntryOverflowItem(onDismiss, "Schedule for later", Icons.Outlined.Schedule) {
+                model.panel = EntryPanel.ScheduleExisting(card.id)
+            }
+        }
+        EntryOverflowItem(onDismiss, "Version history", Icons.Outlined.History) { model.panel = EntryPanel.History(card.id) }
+        if (canManage) {
+            EntryOverflowItem(onDismiss, "Share", Icons.Outlined.Share) { model.panel = EntryPanel.Share(card.id) }
+        }
+
+        if (canManage || canRestore) HorizontalDivider(color = Theme.line)
+
+        if (canRestore) {
+            EntryOverflowItem(onDismiss, "Restore", Icons.Outlined.RestoreFromTrash) {
+                model.perform { it.setDeleted(card.id, false) }
+                model.say("Restored")
+            }
+        }
+        if (canManage) {
+            EntryOverflowItem(
+                onDismiss,
+                if (card.archived) "Unarchive" else "Archive",
+                if (card.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+            ) {
+                model.archive(listOf(card.id), !card.archived)
+                onClose()
+            }
+            EntryOverflowItem(onDismiss, "Move to Trash", Icons.Outlined.Delete, color = Theme.alert) {
+                model.trash(listOf(card.id))
+                onClose()
+            }
+        }
+    }
+    if (LocalCompactLayout.current) {
+        if (expanded) {
+            Sheet(dismiss = onDismiss, full = true) {
+                Column(Modifier.heightIn(max = cappedSheetHeight()).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+                    overflowContent()
+                }
+            }
+        }
+    } else {
+        // Always composed so closing can run the menu's exit animation instead of vanishing.
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = Theme.raised,
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            overflowContent()
+        }
+    }
+}
+
+/** One [EntryOverflowMenu] action. Every item closes the menu, so none can leave it hanging open over what it did. */
+@Composable
+private fun EntryOverflowItem(onDismiss: () -> Unit, label: String, icon: ImageVector, color: Color? = null, action: () -> Unit) {
+    EntryMenuItem(label, icon, color = color) {
+        onDismiss()
+        action()
     }
 }
 
@@ -378,83 +680,105 @@ private fun GroupChipMenu(card: Card, group: dev.notesapp.core.TagGroup, chip: @
     }
 }
 
-/** The sheet's bar, as the web's: its tools in the web's order, then when it was edited, Undo, Redo, Discard and Done. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Single writing-focused bottom row for [EntrySheet]: Aa, due date (todos), tags, color, Undo/Redo on the left; Edited and conditional Discard on the right. */
 @Composable
-private fun SheetBar(card: Card, edit: Boolean, tools: Boolean, toggleTools: () -> Unit, showTitle: Boolean, addTitle: () -> Unit, behind: Int, addPage: () -> Unit, original: JsonObject, close: () -> Unit) {
+private fun SheetBar(
+    card: Card,
+    edit: Boolean,
+    tools: Boolean,
+    isDirty: Boolean,
+    onToggleTools: () -> Unit,
+    onDiscard: () -> Unit,
+) {
     val model = LocalModel.current
-    val context = LocalContext.current
-    var style by remember { mutableStateOf(false) }
+    var style by remember(card.id) { mutableStateOf(false) }
+
     @Composable
-    fun tool(icon: ImageVector, label: String, on: Boolean = false, action: () -> Unit) {
-        Icon(icon, label, Modifier.size(38.dp, 36.dp).clip(RoundedCornerShape(7.dp)).background(if (on) Theme.accentSoft else Color.Transparent).clickable(onClick = action).padding(8.dp), tint = Theme.muted)
+    fun tool(icon: ImageVector, label: String, action: () -> Unit) {
+        Icon(
+            icon,
+            label,
+            Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .clickable(onClick = action)
+                .padding(8.dp),
+            tint = Theme.muted,
+        )
     }
-    Column(Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            if (edit && !card.isStack) tool(if (card.type == CardType.todo) Icons.Outlined.Description else Icons.Outlined.CheckCircle, if (card.type == CardType.todo) "Make it a note" else "Make it a todo") {
-                model.perform { it.retype(card.id, if (card.type == CardType.todo) CardType.note else CardType.todo) }
-            }
-            if (card.type == CardType.todo && edit) {
-                Row(Modifier.height(36.dp).clip(RoundedCornerShape(7.dp)).clickable { model.panel = EntryPanel.Due(card.id) }.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CalendarMonth, null, Modifier.size(18.dp), tint = Theme.muted)
-                    val t = dueText(card, model.today, short = true)
-                    Text(t.ifEmpty { "Due date" }, fontSize = 13.sp, color = if (card.isOverdue(model.today)) Theme.alert else Theme.muted)
-                }
-            }
+
+    Row(
+        Modifier.fillMaxWidth().background(Theme.surface).padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             if (edit) {
-                Text("Aa", Modifier.height(36.dp).clip(RoundedCornerShape(7.dp)).background(if (tools) Theme.accentSoft else Color.Transparent).clickable(onClick = toggleTools).padding(horizontal = 8.dp).wrapContentHeight(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                Text(
+                    "Aa",
+                    Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (tools) Theme.accentSoft else Color.Transparent)
+                        .clickable(onClick = onToggleTools)
+                        .padding(horizontal = 8.dp)
+                        .wrapContentHeight(),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (tools) Theme.accent else Theme.muted,
+                )
+                if (card.type == CardType.todo) {
+                    Row(
+                        Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .clickable { model.panel = EntryPanel.Due(card.id) }
+                            .padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.CalendarMonth, null, Modifier.size(18.dp), tint = Theme.muted)
+                        val t = dueText(card, model.today, short = true)
+                        Text(t.ifEmpty { "Due date" }, fontSize = 13.sp, color = if (card.isOverdue(model.today)) Theme.alert else Theme.muted, maxLines = 1)
+                    }
+                }
                 tool(Icons.AutoMirrored.Outlined.Label, "Tags") { model.panel = EntryPanel.Tags(card.id) }
-                if (behind == 0) tool(Icons.AutoMirrored.Outlined.MenuBook, "Add a second page", action = addPage)
-                if (!showTitle) Text("T", Modifier.height(36.dp).clickable(onClick = addTitle).padding(horizontal = 12.dp).wrapContentHeight(), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                tool(Icons.Outlined.LocationOn, if (card.location == null) "Add location" else "Location", on = card.location != null) { model.panel = EntryPanel.Place(card.id) }
                 Box {
-                    Box(Modifier.size(38.dp, 36.dp).clickable { style = true }, contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .semantics { contentDescription = "Color and previews" }
+                            .clickable { style = true },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         val tint = card.color?.let { Theme.tint(it) }
                         Box(Modifier.size(18.dp).clip(CircleShape).background(tint ?: Color.Transparent).border(1.5.dp, tint ?: Theme.muted, CircleShape))
                     }
                     DropdownMenu(style, { style = false }) { StyleItems(card) { style = false } }
                 }
+                tool(Icons.AutoMirrored.Outlined.Undo, "Undo") { model.undo() }
+                tool(Icons.AutoMirrored.Outlined.Redo, "Redo") { model.redo() }
             }
-            if (model.canWrite(card) && !model.viewOnly) tool(Icons.Outlined.Visibility, if (card.viewOnly) "Turn off view only" else "View only", on = card.viewOnly) {
-                model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) }
-            }
-            if (edit && !card.isStack && !card.template && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) tool(Icons.Outlined.FileCopy, "Save a copy as a template") { model.saveAsTemplate(card) }
-            model.index.stackOf[card.id]?.let { stack -> if (edit) tool(Icons.Outlined.Layers, "Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } } }
-            tool(Icons.Outlined.ContentCopy, "Copy") { copyEntry(context, model, card) }
-            if (!card.deleted) tool(Icons.Outlined.Link, "Copy link") { copyEntryLink(context, model, card) }
-            if (!model.viewOnly && !card.deleted && !card.archived && !card.template && !card.isService) {
-                val hasRem = model.entryReminders.remindersForCard(card.id).isNotEmpty()
-                tool(Icons.Outlined.Notifications, if (hasRem) "Edit reminder" else "Remind", on = hasRem) {
-                    model.panel = EntryPanel.Remind(card.id)
-                }
-            }
-            if (model.canManage(card)) {
-                val canSched = dev.notesapp.core.EntryReminders.canScheduleExistingCard(
-                    card = card,
-                    vault = model.vault(card.vaultId),
-                    lockedVaults = model.lockedVaults,
-                    canManage = true,
-                    viewOnly = model.viewOnly,
-                )
-                if (canSched) tool(Icons.Outlined.Schedule, "Schedule for later") { model.panel = EntryPanel.ScheduleExisting(card.id) }
-                tool(Icons.Outlined.Share, "Share") { model.panel = EntryPanel.Share(card.id) }
-                tool(Icons.Outlined.Archive, if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived); close() }
-                tool(Icons.Outlined.Delete, "Move to Trash") { model.trash(listOf(card.id)); close() }
-                Row(Modifier.padding(start = 4.dp).height(30.dp).clip(RoundedCornerShape(7.dp)).border(1.dp, Theme.line, RoundedCornerShape(7.dp)).clickable { model.panel = EntryPanel.Vaults(card.id) }.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(model.vaultNames(card).joinToString(", "), fontSize = 13.sp, color = Theme.muted, maxLines = 1)
-                    Icon(Icons.Outlined.UnfoldMore, null, Modifier.size(14.dp), tint = Theme.muted)
-                }
-            }
-            Text(edited(card), Modifier.padding(start = 8.dp).clickable { model.panel = EntryPanel.History(card.id) }.padding(vertical = 8.dp), fontSize = 13.sp, color = Theme.muted)
         }
-        // As the web's: Undo and Redo, and Discard (when it was edited closes the row of tools above).
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            tool(Icons.AutoMirrored.Outlined.Undo, "Undo") { model.undo() }
-            tool(Icons.AutoMirrored.Outlined.Redo, "Redo") { model.redo() }
-            Spacer(Modifier.weight(1f))
-            if (edit) {
-                val changed = original != card.payload
-                TextButton(onClick = { model.update(card.id) { c -> c.copy(payload = original) }; model.say("Discarded changes"); close() }, enabled = changed) { Text("Discard") }
+        Text(
+            edited(card),
+            Modifier
+                .clip(RoundedCornerShape(7.dp))
+                .clickable { model.panel = EntryPanel.History(card.id) }
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            fontSize = 12.5.sp,
+            color = Theme.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (edit && isDirty) {
+            TextButton(onClick = onDiscard, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                Text("Discard", color = Theme.alert, fontSize = 13.sp, maxLines = 1, softWrap = false)
             }
         }
     }

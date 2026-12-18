@@ -53,7 +53,8 @@ test('compound: wiki-links ([[Title]]) & Backlinks navigation + Stack creation v
     await page.goto(`/journal/${encodeURIComponent(targetId)}`);
     const sheet = page.getByRole('dialog');
     await expect(sheet).toBeVisible();
-    await sheet.getByRole('button', { name: 'Add title' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Add title' }).click();
     const titleBox = sheet.getByLabel('Title');
     await titleBox.fill(targetTitle);
     await titleBox.blur();
@@ -115,8 +116,9 @@ test('compound: wiki-links ([[Title]]) & Backlinks navigation + Stack creation v
     await expect(stackList).toContainText(stackB);
 
     await stackList.locator('a', { hasText: stackA }).click();
-    await expect(sheet.getByRole('button', { name: 'Take out of the stack' })).toBeVisible({ timeout: 15_000 });
-    await sheet.getByRole('button', { name: 'Take out of the stack' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await expect(sheet.getByRole('menuitem', { name: 'Take out of the stack' })).toBeVisible({ timeout: 15_000 });
+    await sheet.getByRole('menuitem', { name: 'Take out of the stack' }).click();
 
     await page.goto('/journal?vault=notes-u-demo');
     await expect(page.locator('.bubble__lines', { hasText: stackA })).toBeVisible({ timeout: 15_000 });

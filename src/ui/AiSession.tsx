@@ -190,12 +190,11 @@ export function TempAiSessionControls({ vault }: { vault: Vault }) {
   const { start, extend, revoke, busy } = useAiSessionActions();
   const options = aiSessionAccessOptions(vault);
   const [picked, setPicked] = useState<TempAiAccess>('write');
-  const [minutes, setMinutes] = useState<AiSessionMinutes>(5);
   const access = options.includes(picked) ? picked : options[0];
 
   if (session) {
     return (
-      <div className="ai-session-bar vault-gap">
+      <div className="ai-session-strip vault-gap">
         <div className="setting-value-row">
           <span className="setting-value-row__label">
             <strong>{session.phase === 'active' ? 'Temporary AI session active' : 'Temporary AI session ending'}</strong>
@@ -219,26 +218,32 @@ export function TempAiSessionControls({ vault }: { vault: Vault }) {
   }
   if (!canOpenAiSession(vault) || !access) return null;
   return (
-    <div className="ai-session-bar vault-gap">
-      <div className="ai-session-bar__controls">
+    <div className="ai-session-strip vault-gap">
+      <div className="ai-session-strip__head">
         <span className="field-row__label">Temporary AI session</span>
-        <select aria-label="Temporary AI access level" value={access} onChange={(e) => setPicked(e.target.value as TempAiAccess)}>
-          {options.map((o) => (
-            <option key={o} value={o}>
-              {AI_ACCESS_LABEL[o]}
-            </option>
-          ))}
-        </select>
-        <select aria-label="Temporary AI duration" value={minutes} onChange={(e) => setMinutes(Number(e.target.value) as AiSessionMinutes)}>
-          {AI_SESSION_DURATIONS.map((m) => (
-            <option key={m} value={m}>
-              {m} min
-            </option>
-          ))}
-        </select>
-        <button type="button" className="btn" disabled={busy} onClick={() => void start(vault.id, access, minutes)}>
-          Allow for {minutes} min
-        </button>
+        {options.length > 1 && (
+          <div className="segmented segmented--compact" role="group" aria-label="Temporary AI access level">
+            {options.map((o) => (
+              <button key={o} type="button" aria-pressed={access === o} disabled={busy} onClick={() => setPicked(o)}>
+                {AI_ACCESS_LABEL[o]}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="ai-session-strip__pills" role="group" aria-label="Temporary AI duration">
+        {AI_SESSION_DURATIONS.map((m, idx) => (
+          <button
+            key={m}
+            type="button"
+            className="btn ai-session-strip__pill"
+            disabled={busy}
+            aria-label={`Allow AI for ${m} min`}
+            onClick={() => void start(vault.id, access, m)}
+          >
+            {idx === 0 ? `Allow ${m} min` : `${m} min`}
+          </button>
+        ))}
       </div>
       <p className="prose-note">{TEMP_NOTE[vault.ai_access]}</p>
     </div>

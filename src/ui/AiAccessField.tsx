@@ -95,7 +95,7 @@ export function AiAccessField({ vault, defaultAccess, compact }: { vault: Vault;
           : value === 'default'
             ? `As your default for open spaces. ${AI_HINT[vault.ai_access]}`
             : `This space’s own, whatever the default. ${AI_HINT[vault.ai_access]}`}{' '}
-        {!isPrivate && <Link to="/settings/privacy">Change the default</Link>}
+        {!isPrivate && <Link to="/settings/ai">Change the default</Link>}
       </p>
 
       {!vault.encryption && <TempAiSessionControls vault={vault} />}

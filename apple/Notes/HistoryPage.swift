@@ -102,7 +102,6 @@ struct HistoryPage: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(pageTitle)
         .pageSearchBar(
             isPresented: $searching,
             when: !showSettings,
@@ -139,6 +138,7 @@ struct HistoryPage: View {
                 PhoneTail()
             }
         }
+        .macSerifTitle(pageTitle, inlineOnIOS: true)
         .placesPhoneTail()
         .task(id: model.cardsVersion) { await load() }
     }

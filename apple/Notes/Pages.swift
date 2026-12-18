@@ -50,16 +50,12 @@ struct TrashPage: View {
             if !picked.isEmpty { pickBar }
         }
         .pageBackground()
-        .navigationTitle(picked.isEmpty ? baseTitle : "\(picked.count) selected")
         .pageSearchBar(
             isPresented: $searching,
             when: picked.isEmpty,
             query: $query,
             placeholder: "Search \(baseTitle)"
         )
-        #if os(macOS)
-        .navigationSubtitle(picked.isEmpty ? "\(items.count + tags.count)" : "of \(items.count)")
-        #endif
         .task { await AttachmentKeeper.shared.sweep(model: model, now: true) }
         .toolbar {
             #if os(macOS)
@@ -84,6 +80,10 @@ struct TrashPage: View {
                 }
             }
         }
+        .macSerifTitle(
+            picked.isEmpty ? baseTitle : "\(picked.count) selected",
+            count: picked.isEmpty ? (items.count + tags.count).formatted() : "of \(items.count.formatted())"
+        )
         .placesPhoneTail()
     }
 
@@ -222,7 +222,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                 ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        Text(countLine(all.count == 1 ? "1 \(noun.0)" : "\(all.count) \(noun.1)", entries: Set(all.map(\.card.id)).count))
+                        Text(countLine(all.count == 1 ? "1 \(noun.0)" : "\(all.count.formatted()) \(noun.1)", entries: Set(all.map(\.card.id)).count))
                             .font(.subheadline).foregroundStyle(Theme.muted).padding(.bottom, 8)
                         ForEach(shown) { day in
                             Button { datesFrom = day.day } label: {
@@ -274,7 +274,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
             }
         }
         .pageBackground()
-        .navigationTitle(pageTitle)
+        .macSerifTitle(pageTitle, count: all.isEmpty ? nil : all.count.formatted())
         .pageSearchBar(
             isPresented: $searching,
             query: $query,

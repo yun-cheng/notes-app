@@ -30,6 +30,7 @@ import {
 } from '../sync/http';
 import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
+import { SettingToggle } from './DisplaySection';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 
@@ -65,7 +66,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [mode, setMode] = useState<'rss' | 'ptt' | 'push'>('rss');
+  const [adding, setAdding] = useState(false);
+  // 'advanced' creates a push-bridge feed (kind 'push') and also hosts OPML import/export, hence the tab label.
+  const [mode, setMode] = useState<'rss' | 'ptt' | 'advanced'>('rss');
   const [url, setUrl] = useState('');
   const [pttBoard, setPttBoard] = useState('');
   const [pttMinPush, setPttMinPush] = useState(0);
@@ -179,16 +182,24 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     }
   }, [admin, vault.id, vault.encryption]);
 
+  const resetAddPanel = useCallback((opts?: { clearError?: boolean }) => {
+    setAdding(false);
+    setMode('rss');
+    setPlatform('rss');
+    setPlatformTouched(false);
+    if (opts?.clearError) setError(null);
+  }, []);
+
   useEffect(() => {
     setFeeds([]);
+    resetAddPanel({ clearError: true });
     setBusyById({});
     setConfirming(null);
     setRevealedToken(null);
     setEditingPttFeedId(null);
     setOpmlCandidates(null);
-    setError(null);
     void loadFeeds();
-  }, [vault.id, loadFeeds]);
+  }, [vault.id, loadFeeds, resetAddPanel]);
 
   // Keep relative "Synced Nm ago" labels fresh while Space Settings stays open.
   useEffect(() => {
@@ -282,12 +293,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     }
   };
 
-  const switchMode = (next: 'rss' | 'ptt' | 'push') => {
+  const switchMode = (next: 'rss' | 'ptt' | 'advanced') => {
     setMode(next);
     setError(null);
     if (!platformTouched) {
       setPlatform(
-        next === 'push' ? 'instagram' : next === 'ptt' ? 'ptt' : url.trim() ? detectFeedPlatform(url, title) : 'rss',
+        next === 'advanced' ? 'instagram' : next === 'ptt' ? 'ptt' : url.trim() ? detectFeedPlatform(url, title) : 'rss',
       );
     }
   };
@@ -325,7 +336,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setSubmitting(true);
     try {
       const res = await createSpaceFeed(targetVaultId, {
-        kind: mode === 'push' ? 'push' : 'rss',
+        kind: mode === 'advanced' ? 'push' : 'rss',
         ...(mode === 'ptt' && resolvedPttBoard
           ? {
               pttBoard: resolvedPttBoard,
@@ -341,10 +352,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             ? { url: cleanUrl, intervalMinutes }
             : {}),
         ...(title.trim() ? { title: title.trim() } : {}),
-        ...(mode !== 'ptt' && (platformTouched || mode === 'push') ? { platform } : {}),
+        ...(mode !== 'ptt' && (platformTouched || mode === 'advanced') ? { platform } : {}),
       });
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => [res.feed, ...cur]);
+      resetAddPanel();
       setLoadError(null);
       setUrl('');
       setPttBoard('');
@@ -352,10 +364,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       setPttKeywordsText('');
       setPttAuthorsText('');
       setTitle('');
-      setPlatformTouched(false);
-      setPlatform(mode === 'push' ? 'instagram' : mode === 'ptt' ? 'ptt' : 'rss');
       setNowTick(Date.now());
-      if (mode === 'push' && res.token && res.pushUrl) {
+      if (mode === 'advanced' && res.token && res.pushUrl) {
         setRevealedToken({
           feedId: res.feed.id,
           title: res.feed.title,
@@ -473,6 +483,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     } else {
       setOpmlCandidates(null);
       setOpmlSelected(new Set());
+      resetAddPanel();
     }
     setOpmlImporting(false);
     toast(
@@ -609,67 +620,283 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
   const hasRssFeeds = feeds.some((f) => f.kind === 'rss' && f.url);
 
+  const showEmptyRow = !loading && !loadError && feeds.length === 0 && !adding && !revealedToken && !opmlCandidates;
+
   return (
     <Section title="Feed sources">
-      <p className="prose-note">
-        Paste any website, RSS / Atom / JSON feed, or self-hosted <strong>RSSHub</strong> URL (feeds are auto-discovered
-        from normal site links), pick a <strong>Taiwan PTT (批踢踢)</strong> board with live 推文, or create a{' '}
-        <strong>Push bridge</strong> token for our browser extension, <code>instagrapi</code>, or <code>twikit</code>.
-      </p>
+      {showEmptyRow && (
+        <div className="setting-value-row">
+          <span className="setting-value-row__label">
+            <strong>None connected</strong>
+            <span className="prose-note">Follow RSS feeds, blogs, or boards in this space.</span>
+          </span>
+          <button type="button" className="btn" onClick={() => setAdding(true)}>
+            + Add feed source
+          </button>
+        </div>
+      )}
 
-      <div className="feed-cfg__bar">
-        <div className="feed-cfg__tabs" role="tablist" aria-label="Feed source type">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'rss'}
-            className={`feed-cfg__tab${mode === 'rss' ? ' is-active' : ''}`}
-            onClick={() => switchMode('rss')}
-          >
-            RSS / Site URL
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'ptt'}
-            className={`feed-cfg__tab${mode === 'ptt' ? ' is-active' : ''}`}
-            onClick={() => switchMode('ptt')}
-          >
-            PTT Board (批踢踢)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === 'push'}
-            className={`feed-cfg__tab${mode === 'push' ? ' is-active' : ''}`}
-            onClick={() => switchMode('push')}
-          >
-            Push bridge token
-          </button>
-        </div>
-        <div className="feed-cfg__opml-btns">
-          <input
-            ref={opmlInputRef}
-            type="file"
-            accept=".opml,.xml,text/xml,application/xml,text/x-opml"
-            hidden
-            onChange={(e) => void handleOpmlFile(e)}
-          />
-          <button
-            type="button"
-            className="btn btn--quiet"
-            disabled={loading || opmlImporting}
-            onClick={() => opmlInputRef.current?.click()}
-          >
-            Import OPML
-          </button>
-          {hasRssFeeds && (
-            <button type="button" className="btn btn--quiet" onClick={handleOpmlExport}>
-              Export OPML
+      {adding && (
+        <div className="feed-cfg__add">
+          <div className="feed-cfg__bar">
+            <div className="feed-cfg__tabs" role="tablist" aria-label="Feed source type">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'rss'}
+                className={`feed-cfg__tab${mode === 'rss' ? ' is-active' : ''}`}
+                onClick={() => switchMode('rss')}
+              >
+                RSS / Web
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'ptt'}
+                className={`feed-cfg__tab${mode === 'ptt' ? ' is-active' : ''}`}
+                onClick={() => switchMode('ptt')}
+              >
+                PTT Board
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'advanced'}
+                className={`feed-cfg__tab${mode === 'advanced' ? ' is-active' : ''}`}
+                onClick={() => switchMode('advanced')}
+              >
+                Advanced / Import
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn--quiet"
+              disabled={submitting}
+              onClick={() => resetAddPanel({ clearError: true })}
+            >
+              Cancel
             </button>
+          </div>
+
+          {mode === 'rss' && (
+            <p className="prose-note">Paste a website, blog, or RSS / Atom / JSON feed link. Feeds are auto-discovered from regular site links.</p>
           )}
+          {mode === 'advanced' && (
+            <>
+              <p className="prose-note">
+                Create a <strong>Push bridge token</strong> for our browser extension, <code>instagrapi</code>,{' '}
+                <code>twikit</code>, or real-time <code>PyPtt</code> scripts. Self-hosted RSSHub links work directly under{' '}
+                <strong>RSS / Web</strong>.
+              </p>
+              <div className="feed-cfg__opml-btns">
+                <input
+                  ref={opmlInputRef}
+                  type="file"
+                  accept=".opml,.xml,text/xml,application/xml,text/x-opml"
+                  hidden
+                  onChange={(e) => void handleOpmlFile(e)}
+                />
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={loading || opmlImporting}
+                  onClick={() => opmlInputRef.current?.click()}
+                >
+                  Import OPML
+                </button>
+                {hasRssFeeds && (
+                  <button type="button" className="btn btn--quiet" onClick={handleOpmlExport}>
+                    Export OPML
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+
+          <form className="feed-cfg__form" noValidate onSubmit={(e) => void handleAdd(e)}>
+            {mode === 'rss' && (
+              <input
+                type="text"
+                inputMode="url"
+                className="text-input"
+                aria-label="Feed URL"
+                placeholder="https://blog.example.com or feed URL"
+                value={url}
+                disabled={submitting}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setUrl(next);
+                  if (!platformTouched) {
+                    setPlatform(next.trim() ? detectFeedPlatform(next, title) : 'rss');
+                  }
+                }}
+              />
+            )}
+            {mode === 'ptt' && (
+              <div className="feed-cfg__ptt">
+                <div className="feed-cfg__ptt-presets" role="group" aria-label="Popular PTT boards">
+                  {PTT_BOARD_PRESETS.map((preset) => {
+                    const selected = pttBoard.trim().toLowerCase() === preset.board.toLowerCase();
+                    return (
+                      <button
+                        key={preset.board}
+                        type="button"
+                        aria-pressed={selected}
+                        className={`feed-cfg__ptt-chip${selected ? ' is-active' : ''}`}
+                        disabled={submitting}
+                        onClick={() => {
+                          setPttBoard(preset.board);
+                          setError(null);
+                        }}
+                      >
+                        <strong>{preset.board}</strong>
+                        <span>{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="feed-cfg__row">
+                  <input
+                    type="text"
+                    className="text-input"
+                    aria-label="PTT board name"
+                    placeholder="Board name or URL (e.g. Gossiping, Stock, Soft_Job)"
+                    value={pttBoard}
+                    maxLength={120}
+                    disabled={submitting}
+                    onChange={(e) => setPttBoard(e.target.value)}
+                  />
+                  <select
+                    aria-label="Minimum push count"
+                    value={pttMinPush}
+                    disabled={submitting}
+                    onChange={(e) => setPttMinPush(Number(e.target.value))}
+                  >
+                    {PTT_MIN_PUSH_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <label className="feed-cfg__ptt-check">
+                  <input
+                    type="checkbox"
+                    checked={pttSkipAnn}
+                    disabled={submitting}
+                    onChange={(e) => setPttSkipAnn(e.target.checked)}
+                  />
+                  <span>Skip pinned [公告] announcements (zero-login; live 推文 included)</span>
+                </label>
+                <details className="feed-cfg__ptt-adv">
+                  <summary>
+                    Advanced board filters (tags, keywords, authors)
+                    {(pttTags.length > 0 || pttKeywordsText.trim() || pttAuthorsText.trim()) && ' · active'}
+                  </summary>
+                  <div className="feed-cfg__ptt-adv-body">
+                    <div className="feed-cfg__ptt-tags" role="group" aria-label="Filter by PTT title tags">
+                      {PTT_COMMON_TAGS.map((tag) => {
+                        const active = hasTagCI(pttTags, tag);
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            aria-pressed={active}
+                            className={`ptt-filter-chip${active ? ' is-active' : ''}`}
+                            disabled={submitting}
+                            onClick={() => toggleTagIn(setPttTags, tag)}
+                          >
+                            [{tag}]
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="feed-cfg__row">
+                      <input
+                        type="text"
+                        className="text-input"
+                        aria-label="PTT title keywords"
+                        placeholder="Title keywords (optional, e.g. 台積電, 特價, AI)"
+                        value={pttKeywordsText}
+                        disabled={submitting}
+                        onChange={(e) => setPttKeywordsText(e.target.value)}
+                      />
+                      <input
+                        type="text"
+                        className="text-input"
+                        aria-label="PTT author IDs"
+                        placeholder="Author IDs (optional, e.g. author1, author2)"
+                        value={pttAuthorsText}
+                        disabled={submitting}
+                        onChange={(e) => setPttAuthorsText(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </details>
+              </div>
+            )}
+            <div className="feed-cfg__row">
+              <input
+                type="text"
+                className="text-input"
+                aria-label="Feed label"
+                placeholder={
+                  mode === 'ptt'
+                    ? 'Label (optional, e.g. PTT 股板)'
+                    : mode === 'rss'
+                      ? 'Label (optional, e.g. @natgeo)'
+                      : 'Bridge name (e.g. My IG Home Feed)'
+                }
+                value={title}
+                maxLength={120}
+                disabled={submitting}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setTitle(next);
+                  if (!platformTouched && mode === 'rss' && (url.trim() || next.trim())) {
+                    setPlatform(detectFeedPlatform(url, next));
+                  }
+                }}
+              />
+              {mode !== 'ptt' && (
+                <select
+                  aria-label="Platform"
+                  value={platform}
+                  disabled={submitting}
+                  onChange={(e) => {
+                    setPlatform(e.target.value as FeedPlatform);
+                    setPlatformTouched(true);
+                  }}
+                >
+                  {FEED_PLATFORMS.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {mode !== 'advanced' && (
+                <select
+                  aria-label="Poll interval"
+                  value={intervalMinutes}
+                  disabled={submitting}
+                  onChange={(e) => setIntervalMinutes(Number(e.target.value))}
+                >
+                  {INTERVAL_OPTIONS.map((opt) => (
+                    <option key={opt.minutes} value={opt.minutes}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button type="submit" className="btn btn--primary" disabled={submitting}>
+                {submitting ? 'Adding…' : mode === 'advanced' ? 'Create bridge' : 'Add & sync'}
+              </button>
+            </div>
+            {error && <p className="feed-cfg__error">{error}</p>}
+          </form>
         </div>
-      </div>
+      )}
 
       {opmlCandidates && (
         <div className="feed-cfg__opml" role="region" aria-label="Import OPML feeds">
@@ -733,194 +960,6 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         </div>
       )}
 
-      <form className="feed-cfg__form" noValidate onSubmit={(e) => void handleAdd(e)}>
-        {mode === 'rss' && (
-          <input
-            type="text"
-            inputMode="url"
-            className="text-input"
-            aria-label="Feed URL"
-            placeholder="https://blog.example.com or https://your-rsshub/instagram/user/natgeo?format=json"
-            value={url}
-            disabled={submitting}
-            onChange={(e) => {
-              const next = e.target.value;
-              setUrl(next);
-              if (!platformTouched) {
-                setPlatform(next.trim() ? detectFeedPlatform(next, title) : 'rss');
-              }
-            }}
-          />
-        )}
-        {mode === 'ptt' && (
-          <div className="feed-cfg__ptt">
-            <div className="feed-cfg__ptt-presets" role="group" aria-label="Popular PTT boards">
-              {PTT_BOARD_PRESETS.map((preset) => {
-                const selected = pttBoard.trim().toLowerCase() === preset.board.toLowerCase();
-                return (
-                  <button
-                    key={preset.board}
-                    type="button"
-                    aria-pressed={selected}
-                    className={`feed-cfg__ptt-chip${selected ? ' is-active' : ''}`}
-                    disabled={submitting}
-                    onClick={() => {
-                      setPttBoard(preset.board);
-                      setError(null);
-                    }}
-                  >
-                    <strong>{preset.board}</strong>
-                    <span>{preset.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <div className="feed-cfg__row">
-              <input
-                type="text"
-                className="text-input"
-                aria-label="PTT board name"
-                placeholder="Board name or URL (e.g. Gossiping, Stock, Soft_Job)"
-                value={pttBoard}
-                maxLength={120}
-                disabled={submitting}
-                onChange={(e) => setPttBoard(e.target.value)}
-              />
-              <select
-                aria-label="Minimum push count"
-                value={pttMinPush}
-                disabled={submitting}
-                onChange={(e) => setPttMinPush(Number(e.target.value))}
-              >
-                {PTT_MIN_PUSH_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <label className="feed-cfg__ptt-check">
-              <input
-                type="checkbox"
-                checked={pttSkipAnn}
-                disabled={submitting}
-                onChange={(e) => setPttSkipAnn(e.target.checked)}
-              />
-              <span>Skip pinned [公告] announcements (zero-login; live 推文 included)</span>
-            </label>
-            <details className="feed-cfg__ptt-adv">
-              <summary>
-                Advanced board filters (tags, keywords, authors)
-                {(pttTags.length > 0 || pttKeywordsText.trim() || pttAuthorsText.trim()) && ' · active'}
-              </summary>
-              <div className="feed-cfg__ptt-adv-body">
-                <div className="feed-cfg__ptt-tags" role="group" aria-label="Filter by PTT title tags">
-                  {PTT_COMMON_TAGS.map((tag) => {
-                    const active = hasTagCI(pttTags, tag);
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        aria-pressed={active}
-                        className={`ptt-filter-chip${active ? ' is-active' : ''}`}
-                        disabled={submitting}
-                        onClick={() => toggleTagIn(setPttTags, tag)}
-                      >
-                        [{tag}]
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="feed-cfg__row">
-                  <input
-                    type="text"
-                    className="text-input"
-                    aria-label="PTT title keywords"
-                    placeholder="Title keywords (optional, e.g. 台積電, 特價, AI)"
-                    value={pttKeywordsText}
-                    disabled={submitting}
-                    onChange={(e) => setPttKeywordsText(e.target.value)}
-                  />
-                  <input
-                    type="text"
-                    className="text-input"
-                    aria-label="PTT author IDs"
-                    placeholder="Author IDs (optional, e.g. author1, author2)"
-                    value={pttAuthorsText}
-                    disabled={submitting}
-                    onChange={(e) => setPttAuthorsText(e.target.value)}
-                  />
-                </div>
-              </div>
-            </details>
-            <p className="prose-note">
-              Want zero-delay BBS streaming (for <code>[LIVE]</code> or instant Stock/Lifeismoney posts)? Create a{' '}
-              <strong>Push bridge token</strong> with platform <strong>PTT</strong> and run{' '}
-              <code>bridges/ptt_bbs_bridge.py --watch</code>.
-            </p>
-          </div>
-        )}
-        <div className="feed-cfg__row">
-          <input
-            type="text"
-            className="text-input"
-            aria-label="Feed label"
-            placeholder={
-              mode === 'ptt'
-                ? 'Label (optional, e.g. PTT 股板)'
-                : mode === 'rss'
-                  ? 'Label (optional, e.g. @natgeo)'
-                  : 'Bridge name (e.g. My IG Home Feed)'
-            }
-            value={title}
-            maxLength={120}
-            disabled={submitting}
-            onChange={(e) => {
-              const next = e.target.value;
-              setTitle(next);
-              if (!platformTouched && mode === 'rss' && (url.trim() || next.trim())) {
-                setPlatform(detectFeedPlatform(url, next));
-              }
-            }}
-          />
-          {mode !== 'ptt' && (
-            <select
-              aria-label="Platform"
-              value={platform}
-              disabled={submitting}
-              onChange={(e) => {
-                setPlatform(e.target.value as FeedPlatform);
-                setPlatformTouched(true);
-              }}
-            >
-              {FEED_PLATFORMS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-          )}
-          {mode !== 'push' && (
-            <select
-              aria-label="Poll interval"
-              value={intervalMinutes}
-              disabled={submitting}
-              onChange={(e) => setIntervalMinutes(Number(e.target.value))}
-            >
-              {INTERVAL_OPTIONS.map((opt) => (
-                <option key={opt.minutes} value={opt.minutes}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="submit" className="btn btn--primary" disabled={submitting}>
-            {submitting ? 'Adding…' : mode === 'push' ? 'Create bridge' : 'Add & sync'}
-          </button>
-        </div>
-        {error && <p className="feed-cfg__error">{error}</p>}
-      </form>
-
       {revealedToken && (
         <div className="feed-cfg__token" role="region" aria-label="Bridge token">
           <div className="feed-cfg__token-head">
@@ -965,212 +1004,225 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           <button type="button" className="btn" onClick={() => void loadFeeds()}>
             Retry
           </button>
+          {/* A failed list load shouldn't block adding a source: creating one doesn't depend on the list. */}
+          {!adding && (
+            <button type="button" className="btn" onClick={() => setAdding(true)}>
+              + Add feed source
+            </button>
+          )}
         </div>
-      ) : feeds.length === 0 ? (
-        <p className="prose-note">No feeds connected to this space yet.</p>
-      ) : (
-        <ul className="feed-cfg__list">
-          {feeds.map((feed) => {
-            const busy = busyById[feed.id];
-            const isConfirming = confirming?.feedId === feed.id ? confirming.kind : null;
-            const pttParsed = feed.kind === 'rss' && feed.url ? parsePttBoardUrl(feed.url) : null;
-            const pttFilterSummary = pttParsed ? formatPttFilterSummary(pttParsed) : '';
-            const isEditingPtt = editingPttFeedId === feed.id && pttParsed !== null;
-            return (
-              <li key={feed.id} className="feed-cfg__item">
-                <div className="feed-cfg__item-main">
-                  <div className="feed-cfg__item-top">
-                    <span className={`bubble__feed-badge bubble__feed-badge--${feed.platform}`}>
-                      {feedPlatformLabel(feed.platform)}
-                    </span>
-                    <strong className="feed-cfg__item-title">{feed.title}</strong>
-                    {feed.paused && <span className="feed-cfg__pill">Paused</span>}
-                  </div>
-                  {pttFilterSummary && <div className="feed-cfg__ptt-summary">{pttFilterSummary}</div>}
-                  {feed.url && <div className="feed-cfg__item-url">{feed.url}</div>}
-                  <div className="feed-cfg__item-meta">
-                    <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
-                    <span>·</span>
-                    <span>{formatRelativePoll(feed.lastPolledAt, nowTick)}</span>
-                    <span>·</span>
-                    <span>{feed.lastItemCount} imported</span>
-                  </div>
-                  {feed.lastError && <div className="feed-cfg__error">{feed.lastError}</div>}
-                  {isEditingPtt && (
-                    <div className="feed-cfg__ptt-edit">
-                      <div className="feed-cfg__row">
-                        <select
-                          aria-label="Edit minimum push count"
-                          value={editPttMinPush}
-                          disabled={!!busy}
-                          onChange={(e) => setEditPttMinPush(Number(e.target.value))}
-                        >
-                          {PTT_MIN_PUSH_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                          {!PTT_MIN_PUSH_OPTIONS.some((o) => o.value === editPttMinPush) && (
-                            <option value={editPttMinPush}>≥ {editPttMinPush} 推</option>
-                          )}
-                        </select>
-                        <label className="feed-cfg__ptt-check">
-                          <input
-                            type="checkbox"
-                            checked={editPttSkipAnn}
+      ) : feeds.length === 0 ? null : (
+        <>
+          <ul className="feed-cfg__list">
+            {feeds.map((feed) => {
+              const busy = busyById[feed.id];
+              const isConfirming = confirming?.feedId === feed.id ? confirming.kind : null;
+              const pttParsed = feed.kind === 'rss' && feed.url ? parsePttBoardUrl(feed.url) : null;
+              const pttFilterSummary = pttParsed ? formatPttFilterSummary(pttParsed) : '';
+              const isEditingPtt = editingPttFeedId === feed.id && pttParsed !== null;
+              return (
+                <li key={feed.id} className="feed-cfg__item">
+                  <div className="feed-cfg__item-main">
+                    <div className="feed-cfg__item-top">
+                      <span className={`bubble__feed-badge bubble__feed-badge--${feed.platform}`}>
+                        {feedPlatformLabel(feed.platform)}
+                      </span>
+                      <strong className="feed-cfg__item-title">{feed.title}</strong>
+                      {feed.paused && <span className="feed-cfg__pill">Paused</span>}
+                    </div>
+                    {pttFilterSummary && <div className="feed-cfg__ptt-summary">{pttFilterSummary}</div>}
+                    {feed.url && <div className="feed-cfg__item-url">{feed.url}</div>}
+                    <div className="feed-cfg__item-meta">
+                      <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
+                      <span>·</span>
+                      <span>{formatRelativePoll(feed.lastPolledAt, nowTick)}</span>
+                      <span>·</span>
+                      <span>{feed.lastItemCount} imported</span>
+                    </div>
+                    {feed.lastError && <div className="feed-cfg__error">{feed.lastError}</div>}
+                    {isEditingPtt && (
+                      <div className="feed-cfg__ptt-edit">
+                        <div className="feed-cfg__row">
+                          <select
+                            aria-label="Edit minimum push count"
+                            value={editPttMinPush}
                             disabled={!!busy}
-                            onChange={(e) => setEditPttSkipAnn(e.target.checked)}
-                          />
-                          <span>Skip [公告]</span>
-                        </label>
-                      </div>
-                      <div className="feed-cfg__ptt-tags" role="group" aria-label="Edit PTT title tags">
-                        {[
-                          ...PTT_COMMON_TAGS,
-                          ...editPttTags.filter((t) => !hasTagCI(PTT_COMMON_TAGS, t)),
-                        ].map((tag) => {
-                          const active = hasTagCI(editPttTags, tag);
-                          return (
-                            <button
-                              key={tag}
-                              type="button"
-                              aria-pressed={active}
-                              className={`ptt-filter-chip${active ? ' is-active' : ''}`}
+                            onChange={(e) => setEditPttMinPush(Number(e.target.value))}
+                          >
+                            {PTT_MIN_PUSH_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                            {!PTT_MIN_PUSH_OPTIONS.some((o) => o.value === editPttMinPush) && (
+                              <option value={editPttMinPush}>≥ {editPttMinPush} 推</option>
+                            )}
+                          </select>
+                          <label className="feed-cfg__ptt-check">
+                            <input
+                              type="checkbox"
+                              checked={editPttSkipAnn}
                               disabled={!!busy}
-                              onClick={() => toggleTagIn(setEditPttTags, tag)}
-                            >
-                              [{tag}]
-                            </button>
-                          );
-                        })}
+                              onChange={(e) => setEditPttSkipAnn(e.target.checked)}
+                            />
+                            <span>Skip [公告]</span>
+                          </label>
+                        </div>
+                        <div className="feed-cfg__ptt-tags" role="group" aria-label="Edit PTT title tags">
+                          {[
+                            ...PTT_COMMON_TAGS,
+                            ...editPttTags.filter((t) => !hasTagCI(PTT_COMMON_TAGS, t)),
+                          ].map((tag) => {
+                            const active = hasTagCI(editPttTags, tag);
+                            return (
+                              <button
+                                key={tag}
+                                type="button"
+                                aria-pressed={active}
+                                className={`ptt-filter-chip${active ? ' is-active' : ''}`}
+                                disabled={!!busy}
+                                onClick={() => toggleTagIn(setEditPttTags, tag)}
+                              >
+                                [{tag}]
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="feed-cfg__row">
+                          <input
+                            type="text"
+                            className="text-input"
+                            aria-label="Edit PTT keywords"
+                            placeholder="Keywords (comma-separated)"
+                            value={editPttKeywords}
+                            disabled={!!busy}
+                            onChange={(e) => setEditPttKeywords(e.target.value)}
+                          />
+                          <input
+                            type="text"
+                            className="text-input"
+                            aria-label="Edit PTT authors"
+                            placeholder="Author IDs (comma-separated)"
+                            value={editPttAuthors}
+                            disabled={!!busy}
+                            onChange={(e) => setEditPttAuthors(e.target.value)}
+                          />
+                        </div>
+                        <div className="feed-cfg__row">
+                          <button
+                            type="button"
+                            className="btn btn--primary"
+                            disabled={!!busy}
+                            onClick={() => void handleSavePttFilters(feed)}
+                          >
+                            {busy === 'edit' ? 'Saving…' : 'Save filters'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--quiet"
+                            disabled={!!busy}
+                            onClick={() => setEditingPttFeedId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                      <div className="feed-cfg__row">
-                        <input
-                          type="text"
-                          className="text-input"
-                          aria-label="Edit PTT keywords"
-                          placeholder="Keywords (comma-separated)"
-                          value={editPttKeywords}
+                    )}
+                  </div>
+                  <div className="feed-cfg__item-actions">
+                    {isConfirming === 'remove' ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn--danger"
                           disabled={!!busy}
-                          onChange={(e) => setEditPttKeywords(e.target.value)}
-                        />
-                        <input
-                          type="text"
-                          className="text-input"
-                          aria-label="Edit PTT authors"
-                          placeholder="Author IDs (comma-separated)"
-                          value={editPttAuthors}
-                          disabled={!!busy}
-                          onChange={(e) => setEditPttAuthors(e.target.value)}
-                        />
-                      </div>
-                      <div className="feed-cfg__row">
+                          onClick={() => void handleRemove(feed)}
+                        >
+                          {busy === 'remove' ? 'Removing…' : 'Confirm remove'}
+                        </button>
+                        <button type="button" className="btn btn--quiet" disabled={!!busy} onClick={() => setConfirming(null)}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : isConfirming === 'rotate' ? (
+                      <>
                         <button
                           type="button"
                           className="btn btn--primary"
                           disabled={!!busy}
-                          onClick={() => void handleSavePttFilters(feed)}
+                          onClick={() => void handleRotate(feed)}
                         >
-                          {busy === 'edit' ? 'Saving…' : 'Save filters'}
+                          {busy === 'rotate' ? 'Rotating…' : 'Replace old token'}
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn--quiet"
-                          disabled={!!busy}
-                          onClick={() => setEditingPttFeedId(null)}
-                        >
+                        <button type="button" className="btn btn--quiet" disabled={!!busy} onClick={() => setConfirming(null)}>
                           Cancel
                         </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div className="feed-cfg__item-actions">
-                  {isConfirming === 'remove' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn--danger"
-                        disabled={!!busy}
-                        onClick={() => void handleRemove(feed)}
-                      >
-                        {busy === 'remove' ? 'Removing…' : 'Confirm remove'}
-                      </button>
-                      <button type="button" className="btn btn--quiet" disabled={!!busy} onClick={() => setConfirming(null)}>
-                        Cancel
-                      </button>
-                    </>
-                  ) : isConfirming === 'rotate' ? (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn--primary"
-                        disabled={!!busy}
-                        onClick={() => void handleRotate(feed)}
-                      >
-                        {busy === 'rotate' ? 'Rotating…' : 'Replace old token'}
-                      </button>
-                      <button type="button" className="btn btn--quiet" disabled={!!busy} onClick={() => setConfirming(null)}>
-                        Cancel
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      {feed.kind === 'rss' ? (
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!!busy || feed.paused}
-                          title={feed.paused ? 'Resume feed to sync' : 'Sync feed now'}
-                          onClick={() => void handleSync(feed)}
-                        >
-                          <Icon name="sync" size={14} />
-                          <span>{busy === 'sync' ? 'Syncing…' : 'Sync'}</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn"
-                          disabled={!!busy}
-                          onClick={() => setConfirming({ feedId: feed.id, kind: 'rotate' })}
-                        >
-                          Rotate token
-                        </button>
-                      )}
-                      {pttParsed && (
+                      </>
+                    ) : (
+                      <>
+                        {feed.kind === 'rss' ? (
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!!busy || feed.paused}
+                            title={feed.paused ? 'Resume feed to sync' : 'Sync feed now'}
+                            onClick={() => void handleSync(feed)}
+                          >
+                            <Icon name="sync" size={14} />
+                            <span>{busy === 'sync' ? 'Syncing…' : 'Sync'}</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!!busy}
+                            onClick={() => setConfirming({ feedId: feed.id, kind: 'rotate' })}
+                          >
+                            Rotate token
+                          </button>
+                        )}
+                        {pttParsed && (
+                          <button
+                            type="button"
+                            className="btn btn--quiet"
+                            aria-expanded={isEditingPtt}
+                            disabled={!!busy}
+                            onClick={() => (isEditingPtt ? setEditingPttFeedId(null) : startEditingPttFeed(feed))}
+                          >
+                            Filters
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn--quiet"
-                          aria-expanded={isEditingPtt}
                           disabled={!!busy}
-                          onClick={() => (isEditingPtt ? setEditingPttFeedId(null) : startEditingPttFeed(feed))}
+                          onClick={() => void handleTogglePause(feed)}
                         >
-                          Filters
+                          {feed.paused ? 'Resume' : 'Pause'}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className="btn btn--quiet"
-                        disabled={!!busy}
-                        onClick={() => void handleTogglePause(feed)}
-                      >
-                        {feed.paused ? 'Resume' : 'Pause'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn--quiet"
-                        disabled={!!busy}
-                        onClick={() => setConfirming({ feedId: feed.id, kind: 'remove' })}
-                      >
-                        Remove
-                      </button>
-                    </>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          disabled={!!busy}
+                          onClick={() => setConfirming({ feedId: feed.id, kind: 'remove' })}
+                        >
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          {!adding && (
+            <div className="button-row vault-gap">
+              <button type="button" className="btn" onClick={() => setAdding(true)}>
+                + Add feed source
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {(feeds.length > 0 || currentFeedSettings) && (
@@ -1198,19 +1250,17 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           </label>
           <p className="prose-note">Pinned, commented, reminded, tagged, todo, and Drive-saved posts are always kept.</p>
 
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={calmMode}
-              onChange={(e) =>
-                updateFeedPrefs(
-                  { calmMode: e.target.checked || undefined },
-                  e.target.checked ? 'Calm mode on (unread badges hidden)' : 'Calm mode off',
-                )
-              }
-            />
-            <span>Calm mode (hide unread counts and unread dividers on this space)</span>
-          </label>
+          <SettingToggle
+            label="Calm mode"
+            note="Hide unread counts and unread dividers on this space"
+            checked={calmMode}
+            onChange={(on) =>
+              updateFeedPrefs(
+                { calmMode: on || undefined },
+                on ? 'Calm mode on (unread badges hidden)' : 'Calm mode off',
+              )
+            }
+          />
 
           <form
             className="feed-cfg__mutes"

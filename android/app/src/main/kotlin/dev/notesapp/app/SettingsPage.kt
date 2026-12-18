@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
@@ -138,7 +139,7 @@ fun SettingsPage(
         if (!tab) TopBar("Settings", openDrawer, filters = false, eye = false)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             model.account?.let { account -> AccountSwitcher(account) }
-            FormSection {
+            FormSection("Workspace") {
                 OpenRow("Account and sync", Icons.Outlined.Settings, "Profile photo, sync now, storage, sign out") { route = SettingsRoute.Account }
                 FormDivider()
                 OpenRow("Features", Icons.Outlined.Tune, "Choose which specialized tools to show — boards, timeline, meeting tools, templates, locks") { route = SettingsRoute.Features }
@@ -146,7 +147,8 @@ fun SettingsPage(
                 OpenRow("Spaces and folders", Icons.Outlined.Layers, "Who can see a note, locks, people; the folder tabs and their order") { model.page = Page.Vaults }
                 FormDivider()
                 OpenRow("Tags", Icons.AutoMirrored.Outlined.Label, "Groups, colors and pinned tags") { model.page = Page.Tags }
-                FormDivider()
+            }
+            FormSection("Experience") {
                 OpenRow("Notifications", Icons.Outlined.Notifications, "Reminders on this device, and each shared space") { route = SettingsRoute.Notifications }
                 FormDivider()
                 OpenRow("Appearance", Icons.Outlined.Image, "Theme, text size, previews, calendar") { route = SettingsRoute.Appearance }
@@ -154,7 +156,8 @@ fun SettingsPage(
                 OpenRow("Writing", Icons.Outlined.Edit, "Copy as, paste as, location") { route = SettingsRoute.Writing }
                 FormDivider()
                 OpenRow("Stickers", Icons.Outlined.Mood, "Favorite stickers, sticker maker, Telegram stickers") { route = SettingsRoute.Stickers }
-                FormDivider()
+            }
+            FormSection("Trust & data") {
                 OpenRow("Privacy and security", Icons.Outlined.Lock, "Online & read status, locks, hidden spaces, AI apps") { route = SettingsRoute.Privacy }
                 FormDivider()
                 OpenRow("Your data", Icons.Outlined.Archive, "Backup, restore, export, import, Google Drive") { route = SettingsRoute.Data }
@@ -781,37 +784,19 @@ private fun SettingsWritingPage(back: () -> Unit) {
 }
 
 @Composable
+private fun SettingsHistoryPage(back: () -> Unit) {
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("Settings history", null, filters = false, eye = false, back = back)
+        SettingsHistoryView(null, Modifier.weight(1f))
+    }
+}
+
+@Composable
 private fun SettingsPrivacyPage(back: () -> Unit) {
     val model = LocalModel.current
-    val context = LocalContext.current
-    var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
-    var counts7d by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var expandedAppId by remember { mutableStateOf<String?>(null) }
-    var defaultAiAccess by remember { mutableStateOf<String?>(null) }
-    var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
-    var savingAiDefault by remember { mutableStateOf(false) }
-    var aiVaultFilter by remember { mutableStateOf("") }
-    var filteringAiVaults by remember { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
     var openHidden by remember { mutableStateOf(false) }
+    var openAiApps by remember { mutableStateOf(false) }
     var openSettingsHistory by remember { mutableStateOf(false) }
-
-    LaunchedEffect(reload) {
-        if (!model.isFeatureEnabled(FeatureFlags.AI_MCP)) return@LaunchedEffect
-        model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
-            if (defaultAiAccess == null) defaultAiAccess = stored
-        }
-        runCatching {
-            val info = model.api.aiAppsInfo()
-            apps = info.apps
-            defaultAiAccess = info.default_access ?: "write"
-            settingsAllowed = info.settings == true
-            model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
-            if (info.apps.isNotEmpty()) {
-                runCatching { model.api.aiActivity(limit = 0) }.onSuccess { counts7d = it.counts_7d }
-            }
-        }
-    }
 
     if (openHidden) {
         val close = { openHidden = false }
@@ -820,13 +805,17 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
         return
     }
 
+    if (openAiApps) {
+        val close = { openAiApps = false }
+        BackHandler(onBack = close)
+        SettingsAiAppsPage(back = close)
+        return
+    }
+
     if (openSettingsHistory) {
         val close = { openSettingsHistory = false }
         BackHandler(onBack = close)
-        Column(Modifier.fillMaxSize().background(Theme.bg)) {
-            TopBar("Settings history", null, filters = false, eye = false, back = close)
-            SettingsHistoryView(null, Modifier.weight(1f))
-        }
+        SettingsHistoryPage(back = close)
         return
     }
 
@@ -863,10 +852,68 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                     OpenRow("Open a hidden space", Icons.Outlined.Lock) { openHidden = true }
                 }
             }
-            if (model.isFeatureEnabled(FeatureFlags.AI_MCP)) FormSection("AI apps", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
+            if (model.isFeatureEnabled(FeatureFlags.AI_MCP)) {
+                // Separate heading so "AI apps" uniquely names the clickable row without repeating it above.
+                FormSection("AI connections", "Claude and other AI apps can read and edit spaces you open to them.") {
+                    OpenRow("AI apps", Icons.Outlined.AutoAwesome, "Connector address, space access, active sessions") { openAiApps = true }
+                }
+            }
+            FormSection("Settings history", "What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.") {
+                OpenRow("See settings history", Icons.Outlined.History) { openSettingsHistory = true }
+            }
+        }
+    }
+}
+
+/** Dedicated AI apps sub-page: connector address, default & per-space AI access, temporary sessions, and connected app activity. */
+@Composable
+private fun SettingsAiAppsPage(back: () -> Unit) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    var apps by remember { mutableStateOf<List<ConnectedApp>?>(null) }
+    var counts7d by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var expandedAppId by remember { mutableStateOf<String?>(null) }
+    var defaultAiAccess by remember { mutableStateOf<String?>(null) }
+    var settingsAllowed by remember { mutableStateOf<Boolean?>(null) }
+    var savingAiDefault by remember { mutableStateOf(false) }
+    var aiVaultFilter by remember { mutableStateOf("") }
+    var filteringAiVaults by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
+    var openHistory by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reload) {
+        if (!model.isFeatureEnabled(FeatureFlags.AI_MCP)) return@LaunchedEffect
+        model.repo.metaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY)?.let { stored ->
+            if (defaultAiAccess == null) defaultAiAccess = stored
+        }
+        runCatching {
+            val info = model.api.aiAppsInfo()
+            apps = info.apps
+            defaultAiAccess = info.default_access ?: "write"
+            settingsAllowed = info.settings == true
+            model.repo.setMetaString(dev.notesapp.core.VaultOps.DEFAULT_AI_KEY, defaultAiAccess)
+            if (info.apps.isNotEmpty()) {
+                runCatching { model.api.aiActivity(limit = 0) }.onSuccess { counts7d = it.counts_7d }
+            }
+        }
+    }
+
+    if (openHistory) {
+        val close = { openHistory = false }
+        BackHandler(onBack = close)
+        SettingsHistoryPage(back = close)
+        return
+    }
+
+    Column(Modifier.fillMaxSize().background(Theme.bg)) {
+        TopBar("AI apps", null, filters = false, eye = false, back = back)
+        FormScrollColumn(bottomPadding = 32.dp) {
+            FormSection("Connector", "Claude and other AI apps can read and edit spaces you open to them. In the app, add a custom connector with this address.") {
                 FormRow("Connector address")
                 SelectionContainer { Text(model.api.mcpUrl, Modifier.padding(horizontal = 16.dp), fontFamily = Theme.mono, fontSize = 13.sp, color = Theme.text) }
                 FormButton("Copy address") { copyToClipboard(context, model.api.mcpUrl, "Connector address"); model.say("Copied") }
+            }
+            FormSection("Space access") {
                 val aiLabels = mapOf("off" to "Off", "read" to "Read", "write" to "Read and write")
                 val ownedOpen = model.vaults.filter { it.isOwner && !it.isPrivate }
                 val ownedConfigurable = model.vaults.filter { it.isOwner && !it.isEncrypted && (!it.isPrivate || it.id !in model.lockedVaults) }
@@ -970,6 +1017,8 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                 if (encryptedCount > 0) FormText("$encryptedCount ${if (encryptedCount == 1) "encrypted space is" else "encrypted spaces are"} always off.")
                 val sharedOpen = model.vaults.filter { !it.isOwner && !it.isPrivate && !it.isWithheld && it.ai_access != "off" }
                 if (sharedOpen.isNotEmpty()) FormText("Shared spaces open to AI (read only): " + sharedOpen.joinToString(", ") { it.name } + ".")
+            }
+            FormSection("Connected apps") {
                 for (app in apps.orEmpty()) {
                     val count7d = counts7d[app.name] ?: 0
                     val lastUsed = app.last_used_at?.let { "Last used " + formatMillis(it) } ?: "Not used yet"
@@ -987,14 +1036,11 @@ private fun SettingsPrivacyPage(back: () -> Unit) {
                         AiActivityFeed(
                             appName = app.name,
                             onCounts = { counts7d = it },
-                            onOpenSettingsHistory = { openSettingsHistory = true },
+                            onOpenSettingsHistory = { openHistory = true },
                         )
                     }
                 }
                 if (apps?.isEmpty() == true) FormText("No AI app is connected.")
-            }
-            FormSection("Settings history", "What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.") {
-                OpenRow("See settings history", Icons.Outlined.History) { openSettingsHistory = true }
             }
         }
     }

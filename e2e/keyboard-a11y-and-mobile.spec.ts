@@ -88,7 +88,8 @@ test('compound: keyboard-only modal focus traps & nested Escape stack + 375px mo
     }
 
     // Open ShareDialog nested over EntrySheet.
-    await sheet.getByRole('button', { name: 'Share' }).click();
+    await sheet.getByRole('button', { name: 'More options' }).click();
+    await sheet.getByRole('menuitem', { name: 'Share' }).click();
     const shareDialog = page.getByRole('dialog', { name: /Share/i });
     await expect(shareDialog).toBeVisible();
     await expect(shareDialog).toHaveAttribute('aria-modal', 'true');

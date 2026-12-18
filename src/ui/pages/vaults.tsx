@@ -37,6 +37,7 @@ import { SyncOffline } from '../../sync/engine';
 import { deleteVault, type VaultChanges } from '../../sync/http';
 import { fileAttachments, photoIds } from '../../domain/content';
 import { Page, Section } from '../components';
+import { SettingToggle } from '../DisplaySection';
 import { NotHere } from '../NotHere';
 import { Icon } from '../Icon';
 import { KeyCode } from '../KeyCode';
@@ -622,19 +623,16 @@ function VaultSettings({ vault }: { vault: Vault }) {
       )}
       {isPrivate && !encrypted && owner && (
         <div className="encrypt-choice vault-gap">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={!!vault.members_need_pin}
-              onChange={(e) => void change({ members_need_pin: e.target.checked }, e.target.checked ? 'Everyone needs a PIN of their own now' : 'A PIN is up to each person now')}
-            />
-            <span>Everyone in it needs a PIN of their own to see it</span>
-          </label>
-          <p className="prose-note">
-            {vault.members_need_pin
-              ? 'Until someone sets one, the server sends them nothing in this space.'
-              : 'Your PIN locks it only for you. With this on, anyone you share it with sees nothing in it until they lock it with a PIN of their own.'}
-          </p>
+          <SettingToggle
+            label="Everyone in it needs a PIN of their own to see it"
+            note={
+              vault.members_need_pin
+                ? 'Until someone sets one, the server sends them nothing in this space.'
+                : 'Your PIN locks it only for you. With this on, anyone you share it with sees nothing in it until they lock it with a PIN of their own.'
+            }
+            checked={!!vault.members_need_pin}
+            onChange={(on) => void change({ members_need_pin: on }, on ? 'Everyone needs a PIN of their own now' : 'A PIN is up to each person now')}
+          />
         </div>
       )}
       {busy && <p className="prose-note vault-gap" role="status">{busy}</p>}
@@ -649,43 +647,37 @@ function VaultSettings({ vault }: { vault: Vault }) {
         </div>
       )}
       {!encrypted && owner && (
-        <div className="vault-options vault-gap">
-          <label className="check-row">
-            <input
-              type="checkbox"
-              checked={vault.cloud_translate !== false}
-              onChange={(e) =>
-                void change(
-                  { cloud_translate: e.target.checked },
-                  e.target.checked ? 'Cloud translation turned on' : 'Cloud translation turned off (on-device only)',
-                )
-              }
-            />
-            <span>{CLOUD_TRANSLATE_LABEL}</span>
-          </label>
-          <p className="prose-note">
-            {vault.cloud_translate !== false
-              ? 'The server translates this space’s text and keeps the translations on the server. Turn off to translate on this device only.'
-              : 'Off for this space. Only on-device translation is used, and translations kept on the server are deleted.'}
-          </p>
-          <label className="check-row vault-gap">
-            <input
-              type="checkbox"
-              checked={vault.photo_ocr !== false}
-              onChange={(e) =>
-                void change(
-                  { photo_ocr: e.target.checked },
-                  e.target.checked ? 'Photo search & OCR turned on' : 'Photo search & OCR turned off',
-                )
-              }
-            />
-            <span>{PHOTO_OCR_LABEL}</span>
-          </label>
-          <p className="prose-note">
-            {vault.photo_ocr !== false
-              ? 'The server reads photos in this space for text and objects so you can search them when unlocked.'
-              : 'Off for this space. Photos here aren’t sent to be read, and what was read in them is deleted from the server.'}
-          </p>
+        <div className="setting-toggles vault-gap">
+          <SettingToggle
+            label={CLOUD_TRANSLATE_LABEL}
+            note={
+              vault.cloud_translate !== false
+                ? 'The server translates this space’s text and keeps the translations on the server. Turn off to translate on this device only.'
+                : 'Off for this space. Only on-device translation is used, and translations kept on the server are deleted.'
+            }
+            checked={vault.cloud_translate !== false}
+            onChange={(on) =>
+              void change(
+                { cloud_translate: on },
+                on ? 'Cloud translation turned on' : 'Cloud translation turned off (on-device only)',
+              )
+            }
+          />
+          <SettingToggle
+            label={PHOTO_OCR_LABEL}
+            note={
+              vault.photo_ocr !== false
+                ? 'The server reads photos in this space for text and objects so you can search them when unlocked.'
+                : 'Off for this space. Photos here aren’t sent to be read, and what was read in them is deleted from the server.'
+            }
+            checked={vault.photo_ocr !== false}
+            onChange={(on) =>
+              void change(
+                { photo_ocr: on },
+                on ? 'Photo search & OCR turned on' : 'Photo search & OCR turned off',
+              )
+            }
+          />
         </div>
       )}
 
@@ -697,10 +689,11 @@ function VaultSettings({ vault }: { vault: Vault }) {
 
       {isPrivate && (
         <div className="vault-options">
-          <label className="check-row">
-            <input type="checkbox" checked={vault.hidden} onChange={(e) => void change({ hidden: e.target.checked }, e.target.checked ? 'Space hidden until unlocked' : 'Space shown in the list')} />
-            <span>Hide this space until it is unlocked</span>
-          </label>
+          <SettingToggle
+            label="Hide this space until it is unlocked"
+            checked={vault.hidden}
+            onChange={(on) => void change({ hidden: on }, on ? 'Space hidden until unlocked' : 'Space shown in the list')}
+          />
           <ul className="privacy-tier__list privacy-tier__list--lose">
             {HIDDEN_LOSES.map((item) => (
               <li key={item}>{item}</li>
@@ -779,10 +772,12 @@ function VaultSettings({ vault }: { vault: Vault }) {
           </div>
           )}
           {canUseFingerprint && (
-            <label className="check-row">
-              <input type="checkbox" checked={fingerprintOn} onChange={(e) => void toggleFingerprint(e.target.checked)} />
-              <span>Unlock with fingerprint on this device. Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled.</span>
-            </label>
+            <SettingToggle
+              label="Unlock with fingerprint on this device"
+              note="Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled."
+              checked={fingerprintOn}
+              onChange={(on) => void toggleFingerprint(on)}
+            />
           )}
           {!owner && encrypted ? (
             <p className="prose-note">Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.</p>
@@ -1085,22 +1080,16 @@ function RoomFields({ vault }: { vault: Vault }) {
         </div>
       )}
       <div className="vault-options vault-gap">
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={!!chat.onlyAdminsPost}
-            onChange={(e) => updateChat({ onlyAdminsPost: e.target.checked }, e.target.checked ? 'Broadcast mode on (only admins can post)' : 'Everyone who can edit can post again')}
-          />
-          <span>Only admins can post</span>
-        </label>
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={!!chat.onlyAdminsPin}
-            onChange={(e) => updateChat({ onlyAdminsPin: e.target.checked }, e.target.checked ? 'Only admins can pin messages' : 'Anyone who can edit can pin messages')}
-          />
-          <span>Only admins can pin messages</span>
-        </label>
+        <SettingToggle
+          label="Only admins can post"
+          checked={!!chat.onlyAdminsPost}
+          onChange={(on) => updateChat({ onlyAdminsPost: on }, on ? 'Broadcast mode on (only admins can post)' : 'Everyone who can edit can post again')}
+        />
+        <SettingToggle
+          label="Only admins can pin messages"
+          checked={!!chat.onlyAdminsPin}
+          onChange={(on) => updateChat({ onlyAdminsPin: on }, on ? 'Only admins can pin messages' : 'Anyone who can edit can pin messages')}
+        />
         <label className="field-row">
           <span className="field-row__label">Slow mode (non-admins)</span>
           <select
@@ -1516,12 +1505,13 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
             {asking.files ? ' Photos and files of entries moved to other spaces stay with them.' : ''}
           </p>
           {asking.files > 0 && (
-            <label className="check-row">
-              <input type="checkbox" checked={fromDrive} onChange={(e) => setFromDrive(e.target.checked)} />
-              <span>Also delete its {plural(asking.files, 'photo or file', 'photos and files')} from your Google Drive</span>
-            </label>
+            <SettingToggle
+              label={`Also delete its ${plural(asking.files, 'photo or file', 'photos and files')} from your Google Drive`}
+              note={!fromDrive ? 'They stay in the app’s folder in your Google Drive, where you can delete them yourself.' : undefined}
+              checked={fromDrive}
+              onChange={setFromDrive}
+            />
           )}
-          {asking.files > 0 && !fromDrive && <p className="prose-note">They stay in the app’s folder in your Google Drive, where you can delete them yourself.</p>}
           <div className="button-row">
             {/* Focused first, so Enter doesn't delete by mistake. */}
             <button type="button" className="btn" disabled={busy} autoFocus onClick={() => setAsking(null)}>

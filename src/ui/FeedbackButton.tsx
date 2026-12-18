@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { reportHere } from './reportHere';
+import { SettingToggle } from './DisplaySection';
 import { Icon } from './Icon';
 import { currentVisualViewport } from './useVisualViewport';
 
@@ -67,10 +68,13 @@ const usePlace = () => useSyncExternalStore(subscribeFeedbackPlace, getPlace);
 export function FeedbackButtonSetting() {
   const { off } = usePlace();
   return (
-    <label className="check-row vault-gap">
-      <input type="checkbox" checked={!off} onChange={(e) => setPlace({ ...place, off: !e.target.checked })} />
-      <span>Show the feedback button on every screen</span>
-    </label>
+    <div className="setting-toggles vault-gap">
+      <SettingToggle
+        label="Show the feedback button on every screen"
+        checked={!off}
+        onChange={(on) => setPlace({ ...place, off: !on })}
+      />
+    </div>
   );
 }
 

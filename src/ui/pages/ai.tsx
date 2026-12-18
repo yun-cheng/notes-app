@@ -119,7 +119,7 @@ export function ConnectPage() {
                 </ul>
                 <p className="prose-note">
                   You can set a default for all open spaces or change individual spaces any time in{' '}
-                  <Link to="/settings/privacy">Settings, Privacy and security</Link>. Screen-Locked spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
+                  <Link to="/settings/ai">Settings, AI apps</Link>. Screen-Locked spaces default to off, and end-to-end encrypted spaces are never visible to AI. Every
                   change it makes is kept in history, marked as made by {client.name}, and can be undone.
                 </p>
               </>
@@ -272,7 +272,7 @@ export function AiAppsSection() {
           {mcpUrl()}
         </code>
         <button type="button" className="btn" aria-label="Copy connector address" onClick={() => void copy()}>
-          Copy
+          Copy address
         </button>
       </div>
 

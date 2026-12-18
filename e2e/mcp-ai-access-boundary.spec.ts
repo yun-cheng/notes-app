@@ -226,6 +226,7 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
     expect(resourcesText).not.toContain(secretVaultName);
 
     await page.goto('/settings/privacy');
+    await page.getByRole('link', { name: /^AI apps/ }).click();
     const appRow = page.locator('.row', { hasText: clientName });
     await expect(appRow).toBeVisible({ timeout: 15_000 });
     await appRow.getByRole('button', { name: 'Activity' }).click();

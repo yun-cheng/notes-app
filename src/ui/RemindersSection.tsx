@@ -152,17 +152,17 @@ export function RemindersSection() {
           <div className="field-row">
             <span className="field-row__label">This browser</span>
             {subscription ? (
-              <button type="button" className="btn" disabled={busy} onClick={() => void turnOff()}>
-                Turn off
-              </button>
+              <div className="button-row">
+                <button type="button" className="btn" disabled={busy} onClick={() => void turnOff()}>
+                  Turn off
+                </button>
+                <button type="button" className="btn btn--quiet" onClick={() => void test()}>
+                  Send a test
+                </button>
+              </div>
             ) : (
               <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void turnOn()}>
                 Turn on reminders
-              </button>
-            )}
-            {subscription && (
-              <button type="button" className="btn btn--quiet" onClick={() => void test()}>
-                Send a test
               </button>
             )}
           </div>

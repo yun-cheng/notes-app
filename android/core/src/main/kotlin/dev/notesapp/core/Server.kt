@@ -1199,6 +1199,9 @@ class ServerApi(
         skipAnnouncements: Boolean = true,
         title: String? = null,
         intervalMinutes: Int = 30,
+        titleTags: List<String> = emptyList(),
+        keywords: List<String> = emptyList(),
+        authors: List<String> = emptyList(),
     ): CreateSpaceFeedResponse {
         val fields = mutableMapOf<String, JsonElement>(
             "kind" to j("rss"),
@@ -1207,6 +1210,39 @@ class ServerApi(
             "minPush" to j(minPush),
             "skipAnnouncements" to j(skipAnnouncements),
             "intervalMinutes" to j(intervalMinutes),
+        )
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
+        if (titleTags.isNotEmpty()) fields["titleTags"] = JsonArray(titleTags.map { j(it) })
+        if (keywords.isNotEmpty()) fields["keywords"] = JsonArray(keywords.map { j(it) })
+        if (authors.isNotEmpty()) fields["authors"] = JsonArray(authors.map { j(it) })
+        return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))
+    }
+
+    suspend fun createRssFeed(
+        vaultId: String,
+        url: String,
+        platform: String? = null,
+        title: String? = null,
+        intervalMinutes: Int = 30,
+    ): CreateSpaceFeedResponse {
+        val fields = mutableMapOf<String, JsonElement>(
+            "kind" to j("rss"),
+            "url" to j(url),
+            "intervalMinutes" to j(intervalMinutes),
+        )
+        platform?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["platform"] = j(it) }
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
+        return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))
+    }
+
+    suspend fun createPushBridge(
+        vaultId: String,
+        platform: String,
+        title: String? = null,
+    ): CreateSpaceFeedResponse {
+        val fields = mutableMapOf<String, JsonElement>(
+            "kind" to j("push"),
+            "platform" to j(platform),
         )
         title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
         return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))

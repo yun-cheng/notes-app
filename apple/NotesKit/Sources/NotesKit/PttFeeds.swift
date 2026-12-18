@@ -13,6 +13,36 @@ public struct PttBoardPreset: Sendable, Hashable, Identifiable {
     }
 }
 
+public struct FeedSourcePreset: Sendable, Hashable, Identifiable {
+    public let id: String
+    public let mode: String
+    public let platform: String
+    public let name: String
+    public let subtitle: String
+    public let badge: String
+    public let defaultSpaceName: String
+
+    public init(id: String, mode: String, platform: String, name: String, subtitle: String, badge: String, defaultSpaceName: String) {
+        self.id = id
+        self.mode = mode
+        self.platform = platform
+        self.name = name
+        self.subtitle = subtitle
+        self.badge = badge
+        self.defaultSpaceName = defaultSpaceName
+    }
+}
+
+public struct PttCommentMedia: Sendable, Hashable {
+    public let images: [URL]
+    public let youtubeURLs: [URL]
+
+    public init(images: [URL], youtubeURLs: [URL]) {
+        self.images = images
+        self.youtubeURLs = youtubeURLs
+    }
+}
+
 public enum PttPushTone: String, Sendable {
     case boom, hot, warm, boo, neutral
 }
@@ -40,6 +70,134 @@ public enum PttFeeds {
         (50, "≥ 50 推"),
         (100, "爆 (100+ 推)"),
     ]
+
+    public static let commonTags: [String] = ["情報", "新聞", "討論", "標的", "心得", "問卦", "請益", "爆卦", "LIVE", "正妹"]
+
+    public static let feedSourceCatalog: [FeedSourcePreset] = [
+        FeedSourcePreset(id: "ptt", mode: "ptt", platform: "ptt", name: "PTT 批踢踢", subtitle: "Taiwan BBS boards with live 推文", badge: "Zero-login", defaultSpaceName: "PTT"),
+        FeedSourcePreset(id: "rss", mode: "rss", platform: "rss", name: "RSS / Website", subtitle: "Blogs, Substacks, news, or RSSHub", badge: "Auto-discover", defaultSpaceName: "News"),
+        FeedSourcePreset(id: "youtube", mode: "rss", platform: "youtube", name: "YouTube", subtitle: "Channel page or Atom feed", badge: "Zero-login", defaultSpaceName: "YouTube"),
+        FeedSourcePreset(id: "reddit", mode: "reddit", platform: "reddit", name: "Reddit", subtitle: "Public subreddit RSS feed", badge: "Zero-login", defaultSpaceName: "Reddit"),
+        FeedSourcePreset(id: "ptt-live", mode: "push", platform: "ptt", name: "PTT 即時 BBS", subtitle: "Zero-lag PyPtt bridge with your PTT account", badge: "Real-time", defaultSpaceName: "PTT Live"),
+        FeedSourcePreset(id: "instagram", mode: "push", platform: "instagram", name: "Instagram", subtitle: "Browser extension or instagrapi bridge", badge: "Push bridge", defaultSpaceName: "Instagram"),
+        FeedSourcePreset(id: "threads", mode: "push", platform: "threads", name: "Threads", subtitle: "Browser extension push bridge", badge: "Push bridge", defaultSpaceName: "Threads"),
+        FeedSourcePreset(id: "x", mode: "push", platform: "x", name: "X (Twitter)", subtitle: "Browser extension or twikit bridge", badge: "Push bridge", defaultSpaceName: "X"),
+        FeedSourcePreset(id: "facebook", mode: "push", platform: "facebook", name: "Facebook", subtitle: "Browser extension push bridge", badge: "Push bridge", defaultSpaceName: "Facebook"),
+    ]
+
+    private static let redditHosts: Set<String> = [
+        "reddit.com",
+        "www.reddit.com",
+        "old.reddit.com",
+        "new.reddit.com",
+        "sh.reddit.com",
+        "m.reddit.com",
+    ]
+
+    private static let youtubeHosts: Set<String> = [
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "youtu.be",
+    ]
+
+    private static func hasURIScheme(_ s: String) -> Bool {
+        guard let colon = s.firstIndex(of: ":"), colon > s.startIndex else { return false }
+        let prefix = s[..<colon]
+        guard let first = prefix.unicodeScalars.first,
+              (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A) else {
+            return false
+        }
+        return prefix.unicodeScalars.allSatisfy { sc in
+            isAsciiAlphaNum(sc) || sc == "+" || sc == "." || sc == "-"
+        }
+    }
+
+    private static func isYouTubeHandle(_ s: String) -> Bool {
+        guard s.hasPrefix("@"), (3...41).contains(s.count) else { return false }
+        return s.dropFirst().unicodeScalars.allSatisfy { sc in
+            isAsciiAlphaNum(sc) || sc == "." || sc == "_" || sc == "-"
+        }
+    }
+
+    private static func isValidSubreddit(_ s: String) -> Bool {
+        guard (2...30).contains(s.count), let first = s.unicodeScalars.first, isAsciiAlphaNum(first) else { return false }
+        return s.unicodeScalars.allSatisfy { isAsciiAlphaNum($0) || $0 == "_" }
+    }
+
+    public static func normalizeRedditSubreddit(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var bare = trimmed
+        let lower = bare.lowercased()
+        if lower.hasPrefix("/r/") { bare = String(bare.dropFirst(3)) }
+        else if lower.hasPrefix("r/") { bare = String(bare.dropFirst(2)) }
+        if bare.hasSuffix("/") { bare = String(bare.dropLast()) }
+        if isValidSubreddit(bare) { return bare }
+        if hasURIScheme(trimmed), !lower.hasPrefix("http://"), !lower.hasPrefix("https://") { return nil }
+        let withScheme = (lower.hasPrefix("http://") || lower.hasPrefix("https://")) ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: withScheme),
+              url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased(),
+              redditHosts.contains(host) else {
+            return nil
+        }
+        let comps = url.path().split(separator: "/").map(String.init)
+        guard comps.count >= 2, comps[0].lowercased() == "r", isValidSubreddit(comps[1]) else { return nil }
+        return comps[1]
+    }
+
+    public static func normalizeFeedURL(_ raw: String, presetId: String = "rss") -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let candidate: String
+        if presetId == "youtube" && isYouTubeHandle(trimmed) {
+            candidate = "https://www.youtube.com/\(trimmed)"
+        } else if hasURIScheme(trimmed) {
+            candidate = trimmed
+        } else {
+            candidate = "https://\(trimmed)"
+        }
+        guard let safe = safeHttpURL(candidate),
+              let host = safe.host()?.lowercased(),
+              host.contains(".") else {
+            return nil
+        }
+        if presetId == "youtube" && !youtubeHosts.contains(host) { return nil }
+        return safe
+    }
+
+    public static func suggestFeedSpaceName(presetId: String, pttBoard: String = "", url: String = "", subreddit: String = "") -> String {
+        let preset = feedSourceCatalog.first(where: { $0.id == presetId }) ?? feedSourceCatalog[0]
+        switch preset.mode {
+        case "ptt":
+            if let board = normalizeBoardName(pttBoard) { return "PTT \(board)" }
+            return preset.defaultSpaceName
+        case "reddit":
+            if let sub = normalizeRedditSubreddit(subreddit) { return "r/\(sub)" }
+            return preset.defaultSpaceName
+        case "rss":
+            let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return preset.defaultSpaceName }
+            if preset.id == "youtube" && isYouTubeHandle(trimmed) { return "YouTube \(trimmed)" }
+            if let u = normalizeFeedURL(trimmed, presetId: preset.id) {
+                if preset.id == "youtube" {
+                    let comps = u.path().split(separator: "/").map(String.init)
+                    if let first = comps.first, isYouTubeHandle(first) {
+                        return "YouTube \(first)"
+                    }
+                    return "YouTube"
+                }
+                if let host = u.host(), !host.isEmpty {
+                    let clean = host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host
+                    return String(clean.prefix(60))
+                }
+            }
+            return preset.defaultSpaceName
+        default:
+            return preset.defaultSpaceName
+        }
+    }
 
     private static func isAsciiAlphaNum(_ scalar: UnicodeScalar) -> Bool {
         let v = scalar.value
@@ -149,6 +307,139 @@ public enum PttFeeds {
         let beforeParen = trimmed.split(separator: "(", maxSplits: 1).first.map(String.init) ?? trimmed
         let beforeSpace = beforeParen.split(separator: " ", maxSplits: 1).first.map(String.init) ?? beforeParen
         return beforeSpace.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripSeriesPrefixes(_ raw: String) -> String {
+        var rest = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for _ in 0..<8 {
+            let lower = rest.lowercased()
+            if lower.hasPrefix("re:") {
+                rest = String(rest.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            } else if lower.hasPrefix("fw:") {
+                rest = String(rest.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            } else if lower.hasPrefix("[fw]") {
+                rest = String(rest.dropFirst(4)).trimmingCharacters(in: .whitespaces)
+            } else {
+                break
+            }
+        }
+        return rest
+    }
+
+    public static func extractTitleTag(_ title: String?) -> String? {
+        guard let title else { return nil }
+        let rest = stripSeriesPrefixes(title)
+        guard rest.hasPrefix("["), let close = rest.firstIndex(of: "]") else { return nil }
+        let inner = String(rest[rest.index(after: rest.startIndex)..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !inner.isEmpty, inner.count <= 16, !inner.contains("[") else { return nil }
+        return inner
+    }
+
+    public static func normalizeSeriesKey(board: String?, title: String?) -> String? {
+        guard let cleanBoard = board?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !cleanBoard.isEmpty,
+              let title else { return nil }
+        let collapsed = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let base = stripSeriesPrefixes(collapsed)
+        guard base.count >= 2 else { return nil }
+        return "\(cleanBoard)::\(base.lowercased())"
+    }
+
+    public static func normalizeImageURL(_ raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n.,;:!?)】」"))
+        guard let url = safeHttpURL(trimmed), let host = url.host()?.lowercased() else { return nil }
+        let pathComps = url.path().split(separator: "/").map(String.init)
+        if (host == "imgur.com" || host == "m.imgur.com"),
+           pathComps.count == 1,
+           (5...12).contains(pathComps[0].count),
+           pathComps[0].unicodeScalars.allSatisfy(isAsciiAlphaNum) {
+            return URL(string: "https://i.imgur.com/\(pathComps[0]).jpg")
+        }
+        if (host == "meee.com.tw" || host == "www.meee.com.tw"),
+           pathComps.count == 1,
+           (6...14).contains(pathComps[0].count),
+           pathComps[0].unicodeScalars.allSatisfy(isAsciiAlphaNum) {
+            return URL(string: "https://i.meee.com.tw/\(pathComps[0]).jpg")
+        }
+        guard url.scheme?.lowercased() == "https" else { return nil }
+        let ext = url.pathExtension.lowercased()
+        let allowedExts: Set<String> = ["jpg", "jpeg", "png", "webp", "gif", "avif"]
+        return allowedExts.contains(ext) ? url : nil
+    }
+
+    public static func extractYouTubeId(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n.,;:!?)】」"))
+        guard let url = safeHttpURL(trimmed), let host = url.host()?.lowercased() else { return nil }
+        let comps = url.path().split(separator: "/").map(String.init)
+        var candidate = ""
+        if host == "youtu.be" {
+            candidate = comps.first ?? ""
+        } else if host == "www.youtube.com" || host == "youtube.com" || host == "m.youtube.com" {
+            if url.path() == "/watch" {
+                let queryItems = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                candidate = queryItems.first(where: { $0.name == "v" })?.value ?? ""
+            } else if comps.count >= 2 && (comps[0] == "shorts" || comps[0] == "live") {
+                candidate = comps[1]
+            }
+        }
+        guard candidate.count == 11,
+              candidate.unicodeScalars.allSatisfy({ isAsciiAlphaNum($0) || $0 == "_" || $0 == "-" }) else {
+            return nil
+        }
+        return candidate
+    }
+
+    private static let urlStopChars = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "<>\"'\\]）」。，、"))
+
+    private static func scanHttpURLs(in text: String) -> [String] {
+        var found: [String] = []
+        var cursor = text.startIndex
+        let lower = text.lowercased()
+        while cursor < text.endIndex {
+            let nextHttps = lower[cursor...].range(of: "https://")
+            let nextHttp = lower[cursor...].range(of: "http://")
+            let matchRange: Range<String.Index>?
+            switch (nextHttps, nextHttp) {
+            case let (a?, b?): matchRange = a.lowerBound <= b.lowerBound ? a : b
+            case let (a?, nil): matchRange = a
+            case let (nil, b?): matchRange = b
+            case (nil, nil): matchRange = nil
+            }
+            guard let range = matchRange else { break }
+            var end = range.upperBound
+            while end < text.endIndex {
+                let scalars = text[end].unicodeScalars
+                if scalars.count == 1, let first = scalars.first, urlStopChars.contains(first) {
+                    break
+                }
+                end = text.index(after: end)
+            }
+            let raw = String(text[range.lowerBound..<end])
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)】」"))
+            if !raw.isEmpty { found.append(raw) }
+            cursor = end
+        }
+        return found
+    }
+
+    public static func extractCommentMedia(_ text: String) -> PttCommentMedia {
+        var images: [URL] = []
+        var youtubeURLs: [URL] = []
+        var seenImg = Set<String>()
+        var seenYt = Set<String>()
+        for rawHref in scanHttpURLs(in: text) {
+            if images.count < 3, let img = normalizeImageURL(rawHref), seenImg.insert(img.absoluteString).inserted {
+                images.append(img)
+                continue
+            }
+            if youtubeURLs.count < 2, let ytId = extractYouTubeId(rawHref), seenYt.insert(ytId).inserted,
+               let ytUrl = URL(string: "https://www.youtube.com/watch?v=\(ytId)") {
+                youtubeURLs.append(ytUrl)
+            }
+        }
+        return PttCommentMedia(images: images, youtubeURLs: youtubeURLs)
     }
 
     public static func formatPushLabel(_ score: Int) -> String {
@@ -344,6 +635,7 @@ public struct PttCommentsResponse: Codable, Sendable, Equatable {
     public let comments: [PttComment]
     public let fetchedAt: Int64
     public let cached: Bool
+    public let source: String?
 }
 
 public struct FeedAiUsage: Codable, Sendable, Equatable {
@@ -392,7 +684,10 @@ public extension ServerAPI {
         minPush: Int = 0,
         skipAnnouncements: Bool = true,
         title: String? = nil,
-        intervalMinutes: Int = 30
+        intervalMinutes: Int = 30,
+        titleTags: [String] = [],
+        keywords: [String] = [],
+        authors: [String] = []
     ) async throws -> CreateSpaceFeedResponse {
         struct Body: Encodable {
             let kind: String
@@ -402,6 +697,9 @@ public extension ServerAPI {
             let skipAnnouncements: Bool
             let intervalMinutes: Int
             let title: String?
+            let titleTags: [String]?
+            let keywords: [String]?
+            let authors: [String]?
         }
         let cleanTitle = title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         return try await feedJson(
@@ -415,13 +713,66 @@ public extension ServerAPI {
                 minPush: minPush,
                 skipAnnouncements: skipAnnouncements,
                 intervalMinutes: intervalMinutes,
-                title: cleanTitle
+                title: cleanTitle,
+                titleTags: titleTags.isEmpty ? nil : titleTags,
+                keywords: keywords.isEmpty ? nil : keywords,
+                authors: authors.isEmpty ? nil : authors
+            )
+        )
+    }
+
+    func createRssFeed(
+        vaultId: String,
+        url: String,
+        platform: String? = nil,
+        title: String? = nil,
+        intervalMinutes: Int = 30
+    ) async throws -> CreateSpaceFeedResponse {
+        struct Body: Encodable, Sendable {
+            let kind: String
+            let url: String
+            let platform: String?
+            let title: String?
+            let intervalMinutes: Int
+        }
+        return try await feedJson(
+            CreateSpaceFeedResponse.self,
+            "/vaults/\(Self.part(vaultId))/feeds",
+            method: "POST",
+            body: Body(
+                kind: "rss",
+                url: url,
+                platform: platform?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                title: title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                intervalMinutes: intervalMinutes
+            )
+        )
+    }
+
+    func createPushBridge(
+        vaultId: String,
+        platform: String,
+        title: String? = nil
+    ) async throws -> CreateSpaceFeedResponse {
+        struct Body: Encodable, Sendable {
+            let kind: String
+            let platform: String
+            let title: String?
+        }
+        return try await feedJson(
+            CreateSpaceFeedResponse.self,
+            "/vaults/\(Self.part(vaultId))/feeds",
+            method: "POST",
+            body: Body(
+                kind: "push",
+                platform: platform,
+                title: title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             )
         )
     }
 
     func syncSpaceFeedNow(vaultId: String, feedId: String) async throws -> SyncSpaceFeedResponse {
-        struct Empty: Encodable {}
+        struct Empty: Encodable, Sendable {}
         return try await feedJson(
             SyncSpaceFeedResponse.self,
             "/vaults/\(Self.part(vaultId))/feeds/\(Self.part(feedId))/sync",
@@ -444,7 +795,7 @@ public extension ServerAPI {
     }
 
     func summarizePttComments(cardId: String, lang: String? = nil, refresh: Bool = false) async throws -> PttCommentsSummaryResponse {
-        struct Body: Encodable {
+        struct Body: Encodable, Sendable {
             let cardId: String
             let lang: String?
             let refresh: Bool?

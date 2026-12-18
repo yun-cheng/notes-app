@@ -60,7 +60,7 @@ test('compound: offline create converges on reconnect + primary routes render cl
 
     await page.goto('/vaults');
     await expect(page.locator('.boot')).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'New space' })).toBeVisible();
+    await expect(page.getByRole('main').getByRole('link', { name: 'New space' })).toBeVisible();
     await page.getByRole('button', { name: 'Folders' }).click();
     await expect(page).toHaveURL(/\/vaults\?tab=folders$/);
     await expect(page.getByRole('link', { name: 'New folder' })).toBeVisible();

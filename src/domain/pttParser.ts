@@ -44,13 +44,38 @@ export const PTT_MIN_PUSH_OPTIONS = [
   { value: 100, label: '爆 (100+ 推)' },
 ] as const;
 
+export const PTT_COMMON_TAGS = [
+  '情報',
+  '新聞',
+  '討論',
+  '標的',
+  '心得',
+  '問卦',
+  '請益',
+  '爆卦',
+  'LIVE',
+  '正妹',
+] as const;
+
 const BOARD_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/;
 const PTT_ARTICLE_PATH_RE = /^\/bbs\/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\/([MG]\.(\d{9,12})\.A\.[A-Za-z0-9]{1,8})\.html$/;
 const PTT_BOARD_PATH_RE = /^\/bbs\/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})(?:\/(?:index\d*\.html)?)?$/;
 const PTT_ATOM_PATH_RE = /^\/atom\/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\.xml$/;
 const ANNOUNCEMENT_TITLE_RE = /^(?:Re:\s*|Fw:\s*)*\[(?:公告|版務)\]/i;
+const SERIES_PREFIX_RE = /^(?:(Re:\s*)|(Fw:\s*|\[Fw\]\s*))/i;
+const TITLE_TAG_RE = /^\[([^\[\]]{1,16})\]/;
 const IMAGE_URL_RE = /^https:\/\/[^\s<>"']+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s<>"']*)?$/i;
 const IMGUR_PAGE_RE = /^https?:\/\/(?:m\.)?imgur\.com\/([A-Za-z0-9]{5,12})(?:[?#].*)?$/i;
+const MEEE_PAGE_RE = /^https?:\/\/(?:www\.)?meee\.com\.tw\/([A-Za-z0-9]{6,14})(?:[?#].*)?$/i;
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+export interface PttBoardFilterOptions {
+  minPush?: number;
+  skipAnnouncements?: boolean;
+  titleTags?: readonly string[];
+  keywords?: readonly string[];
+  authors?: readonly string[];
+}
 
 export interface ParsedPttBoardUrl {
   board: string;
@@ -58,6 +83,21 @@ export interface ParsedPttBoardUrl {
   canonicalUrl: string;
   minPush: number;
   skipAnnouncements: boolean;
+  titleTags: string[];
+  keywords: string[];
+  authors: string[];
+}
+
+export interface PttSeriesInfo {
+  key: string;
+  baseTitle: string;
+  isReply: boolean;
+  isForward: boolean;
+}
+
+export interface PttCommentMedia {
+  images: string[];
+  youtube: { id: string; url: string }[];
 }
 
 export interface ParsedPttArticleUrl {
@@ -172,23 +212,63 @@ export function normalizePttBoardName(raw: string): string | null {
   return null;
 }
 
+/** Sanitizes a list of PTT board filter terms (title tags, keywords, or author IDs). */
+export function normalizePttFilterList(
+  raw: readonly string[] | string | undefined | null,
+  opts: { maxItems?: number; maxLen?: number; stripBrackets?: boolean; authorId?: boolean } = {},
+): string[] {
+  const maxItems = opts.maxItems ?? 8;
+  const maxLen = opts.maxLen ?? 32;
+  const parts = Array.isArray(raw)
+    ? raw.flatMap((x) => (typeof x === 'string' ? x.split(/[,，\n]+/) : []))
+    : typeof raw === 'string'
+      ? raw.split(/[,，\n]+/)
+      : [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of parts) {
+    if (typeof item !== 'string') continue;
+    let clean = item.replace(/\s+/g, ' ').trim();
+    if (opts.stripBrackets) clean = clean.replace(/^\[+|\]+$/g, '').trim();
+    if (opts.authorId) {
+      clean = extractPttAuthorId(clean.replace(/^@+/, ''));
+      if (!/^[A-Za-z0-9_]{2,24}$/.test(clean)) continue;
+    }
+    clean = clean.slice(0, maxLen).trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
 /** Builds a canonical PTT board feed URL storing optional filter params in the URL hash (never sent to `ptt.cc`). */
-export function buildPttBoardUrl(
-  boardRaw: string,
-  opts: { minPush?: number; skipAnnouncements?: boolean } = {},
-): string | null {
+export function buildPttBoardUrl(boardRaw: string, opts: PttBoardFilterOptions = {}): string | null {
   const board = normalizePttBoardName(boardRaw);
   if (!board) return null;
   const base = `https://www.ptt.cc/bbs/${board}/index.html`;
   const params = new URLSearchParams();
-  const minPush = typeof opts.minPush === 'number' && Number.isFinite(opts.minPush) ? Math.max(0, Math.min(100, Math.round(opts.minPush))) : 0;
+  const minPush =
+    typeof opts.minPush === 'number' && Number.isFinite(opts.minPush)
+      ? Math.max(0, Math.min(100, Math.round(opts.minPush)))
+      : 0;
+  const titleTags = normalizePttFilterList(opts.titleTags, { maxItems: 8, maxLen: 16, stripBrackets: true });
+  const keywords = normalizePttFilterList(opts.keywords, { maxItems: 8, maxLen: 32 });
+  const authors = normalizePttFilterList(opts.authors, { maxItems: 12, maxLen: 24, authorId: true });
   if (minPush > 0) params.set('minPush', String(minPush));
   if (opts.skipAnnouncements === false) params.set('skipAnn', '0');
+  if (titleTags.length) params.set('tags', titleTags.join(','));
+  if (keywords.length) params.set('q', keywords.join(','));
+  if (authors.length) params.set('authors', authors.join(','));
   const frag = params.toString();
-  return frag ? `${base}#${frag}` : base;
+  const built = frag ? `${base}#${frag}` : base;
+  return built.length <= 1900 ? built : null;
 }
 
-/** Parses a `www.ptt.cc` board URL (with optional `#minPush=30&skipAnn=0` filter config). */
+/** Parses a `www.ptt.cc` board URL (with optional `#minPush=30&skipAnn=0&tags=情報&q=AI&authors=id` filter config). */
 export function parsePttBoardUrl(rawUrl: string): ParsedPttBoardUrl | null {
   let u: URL;
   try {
@@ -207,9 +287,95 @@ export function parsePttBoardUrl(rawUrl: string): ParsedPttBoardUrl | null {
   const rawMin = Number(params.get('minPush') ?? '0');
   const minPush = Number.isFinite(rawMin) ? Math.max(0, Math.min(100, Math.round(rawMin))) : 0;
   const skipAnnouncements = params.get('skipAnn') !== '0';
+  const titleTags = normalizePttFilterList(params.get('tags'), { maxItems: 8, maxLen: 16, stripBrackets: true });
+  const keywords = normalizePttFilterList(params.get('q'), { maxItems: 8, maxLen: 32 });
+  const authors = normalizePttFilterList(params.get('authors'), { maxItems: 12, maxLen: 24, authorId: true });
   const fetchUrl = `https://www.ptt.cc/bbs/${board}/index.html`;
-  const canonicalUrl = buildPttBoardUrl(board, { minPush, skipAnnouncements })!;
-  return { board, fetchUrl, canonicalUrl, minPush, skipAnnouncements };
+  const canonicalUrl =
+    buildPttBoardUrl(board, { minPush, skipAnnouncements, titleTags, keywords, authors }) ??
+    buildPttBoardUrl(board, { minPush, skipAnnouncements })!;
+  return { board, fetchUrl, canonicalUrl, minPush, skipAnnouncements, titleTags, keywords, authors };
+}
+
+/** Extracts the primary PTT category bracket tag from a title (e.g. `Re: [情報] ...` -> `情報`). */
+export function extractPttTitleTag(title: string | undefined | null): string | null {
+  if (!title) return null;
+  let rest = title.trim();
+  for (let i = 0; i < 6; i++) {
+    const m = rest.match(SERIES_PREFIX_RE);
+    if (!m) break;
+    rest = rest.slice(m[0].length).trimStart();
+  }
+  const tagMatch = rest.match(TITLE_TAG_RE);
+  if (!tagMatch) return null;
+  const tag = tagMatch[1].replace(/\s+/g, ' ').trim();
+  return tag || null;
+}
+
+/** Normalizes a PTT post title into a `Re:` / `Fw:` series key (`同標題串`) scoped to its board. */
+export function normalizePttSeriesKey(
+  board: string | undefined | null,
+  title: string | undefined | null,
+): PttSeriesInfo | null {
+  const cleanBoard = (board ?? '').trim().toLowerCase();
+  if (!cleanBoard || !title) return null;
+  let rest = title.replace(/\s+/g, ' ').trim();
+  let isReply = false;
+  let isForward = false;
+  for (let i = 0; i < 8; i++) {
+    const m = rest.match(SERIES_PREFIX_RE);
+    if (!m) break;
+    if (m[1]) isReply = true;
+    if (m[2]) isForward = true;
+    rest = rest.slice(m[0].length).trimStart();
+  }
+  const baseTitle = rest.trim();
+  if (baseTitle.length < 2) return null;
+  return {
+    key: `${cleanBoard}::${baseTitle.toLowerCase()}`,
+    baseTitle,
+    isReply,
+    isForward,
+  };
+}
+
+/** Evaluates per-board PTT filters (`minPush`, `skipAnnouncements`, `titleTags`, `keywords`, `authors`). */
+export function matchesPttBoardFilters(
+  entry: { title: string; author?: string | null; pushScore: number; isAnnouncement?: boolean },
+  filter: PttBoardFilterOptions,
+): boolean {
+  const skipAnnouncements = filter.skipAnnouncements !== false;
+  if (skipAnnouncements && (entry.isAnnouncement || ANNOUNCEMENT_TITLE_RE.test(entry.title))) {
+    return false;
+  }
+  const minPush = typeof filter.minPush === 'number' && Number.isFinite(filter.minPush) ? filter.minPush : 0;
+  if (entry.pushScore < minPush) return false;
+
+  if (filter.titleTags && filter.titleTags.length > 0) {
+    const tag = extractPttTitleTag(entry.title)?.toLowerCase();
+    if (!tag || !filter.titleTags.some((t) => t.toLowerCase() === tag)) return false;
+  }
+  if (filter.keywords && filter.keywords.length > 0) {
+    const lowerTitle = entry.title.toLowerCase();
+    if (!filter.keywords.some((kw) => lowerTitle.includes(kw.toLowerCase()))) return false;
+  }
+  if (filter.authors && filter.authors.length > 0) {
+    const authorId = extractPttAuthorId(entry.author).toLowerCase();
+    if (!authorId || !filter.authors.some((a) => a.toLowerCase() === authorId)) return false;
+  }
+  return true;
+}
+
+/** Formats active PTT board filter rules into a concise summary string for settings UI. */
+export function formatPttFilterSummary(cfg: PttBoardFilterOptions): string {
+  const parts: string[] = [];
+  if (cfg.minPush && cfg.minPush >= 100) parts.push('爆');
+  else if (cfg.minPush && cfg.minPush > 0) parts.push(`≥${cfg.minPush}推`);
+  if (cfg.titleTags && cfg.titleTags.length > 0) parts.push(cfg.titleTags.map((t) => `[${t}]`).join(' '));
+  if (cfg.keywords && cfg.keywords.length > 0) parts.push(`關鍵字: ${cfg.keywords.join(', ')}`);
+  if (cfg.authors && cfg.authors.length > 0) parts.push(`作者: ${cfg.authors.join(', ')}`);
+  if (cfg.skipAnnouncements === false) parts.push('含公告');
+  return parts.join(' · ');
 }
 
 /** Strictly validates a `www.ptt.cc` article permalink (`https://www.ptt.cc/bbs/<Board>/M.<ts>.A.<hex>.html`). */
@@ -349,14 +515,72 @@ export function parsePttBoardIndex(html: string, board: string, now = Date.now()
   return { board, entries, prevPageUrl };
 }
 
-function normalizePttImageUrl(raw: string): string | null {
+/** Normalizes direct HTTPS image URLs plus single-image Imgur and Taiwan `meee.com.tw` links into safe HTTPS image URLs. */
+export function normalizePttImageUrl(raw: string): string | null {
   const trimmed = raw.trim();
   const imgur = trimmed.match(IMGUR_PAGE_RE);
-  const candidate = imgur ? `https://i.imgur.com/${imgur[1]}.jpg` : IMAGE_URL_RE.test(trimmed) ? trimmed : null;
+  const meee = !imgur ? trimmed.match(MEEE_PAGE_RE) : null;
+  const candidate = imgur
+    ? `https://i.imgur.com/${imgur[1]}.jpg`
+    : meee
+      ? `https://i.meee.com.tw/${meee[1]}.jpg`
+      : IMAGE_URL_RE.test(trimmed)
+        ? trimmed
+        : null;
   if (!candidate) return null;
   const cleaned = cleanHttpUrl(candidate);
   if (!cleaned || !cleaned.startsWith('https://')) return null;
   return cleaned;
+}
+
+/** Extracts a valid 11-character YouTube video ID from a `youtube.com` or `youtu.be` link. */
+export function extractYouTubeId(raw: string): string | null {
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const host = u.hostname.toLowerCase();
+    let id = '';
+    if (host === 'youtu.be') {
+      id = u.pathname.replace(/^\/+/, '').split('/')[0] ?? '';
+    } else if (host === 'www.youtube.com' || host === 'youtube.com' || host === 'm.youtube.com') {
+      if (u.pathname === '/watch') id = u.searchParams.get('v') ?? '';
+      else if (u.pathname.startsWith('/shorts/') || u.pathname.startsWith('/live/')) {
+        id = u.pathname.split('/')[2] ?? '';
+      }
+    }
+    return YT_ID_RE.test(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts safe inline HTTPS image previews and YouTube links mentioned inside a PTT 推文 comment. */
+export function extractPttCommentMedia(text: string): PttCommentMedia {
+  const images: string[] = [];
+  const youtube: { id: string; url: string }[] = [];
+  const seenImg = new Set<string>();
+  const seenYt = new Set<string>();
+  const urlRe = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
+  let m: RegExpExecArray | null;
+  while ((m = urlRe.exec(text)) !== null) {
+    const raw = m[0].replace(/[.,;:!?)】」]+$/, '');
+    if (images.length < 3) {
+      const img = normalizePttImageUrl(raw);
+      if (img && !seenImg.has(img)) {
+        seenImg.add(img);
+        images.push(img);
+        continue;
+      }
+    }
+    if (youtube.length < 2) {
+      const ytId = extractYouTubeId(raw);
+      if (ytId && !seenYt.has(ytId)) {
+        seenYt.add(ytId);
+        youtube.push({ id: ytId, url: `https://www.youtube.com/watch?v=${ytId}` });
+      }
+    }
+  }
+  return { images, youtube };
 }
 
 /** Parses an individual PTT article HTML page into full Markdown body, images, and structured 推/噓/→ comments. */

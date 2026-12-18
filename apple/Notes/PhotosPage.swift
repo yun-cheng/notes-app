@@ -3,16 +3,6 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Non-expired, non-view-once entries matching `filter`, ordered newest first (explicit types avoid Swift type-checker timeouts).
-@MainActor
-private func visibleNewestCards(in model: AppModel, filter: StreamFilter, today: String, sharedInto: SharedInto) -> [Card] {
-    let now = Int64(Date().timeIntervalSince1970 * 1000)
-    let rawCards: [Card] = Stream.items(model.index, filter, today: today, sharedInto: sharedInto).map(\.card)
-    return rawCards
-        .filter { card in !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now) }
-        .sorted { a, b in a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id }
-}
-
 /// What entries hold, for the Photos, Links and Files pages, as the web's `entryDays`: the journal's entries the filter
 /// leaves, newest first, by the day each was written; each thing in an entry's pages once, and with `once`, a thing in
 /// two entries (a template's copy) once, with the newer.
@@ -25,7 +15,14 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
     static func of(_ model: AppModel, _ window: WindowState, _ filter: StreamFilter, once: Bool, take: (Card) -> [T]) -> [HeldDay<T>] {
         var f = window.scoped(filter, in: model)
         f.sort = .newest
-        let cards = visibleNewestCards(in: model, filter: f, today: model.today, sharedInto: model.sharedInto)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let rawCards: [Card] = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
+        let visibleCards = rawCards.filter { card in
+            !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now)
+        }
+        let cards = visibleCards.sorted { a, b in
+            a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id
+        }
         var seen = Set<String>()
         var days: [HeldDay<T>] = []
         for card in cards {
@@ -274,7 +271,14 @@ final class PhotoShelf {
         let searching = !key.query.isEmpty
         let hits = searching ? Set(model.textSearchHits(key.query).map(\.card.id)) : []
         let read = searching ? model.photoTextMatches(key.query) : []
-        let cards = visibleNewestCards(in: model, filter: filter, today: key.today, sharedInto: key.sharedInto)
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let rawCards: [Card] = Stream.items(model.index, filter, today: key.today, sharedInto: key.sharedInto).map(\.card)
+        let visibleCards = rawCards.filter { card in
+            !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now)
+        }
+        let cards = visibleCards.sorted { a, b in
+            a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id
+        }
 
         var out = Content()
         var seen = Set<String>()

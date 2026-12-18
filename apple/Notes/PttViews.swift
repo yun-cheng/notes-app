@@ -1,5 +1,10 @@
 import NotesKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 private enum PttPalette {
     static let badgeBg = Theme.color(0x1B3B6F, 0x388BFD).opacity(0.16)
@@ -162,7 +167,98 @@ private struct IndexedPttComment: Identifiable {
     var id: String { "\(floor)-\(comment.userId)-\(comment.time)" }
 }
 
-/// Live Taiwan PTT推文 viewer with 推/噓/原PO filters, Refresh, and optional Gemma 4 AI comment summary.
+/// 同標題串 (`Re:` / `Fw:` series) navigator for PTT posts in the same space & board.
+struct PttSeriesView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    let card: Card
+    @State private var open = false
+
+    private var siblings: [Card] {
+        guard let feed = card.feed, feed.platform.lowercased() == "ptt",
+              let key = PttFeeds.normalizeSeriesKey(board: feed.pttBoard, title: card.title) else {
+            return []
+        }
+        return model.index.byId.values
+            .filter {
+                !$0.deleted &&
+                $0.type != .tag &&
+                $0.vaultId == card.vaultId &&
+                $0.feed?.platform.lowercased() == "ptt" &&
+                PttFeeds.normalizeSeriesKey(board: $0.feed?.pttBoard, title: $0.title) == key
+            }
+            .sorted { a, b in
+                if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+                return a.id < b.id
+            }
+    }
+
+    var body: some View {
+        let items = siblings
+        if items.count >= 2 {
+            let currentIdx = items.firstIndex(where: { $0.id == card.id }) ?? 0
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    open.toggle()
+                } label: {
+                    Text("🧵 同標題串 (\(currentIdx + 1)/\(items.count)) \(open ? "▴" : "▾")")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(open ? Theme.accent : Theme.text)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Theme.sunken, in: Capsule())
+                        .overlay(Capsule().strokeBorder(open ? Theme.accent : Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                if open {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, sib in
+                            let isCurrent = sib.id == card.id
+                            Button {
+                                if !isCurrent { window.openEntry = sib.id }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Text("\(idx + 1).")
+                                        .font(.system(size: 11.5).monospacedDigit())
+                                        .foregroundStyle(Theme.muted)
+                                    PttPushBadgeView(label: sib.feed?.pttPushLabel, score: sib.feed?.pttPushScore)
+                                    Text(sib.title.isEmpty ? "(Untitled)" : sib.title)
+                                        .font(.system(size: 12.5, weight: isCurrent ? .semibold : .regular))
+                                        .foregroundStyle(Theme.text)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    if isCurrent {
+                                        Text("目前")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(Theme.accent)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                                .background(
+                                    isCurrent ? Theme.accentSoft : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(6)
+                    .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+                }
+            }
+            .onChange(of: card.id) {
+                open = false
+            }
+        }
+    }
+}
+
+/// Live Taiwan PTT推文 viewer with 推/噓/原PO filters, search, inline images, Refresh, and Gemma 4 AI summary.
 struct PttCommentsView: View {
     @Environment(AppModel.self) private var model
     let card: Card
@@ -175,6 +271,9 @@ struct PttCommentsView: View {
     @State private var refreshing = false
     @State private var errorMessage: String?
     @State private var filter: PttCommentFilter = .all
+    @State private var searchQuery = ""
+    @State private var focusUser: String?
+    @State private var showImages = true
     @State private var showAll = false
     @State private var summary: PttCommentsSummaryResponse?
     @State private var summarizing = false
@@ -207,19 +306,57 @@ struct PttCommentsView: View {
         return indexedComments.filter { $0.comment.userId.lowercased() == op }.count
     }
 
+    private static func isAllAsciiDigits(_ s: String) -> Bool {
+        !s.isEmpty && s.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 }
+    }
+
+    private static func parseExplicitFloorJump(_ raw: String) -> Int? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("#") {
+            let digits = String(s.dropFirst())
+            guard digits.count <= 5, isAllAsciiDigits(digits), let n = Int(digits), n > 0 else { return nil }
+            return n
+        }
+        if s.hasSuffix("f") || s.hasSuffix("F") || s.hasSuffix("樓") {
+            let digits = String(s.dropLast())
+            guard digits.count <= 5, isAllAsciiDigits(digits), let n = Int(digits), n > 0 else { return nil }
+            return n
+        }
+        return nil
+    }
+
     private var filteredComments: [IndexedPttComment] {
+        var list: [IndexedPttComment]
         switch filter {
         case .all:
-            return indexedComments
+            list = indexedComments
         case .push:
-            return indexedComments.filter { $0.comment.tag == "推" }
+            list = indexedComments.filter { $0.comment.tag == "推" }
         case .boo:
-            return indexedComments.filter { $0.comment.tag == "噓" }
+            list = indexedComments.filter { $0.comment.tag == "噓" }
         case .op:
             let op = authorIdLower
-            guard !op.isEmpty else { return [] }
-            return indexedComments.filter { $0.comment.userId.lowercased() == op }
+            list = op.isEmpty ? [] : indexedComments.filter { $0.comment.userId.lowercased() == op }
         }
+        if let targetUser = focusUser?.lowercased(), !targetUser.isEmpty {
+            list = list.filter { $0.comment.userId.lowercased() == targetUser }
+        }
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            if let floorNum = Self.parseExplicitFloorJump(q) {
+                list = list.filter { $0.floor == floorNum }
+            } else if q.count <= 5, Self.isAllAsciiDigits(q), let floorNum = Int(q), floorNum > 0 {
+                list = list.filter {
+                    $0.floor == floorNum || $0.comment.content.contains(q) || $0.comment.userId.contains(q)
+                }
+            } else {
+                let low = q.lowercased()
+                list = list.filter {
+                    $0.comment.content.lowercased().contains(low) || $0.comment.userId.lowercased().contains(low)
+                }
+            }
+        }
+        return list
     }
 
     var body: some View {
@@ -238,6 +375,8 @@ struct PttCommentsView: View {
                 summarizing = false
                 summaryError = nil
                 filter = .all
+                searchQuery = ""
+                focusUser = nil
                 showAll = false
                 await loadComments(refresh: false)
             }
@@ -264,6 +403,15 @@ struct PttCommentsView: View {
             Text("PTT 推文")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.text)
+
+            if data?.source == "bbs" {
+                Text("BBS 即時")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Theme.accentSoft, in: Capsule())
+            }
 
             if let data {
                 PttPushBadgeView(label: data.pushLabel, score: data.netScore)
@@ -333,6 +481,13 @@ struct PttCommentsView: View {
             }
         } else if let data, !data.comments.isEmpty {
             filterRow(data: data)
+            TextField("搜尋推文 / ID / #50 樓", text: $searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
             let items = filteredComments
             if items.isEmpty {
                 Text("此篩選條件下沒有推文。")
@@ -342,12 +497,20 @@ struct PttCommentsView: View {
                 let visible = showAll ? items : Array(items.prefix(Self.initialVisibleCount))
                 let hiddenCount = max(0, items.count - visible.count)
                 let op = authorIdLower
-                VStack(alignment: .leading, spacing: 4) {
+                LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(visible) { item in
                         PttCommentRowView(
                             floor: item.floor,
                             comment: item.comment,
-                            isOp: !op.isEmpty && item.comment.userId.lowercased() == op
+                            isOp: !op.isEmpty && item.comment.userId.lowercased() == op,
+                            showImages: showImages,
+                            onSelectUser: { uid in
+                                if focusUser?.lowercased() == uid.lowercased() {
+                                    focusUser = nil
+                                } else {
+                                    focusUser = uid
+                                }
+                            }
                         )
                     }
                 }
@@ -376,6 +539,33 @@ struct PttCommentsView: View {
             filterChip("噓 (\(data.booCount))", target: .boo)
             if !authorIdLower.isEmpty {
                 filterChip("原PO (\(opCount))", target: .op)
+            }
+            Button {
+                showImages.toggle()
+            } label: {
+                Text(showImages ? "圖片 開" : "圖片 關")
+                    .font(.system(size: 12, weight: showImages ? .semibold : .regular))
+                    .foregroundStyle(showImages ? Theme.text : Theme.muted)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(showImages ? Theme.accentSoft : Theme.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(showImages ? Theme.accent : Theme.line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+
+            if let focusUser {
+                Button {
+                    self.focusUser = nil
+                } label: {
+                    Text("只看 \(focusUser) ×")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(Theme.accentSoft, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Theme.accent, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -498,6 +688,8 @@ private struct PttCommentRowView: View {
     let floor: Int
     let comment: PttComment
     let isOp: Bool
+    let showImages: Bool
+    let onSelectUser: (String) -> Void
 
     private var tagColor: Color {
         switch comment.tag {
@@ -505,6 +697,10 @@ private struct PttCommentRowView: View {
         case "噓": PttPalette.boomFg
         default: PttPalette.hotFg
         }
+    }
+
+    private var media: PttCommentMedia {
+        PttFeeds.extractCommentMedia(comment.content)
     }
 
     private var attributedContent: AttributedString {
@@ -522,7 +718,8 @@ private struct PttCommentRowView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let parsedMedia = media
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text("\(floor)F")
                     .font(.system(size: 11).monospacedDigit())
@@ -530,9 +727,14 @@ private struct PttCommentRowView: View {
                 Text(comment.tag)
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(tagColor)
-                Text(comment.userId)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(PttPalette.userFg)
+                Button {
+                    onSelectUser(comment.userId)
+                } label: {
+                    Text(comment.userId)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(PttPalette.userFg)
+                }
+                .buttonStyle(.plain)
                 if isOp {
                     Text("原PO")
                         .font(.system(size: 10, weight: .bold))
@@ -552,10 +754,76 @@ private struct PttCommentRowView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if (showImages && !parsedMedia.images.isEmpty) || !parsedMedia.youtubeURLs.isEmpty {
+                FlowLayout(spacing: 6, fits: true) {
+                    if showImages {
+                        ForEach(parsedMedia.images, id: \.absoluteString) { imgUrl in
+                            PttCommentThumbView(url: imgUrl)
+                        }
+                    }
+                    ForEach(parsedMedia.youtubeURLs, id: \.absoluteString) { ytUrl in
+                        Link(destination: ytUrl) {
+                            Text("▶ YouTube")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(PttPalette.boomFg)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(PttPalette.boomBg, in: Capsule())
+                        }
+                    }
+                }
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(isOp ? Theme.accentSoft : Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+}
+
+private struct PttCommentThumbView: View {
+    let url: URL
+    @State private var loadedImage: Image?
+
+    var body: some View {
+        Group {
+            if let loadedImage {
+                Link(destination: url) {
+                    loadedImage
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 140, height: 100)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+                }
+            }
+        }
+        .task(id: url) {
+            loadedImage = nil
+            loadedImage = await Self.fetchThumbnail(url: url)
+        }
+    }
+
+    private static func fetchThumbnail(url: URL) async -> Image? {
+        guard url.scheme?.lowercased() == "https" else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              http.url?.scheme?.lowercased() == "https",
+              data.count <= 2 * 1024 * 1024 else {
+            return nil
+        }
+        if let mime = http.mimeType?.lowercased(), !mime.hasPrefix("image/") { return nil }
+        #if os(macOS)
+        guard let nsImage = NSImage(data: data) else { return nil }
+        return Image(nsImage: nsImage)
+        #else
+        guard let uiImage = UIImage(data: data) else { return nil }
+        return Image(uiImage: uiImage)
+        #endif
     }
 }
 
@@ -570,6 +838,8 @@ struct PttFeedSourcesSection: View {
     @State private var boardInput = ""
     @State private var minPush = 0
     @State private var skipAnnouncements = true
+    @State private var selectedTags: [String] = []
+    @State private var keywordsInput = ""
     @State private var submitting = false
     @State private var busyById: [String: FeedBusyAction] = [:]
     @State private var pendingRemove: SpaceFeedItem?
@@ -603,6 +873,13 @@ struct PttFeedSourcesSection: View {
                     .disabled(submitting)
                     Toggle("Skip pinned [公告] announcements", isOn: $skipAnnouncements)
                         .disabled(submitting)
+                    tagFilterPicker
+                    TextField("Title keywords (optional, e.g. 台積電, 特價)", text: $keywordsInput)
+                        .disabled(submitting)
+                        .autocorrectionDisabled()
+                        .onSubmit {
+                            Task { await addBoard() }
+                        }
                     if let errorMessage {
                         Text(errorMessage)
                             .font(.callout)
@@ -641,6 +918,8 @@ struct PttFeedSourcesSection: View {
                     boardInput = ""
                     minPush = 0
                     skipAnnouncements = true
+                    selectedTags = []
+                    keywordsInput = ""
                     submitting = false
                     busyById = [:]
                     pendingRemove = nil
@@ -649,6 +928,32 @@ struct PttFeedSourcesSection: View {
                 }
             }
         }
+    }
+
+    private var tagFilterPicker: some View {
+        FlowLayout(spacing: 5) {
+            ForEach(PttFeeds.commonTags, id: \.self) { tag in
+                let active = selectedTags.contains(tag)
+                Button {
+                    if active {
+                        selectedTags.removeAll { $0 == tag }
+                    } else {
+                        selectedTags.append(tag)
+                    }
+                } label: {
+                    Text("[\(tag)]")
+                        .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? Theme.text : Theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                        .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(submitting)
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     private var presetPicker: some View {
@@ -770,18 +1075,28 @@ struct PttFeedSourcesSection: View {
         let targetVaultId = vault.id
         submitting = true
         errorMessage = nil
+        let chosenTags = selectedTags
+        let chosenKeywords = keywordsInput
+            .components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .prefix(8)
         do {
             let res = try await model.api.createPttBoardFeed(
                 vaultId: targetVaultId,
                 pttBoard: board,
                 minPush: minPush,
-                skipAnnouncements: skipAnnouncements
+                skipAnnouncements: skipAnnouncements,
+                titleTags: chosenTags,
+                keywords: Array(chosenKeywords)
             )
             guard !Task.isCancelled, targetVaultId == vault.id else { return }
             feeds.insert(res.feed, at: 0)
             loadError = nil
             loading = false
             boardInput = ""
+            selectedTags = []
+            keywordsInput = ""
             let count = res.imported ?? 0
             if count > 0 { await model.sync?.sync() }
             if let err = res.feed.lastError, !err.isEmpty {

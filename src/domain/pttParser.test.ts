@@ -2,8 +2,15 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPttBoardUrl,
   extractPttAuthorId,
+  extractPttCommentMedia,
+  extractPttTitleTag,
+  extractYouTubeId,
+  formatPttFilterSummary,
   formatPttPushLabel,
+  matchesPttBoardFilters,
   normalizePttBoardName,
+  normalizePttImageUrl,
+  normalizePttSeriesKey,
   parsePttArticleHtml,
   parsePttArticleUrl,
   parsePttBoardIndex,
@@ -78,15 +85,25 @@ describe('pttParser', () => {
     expect(normalizePttBoardName('https://evil.example.com/bbs/Stock/index.html')).toBeNull();
     expect(normalizePttBoardName('bad board!')).toBeNull();
 
-    const built = buildPttBoardUrl('Gossiping', { minPush: 30, skipAnnouncements: true });
-    expect(built).toBe('https://www.ptt.cc/bbs/Gossiping/index.html#minPush=30');
+    const built = buildPttBoardUrl('Gossiping', {
+      minPush: 30,
+      skipAnnouncements: true,
+      titleTags: ['[爆卦]', '新聞'],
+      keywords: ['AI', '台積電'],
+      authors: ['@alice (Nick)'],
+    });
+    expect(built).toContain('https://www.ptt.cc/bbs/Gossiping/index.html#minPush=30');
     expect(parsePttBoardUrl(built!)).toEqual({
       board: 'Gossiping',
       fetchUrl: 'https://www.ptt.cc/bbs/Gossiping/index.html',
-      canonicalUrl: 'https://www.ptt.cc/bbs/Gossiping/index.html#minPush=30',
+      canonicalUrl: built,
       minPush: 30,
       skipAnnouncements: true,
+      titleTags: ['爆卦', '新聞'],
+      keywords: ['AI', '台積電'],
+      authors: ['alice'],
     });
+    expect(formatPttFilterSummary(parsePttBoardUrl(built!)!)).toBe('≥30推 · [爆卦] [新聞] · 關鍵字: AI, 台積電 · 作者: alice');
 
     const art = parsePttArticleUrl('https://www.ptt.cc/bbs/Soft_Job/M.1797391815.A.CA4.html');
     expect(art).toMatchObject({
@@ -182,5 +199,54 @@ describe('pttParser', () => {
     expect(parsed!.images).toEqual(['https://i.imgur.com/public1.png']);
     expect(parsed!.pollUrl).toBeNull();
     expect(parsed!.comments).toEqual([{ tag: '推', userId: 'alice', content: '沒被吃掉', time: '12/16 13:00' }]);
+  });
+
+  it('extracts PTT title tags, Re:/Fw: series keys, board filter matches, and inline comment media', () => {
+    expect(extractPttTitleTag('[標的] 2330 台積電多')).toBe('標的');
+    expect(extractPttTitleTag('Re: [情報] 限時特價')).toBe('情報');
+    expect(extractPttTitleTag('Fw: [新聞] 快訊')).toBe('新聞');
+    expect(extractPttTitleTag('No bracket title')).toBeNull();
+
+    const orig = normalizePttSeriesKey('Stock', '[標的] 2330 台積電多');
+    const reply = normalizePttSeriesKey('Stock', 'Re: [標的] 2330   台積電多');
+    const fwd = normalizePttSeriesKey('Stock', 'Fw: Re: [標的] 2330 台積電多');
+    expect(orig).toEqual({ key: 'stock::[標的] 2330 台積電多', baseTitle: '[標的] 2330 台積電多', isReply: false, isForward: false });
+    expect(reply?.key).toBe(orig?.key);
+    expect(reply?.isReply).toBe(true);
+    expect(fwd?.key).toBe(orig?.key);
+    expect(fwd?.isForward).toBe(true);
+
+    expect(
+      matchesPttBoardFilters(
+        { title: 'Re: [情報] 台積電 AI 折扣', author: 'Alice (TW)', pushScore: 45 },
+        { minPush: 30, titleTags: ['情報', '標的'], keywords: ['台積電'], authors: ['alice'] },
+      ),
+    ).toBe(true);
+    expect(
+      matchesPttBoardFilters(
+        { title: '[閒聊] 台積電 AI 折扣', author: 'Alice', pushScore: 45 },
+        { minPush: 30, titleTags: ['情報', '標的'] },
+      ),
+    ).toBe(false);
+    expect(
+      matchesPttBoardFilters(
+        { title: '[公告] 板規', author: 'mod', pushScore: 100 },
+        { skipAnnouncements: true },
+      ),
+    ).toBe(false);
+
+    expect(normalizePttImageUrl('https://meee.com.tw/AbCd1234')).toBe('https://i.meee.com.tw/AbCd1234.jpg');
+    expect(normalizePttImageUrl('https://imgur.com/a/album123')).toBeNull();
+    expect(extractYouTubeId('https://youtu.be/dQw4w9WgXcQ?t=42')).toBe('dQw4w9WgXcQ');
+    expect(extractYouTubeId('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+
+    const media = extractPttCommentMedia(
+      '看這張 https://imgur.com/AbCd123 和 https://meee.com.tw/XyZ98765，影片 https://youtu.be/dQw4w9WgXcQ。',
+    );
+    expect(media.images).toEqual([
+      'https://i.imgur.com/AbCd123.jpg',
+      'https://i.meee.com.tw/XyZ98765.jpg',
+    ]);
+    expect(media.youtube).toEqual([{ id: 'dQw4w9WgXcQ', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }]);
   });
 });

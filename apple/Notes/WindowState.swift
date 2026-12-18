@@ -138,6 +138,7 @@ final class WindowState: Identifiable {
     var joinInviteToken: String?
     var joinFolderToken: String?
     var showJoinSheet = false
+    var showNewSpace = false
     var callInviteToken: String?
     var pendingCapture: QuickCapturePayload?
     var settingsRoute: SettingsPage.Route?
@@ -228,6 +229,7 @@ final class WindowState: Identifiable {
         joinInviteToken = nil
         joinFolderToken = nil
         showJoinSheet = false
+        showNewSpace = false
         callInviteToken = nil
         replyingTo = nil
         previewSeedPicked = nil

@@ -1,9 +1,15 @@
 import NotesKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Spaces and folders, segmented directly into Spaces | Folders so opening it lands straight on the spaces list with
 /// one tap to switch to folder tabs.
 struct VaultsPage: View {
+    @Environment(WindowState.self) private var window
     @State private var segment: Segment = .spaces
     /// What's open over it. Kept here rather than in the phone's navigation path, which holds pages only.
     @State private var route: Route?
@@ -46,7 +52,14 @@ struct VaultsPage: View {
         .navigationDestination(item: $route) { dest in
             switch dest {
             case .space(let id): VaultDetail(id: id)
-            case .newSpace: NewSpacePage { self.route = nil }
+            case .newSpace:
+                NewSpacePage(
+                    done: { self.route = nil },
+                    onCreatedVault: { vaultId in
+                        self.route = nil
+                        window.page = .journal(StreamFilter(vaultId: vaultId))
+                    }
+                )
             case .hidden: HiddenSpacePage { self.route = nil }
             case .folder(let id): FolderPage(id: id) { self.route = nil }
             }
@@ -441,48 +454,328 @@ private struct PrivacyTiersNote: View {
     }
 }
 
-/// A new space: its name and privacy tier (Standard, Screen-Locked, or End-to-End Encrypted). Back to the list
-/// once made (an encrypted one's recovery key seen first).
+private enum NewSpaceKind: String, CaseIterable, Identifiable {
+    case normal, feed
+    var id: Self { self }
+    var label: String { self == .normal ? "Normal space" : "From a feed source" }
+}
+
+private struct CreatedFeedBridge: Equatable {
+    let vaultId: String
+    let spaceName: String
+    let presetId: String
+    let token: String
+    let pushUrl: String
+}
+
+/// A new space: either a normal space (with optional PIN/E2EE) or created directly from a feed source.
 struct NewSpacePage: View {
     @Environment(AppModel.self) private var model
     let done: () -> Void
+    var onCreatedVault: ((String) -> Void)? = nil
+    var showCancelButton = false
+
+    @State private var kind: NewSpaceKind = .normal
     @State private var name = ""
     @State private var tier: PrivacyTier = .standard
     @State private var pin = ""
     @State private var recoveryKey: String?
+    @State private var recoveryVaultId: String?
+
+    @State private var presetId = "ptt"
+    @State private var feedSpaceName = PttFeeds.suggestFeedSpaceName(presetId: "ptt")
+    @State private var feedNameTouched = false
+    @State private var pttBoard = ""
+    @State private var pttMinPush = 0
+    @State private var pttSkipAnn = true
+    @State private var pttTags: [String] = []
+    @State private var pttKeywords = ""
+    @State private var feedUrl = ""
+    @State private var subreddit = ""
+    @State private var createdBridge: CreatedFeedBridge?
+    @State private var copiedField: String?
+
     @State private var working = false
     @State private var message: String?
 
     private var needsPin: Bool { tier != .standard }
     private var willEncrypt: Bool { tier == .encrypted }
+    private var preset: FeedSourcePreset {
+        PttFeeds.feedSourceCatalog.first(where: { $0.id == presetId }) ?? PttFeeds.feedSourceCatalog[0]
+    }
 
     var body: some View {
         Form {
-            Section {
-                TextField("Space name", text: $name)
-                if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
-                    PrivacyTierPicker(selected: $tier)
-                    if needsPin {
-                        PinField(willEncrypt ? "PIN (encrypts this space)" : "PIN (locks this space)", text: $pin)
+            if let bridge = createdBridge {
+                bridgeDoneSections(bridge)
+            } else {
+                Section {
+                    Picker("Space type", selection: $kind) {
+                        ForEach(NewSpaceKind.allCases) { k in
+                            Text(k.label).tag(k)
+                        }
                     }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(working)
+                    .onChange(of: kind) { message = nil }
                 }
-            }
-            Section {
-                Button("Create space", action: create)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (needsPin && pin.count < VaultPin.minLength) || working)
-                if let message { Text(message).foregroundStyle(Theme.alert) }
+
+                if kind == .normal {
+                    normalSections
+                } else {
+                    feedSections
+                }
             }
         }
         .themedForm()
         .navigationTitle("New space")
-        .sheet(id: $recoveryKey, onDismiss: done) { key in RecoveryKeySheet(key: key) }
+        .interactiveDismissDisabled(working || createdBridge != nil)
+        .toolbar {
+            if showCancelButton && !working && createdBridge == nil {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: done)
+                }
+            }
+        }
+        .sheet(id: $recoveryKey, onDismiss: {
+            if let vid = recoveryVaultId, let onCreatedVault {
+                recoveryVaultId = nil
+                onCreatedVault(vid)
+            } else {
+                done()
+            }
+        }) { key in RecoveryKeySheet(key: key) }
     }
 
-    private func create() {
+    @ViewBuilder
+    private var normalSections: some View {
+        Section {
+            TextField("Space name", text: $name)
+                .disabled(working)
+            if model.isFeatureEnabled(FeatureFlags.privateSpaces) {
+                PrivacyTierPicker(selected: $tier)
+                if needsPin {
+                    PinField(willEncrypt ? "PIN (encrypts this space)" : "PIN (locks this space)", text: $pin)
+                }
+            }
+        }
+        Section {
+            Button(working ? "Creating…" : "Create space", action: createNormal)
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || (needsPin && pin.count < VaultPin.minLength) || working)
+            if let message { Text(message).foregroundStyle(Theme.alert) }
+        }
+    }
+
+    @ViewBuilder
+    private var feedSections: some View {
+        Section("Choose source") {
+            FlowLayout(spacing: 6) {
+                ForEach(PttFeeds.feedSourceCatalog) { src in
+                    let active = src.id == presetId
+                    Button {
+                        presetId = src.id
+                        message = nil
+                        updateSuggestedName(presetId: src.id)
+                    } label: {
+                        Text("\(src.name) · \(src.badge)")
+                            .font(.system(size: 12, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? Theme.text : Theme.muted)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                            .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(working)
+                }
+            }
+            .padding(.vertical, 2)
+            Text(preset.subtitle)
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+        }
+
+        Section(preset.name) {
+            if preset.mode == "ptt" {
+                FlowLayout(spacing: 6) {
+                    ForEach(PttFeeds.boardPresets) { b in
+                        let active = pttBoard.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == b.board.lowercased()
+                        Button {
+                            pttBoard = b.board
+                            message = nil
+                            updateSuggestedName(presetId: "ptt", board: b.board)
+                        } label: {
+                            Text("\(b.board) \(b.label)")
+                                .font(.system(size: 12, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? Theme.text : Theme.muted)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                                .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(working)
+                    }
+                }
+                .padding(.vertical, 2)
+
+                TextField("PTT board name or URL (e.g. Gossiping, Stock)", text: $pttBoard)
+                    .disabled(working)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .onChange(of: pttBoard) { updateSuggestedName(presetId: "ptt", board: pttBoard) }
+
+                Picker("Minimum push count", selection: $pttMinPush) {
+                    ForEach(PttFeeds.minPushOptions, id: \.value) { opt in
+                        Text(opt.label).tag(opt.value)
+                    }
+                }
+                .disabled(working)
+
+                Toggle("Skip pinned [公告] announcements", isOn: $pttSkipAnn)
+                    .disabled(working)
+
+                FlowLayout(spacing: 5) {
+                    ForEach(PttFeeds.commonTags, id: \.self) { tag in
+                        let active = pttTags.contains { $0.lowercased() == tag.lowercased() }
+                        Button {
+                            if active {
+                                pttTags.removeAll { $0.lowercased() == tag.lowercased() }
+                            } else {
+                                pttTags.append(tag)
+                            }
+                        } label: {
+                            Text("[\(tag)]")
+                                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                .foregroundStyle(active ? Theme.text : Theme.muted)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                                .overlay(Capsule().strokeBorder(active ? Theme.accent : Theme.line, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(working)
+                    }
+                }
+
+                TextField("Title keywords (optional, e.g. 台積電, 特價)", text: $pttKeywords)
+                    .disabled(working)
+                    .autocorrectionDisabled()
+            } else if preset.mode == "reddit" {
+                TextField("Subreddit (e.g. LocalLLaMA, r/programming)", text: $subreddit)
+                    .disabled(working)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .onChange(of: subreddit) { updateSuggestedName(presetId: "reddit", sub: subreddit) }
+            } else if preset.mode == "rss" {
+                TextField(
+                    preset.id == "youtube" ? "YouTube channel or feed URL" : "Website, RSS, Atom, or RSSHub URL",
+                    text: $feedUrl
+                )
+                .disabled(working)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .onChange(of: feedUrl) { updateSuggestedName(presetId: preset.id, url: feedUrl) }
+            } else {
+                Text(
+                    preset.id == "ptt-live"
+                        ? "Creates a space and Push bridge token for bridges/ptt_bbs_bridge.py --watch."
+                        : "Creates a space and scoped Push bridge token for our browser extension or local bridge script."
+                )
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+            }
+
+            TextField("Space name", text: $feedSpaceName)
+                .disabled(working)
+                .onChange(of: feedSpaceName) {
+                    let trimmed = feedSpaceName.trimmingCharacters(in: .whitespaces)
+                    if trimmed.isEmpty {
+                        feedNameTouched = false
+                    } else {
+                        let suggested = PttFeeds.suggestFeedSpaceName(presetId: presetId, pttBoard: pttBoard, url: feedUrl, subreddit: subreddit)
+                        if feedSpaceName != suggested {
+                            feedNameTouched = true
+                        }
+                    }
+                }
+        }
+
+        Section {
+            Button(
+                working
+                    ? (preset.mode == "push" ? "Creating space & token…" : "Creating & syncing…")
+                    : (preset.mode == "push" ? "Create space & get token" : "Create space & sync"),
+                action: createFromFeed
+            )
+            .disabled(working)
+            if let message { Text(message).foregroundStyle(Theme.alert) }
+        } footer: {
+            Text("Feed-linked spaces use standard (non-encrypted) storage so the server can sync new posts.")
+        }
+    }
+
+    @ViewBuilder
+    private func bridgeDoneSections(_ bridge: CreatedFeedBridge) -> some View {
+        Section("\(bridge.spaceName) is ready") {
+            Text("Save this bridge token now — it is only shown once.")
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+            Text(bridge.token)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+            Button(copiedField == "token" ? "Copied token ✓" : "Copy token") {
+                copyText(bridge.token, field: "token", label: "Token")
+            }
+            Text(bridge.pushUrl)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+            Button(copiedField == "url" ? "Copied Push URL ✓" : "Copy Push URL") {
+                copyText(bridge.pushUrl, field: "url", label: "Push URL")
+            }
+        }
+        Section {
+            Button("Open \(bridge.spaceName) →") {
+                if let onCreatedVault { onCreatedVault(bridge.vaultId) } else { done() }
+            }
+        }
+    }
+
+    private func updateSuggestedName(presetId nextPreset: String, board: String? = nil, url: String? = nil, sub: String? = nil, force: Bool = false) {
+        if feedNameTouched && !force { return }
+        feedSpaceName = PttFeeds.suggestFeedSpaceName(
+            presetId: nextPreset,
+            pttBoard: board ?? pttBoard,
+            url: url ?? feedUrl,
+            subreddit: sub ?? subreddit
+        )
+    }
+
+    private func copyText(_ value: String, field: String, label: String) {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        #else
+        UIPasteboard.general.string = value
+        #endif
+        copiedField = field
+        model.say("\(label) copied")
+    }
+
+    private func createNormal() {
+        guard !working else { return }
         let n = name.trimmingCharacters(in: .whitespaces)
         let p = needsPin ? pin : ""
         guard !n.isEmpty, !needsPin || p.count >= VaultPin.minLength else { return }
         working = true
+        message = nil
         Task {
             defer { working = false }
             do {
@@ -504,9 +797,145 @@ struct NewSpacePage: View {
                 if needsPin { await model.open(vault.id) }
                 model.sync?.schedule(after: 0)
                 model.say("Made \(n)")
-                if let made { recoveryKey = made.recoveryKey } else { done() }
+                if let made {
+                    recoveryVaultId = vault.id
+                    recoveryKey = made.recoveryKey
+                } else if let onCreatedVault {
+                    onCreatedVault(vault.id)
+                } else {
+                    done()
+                }
             } catch {
                 message = "That space couldn't be created."
+            }
+        }
+    }
+
+    private func createFromFeed() {
+        guard !working else { return }
+        message = nil
+        let chosenPreset = preset
+        var resolvedBoard: String?
+        var resolvedUrl: String?
+        var resolvedSub: String?
+        switch chosenPreset.mode {
+        case "ptt":
+            guard let b = PttFeeds.normalizeBoardName(pttBoard) else {
+                message = "Pick a PTT board above or enter a valid board name (e.g. Gossiping, Stock, Soft_Job)."
+                return
+            }
+            resolvedBoard = b
+        case "reddit":
+            guard let s = PttFeeds.normalizeRedditSubreddit(subreddit) else {
+                message = "Enter a valid subreddit name (e.g. LocalLLaMA or r/programming)."
+                return
+            }
+            resolvedSub = s
+            resolvedUrl = "https://www.reddit.com/r/\(s)/.rss"
+        case "rss":
+            let u = feedUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !u.isEmpty else {
+                message = chosenPreset.id == "youtube"
+                    ? "Paste a YouTube channel URL, @handle, or channel feed URL."
+                    : "Paste a website, RSS, Atom, JSON Feed, or RSSHub URL."
+                return
+            }
+            guard let safe = PttFeeds.normalizeFeedURL(u, presetId: chosenPreset.id) else {
+                message = chosenPreset.id == "youtube"
+                    ? "Enter a valid YouTube channel URL or @handle (e.g. @3blue1brown)."
+                    : "Enter a valid public http(s) URL."
+                return
+            }
+            resolvedUrl = safe.absoluteString
+        default:
+            break
+        }
+
+        let trimmedName = feedSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty
+            ? PttFeeds.suggestFeedSpaceName(presetId: chosenPreset.id, pttBoard: resolvedBoard ?? "", url: resolvedUrl ?? "", subreddit: resolvedSub ?? "")
+            : String(trimmedName.prefix(80))
+        let chosenTags = pttTags
+        let chosenKeywords = Array(
+            pttKeywords
+                .components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .prefix(8)
+        )
+        let chosenMinPush = pttMinPush
+        let chosenSkipAnn = pttSkipAnn
+
+        working = true
+        Task {
+            defer { working = false }
+            var createdVaultId: String?
+            do {
+                let created = try await model.api.createVault(VaultChanges(name: finalName))
+                createdVaultId = created.id
+                let feedRes: CreateSpaceFeedResponse
+                switch chosenPreset.mode {
+                case "ptt":
+                    feedRes = try await model.api.createPttBoardFeed(
+                        vaultId: created.id,
+                        pttBoard: resolvedBoard!,
+                        minPush: chosenMinPush,
+                        skipAnnouncements: chosenSkipAnn,
+                        titleTags: chosenTags,
+                        keywords: chosenKeywords
+                    )
+                case "reddit":
+                    feedRes = try await model.api.createRssFeed(
+                        vaultId: created.id,
+                        url: resolvedUrl!,
+                        platform: "reddit",
+                        title: "r/\(resolvedSub!)"
+                    )
+                case "rss":
+                    feedRes = try await model.api.createRssFeed(
+                        vaultId: created.id,
+                        url: resolvedUrl!,
+                        platform: chosenPreset.id == "youtube" ? "youtube" : nil
+                    )
+                default:
+                    feedRes = try await model.api.createPushBridge(
+                        vaultId: created.id,
+                        platform: chosenPreset.platform,
+                        title: chosenPreset.id == "ptt-live" ? "PyPtt Real-Time Bridge" : "\(chosenPreset.name) Push Bridge"
+                    )
+                }
+                // Feed is attached — never delete the vault if local persist or sync blips transiently.
+                createdVaultId = nil
+                model.trackEvent("space_created")
+                try? await model.repo.putVaults([created])
+                await model.sync?.sync()
+                await model.refresh()
+
+                if chosenPreset.mode == "push", let tok = feedRes.token, !tok.isEmpty, let purl = feedRes.pushUrl, !purl.isEmpty {
+                    createdBridge = CreatedFeedBridge(
+                        vaultId: created.id,
+                        spaceName: created.name,
+                        presetId: chosenPreset.id,
+                        token: tok,
+                        pushUrl: purl
+                    )
+                    model.say("Created \(created.name) — copy your bridge token")
+                } else {
+                    let count = feedRes.imported ?? 0
+                    if let err = feedRes.feed.lastError, !err.isEmpty {
+                        model.say("Created \(created.name), first sync failed: \(err)")
+                    } else if count > 0 {
+                        model.say("Created \(created.name) · imported \(count) posts")
+                    } else {
+                        model.say("Created \(created.name)")
+                    }
+                    if let onCreatedVault { onCreatedVault(created.id) } else { done() }
+                }
+            } catch {
+                if let vid = createdVaultId {
+                    _ = try? await model.api.deleteVault(vid, fromDrive: false)
+                }
+                message = PttFeeds.friendlyError(error, fallback: "That feed space couldn't be created.")
             }
         }
     }

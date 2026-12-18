@@ -103,4 +103,46 @@ class PttFeedsTest {
         assertEquals(15, summary.commentCount)
         assertEquals(3, seen.size)
     }
+
+    @Test
+    fun extractsTitleTagsSeriesKeysAndCommentMedia() {
+        assertEquals("標的", PttFeeds.extractTitleTag("Re: [標的] 2330 台積電多"))
+        assertEquals("情報", PttFeeds.extractTitleTag("Fw: [情報] 限時折扣"))
+        assertNull(PttFeeds.extractTitleTag("Plain title"))
+
+        val k1 = PttFeeds.normalizeSeriesKey("Stock", "[標的] 2330 台積電多")
+        val k2 = PttFeeds.normalizeSeriesKey("stock", "Re: [標的] 2330   台積電多")
+        assertEquals(k1, k2)
+        assertEquals("stock::[標的] 2330 台積電多", k1)
+
+        val media = PttFeeds.extractCommentMedia(
+            "看圖 https://imgur.com/AbCd123 和 https://meee.com.tw/XyZ98765 影片 https://youtu.be/dQw4w9WgXcQ",
+        )
+        assertEquals(
+            listOf("https://i.imgur.com/AbCd123.jpg", "https://i.meee.com.tw/XyZ98765.jpg"),
+            media.images,
+        )
+        assertEquals(listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), media.youtubeUrls)
+        assertNull(PttFeeds.normalizeImageUrl("https://imgur.com/a/album123"))
+
+        assertEquals("LocalLLaMA", PttFeeds.normalizeRedditSubreddit("r/LocalLLaMA"))
+        assertEquals("programming", PttFeeds.normalizeRedditSubreddit("/r/programming/"))
+        assertEquals("programming", PttFeeds.normalizeRedditSubreddit("https://www.reddit.com/r/programming/hot/"))
+        assertEquals("rust", PttFeeds.normalizeRedditSubreddit("https://old.reddit.com/r/rust"))
+        assertEquals("kotlin", PttFeeds.normalizeRedditSubreddit("https://m.reddit.com/r/kotlin/"))
+        assertNull(PttFeeds.normalizeRedditSubreddit("https://evil.test/r/foo"))
+        assertNull(PttFeeds.normalizeRedditSubreddit("evil/r/foo"))
+        assertNull(PttFeeds.normalizeRedditSubreddit("foo/bar"))
+
+        assertEquals("https://www.youtube.com/@3blue1brown", PttFeeds.normalizeFeedUrl("@3blue1brown", "youtube"))
+        assertNull(PttFeeds.normalizeFeedUrl("javascript:123", "rss"))
+        assertNull(PttFeeds.normalizeFeedUrl("https://user:pass@example.com/feed", "rss"))
+        assertNull(PttFeeds.normalizeFeedUrl("http://localhost/feed", "rss"))
+        assertNull(PttFeeds.normalizeFeedUrl("https://example.com/@notyt", "youtube"))
+
+        assertEquals("PTT Stock", PttFeeds.suggestFeedSpaceName("ptt", pttBoard = "Stock"))
+        assertEquals("r/rust", PttFeeds.suggestFeedSpaceName("reddit", subreddit = "r/rust"))
+        assertEquals("YouTube @3blue1brown", PttFeeds.suggestFeedSpaceName("youtube", url = "https://www.youtube.com/@3blue1brown"))
+        assertEquals("YouTube @3blue1brown", PttFeeds.suggestFeedSpaceName("youtube", url = "@3blue1brown"))
+    }
 }

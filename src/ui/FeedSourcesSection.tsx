@@ -9,9 +9,12 @@ import {
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
 import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
 import {
+  formatPttFilterSummary,
   normalizePttBoardName,
+  normalizePttFilterList,
   parsePttBoardUrl,
   PTT_BOARD_PRESETS,
+  PTT_COMMON_TAGS,
   PTT_MIN_PUSH_OPTIONS,
 } from '../domain/pttParser';
 import type { FeedPlatform, Vault } from '../domain/types';
@@ -67,14 +70,29 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [pttBoard, setPttBoard] = useState('');
   const [pttMinPush, setPttMinPush] = useState(0);
   const [pttSkipAnn, setPttSkipAnn] = useState(true);
+  const [pttTags, setPttTags] = useState<string[]>([]);
+  const [pttKeywordsText, setPttKeywordsText] = useState('');
+  const [pttAuthorsText, setPttAuthorsText] = useState('');
+  const [editingPttFeedId, setEditingPttFeedId] = useState<string | null>(null);
+  const [editPttMinPush, setEditPttMinPush] = useState(0);
+  const [editPttSkipAnn, setEditPttSkipAnn] = useState(true);
+  const [editPttTags, setEditPttTags] = useState<string[]>([]);
+  const [editPttKeywords, setEditPttKeywords] = useState('');
+  const [editPttAuthors, setEditPttAuthors] = useState('');
   const [title, setTitle] = useState('');
   const [platform, setPlatform] = useState<FeedPlatform>('rss');
   const [platformTouched, setPlatformTouched] = useState(false);
   const [intervalMinutes, setIntervalMinutes] = useState(30);
   const [submitting, setSubmitting] = useState(false);
-  const [busyById, setBusyById] = useState<Record<string, 'sync' | 'pause' | 'rotate' | 'remove'>>({});
+  const [busyById, setBusyById] = useState<Record<string, 'sync' | 'pause' | 'rotate' | 'remove' | 'edit'>>({});
   const [confirming, setConfirming] = useState<{ feedId: string; kind: 'remove' | 'rotate' } | null>(null);
-  const [revealedToken, setRevealedToken] = useState<{ feedId: string; title: string; token: string; pushUrl: string } | null>(null);
+  const [revealedToken, setRevealedToken] = useState<{
+    feedId: string;
+    title: string;
+    platform: FeedPlatform;
+    token: string;
+    pushUrl: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
@@ -162,8 +180,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   }, [admin, vault.id, vault.encryption]);
 
   useEffect(() => {
+    setFeeds([]);
+    setBusyById({});
+    setConfirming(null);
+    setRevealedToken(null);
+    setEditingPttFeedId(null);
+    setOpmlCandidates(null);
+    setError(null);
     void loadFeeds();
-  }, [loadFeeds]);
+  }, [vault.id, loadFeeds]);
 
   // Keep relative "Synced Nm ago" labels fresh while Space Settings stays open.
   useEffect(() => {
@@ -201,7 +226,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     void saveVault(vault.id, { chat: nextChat }, message);
   };
 
-  const setBusy = (feedId: string, action: 'sync' | 'pause' | 'rotate' | 'remove' | null) => {
+  const setBusy = (feedId: string, action: 'sync' | 'pause' | 'rotate' | 'remove' | 'edit' | null) => {
     setBusyById((cur) => {
       if (action === null) {
         const { [feedId]: _drop, ...rest } = cur;
@@ -209,6 +234,52 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       }
       return { ...cur, [feedId]: action };
     });
+  };
+
+  const hasTagCI = (list: readonly string[], tag: string) =>
+    list.some((t) => t.toLowerCase() === tag.toLowerCase());
+
+  const toggleTagIn = (setter: (fn: (cur: string[]) => string[]) => void, tag: string) => {
+    const low = tag.toLowerCase();
+    setter((cur) => (cur.some((t) => t.toLowerCase() === low) ? cur.filter((t) => t.toLowerCase() !== low) : [...cur, tag]));
+  };
+
+  const startEditingPttFeed = (feed: SpaceFeedItem) => {
+    const parsed = feed.url ? parsePttBoardUrl(feed.url) : null;
+    if (!parsed) return;
+    setEditingPttFeedId(feed.id);
+    setEditPttMinPush(parsed.minPush);
+    setEditPttSkipAnn(parsed.skipAnnouncements);
+    setEditPttTags(parsed.titleTags);
+    setEditPttKeywords(parsed.keywords.join(', '));
+    setEditPttAuthors(parsed.authors.join(', '));
+  };
+
+  const handleSavePttFilters = async (feed: SpaceFeedItem) => {
+    if (busyById[feed.id]) return;
+    const targetVaultId = vault.id;
+    setBusy(feed.id, 'edit');
+    try {
+      const res = await updateSpaceFeed(targetVaultId, feed.id, {
+        minPush: editPttMinPush,
+        skipAnnouncements: editPttSkipAnn,
+        titleTags: editPttTags,
+        keywords: normalizePttFilterList(editPttKeywords, { maxItems: 8, maxLen: 32 }),
+        authors: normalizePttFilterList(editPttAuthors, { maxItems: 12, maxLen: 24, authorId: true }),
+      });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
+      setEditingPttFeedId(null);
+      toast('PTT board filters updated');
+    } catch (err) {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not update PTT filters.');
+      }
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        setBusy(feed.id, null);
+      }
+    }
   };
 
   const switchMode = (next: 'rss' | 'ptt' | 'push') => {
@@ -260,6 +331,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               pttBoard: resolvedPttBoard,
               minPush: pttMinPush,
               skipAnnouncements: pttSkipAnn,
+              titleTags: pttTags,
+              keywords: normalizePttFilterList(pttKeywordsText, { maxItems: 8, maxLen: 32 }),
+              authors: normalizePttFilterList(pttAuthorsText, { maxItems: 12, maxLen: 24, authorId: true }),
               intervalMinutes,
               platform: 'ptt' as const,
             }
@@ -274,12 +348,21 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       setLoadError(null);
       setUrl('');
       setPttBoard('');
+      setPttTags([]);
+      setPttKeywordsText('');
+      setPttAuthorsText('');
       setTitle('');
       setPlatformTouched(false);
       setPlatform(mode === 'push' ? 'instagram' : mode === 'ptt' ? 'ptt' : 'rss');
       setNowTick(Date.now());
       if (mode === 'push' && res.token && res.pushUrl) {
-        setRevealedToken({ feedId: res.feed.id, title: res.feed.title, token: res.token, pushUrl: res.pushUrl });
+        setRevealedToken({
+          feedId: res.feed.id,
+          title: res.feed.title,
+          platform: res.feed.platform,
+          token: res.token,
+          pushUrl: res.pushUrl,
+        });
         toast('Push bridge created — copy your token now');
       } else {
         const count = res.imported ?? 0;
@@ -422,9 +505,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
   const handleSync = async (feed: SpaceFeedItem) => {
     if (busyById[feed.id] || feed.paused) return;
+    const targetVaultId = vault.id;
     setBusy(feed.id, 'sync');
     try {
-      const res = await syncSpaceFeedNow(vault.id, feed.id);
+      const res = await syncSpaceFeedNow(targetVaultId, feed.id);
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
       setNowTick(Date.now());
       if (res.imported > 0) void engine.sync();
@@ -434,57 +519,78 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         toast(res.imported > 0 ? `Imported ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}` : 'Already up to date');
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not sync feed.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not sync feed.');
+      }
     } finally {
-      setBusy(feed.id, null);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setBusy(feed.id, null);
     }
   };
 
   const handleTogglePause = async (feed: SpaceFeedItem) => {
     if (busyById[feed.id]) return;
+    const targetVaultId = vault.id;
     setBusy(feed.id, 'pause');
     try {
-      const res = await updateSpaceFeed(vault.id, feed.id, { paused: !feed.paused });
+      const res = await updateSpaceFeed(targetVaultId, feed.id, { paused: !feed.paused });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
       toast(res.feed.paused ? 'Feed paused' : 'Feed resumed');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not update feed.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not update feed.');
+      }
     } finally {
-      setBusy(feed.id, null);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setBusy(feed.id, null);
     }
   };
 
   const handleRotate = async (feed: SpaceFeedItem) => {
     if (busyById[feed.id]) return;
+    const targetVaultId = vault.id;
     setConfirming(null);
     setBusy(feed.id, 'rotate');
     try {
-      const res = await updateSpaceFeed(vault.id, feed.id, { rotateToken: true });
+      const res = await updateSpaceFeed(targetVaultId, feed.id, { rotateToken: true });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
       if (res.token && res.pushUrl) {
-        setRevealedToken({ feedId: res.feed.id, title: res.feed.title, token: res.token, pushUrl: res.pushUrl });
+        setRevealedToken({
+          feedId: res.feed.id,
+          title: res.feed.title,
+          platform: res.feed.platform,
+          token: res.token,
+          pushUrl: res.pushUrl,
+        });
         toast('New bridge token generated');
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not rotate token.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not rotate token.');
+      }
     } finally {
-      setBusy(feed.id, null);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setBusy(feed.id, null);
     }
   };
 
   const handleRemove = async (feed: SpaceFeedItem) => {
     if (busyById[feed.id]) return;
+    const targetVaultId = vault.id;
     setConfirming(null);
     setBusy(feed.id, 'remove');
     try {
-      await deleteSpaceFeed(vault.id, feed.id);
+      await deleteSpaceFeed(targetVaultId, feed.id);
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => cur.filter((f) => f.id !== feed.id));
       if (revealedToken?.feedId === feed.id) setRevealedToken(null);
+      if (editingPttFeedId === feed.id) setEditingPttFeedId(null);
       toast('Feed removed');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not remove feed.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not remove feed.');
+      }
     } finally {
-      setBusy(feed.id, null);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setBusy(feed.id, null);
     }
   };
 
@@ -496,7 +602,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   };
 
   const curlSnippet = revealedToken
-    ? `curl -X POST "${revealedToken.pushUrl}" \\\n  -H "Authorization: Bearer ${revealedToken.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"items":[{"externalId":"demo-1","author":"@natgeo","text":"Hello from my social feed!","url":"https://instagram.com/p/demo"}]}'`
+    ? revealedToken.platform === 'ptt'
+      ? `pip install PyPtt requests\nNOTES_PUSH_URL="${revealedToken.pushUrl}" \\\nNOTES_FEED_TOKEN="${revealedToken.token}" \\\nPTT_ID="your_ptt_id" PTT_PASSWORD="your_ptt_password" \\\nPTT_BOARDS="Stock,Soft_Job,Lifeismoney" \\\npython3 bridges/ptt_bbs_bridge.py --watch`
+      : `curl -X POST "${revealedToken.pushUrl}" \\\n  -H "Authorization: Bearer ${revealedToken.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"items":[{"externalId":"demo-1","author":"@natgeo","text":"Hello from my social feed!","url":"https://instagram.com/p/demo"}]}'`
     : '';
 
   const hasRssFeeds = feeds.some((f) => f.kind === 'rss' && f.url);
@@ -698,8 +806,58 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 disabled={submitting}
                 onChange={(e) => setPttSkipAnn(e.target.checked)}
               />
-              <span>Skip pinned [公告] announcements (no PTT login required; live 推文 included)</span>
+              <span>Skip pinned [公告] announcements (zero-login; live 推文 included)</span>
             </label>
+            <details className="feed-cfg__ptt-adv">
+              <summary>
+                Advanced board filters (tags, keywords, authors)
+                {(pttTags.length > 0 || pttKeywordsText.trim() || pttAuthorsText.trim()) && ' · active'}
+              </summary>
+              <div className="feed-cfg__ptt-adv-body">
+                <div className="feed-cfg__ptt-tags" role="group" aria-label="Filter by PTT title tags">
+                  {PTT_COMMON_TAGS.map((tag) => {
+                    const active = hasTagCI(pttTags, tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        aria-pressed={active}
+                        className={`ptt-filter-chip${active ? ' is-active' : ''}`}
+                        disabled={submitting}
+                        onClick={() => toggleTagIn(setPttTags, tag)}
+                      >
+                        [{tag}]
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="feed-cfg__row">
+                  <input
+                    type="text"
+                    className="text-input"
+                    aria-label="PTT title keywords"
+                    placeholder="Title keywords (optional, e.g. 台積電, 特價, AI)"
+                    value={pttKeywordsText}
+                    disabled={submitting}
+                    onChange={(e) => setPttKeywordsText(e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="text-input"
+                    aria-label="PTT author IDs"
+                    placeholder="Author IDs (optional, e.g. author1, author2)"
+                    value={pttAuthorsText}
+                    disabled={submitting}
+                    onChange={(e) => setPttAuthorsText(e.target.value)}
+                  />
+                </div>
+              </div>
+            </details>
+            <p className="prose-note">
+              Want zero-delay BBS streaming (for <code>[LIVE]</code> or instant Stock/Lifeismoney posts)? Create a{' '}
+              <strong>Push bridge token</strong> with platform <strong>PTT</strong> and run{' '}
+              <code>bridges/ptt_bbs_bridge.py --watch</code>.
+            </p>
           </div>
         )}
         <div className="feed-cfg__row">
@@ -784,10 +942,16 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             </button>
           </div>
           <details className="feed-cfg__curl">
-            <summary>Example curl request</summary>
+            <summary>
+              {revealedToken.platform === 'ptt' ? 'Real-time PyPtt BBS bridge command' : 'Example curl request'}
+            </summary>
             <pre>{curlSnippet}</pre>
-            <button type="button" className="btn" onClick={() => copyText(curlSnippet, 'curl snippet')}>
-              Copy curl
+            <button
+              type="button"
+              className="btn"
+              onClick={() => copyText(curlSnippet, revealedToken.platform === 'ptt' ? 'PyPtt command' : 'curl snippet')}
+            >
+              {revealedToken.platform === 'ptt' ? 'Copy command' : 'Copy curl'}
             </button>
           </details>
         </div>
@@ -809,6 +973,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           {feeds.map((feed) => {
             const busy = busyById[feed.id];
             const isConfirming = confirming?.feedId === feed.id ? confirming.kind : null;
+            const pttParsed = feed.kind === 'rss' && feed.url ? parsePttBoardUrl(feed.url) : null;
+            const pttFilterSummary = pttParsed ? formatPttFilterSummary(pttParsed) : '';
+            const isEditingPtt = editingPttFeedId === feed.id && pttParsed !== null;
             return (
               <li key={feed.id} className="feed-cfg__item">
                 <div className="feed-cfg__item-main">
@@ -819,6 +986,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                     <strong className="feed-cfg__item-title">{feed.title}</strong>
                     {feed.paused && <span className="feed-cfg__pill">Paused</span>}
                   </div>
+                  {pttFilterSummary && <div className="feed-cfg__ptt-summary">{pttFilterSummary}</div>}
                   {feed.url && <div className="feed-cfg__item-url">{feed.url}</div>}
                   <div className="feed-cfg__item-meta">
                     <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
@@ -828,6 +996,94 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                     <span>{feed.lastItemCount} imported</span>
                   </div>
                   {feed.lastError && <div className="feed-cfg__error">{feed.lastError}</div>}
+                  {isEditingPtt && (
+                    <div className="feed-cfg__ptt-edit">
+                      <div className="feed-cfg__row">
+                        <select
+                          aria-label="Edit minimum push count"
+                          value={editPttMinPush}
+                          disabled={!!busy}
+                          onChange={(e) => setEditPttMinPush(Number(e.target.value))}
+                        >
+                          {PTT_MIN_PUSH_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                          {!PTT_MIN_PUSH_OPTIONS.some((o) => o.value === editPttMinPush) && (
+                            <option value={editPttMinPush}>≥ {editPttMinPush} 推</option>
+                          )}
+                        </select>
+                        <label className="feed-cfg__ptt-check">
+                          <input
+                            type="checkbox"
+                            checked={editPttSkipAnn}
+                            disabled={!!busy}
+                            onChange={(e) => setEditPttSkipAnn(e.target.checked)}
+                          />
+                          <span>Skip [公告]</span>
+                        </label>
+                      </div>
+                      <div className="feed-cfg__ptt-tags" role="group" aria-label="Edit PTT title tags">
+                        {[
+                          ...PTT_COMMON_TAGS,
+                          ...editPttTags.filter((t) => !hasTagCI(PTT_COMMON_TAGS, t)),
+                        ].map((tag) => {
+                          const active = hasTagCI(editPttTags, tag);
+                          return (
+                            <button
+                              key={tag}
+                              type="button"
+                              aria-pressed={active}
+                              className={`ptt-filter-chip${active ? ' is-active' : ''}`}
+                              disabled={!!busy}
+                              onClick={() => toggleTagIn(setEditPttTags, tag)}
+                            >
+                              [{tag}]
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="feed-cfg__row">
+                        <input
+                          type="text"
+                          className="text-input"
+                          aria-label="Edit PTT keywords"
+                          placeholder="Keywords (comma-separated)"
+                          value={editPttKeywords}
+                          disabled={!!busy}
+                          onChange={(e) => setEditPttKeywords(e.target.value)}
+                        />
+                        <input
+                          type="text"
+                          className="text-input"
+                          aria-label="Edit PTT authors"
+                          placeholder="Author IDs (comma-separated)"
+                          value={editPttAuthors}
+                          disabled={!!busy}
+                          onChange={(e) => setEditPttAuthors(e.target.value)}
+                        />
+                      </div>
+                      <div className="feed-cfg__row">
+                        <button
+                          type="button"
+                          className="btn btn--primary"
+                          disabled={!!busy}
+                          onClick={() => void handleSavePttFilters(feed)}
+                        >
+                          {busy === 'edit' ? 'Saving…' : 'Save filters'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          disabled={!!busy}
+                          onClick={() => setEditingPttFeedId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <div className="feed-cfg__item-actions">
                   {isConfirming === 'remove' ? (
@@ -879,6 +1135,17 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                           onClick={() => setConfirming({ feedId: feed.id, kind: 'rotate' })}
                         >
                           Rotate token
+                        </button>
+                      )}
+                      {pttParsed && (
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          aria-expanded={isEditingPtt}
+                          disabled={!!busy}
+                          onClick={() => (isEditingPtt ? setEditingPttFeedId(null) : startEditingPttFeed(feed))}
+                        >
+                          Filters
                         </button>
                       )}
                       <button

@@ -1550,8 +1550,9 @@ export const FilterPanel = memo(function FilterPanel({
 
         {activeTab === 'vaults' && (
           <nav aria-label="Spaces" className="sidebar__vaults" onPointerDown={swipe.start} onPointerUp={swipe.end} onPointerCancel={swipe.cancel}>
-            {/* The folders as tabs, with more than one space, and Edit, to the page that edits spaces and folders. */}
-            <div className="folder-tabs" role="tablist" aria-label="Folders">
+            {/* The folders as tabs, with more than one space, plus pinned + New and Edit actions. */}
+            <div className="folder-tabs">
+              <div className="folder-tabs__scroll" role="tablist" aria-label="Folders">
                 {shownVaults.length > 1 && tabsOfFolders.map((tab) => (
                   <button
                     key={tab.id}
@@ -1565,15 +1566,28 @@ export const FilterPanel = memo(function FilterPanel({
                     {tab.label}
                   </button>
                 ))}
+              </div>
+              <div className="folder-tabs__actions">
+                <Link
+                  to="/vaults/new"
+                  className={`folder-tab folder-tab--new${pathname === '/vaults/new' ? ' is-active' : ''}`}
+                  title="New space (notes or feed source)"
+                  aria-label="New space"
+                  onClick={onPick}
+                >
+                  <Icon name="plus" size={14} />
+                  <span>New</span>
+                </Link>
                 <Link
                   to="/vaults"
-                  className={`folder-tab folder-tab--edit${/^\/(vault|folders)/.test(pathname) ? ' is-active' : ''}`}
+                  className={`folder-tab folder-tab--edit${/^\/(vault|folders)/.test(pathname) && pathname !== '/vaults/new' ? ' is-active' : ''}`}
                   title="Edit spaces and folders"
                   onClick={onPick}
                 >
                   Edit
                 </Link>
               </div>
+            </div>
             <div key={validFolder} className={`folder-pane${swipe.from ? ` folder-pane--${swipe.from}` : ''}`}>
             {filteredVaults.map((v) => {
               const shared = (v.members ?? 1) > 1;

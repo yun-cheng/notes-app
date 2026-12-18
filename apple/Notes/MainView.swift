@@ -51,6 +51,21 @@ struct MainView: View {
         .sheet(isPresented: $window.showJoinSheet, onDismiss: { window.joinInviteToken = nil }) {
             JoinSpaceSheet(initialToken: window.joinInviteToken)
         }
+        .sheet(isPresented: $window.showNewSpace) {
+            NavigationStack {
+                NewSpacePage(
+                    done: { window.showNewSpace = false },
+                    onCreatedVault: { vaultId in
+                        window.showNewSpace = false
+                        window.page = .journal(StreamFilter(vaultId: vaultId))
+                    },
+                    showCancelButton: true
+                )
+            }
+            #if os(macOS)
+            .frame(minWidth: 480, minHeight: 520)
+            #endif
+        }
         .sheet(id: $window.joinFolderToken) { token in
             JoinFolderSheet(token: token) { window.joinFolderToken = nil }
         }
@@ -856,6 +871,21 @@ struct Sidebar: View {
                         .frame(width: 14)
                 }
             }
+            Button {
+                onPick()
+                window.showNewSpace = true
+            } label: {
+                Label("New", systemImage: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Theme.accentSoft, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("New space (notes or feed source)")
+            .accessibilityLabel("New space")
             Button("Edit") { go(.vaults) }
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.accent)

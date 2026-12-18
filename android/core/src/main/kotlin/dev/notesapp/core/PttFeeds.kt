@@ -5,6 +5,18 @@ import java.net.URI
 
 data class PttBoardPreset(val board: String, val label: String, val category: String)
 
+data class FeedSourcePreset(
+    val id: String,
+    val mode: String, // "ptt" | "rss" | "reddit" | "push"
+    val platform: String,
+    val name: String,
+    val subtitle: String,
+    val badge: String,
+    val defaultSpaceName: String,
+)
+
+data class PttCommentMedia(val images: List<String>, val youtubeUrls: List<String>)
+
 enum class PttPushTone { BOOM, HOT, WARM, BOO, NEUTRAL }
 
 object PttFeeds {
@@ -31,10 +43,100 @@ object PttFeeds {
         100 to "爆 (100+ 推)",
     )
 
+    val COMMON_TAGS: List<String> = listOf("情報", "新聞", "討論", "標的", "心得", "問卦", "請益", "爆卦", "LIVE", "正妹")
+
+    val FEED_SOURCE_CATALOG: List<FeedSourcePreset> = listOf(
+        FeedSourcePreset("ptt", "ptt", "ptt", "PTT 批踢踢", "Taiwan BBS boards with live 推文", "Zero-login", "PTT"),
+        FeedSourcePreset("rss", "rss", "rss", "RSS / Website", "Blogs, Substacks, news, or RSSHub", "Auto-discover", "News"),
+        FeedSourcePreset("youtube", "rss", "youtube", "YouTube", "Channel page or Atom feed", "Zero-login", "YouTube"),
+        FeedSourcePreset("reddit", "reddit", "reddit", "Reddit", "Public subreddit RSS feed", "Zero-login", "Reddit"),
+        FeedSourcePreset("ptt-live", "push", "ptt", "PTT 即時 BBS", "Zero-lag PyPtt bridge with your PTT account", "Real-time", "PTT Live"),
+        FeedSourcePreset("instagram", "push", "instagram", "Instagram", "Browser extension or instagrapi bridge", "Push bridge", "Instagram"),
+        FeedSourcePreset("threads", "push", "threads", "Threads", "Browser extension push bridge", "Push bridge", "Threads"),
+        FeedSourcePreset("x", "push", "x", "X (Twitter)", "Browser extension or twikit bridge", "Push bridge", "X"),
+        FeedSourcePreset("facebook", "push", "facebook", "Facebook", "Browser extension push bridge", "Push bridge", "Facebook"),
+    )
+
+    private val BARE_SUBREDDIT_RE = Regex("^(?:/?r/)?([A-Za-z0-9][A-Za-z0-9_]{1,29})/?$", RegexOption.IGNORE_CASE)
+    private val REDDIT_PATH_RE = Regex("^/r/([A-Za-z0-9][A-Za-z0-9_]{1,29})(?:/|$)", RegexOption.IGNORE_CASE)
+    private val REDDIT_HOSTS = setOf(
+        "reddit.com",
+        "www.reddit.com",
+        "old.reddit.com",
+        "new.reddit.com",
+        "sh.reddit.com",
+        "m.reddit.com",
+    )
+    private val YOUTUBE_HOSTS = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be")
+    private val URI_SCHEME_RE = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+    private val YOUTUBE_HANDLE_RE = Regex("^@[A-Za-z0-9._-]{2,40}$")
+
+    fun normalizeRedditSubreddit(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        BARE_SUBREDDIT_RE.matchEntire(trimmed)?.let { return it.groupValues[1] }
+        if (URI_SCHEME_RE.containsMatchIn(trimmed) && !trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) {
+            return null
+        }
+        val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) trimmed else "https://$trimmed"
+        val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null
+        if (uri.userInfo != null) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host !in REDDIT_HOSTS) return null
+        return REDDIT_PATH_RE.find(uri.rawPath ?: "")?.groupValues?.getOrNull(1)
+    }
+
+    fun normalizeFeedUrl(raw: String, presetId: String = "rss"): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = when {
+            presetId == "youtube" && YOUTUBE_HANDLE_RE.matches(trimmed) -> "https://www.youtube.com/$trimmed"
+            URI_SCHEME_RE.containsMatchIn(trimmed) -> trimmed
+            else -> "https://$trimmed"
+        }
+        val safe = safeHttpUrl(candidate) ?: return null
+        val uri = runCatching { URI(safe) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (!host.contains('.')) return null
+        if (presetId == "youtube" && host !in YOUTUBE_HOSTS) return null
+        return safe
+    }
+
+    fun suggestFeedSpaceName(presetId: String, pttBoard: String = "", url: String = "", subreddit: String = ""): String {
+        val preset = FEED_SOURCE_CATALOG.firstOrNull { it.id == presetId } ?: FEED_SOURCE_CATALOG.first()
+        return when (preset.mode) {
+            "ptt" -> normalizeBoardName(pttBoard)?.let { "PTT $it" } ?: preset.defaultSpaceName
+            "reddit" -> normalizeRedditSubreddit(subreddit)?.let { "r/$it" } ?: preset.defaultSpaceName
+            "rss" -> {
+                val trimmed = url.trim()
+                if (trimmed.isEmpty()) preset.defaultSpaceName
+                else if (preset.id == "youtube" && YOUTUBE_HANDLE_RE.matches(trimmed)) "YouTube $trimmed"
+                else {
+                    val normalized = normalizeFeedUrl(trimmed, preset.id) ?: return preset.defaultSpaceName
+                    val uri = runCatching { URI(normalized) }.getOrNull()
+                    if (preset.id == "youtube") {
+                        val handle = Regex("^/(@[A-Za-z0-9._-]{2,40})").find(uri?.rawPath ?: "")?.groupValues?.getOrNull(1)
+                        if (handle != null) "YouTube $handle" else "YouTube"
+                    } else {
+                        uri?.host?.removePrefix("www.")?.takeIf { it.isNotBlank() }?.take(60) ?: preset.defaultSpaceName
+                    }
+                }
+            }
+            else -> preset.defaultSpaceName
+        }
+    }
+
     private val BOARD_NAME_RE = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
     private val PTT_BOARD_PATH_RE = Regex("^/bbs/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})(?:/(?:index\\d*\\.html)?)?$", RegexOption.IGNORE_CASE)
     private val PTT_ATOM_PATH_RE = Regex("^/atom/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\\.xml$", RegexOption.IGNORE_CASE)
     private val PTT_ARTICLE_URL_RE = Regex("^https?://(?:www\\.)?ptt\\.cc/bbs/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})/([MG]\\.\\d{9,12}\\.A\\.[A-Za-z0-9]{1,8})\\.html$", RegexOption.IGNORE_CASE)
+    private val SERIES_PREFIX_RE = Regex("^(?:Re:\\s*|Fw:\\s*|\\[Fw\\]\\s*)", RegexOption.IGNORE_CASE)
+    private val TITLE_TAG_RE = Regex("^\\[([^\\[\\]]{1,16})\\]")
+    private val URL_SCAN_RE = Regex("https?://[^\\s<>\"'\\]）」。，、]+", RegexOption.IGNORE_CASE)
+    private val IMAGE_URL_RE = Regex("^https://[^\\s<>\"']+\\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\\s<>\"']*)?$", RegexOption.IGNORE_CASE)
+    private val IMGUR_PAGE_RE = Regex("^https?://(?:m\\.)?imgur\\.com/([A-Za-z0-9]{5,12})(?:[?#].*)?$", RegexOption.IGNORE_CASE)
+    private val MEEE_PAGE_RE = Regex("^https?://(?:www\\.)?meee\\.com\\.tw/([A-Za-z0-9]{6,14})(?:[?#].*)?$", RegexOption.IGNORE_CASE)
+    private val YT_ID_RE = Regex("^[A-Za-z0-9_-]{11}$")
 
     fun normalizeBoardName(raw: String): String? {
         val trimmed = raw.trim()
@@ -75,6 +177,84 @@ object PttFeeds {
     fun extractAuthorId(raw: String?): String {
         val clean = raw?.trim() ?: return ""
         return clean.substringBefore(' ').substringBefore('(').trim()
+    }
+
+    fun extractTitleTag(title: String?): String? {
+        var rest = title?.trim() ?: return null
+        repeat(6) {
+            val m = SERIES_PREFIX_RE.find(rest) ?: return@repeat
+            rest = rest.substring(m.range.last + 1).trimStart()
+        }
+        val tag = TITLE_TAG_RE.find(rest)?.groupValues?.getOrNull(1)?.trim()
+        return tag?.takeIf { it.isNotEmpty() }
+    }
+
+    fun normalizeSeriesKey(board: String?, title: String?): String? {
+        val cleanBoard = board?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        var rest = title?.replace(Regex("\\s+"), " ")?.trim() ?: return null
+        repeat(8) {
+            val m = SERIES_PREFIX_RE.find(rest) ?: return@repeat
+            rest = rest.substring(m.range.last + 1).trimStart()
+        }
+        val base = rest.trim()
+        if (base.length < 2) return null
+        return "$cleanBoard::${base.lowercase()}"
+    }
+
+    fun normalizeImageUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.trimEnd('.', ',', ';', ':', '!', '?', ')', '】', '」') ?: return null
+        val imgur = IMGUR_PAGE_RE.matchEntire(trimmed)
+        val meee = if (imgur == null) MEEE_PAGE_RE.matchEntire(trimmed) else null
+        val candidate = when {
+            imgur != null -> "https://i.imgur.com/${imgur.groupValues[1]}.jpg"
+            meee != null -> "https://i.meee.com.tw/${meee.groupValues[1]}.jpg"
+            IMAGE_URL_RE.matches(trimmed) -> trimmed
+            else -> return null
+        }
+        val safe = safeHttpUrl(candidate) ?: return null
+        return if (safe.startsWith("https://", ignoreCase = true)) safe else null
+    }
+
+    fun extractYouTubeId(raw: String?): String? {
+        val safe = safeHttpUrl(raw) ?: return null
+        val uri = runCatching { URI(safe) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val path = uri.rawPath ?: ""
+        val id = when (host) {
+            "youtu.be" -> path.trimStart('/').substringBefore('/')
+            "www.youtube.com", "youtube.com", "m.youtube.com" -> when {
+                path == "/watch" -> uri.rawQuery.orEmpty().split('&')
+                    .firstOrNull { it.startsWith("v=") }?.removePrefix("v=")?.substringBefore('#').orEmpty()
+                path.startsWith("/shorts/") || path.startsWith("/live/") -> path.split('/').getOrNull(2).orEmpty()
+                else -> ""
+            }
+            else -> ""
+        }
+        return id.takeIf { YT_ID_RE.matches(it) }
+    }
+
+    fun extractCommentMedia(text: String): PttCommentMedia {
+        val images = mutableListOf<String>()
+        val youtube = mutableListOf<String>()
+        val seenImg = mutableSetOf<String>()
+        val seenYt = mutableSetOf<String>()
+        for (m in URL_SCAN_RE.findAll(text)) {
+            val raw = m.value.trimEnd('.', ',', ';', ':', '!', '?', ')', '】', '」')
+            if (images.size < 3) {
+                val img = normalizeImageUrl(raw)
+                if (img != null && seenImg.add(img)) {
+                    images.add(img)
+                    continue
+                }
+            }
+            if (youtube.size < 2) {
+                val yt = extractYouTubeId(raw)
+                if (yt != null && seenYt.add(yt)) {
+                    youtube.add("https://www.youtube.com/watch?v=$yt")
+                }
+            }
+        }
+        return PttCommentMedia(images, youtube)
     }
 
     fun formatPushLabel(score: Int): String = when {
@@ -179,6 +359,7 @@ data class PttCommentsResponse(
     val comments: List<PttComment> = emptyList(),
     val fetchedAt: Long = 0L,
     val cached: Boolean = false,
+    val source: String? = null,
 )
 
 @Serializable

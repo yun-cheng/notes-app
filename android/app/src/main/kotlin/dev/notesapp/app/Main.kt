@@ -247,7 +247,16 @@ private fun PhoneFrame() {
     Box(Modifier.fillMaxSize().background(Theme.bg)) {
         if (onList) SpacesHome()
         else androidx.compose.runtime.CompositionLocalProvider(LocalPhoneBack provides home) { PageView(page, openDrawer) }
-        ToastView(Modifier.align(Alignment.BottomCenter).padding(bottom = if (onList) 144.dp else 0.dp))
+        if (model.openNewSpace) {
+            NewSpacePage(
+                back = { model.openNewSpace = false },
+                onCreatedVault = { vaultId ->
+                    model.openNewSpace = false
+                    model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+                },
+            )
+        }
+        ToastView(Modifier.align(Alignment.BottomCenter).padding(bottom = if (onList && !model.openNewSpace) 144.dp else 0.dp))
     }
     model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
@@ -310,23 +319,34 @@ private fun tabLabel(tab: String) = when (tab) {
 @Composable
 private fun WideFrame() {
     val model = LocalModel.current
-    Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
-        if (!Settings.sidebarHidden) {
-            Box(Modifier.width(280.dp).fillMaxSize().padding(top = pageTop())) { Sidebar(onPick = {}) }
-            androidx.compose.material3.VerticalDivider(color = Theme.line)
-        }
-        Box(Modifier.weight(1f)) {
-            PageView(model.page, null)
-            if (Settings.sidebarHidden) {
-                IconButton(
-                    onClick = { Settings.sidebarHiddenAs(false) },
-                    modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
+    Box(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxSize().background(Theme.bg).navigationBarsPadding()) {
+            if (!Settings.sidebarHidden) {
+                Box(Modifier.width(280.dp).fillMaxSize().padding(top = pageTop())) { Sidebar(onPick = {}) }
+                androidx.compose.material3.VerticalDivider(color = Theme.line)
+            }
+            Box(Modifier.weight(1f)) {
+                PageView(model.page, null)
+                if (Settings.sidebarHidden) {
+                    IconButton(
+                        onClick = { Settings.sidebarHiddenAs(false) },
+                        modifier = Modifier.align(Alignment.TopStart).padding(top = pageTop() + 4.dp, start = 4.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.ViewSidebar, "Show sidebar", tint = Theme.muted)
+                    }
                 }
             }
-            ToastView(Modifier.align(Alignment.BottomCenter))
         }
+        if (model.openNewSpace) {
+            NewSpacePage(
+                back = { model.openNewSpace = false },
+                onCreatedVault = { vaultId ->
+                    model.openNewSpace = false
+                    model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+                },
+            )
+        }
+        ToastView(Modifier.align(Alignment.BottomCenter))
     }
     model.openEntry?.let { EntrySheet(it) { model.openEntry = null } }
     model.panel?.let { EntryPanelView(it) { model.panel = null } }
@@ -530,8 +550,24 @@ private fun Sidebar(
             }
             if (rawVaults.size > 1) Box(Modifier.width(1.dp).height(18.dp).background(Theme.line.copy(alpha = 0.6f)))
             Text(
+                "+ New",
+                Modifier
+                    .padding(start = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Theme.accentSoft)
+                    .clickable {
+                        model.openNewSpace = true
+                        onPick()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Theme.accent,
+                maxLines = 1,
+            )
+            Text(
                 "Edit",
-                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 10.dp, vertical = 6.dp),
                 fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1,
             )
         }

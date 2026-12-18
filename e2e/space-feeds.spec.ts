@@ -602,10 +602,24 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
                 title,
                 text: '分享最近幾間台北外商與新創的面試流程與心得。',
                 url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872000.A.777.html',
+                publishedAt: Date.now() - 120_000,
                 pttBoard: 'Soft_Job',
                 pttPushLabel: '爆',
                 pttPushScore: 105,
                 pttCommentCount: 3,
+              },
+              {
+                externalId: `ptt:Soft_Job:M.1765872060.A.${s}`,
+                platform: 'ptt',
+                author: 'replydev (回文工程師)',
+                title: `Re: ${title}`,
+                text: '補充一下同一間外商二面的系統設計題目。',
+                url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872060.A.778.html',
+                publishedAt: Date.now() - 60_000,
+                pttBoard: 'Soft_Job',
+                pttPushLabel: '42',
+                pttPushScore: 42,
+                pttCommentCount: 2,
               },
             ],
           }),
@@ -620,7 +634,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       const url = new URL(route.request().url());
       const refresh = url.searchParams.get('refresh') === '1';
       const comments = [
-        { tag: '推', userId: 'alice', content: '感謝分享，超詳細！', time: '12/16 11:53' },
+        { tag: '推', userId: 'alice', content: '感謝分享，超詳細！https://youtu.be/dQw4w9WgXcQ', time: '12/16 11:53' },
         { tag: '噓', userId: 'bob', content: '這薪水也太低了吧', time: '12/16 11:55' },
         { tag: '→', userId: 'opdev', content: '補充一下底薪不含股票', time: '12/16 11:58' },
         ...(refresh ? [{ tag: '推', userId: 'carol', content: '剛刷新看到的最新推文！', time: '12/16 12:02' }] : []),
@@ -644,6 +658,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
           comments,
           fetchedAt: Date.now(),
           cached: !refresh,
+          source: 'bbs',
         }),
       });
     });
@@ -669,17 +684,31 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 15_000 });
 
-    const pttBubble = page.locator('.bubble', { hasText: postTitle });
+    const pttBubble = page.locator('.bubble', { hasText: postTitle }).filter({ hasNotText: `Re: ${postTitle}` });
     await expect(pttBubble).toBeVisible({ timeout: 15_000 });
     await expect(pttBubble.locator('.bubble__feed-badge--ptt')).toHaveText('PTT');
     await expect(pttBubble.locator('.ptt-board-pill')).toHaveText('Soft_Job');
     await expect(pttBubble.locator('.ptt-push-badge--boom')).toHaveText('爆');
+    await expect(pttBubble.getByRole('button', { name: /同標題串 \(1\/2\)/ })).toBeVisible();
 
     await pttBubble.getByRole('button', { name: '💬 推文 (3)' }).click();
     const commentsBox = pttBubble.getByRole('region', { name: 'PTT comments' });
     await expect(commentsBox).toBeVisible();
+    await expect(commentsBox.locator('.ptt-source-badge')).toHaveText('BBS 即時');
     await expect(commentsBox).toContainText('感謝分享，超詳細！');
+    await expect(commentsBox.locator('.ptt-comment__yt')).toHaveText('▶ YouTube');
     await expect(commentsBox).toContainText('原PO');
+
+    // Floor jump (#2) & click-userId filter (只看 alice).
+    const commentSearch = commentsBox.getByLabel('Search PTT comments or jump to floor');
+    await commentSearch.fill('#2');
+    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    await expect(commentsBox).toContainText('這薪水也太低了吧');
+    await commentSearch.fill('');
+    await commentsBox.getByRole('button', { name: 'alice' }).first().click();
+    await expect(commentsBox.getByRole('button', { name: '只看 alice ×' })).toBeVisible();
+    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    await commentsBox.getByRole('button', { name: '只看 alice ×' }).click();
 
     // Filter by 噓 -> only bob's comment shows.
     await commentsBox.getByRole('button', { name: '噓 (1)' }).click();
@@ -709,11 +738,13 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(aiSummary).toContainText('bob 質疑薪資水準偏低');
     expect(summarizeCardId.length).toBeGreaterThan(8);
 
-    // 4. Open EntrySheet -> PTT 推文 renders natively inside the entry view too.
+    // 4. Open EntrySheet -> PTT 推文 + 同標題串 navigation render natively inside the entry view too.
     await pttBubble.locator('.bubble__title').dblclick();
     const sheet = page.locator('.note-sheet');
     await expect(sheet).toBeVisible({ timeout: 10_000 });
     await expect(sheet.getByRole('region', { name: 'PTT comments' })).toContainText('感謝分享，超詳細！');
+    await sheet.getByRole('button', { name: /同標題串 \(1\/2\)/ }).click();
+    await expect(sheet.locator('.ptt-series__list')).toContainText(`Re: ${postTitle}`);
 
     guard.assertClean();
   } finally {
@@ -722,6 +753,55 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
         .evaluate(async (id) => {
           await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
         }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Sidebar + New space wizard: create a space directly from a feed source', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36).slice(-5);
+  const bridgeSpaceName = `PTT Live ${stamp}`;
+  let createdVaultId = '';
+
+  try {
+    await signInDemo(page);
+    await page.goto('/journal');
+    const newSpaceLink = page.locator('.folder-tabs__actions').getByRole('link', { name: 'New space' });
+    await expect(newSpaceLink).toBeVisible({ timeout: 15_000 });
+    await newSpaceLink.click();
+    await expect(page).toHaveURL(/\/vaults\/new$/);
+
+    // Switch from Normal space to From a feed source.
+    await page.getByRole('tab', { name: /From a feed source/ }).click();
+
+    // Selecting PTT board preset auto-suggests Space name ("PTT Stock").
+    await page.getByRole('button', { name: /Stock 股板/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('PTT Stock');
+
+    // Selecting PTT Real-Time BBS bridge creates the space + token in one step and opens the space.
+    await page.getByRole('radio', { name: /PTT 即時 BBS/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('PTT Live');
+    await page.getByLabel('Space name').fill(bridgeSpaceName);
+    await page.getByRole('button', { name: 'Create space & get token' }).click();
+
+    const bridgeRegion = page.getByRole('region', { name: 'Feed bridge created' });
+    await expect(bridgeRegion).toBeVisible({ timeout: 15_000 });
+    await expect(bridgeRegion.getByTestId('new-space-bridge-token')).not.toBeEmpty();
+    await expect(bridgeRegion).toContainText('bridges/ptt_bbs_bridge.py --watch');
+
+    await bridgeRegion.getByRole('button', { name: new RegExp(`Open “${bridgeSpaceName}”`) }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(bridgeSpaceName, { timeout: 15_000 });
+    createdVaultId = new URL(page.url()).searchParams.get('vault') ?? '';
+    expect(createdVaultId.length).toBeGreaterThan(8);
+
+    guard.assertClean();
+  } finally {
+    if (createdVaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, createdVaultId)
         .catch(() => undefined);
     }
   }

@@ -239,7 +239,9 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)).background(Theme.bg).clickable(interactionSource = null, indication = null) {}
                     .navigationBarsPadding(),
             ) {
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                val entryScroll = rememberScrollState()
+                LaunchedEffect(card.id) { entryScroll.scrollTo(0) }
+                Column(Modifier.weight(1f, fill = false).verticalScroll(entryScroll).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (card.viewOnly || !model.canWrite(card)) {
                         IconText(Icons.Outlined.Visibility, if (card.viewOnly) "View only. Turn it off in the entry's menu to change it." else "You can view this entry.")
                     }
@@ -306,7 +308,10 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
                     if (card.isStack && page == 0) StackList(card)
-                    if (card.feed?.isPttArticle == true && page == 0) PttCommentsSection(card)
+                    if (card.feed?.isPttArticle == true && page == 0) {
+                        PttSeriesSection(card)
+                        PttCommentsSection(card)
+                    }
                     CommentsSection(card)
                     Backlinks(card)
                 }

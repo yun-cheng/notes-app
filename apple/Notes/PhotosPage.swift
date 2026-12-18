@@ -16,9 +16,10 @@ struct HeldDay<T: Identifiable>: Identifiable where T.ID == String {
         var f = window.scoped(filter, in: model)
         f.sort = .newest
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let cards = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
-            .filter { !$0.viewOnce && !$0.isExpired(chat: model.vault($0.vaultId)?.chat, now: now) }
-            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
+        let rawCards: [Card] = Stream.items(model.index, f, today: model.today, sharedInto: model.sharedInto).map(\.card)
+        let cards: [Card] = rawCards
+            .filter { card in !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now) }
+            .sorted { a, b in a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id }
         var seen = Set<String>()
         var days: [HeldDay<T>] = []
         for card in cards {
@@ -268,9 +269,10 @@ final class PhotoShelf {
         let hits = searching ? Set(model.textSearchHits(key.query).map(\.card.id)) : []
         let read = searching ? model.photoTextMatches(key.query) : []
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let cards = Stream.items(model.index, filter, today: key.today, sharedInto: key.sharedInto).map(\.card)
-            .filter { !$0.viewOnce && !$0.isExpired(chat: model.vault($0.vaultId)?.chat, now: now) }
-            .sorted { $0.createdAt != $1.createdAt ? $0.createdAt > $1.createdAt : $0.id < $1.id }
+        let rawCards: [Card] = Stream.items(model.index, filter, today: key.today, sharedInto: key.sharedInto).map(\.card)
+        let cards: [Card] = rawCards
+            .filter { card in !card.viewOnce && !card.isExpired(chat: model.vault(card.vaultId)?.chat, now: now) }
+            .sorted { a, b in a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id < b.id }
 
         var out = Content()
         var seen = Set<String>()

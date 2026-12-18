@@ -128,5 +128,25 @@ struct PttFeedsTests {
         ])
         #expect(media.youtubeURLs.map(\.absoluteString) == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"])
         #expect(PttFeeds.normalizeImageURL("https://imgur.com/a/album123") == nil)
+
+        #expect(PttFeeds.normalizeRedditSubreddit("r/LocalLLaMA") == "LocalLLaMA")
+        #expect(PttFeeds.normalizeRedditSubreddit("/r/programming/") == "programming")
+        #expect(PttFeeds.normalizeRedditSubreddit("https://www.reddit.com/r/programming/hot/") == "programming")
+        #expect(PttFeeds.normalizeRedditSubreddit("https://old.reddit.com/r/rust") == "rust")
+        #expect(PttFeeds.normalizeRedditSubreddit("https://m.reddit.com/r/swift/") == "swift")
+        #expect(PttFeeds.normalizeRedditSubreddit("https://evil.test/r/foo") == nil)
+        #expect(PttFeeds.normalizeRedditSubreddit("evil/r/foo") == nil)
+        #expect(PttFeeds.normalizeRedditSubreddit("foo/bar") == nil)
+
+        #expect(PttFeeds.normalizeFeedURL("@3blue1brown", presetId: "youtube")?.absoluteString == "https://www.youtube.com/@3blue1brown")
+        #expect(PttFeeds.normalizeFeedURL("javascript:123", presetId: "rss") == nil)
+        #expect(PttFeeds.normalizeFeedURL("https://user:pass@example.com/feed", presetId: "rss") == nil)
+        #expect(PttFeeds.normalizeFeedURL("http://localhost/feed", presetId: "rss") == nil)
+        #expect(PttFeeds.normalizeFeedURL("https://example.com/@notyt", presetId: "youtube") == nil)
+
+        #expect(PttFeeds.suggestFeedSpaceName(presetId: "ptt", pttBoard: "Stock") == "PTT Stock")
+        #expect(PttFeeds.suggestFeedSpaceName(presetId: "reddit", subreddit: "r/rust") == "r/rust")
+        #expect(PttFeeds.suggestFeedSpaceName(presetId: "youtube", url: "https://www.youtube.com/@3blue1brown") == "YouTube @3blue1brown")
+        #expect(PttFeeds.suggestFeedSpaceName(presetId: "youtube", url: "@3blue1brown") == "YouTube @3blue1brown")
     }
 }

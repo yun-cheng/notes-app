@@ -54,7 +54,7 @@ import { isPublicWebUrl, type WebFetch } from './unfurl';
 const MAX_FEEDS_PER_VAULT = 25;
 const MAX_FEED_BYTES = 512 * 1024;
 const MAX_PTT_HTML_BYTES = 1024 * 1024;
-const MAX_PTT_ARTICLES_PER_POLL = 8;
+const MAX_PTT_ARTICLES_PER_POLL = 5;
 const MAX_PTT_ARTICLES_PER_CRON = 4;
 const MAX_PTT_PUSH_REFRESH_PER_SYNC = 4;
 const PTT_ARTICLE_CONCURRENCY = 2;
@@ -248,6 +248,7 @@ async function fetchFeedDocument(
     const headers: Record<string, string> = ptt
       ? {
           accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'accept-language': 'zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7',
           'user-agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
           cookie: 'over18=1',
@@ -296,6 +297,12 @@ async function fetchFeedDocument(
 
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
+      if (ptt && res.status === 403) {
+        return {
+          status: 'error',
+          message: 'PTT web (www.ptt.cc) returned HTTP 403 from this server — retry later or use the PyPtt BBS bridge',
+        };
+      }
       return { status: 'error', message: `Feed returned HTTP ${res.status}` };
     }
 
@@ -813,8 +820,12 @@ async function syncPttBoardFeed(
   }
 
   const index = parsePttBoardIndex(fetched.body, pttBoard.board, now);
-  const hitAgeGate = /over18-notice|\/ask\/over18/i.test(fetched.body);
-  if (hitAgeGate || (!index.entries.length && !index.prevPageUrl && !/r-list-container|r-ent/i.test(fetched.body))) {
+  // Note: www.ptt.cc serves 18+ boards (Gossiping, Beauty, etc.) with a client-side `<script>` containing `/ask/over18`
+  // even on valid 200 OK board pages, so only treat it as an age gate when no board markup or entries were returned.
+  const hasBoardMarkup =
+    index.entries.length > 0 || index.prevPageUrl !== null || /r-list-container|r-ent/i.test(fetched.body);
+  const hitAgeGate = !hasBoardMarkup && /over18-notice|over18-button|\/ask\/over18/i.test(fetched.body);
+  if (hitAgeGate || !hasBoardMarkup) {
     const streak = feed.error_streak + 1;
     const backoffNext = now + backoffDelayMs(feed.interval_minutes, streak);
     const errText = hitAgeGate
@@ -920,9 +931,10 @@ async function syncPttBoardFeed(
         { maxBytes: MAX_PTT_HTML_BYTES, onlyPttHost: true },
       );
       if (artRes.status === 'ok') {
-        const parsed = parsePttArticleHtml(artRes.body, entry.url, now);
+        const parsed = parsePttArticleHtml(artRes.body, entry.url, now, { skipComments: true });
         if (parsed) {
-          const hasComments = parsed.comments.length > 0;
+          const totalComments = parsed.pushCount + parsed.booCount + parsed.arrowCount;
+          const hasComments = totalComments > 0;
           return {
             platform: 'ptt' as const,
             item: {
@@ -936,7 +948,7 @@ async function syncPttBoardFeed(
               pttBoard: pttBoard.board,
               pttPushLabel: hasComments ? parsed.pushLabel : entry.pushLabel,
               pttPushScore: hasComments ? parsed.netScore : entry.pushScore,
-              pttCommentCount: parsed.comments.length,
+              pttCommentCount: totalComments,
             },
           };
         }

@@ -584,7 +584,12 @@ export function extractPttCommentMedia(text: string): PttCommentMedia {
 }
 
 /** Parses an individual PTT article HTML page into full Markdown body, images, and structured 推/噓/→ comments. */
-export function parsePttArticleHtml(html: string, articleUrl: string, now = Date.now()): ParsedPttArticle | null {
+export function parsePttArticleHtml(
+  html: string,
+  articleUrl: string,
+  now = Date.now(),
+  opts: { skipComments?: boolean } = {},
+): ParsedPttArticle | null {
   const parsedUrl = parsePttArticleUrl(articleUrl);
   if (!parsedUrl) return null;
 
@@ -611,7 +616,13 @@ export function parsePttArticleHtml(html: string, articleUrl: string, now = Date
   const rawPollUrl = pollMatch ? decodePttEntities(pollMatch[1]).trim() : null;
   const pollUrl = rawPollUrl && rawPollUrl.startsWith('/poll/') ? rawPollUrl : null;
 
-  // 1. Extract article header metadata (`作者`, `看板`, `標題`, `時間`).
+  // Slice body vs. push comments once up front so header/body regexes never scan hundreds of KB of 推文 HTML.
+  const firstPushMatch = /<div class="push">/i.exec(main);
+  const firstPushIdx = firstPushMatch ? firstPushMatch.index : -1;
+  const headerAndBody = firstPushIdx >= 0 ? main.slice(0, firstPushIdx) : main;
+  const pushesHtml = firstPushIdx >= 0 ? main.slice(firstPushIdx) : '';
+
+  // 1. Extract article header metadata (`作者`, `看板`, `標題`, `時間`) from the header/body slice only.
   let author = '';
   let board = parsedUrl.board;
   let title = '';
@@ -620,7 +631,7 @@ export function parsePttArticleHtml(html: string, articleUrl: string, now = Date
   const metaRe =
     /<div class="article-metaline(?:-right)?">\s*<span class="article-meta-tag">([\s\S]*?)<\/span>\s*<span class="article-meta-value">([\s\S]*?)<\/span>\s*<\/div>/gi;
   let m: RegExpExecArray | null;
-  while ((m = metaRe.exec(main)) !== null) {
+  while ((m = metaRe.exec(headerAndBody)) !== null) {
     const tag = stripTags(m[1]).trim();
     const val = stripTags(m[2]).replace(/\s+/g, ' ').trim();
     if (tag === '作者') author = val;
@@ -633,39 +644,53 @@ export function parsePttArticleHtml(html: string, articleUrl: string, now = Date
     }
   }
 
-  // 2. Parse all `<div class="push">` comments in linear time (each bounded to its own `</div>` so notices like
-  //    `檔案過大！部分文章無法顯示` or 1 MB-truncated HTML cannot corrupt adjacent comments or trigger backtracking).
+  // 2. Parse `<div class="push">` comments (or fast-count them during board sync to stay well under Worker CPU limits).
   const comments: PttComment[] = [];
   let pushCount = 0;
   let booCount = 0;
   let arrowCount = 0;
 
-  const pushBlocks = main.split(/<div class="push">/i);
-  for (let i = 1; i < pushBlocks.length; i++) {
-    const closeIdx = pushBlocks[i].indexOf('</div>');
-    const chunk = closeIdx >= 0 ? pushBlocks[i].slice(0, closeIdx) : pushBlocks[i].slice(0, 2_048);
-    const userMatch = chunk.match(/<span[^>]*class="[^"]*push-userid[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
-    if (!userMatch) continue;
-    const userId = stripTags(userMatch[1]).trim();
-    if (!userId) continue;
-    const tagMatch = chunk.match(/<span[^>]*class="[^"]*push-tag[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
-    const contentMatch = chunk.match(/<span[^>]*class="[^"]*push-content[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
-    const timeMatch = chunk.match(/<span[^>]*class="[^"]*push-ipdatetime[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
-    const rawTag = tagMatch ? stripTags(tagMatch[1]).trim() : '';
-    const tag: PttCommentTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
-    const rawContent = contentMatch ? stripTags(contentMatch[1]).replace(/^\s*:\s?/, '').trim() : '';
-    const time = timeMatch ? stripTags(timeMatch[1]).replace(/\s+/g, ' ').trim() : '';
-    if (tag === '推') pushCount++;
-    else if (tag === '噓') booCount++;
-    else arrowCount++;
-    comments.push({ tag, userId, content: rawContent, time });
+  if (pushesHtml) {
+    if (opts.skipComments) {
+      // Fast linear scan of push tags without allocating per-comment strings/objects.
+      let pos = 0;
+      const needle = 'push-tag">';
+      while ((pos = pushesHtml.indexOf(needle, pos)) !== -1) {
+        pos += needle.length;
+        const end = pushesHtml.indexOf('<', pos);
+        const tagText = (end >= 0 ? pushesHtml.slice(pos, end) : pushesHtml.slice(pos, pos + 8)).trim();
+        if (tagText === '推') pushCount++;
+        else if (tagText === '噓') booCount++;
+        else arrowCount++;
+      }
+    } else {
+      const pushBlocks = pushesHtml.split(/<div class="push">/i);
+      for (let i = 1; i < pushBlocks.length; i++) {
+        const closeIdx = pushBlocks[i].indexOf('</div>');
+        const chunk = closeIdx >= 0 ? pushBlocks[i].slice(0, closeIdx) : pushBlocks[i].slice(0, 2_048);
+        const userMatch = chunk.match(/<span[^>]*class="[^"]*push-userid[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+        if (!userMatch) continue;
+        const userId = stripTags(userMatch[1]).trim();
+        if (!userId) continue;
+        const tagMatch = chunk.match(/<span[^>]*class="[^"]*push-tag[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+        const contentMatch = chunk.match(/<span[^>]*class="[^"]*push-content[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+        const timeMatch = chunk.match(/<span[^>]*class="[^"]*push-ipdatetime[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
+        const rawTag = tagMatch ? stripTags(tagMatch[1]).trim() : '';
+        const tag: PttCommentTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+        const rawContent = contentMatch ? stripTags(contentMatch[1]).replace(/^\s*:\s?/, '').trim() : '';
+        const time = timeMatch ? stripTags(timeMatch[1]).replace(/\s+/g, ' ').trim() : '';
+        if (tag === '推') pushCount++;
+        else if (tag === '噓') booCount++;
+        else arrowCount++;
+        comments.push({ tag, userId, content: rawContent, time });
+      }
+    }
   }
 
-  // 3. Extract clean article body before `--\n※ 發信站` and before the first `<div class="push">`.
+  // 3. Extract clean article body before `--\n※ 發信站` from the header/body slice only.
   let bodyHtml = stripRichContentDivs(
-    main
+    headerAndBody
       .replace(metaRe, '')
-      .replace(/<div class="push">[\s\S]*/i, '')
       .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, ''),
   );
 

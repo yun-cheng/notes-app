@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import type { JSONNode, MediaKind } from '../domain/types';
 import { isAudioFile, probeAudio } from '../photos/audio';
@@ -59,7 +59,7 @@ export function useDirectUpload({ vaultId, across, tagId, mode }: DirectUploadOp
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
 
   const vault = vaultId && !across ? vaults.find((v) => v.id === vaultId) : undefined;
-  const canUpload = !!vault && !locked.has(vault.id) && !vault.withheld && !viewOnly && canPostWithRole(vault.role, vault.chat);
+  const canUpload = !!vault && !locked.has(vault.id) && !vault.withheld && !isFeedSpace(vault) && !viewOnly && canPostWithRole(vault.role, vault.chat);
 
   const addFiles = async (rawFiles: File[]) => {
     if (!canUpload || !vault || !rawFiles.length) return;

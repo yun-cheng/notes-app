@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { canWriteIn, permissions } from '../domain/access';
+import { canMaintainVault, permissions } from '../domain/access';
 import { daysLeft, isFile, TRASH_DAYS, type StoredAttachment } from '../domain/attachments';
 import { displayTitle, isMotion, isOriginal, isPoster, isVideo, motionId, originalId, posterId, type PhotoFacts } from '../domain/content';
 import type { JSONNode } from '../domain/types';
@@ -38,7 +38,7 @@ export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
   const photos = shown.filter((a) => !isFile(a));
   const writable = (a: StoredAttachment) => {
     const vault = vaults.find((v) => v.id === a.vault_id);
-    return !!vault && canWriteIn(vault, locked);
+    return !!vault && canMaintainVault(vault, locked);
   };
 
   return (

@@ -1,6 +1,6 @@
 import Dexie from 'dexie';
 import { getDisplayPrefs, lockAfterMs, locksOnSpaceLeave, subscribeDisplayPrefs } from '../ui/displayPrefs';
-import { canWriteIn } from '../domain/access';
+import { canMaintainVault } from '../domain/access';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { buildIndex, updateIndex, type CardIndex } from '../domain/cardIndex';
 import { recentSearchesKey } from '../domain/search';
@@ -337,7 +337,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         fresh: async () => (await repo.exportAll(shut)).cards,
         judges: (id) => {
           const vault = all?.find((v) => v.id === id);
-          return !!vault && canWriteIn(vault, unread);
+          return !!vault && canMaintainVault(vault, unread);
         },
         mayDelete: unread.size === 0,
       };
@@ -442,7 +442,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   const commentsSealed = useRef(new Set<string>());
   useEffect(() => {
     if (!index || !vaults) return;
-    const open = new Set(vaults.filter((v) => v.encryption && canWriteIn(v, locked)).map((v) => v.id));
+    const open = new Set(vaults.filter((v) => v.encryption && canMaintainVault(v, locked)).map((v) => v.id));
     if (!open.size) return;
     const due = new Set([...open].filter((id) => !commentsSealed.current.has(id)));
     const homes = commentHomes.current;
@@ -481,7 +481,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     () =>
       JSON.stringify(
         vaults?.some((v) => v.encryption)
-          ? vaults.filter((v) => canWriteIn(v, locked)).map((v) => ({ vaultId: v.id, seal: !!v.encryption }))
+          ? vaults.filter((v) => canMaintainVault(v, locked)).map((v) => ({ vaultId: v.id, seal: !!v.encryption }))
           : [],
       ),
     [vaults, locked],
@@ -501,7 +501,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
         const dest = vaultById.get(card.vaultId);
         if (dest) {
           resealed.current.delete(`${dest.id}:${!!dest.encryption}`);
-          if (canWriteIn(dest, locked)) moved = true;
+          if (canMaintainVault(dest, locked)) moved = true;
         }
       }
       homes.set(id, card.vaultId);
@@ -535,7 +535,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   // cards change, and every half hour, as browsers turn reminders on elsewhere and reminders pass.
   // Only what reminds counts, so edits elsewhere don't start it.
   const sealing = useMemo(() => {
-    const open = (vaults ?? []).filter((v) => v.encryption && canWriteIn(v, locked));
+    const open = (vaults ?? []).filter((v) => v.encryption && canMaintainVault(v, locked));
     if (!open.length) return { open, todos: [] as Card[], key: '' };
     const ids = new Set(open.map((v) => v.id));
     const todos = (index?.live ?? []).filter((c) => c.type === 'todo' && ids.has(c.vaultId));

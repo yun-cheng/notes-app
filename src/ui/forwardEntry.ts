@@ -1,6 +1,6 @@
 import { useCallback } from 'react';
 import { useNavigate } from 'react-router';
-import { canPostWithRole, isChatSpace } from '../domain/chatSettings';
+import { canPostWithRole, isChatSpace, isFeedSpace } from '../domain/chatSettings';
 import {
   fileAttachments,
   isVideo,
@@ -29,9 +29,9 @@ import { useUndo } from './useUndo';
 
 type Entry = NoteCard | TodoCard;
 
-/** Writable, unlocked spaces that can receive forwarded entries. */
+/** Writable, unlocked non-Feed spaces that can receive forwarded/saved entries. */
 export function forwardDestinations(vaults: readonly Vault[], locked: ReadonlySet<string>): Vault[] {
-  return sortVaults([...vaults]).filter((v) => !locked.has(v.id) && !v.withheld && canPostWithRole(v.role, v.chat));
+  return sortVaults([...vaults]).filter((v) => !locked.has(v.id) && !v.withheld && !isFeedSpace(v) && canPostWithRole(v.role, v.chat));
 }
 
 /** Attribution label for a forwarded copy: preserves existing `forwardedFrom`, else the author or source space name. */
@@ -42,6 +42,26 @@ export function forwardAttribution(card: Entry, sourceVaultName?: string): strin
   if (card.author?.name?.trim()) return card.author.name.trim();
   if (sourceVaultName?.trim()) return sourceVaultName.trim();
   return undefined;
+}
+
+/**
+ * Appends a clickable source URL paragraph when saving a feed post into a normal Space so the editable copy keeps
+ * its original link after `card.feed` is stripped (unless the URL is already present in the document).
+ */
+export function appendSavedFeedUrl(doc: JSONNode, feedUrl?: string | null): JSONNode {
+  if (!feedUrl || !/^https?:\/\//i.test(feedUrl)) return doc;
+  let hasUrl = false;
+  walk(doc, (n) => {
+    if (hasUrl) return;
+    if (typeof n.text === 'string' && n.text.includes(feedUrl)) hasUrl = true;
+    if (Array.isArray(n.marks) && n.marks.some((m) => m.type === 'link' && m.attrs?.href === feedUrl)) hasUrl = true;
+  });
+  if (hasUrl) return doc;
+  const linkPara: JSONNode = {
+    type: 'paragraph',
+    content: [{ type: 'text', text: feedUrl, marks: [{ type: 'link', attrs: { href: feedUrl } }] }],
+  };
+  return { ...doc, content: [...(doc.content ?? []), linkPara] };
 }
 
 /** Clones a document for forwarding, remapping copied attachments and optionally stripping Telegram-only sticker file IDs. */
@@ -178,8 +198,12 @@ export function useForwardEntries() {
       const destAuthor = authorForVault(author, dest);
       // Request all creates synchronously under one undoable action.
       const action = repo.action();
+      const allFeedPosts = targets.every((c) => !!c.feed);
       const writes = targets.map((card) => {
-        const content = prepareForwardedDoc(card.content, renamed, stripTg);
+        const prepared = prepareForwardedDoc(card.content, renamed, stripTg);
+        // Saving a feed post into a normal Space strips `card.feed` so the copy is a normal editable note and never
+        // turns the destination Space into a legacy feed space or duplicates into All Feeds.
+        const content = card.feed ? appendSavedFeedUrl(prepared, card.feed.url) : prepared;
         const pages = storedPages(card).map((p) => prepareForwardedDoc(p, renamed, stripTg));
         const forwardedFrom = forwardAttribution(card, vaultNames.get(card.vaultId));
         const shared = {
@@ -189,7 +213,6 @@ export function useForwardEntries() {
           vaultId: dest.id,
           ...(destAuthor ? { author: destAuthor } : {}),
           ...(forwardedFrom ? { forwardedFrom } : {}),
-          ...(card.feed ? { feed: card.feed } : {}),
           ...(card.color ? { color: card.color } : {}),
           ...(card.preview ? { preview: card.preview } : {}),
           ...(card.location ? { location: card.location } : {}),
@@ -213,10 +236,11 @@ export function useForwardEntries() {
       });
       await Promise.all(writes);
 
+      const verb = allFeedPosts ? 'Saved' : 'Forwarded';
       const summary =
         targets.length === 1
-          ? `Forwarded to “${dest.name}”`
-          : `Forwarded ${entries(targets.length)} to “${dest.name}”`;
+          ? `${verb} to “${dest.name}”`
+          : `${verb} ${entries(targets.length)} to “${dest.name}”`;
       const msg = failed > 0 ? `${summary} (${failed} attachment${failed === 1 ? '' : 's'} not available offline)` : summary;
       toast(msg, {
         actions: [

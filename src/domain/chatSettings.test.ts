@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isOneOnOne, isSavedMessages, parseVaultChatSettings, SPACE_LAYOUTS } from './chatSettings';
+import { isFeedSpace, isOneOnOne, isSavedMessages, parseVaultChatSettings, SPACE_LAYOUTS } from './chatSettings';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from './settingsChanges';
 
 describe('parseVaultChatSettings defaultLayout', () => {
@@ -59,5 +59,29 @@ describe('Saved Messages', () => {
     expect(isSavedMessages({ chat: { telegram: { chat: '555', me: 'user777' } } })).toBe(false);
     expect(parseVaultChatSettings({ telegram: { chat: '555', me: 'user777', saved: true } })?.telegram).toEqual({ chat: '555', me: 'user777', saved: true });
     expect(parseVaultChatSettings({ telegram: { chat: '555', saved: 'yes' } })).toBeUndefined();
+  });
+});
+
+describe('Feed Spaces', () => {
+  it('recognizes dedicated Feed Spaces and preserves chat.feed when retentionDays is cleared', () => {
+    expect(isFeedSpace({ chat: { feed: { enabled: true } } })).toBe(true);
+    expect(isFeedSpace({ chat: { feed: { retentionDays: 14 } } })).toBe(true);
+    expect(isFeedSpace({ chat: null })).toBe(false);
+    // Telegram/WhatsApp chat spaces never become Feed Spaces even if feed settings somehow exist.
+    expect(isFeedSpace({ chat: { telegram: { chat: '5' }, feed: { enabled: true } } })).toBe(false);
+
+    // Clearing retentionDays=0 & calmMode=false while keeping enabled:true preserves `feed`.
+    expect(parseVaultChatSettings({ feed: { enabled: true, retentionDays: 0, calmMode: false, mutedKeywords: [] } })).toEqual({
+      feed: { enabled: true },
+    });
+    // defaultMode omits 'for-you' (the default) and persists 'latest'.
+    expect(parseVaultChatSettings({ feed: { enabled: true, defaultMode: 'for-you' } })).toEqual({
+      feed: { enabled: true },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, defaultMode: 'latest' } })).toEqual({
+      feed: { enabled: true, defaultMode: 'latest' },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, defaultMode: 'calendar' } })).toBeUndefined();
+    expect(parseVaultChatSettings({ feed: { enabled: 'yes' } })).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import { chatKind, chatKindTabs, chatMatches, sortChats, type ChatKind, type ChatOrder } from '../domain/chatSearch';
 import { count as plural } from '../domain/plural';
 import { chatSummary, guessMe, canBringIn, joinExports, readTelegramExport, sendersOf, telegramMessages, type TelegramChat, type TelegramExport } from '../domain/telegramImport';
@@ -94,7 +94,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
 
   /** The space each chat went into before, if it's still one this account can write in. */
   const spaceFor = (chatId: string) => vaults.find((v) => v.chat?.telegram?.chat === chatId && !v.withheld);
-  const writable = (v: Vault) => !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat);
+  const writable = (v: Vault) => !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat);
 
   const closeSafe = () => {
     if (stage === 'importing') return stop();

@@ -145,8 +145,18 @@ fun JournalBox(
     val model = LocalModel.current
     // The web's name for this view's draft, so the box's draft follows the account to its other devices.
     val draftKey = filter.copy(sort = StreamFilter.Sort.Written).journalPath
-    // The space what's added goes into: the journal's, or Quick notes.
-    val targetVault = filter.vaultId ?: model.quickNotesVault?.id ?: ""
+    // Scope replyingTo to this space when inside a space; in cross-space views, require an unlocked writable target space.
+    val activeReply = model.replyingTo?.takeIf { target ->
+        val tv = target.card.vaultId
+        tv !in model.lockedVaults && if (filter.vaultId != null) {
+            tv == filter.vaultId || filter.vaultId in model.sharedInto[target.card.id].orEmpty()
+        } else {
+            model.vault(tv)?.canPost == true
+        }
+    }
+    // Single resolved destination vault for drafts, encryption, cloud translation, auto-delete, attachments, live location, and send.
+    val effectiveVaultId = filter.vaultId ?: activeReply?.card?.vaultId
+    val targetVault = effectiveVaultId ?: model.quickNotesVault?.id ?: ""
     val targetVaultObj = model.vault(targetVault)
     // A draft bound for a private or encrypted vault stays on this device, in memory only.
     val encrypted = targetVaultObj?.let { it.isEncrypted || it.isPrivate } == true
@@ -155,7 +165,7 @@ fun JournalBox(
     val spaceTrCfg = remember(targetVault, trRev) { Translations.configFor(targetVault) }
     var sendPreview by remember(targetVault) { mutableStateOf<Pair<String, dev.notesapp.core.TranslationEngine?>?>(null) }
     var previewingSend by remember(targetVault) { mutableStateOf(false) }
-    val effectiveSendTarget = remember(targetVault, spaceTrCfg.sendEnabled, spaceTrCfg.to, spaceTrCfg.sendTo, model.index, model.replyingTo?.card?.id, trRev) {
+    val effectiveSendTarget = remember(targetVault, spaceTrCfg.sendEnabled, spaceTrCfg.to, spaceTrCfg.sendTo, model.index, activeReply?.card?.id, trRev) {
         if (spaceTrCfg.sendTo != dev.notesapp.core.TranslationCore.SEND_LANG_AUTO) {
             dev.notesapp.core.InferredSendLanguage(spaceTrCfg.sendTo, inferred = false, source = "manual")
         } else if (!spaceTrCfg.sendEnabled) {
@@ -164,7 +174,7 @@ fun JournalBox(
             val spaceCards = model.index.live.filter { it.vaultId == targetVault && it.isEntry && !it.archived && !it.template }
             dev.notesapp.core.TranslationCore.inferSendLanguage(
                 cards = spaceCards,
-                replyToId = model.replyingTo?.card?.id,
+                replyToId = activeReply?.card?.id,
                 accountId = model.accountId,
                 myAliasId = targetVaultObj?.my_alias_id,
                 readingTo = spaceTrCfg.to,
@@ -213,7 +223,7 @@ fun JournalBox(
         val mins = pendingLiveMinutes
         pendingLiveMinutes = null
         if (mins == null || mins <= 0) return@rememberLocationRequester
-        val vid = (filter.vaultId ?: targetVault).trim()
+        val vid = targetVault.trim()
         if (vid.isEmpty()) return@rememberLocationRequester
         if (vid in model.lockedVaults) {
             model.say("Unlock the space first.")
@@ -222,14 +232,16 @@ fun JournalBox(
         val now = System.currentTimeMillis()
         val expiresAt = now + mins * 60_000L
         val live = dev.notesapp.core.LiveLocation(expiresAt = expiresAt, active = true, updatedAt = now)
-        val reply = model.replyingTo?.let { CardReply.of(it.card, it.quote) }
+        val reply = activeReply?.let { CardReply.of(it.card, it.quote) }
         val vaultAutoDel = model.vault(vid)?.chat?.autoDeleteSeconds?.takeIf { it > 0 }?.let { now + it * 1000L }
         val perEntryExp = disappearSeconds.takeIf { it > 0 }?.let { now + it * 1000L }
         val finalExp = listOfNotNull(vaultAutoDel, perEntryExp).minOrNull()
-        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply).copy(
-            expiresAt = finalExp,
-            liveLocation = live,
-        )
+        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
+            .let { o -> if (effectiveVaultId != null) o.copy(vaultId = effectiveVaultId) else o }
+            .copy(
+                expiresAt = finalExp,
+                liveLocation = live,
+            )
         val liveEntry = Entry(Entry.Kind.note, title = "", content = Doc.empty, tags = emptyList())
         model.scope.launch {
             when (val r = model.save(listOf(liveEntry), opts)) {
@@ -261,6 +273,11 @@ fun JournalBox(
         return Drafts.doc(trimmed)?.let { MediaEntry.extractShortCaption(it) }
     }
 
+    var stagedConsumedDraft by remember(draftKey) { mutableStateOf<String?>(null) }
+    LaunchedEffect(stagedMedia.isEmpty()) {
+        if (stagedMedia.isEmpty()) stagedConsumedDraft = null
+    }
+
     val stageVisuals = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia(),
     ) { uris ->
@@ -270,12 +287,16 @@ fun JournalBox(
             pickers.addUris(uris)
             return@rememberLauncherForActivityResult
         }
+        val boxTextAtStage = text
         model.scope.launch {
             val raw = uris.mapIndexedNotNull { i, uri ->
                 readVisualUri(context, uri, if (stagedMedia.isEmpty() && i == 0) (cap ?: "") else "")
             }
             val added = pairStagedDrafts(raw)
-            if (added.isNotEmpty()) stagedMedia = stagedMedia + added
+            if (added.isNotEmpty()) {
+                if (stagedMedia.isEmpty() && !cap.isNullOrEmpty()) stagedConsumedDraft = boxTextAtStage
+                stagedMedia = stagedMedia + added
+            }
         }
     }
 
@@ -288,7 +309,7 @@ fun JournalBox(
     }
 
     fun currentReply(): Pair<ReplyTarget?, CardReply?> {
-        val target = model.replyingTo
+        val target = activeReply
         return target to target?.let { CardReply.of(it.card, it.quote) }
     }
 
@@ -333,8 +354,9 @@ fun JournalBox(
         sentLocation: CardLocation?,
         replyTarget: ReplyTarget?,
         sentAttachmentIds: Set<String> = emptySet(),
+        clearText: Boolean = true,
     ) {
-        if (expectedText == null || textState.text.toString() == expectedText) {
+        if (clearText && (expectedText == null || textState.text.toString() == expectedText)) {
             previousText = start
             pastedBox = null
             linkedEntries.clear()
@@ -358,20 +380,23 @@ fun JournalBox(
         sendProgress = 0 to drafts.size
         val (target, reply) = currentReply()
         val loc = location
+        val consumedDraft = stagedConsumedDraft
+        val destVaultId = effectiveVaultId
+        val mediaTargetVault = destVaultId ?: targetVault
         val exp = mediaOpts.disappearSeconds.takeIf { it > 0 }?.let { System.currentTimeMillis() + it * 1000L }
         model.scope.launch {
             try {
                 val ready = mutableListOf<Triple<String, JsonElement, String>>()
                 drafts.forEachIndexed { i, d ->
                     runCatching {
-                        ready.add(Triple(if (d.isVideo) "video" else "photo", addStaged(context, d, targetVault, model, skipVision = mediaOpts.viewOnce), d.caption))
+                        ready.add(Triple(if (d.isVideo) "video" else "photo", addStaged(context, d, mediaTargetVault, model, skipVision = mediaOpts.viewOnce), d.caption))
                     }.onFailure { model.say(it.message ?: "That couldn't be added.") }
                     sendProgress = (i + 1) to drafts.size
                 }
                 if (ready.isNotEmpty()) {
                     val ids = model.savePureMedia(
                         items = ready,
-                        vaultId = filter.vaultId,
+                        vaultId = destVaultId,
                         tags = listOfNotNull(filter.tagId),
                         replyTo = reply,
                         location = loc,
@@ -381,11 +406,16 @@ fun JournalBox(
                         viewOnce = mediaOpts.viewOnce,
                     )
                     if (ids.isNotEmpty()) {
-                        clearDraftAfterSend(expectedText = null, sentLocation = loc, replyTarget = target)
+                        clearDraftAfterSend(
+                            expectedText = consumedDraft,
+                            sentLocation = loc,
+                            replyTarget = target,
+                            clearText = consumedDraft != null,
+                        )
+                        stagedConsumedDraft = null
                         stagedMedia = emptyList()
                         // Not waited for: the box is free again meanwhile.
-                        val vault = targetVault
-                        model.scope.launch { Attachments.tellKept(ready.map { it.second }, vault, model, sent = true) }
+                        model.scope.launch { Attachments.tellKept(ready.map { it.second }, mediaTargetVault, model, sent = true) }
                     }
                 }
             } finally {
@@ -397,15 +427,24 @@ fun JournalBox(
     // Gone from the page while recording: thrown away, as on the web.
     DisposableEffect(Unit) { onDispose { recording.finish(false) } }
 
-    fun addImageUrl(url: String, fallback: String? = null) {
+    fun restoreImageUrl(url: String, fallback: String?, expectedAfterStrip: String?) {
+        ignoringImageUrl = url
+        val current = textState.text.toString()
+        val next = when {
+            expectedAfterStrip != null && fallback != null && current == expectedAfterStrip -> fallback
+            TodoLines.isBlank(current) -> url
+            current.endsWith('\n') -> current + url
+            else -> "$current\n$url"
+        }
+        setText(next)
+    }
+
+    fun addImageUrl(url: String, fallback: String? = null, expectedAfterStrip: String? = null) {
         model.scope.launch {
             try {
                 val inline = Doc.decodeDataImage(url)
                 if (inline == null && encrypted) {
-                    if (fallback != null) {
-                        ignoringImageUrl = url
-                        setText(fallback)
-                    }
+                    if (fallback != null || expectedAfterStrip != null) restoreImageUrl(url, fallback, expectedAfterStrip)
                     return@launch
                 }
                 val data = inline ?: withContext(Dispatchers.IO) { model.api.fetchPicture(url) }
@@ -414,10 +453,7 @@ fun JournalBox(
                 Attachments.tellKept(listOf(node), targetVault, model)
             } catch (e: Exception) {
                 model.say(e.message ?: "That picture couldn't be brought in.")
-                if (fallback != null) {
-                    ignoringImageUrl = url
-                    setText(fallback)
-                }
+                if (fallback != null || expectedAfterStrip != null) restoreImageUrl(url, fallback, expectedAfterStrip)
             }
         }
     }
@@ -453,6 +489,7 @@ fun JournalBox(
                 val added = pairStagedDrafts(raw)
                 if (added.isNotEmpty()) {
                     if (sharedCaption != null && sheetCap != null) model.sharedText = null
+                    else if (sharedCaption == null && stagedMedia.isEmpty() && !sheetCap.isNullOrEmpty()) stagedConsumedDraft = text
                     stagedMedia = stagedMedia + added
                 } else {
                     model.say("That couldn't be added.")
@@ -486,7 +523,7 @@ fun JournalBox(
                     previousText = found.second
                     setText(found.second)
                     Drafts.set("journal", draftKey, Drafts.doc(found.second), onlyHere = encrypted)
-                    addImageUrl(found.first, fallback = originalNew)
+                    addImageUrl(found.first, fallback = originalNew, expectedAfterStrip = found.second)
                     return@LaunchedEffect
                 }
             }
@@ -596,7 +633,7 @@ fun JournalBox(
                     try {
                         val ids = model.savePureMedia(
                             items = listOf(Triple(kind, added[0], cap)),
-                            vaultId = filter.vaultId,
+                            vaultId = effectiveVaultId,
                             tags = listOfNotNull(filter.tagId),
                             replyTo = reply,
                             location = loc,
@@ -623,11 +660,13 @@ fun JournalBox(
         // they're a note of their own, or a todo named Photo.
         val entries = parseComposerEntries(typed, pasteChoice, added, loc, boxAlone)
         val (target, reply) = currentReply()
-        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply).copy(
-            silent = silent,
-            expiresAt = effectiveExp,
-            viewOnce = isViewOnce,
-        )
+        val opts = SaveOptions.journal(filter, model.today, location = loc, replyTo = reply)
+            .let { o -> if (effectiveVaultId != null) o.copy(vaultId = effectiveVaultId) else o }
+            .copy(
+                silent = silent,
+                expiresAt = effectiveExp,
+                viewOnce = isViewOnce,
+            )
         val shouldTranslateSend = spaceTrCfg.sendEnabled && !skipTranslate && targetVault.isNotEmpty() && !isViewOnce
         val sendToLang = effectiveSendTarget.code
         sending = true
@@ -781,7 +820,7 @@ fun JournalBox(
                     color = Theme.muted,
                 )
             }
-            model.replyingTo?.let { target ->
+            activeReply?.let { target ->
                 val accent = Theme.accent
                 Row(
                     Modifier

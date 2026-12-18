@@ -211,13 +211,19 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
         if (kind == SearchKind.All) allHits
         else taggedHits.mapNotNull { (hit, mask) -> if (matchesSearchKind(hit.card, mask, kind)) hit else null }
     }
-    val matchedSpaces = remember(trimmed, scopedVaults) {
+    val locked = model.lockedVaults
+    val matchedSpaces = remember(trimmed, scopedVaults, locked) {
         if (trimmed.isEmpty()) emptyList()
-        else scopedVaults.filter { it.name.contains(trimmed, ignoreCase = true) }.take(5)
+        else scopedVaults.filter { v ->
+            v.resolveLockedDisplay(v.id in locked).name.contains(trimmed, ignoreCase = true)
+        }.take(5)
     }
     val showingSpaces = trimmed.isNotEmpty() && matchedSpaces.isNotEmpty() && kind == SearchKind.All
     val pinnedTags = remember(model.index) { model.index.tags.filter { it.pinned }.take(8) }
-    fun spacePills(list: List<Vault>) = list.map { v -> v.name to { model.page = Page.forSpace(v, locked = v.id in model.lockedVaults) } }
+    fun spacePills(list: List<Vault>) = list.map { v ->
+        val isLocked = v.id in locked
+        v.resolveLockedDisplay(isLocked).name to { model.page = Page.forSpace(v, locked = isLocked) }
+    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar("Search", openDrawer, filters = false, eye = false)
         PageSearchField(query, { query = it; if (it.isBlank()) kind = SearchKind.All }, placeholder = "Search notes, todos, photos, links and spaces") { query = ""; kind = SearchKind.All }
@@ -277,7 +283,7 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                 }
             }
             items(hits, key = { it.card.id }) { hit ->
-                val spaceName = vaultById[hit.card.vaultId]?.name
+                val spaceName = vaultById[hit.card.vaultId]?.let { it.resolveLockedDisplay(it.id in locked).name }
                 val day = DateKey.relativeDay(DateKey.of(Instant.ofEpochMilli(hit.card.createdAt)), model.today)
                 val meta = listOfNotNull(spaceName, if (hit.card.type != CardType.tag && hit.card.archived) "Archived" else null, day).joinToString(" · ")
                 Row(

@@ -954,7 +954,12 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
                             val who = if (c.actor_id == model.accountId) "You" else (c.actor_name ?: "Someone")
                             val targetVault = c.vault_id?.let { model.vault(it) }
                             val isLockedTarget = c.vault_id != null && c.vault_id in model.lockedVaults
-                            val spaceLabel = if (targetVault != null) targetVault.resolveLockedDisplay(isLockedTarget).name else c.vault_name
+                            val spaceLabel = when {
+                                targetVault != null -> targetVault.resolveLockedDisplay(isLockedTarget).name
+                                isLockedTarget -> "Locked space"
+                                else -> c.vault_name
+                            }
+                            val hideSensitiveDiff = isLockedTarget && c.field in setOf("name", "description", "locked_display")
                             val meta = buildString {
                                 append(who)
                                 c.via?.let { append(", via $it") }
@@ -964,16 +969,18 @@ fun SettingsHistoryView(vaultId: String?, modifier: Modifier = Modifier) {
                             }
                             val summary = androidx.compose.ui.text.buildAnnotatedString {
                                 append(desc.what)
-                                when {
-                                    desc.from != null && desc.to != null -> {
-                                        append(": ")
-                                        pushStyle(androidx.compose.ui.text.SpanStyle(textDecoration = TextDecoration.LineThrough))
-                                        append(desc.from)
-                                        pop()
-                                        append(" → ${desc.to}")
+                                if (!hideSensitiveDiff) {
+                                    when {
+                                        desc.from != null && desc.to != null -> {
+                                            append(": ")
+                                            pushStyle(androidx.compose.ui.text.SpanStyle(textDecoration = TextDecoration.LineThrough))
+                                            append(desc.from)
+                                            pop()
+                                            append(" → ${desc.to}")
+                                        }
+                                        desc.to != null -> append(": ${desc.to}")
+                                        desc.from != null -> append(": ${desc.from}")
                                     }
-                                    desc.to != null -> append(": ${desc.to}")
-                                    desc.from != null -> append(": ${desc.from}")
                                 }
                             }
                             Column {

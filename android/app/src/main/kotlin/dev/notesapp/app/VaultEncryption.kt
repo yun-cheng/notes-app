@@ -123,14 +123,24 @@ class VaultEncryption(private val model: AppModel) {
     /** Stores the vault's cards readable again and drops its PIN, or with `keepPin`, keeps it locked by the PIN alone. Crash-safe: pushes plaintext batches before clearing encryption. */
     suspend fun decrypt(vault: Vault, keepPin: Boolean = false, newPin: String? = null) {
         // Its cards can only be stored readable again with its key open here; without it they'd stay sealed for good.
-        if (repo.keyring.key(vault.id) == null) throw NeedsPin()
-        model.sync?.sync()
+        val key = repo.keyring.key(vault.id) ?: throw NeedsPin()
+        model.sync?.let { engine ->
+            engine.sync()
+            when (engine.status.value.state) {
+                SyncEngine.State.idle -> {}
+                SyncEngine.State.offline -> throw ApiError.Offline()
+                SyncEngine.State.signedOut -> throw ApiError.SignedOut()
+                else -> throw IllegalStateException(engine.status.value.problem ?: "Sync didn't finish. Try again before turning encryption off.")
+            }
+        }
         // Its photos and files are opened first, while the key is here.
         val failed = reseal(vault.id, seal = false)
         if (failed > 0) throw OutOfReach(failed)
-        val key = repo.keyring.key(vault.id)
+        // Abort cleanly if the user locked the space while syncing/resealing, before mutating server state.
+        if (repo.keyring.key(vault.id) == null) throw NeedsPin()
         // Push decrypted plaintext batches FIRST while `vaults.encryption` (and its recovery key) stay intact on the server.
-        val plain = repo.decryptedVaultPayloads(vault.id)
+        // Pass the captured `key` so a concurrent lock after this check cannot skip sealed cards or leave mixed ciphertext.
+        val plain = repo.decryptedVaultPayloads(vault.id, key)
         if (plain.isNotEmpty()) api.decryptVaultCards(vault.id, plain)
         val pinChange = if (keepPin) (newPin?.let { hashPin(it) } ?: vault.pin) else null
         val patch = if (keepPin && pinChange != null) VaultChanges(pin = pinChange, clearEncryption = true) else VaultChanges(clearPin = true, clearEncryption = true)
@@ -138,14 +148,14 @@ class VaultEncryption(private val model: AppModel) {
         // Always clear any stored 32-byte E2EE biometric key from Keystore even when keeping a PIN lock,
         // so a future re-encryption under a new key cannot be corrupted by loading the stale AES key.
         model.clearDeviceUnlock(vault.id)
-        repo.recodeVault(vault.id)
+        repo.recodeVault(vault.id, key)
         repo.setMetaString(encryptingName(vault.id), null)
         model.sync?.sync()
         // Flush any unsealed attachments/places queued by `reseal(seal = false)` now that `vaults.encryption` is cleared on the server.
         runCatching { Attachments.upload(model) }
         runCatching { model.syncPhotoPlaces() }
         // Its comments last, once its cards are done.
-        if (key != null) runCatching {
+        runCatching {
             val sealed = api.vaultComments(vault.id).filter { VaultCrypto.isEncrypted(it.body) }
             api.putVaultComments(vault.id, sealed.mapNotNull { c -> VaultKeys.decryptComment(key, c.body, c.card_id, vault.id)?.let { c.id to it } })
         }

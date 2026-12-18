@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -11,12 +12,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.notesapp.core.Account
 import dev.notesapp.core.CardRecord
+import dev.notesapp.core.LockedDisplay
 import dev.notesapp.core.PullResponse
 import dev.notesapp.core.SessionInfo
 import dev.notesapp.core.StreamFilter
@@ -46,6 +49,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 /**
@@ -185,6 +189,224 @@ class NotesAppE2ETest {
         composeRule.onNodeWithText("Hardware keystore secret").performScrollTo().assertIsDisplayed()
     }
 
+    @Test
+    fun composeEditDiscardAndTrashRestoreNoteEndToEnd() {
+        val model = startSignedInModel()
+        val personalId = "vault-${server.account.id}"
+        model.page = Page.Journal(StreamFilter(vaultId = personalId))
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+
+        // 1. Compose a note in Personal and verify it renders + syncs.
+        composeRule.onNode(hasSetTextAction()).performTextInput("Quarterly budget notes")
+        composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.index.live.any { "Quarterly budget notes" in it.displayTitle } &&
+                composeRule.onAllNodesWithText("Quarterly budget notes").fetchSemanticsNodes().isNotEmpty()
+        }
+        val cardId = model.index.live.first { "Quarterly budget notes" in it.displayTitle }.id
+
+        // 2. Open EntrySheet, edit body, and Discard -> original body must remain intact.
+        composeRule.onNodeWithText("Quarterly budget notes").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == cardId }
+        composeRule.onNode(hasSetTextAction() and hasText("Quarterly budget notes")).performTextReplacement("Draft edit to discard")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Discard").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Discard").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.openEntry == null && "Quarterly budget notes" in (model.card(cardId)?.displayTitle ?: "")
+        }
+
+        // 3. Re-open EntrySheet, edit body, tap Done -> saved edit appears and syncs to server.
+        composeRule.onNodeWithText("Quarterly budget notes").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == cardId }
+        composeRule.onNode(hasSetTextAction() and hasText("Quarterly budget notes")).performTextReplacement("Final quarterly plan")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.openEntry == null &&
+                "Final quarterly plan" in (model.card(cardId)?.displayTitle ?: "") &&
+                composeRule.onAllNodesWithText("Final quarterly plan").fetchSemanticsNodes().isNotEmpty()
+        }
+        runBlocking { model.sync?.sync() }
+        assertTrue(server.records[cardId]?.payload?.contains("Final quarterly plan") == true)
+
+        // 4. Move to Trash from EntrySheet overflow menu -> disappears from Personal stream.
+        composeRule.onNodeWithText("Final quarterly plan").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == cardId }
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Move to Trash").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Move to Trash").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.openEntry == null &&
+                model.card(cardId)?.deleted == true &&
+                composeRule.onAllNodesWithText("Final quarterly plan").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Final quarterly plan").assertDoesNotExist()
+
+        // 5. Navigate to Trash, select the deleted entry, and Restore it via the Trash selection bar -> back in Personal stream.
+        composeRule.runOnUiThread { model.page = Page.Trash() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Final quarterly plan").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Final quarterly plan").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Restore").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Restore").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.card(cardId)?.deleted == false }
+        composeRule.runOnUiThread { model.page = Page.Journal(StreamFilter(vaultId = personalId)) }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Final quarterly plan").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Final quarterly plan").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun searchFindsSyncedNoteRespectsDisguiseAndSettingsDisplaysAccount() {
+        val disguisedVault = Vault(
+            id = "v-e2e-disguise",
+            name = "Private Journal",
+            owner_id = server.account.id,
+            lock = "pin",
+            pin = VaultPin.hash("2468"),
+            locked_display = LockedDisplay(style = "disguise", name = "Book Club"),
+            created_at = 2_000L,
+        )
+        server.vaults.add(disguisedVault)
+        server.seq = 1L
+        server.records["e2e-search-1"] = CardRecord(
+            id = "e2e-search-1",
+            vault_id = "vault-${server.account.id}",
+            updated_at = 3_000L,
+            deleted = false,
+            seq = 1L,
+            payload = """{"type":"note","title":"Espresso dial-in notes","tags":[],"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"18g in 36g out"}]}]}}""",
+        )
+
+        val model = startSignedInModel()
+        model.page = Page.Search
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+
+        // Disguised locked space shows disguise name in Search and never leaks real name.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Book Club").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Book Club").assertIsDisplayed()
+        composeRule.onNodeWithText("Private Journal").assertDoesNotExist()
+
+        // Searching by a substring of the real name must NOT match the locked disguised space.
+        composeRule.onNode(hasSetTextAction()).performTextInput("Private")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Private Journal").assertDoesNotExist()
+        composeRule.onNodeWithText("Book Club").assertDoesNotExist()
+
+        // Searching for a synced note finds it and opens its EntrySheet.
+        composeRule.onNode(hasSetTextAction()).performTextReplacement("Espresso")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Espresso dial-in notes").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Espresso dial-in notes").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-search-1" }
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == null }
+
+        // Settings page renders signed-in account and core sections cleanly on real runtime.
+        composeRule.runOnUiThread { model.page = Page.Settings }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("e2e@example.com").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("e2e@example.com").assertIsDisplayed()
+        composeRule.onNodeWithText("Account and sync").assertIsDisplayed()
+    }
+
+    @Test
+    fun offlineEditsQueueLocallyAndConvergeWhenServerReturns() {
+        val model1 = startSignedInModel()
+        model1.page = Page.Journal(StreamFilter(vaultId = "notes-${server.account.id}"))
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model1) {
+                    Root()
+                }
+            }
+        }
+
+        // Drop server connectivity, compose a note, and verify offline state + pending queue.
+        server.offline = true
+        composeRule.onNode(hasSetTextAction()).performTextInput("Offline field note")
+        composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model1.index.live.any { "Offline field note" in it.displayTitle } &&
+                composeRule.onAllNodesWithText("Offline field note").fetchSemanticsNodes().isNotEmpty()
+        }
+        runBlocking { model1.sync?.sync() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model1.syncStatus.state == SyncEngine.State.offline && model1.syncStatus.pending >= 1
+        }
+        assertEquals(SyncEngine.State.offline, model1.syncStatus.state)
+        assertTrue(model1.syncStatus.pending >= 1)
+        assertFalse(server.records.values.any { "Offline field note" in it.payload })
+
+        // Restore server connectivity, sync again, and verify convergence + persistence across restart.
+        server.offline = false
+        runBlocking { model1.sync?.sync() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model1.syncStatus.state == SyncEngine.State.idle && model1.syncStatus.pending == 0
+        }
+        assertEquals(SyncEngine.State.idle, model1.syncStatus.state)
+        assertEquals(0, model1.syncStatus.pending)
+        assertTrue(server.records.values.any { "Offline field note" in it.payload })
+
+        runBlocking { model1.sync?.stop() }
+        model1.scope.cancel()
+        val model2 = startSignedInModel(preserveDisk = true)
+        assertTrue(model2.index.live.any { "Offline field note" in it.displayTitle })
+    }
+
     private fun startSignedInModel(preserveDisk: Boolean = false): AppModel {
         if (!preserveDisk) clearAppState(context, server.account.id)
         Settings.init(context)
@@ -219,6 +441,7 @@ class NotesAppE2ETest {
         private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         private val pool = Executors.newCachedThreadPool()
         @Volatile private var closed = false
+        @Volatile var offline = false
         val baseUrl: String get() = "http://127.0.0.1:${serverSocket.localPort}"
 
         val account = Account(id = "u-e2e", email = "e2e@example.com", name = "E2E User")
@@ -242,6 +465,7 @@ class NotesAppE2ETest {
 
         private fun handleSocket(sock: Socket) {
             sock.use { s ->
+                if (offline) return
                 val inp = BufferedInputStream(s.getInputStream())
                 val out = s.getOutputStream()
                 val reqLine = readLineAscii(inp) ?: return

@@ -201,10 +201,15 @@ data class RecentVersions(val versions: List<RecentVersion>, val next: String? =
 fun Card.restoreFields(): JsonObject {
     var out = jobj("title" to j(title), "content" to content)
     if (type == CardType.tag) return out.with("pinned", j(pinned))
-    out = out.with("type", j(type.name)).with("back", payload["back"] ?: JsonNull)
-        .with("pages", payload["pages"] ?: JsonNull).with("tags", jstrings(tags))
-    if (type == CardType.note) payload["stack"]?.let { out = out.with("stack", it) }
-    if (type == CardType.todo) for (k in listOf("status", "due", "dueTime", "start", "repeat")) out = out.with(k, payload[k] ?: JsonNull)
+    out = out.with("type", j(type.name))
+        .with("back", payload["back"] ?: JsonNull)
+        .with("pages", payload["pages"] ?: JsonNull)
+        .with("tags", jstrings(tags))
+        .with("media", payload["media"] ?: JsonNull)
+        .with("batch", payload["batch"] ?: JsonNull)
+        .with("stack", if (type == CardType.note) (payload["stack"] ?: JsonNull) else JsonNull)
+    val todoKeys = listOf("status", "due", "dueTime", "start", "repeat", "waiting", "completedAt")
+    for (k in todoKeys) out = out.with(k, if (type == CardType.todo) (payload[k] ?: JsonNull) else JsonNull)
     return out
 }
 

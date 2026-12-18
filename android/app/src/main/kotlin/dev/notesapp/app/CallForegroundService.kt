@@ -329,10 +329,12 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
             -> {
                 CallForegroundService.cancelIncomingNotification(context)
                 val withVideo = action == CallForegroundService.ACTION_ANSWER_VIDEO
+                val knownCall = calls.activeCalls.firstOrNull { it.id == callId }
+                val isLockedSpace = knownCall != null && knownCall.vaultId in app.model.lockedVaults
                 if (!callId.isNullOrBlank()) calls.joinCall(callId, withVideo)
                 val open = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-                    putExtra(CallForegroundService.EXTRA_RETURN_TO_CALL, true)
+                    if (!isLockedSpace) putExtra(CallForegroundService.EXTRA_RETURN_TO_CALL, true)
                 }
                 runCatching { context.startActivity(open) }
             }

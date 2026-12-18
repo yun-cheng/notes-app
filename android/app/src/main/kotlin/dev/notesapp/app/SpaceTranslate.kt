@@ -75,6 +75,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -160,6 +161,7 @@ object Translations {
         boundStore = null
         boundAccountId = ""
         forgetGen++
+        ioScope.coroutineContext.cancelChildren()
         drainJobs.values.forEach { it.cancel() }
         drainJobs.clear()
         pendingByVault.clear()

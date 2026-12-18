@@ -1887,7 +1887,10 @@ private fun ReadReceiptMark(card: Card) {
 @Composable
 private fun VaultLabel(card: Card) {
     val model = LocalModel.current
-    val vaults = (listOf(card.vaultId) + model.sharedInto[card.id].orEmpty()).mapNotNull { model.vault(it) }
+    val locked = model.lockedVaults
+    val vaults = (listOf(card.vaultId) + model.sharedInto[card.id].orEmpty())
+        .mapNotNull { model.vault(it) }
+        .filterNot { it.hidden && it.id in locked }
     if (vaults.isEmpty()) {
         if (model.vault(card.vaultId) == null) Text("Shared with you")
         return
@@ -1896,8 +1899,10 @@ private fun VaultLabel(card: Card) {
     if (model.vaults.size < 2 || (narrowed && vaults.size < 2)) return
     Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
         vaults.forEachIndexed { i, v ->
-            if (v.isPrivate) Icon(Icons.Outlined.Lock, null, Modifier.size(11.dp))
-            Text(v.name + if (i < vaults.size - 1) "," else "")
+            val isLocked = v.id in locked
+            val display = v.resolveLockedDisplay(isLocked)
+            if (v.isPrivate && !(isLocked && display.style == "disguise")) Icon(Icons.Outlined.Lock, null, Modifier.size(11.dp))
+            Text(display.name + if (i < vaults.size - 1) "," else "")
         }
     }
 }

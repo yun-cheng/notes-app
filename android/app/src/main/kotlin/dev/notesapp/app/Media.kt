@@ -775,14 +775,21 @@ fun MediaViewer(
     dismiss: () -> Unit,
 ) {
     val model = LocalModel.current
+    val locked = model.lockedVaults
     var trashed by remember { mutableStateOf(setOf<String>()) }
     var infoOpen by remember { mutableStateOf(false) }
     var editingPhoto by remember { mutableStateOf(false) }
     var liveReplayToken by remember { mutableStateOf(0) }
     var livePlaying by remember { mutableStateOf(false) }
-    val active = remember(media, trashed) { media.filter { it.id !in trashed } }
-    if (active.isEmpty()) {
-        LaunchedEffect(Unit) { dismiss() }
+    val active = remember(media, trashed, locked, entries, vaultId) {
+        media.filter { m ->
+            if (m.id in trashed) return@filter false
+            val ownerVault = entries[m.id]?.vaultId ?: vaultId
+            ownerVault.isBlank() || ownerVault !in locked
+        }
+    }
+    if ((entries.isEmpty() && vaultId in locked) || active.isEmpty()) {
+        LaunchedEffect(locked, active.size) { dismiss() }
         return
     }
     val initialPage = maxOf(0, active.indexOfFirst { it.id == start })
@@ -791,11 +798,12 @@ fun MediaViewer(
 
     fun cardFor(mediaId: String): Card? {
         entries[mediaId]?.let { entry ->
-            model.card(entry.id)?.takeIf { !it.deleted }?.let { return it }
-            if (!entry.deleted) return entry
+            if (entry.vaultId in locked) return null
+            model.card(entry.id)?.takeIf { !it.deleted && !it.sealed && it.vaultId !in locked }?.let { return it }
+            if (!entry.deleted && !entry.sealed) return entry
         }
         return model.index.live.firstOrNull { c ->
-            (listOf(c.content) + c.morePages).any { Doc.media(it).any { m -> m.id == mediaId } }
+            c.vaultId !in locked && (listOf(c.content) + c.morePages).any { Doc.media(it).any { m -> m.id == mediaId } }
         }
     }
 
@@ -830,7 +838,10 @@ fun MediaViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val entryCard = entries[currentMedia.id]?.let { model.card(it.id) ?: it }
+                val entryCard = entries[currentMedia.id]
+                    ?.takeUnless { it.vaultId in locked }
+                    ?.let { model.card(it.id) ?: it }
+                    ?.takeUnless { it.sealed || it.vaultId in locked }
                 if (entryCard != null) {
                     val label = entryCard.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entryCard.vaultId)?.name ?: "Untitled" } }
                     Row(
@@ -1644,7 +1655,7 @@ private suspend fun decodeUriBitmap(context: android.content.Context, uri: andro
             while (maxOf(opts.outWidth, opts.outHeight) / sample > edge) sample *= 2
             return@runCatching decode(BitmapFactory.Options().apply { inSampleSize = sample })
         }
-        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+        val raw = context.contentResolver.openInputStream(uri)?.use { it.readBounded(Attachments.MAX_IN_MEMORY_IMAGE_BYTES) } ?: return@runCatching null
         val preview = RawPreview.extract(raw) ?: return@runCatching null
         Attachments.decodeScaled(preview.jpeg, edge, software = true)
     }.getOrNull()
@@ -1652,13 +1663,17 @@ private suspend fun decodeUriBitmap(context: android.content.Context, uri: andro
 
 /** Adds a staged photo or video to a space, reading it now; one too big is refused before it's read. */
 suspend fun addStaged(context: android.content.Context, draft: StagedMediaDraft, vaultId: String, model: AppModel, skipVision: Boolean = false): kotlinx.serialization.json.JsonElement {
-    suspend fun read(uri: android.net.Uri) = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-    if (draft.isVideo && draft.size > Attachments.MAX_VIDEO_BYTES) {
-        error("${draft.name} is ${Attachments.size(draft.size)}. Videos can be up to ${Attachments.size(Attachments.MAX_VIDEO_BYTES.toLong())}.")
+    val cap = if (draft.isVideo) Attachments.MAX_IN_MEMORY_VIDEO_BYTES else Attachments.MAX_IN_MEMORY_IMAGE_BYTES
+    suspend fun read(uri: android.net.Uri, maxBytes: Int) = withContext(Dispatchers.IO) {
+        context.contentResolver.openInputStream(uri)?.use { it.readBounded(maxBytes) }
     }
-    val data = read(draft.uri) ?: error("${draft.name} couldn't be read.")
+    if (draft.size > cap) {
+        val kind = if (draft.isVideo) "Videos" else "Photos"
+        error("${draft.name} is ${Attachments.size(draft.size)}. $kind can be up to ${Attachments.size(cap.toLong())}.")
+    }
+    val data = read(draft.uri, cap) ?: error("${draft.name} is too large or couldn't be read.")
     if (draft.isVideo) return Attachments.addVideo(data, draft.name, draft.mime, vaultId, model, skipVision = skipVision)
-    val motion = draft.motionVideo?.let { (uri, mime) -> (read(uri) ?: error("${draft.name} couldn't be read.")) to mime }
+    val motion = draft.motionVideo?.let { (uri, mime) -> (read(uri, Attachments.MAX_IN_MEMORY_VIDEO_BYTES) ?: error("${draft.name} couldn't be read.")) to mime }
     return Attachments.addPhoto(data, vaultId, model, fileName = draft.name, skipVision = skipVision, motionVideo = motion)
 }
 
@@ -1689,12 +1704,12 @@ internal fun isVisualMediaMime(mime: String): Boolean =
  * `copy`, for one pasted or from the keyboard, which may not, it's kept in the app's cache, for a day at most.
  */
 suspend fun readVisualUri(context: android.content.Context, uri: android.net.Uri, caption: String = "", copy: Boolean = false): StagedMediaDraft? {
-    val resolver = context.contentResolver
-    val mime = resolveUriMime(context, uri)
-    val isVideo = mime.startsWith("video/")
-    val isImage = (mime.startsWith("image/") && mime != "image/svg+xml") || RawPreview.isRawMimeOrName(mime)
-    if (!isVideo && !isImage) return null
     return withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val mime = resolveUriMime(context, uri)
+        val isVideo = mime.startsWith("video/")
+        val isImage = (mime.startsWith("image/") && mime != "image/svg+xml") || RawPreview.isRawMimeOrName(mime)
+        if (!isVideo && !isImage) return@withContext null
         fun <T> column(name: String, get: (android.database.Cursor) -> T): T? = runCatching {
             resolver.query(uri, arrayOf(name), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) get(c) else null }
         }.getOrNull()

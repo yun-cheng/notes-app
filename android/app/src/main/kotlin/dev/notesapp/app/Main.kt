@@ -633,7 +633,8 @@ private fun Sidebar(
                                 if (arch) dev.notesapp.core.VaultChanges(clearArchivedAt = true)
                                 else dev.notesapp.core.VaultChanges(archived_at = System.currentTimeMillis()),
                             )
-                            model.say(if (arch) "Unarchived “${vault.name}”" else "Archived “${vault.name}”")
+                            val displayName = vault.resolveLockedDisplay(vault.id in model.lockedVaults).name
+                            model.say(if (arch) "Unarchived “$displayName”" else "Archived “$displayName”")
                         }
                     }
                 },
@@ -684,7 +685,8 @@ private fun Sidebar(
                             model.scope.launch {
                                 runCatching {
                                     VaultEncryption(model).save(vault, dev.notesapp.core.VaultChanges(clearArchivedAt = true))
-                                    model.say("Unarchived “${vault.name}”")
+                                    val displayName = vault.resolveLockedDisplay(vault.id in model.lockedVaults).name
+                                    model.say("Unarchived “$displayName”")
                                 }
                             }
                         },

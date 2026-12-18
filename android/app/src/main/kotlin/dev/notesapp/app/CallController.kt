@@ -93,7 +93,7 @@ sealed interface CallGreenRoomTarget {
  * and public `/call/:token` guest links — mirroring Web's `CallContext.tsx` and `guestCall.tsx`.
  */
 class CallController(private val model: AppModel, private val context: Context) {
-    var activeCalls by mutableStateOf<List<CallSession>>(emptyList()); private set
+    var activeCalls by mutableStateOf<List<CallSession>>(emptyList()); internal set
     var currentCall by mutableStateOf<CallSession?>(null); private set
     var media by mutableStateOf(CallMediaSnapshot()); private set
     var minimized by mutableStateOf(false)
@@ -146,12 +146,58 @@ class CallController(private val model: AppModel, private val context: Context) 
             if (currentCall != null || guestCall != null) return null
             val me = model.accountId
             return activeCalls.firstOrNull { c ->
-                c.state == "ringing" &&
+                val v = model.vault(c.vaultId)
+                val hiddenLocked = v != null && v.hidden && v.id in model.lockedVaults
+                !hiddenLocked &&
+                    c.state == "ringing" &&
                     c.createdBy != me &&
                     c.id !in declinedIds &&
                     c.participants.none { it.userId == me && (it.state == "joined" || it.state == "declined") }
             }
         }
+
+    private fun isVaultLocked(vaultId: String?): Boolean =
+        !vaultId.isNullOrBlank() && vaultId in model.lockedVaults
+
+    private fun promptUnlockForCall(vaultId: String) {
+        val v = model.vault(vaultId)
+        if (v != null) {
+            if (v.hidden) {
+                model.say("Unlock the hidden space first to join its call.")
+                model.page = Page.Vaults
+            } else {
+                val label = v.resolveLockedDisplay(true).name
+                model.say("Unlock “$label” before joining this call.")
+                model.page = Page.forSpace(v, locked = true)
+            }
+        } else {
+            model.say("Unlock this space before joining its call.")
+        }
+    }
+
+    private data class OngoingNotifSpec(val title: String, val isPrivate: Boolean, val startedAt: Long)
+
+    private fun ongoingNotificationSpec(): OngoingNotifSpec? {
+        currentCall?.let { activeMember ->
+            val activeVault = model.vault(activeMember.vaultId)
+            val activePrivate = activeVault?.let { it.isPrivate || it.isEncrypted } == true
+            val activeLocked = activeVault != null && activeVault.id in model.lockedVaults
+            val safeVaultName = when {
+                activeVault != null && (activeLocked || activePrivate) -> activeVault.resolveLockedDisplay(true).name
+                else -> activeMember.vaultName
+            }
+            val title = if (activeMember.dropIn && !activePrivate) {
+                "${activeMember.roomName ?: "Voice Room"} · $safeVaultName"
+            } else {
+                safeVaultName.ifBlank { if (activePrivate) "Notes" else activeMember.creatorName }
+            }
+            return OngoingNotifSpec(title, activePrivate, activeMember.answeredAt ?: activeMember.createdAt)
+        }
+        guestCall?.let { activeGuest ->
+            return OngoingNotifSpec("Call with ${activeGuest.hostName}", false, activeGuest.answeredAt ?: activeGuest.createdAt)
+        }
+        return null
+    }
 
     fun activeCallForVault(vaultId: String): CallSession? =
         activeCalls.firstOrNull { it.vaultId == vaultId }
@@ -223,33 +269,21 @@ class CallController(private val model: AppModel, private val context: Context) 
                 CallForegroundService.cancelIncomingNotification(context)
                 lastIncomingNotifId = null
             }
-            val activeVault = model.vault(activeMember.vaultId)
-            val activePrivate = activeVault?.let { it.isPrivate || it.isEncrypted } == true
-            val activeLocked = activeVault != null && activeVault.id in model.lockedVaults
-            val safeVaultName = when {
-                activeVault != null && (activeLocked || activePrivate) -> activeVault.resolveLockedDisplay(true).name
-                else -> activeMember.vaultName
-            }
-            val title = if (activeMember.dropIn && !activePrivate) {
-                "${activeMember.roomName ?: "Voice Room"} · $safeVaultName"
-            } else {
-                safeVaultName.ifBlank { if (activePrivate) "Notes" else activeMember.creatorName }
-            }
+            val spec = ongoingNotificationSpec() ?: return
             val isVideo = media.video || activeMember.kind == "video"
             val isMuted = media.muted
             val isScreen = media.screen
-            val startedAt = activeMember.answeredAt ?: activeMember.createdAt
-            val sig = "m|$title|$activePrivate|$isVideo|$isMuted|$isScreen|$startedAt"
+            val sig = "m|${spec.title}|${spec.isPrivate}|$isVideo|$isMuted|$isScreen|${spec.startedAt}"
             if (sig != lastFgsSig) {
                 lastFgsSig = sig
                 CallForegroundService.startOrUpdate(
                     context = context,
-                    title = title,
+                    title = spec.title,
                     isVideo = isVideo,
                     isMuted = isMuted,
                     isScreen = isScreen,
-                    startedAt = startedAt,
-                    isPrivate = activePrivate,
+                    startedAt = spec.startedAt,
+                    isPrivate = spec.isPrivate,
                 )
             }
             return
@@ -381,6 +415,14 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun openGreenRoom(target: CallGreenRoomTarget) {
         if (currentCall != null || guestCall != null) return
+        val targetVaultId = when (target) {
+            is CallGreenRoomTarget.Start -> target.vaultId
+            is CallGreenRoomTarget.Join -> target.call.vaultId
+        }
+        if (isVaultLocked(targetVaultId)) {
+            promptUnlockForCall(targetVaultId)
+            return
+        }
         greenRoom = target
     }
 
@@ -423,6 +465,10 @@ class CallController(private val model: AppModel, private val context: Context) 
         startMuted: Boolean = false,
         preferSpeaker: Boolean? = null,
     ) {
+        if (isVaultLocked(vaultId)) {
+            promptUnlockForCall(vaultId)
+            return
+        }
         if (busy || currentCall != null || guestCall != null) return
         busy = true
         peerId = makePeerId()
@@ -466,11 +512,21 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun joinCall(callId: String, withVideo: Boolean, startMuted: Boolean = false, preferSpeaker: Boolean? = null) {
         if (busy || currentCall != null || guestCall != null) return
+        val knownVaultId = activeCalls.firstOrNull { it.id == callId }?.vaultId
+        if (isVaultLocked(knownVaultId)) {
+            promptUnlockForCall(knownVaultId!!)
+            return
+        }
         busy = true
         peerId = makePeerId()
         model.scope.launch {
             try {
                 val session = model.api.joinCall(callId, peerId, video = withVideo, muted = startMuted)
+                if (isVaultLocked(session.vaultId)) {
+                    runCatching { model.api.leaveCall(session.id, peerId) }
+                    promptUnlockForCall(session.vaultId)
+                    return@launch
+                }
                 attachMemberSession(session, wantVideo = withVideo, startMuted = startMuted, preferSpeaker = preferSpeaker)
                 refreshActive()
             } catch (e: CancellationException) {
@@ -1452,19 +1508,15 @@ class CallController(private val model: AppModel, private val context: Context) 
         model.scope.launch {
             if (want) {
                 // Android 14+ requires FOREGROUND_SERVICE_TYPE_CAMERA before opening the camera mid-call.
-                val title = currentCall?.let {
-                    if (it.dropIn) "${it.roomName ?: "Voice Room"} · ${it.vaultName}"
-                    else it.vaultName.ifBlank { it.creatorName }
-                } ?: guestCall?.let { "Call with ${it.hostName}" } ?: "Ongoing call"
+                val spec = ongoingNotificationSpec()
                 CallForegroundService.startOrUpdate(
                     context = context,
-                    title = title,
+                    title = spec?.title ?: "Ongoing call",
                     isVideo = true,
                     isMuted = media.muted,
                     isScreen = media.screen,
-                    startedAt = currentCall?.let { it.answeredAt ?: it.createdAt }
-                        ?: guestCall?.let { it.answeredAt ?: it.createdAt }
-                        ?: 0L,
+                    startedAt = spec?.startedAt ?: 0L,
+                    isPrivate = spec?.isPrivate ?: false,
                 )
                 delay(80L)
             }
@@ -1489,18 +1541,15 @@ class CallController(private val model: AppModel, private val context: Context) 
     fun startScreenShare(permissionData: Intent) {
         val rtc = engine ?: return
         // Android 14+ requires the mediaProjection foreground service type BEFORE calling getMediaProjection.
-        val title = currentCall?.vaultName?.ifBlank { currentCall?.creatorName.orEmpty() }
-            ?: guestCall?.let { "Call with ${it.hostName}" }
-            ?: "Ongoing call"
+        val spec = ongoingNotificationSpec()
         CallForegroundService.startOrUpdate(
             context = context,
-            title = title,
+            title = spec?.title ?: "Ongoing call",
             isVideo = media.video,
             isMuted = media.muted,
             isScreen = true,
-            startedAt = currentCall?.let { it.answeredAt ?: it.createdAt }
-                ?: guestCall?.let { it.answeredAt ?: it.createdAt }
-                ?: 0L,
+            startedAt = spec?.startedAt ?: 0L,
+            isPrivate = spec?.isPrivate ?: false,
         )
         model.scope.launch {
             delay(120L)

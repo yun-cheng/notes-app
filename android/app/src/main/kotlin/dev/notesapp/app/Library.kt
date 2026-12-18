@@ -575,6 +575,20 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
     val all = remember(days) { days.flatMap { it.items } }
     val count = remember(all) { countLine(mediaCount(all.map { it.first }), all.mapTo(HashSet()) { it.second.id }.size) }
     var viewingCustom by remember { mutableStateOf<Triple<List<Pair<Doc.Media, Card>>, String, String?>?>(null) }
+    LaunchedEffect(model.lockedVaults, all) {
+        val locked = model.lockedVaults
+        viewing?.let { id ->
+            if (all.none { it.first.id == id && it.second.vaultId !in locked }) viewing = null
+        }
+        viewingCustom?.let { (items, start, stackKey) ->
+            val remaining = items.filter { it.second.vaultId !in locked }
+            if (remaining.isEmpty() || remaining.none { it.first.id == start }) {
+                viewingCustom = null
+            } else if (remaining.size != items.size) {
+                viewingCustom = Triple(remaining, start, stackKey)
+            }
+        }
+    }
     val withMemories = q.isEmpty() && !filter.isFiltered && !favoritesOnly
     val towns = if (withMemories) PlaceNames.ready else null
     val memories = remember(all, withMemories, model.today, model.photoPlaces, towns) {

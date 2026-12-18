@@ -85,6 +85,7 @@ object Reminders {
         val signature = buildString {
             append(enabled).append(';')
             append(locked.sorted().joinToString(",")).append(';')
+            append(vaults.filter { it.hidden }.map { it.id }.sorted().joinToString(",")).append(';')
             append(soon.joinToString(",") { (card, at) ->
                 val v = vaultById[card.vaultId]
                 val priv = v != null && (v.isPrivate || v.isEncrypted)
@@ -101,8 +102,9 @@ object Reminders {
             val id = parts[0]
             val vid = parts.getOrNull(1)
             val alreadyMasked = parts.getOrNull(2) == "p"
-            // Preserve alarms already set AND masked as private for locked vaults; never preserve plaintext alarms after another device locks a space.
-            if (enabled && vid != null && vid in locked && alreadyMasked) {
+            // Preserve alarms already set AND masked as private for non-hidden locked vaults;
+            // cancel alarms for hidden locked spaces so they never fire while hidden.
+            if (enabled && vid != null && vid in locked && alreadyMasked && vaultById[vid]?.hidden != true) {
                 keptLocked.add(entry)
             } else {
                 runCatching { alarms.cancel(pending(c, id)) }

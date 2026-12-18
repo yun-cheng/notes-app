@@ -3,6 +3,15 @@ import { useLocation, useNavigate } from 'react-router';
 import { feedMuteReason } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
 import {
+  computeAdaptiveReadingPace,
+  decayedSourceStat,
+  DEFAULT_FEED_READING_BUDGET,
+  feedSourceKey,
+  formatFeedSourceKeyLabel,
+  normalizeSourceKey,
+  type FeedBoardDiscovery,
+} from '../domain/feedAdaptive';
+import {
   computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
@@ -25,12 +34,14 @@ import {
 } from '../domain/feedDigest';
 import { formatFeedHeader } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
+import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { extractPttTitleTag } from '../domain/pttParser';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
   askMyFeed,
+  createSpaceFeed,
   enrichFeedDigest,
   fetchFeedBriefing,
   fetchFeedDigestState,
@@ -45,6 +56,7 @@ import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
+import { markFeedCardEngaged, resetFeedSignalsSession, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
 import { usePermissions, useViewOnly } from './viewOnly';
 
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
@@ -206,11 +218,16 @@ export default function FeedNewsroom({
   const [aiAvailable, setAiAvailable] = useState(true);
   const [usage, setUsage] = useState<FeedAiUsage | null>(null);
   const [enrichments, setEnrichments] = useState<Map<string, FeedCardAi>>(() => new Map());
+  const [rawEmbeddings, setRawEmbeddings] = useState<Record<string, string>>({});
+  const [discoveries, setDiscoveries] = useState<FeedBoardDiscovery[]>([]);
+  const [dismissedDiscoveries, setDismissedDiscoveries] = useState<Set<string>>(() => new Set());
+  const [followingBoard, setFollowingBoard] = useState<string | null>(null);
   const [profile, setProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const [votes, setVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
   const [enriching, setEnriching] = useState(false);
   const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(null);
   const [morningBannerDismissed, setMorningBannerDismissed] = useState(false);
+  const storyListRef = useRef<HTMLDivElement | null>(null);
 
   // Taste form local state
   const [promptDraft, setPromptDraft] = useState('');
@@ -371,6 +388,8 @@ export default function FeedNewsroom({
       const voteMap = new Map<string, -1 | 0 | 1>();
       for (const [k, v] of Object.entries(res.votes)) voteMap.set(k, v);
       setEnrichments(aiMap);
+      setRawEmbeddings(res.embeddings ?? {});
+      setDiscoveries(res.discoveries ?? []);
       if (profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
       setVotes(voteMap);
       setUsage(res.usage);
@@ -388,6 +407,11 @@ export default function FeedNewsroom({
   useEffect(() => {
     void loadState();
   }, [loadState]);
+
+  useFeedSignalProfileUpdates((updatedProfile) => {
+    const seq = ++profileSeqRef.current;
+    applyServerProfile(updatedProfile, seq);
+  });
 
   const handleEnrich = useCallback(async () => {
     if (enriching) return;
@@ -407,6 +431,9 @@ export default function FeedNewsroom({
           for (const e of res.enriched) next.set(e.cardId, e);
           return next;
         });
+      }
+      if (res.embeddings && Object.keys(res.embeddings).length > 0) {
+        setRawEmbeddings((cur) => ({ ...cur, ...res.embeddings }));
       }
       setUsage(res.usage);
       const remaining = Math.max(0, visibleUnenrichedIds.length - res.enriched.length);
@@ -537,9 +564,11 @@ export default function FeedNewsroom({
       const nextLabelWeights = { ...cur.labelWeights };
       const nextAuthorWeights = { ...cur.authorWeights };
       const nextKindWeights = { ...cur.kindWeights };
+      const nextSourceWeights = { ...(cur.sourceWeights ?? {}) };
       let touchedLabels = false;
       let touchedAuthors = false;
       let touchedKinds = false;
+      let touchedSources = false;
       for (const s of items) {
         if (s.bucket === 'labelWeights') {
           nextLabelWeights[s.key] = s.suggestedWeight;
@@ -550,12 +579,16 @@ export default function FeedNewsroom({
         } else if (s.bucket === 'kindWeights') {
           nextKindWeights[s.key] = s.suggestedWeight;
           touchedKinds = true;
+        } else if (s.bucket === 'sourceWeights') {
+          nextSourceWeights[s.key] = s.suggestedWeight;
+          touchedSources = true;
         }
       }
       const res = await saveFeedTasteProfile({
         ...(touchedLabels ? { labelWeights: nextLabelWeights } : {}),
         ...(touchedAuthors ? { authorWeights: nextAuthorWeights } : {}),
         ...(touchedKinds ? { kindWeights: nextKindWeights } : {}),
+        ...(touchedSources ? { sourceWeights: nextSourceWeights } : {}),
         ...(dismissAfter ? { dismissCheckIn: true } : {}),
       });
       if (!mountedRef.current) return;
@@ -598,17 +631,25 @@ export default function FeedNewsroom({
   };
 
   const adjustWeight = async (
-    bucket: 'labelWeights' | 'authorWeights' | 'kindWeights',
+    bucket: 'labelWeights' | 'authorWeights' | 'kindWeights' | 'sourceWeights',
     rawKey: string,
     nextVal: number,
     toastLabel: string,
   ) => {
-    const key = bucket === 'authorWeights' ? feedAuthorKey(rawKey) : bucket === 'labelWeights' ? feedLabelKey(rawKey) : rawKey;
+    const key =
+      bucket === 'authorWeights'
+        ? feedAuthorKey(rawKey)
+        : bucket === 'labelWeights'
+          ? feedLabelKey(rawKey)
+          : bucket === 'sourceWeights'
+            ? normalizeSourceKey(rawKey)
+            : rawKey;
     if (!key) return;
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
-    const prevKeyVal = cur[bucket][key];
-    const nextMapSnapshot = { ...cur[bucket] };
+    const curBucketMap = cur[bucket] ?? {};
+    const prevKeyVal = curBucketMap[key];
+    const nextMapSnapshot = { ...curBucketMap };
     if (nextVal === 0) delete nextMapSnapshot[key];
     else nextMapSnapshot[key] = nextVal;
     const optimistic = { ...cur, [bucket]: nextMapSnapshot };
@@ -624,7 +665,7 @@ export default function FeedNewsroom({
     } catch (err) {
       if (mountedRef.current) {
         if (seq === profileSeqRef.current) {
-          const reverted = { ...profileRef.current[bucket] };
+          const reverted = { ...(profileRef.current[bucket] ?? {}) };
           if (prevKeyVal === undefined) delete reverted[key];
           else reverted[key] = prevKeyVal;
           const nextRev = { ...profileRef.current, [bucket]: reverted };
@@ -642,6 +683,7 @@ export default function FeedNewsroom({
     try {
       const res = await saveFeedTasteProfile({ resetLearned: true });
       if (mountedRef.current) {
+        resetFeedSignalsSession();
         applyServerProfile(res.profile, seq);
         setLatestMorningBriefing(null);
         toast('Cleared learned reading signals');
@@ -652,6 +694,9 @@ export default function FeedNewsroom({
   };
 
   const handleSignal = async (card: NoteCard | TodoCard, signal: FeedFeedbackSignal) => {
+    if (signal !== 'skip' && signal !== 'dismiss' && signal !== 'vote_down') {
+      markFeedCardEngaged(card.id);
+    }
     const isVote = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
     const prevVote = votes.get(card.id) ?? 0;
     const seq = ++profileSeqRef.current;
@@ -692,11 +737,54 @@ export default function FeedNewsroom({
   };
 
   const handleOpenCard = (card: NoteCard | TodoCard) => {
-    const seq = ++profileSeqRef.current;
-    void sendFeedFeedback(card.id, 'open')
-      .then((res) => applyServerProfile(res.profile, seq))
-      .catch(() => undefined);
+    markFeedCardEngaged(card.id);
+    // `EntrySheet`'s `useFeedDwellTracker` is the single owner of `'open'` + `'dwell'` signals (prevents double-open races).
     void navigate(cardPath(card), { state: sheetState(location, card) });
+  };
+
+  const handleFollowDiscovery = async (disc: FeedBoardDiscovery) => {
+    if (followingBoard || viewOnly) return;
+    const isWritableOpen = (v: typeof vaults[number] | undefined) =>
+      !!v && !v.encryption && (v.role === 'owner' || v.role === 'admin');
+    const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
+    const currentIsPtt =
+      !!currentVault &&
+      (/^ptt\b/i.test(currentVault.name.trim()) ||
+        cards.some((c) => c.vaultId === currentVault.id && c.feed?.platform === 'ptt'));
+    const targetVault =
+      (currentIsPtt && isWritableOpen(currentVault) ? currentVault : undefined) ??
+      vaults.find((v) => isWritableOpen(v) && /^ptt\b/i.test(v.name.trim())) ??
+      (() => {
+        const pttCard = cards.find((c) => c.feed?.platform === 'ptt' && isWritableOpen(vaultById.get(c.vaultId)));
+        return pttCard ? vaultById.get(pttCard.vaultId) : undefined;
+      })();
+    if (!targetVault) {
+      toast('Open or create a PTT Space first to follow this board.');
+      return;
+    }
+    setFollowingBoard(disc.board);
+    try {
+      const res = await createSpaceFeed(targetVault.id, {
+        kind: 'rss',
+        platform: 'ptt',
+        pttBoard: disc.board,
+        minPush: 0,
+        skipAnnouncements: true,
+        intervalMinutes: 30,
+      });
+      if (!mountedRef.current) return;
+      setDiscoveries((cur) => cur.filter((d) => d.board !== disc.board));
+      const imported = res.imported ?? 0;
+      toast(
+        imported > 0
+          ? `Following PTT ${disc.board} in “${targetVault.name}” · ${imported} posts imported`
+          : `Following PTT ${disc.board} in “${targetVault.name}”`,
+      );
+    } catch (err) {
+      if (mountedRef.current) toast(err instanceof Error ? err.message : `Could not follow PTT ${disc.board}.`);
+    } finally {
+      if (mountedRef.current) setFollowingBoard(null);
+    }
   };
 
   const handlePinCard = async (card: NoteCard | TodoCard) => {
@@ -744,6 +832,15 @@ export default function FeedNewsroom({
     [unmutedCards, enrichments, nowTick, briefingWindow],
   );
 
+  const embeddingsByCard = useMemo(() => {
+    const map = new Map<string, Int8Array>();
+    for (const [id, b64] of Object.entries(rawEmbeddings)) {
+      const vec = decodeEmbedding(b64);
+      if (vec) map.set(id, vec);
+    }
+    return map;
+  }, [rawEmbeddings]);
+
   const needsClusters = mode !== 'stream' && mode !== 'briefing';
   const highSignalOnly = mode === 'high-signal';
   const exploreMode = mode === 'explore';
@@ -753,6 +850,7 @@ export default function FeedNewsroom({
       filterLabel: selectedLabel || undefined,
       highSignalOnly,
       exploreMode,
+      embeddingsByCard,
     });
     if (!pttSortHot) return ranked;
     const clusterPeakScore = (cl: FeedStoryCluster) =>
@@ -772,7 +870,14 @@ export default function FeedNewsroom({
       if (cntDiff !== 0) return cntDiff;
       return b.latestAt - a.latestAt;
     });
-  }, [needsClusters, newsroomSourceCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode, pttSortHot]);
+  }, [needsClusters, newsroomSourceCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode, pttSortHot, embeddingsByCard]);
+
+  const skipTrackKey = useMemo(() => clusters.map((c) => c.primary.card.id).join(','), [clusters]);
+  useFeedScrollSkipObserver(
+    storyListRef,
+    !viewOnly && (mode === 'for-you' || mode === 'high-signal' || mode === 'explore'),
+    `${mode}:${skipTrackKey}`,
+  );
 
   const visualItems = useMemo(() => {
     if (mode !== 'visual') return [] as RankedFeedItem[];
@@ -815,6 +920,37 @@ export default function FeedNewsroom({
     const set = new Set<string>([...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]);
     return [...set].slice(0, 16).map((key) => ({ key, label: key }));
   }, [profile.authorWeights, profile.learnedAuthors]);
+
+  const { knownSources, learnedSourceScores } = useMemo(() => {
+    const keys = new Set<string>([
+      ...Object.keys(profile.sourceWeights ?? {}),
+      ...Object.keys(profile.sourceStats ?? {}),
+    ]);
+    for (const c of unmutedCards) {
+      const k = feedSourceKey(c.feed);
+      if (k) keys.add(k);
+    }
+    const scores: Record<string, number> = {};
+    for (const [k, stat] of Object.entries(profile.sourceStats ?? {})) {
+      const { a, b } = decayedSourceStat(stat, nowTick);
+      if (a + b > 4.2) {
+        const s = Math.round((a / (a + b) - 0.5) * 4 * 100) / 100;
+        if (Math.abs(s) >= 0.08) scores[k] = s;
+      }
+    }
+    const items = [...keys].slice(0, 18).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
+    return { knownSources: items, learnedSourceScores: scores };
+  }, [profile.sourceWeights, profile.sourceStats, unmutedCards, nowTick]);
+
+  const readingPace = useMemo(
+    () => computeAdaptiveReadingPace(profile.readingBudget ?? DEFAULT_FEED_READING_BUDGET),
+    [profile.readingBudget],
+  );
+
+  const visibleDiscoveries = useMemo(
+    () => discoveries.filter((d) => !dismissedDiscoveries.has(d.board)),
+    [discoveries, dismissedDiscoveries],
+  );
 
   const kindItems = useMemo(
     () => FEED_CONTENT_KINDS.map((k: FeedContentKind) => ({ key: k, label: FEED_KIND_LABELS[k] })),
@@ -881,7 +1017,10 @@ export default function FeedNewsroom({
             type="button"
             className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
             aria-expanded={expandedPttComments.has(card.id)}
-            onClick={() => toggleSet(setExpandedPttComments, card.id)}
+            onClick={() => {
+              markFeedCardEngaged(card.id);
+              toggleSet(setExpandedPttComments, card.id);
+            }}
           >
             <Icon name="comment" size={13} />
             <span>
@@ -1250,6 +1389,29 @@ export default function FeedNewsroom({
             </div>
           </form>
 
+          {readingPace.dailyReads > 0 && (
+            <div className="newsroom-pace-pill">
+              <strong>Adaptive pace:</strong>{' '}
+              <span>
+                {readingPace.pace === 'light' ? 'Light' : readingPace.pace === 'avid' ? 'Avid' : 'Steady'} reader (~
+                {readingPace.dailyReads} {readingPace.dailyReads === 1 ? 'post' : 'posts'}/day) · auto-tuning board priority, keywords &amp; poll freshness
+              </span>
+            </div>
+          )}
+          <WeightChipGroup
+            title="Boards & sources (click to cycle Boost / Normal / Less)"
+            items={knownSources}
+            explicit={profile.sourceWeights ?? {}}
+            learned={learnedSourceScores}
+            onCycle={(key, label, nextVal) =>
+              void adjustWeight(
+                'sourceWeights',
+                key,
+                nextVal,
+                nextVal > 0 ? `Boosted ${label}` : nextVal < 0 ? `Dialed down ${label}` : `Reset ${label}`,
+              )
+            }
+          />
           <WeightChipGroup
             title="Content kinds (click to cycle Boost / Normal / Less)"
             items={kindItems}
@@ -1826,6 +1988,54 @@ export default function FeedNewsroom({
 
               {unenrichedBanner}
 
+              {!viewOnly && (mode === 'for-you' || mode === 'explore') && !selectedLabel && visibleDiscoveries.length > 0 && (
+                <section className="newsroom-discover" aria-label="Discover boards">
+                  <div className="newsroom-discover__head">
+                    <div>
+                      <strong>Discover a board you might like</strong>
+                      <p className="prose-note">{visibleDiscoveries[0].reason}</p>
+                    </div>
+                    <div className="newsroom-discover__actions">
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        disabled={followingBoard === visibleDiscoveries[0].board}
+                        onClick={() => void handleFollowDiscovery(visibleDiscoveries[0])}
+                      >
+                        {followingBoard === visibleDiscoveries[0].board
+                          ? 'Following…'
+                          : `+ Follow ${visibleDiscoveries[0].label}`}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        onClick={() =>
+                          setDismissedDiscoveries((cur) => {
+                            const next = new Set(cur);
+                            next.add(visibleDiscoveries[0].board);
+                            return next;
+                          })
+                        }
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                  {visibleDiscoveries[0].samplePosts.length > 0 && (
+                    <ul className="newsroom-discover__samples">
+                      {visibleDiscoveries[0].samplePosts.map((sp) => (
+                        <li key={sp.url}>
+                          <a href={sp.url} target="_blank" rel="noopener noreferrer">
+                            {sp.pushLabel && <span className="newsroom-discover__heat">{sp.pushLabel}</span>}
+                            <span>{sp.title}</span>
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </section>
+              )}
+
               {clusters.length === 0 && !showMutedStubs ? (
                 <div className="newsroom-empty">
                   <p>
@@ -1864,13 +2074,14 @@ export default function FeedNewsroom({
                   )}
                 </div>
               ) : (
-                <>
+                <div ref={storyListRef} className="newsroom-story-list">
                   {clusters.map((cluster: FeedStoryCluster) => {
                     const isOpen = expandedClusters.has(cluster.id);
                     const headlineSuffix = cluster.headline ? ` on “${cluster.headline.slice(0, 60)}”` : '';
                     return (
                       <article
                         key={cluster.id}
+                        data-feed-card-id={cluster.primary.card.id}
                         className={`newsroom-card${cluster.exploratory ? ' newsroom-card--explore' : ''}`}
                       >
                         {(cluster.related.length > 0 || cluster.exploratory) && (
@@ -1949,7 +2160,7 @@ export default function FeedNewsroom({
                         </div>
                       );
                     })}
-                </>
+                </div>
               )}
             </div>
           )}

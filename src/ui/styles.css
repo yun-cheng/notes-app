@@ -7948,6 +7948,78 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .newsroom-checkin__chip.is-less:hover {
   background: color-mix(in srgb, var(--alert) 10%, var(--surface));
 }
+.newsroom-story-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.newsroom-pace-pill {
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.newsroom-pace-pill strong {
+  color: var(--text);
+}
+.newsroom-discover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.newsroom-discover__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.newsroom-discover__head > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.newsroom-discover__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.newsroom-discover__samples {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  padding-top: 7px;
+}
+.newsroom-discover__samples a {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.newsroom-discover__samples a:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.newsroom-discover__heat {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: light-dark(#c2410c, #fb923c);
+}
 .newsroom-banner--explore {
   border-style: dashed;
   background: var(--sunken);

@@ -859,3 +859,158 @@ test('Sidebar + New space wizard: create a space directly from a feed source', a
     }
   }
 });
+
+test('Adaptive personal feed engine: velocity ranking, implicit read learning, Boards & sources weights, and unfollowed-board discovery', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36).slice(-5);
+  const spaceName = `PTT Adaptive ${stamp}`;
+  let vaultId = '';
+
+  try {
+    await signInDemo(page);
+
+    const fastTitle = `[新聞] 台積電 2nm 法說會釋出 TSMC ETF 展望 ${stamp}`;
+    const slowTitle = `[閒聊] 五天前的舊文章討論 ${stamp}`;
+
+    await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          board: 'Soft_Job',
+          articleId: `M.1766000001.A.${stamp}`,
+          url: `https://www.ptt.cc/bbs/Soft_Job/M.1766000001.A.${stamp}.html`,
+          author: 'fastdev',
+          authorId: 'fastdev',
+          title: fastTitle,
+          publishedAt: Date.now() - 300_000,
+          pushCount: 30,
+          booCount: 0,
+          arrowCount: 5,
+          netScore: 30,
+          pushLabel: '30',
+          comments: [],
+          fetchedAt: Date.now(),
+          cached: false,
+        }),
+      });
+    });
+
+    // Start from a clean learned taste profile so assertions are deterministic.
+    await page.evaluate(async () => {
+      await fetch('/api/feeds/taste', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ resetLearned: true, sourceWeights: {}, labelWeights: {}, authorWeights: {}, kindWeights: {}, interestPrompt: '' }),
+      });
+    });
+
+    vaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, chat: { feed: { retentionDays: 14 } } }),
+      });
+      if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+      return ((await res.json()) as { id: string }).id;
+    }, spaceName);
+
+    await page.evaluate(
+      async ({ vid, fast, slow, s }) => {
+        const createRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Adaptive Push' }),
+        });
+        if (!createRes.ok) throw new Error(`push bridge create failed: ${createRes.status}`);
+        const { token } = (await createRes.json()) as { token: string };
+        const now = Date.now();
+        const pushRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `ptt:Soft_Job:M.1766000001.A.${s}`,
+                platform: 'ptt',
+                pttBoard: 'Soft_Job',
+                author: 'fastdev',
+                title: fast,
+                text: '台積電法說會重點與半導體產業分析。',
+                url: `https://www.ptt.cc/bbs/Soft_Job/M.1766000001.A.${s}.html`,
+                publishedAt: now - 5 * 60_000,
+                pttPushLabel: '30',
+                pttPushScore: 30,
+                pttCommentCount: 35,
+              },
+              {
+                externalId: `ptt:Soft_Job:M.1766000002.A.${s}`,
+                platform: 'ptt',
+                pttBoard: 'Soft_Job',
+                author: 'olddev',
+                title: slow,
+                text: '同樣是 30 推但已經是五天前的文章。',
+                url: `https://www.ptt.cc/bbs/Soft_Job/M.1766000002.A.${s}.html`,
+                publishedAt: now - 5 * 86_400_000,
+                pttPushLabel: '30',
+                pttPushScore: 30,
+                pttCommentCount: 35,
+              },
+            ],
+          }),
+        });
+        if (!pushRes.ok) throw new Error(`push failed: ${pushRes.status}`);
+      },
+      { vid: vaultId, fast: fastTitle, slow: slowTitle, s: stamp },
+    );
+
+    // 1. Open Space in Newsroom For You mode -> verify 5m-old 30-push post ranks ABOVE 5-day-old 30-push post.
+    await page.goto(`/journal?feeds=1&vault=${encodeURIComponent(vaultId)}`);
+    const cards = page.locator('.newsroom-card');
+    await expect(cards).toHaveCount(2, { timeout: 15_000 });
+    await expect(cards.nth(0)).toContainText(fastTitle);
+    await expect(cards.nth(1)).toContainText(slowTitle);
+
+    // 2. Open the 台積電 / TSMC / ETF post -> EntrySheet's useFeedDwellTracker records 'open' and flushes on close.
+    const batchReqPromise = page.waitForResponse((res) => res.url().includes('/api/feeds/feedback/batch') && res.status() === 200);
+    await cards.nth(0).getByRole('button', { name: fastTitle }).click();
+    await expect(page.locator('.note-sheet')).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.note-sheet')).toHaveCount(0);
+    await batchReqPromise;
+
+    // Also record a positive vote so learned keywords & board bandit exceed discovery threshold cleanly.
+    await cards.nth(0).getByRole('button', { name: /👍 More/ }).click();
+    await expect(cards.nth(0).getByRole('button', { name: /👍 More/ })).toHaveAttribute('aria-pressed', 'true');
+
+    // 3. Reload For You -> verify unfollowed-board Discovery recommends PTT Stock + Taste Controls shows Boards & sources and Adaptive pace.
+    await page.reload();
+    const discover = page.getByRole('region', { name: 'Discover boards' });
+    await expect(discover).toBeVisible({ timeout: 15_000 });
+    await expect(discover).toContainText('Stock');
+
+    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await expect(page.locator('.newsroom-pace-pill')).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.newsroom-taste')).toContainText('Boards & sources');
+    await expect(page.locator('.newsroom-taste')).toContainText('PTT Soft_Job');
+
+    guard.assertClean();
+  } finally {
+    await page
+      .evaluate(async () => {
+        await fetch('/api/feeds/taste', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ resetLearned: true, sourceWeights: {} }),
+        });
+      })
+      .catch(() => undefined);
+    if (vaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});

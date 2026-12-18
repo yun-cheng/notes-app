@@ -38,6 +38,8 @@ import { afterClosing, dismissOverlaysHere } from './backStack';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { useFeedDwellTracker } from './useFeedSignals';
 
 /** A note or todo, in a sheet over the page it was opened from. */
 export function EntrySheet() {
@@ -162,7 +164,22 @@ function EntryDetail({
   const [titled, setTitled] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
+  const viewOnly = useViewOnly();
   const homeVault = vaults.find((v) => v.id === card.vaultId);
+  useFeedDwellTracker(
+    card.id,
+    !viewOnly &&
+      !!card.feed &&
+      !!homeVault &&
+      !homeVault.encryption &&
+      !homeVault.pin &&
+      !homeVault.hidden &&
+      vaultAllowsCloudTranslate(homeVault) &&
+      !card.deleted &&
+      !card.archived &&
+      !card.template &&
+      card.seq > 0,
+  );
   // The formatting toolbar docks above the bottom bar; Undo and Redo mount inline at the end of the left tool strip.
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);

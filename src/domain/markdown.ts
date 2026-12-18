@@ -34,7 +34,7 @@ function plainInline(node: JSONNode): string {
 }
 
 function renderInline(nodes: JSONNode[] | undefined, title: TitleResolver, plain = false): string {
-  return (nodes ?? [])
+  const joined = (nodes ?? [])
     .map((n) => {
       if (n.type === 'text') return plain ? plainInline(n) : renderText(n);
       if (n.type === 'hardBreak') return plain ? '\n' : '  \n';
@@ -42,9 +42,9 @@ function renderInline(nodes: JSONNode[] | undefined, title: TitleResolver, plain
       if (n.type === 'cardLink') return `[[${title(String(n.attrs?.id ?? ''), String(n.attrs?.label ?? ''))}]]`;
       return '';
     })
-    .join('')
-    // Hidden runs side by side (bold and not) are one. Bars typed as text are escaped, so these are only marks'.
-    .replaceAll('||||', '');
+    .join('');
+  // Hidden runs side by side (bold and not) are one in Markdown; in plain text, literal bars are kept untouched.
+  return plain ? joined : joined.replaceAll('||||', '');
 }
 
 const indent = (text: string, by: string) => text.split('\n').map((l, i) => (i && l ? by + l : l)).join('\n');

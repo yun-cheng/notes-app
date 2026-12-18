@@ -24,6 +24,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // `SpecVectorsTest` reads `<repo>/spec/vectors/*.json` directly; declare it as an input so vector edits never skip `:core:test` as UP-TO-DATE.
+    inputs.dir(rootProject.file("../spec/vectors"))
+        .withPropertyName("specVectors")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     // `-Pout=file` has a test write values made here, for the web code to check.
     if (project.hasProperty("out")) systemProperty("out", project.property("out")!!)
     outputs.upToDateWhen { !project.hasProperty("out") }

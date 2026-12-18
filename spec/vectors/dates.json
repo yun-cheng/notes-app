@@ -1,0 +1,74 @@
+{
+  "isDateKey": [
+    { "input": "2026-11-12", "expected": true },
+    { "input": "2024-02-29", "expected": true },
+    { "input": "2026-02-29", "expected": false },
+    { "input": "2026-13-01", "expected": false },
+    { "input": "2026-00-10", "expected": false },
+    { "input": "2026-1-5", "expected": false },
+    { "input": "", "expected": false }
+  ],
+  "addDays": [
+    { "from": "2026-12-30", "days": 5, "expected": "2027-01-04" },
+    { "from": "2026-03-01", "days": -1, "expected": "2026-02-28" },
+    { "from": "2024-03-01", "days": -1, "expected": "2024-02-29" },
+    { "from": "2026-03-07", "days": 2, "expected": "2026-03-09" },
+    { "from": "2026-11-01", "days": 0, "expected": "2026-11-01" }
+  ],
+  "daysBetween": [
+    { "from": "2026-11-10", "to": "2026-11-11", "expected": 1 },
+    { "from": "2026-11-10", "to": "2026-11-10", "expected": 0 },
+    { "from": "2026-03-07", "to": "2026-03-09", "expected": 2 },
+    { "from": "2026-12-30", "to": "2027-01-04", "expected": 5 },
+    { "from": "2026-11-15", "to": "2026-11-10", "expected": -5 }
+  ],
+  "addMonths": [
+    { "month": "2026-12", "delta": 1, "expected": "2027-01" },
+    { "month": "2026-01", "delta": -1, "expected": "2025-12" },
+    { "month": "2026-06", "delta": 12, "expected": "2027-06" }
+  ],
+  "monthGrid": [
+    { "month": "2026-11", "weekStart": 1, "length": 42, "first": "2026-10-26", "last": "2026-12-06" },
+    { "month": "2026-11", "weekStart": 0, "length": 42, "first": "2026-11-01", "last": "2026-12-12" }
+  ],
+  "parseTime": [
+    { "input": "15:00", "expected": "15:00" },
+    { "input": "0:00", "expected": "00:00" },
+    { "input": "9:30", "expected": "09:30" },
+    { "input": "3pm", "expected": "15:00" },
+    { "input": "3:30PM", "expected": "15:30" },
+    { "input": "12am", "expected": "00:00" },
+    { "input": "12pm", "expected": "12:00" },
+    { "input": "9a", "expected": "09:00" },
+    { "input": "0am", "expected": null },
+    { "input": "9:60", "expected": null },
+    { "input": "24:00", "expected": null },
+    { "input": "13pm", "expected": null },
+    { "input": "5", "expected": null }
+  ],
+  "parseRepeat": [
+    { "input": "daily", "expected": { "every": 1, "unit": "day" } },
+    { "input": "WEEKLY", "expected": { "every": 1, "unit": "week" } },
+    { "input": "weekdays", "expected": { "every": 1, "unit": "weekday" } },
+    { "input": "monthly", "expected": { "every": 1, "unit": "month" } },
+    { "input": "yearly", "expected": { "every": 1, "unit": "year" } },
+    { "input": "annually", "expected": { "every": 1, "unit": "year" } },
+    { "input": "every-day", "expected": { "every": 1, "unit": "day" } },
+    { "input": "every-2-weeks", "expected": { "every": 2, "unit": "week" } },
+    { "input": "every-3-days", "expected": { "every": 3, "unit": "day" } },
+    { "input": "every-0-days", "expected": null },
+    { "input": "every-1000-days", "expected": null },
+    { "input": "every-2-weekdays", "expected": null },
+    { "input": "sometimes", "expected": null }
+  ],
+  "nextDue": [
+    { "due": "2026-11-12", "repeat": { "every": 1, "unit": "day" }, "today": "2026-11-12", "expected": "2026-11-13" },
+    { "due": "2026-01-31", "repeat": { "every": 1, "unit": "month" }, "today": "2026-01-31", "expected": "2026-02-28" },
+    { "due": "2026-01-31", "repeat": { "every": 1, "unit": "month" }, "today": "2026-03-05", "expected": "2026-03-31" },
+    { "due": "2024-02-29", "repeat": { "every": 1, "unit": "year" }, "today": "2024-02-29", "expected": "2025-02-28" },
+    { "due": "2026-11-13", "repeat": { "every": 1, "unit": "weekday" }, "today": "2026-11-13", "expected": "2026-11-16" },
+    { "due": "2026-11-18", "repeat": { "every": 1, "unit": "weekday" }, "today": "2026-11-12", "expected": "2026-11-19" },
+    { "due": "2026-11-01", "repeat": { "every": 1, "unit": "week" }, "today": "2026-11-12", "expected": "2026-11-15" },
+    { "due": null, "repeat": { "every": 1, "unit": "day" }, "today": "2026-11-12", "expected": "2026-11-13" }
+  ]
+}

@@ -1,0 +1,131 @@
+{
+  "today": "2026-11-12",
+  "parseDue": [
+    { "word": "today", "expected": "2026-11-12" },
+    { "word": "tomorrow", "expected": "2026-11-13" },
+    { "word": "friday", "expected": "2026-11-13" },
+    { "word": "thursday", "expected": "2026-11-19" },
+    { "word": "2027-01-05", "expected": "2027-01-05" },
+    { "word": "mon", "expected": "2026-11-16" },
+    { "word": "fri", "expected": "2026-11-13" },
+    { "word": "fr", "expected": null },
+    { "word": "notadate", "expected": null }
+  ],
+  "parseEntry": [
+    {
+      "name": "plain multiline note",
+      "input": "Call the bank\nabout the card",
+      "expected": {
+        "kind": "note",
+        "diary": false,
+        "title": "",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": [],
+        "plainText": "Call the bank about the card"
+      }
+    },
+    {
+      "name": "whitespace only returns null",
+      "input": "   \n  ",
+      "expected": null
+    },
+    {
+      "name": "tags only returns null",
+      "input": "#work #home",
+      "expected": null
+    },
+    {
+      "name": "dedupes case-insensitive tags and keeps CJK tags",
+      "input": "Buy groceries #Work #家裡 #work",
+      "expected": {
+        "kind": "note",
+        "diary": false,
+        "title": "",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": ["Work", "家裡"],
+        "plainText": "Buy groceries"
+      }
+    },
+    {
+      "name": "todo with checkbox, due date, time, repeat, tag, and body",
+      "input": "[] Pay rent @2026-12-01 @9am @monthly #finance\nCheck bank balance",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Pay rent",
+        "done": false,
+        "due": "2026-12-01",
+        "dueTime": "09:00",
+        "repeat": { "every": 1, "unit": "month" },
+        "tags": ["finance"],
+        "plainText": "Check bank balance"
+      }
+    },
+    {
+      "name": "completed todo with [x] marker",
+      "input": "[x] Shipped release #ops",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Shipped release",
+        "done": true,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": ["ops"],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "#diary routes note to diary vault without keeping diary tag",
+      "input": "Quiet walk in the park #diary #gratitude",
+      "expected": {
+        "kind": "note",
+        "diary": true,
+        "title": "",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": ["gratitude"],
+        "plainText": "Quiet walk in the park"
+      }
+    },
+    {
+      "name": "time-only todo defaults due to today and preserves unknown @mention",
+      "input": "TODO Ping @bob @3pm #todo",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Ping @bob",
+        "done": false,
+        "due": "2026-11-12",
+        "dueTime": "15:00",
+        "repeat": null,
+        "tags": [],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "plain note leaves @tomorrow and email untouched",
+      "input": "Email alice@example.com about @tomorrow",
+      "expected": {
+        "kind": "note",
+        "diary": false,
+        "title": "",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": [],
+        "plainText": "Email alice@example.com about @tomorrow"
+      }
+    }
+  ]
+}

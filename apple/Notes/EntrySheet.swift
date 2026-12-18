@@ -193,7 +193,10 @@ struct EntrySheet: View {
                     }
                     FlowLayout(spacing: 6) { Reactions(card: card, large: true) }
                     if card.isStack && page == 0 { StackList(stack: card) }
-                    if card.feed?.isPttArticle == true && page == 0 { PttCommentsView(card: card) }
+                    if card.feed?.isPttArticle == true && page == 0 {
+                        PttSeriesView(card: card)
+                        PttCommentsView(card: card)
+                    }
                     CommentsSection(card: card)
                     Backlinks(card: card)
                 }

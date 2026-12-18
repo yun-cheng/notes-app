@@ -83,11 +83,13 @@ struct PttFeedsTests {
           "pushLabel": "8",
           "comments": [{"tag": "推", "userId": "alice", "content": "太神了", "time": "12/16 11:00"}],
           "fetchedAt": 1765872100000,
-          "cached": false
+          "cached": false,
+          "source": "bbs"
         }
         """
         let comments = try JSONDecoder().decode(PttCommentsResponse.self, from: Data(commentsJSON.utf8))
         #expect(comments.board == "Stock")
+        #expect(comments.source == "bbs")
         #expect(comments.comments.count == 1)
         #expect(comments.comments[0].userId == "alice")
 
@@ -104,5 +106,27 @@ struct PttFeedsTests {
         #expect(summary.summary == "整體看多")
         #expect(summary.commentCount == 15)
         #expect(summary.usage.used == 2)
+    }
+
+    @Test("Extracts PTT title tags, Re:/Fw: series keys, and inline comment media")
+    func titleTagsSeriesAndMedia() {
+        #expect(PttFeeds.extractTitleTag("Re: [標的] 2330 台積電多") == "標的")
+        #expect(PttFeeds.extractTitleTag("Fw: [情報] 特價") == "情報")
+        #expect(PttFeeds.extractTitleTag("No bracket") == nil)
+
+        let k1 = PttFeeds.normalizeSeriesKey(board: "Stock", title: "[標的] 2330 台積電多")
+        let k2 = PttFeeds.normalizeSeriesKey(board: "stock", title: "Re: [標的] 2330   台積電多")
+        #expect(k1 == k2)
+        #expect(k1 == "stock::[標的] 2330 台積電多")
+
+        let media = PttFeeds.extractCommentMedia(
+            "圖https://imgur.com/AbCd123，超猛！看https://meee.com.tw/XyZ98765。影https://youtu.be/dQw4w9WgXcQ，笑死"
+        )
+        #expect(media.images.map(\.absoluteString) == [
+            "https://i.imgur.com/AbCd123.jpg",
+            "https://i.meee.com.tw/XyZ98765.jpg",
+        ])
+        #expect(media.youtubeURLs.map(\.absoluteString) == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"])
+        #expect(PttFeeds.normalizeImageURL("https://imgur.com/a/album123") == nil)
     }
 }

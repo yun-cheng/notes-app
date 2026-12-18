@@ -26,7 +26,22 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.Forward
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckBox
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.FormatQuote
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -55,6 +70,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.FlowRow
@@ -97,20 +113,32 @@ import dev.notesapp.core.CardColor
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
 import dev.notesapp.core.Doc
-import dev.notesapp.core.isOverdue
+import dev.notesapp.core.EntryReminders
+import dev.notesapp.core.FavoriteSticker
+import dev.notesapp.core.FeatureFlags
+import dev.notesapp.core.ForwardEntry
 import dev.notesapp.core.Markdown
+import dev.notesapp.core.ResolvedBubbleTranslation
+import dev.notesapp.core.SpacePresence
+import dev.notesapp.core.Stickers
+import dev.notesapp.core.TelegramMediaOut
 import dev.notesapp.core.TimeKey
+import dev.notesapp.core.TranslationCore
+import dev.notesapp.core.Vault
 import dev.notesapp.core.arr
 import dev.notesapp.core.fromTemplate
 import dev.notesapp.core.get
+import dev.notesapp.core.isOverdue
 import dev.notesapp.core.j
 import dev.notesapp.core.jobj
 import dev.notesapp.core.label
 import dev.notesapp.core.obj
 import dev.notesapp.core.repeatChoices
+import dev.notesapp.core.stackPlan
 import dev.notesapp.core.str
 import dev.notesapp.core.tagNamed
 import dev.notesapp.core.tagsFor
+import dev.notesapp.core.translationEngineLabel
 import dev.notesapp.core.with
 import java.util.Calendar
 import kotlinx.coroutines.launch
@@ -514,29 +542,24 @@ private fun Backlinks(card: Card) {
 
 private enum class EntryMenuSub { More, Stack }
 
+/** Leading icon size in the entry menu, shared with [LocationItems] when it renders inside that menu. */
+internal val EntryMenuIconSize = 20.dp
+
 /**
  * An entry's context menu, matching Web and Apple: fast everyday actions + quick organize (Tags, Due date, Color)
  * at the top level, secondary management actions grouped under More…, and Archive / Move to Trash at the bottom.
+ * [fromEntrySheet] is set when the menu is opened from the entry's own sheet, which already offers Edit and Select and
+ * closes once the entry is replied to, forwarded, or trashed.
  */
 @Composable
-fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: () -> Unit, onPick: () -> Unit, inSheet: Boolean = false) {
+fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, onRevealHidden: () -> Unit, onPick: () -> Unit, fromEntrySheet: Boolean = false) {
     val model = LocalModel.current
-    val context = LocalContext.current
     var forwarding by remember(card.id) { mutableStateOf(false) }
     var quoting by remember(card.id) { mutableStateOf(false) }
     var organizingSticker by remember(card.id) { mutableStateOf(false) }
-    val forwardTargets = remember(model.vaults, model.lockedVaults) { dev.notesapp.core.ForwardEntry.destinations(model.vaults, model.lockedVaults) }
+    val forwardTargets = remember(model.vaults, model.lockedVaults) { ForwardEntry.destinations(model.vaults, model.lockedVaults) }
     if (!open && !forwarding && !quoting && !organizingSticker) return
-    val cardSticker = remember(card.id, card.content) { dev.notesapp.core.Stickers.stickerOfCard(card) }
-    val edit = model.canEdit(card)
-    fun item(label: String, color: Color? = null, action: () -> Unit) = @Composable {
-        DropdownMenuItem(text = { Text(label, color = color ?: Theme.text) }, onClick = { onDismiss(); action() })
-    }
-    var submenu by remember(open) { mutableStateOf<EntryMenuSub?>(null) }
-    val stack = model.index.stackOf[card.id]
-    val targetStacks = if (!card.isStack && !card.deleted && !model.viewOnly) {
-        model.index.live.filter { it.isStack && !it.archived && it.id != stack && model.canEdit(it) }
-    } else emptyList()
+    val cardSticker = remember(card.id, card.content) { Stickers.stickerOfCard(card) }
     val quoteText = remember(card.id, card.updatedAt) {
         val lines = buildList {
             if (card.title.isNotBlank()) add(card.title.trim())
@@ -544,237 +567,43 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
         }
         lines.joinToString("\n")
     }
-    if (open) DropdownMenu(open, { submenu = null; onDismiss() }) {
-        if (submenu == EntryMenuSub.Stack) {
-            DropdownMenuItem(text = { Text("← Add to stack", fontWeight = FontWeight.SemiBold, color = Theme.muted) }, onClick = { submenu = EntryMenuSub.More })
-            HorizontalDivider()
-            for (target in targetStacks) {
-                DropdownMenuItem(text = { Text(target.displayTitle, maxLines = 1) }, onClick = {
-                    submenu = null
-                    onDismiss()
-                    val stacks = model.index.live.filter { it.isStack }
-                    val plan = dev.notesapp.core.stackPlan(listOf(card.id), target, stacks)
-                    val group = model.repo.action()
-                    model.perform { repo ->
-                        for ((stackId, list) in plan) repo.update(stackId, group) { it.withStack(list) }
-                    }
-                    model.say("Added to “${target.displayTitle}”", undoable = true)
-                })
-            }
-            return@DropdownMenu
+    // Keyed on `open` so the menu always reopens at its top level, however it was closed.
+    var submenu by remember(open) { mutableStateOf<EntryMenuSub?>(null) }
+    if (open) {
+        val content: @Composable () -> Unit = {
+            EntryMenuContent(
+                card = card,
+                cardSticker = cardSticker,
+                quoteText = quoteText,
+                forwardTargets = forwardTargets,
+                fromEntrySheet = fromEntrySheet,
+                submenu = submenu,
+                onSubmenuChange = { submenu = it },
+                onDismiss = onDismiss,
+                onRevealHidden = onRevealHidden,
+                onPick = onPick,
+                onForward = { forwarding = true },
+                onQuote = { quoting = true },
+                onOrganizeSticker = { organizingSticker = true },
+            )
         }
-        if (card.deleted) {
-            if (model.canWrite(card)) item("Restore") { model.perform { it.setDeleted(card.id, false) }; model.say("Restored") }()
-            item("Copy") { copyEntry(context, model, card) }()
-            return@DropdownMenu
-        }
-        if (card.viewOnce) {
-            if (model.canManage(card) && !card.deleted) {
-                item("Delete", color = Theme.alert) { model.scrubAndDeleteCard(card.id) }()
-            }
-            return@DropdownMenu
-        }
-        if (card.isService) {
-            item("Copy") { copyEntry(context, model, card) }()
-            if (model.canWrite(card) && !model.viewOnly) {
-                item(if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived) }()
-                item("Move to Trash", color = Theme.alert) { model.trash(listOf(card.id)) }()
-            }
-            return@DropdownMenu
-        }
-        val trRev = Translations.revision
-        val trPieces = remember(card.id, card.updatedAt, model.index) {
-            dev.notesapp.core.TranslationCore.extractCardTranslationPieces(card, model.index.titleOf)
-        }
-        val spaceTrCfg = remember(card.vaultId, trRev) { Translations.configFor(card.vaultId) }
-        val isOwnCard = dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, model.vault(card.vaultId))
-        val resolvedTr = remember(card.id, card.updatedAt, trRev, trPieces, spaceTrCfg, isOwnCard) {
-            if (trPieces != null) {
-                dev.notesapp.core.TranslationCore.resolveBubbleTranslation(
-                    sentTranslation = card.sentTranslation,
-                    pieces = trPieces,
-                    translation = Translations.savedOf(card.id),
-                    autoOn = spaceTrCfg.enabled,
-                    targetTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null,
-                    mode = if (spaceTrCfg.enabled) spaceTrCfg.mode else null,
-                    skipLangs = Translations.skipLangs,
-                    mine = isOwnCard,
-                )
-            } else {
-                dev.notesapp.core.ResolvedBubbleTranslation(null, null, null, null, false, false, true)
-            }
-        }
-        val isTranslated = resolvedTr.done != null
-        val entryPlace = model.placeOf(card)
-
-        fun setTranslationShown(show: Boolean) {
-            val pieces = trPieces ?: return
-            val saved = Translations.savedOf(card.id)
-            val source = pieces.joinToString("\n")
-            if (saved != null && saved.source == source) {
-                Translations.show(card.id, show, manual = true)
-            } else {
-                val active = resolvedTr.done ?: resolvedTr.kept ?: return
-                Translations.seedLocal(
-                    cardId = card.id,
-                    source = source,
-                    pieces = active.pieces,
-                    from = active.from,
-                    to = active.to,
-                    shown = show,
-                    auto = false,
-                    via = active.via,
-                    keep = false,
-                )
-            }
-        }
-
-        if (submenu == EntryMenuSub.More) {
-            DropdownMenuItem(text = { Text("← More", fontWeight = FontWeight.SemiBold, color = Theme.muted) }, onClick = { submenu = null })
-            HorizontalDivider()
-            val showQuote = !model.viewOnly && !card.archived && quoteText.isNotEmpty()
-            val hasOrganize = showQuote || edit || model.canManage(card) || targetStacks.isNotEmpty() || (stack != null && edit)
-            if (showQuote) item("Reply to selection…") { quoting = true }()
-            if (edit) {
-                item(if (card.type == CardType.todo) "Make it a note" else "Make it a todo") {
-                    model.perform { it.retype(card.id, if (card.type == CardType.todo) CardType.note else CardType.todo) }
-                }()
-            }
-            if (model.canManage(card)) item("Spaces…") { model.panel = EntryPanel.Vaults(card.id) }()
-            if (targetStacks.isNotEmpty()) DropdownMenuItem(text = { Text("Add to stack…") }, onClick = { submenu = EntryMenuSub.Stack })
-            if (stack != null && edit) item("Take out of the stack") { model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) } }()
-            if (edit) item(if (card.location == null) "Add location…" else "Location…") { model.panel = EntryPanel.Place(card.id) }()
-            if (entryPlace != null) {
-                if (hasOrganize) HorizontalDivider()
-                LocationItems(entryPlace.first, card.id, entryPlace.second, onDismiss)
-            }
-            if (hasOrganize || entryPlace != null) HorizontalDivider()
-            if (!isTranslated && trPieces != null) {
-                val hidden = resolvedTr.kept
-                if (hidden != null) {
-                    item("Show in ${dev.notesapp.core.TranslationCore.languageName(hidden.to)}") { setTranslationShown(true) }()
-                } else {
-                    item("Translate") {
-                        Translations.translate(card, model, explicitTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null)
-                    }()
+        if (LocalCompactLayout.current) {
+            // Use a capped bottom sheet on phones so long entry menus never flip over the TopBar or draw behind the status bar.
+            Sheet(dismiss = onDismiss, full = true) {
+                val scrollState = rememberScrollState()
+                LaunchedEffect(submenu) { scrollState.scrollTo(0) }
+                Column(Modifier.heightIn(max = cappedSheetHeight()).verticalScroll(scrollState).padding(bottom = 12.dp)) {
+                    content()
                 }
             }
-            if (!spaceTrCfg.enabled && trPieces != null) {
-                item("Translate whole space") {
-                    Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) }
-                }()
-            }
-            if (model.canManage(card)) item("Share…") { model.panel = EntryPanel.Share(card.id) }()
-            item("Copy link") { copyEntryLink(context, model, card) }()
-            if (!card.template && card.isEntry && edit && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) item("Save as template") { model.saveAsTemplate(card) }()
-            if (model.canWrite(card) && !model.viewOnly) {
-                DropdownMenuItem(
-                    text = { Text("View only") },
-                    onClick = { onDismiss(); model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) } },
-                    trailingIcon = { Switch(card.viewOnly, null) },
-                )
-            }
-            return@DropdownMenu
-        }
-
-        val presence = LocalSpacePresence.current
-        val vaultForCard = model.vault(card.vaultId)
-        val seenByLabel = if (presence != null && presence.shareRead && dev.notesapp.core.SpacePresence.isOwnAuthor(card.author?.id, model.accountId, vaultForCard)) {
-            dev.notesapp.core.SpacePresence.formatSeenBy(dev.notesapp.core.SpacePresence.seenByForEntry(card.createdAt, presence.members))
-        } else ""
-        if (seenByLabel.isNotEmpty()) {
-            DropdownMenuItem(
-                text = { Text(seenByLabel, fontSize = 12.sp, color = Theme.muted) },
-                onClick = {},
-                enabled = false,
-            )
-            HorizontalDivider()
-        }
-        // Group 1: everyday actions (+ contextual items only when relevant).
-        if (!inSheet) item(if (edit) "Edit" else "Open") { model.openEntry = card.id }()
-        if (!model.viewOnly && !card.archived) {
-            item("Reply") {
-                model.startReply(card)
-                if (inSheet) model.openEntry = null
-            }()
-        }
-        if (!model.viewOnly && forwardTargets.isNotEmpty()) {
-            item("Forward to…") { forwarding = true }()
-        }
-        if (!model.viewOnly && !card.archived && !card.template && !card.isService) {
-            val remList = model.entryReminders.remindersForCard(card.id)
-            val activeRem = remList.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: remList.firstOrNull()
-            val remLabel = if (activeRem != null) "Reminder · ${dev.notesapp.core.EntryReminders.formatReminderTime(activeRem.remindAt)}" else "Remind…"
-            item(remLabel) { model.panel = EntryPanel.Remind(card.id) }()
-        }
-        val canScheduleLater = dev.notesapp.core.EntryReminders.canScheduleExistingCard(
-            card = card,
-            vault = vaultForCard,
-            lockedVaults = model.lockedVaults,
-            canManage = model.canManage(card),
-            viewOnly = model.viewOnly,
-        )
-        if (canScheduleLater) {
-            item("Schedule for later…") { model.panel = EntryPanel.ScheduleExisting(card.id) }()
-        }
-        if (model.canPin(card) && !card.archived && !card.template) {
-            val pinning = card.pinnedAt == null
-            item(if (pinning) "Pin" else "Unpin") {
-                model.togglePin(card, pinning)
-            }()
-        }
-        if (!inSheet) item("Select") { onPick() }()
-        if (card.template && !model.viewOnly) item("Use this template") { model.startFrom(card) }()
-        if (isTranslated) {
-            val done = resolvedTr.done!!
-            val from = done.from.takeIf { it.isNotBlank() && it != "und" }?.let { dev.notesapp.core.TranslationCore.languageName(it) }
-            val engine = dev.notesapp.core.translationEngineLabel(done.via, deviceLabel = "Android (on-device)")
-            val detail = listOfNotNull(from, engine).joinToString(" · ")
-            item(if (detail.isNotEmpty()) "Show original ($detail)" else "Show original") { setTranslationShown(false) }()
-            if (edit) {
-                item("Save translation as page") {
-                    val doc = Doc.fromText(done.pieces.filter { it.isNotBlank() }.joinToString("\n"))
-                    model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
-                    model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
-                }()
-            }
-            if (!spaceTrCfg.enabled) {
-                item("Translate whole space") {
-                    Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) }
-                }()
-            }
-        }
-        if (Doc.previewLines(card.content, hidden = Doc.Hidden.mark).joinToString("").contains(Doc.HIDE_OPEN)) item("Show hidden words", action = revealHidden)()
-        if (cardSticker != null) {
-            val isFavSticker = dev.notesapp.core.Stickers.isFavorite(model.favoriteStickers, cardSticker.id, cardSticker.sourceId)
-            item(if (isFavSticker) "Remove from favorite stickers" else "Add to favorite stickers") {
-                val (next, added) = dev.notesapp.core.Stickers.toggleFavorite(model.favoriteStickers, cardSticker)
-                model.saveFavoriteStickers(next)
-                model.say(if (added) "Added to favorite stickers" else "Removed from favorite stickers")
-            }()
-            item("Organize sticker…") { organizingSticker = true }()
-        }
-        // Group 2: quick organize (Tags, Due date on todos, Color swatches).
-        if (edit) {
-            HorizontalDivider()
-            item("Tags…") { model.panel = EntryPanel.Tags(card.id) }()
-            if (card.type == CardType.todo) item("Due date…") { model.panel = EntryPanel.Due(card.id) }()
-            Text("Color", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, color = Theme.muted)
-            Swatches(card.color) { c -> onDismiss(); model.update(card.id) { it.withColor(c) } }
-            Spacer(Modifier.height(6.dp))
-        }
-        // Group 3: secondary actions under More….
-        HorizontalDivider()
-        DropdownMenuItem(text = { Text("More…") }, onClick = { submenu = EntryMenuSub.More })
-        // Group 4: lifecycle actions.
-        if (model.canManage(card)) {
-            HorizontalDivider()
-            item(if (card.archived) "Unarchive" else "Archive") { model.archive(listOf(card.id), !card.archived) }()
-            val canDelTg = TelegramLiveService.currentUser != null &&
-                dev.notesapp.core.TelegramMediaOut.canDeleteInTelegram(card, vaultForCard, model.accountId)
-            item("Move to Trash", Theme.alert) { model.trash(listOf(card.id)); if (inSheet) model.openEntry = null }()
-            if (canDelTg) {
-                item("Remove here only") { model.trash(listOf(card.id), keepInTelegram = true); if (inSheet) model.openEntry = null }()
+        } else {
+            DropdownMenu(
+                expanded = true,
+                onDismissRequest = onDismiss,
+                containerColor = Theme.raised,
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                content()
             }
         }
     }
@@ -785,7 +614,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             onDismiss = { forwarding = false },
             onSelect = { dest ->
                 forwarding = false
-                if (inSheet) model.openEntry = null
+                if (fromEntrySheet) model.openEntry = null
                 model.forwardEntries(listOf(card), dest)
             },
         )
@@ -796,7 +625,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             onDismiss = { quoting = false },
             onConfirm = { snippet ->
                 quoting = false
-                if (inSheet) model.openEntry = null
+                if (fromEntrySheet) model.openEntry = null
                 model.startReply(card, snippet)
             },
         )
@@ -806,6 +635,327 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, revealHidden: ()
             sticker = cardSticker,
             onDismiss = { organizingSticker = false },
         )
+    }
+}
+
+@Composable
+private fun EntryMenuItem(
+    label: String,
+    icon: ImageVector,
+    color: Color? = null,
+    maxLines: Int = Int.MAX_VALUE,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(label, color = color ?: Theme.text, maxLines = maxLines, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(icon, null, Modifier.size(EntryMenuIconSize), tint = color ?: Theme.muted) },
+        trailingIcon = trailingIcon,
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun EntryMenuBackHeader(title: String, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(title, fontWeight = FontWeight.SemiBold, color = Theme.muted) },
+        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(EntryMenuIconSize), tint = Theme.muted) },
+        onClick = onClick,
+    )
+    HorizontalDivider()
+}
+
+@Composable
+private fun EntryMenuContent(
+    card: Card,
+    cardSticker: FavoriteSticker?,
+    quoteText: String,
+    forwardTargets: List<Vault>,
+    fromEntrySheet: Boolean,
+    submenu: EntryMenuSub?,
+    onSubmenuChange: (EntryMenuSub?) -> Unit,
+    onDismiss: () -> Unit,
+    onRevealHidden: () -> Unit,
+    onPick: () -> Unit,
+    onForward: () -> Unit,
+    onQuote: () -> Unit,
+    onOrganizeSticker: () -> Unit,
+) {
+    val model = LocalModel.current
+    val context = LocalContext.current
+    val edit = model.canEdit(card)
+    val stack = model.index.stackOf[card.id]
+    val hasHiddenWords = remember(card.id, card.updatedAt) {
+        Doc.previewLines(card.content, hidden = Doc.Hidden.mark).joinToString("").contains(Doc.HIDE_OPEN)
+    }
+
+    // Almost every item closes the menu before it acts; the few that open a submenu use EntryMenuItem directly.
+    @Composable
+    fun Item(
+        label: String,
+        icon: ImageVector,
+        color: Color? = null,
+        maxLines: Int = Int.MAX_VALUE,
+        trailingIcon: (@Composable () -> Unit)? = null,
+        action: () -> Unit,
+    ) = EntryMenuItem(label, icon, color = color, maxLines = maxLines, trailingIcon = trailingIcon) {
+        onDismiss()
+        action()
+    }
+
+    // Only the More and Stack submenus need these, so the scan over every live card waits until one is open.
+    fun stackTargets(): List<Card> =
+        if (!card.isStack && !card.deleted && !model.viewOnly) {
+            model.index.live.filter { it.isStack && !it.archived && it.id != stack && model.canEdit(it) }
+        } else emptyList()
+
+    if (submenu == EntryMenuSub.Stack) {
+        EntryMenuBackHeader("Add to stack") { onSubmenuChange(EntryMenuSub.More) }
+        for (target in stackTargets()) {
+            Item(target.displayTitle, Icons.Outlined.Layers, maxLines = 1) {
+                val stacks = model.index.live.filter { it.isStack }
+                val plan = stackPlan(listOf(card.id), target, stacks)
+                val group = model.repo.action()
+                model.perform { repo ->
+                    for ((stackId, list) in plan) repo.update(stackId, group) { it.withStack(list) }
+                }
+                model.say("Added to “${target.displayTitle}”", undoable = true)
+            }
+        }
+        return
+    }
+    if (card.deleted) {
+        if (model.canWrite(card)) Item("Restore", Icons.Outlined.RestoreFromTrash) { model.perform { it.setDeleted(card.id, false) }; model.say("Restored") }
+        Item("Copy", Icons.Outlined.ContentCopy) { copyEntry(context, model, card) }
+        return
+    }
+    if (card.viewOnce) {
+        if (model.canManage(card) && !card.deleted) {
+            Item("Delete", Icons.Outlined.Delete, color = Theme.alert) { model.scrubAndDeleteCard(card.id) }
+        }
+        return
+    }
+    if (card.isService) {
+        Item("Copy", Icons.Outlined.ContentCopy) { copyEntry(context, model, card) }
+        if (model.canWrite(card) && !model.viewOnly) {
+            Item(if (card.archived) "Unarchive" else "Archive", if (card.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive) {
+                model.archive(listOf(card.id), !card.archived)
+            }
+            Item("Move to Trash", Icons.Outlined.Delete, color = Theme.alert) { model.trash(listOf(card.id)) }
+        }
+        return
+    }
+
+    val vaultForCard = model.vault(card.vaultId)
+    val isOwnCard = SpacePresence.isOwnAuthor(card.author?.id, model.accountId, vaultForCard)
+    val trRev = Translations.revision
+    val trPieces = remember(card.id, card.updatedAt, model.index) {
+        TranslationCore.extractCardTranslationPieces(card, model.index.titleOf)
+    }
+    val spaceTrCfg = remember(card.vaultId, trRev) { Translations.configFor(card.vaultId) }
+    val resolvedTr = remember(card.id, card.updatedAt, trRev, trPieces, spaceTrCfg, isOwnCard) {
+        if (trPieces != null) {
+            TranslationCore.resolveBubbleTranslation(
+                sentTranslation = card.sentTranslation,
+                pieces = trPieces,
+                translation = Translations.savedOf(card.id),
+                autoOn = spaceTrCfg.enabled,
+                targetTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null,
+                mode = if (spaceTrCfg.enabled) spaceTrCfg.mode else null,
+                skipLangs = Translations.skipLangs,
+                mine = isOwnCard,
+            )
+        } else {
+            ResolvedBubbleTranslation(null, null, null, null, false, false, true)
+        }
+    }
+    val isTranslated = resolvedTr.done != null
+    val entryPlace = model.placeOf(card)
+
+    fun setTranslationShown(show: Boolean) {
+        val pieces = trPieces ?: return
+        val saved = Translations.savedOf(card.id)
+        val source = pieces.joinToString("\n")
+        if (saved != null && saved.source == source) {
+            Translations.show(card.id, show, manual = true)
+        } else {
+            val active = resolvedTr.done ?: resolvedTr.kept ?: return
+            Translations.seedLocal(
+                cardId = card.id,
+                source = source,
+                pieces = active.pieces,
+                from = active.from,
+                to = active.to,
+                shown = show,
+                auto = false,
+                via = active.via,
+                keep = false,
+            )
+        }
+    }
+
+    if (submenu == EntryMenuSub.More) {
+        EntryMenuBackHeader("More") { onSubmenuChange(null) }
+        val targetStacks = stackTargets()
+        val showQuote = !model.viewOnly && !card.archived && quoteText.isNotEmpty()
+        val hasOrganize = showQuote || edit || model.canManage(card) || targetStacks.isNotEmpty() || (stack != null && edit)
+        if (showQuote) Item("Reply to selection…", Icons.Outlined.FormatQuote) { onQuote() }
+        if (edit) {
+            Item(
+                if (card.type == CardType.todo) "Make it a note" else "Make it a todo",
+                if (card.type == CardType.todo) Icons.Outlined.Description else Icons.Outlined.CheckBox,
+            ) {
+                model.perform { it.retype(card.id, if (card.type == CardType.todo) CardType.note else CardType.todo) }
+            }
+        }
+        if (model.canManage(card)) Item("Spaces…", Icons.Outlined.Folder) { model.panel = EntryPanel.Vaults(card.id) }
+        if (targetStacks.isNotEmpty()) {
+            EntryMenuItem("Add to stack…", Icons.Outlined.Layers) { onSubmenuChange(EntryMenuSub.Stack) }
+        }
+        if (stack != null && edit) {
+            Item("Take out of the stack", Icons.Outlined.Layers) {
+                model.update(stack) { s -> s.withStack(s.stack.orEmpty().filter { x -> x != card.id }) }
+            }
+        }
+        if (edit) Item(if (card.location == null) "Add location…" else "Location…", Icons.Outlined.LocationOn) { model.panel = EntryPanel.Place(card.id) }
+        if (entryPlace != null) {
+            if (hasOrganize) HorizontalDivider()
+            LocationItems(entryPlace.first, card.id, entryPlace.second, close = onDismiss)
+        }
+        if (hasOrganize || entryPlace != null) HorizontalDivider()
+        if (!isTranslated && trPieces != null) {
+            val hidden = resolvedTr.kept
+            if (hidden != null) {
+                Item("Show in ${TranslationCore.languageName(hidden.to)}", Icons.Outlined.Translate) { setTranslationShown(true) }
+            } else {
+                Item("Translate", Icons.Outlined.Translate) {
+                    Translations.translate(card, model, explicitTo = if (spaceTrCfg.enabled) spaceTrCfg.to else null)
+                }
+            }
+        }
+        if (!spaceTrCfg.enabled && trPieces != null) {
+            Item("Translate whole space", Icons.Outlined.Translate) {
+                Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) }
+            }
+        }
+        if (model.canManage(card)) Item("Share…", Icons.Outlined.Share) { model.panel = EntryPanel.Share(card.id) }
+        Item("Copy link", Icons.Outlined.Link) { copyEntryLink(context, model, card) }
+        if (!card.template && card.isEntry && edit && model.isFeatureEnabled(FeatureFlags.TEMPLATES)) {
+            Item("Save as template", Icons.Outlined.BookmarkBorder) { model.saveAsTemplate(card) }
+        }
+        if (model.canWrite(card) && !model.viewOnly) {
+            Item(
+                "View only",
+                Icons.Outlined.Visibility,
+                trailingIcon = { Switch(card.viewOnly, null) },
+            ) { model.update(card.id) { c -> c.withViewOnly(!card.viewOnly) } }
+        }
+        return
+    }
+
+    val presence = LocalSpacePresence.current
+    val seenByLabel = if (presence != null && presence.shareRead && isOwnCard) {
+        SpacePresence.formatSeenBy(SpacePresence.seenByForEntry(card.createdAt, presence.members))
+    } else ""
+    if (seenByLabel.isNotEmpty()) {
+        DropdownMenuItem(
+            text = { Text(seenByLabel, fontSize = 12.sp, color = Theme.muted) },
+            onClick = {},
+            enabled = false,
+        )
+        HorizontalDivider()
+    }
+    // Group 1: everyday actions (+ contextual items only when relevant).
+    if (!fromEntrySheet) Item(if (edit) "Edit" else "Open", Icons.Outlined.Edit) { model.openEntry = card.id }
+    if (!model.viewOnly && !card.archived) {
+        Item("Reply", Icons.AutoMirrored.Outlined.Reply) {
+            model.startReply(card)
+            if (fromEntrySheet) model.openEntry = null
+        }
+    }
+    if (!model.viewOnly && forwardTargets.isNotEmpty()) {
+        Item("Forward to…", Icons.AutoMirrored.Outlined.Forward) { onForward() }
+    }
+    if (!model.viewOnly && !card.archived && !card.template && !card.isService) {
+        val remList = model.entryReminders.remindersForCard(card.id)
+        val activeRem = remList.firstOrNull { it.userId == model.accountId && it.scope == "me" } ?: remList.firstOrNull()
+        val remLabel = if (activeRem != null) "Reminder · ${EntryReminders.formatReminderTime(activeRem.remindAt)}" else "Remind…"
+        Item(remLabel, Icons.Outlined.Notifications) { model.panel = EntryPanel.Remind(card.id) }
+    }
+    val canScheduleLater = EntryReminders.canScheduleExistingCard(
+        card = card,
+        vault = vaultForCard,
+        lockedVaults = model.lockedVaults,
+        canManage = model.canManage(card),
+        viewOnly = model.viewOnly,
+    )
+    if (canScheduleLater) {
+        Item("Schedule for later…", Icons.Outlined.Schedule) { model.panel = EntryPanel.ScheduleExisting(card.id) }
+    }
+    if (model.canPin(card) && !card.archived && !card.template) {
+        val pinning = card.pinnedAt == null
+        Item(if (pinning) "Pin" else "Unpin", Icons.Outlined.PushPin) { model.togglePin(card, pinning) }
+    }
+    if (!fromEntrySheet) Item("Select", Icons.Outlined.CheckCircle) { onPick() }
+    if (card.template && !model.viewOnly) Item("Use this template", Icons.Outlined.AutoAwesome) { model.startFrom(card) }
+    resolvedTr.done?.let { done ->
+        val from = done.from.takeIf { it.isNotBlank() && it != "und" }?.let { TranslationCore.languageName(it) }
+        val engine = translationEngineLabel(done.via, deviceLabel = "Android (on-device)")
+        val detail = listOfNotNull(from, engine).joinToString(" · ")
+        Item(if (detail.isNotEmpty()) "Show original ($detail)" else "Show original", Icons.Outlined.Translate) { setTranslationShown(false) }
+        if (edit) {
+            Item("Save translation as page", Icons.Outlined.Description) {
+                val doc = Doc.fromText(done.pieces.filter { it.isNotBlank() }.joinToString("\n"))
+                model.update(card.id) { c -> c.withMorePages(c.morePages.filter { p -> !Doc.isBlank(p) } + doc) }
+                model.say("Saved as page ${card.turnPages.size + 2}", undoable = true)
+            }
+        }
+        if (!spaceTrCfg.enabled) {
+            Item("Translate whole space", Icons.Outlined.Translate) {
+                Translations.updateSpaceConfig(card.vaultId) { it.copy(enabled = true) }
+            }
+        }
+    }
+    if (hasHiddenWords) {
+        Item("Show hidden words", Icons.Outlined.Visibility) { onRevealHidden() }
+    }
+    if (cardSticker != null) {
+        val isFavSticker = Stickers.isFavorite(model.favoriteStickers, cardSticker.id, cardSticker.sourceId)
+        Item(if (isFavSticker) "Remove from favorite stickers" else "Add to favorite stickers", Icons.Outlined.StarBorder) {
+            val (next, added) = Stickers.toggleFavorite(model.favoriteStickers, cardSticker)
+            model.saveFavoriteStickers(next)
+            model.say(if (added) "Added to favorite stickers" else "Removed from favorite stickers")
+        }
+        Item("Organize sticker…", Icons.Outlined.Folder) { onOrganizeSticker() }
+    }
+    // Group 2: quick organize (Tags, Due date on todos, Color swatches).
+    if (edit) {
+        HorizontalDivider()
+        Item("Tags…", Icons.AutoMirrored.Outlined.Label) { model.panel = EntryPanel.Tags(card.id) }
+        if (card.type == CardType.todo) Item("Due date…", Icons.Outlined.CalendarToday) { model.panel = EntryPanel.Due(card.id) }
+        Text("Color", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), fontSize = 12.sp, color = Theme.muted)
+        Swatches(card.color) { c -> onDismiss(); model.update(card.id) { it.withColor(c) } }
+        Spacer(Modifier.height(6.dp))
+    }
+    // Group 3: secondary actions under More….
+    HorizontalDivider()
+    EntryMenuItem("More…", Icons.Outlined.MoreHoriz) { onSubmenuChange(EntryMenuSub.More) }
+    // Group 4: lifecycle actions.
+    if (model.canManage(card)) {
+        HorizontalDivider()
+        Item(if (card.archived) "Unarchive" else "Archive", if (card.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive) {
+            model.archive(listOf(card.id), !card.archived)
+        }
+        val canDelTg = TelegramLiveService.currentUser != null &&
+            TelegramMediaOut.canDeleteInTelegram(card, vaultForCard, model.accountId)
+        Item("Move to Trash", Icons.Outlined.Delete, color = Theme.alert) {
+            model.trash(listOf(card.id)); if (fromEntrySheet) model.openEntry = null
+        }
+        if (canDelTg) {
+            Item("Remove here only", Icons.Outlined.Delete) {
+                model.trash(listOf(card.id), keepInTelegram = true); if (fromEntrySheet) model.openEntry = null
+            }
+        }
     }
 }
 

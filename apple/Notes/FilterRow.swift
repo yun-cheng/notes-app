@@ -82,8 +82,12 @@ struct FilterRow<Lead: View, End: View>: View {
         inSpace && offerSchedule ? model.entryReminders.countsForVault(filter.vaultId, model: model) : VaultScheduleCounts()
     }
 
+    /// How wide the fade at the chips' trailing edge is, hinting there are more to scroll to. (Computed: a generic
+    /// type can't hold a stored static.)
+    private static var edgeFade: CGFloat { 18 }
+
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     lead()
@@ -127,8 +131,15 @@ struct FilterRow<Lead: View, End: View>: View {
                         .padding(.horizontal, 6)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.leading, 16)
+                // Just past the fade below, so the last chip scrolled to the end shows whole, not faded.
+                .padding(.trailing, Self.edgeFade + 2)
                 .padding(.vertical, 8)
+            }
+            .overlay(alignment: .trailing) {
+                LinearGradient(colors: [.clear, Theme.bg], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Self.edgeFade)
+                    .allowsHitTesting(false)
             }
             end()
         }
@@ -847,7 +858,7 @@ struct DatesDialog: View {
                     Divider()
                     calendarSection(days: writtenDays, months: writtenMonths, years: writtenYears)
                         .padding(14)
-                        .frame(minWidth: 260)
+                        .frame(minWidth: 272)
                 }
             }
 
@@ -871,7 +882,7 @@ struct DatesDialog: View {
         }
         .background(Theme.surface)
         #if os(macOS)
-        .frame(minWidth: 420)
+        .frame(minWidth: 448)
         #endif
         .presentationDetents([.large])
         .onAppear {
@@ -1140,11 +1151,14 @@ struct MonthGrid: View {
                         let isSelected = selected?.contains(day) ?? false
                         let isAnchor = anchor == day
                         Button { pick(day) } label: {
-                            VStack(spacing: 1) {
+                            VStack(spacing: 2) {
                                 Text(String(Int(day.suffix(2)) ?? 0))
+                                    .font(.subheadline)
+                                    .monospacedDigit()
+                                    .lineLimit(1)
                                 Circle().fill(marked.contains(day) ? Theme.accent : .clear).frame(width: 4, height: 4)
                             }
-                            .frame(width: 34, height: 34)
+                            .frame(width: 34, height: 36)
                             .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Theme.accentSoft : .clear))
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(isAnchor ? Theme.accent : .clear, lineWidth: 1.5))
                             .foregroundStyle(inMonth ? Theme.text : Theme.muted.opacity(0.6))
@@ -1341,8 +1355,10 @@ struct SpaceMenuButton: View {
                 pendingAfterDismiss = nil
                 action?()
             }) {
-                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: buildItems(for: vault), close: { open = false })
-                    .presentationDetents([.medium, .large])
+                let items = buildItems(for: vault)
+                PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, close: { open = false })
+                    // More than 7 rows overflow .medium on an iPhone, so a long menu opens taller rather than cut off.
+                    .presentationDetents(items.count > 7 ? [.fraction(0.72), .large] : [.medium, .large])
                     .presentationDragIndicator(.visible)
             }
             #endif

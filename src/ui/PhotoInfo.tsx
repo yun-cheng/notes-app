@@ -537,7 +537,6 @@ export function PhotoInfo({
       )}
       {pickingPlace && (
         <PlacePicker
-          title={video ? 'Where it was shot' : 'Where it was taken'}
           prompt={video ? 'Press the map where it was shot, or find a town.' : 'Press the map where it was taken, or find a town.'}
           initial={place}
           onSave={(loc) => void savePlace(loc)}

@@ -352,7 +352,7 @@ fun BubbleView(
                 BubbleTags(card)
                 BubbleMeta(card, 0, 1, false, false, timePill = true) {}
             }
-            if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
+            if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = { revealed = !revealed }, onPick = onPick)
         }
         return
     }
@@ -498,7 +498,7 @@ fun BubbleView(
                 )
             }
         }
-        if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = { revealed = !revealed }, onPick = onPick)
+        if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = { revealed = !revealed }, onPick = onPick)
     }
 }
 
@@ -704,7 +704,7 @@ fun MediaBubbleView(
                 ) {}
             }
         }
-        if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+        if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = {}, onPick = onPick)
     }
     viewing?.let { start ->
         MediaViewer(media, start, card.vaultId, mapOf(start to card)) { viewing = null }
@@ -834,7 +834,7 @@ fun MediaBatchBubbleView(
                 BubbleMeta(lead, 0, 1, false, false) {}
             }
         }
-        menuCard?.let { c -> EntryMenu(c, true, onDismiss = { menuCard = null }, revealHidden = {}, onPick = { onPick(c.id) }) }
+        menuCard?.let { c -> EntryMenu(c, true, onDismiss = { menuCard = null }, onRevealHidden = {}, onPick = { onPick(c.id) }) }
     }
     viewing?.let { start ->
         MediaViewer(allMedia, start, lead.vaultId, entryMap) { viewing = null }
@@ -960,7 +960,7 @@ fun ServiceLineView(
             )
             Text(formatMillis(at, date = null), fontSize = 11.sp, color = Theme.muted.copy(alpha = 0.75f))
         }
-        if (!isServerEvent) EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+        if (!isServerEvent) EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = {}, onPick = onPick)
     }
 }
 

@@ -912,12 +912,20 @@ export function useSpaceTitle(filter: StreamFilter, own: string): string {
 }
 
 /** A space's ⋯ on the pages that are its own (`SpaceMenu`): none across spaces, and hidden while locked since none of its options work until unlocked. */
-export function SpaceMenuFor({ filter }: { filter: StreamFilter }) {
+export function SpaceMenuFor({
+  filter,
+  onNotify,
+  onRoomInfo,
+}: {
+  filter: StreamFilter;
+  onNotify?: () => void;
+  onRoomInfo?: () => void;
+}) {
   const vault = useCardsSelect((v) => {
     const found = filter.vaultId && !filter.across ? v.vaults.find((x) => x.id === filter.vaultId) : undefined;
     return found && !found.withheld && !v.locked.has(found.id) ? found : undefined;
   });
-  return vault ? <SpaceMenu vault={vault} /> : null;
+  return vault ? <SpaceMenu vault={vault} onNotify={onNotify} onRoomInfo={onRoomInfo} /> : null;
 }
 
 /**
@@ -958,10 +966,18 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
 }
 
 /**
- * A space's ⋯, in its title bar: View only, optional mobile call actions, Archive, Trash, History, and Space settings.
- * Each opens that space's own page, titled by it and with no Space chip, and back returns to the space.
+ * A space's ⋯ menu in its title bar (space places, settings, and on phones, call and shared-space actions).
+ * Each place opens that space's own page, titled by it and with no Space chip, and back returns to the space.
  */
-export function SpaceMenu({ vault }: { vault: Vault }) {
+export function SpaceMenu({
+  vault,
+  onNotify,
+  onRoomInfo,
+}: {
+  vault: Vault;
+  onNotify?: () => void;
+  onRoomInfo?: () => void;
+}) {
   const navigate = useNavigate();
   const { locked, locks } = useCards();
   const viewOnly = useViewOnly();
@@ -1071,6 +1087,22 @@ export function SpaceMenu({ vault }: { vault: Vault }) {
             <Icon name="video" size={14} />
             <span className="pick-menu__name">{inThisCall ? 'Return to call' : activeCall ? 'Join video call' : 'Video call'}</span>
           </button>
+        </span>
+      )}
+      {sheet && shared && (onNotify || onRoomInfo) && (
+        <span className="style-menu__group pick-menu__list">
+          {onNotify && (
+            <button type="button" role="menuitem" onClick={() => { close(); afterClosing(onNotify); }}>
+              <Icon name="bell" size={14} />
+              <span className="pick-menu__name">Notifications</span>
+            </button>
+          )}
+          {onRoomInfo && (
+            <button type="button" role="menuitem" onClick={() => { close(); afterClosing(onRoomInfo); }}>
+              <Icon name="info" size={14} />
+              <span className="pick-menu__name">About this space</span>
+            </button>
+          )}
         </span>
       )}
       {canTranslate && (

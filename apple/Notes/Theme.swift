@@ -193,7 +193,8 @@ final class DisplayPrefs {
         #endif
         feedbackLeft = d.object(forKey: "feedbackLeft") as? Bool ?? !wide
         feedbackY = d.object(forKey: "feedbackY") as? Double ?? (wide ? 0.94 : 0.62)
-        feedbackOff = d.bool(forKey: "feedbackOff")
+        // Hidden until turned on in Settings, as on every platform; a choice made before keeps.
+        feedbackOff = d.object(forKey: "feedbackOff") as? Bool ?? true
         unstackedPhotoStacks = Set(d.stringArray(forKey: "unstackedPhotoStacks") ?? [])
         photoStackTopPicks = (d.dictionary(forKey: "photoStackTopPicks") as? [String: String]) ?? [:]
         telemetryEnabled = d.object(forKey: Self.telemetryEnabledKey) as? Bool ?? true
@@ -275,8 +276,15 @@ final class DisplayPrefs {
 }
 
 extension View {
-    /// The web's page background behind a scrolling page.
-    func pageBackground() -> some View { background(Theme.bg.ignoresSafeArea()) }
+    /// The web's page background behind a scrolling page, and on iOS the navigation bar opaque in it too, so its
+    /// trailing Liquid Glass items never leave a seam between the bar and the page.
+    func pageBackground() -> some View {
+        background(Theme.bg.ignoresSafeArea())
+        #if os(iOS)
+            .toolbarBackground(Theme.bg, for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        #endif
+    }
 
     /// Grouped form on `Theme.bg` instead of the default system grouped-form background.
     func themedForm() -> some View {

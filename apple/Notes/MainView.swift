@@ -378,7 +378,8 @@ struct PhoneSidebarButton: ViewModifier {
                 // The sync state and eye first, a page's own buttons next, then Tags and vaults, as the web's title bar
                 // on a phone.
                 if !statusPlaced { ToolbarItemGroup(placement: .topBarTrailing) { PageStatus(eye: eye) } }
-                if !placed { ToolbarItemGroup(placement: .topBarTrailing) { PhoneHeaderButtons(header: header) } }
+                // Omit the group when filters are hidden; an empty ToolbarItemGroup renders an empty glass pill on iOS 26.
+                if !placed && header.filters { ToolbarItemGroup(placement: .topBarTrailing) { PhoneHeaderButtons(header: header) } }
             }
             .sheet(isPresented: $open) {
                 NavigationStack { Sidebar(onPick: { open = false }, phone: true) }

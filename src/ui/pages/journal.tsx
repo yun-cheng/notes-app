@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isOneOnOne, isSavedMessages } from '../../domain/chatSettings';
@@ -6,9 +6,9 @@ import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
-import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamItem, type StreamSort } from '../../domain/stream';
+import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
 import { FEED_PLATFORMS, feedPlatformLabel } from '../../domain/feedParser';
-import type { FeedPlatform, NoteCard, TodoCard } from '../../domain/types';
+import type { FeedPlatform, NoteCard, TodoCard, Vault } from '../../domain/types';
 import { useCards, useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
@@ -21,6 +21,7 @@ import { RoomInfoPopover } from '../RoomInfoPopover';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ACTIVE_DOCK, PAGE_HEAD, ScrollRail } from '../ScrollRail';
+import { useMediaQuery } from '../useMediaQuery';
 import { useShownItems } from '../useShownItems';
 import { TelegramEarlier } from '../TelegramEarlier';
 import { useHoldPlace } from '../useHoldPlace';
@@ -44,6 +45,41 @@ import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelecti
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
+
+function resolveJournalTitle({
+  selecting,
+  selectedCount,
+  vault,
+  vaultLocked,
+  lockedDisplayName,
+  filter,
+  archiveTitle,
+  tagTitle,
+  today,
+}: {
+  selecting: boolean;
+  selectedCount: number;
+  vault?: Vault;
+  vaultLocked: boolean;
+  lockedDisplayName?: string;
+  filter: StreamFilter;
+  archiveTitle: string;
+  tagTitle?: string;
+  today: string;
+}): string {
+  if (selecting) return `${selectedCount} selected`;
+  if (vault && vaultLocked) return lockedDisplayName ?? '';
+  if (filter.archived) return archiveTitle;
+  if (filter.template) return 'Templates';
+  if (vault) return vault.name;
+  if (filter.reminder) return 'Reminders';
+  if (filter.feeds) return 'Feeds';
+  if (tagTitle) return tagTitle;
+  // A view across spaces is named by what it shows: Due today, Waiting, a day.
+  if (filter.status) return STATUS_LABEL[filter.status];
+  if (filter.when) return whenLabel(filter.when, today);
+  return 'Journal';
+}
 
 const AccountTab = lazy(() => import('./SettingsPage').then((m) => ({ default: m.AccountTab })));
 const SetOwnPin = lazy(() => import('./vaults').then((m) => ({ default: m.SetOwnPin })));
@@ -166,15 +202,7 @@ function SpacesHome() {
 /** Whether the screen is wide enough for the sidebar. */
 const WIDE = '(min-width: 860px)';
 function useWide() {
-  return useSyncExternalStore(
-    (on) => {
-      const media = window.matchMedia(WIDE);
-      media.addEventListener('change', on);
-      return () => media.removeEventListener('change', on);
-    },
-    () => window.matchMedia(WIDE).matches,
-    () => true,
-  );
+  return useMediaQuery(WIDE, true);
 }
 
 const NEWSROOM_MODE_MAP: Record<NewsroomMode, true> = {
@@ -432,6 +460,8 @@ function JournalStream() {
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
   const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
   const [roomInfoAnchor, setRoomInfoAnchor] = useState<DOMRect | null>(null);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const titleRef = useRef<HTMLSpanElement>(null);
   const activeLiveShares = useActiveLiveShares();
   const activeVaultLiveShare = openReadableVaultId ? activeLiveShares.find((s) => s.vaultId === openReadableVaultId) : undefined;
   const [liveClock, setLiveClock] = useState(() => Date.now());
@@ -441,9 +471,6 @@ function JournalStream() {
     const id = window.setInterval(() => setLiveClock(Date.now()), 15_000);
     return () => window.clearInterval(id);
   }, [activeVaultLiveShare?.cardId]);
-  useEffect(() => {
-    setRoomInfoAnchor(null);
-  }, [openReadableVaultId]);
   const tgPresence = useTelegramChatPresence(accountId, isTelegramOpen ? openReadableVaultId : null);
   useEffect(() => {
     if (isTelegramOpen && openReadableVaultId) refreshTelegramChatPresence(accountId, openReadableVaultId);
@@ -613,6 +640,11 @@ function JournalStream() {
   );
 
   const selecting = selection.selecting;
+  // The room-info popover is anchored to the title and the notifications dialog to the bell, which these replace.
+  useEffect(() => {
+    setRoomInfoAnchor(null);
+    setNotifyOpen(false);
+  }, [openReadableVaultId, selecting, filter.archived, filter.template]);
   // The list of entries, which keeps its own place once it has any, rather than the board or a vault's lock.
   const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && !inNewsroomPanel && (items.length > 0 || visibleScheduled.length > 0);
   // How many entries are on screen, beside the title; while picking, the title says how many are picked.
@@ -636,6 +668,13 @@ function JournalStream() {
   );
   const archiveTitle = useSpacePlaceTitle(filter, 'Archive');
   const spaceBack = useSpaceBack(filter);
+  // An open space's own stream, not its Archive or Templates: where its call, AI and notification controls belong.
+  const inSpaceStream = !!openReadableVaultId && !filter.archived && !filter.template;
+  const inSharedSpaceStream = inSpaceStream && isSharedOpen;
+  const openRoomInfoFromMenu = () => {
+    const rect = titleRef.current?.getBoundingClientRect();
+    if (rect) setRoomInfoAnchor(rect);
+  };
   const actions = (
     <>
       {search.button}
@@ -649,11 +688,12 @@ function JournalStream() {
           Diary for this day
         </Link>
       )}
-      {vault && !vaultLocked && !vault.withheld && !filter.archived && !filter.template && (
+      {/* `vault` is set whenever `inSpaceStream` is; checked again only to narrow its type. */}
+      {inSpaceStream && vault && (
         <>
           <AiSessionBadge vault={vault} />
-          <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={(vault.members ?? 1) > 1} telegram={!!vault.chat?.telegram} />
-          {(vault.members ?? 1) > 1 && <VaultNotifyButton vault={vault} />}
+          <SpaceCallButtons vaultId={vault.id} vaultName={vault.name} shared={isSharedOpen} telegram={!!vault.chat?.telegram} />
+          {isSharedOpen && <VaultNotifyButton vault={vault} open={notifyOpen} onOpenChange={setNotifyOpen} />}
         </>
       )}
       {vault && vault.lock === 'pin' && !vaultLocked && !vault.withheld && (
@@ -671,7 +711,13 @@ function JournalStream() {
         </button>
       )}
       {/* A space's own: its Archive, Trash, History and settings. */}
-      {!selecting && <SpaceMenuFor filter={filter} />}
+      {!selecting && (
+        <SpaceMenuFor
+          filter={filter}
+          onNotify={inSharedSpaceStream ? () => setNotifyOpen(true) : undefined}
+          onRoomInfo={inSharedSpaceStream ? openRoomInfoFromMenu : undefined}
+        />
+      )}
     </>
   );
 
@@ -717,6 +763,20 @@ function JournalStream() {
         (vaultLocked ? !vault.hidden && lockedDisplay?.style !== 'disguise' && !!vault.peer : vault.chat?.icon || vault.peer || tgPresence?.avatarUrl),
     );
 
+  const showPresence = !selecting && !!vault && !vaultLocked && !filter.archived && !!presenceLabel;
+  const titleText = resolveJournalTitle({
+    selecting,
+    selectedCount: selection.ids.length,
+    vault,
+    vaultLocked,
+    lockedDisplayName: lockedDisplay?.name,
+    filter,
+    archiveTitle,
+    tagTitle: tag?.title,
+    today,
+  });
+  const pageClassName = [vault && 'page--space', filter.board && 'page--wide'].filter(Boolean).join(' ') || undefined;
+
   return (
     <SelectionProvider value={selection}>
       <SpaceTranslateProvider
@@ -728,7 +788,7 @@ function JournalStream() {
       >
       <Page
         ownPlace={streamShown}
-        className={vault ? 'page--space' : undefined}
+        className={pageClassName}
         // A space's own Archive has an arrow back to the space, on a computer too.
         back={filter.archived && !vaultLocked ? spaceBack : undefined}
         title={
@@ -738,49 +798,32 @@ function JournalStream() {
                 <SpaceAvatar vault={vault} avatarUrl={vaultLocked ? undefined : tgPresence?.avatarUrl} fallbackIcon="comment" size={26} online={!vaultLocked && presenceOnline} locked={vaultLocked} />
               </span>
             )}
-            {selecting
-              ? `${selection.ids.length} selected`
-              : vault && vaultLocked
-                ? (lockedDisplay?.name ?? '')
-                : filter.archived
-                  ? archiveTitle
-                  : filter.template
-                    ? 'Templates'
-                    : vault
-                      ? vault.name
-                    : filter.reminder
-                      ? 'Reminders'
-                    : filter.feeds
-                      ? 'Feeds'
-                    : tag
-                      ? tag.title
-                      : // A view across spaces is named by what it shows: Due today, Waiting, a day.
-                        filter.status
-                        ? STATUS_LABEL[filter.status]
-                        : filter.when
-                          ? whenLabel(filter.when, today)
-                          : 'Journal'}
-            {count}
-            {!selecting && vault && !vaultLocked && !filter.archived && presenceLabel && (
-              showPresenceLink ? (
-                <button
-                  type="button"
-                  className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
-                  title="Room info · Members & notifications"
-                  aria-expanded={!!roomInfoAnchor}
-                  onClick={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setRoomInfoAnchor((prev) => (prev ? null : rect));
-                  }}
-                >
-                  {presenceLabel}
-                </button>
-              ) : (
-                <span className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}>
-                  {presenceLabel}
-                </span>
-              )
-            )}
+            <span ref={titleRef} className={showPresence ? 'page__title-stack' : undefined}>
+              <span className="page__title-name">
+                {titleText}
+                {count}
+              </span>
+              {showPresence && (
+                showPresenceLink ? (
+                  <button
+                    type="button"
+                    className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}
+                    title="Room info · Members & notifications"
+                    aria-expanded={!!roomInfoAnchor}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setRoomInfoAnchor((prev) => (prev ? null : rect));
+                    }}
+                  >
+                    {presenceLabel}
+                  </button>
+                ) : (
+                  <span className={`page__members page__presence${presenceOnline ? ' page__presence--online' : ''}`}>
+                    {presenceLabel}
+                  </span>
+                )
+              )}
+            </span>
             {roomInfoAnchor && vault && !vaultLocked && (
               <RoomInfoPopover
                 vault={vault}

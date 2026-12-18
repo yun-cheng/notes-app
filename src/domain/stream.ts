@@ -247,7 +247,7 @@ export function whenRange(when: When, today: string): [string, string] {
 
 /** "Nov 3 – 9", "Oct 28 – Nov 3", with the year when either end isn't this year. */
 function rangeLabel([from, to]: [string, string], today: string, locale?: string): string {
-  return formatRange(from, to, today, locale);
+  return formatRange(from, to, today, { locale });
 }
 
 export const CONTAINS_LABEL: Record<Contains, string> = {

@@ -5,9 +5,12 @@ import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -214,5 +217,62 @@ class EntryAndFilterUiTest {
         composeRule.onNodeWithTag("board-column-done").performScrollToIndex(20)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Show 5 more").assertExists()
+    }
+
+    /**
+     * Shows the menu for a fresh entry, with [compact] standing in for the frame's choice. `Root` provides it from the
+     * window width, but a right-click on a journal bubble doesn't open the menu under Robolectric, so it's set here.
+     */
+    private fun showEntryMenu(title: String, compact: Boolean) {
+        NotesUiTestEnv.awaitMainIdle {
+            model.save(
+                listOf(Entry(Entry.Kind.note, title = title, content = Doc.fromText("Hello world"), tags = emptyList())),
+                SaveOptions(vaultId = "notes-u-demo"),
+            )
+            model.refresh()
+        }
+        val card = model.index.live.first { it.title == title }
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model, LocalCompactLayout provides compact) {
+                    EntryMenu(card = card, open = true, onDismiss = {}, onRevealHidden = {}, onPick = {})
+                }
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun entryMenuUsesBottomSheetOnCompactPhoneAndNavigatesMoreSubmenu() {
+        showEntryMenu("Menu sample", compact = true)
+
+        // The phone frame shows the entry menu in a bottom sheet (a dialog), never a popup that can flip over the TopBar.
+        composeRule.onNode(isDialog()).assertExists()
+        composeRule.onNodeWithText("Edit").assertExists()
+        composeRule.onNodeWithText("More…").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        // The More submenu swaps the top-level items for its own, under a back header.
+        composeRule.onNodeWithText("Edit").assertDoesNotExist()
+        composeRule.onNodeWithText("Copy link").assertExists()
+        composeRule.onNodeWithText("View only").assertExists()
+        composeRule.onNode(hasContentDescription("Back") and hasText("More")).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Edit").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h1200dp")
+    fun entryMenuUsesDropdownInWideFrame() {
+        showEntryMenu("Wide menu sample", compact = false)
+
+        // The wide frame keeps the anchored dropdown: no bottom-sheet dialog.
+        composeRule.onAllNodes(isDialog()).assertCountEquals(0)
+        composeRule.onNodeWithText("Edit").assertExists()
+        composeRule.onNodeWithText("More…").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Copy link").assertExists()
+        composeRule.onAllNodes(isDialog()).assertCountEquals(0)
     }
 }

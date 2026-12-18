@@ -77,8 +77,10 @@ final class ParityRound2Tests: XCTestCase {
         XCTAssertEqual(String(text.characters), "Run swift test")
 
         let codeStart = text.characters.index(text.startIndex, offsetBy: 4)
-        let resolved = text[codeStart..<text.endIndex].runs.first?.font?.resolve(in: fontContext)
+        let codeRun = text[codeStart..<text.endIndex].runs.first
+        let resolved = codeRun?.font?.resolve(in: fontContext)
         XCTAssertTrue(resolved?.isMonospaced == true)
+        XCTAssertEqual(codeRun?.foregroundColor, Theme.text)
 
         // Triple backticks (code fence) must NOT convert to inline code.
         var fence = AttributedString("```")
@@ -176,5 +178,36 @@ final class ParityRound2Tests: XCTestCase {
 
         let ranged = AttributedString("/code")
         XCTAssertNil(DocEditor.slashTrigger(in: ranged, selection: AttributedTextSelection(range: ranged.startIndex..<ranged.endIndex)))
+    }
+
+    // MARK: - DocEditor.dress dark-mode foreground colors
+
+    func testDressPreservesLinkAccentHeadingMarksAndHiddenRunsWhileDefaultingPlainText() throws {
+        func color(of substring: String, in text: AttributedString) throws -> Color? {
+            let range = try XCTUnwrap(text.range(of: substring))
+            return text[range].runs.first?.foregroundColor
+        }
+
+        var text = AttributedString("## Title\n☑ Done\nPlain ")
+        var link = AttributedString("Example")
+        link.link = URL(string: "https://example.com")
+        let tail = AttributedString(" ")
+        var hidden = AttributedString("secret")
+        hidden.backgroundColor = DocText.hiddenTint
+        text += link + tail + hidden
+
+        var masked = text
+        DocEditor.dress(&masked, showHidden: false)
+
+        XCTAssertEqual(try color(of: "##", in: masked), .clear)
+        XCTAssertEqual(try color(of: "Title", in: masked), Theme.text)
+        XCTAssertEqual(try color(of: "☑", in: masked), Theme.accent)
+        XCTAssertEqual(try color(of: "Example", in: masked), Theme.accent)
+        XCTAssertEqual(try color(of: "Plain", in: masked), Theme.text)
+        XCTAssertEqual(try color(of: "secret", in: masked), .clear)
+
+        var revealed = text
+        DocEditor.dress(&revealed, showHidden: true)
+        XCTAssertEqual(try color(of: "secret", in: revealed), Theme.text)
     }
 }

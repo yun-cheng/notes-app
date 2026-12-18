@@ -104,7 +104,9 @@ function addLayers(map: MapLibre, points: readonly MapPoint[]) {
       cluster: true,
       clusterRadius: 56,
       clusterMaxZoom: 17,
-      clusterProperties: { photos: ['+', ['case', ['==', ['get', 'kind'], 'photo'], 1, 0]] },
+      clusterProperties: {
+        photos: ['+', ['case', ['all', ['==', ['get', 'kind'], 'photo'], ['!=', ['get', 'thumb'], '']], 1, 0]],
+      },
     });
   if (!map.getLayer('heat'))
     map.addLayer({
@@ -280,6 +282,13 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       const gen = dataGen.current;
       const z = Math.floor(map.getZoom());
       const seen = new Set<string>();
+      // Only `isConnected`, not the data gen: point markers outlive a gen (their key has none), so a gen check would
+      // leave a reused point's photo unapplied, while a stale cluster's marker is removed and so disconnected anyway.
+      const applyThumb = (el: HTMLElement, thumbId: string) => {
+        resolveThumb(thumbId, (url) => {
+          if (el.isConnected) cover(el, url);
+        });
+      };
       for (const f of features) {
         const props = f.properties as { cluster?: boolean; cluster_id?: number; point_count?: number; photos?: number; id?: string; kind?: string };
         const [lng, lat] = (f.geometry as { coordinates: number[] }).coordinates;
@@ -292,15 +301,17 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
         el.type = 'button';
         if (props.cluster) {
           const count = props.point_count ?? 0;
-          el.className = props.photos ? 'map-pin map-pin--cluster has-photo' : 'map-pin map-pin--cluster';
+          el.className = 'map-pin map-pin--cluster';
           el.setAttribute('aria-label', `${count} here: zoom in`);
           el.innerHTML = `<span class="map-pin__count">${count >= 1000 ? `${Math.round(count / 100) / 10}k` : count}</span>`;
           el.style.setProperty('--size', `${Math.min(64, 34 + Math.log2(count) * 4)}px`);
           if (props.photos) {
-            // The newest photo in it on its face (shape already `.has-photo` so it never jumps from a circle).
+            // Apply `.has-photo` only once a real thumbnail URL resolves on a still-mounted cluster marker,
+            // so posterless videos or slow/interrupted loads stay a clean count circle instead of a blank square.
             void source.getClusterLeaves(props.cluster_id!, Math.min(count, 200), 0).then((leaves) => {
-              const newest = leaves.map((l) => l.properties as { id: string; kind: string; at: number; thumb: string }).filter((l) => l.kind === 'photo' && l.thumb).sort((a, b) => b.at - a.at)[0];
-              if (newest) resolveThumb(newest.thumb, (url) => cover(el, url));
+              if (gen !== dataGen.current || !el.isConnected) return;
+              const newestThumb = newestPhotoThumb(leaves);
+              if (newestThumb) applyThumb(el, newestThumb);
             }, () => undefined);
           }
           el.addEventListener('click', (e) => {
@@ -312,8 +323,6 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
           el.dataset.point = props.id;
           if (point) el.dataset.card = point.card.id;
           el.setAttribute('aria-label', point?.video ? 'Video: open' : props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
-          const face = point?.thumb;
-          if (face) resolveThumb(face, (url) => cover(el, url));
           el.addEventListener('click', (e) => {
             e.stopPropagation();
             const now = byId.current.get(props.id!) ?? point;
@@ -322,6 +331,8 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
         }
         const marker = new maplibregl.Marker({ element: el, anchor: props.kind === 'entry' ? 'bottom' : 'center' }).setLngLat([lng, lat]).addTo(map);
         markers.current.set(key, { marker, el });
+        // Resolve after `.addTo(map)` so synchronous `thumbCache` hits see `el.isConnected === true`.
+        if (point?.thumb) applyThumb(el, point.thumb);
       }
       for (const [key, { marker }] of markers.current) {
         if (seen.has(key)) continue;
@@ -564,6 +575,25 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
   useEffect(ring, [ringed, pins]);
 
   return <div ref={box} className={`map-view__map${pins ? '' : ' is-pins-hidden'}`} />;
+}
+
+interface ClusterLeafProps {
+  kind?: string;
+  at?: number;
+  thumb?: string;
+}
+
+function newestPhotoThumb(leaves: ReadonlyArray<{ properties?: unknown }>): string {
+  let newestThumb = '';
+  let newestAt = -Infinity;
+  for (const leaf of leaves) {
+    const lp = leaf.properties as ClusterLeafProps | undefined;
+    if (lp?.kind === 'photo' && lp.thumb && (lp.at ?? 0) > newestAt) {
+      newestAt = lp.at ?? 0;
+      newestThumb = lp.thumb;
+    }
+  }
+  return newestThumb;
 }
 
 function cover(el: HTMLElement, url: string) {

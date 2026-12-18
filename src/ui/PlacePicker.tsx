@@ -23,7 +23,7 @@ export function PlacePicker({
   initial,
   onSave,
   onClose,
-  title = 'Where it was written',
+  title = 'Pick a place',
   prompt = 'Press the map where it was written, or find a town.',
 }: {
   initial: CardLocation | null | undefined;

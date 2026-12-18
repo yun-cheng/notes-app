@@ -146,6 +146,9 @@ final class WindowState: Identifiable {
     var focusBox = 0
     var replyingTo: ReplyTarget?
     var clearSelectionTick = 0
+    /// Test and preview only: entries for `JournalView` to show as picked, taken once and cleared, so the multi-select
+    /// screenshot shows the real picking bar rather than a mock-up. The app itself never sets it.
+    var previewSeedPicked: Set<String>?
     var jumpToEntry: (id: String, n: Int)?
     var pastedToBox: String?
     var pastePictureToBox = 0
@@ -229,6 +232,7 @@ final class WindowState: Identifiable {
         showNewSpace = false
         callInviteToken = nil
         replyingTo = nil
+        previewSeedPicked = nil
         jumpToEntry = nil
         pastedToBox = nil
         turnPage = nil

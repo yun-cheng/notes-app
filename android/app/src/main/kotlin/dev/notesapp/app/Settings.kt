@@ -40,7 +40,8 @@ object Settings {
         val wide = context.resources.configuration.screenWidthDp >= 840
         feedbackLeft = prefs.getBoolean("feedbackLeft", !wide)
         feedbackY = prefs.getFloat("feedbackY", if (wide) 0.94f else 0.62f)
-        feedbackOff = prefs.getBoolean("feedbackOff", false)
+        // Hidden until turned on, as on Web and Apple. The key stays the same so anyone who chose to show it keeps it.
+        feedbackOff = prefs.getBoolean("feedbackOff", true)
         privacyTiersNoteSeen = prefs.getBoolean("privacyTiersNoteSeen", false)
         photoStacks = prefs.getBoolean("photoStacks", true)
         // Off until turned on, under a key of its own: before 2026-12-08 it was on without saying what it sent.
@@ -83,7 +84,8 @@ object Settings {
         private set
     var feedbackY by mutableStateOf(0.62f)
         private set
-    var feedbackOff by mutableStateOf(false)
+    // Hidden by default on every platform; see `init`.
+    var feedbackOff by mutableStateOf(true)
         private set
 
     fun feedbackAt(left: Boolean, y: Float) {

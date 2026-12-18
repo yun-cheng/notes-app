@@ -412,11 +412,17 @@ struct TimelinePage: View {
     private var names: CGFloat { narrow ? 144 : 220 }
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
-    private static func rangeLabel(from a: String, to b: String) -> String {
+    /// "Nov 3 – Nov 9, 2026". `compact`, for a phone's width, follows Web's `formatRange(…, { compact })`: no years
+    /// across New Year (the months place it), none within this year, and one trailing year for a range wholly in another.
+    private static func rangeLabel(from a: String, to b: String, compact: Bool = false) -> String {
         guard let d0 = DateKey.date(a), let d1 = DateKey.date(b) else { return "\(a) – \(b)" }
-        let withYear = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
+        let short = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        let withYear = short.year()
         let sameYear = Calendar.current.isDate(d0, equalTo: d1, toGranularity: .year)
-        return "\(d0.formatted(sameYear ? .dateTime.month(.abbreviated).day() : withYear)) – \(d1.formatted(withYear))"
+        if compact && (!sameYear || Calendar.current.isDate(d0, equalTo: .now, toGranularity: .year)) {
+            return "\(d0.formatted(short)) – \(d1.formatted(short))"
+        }
+        return "\(d0.formatted(sameYear ? short : withYear)) – \(d1.formatted(withYear))"
     }
 
     @MainActor
@@ -436,7 +442,7 @@ struct TimelinePage: View {
         let doneCount = placed.count { $0.span.card.isDone }
         let includeDone = showDone || filter.status == .done
         let rows = includeDone ? placed : placed.filter { !$0.span.card.isDone }
-        let label = Self.rangeLabel(from: days[0], to: days[days.count - 1])
+        let label = Self.rangeLabel(from: days[0], to: days[days.count - 1], compact: narrow)
         let title = inSpace.flatMap { model.vault($0)?.name } ?? "Timeline"
         let anchorDay = days.firstIndex(of: model.today).map { days[max(0, $0 - (narrow ? 2 : 5))] } ?? days[0]
         VStack(spacing: 0) {

@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Search
@@ -136,13 +137,24 @@ fun AppModel.savePlaceOfPhoto(id: String, card: Card, place: PhotoPlace?) {
     say(if (place == null) "Location removed" else "Location updated")
 }
 
-/** Show on map and Open in Google Maps, for an entry, a photo or a video that has a place. */
+/**
+ * Show on map and Open in Google Maps, for an entry, a photo or a video that has a place. [showIcons] is on in the entry
+ * menu, whose items all have icons, and off in the photo menu, whose items have none.
+ */
 @Composable
-fun LocationItems(place: PhotoPlace, cardId: String, photoId: String?, close: () -> Unit) {
+fun LocationItems(place: PhotoPlace, cardId: String, photoId: String?, showIcons: Boolean = true, close: () -> Unit) {
     val model = LocalModel.current
     val uris = LocalUriHandler.current
-    DropdownMenuItem(text = { Text("Show on map") }, onClick = { close(); model.showOnMap(place, cardId, photoId) })
-    DropdownMenuItem(text = { Text("Open in Google Maps") }, onClick = { close(); runCatching { uris.openUri(place.googleMapsUrl) } })
+    DropdownMenuItem(
+        text = { Text("Show on map") },
+        leadingIcon = if (showIcons) ({ Icon(Icons.Outlined.Map, null, Modifier.size(EntryMenuIconSize), tint = Theme.muted) }) else null,
+        onClick = { close(); model.showOnMap(place, cardId, photoId) },
+    )
+    DropdownMenuItem(
+        text = { Text("Open in Google Maps") },
+        leadingIcon = if (showIcons) ({ Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(EntryMenuIconSize), tint = Theme.muted) }) else null,
+        onClick = { close(); runCatching { uris.openUri(place.googleMapsUrl) } },
+    )
 }
 
 /** The points a filter leaves, by the rules the web's Map has: a date is left to each point's own day. */

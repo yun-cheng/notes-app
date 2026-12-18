@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
@@ -241,8 +241,25 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
 }
 
 /** Bell button in a shared vault's header that opens per-vault notification controls. */
-export function VaultNotifyButton({ vault }: { vault: Vault }) {
-  const [open, setOpen] = useState(false);
+export function VaultNotifyButton({
+  vault,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  vault: Vault;
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+}) {
+  const [localOpen, setLocalOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : localOpen;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (!isControlled) setLocalOpen(next);
+      onOpenChange?.(next);
+    },
+    [isControlled, onOpenChange],
+  );
   const backdrop = useBackdropClose(() => setOpen(false));
   useBackToClose(() => setOpen(false), open);
   const now = Date.now();
@@ -261,13 +278,13 @@ export function VaultNotifyButton({ vault }: { vault: Vault }) {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open]);
+  }, [open, setOpen]);
 
   return (
     <>
       <button
         type="button"
-        className={`icon-btn${silenced ? ' is-muted' : ''}`}
+        className={`icon-btn vault-notify-btn${silenced ? ' is-muted' : ''}`}
         aria-label={`Notifications: ${summary}`}
         title={`Notifications: ${summary}`}
         onClick={() => setOpen(true)}

@@ -758,7 +758,7 @@ struct JournalView: View {
             }
         }
         .pageBackground()
-        .inlineNavigationTitle(title)
+        .inlineNavigationTitle(picked.isEmpty ? title : "\(picked.count) selected")
         .pageSearchBar(
             isPresented: $searching,
             when: locked == nil && picked.isEmpty,
@@ -769,6 +769,13 @@ struct JournalView: View {
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
         .onChange(of: window.clearSelectionTick) { _, _ in picked = [] }
+        .onChange(of: window.previewSeedPicked, initial: true) { _, seeded in
+            if let seeded {
+                // A locked space shows no entries to pick, as picking stops when it locks (below).
+                if locked == nil { picked = seeded }
+                window.previewSeedPicked = nil
+            }
+        }
         .onChange(of: locked?.id) { _, id in
             if id != nil {
                 picked = []
@@ -1734,9 +1741,12 @@ private struct UnreadDividerView: View {
             Text(label)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Theme.accent)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 3)
                 .background(Capsule().fill(Theme.accentSoft))
+                .layoutPriority(1)
             Rectangle().fill(Theme.accent.opacity(0.35)).frame(height: 1)
         }
         .padding(.vertical, 6)

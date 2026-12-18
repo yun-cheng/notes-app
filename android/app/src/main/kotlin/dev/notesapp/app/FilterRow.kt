@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.outlined.Inventory2
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Remove
@@ -90,8 +92,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -511,11 +511,6 @@ fun PickMenuChip(
     }
 }
 
-/** The pick menu takes at most this share of the window, never less than [MenuMinHeight]; [MenuFallbackHeight] before the window is measured. */
-private const val MENU_MAX_HEIGHT_FRACTION = 0.72f
-private val MenuMinHeight = 240.dp
-private val MenuFallbackHeight = 420.dp
-
 @Composable
 private fun PickMenuSheet(
     title: String,
@@ -565,8 +560,7 @@ private fun PickMenuSheet(
                     }
                 }
             }
-            val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-            val maxMenuHeight = if (windowHeight > 0.dp) (windowHeight * MENU_MAX_HEIGHT_FRACTION).coerceAtLeast(MenuMinHeight) else MenuFallbackHeight
+            val maxMenuHeight = cappedSheetHeight()
             Column(Modifier.weight(1f, fill = false).heightIn(max = maxMenuHeight).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
                 if (nonAnyCount == 0 && emptyText != null) {
                     Text(emptyText, Modifier.padding(18.dp), color = Theme.muted, fontSize = 14.sp)
@@ -1053,9 +1047,16 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
     }
 }
 
-/** A space's `⋯` button in its title bar: optional calls, View only, Archive, Trash, History, and Space settings. */
+/** A space's `⋯` button in its title bar (space places, settings, and on phones, call and shared-space actions). */
 @Composable
-fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boolean = false) {
+fun SpaceMenuButton(
+    vaultId: String,
+    here: SpacePlace? = null,
+    includeCalls: Boolean = false,
+    notifySilenced: Boolean = false,
+    onNotify: (() -> Unit)? = null,
+    onRoomInfo: (() -> Unit)? = null,
+) {
     val model = LocalModel.current
     val vault = model.vault(vaultId) ?: return
     // Hide the space menu completely while locked or withheld so no non-working Archive/Trash/History/Settings options show.
@@ -1084,6 +1085,34 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
         }
         val spaceHeadingId = if (callItems.isNotEmpty()) "space" else null
         val spaceHeadingTitle = if (callItems.isNotEmpty()) "Space" else null
+        val sharedItems = buildList {
+            if (onNotify != null) {
+                add(
+                    FilterPickItem(
+                        "notify",
+                        "Notifications",
+                        if (notifySilenced) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
+                        headingId = spaceHeadingId,
+                        headingTitle = spaceHeadingTitle,
+                        checked = false,
+                        onPick = onNotify,
+                    ),
+                )
+            }
+            if (onRoomInfo != null) {
+                add(
+                    FilterPickItem(
+                        "room-info",
+                        "About this space",
+                        Icons.Outlined.Info,
+                        headingId = spaceHeadingId,
+                        headingTitle = spaceHeadingTitle,
+                        checked = false,
+                        onPick = onRoomInfo,
+                    ),
+                )
+            }
+        }
         val lockItems = if (vault.isPrivate && vault.id !in model.lockedVaults) {
             listOf(
                 FilterPickItem("lock-now", "Lock now", Icons.Outlined.Lock, headingId = "settings", headingTitle = "Settings", checked = false) {
@@ -1107,7 +1136,7 @@ fun SpaceMenuButton(vaultId: String, here: SpacePlace? = null, includeCalls: Boo
             )
         } else emptyList()
         val translateEnabled = Translations.configFor(vault.id).enabled
-        val items = callItems + listOf(
+        val items = callItems + sharedItems + listOf(
             FilterPickItem("translate-space", "Translate space", Icons.Outlined.Translate, headingId = spaceHeadingId, headingTitle = spaceHeadingTitle, checked = translateEnabled) {
                 Translations.updateSpaceConfig(vault.id) { it.copy(enabled = !it.enabled) }
             },

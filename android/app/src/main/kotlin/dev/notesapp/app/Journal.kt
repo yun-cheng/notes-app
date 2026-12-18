@@ -442,7 +442,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 )
             }
         } else null
-        // The count sits beside the title on a wide screen, as on the web; a phone's bar shows member/presence status.
+        // Wide screens show count (and presence) beside the title; compact phones stack presence below it.
         TopBar(
             title, openDrawer, status = false, subtitle = subtitle, filters = false,
             back = when {
@@ -453,6 +453,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             search = if (searching && locked == null) TopBarSearch(query, "Search $title", { query = it }) { searching = false; query = "" } else null,
             leading = headerAvatar,
             subtitleColor = if (presenceOnline && picked.isEmpty()) OnlineGreen else null,
+            stackedSubtitle = compact && presenceLabel.isNotEmpty() && picked.isEmpty(),
             onTitleClick = if (liveSharedVault != null && picked.isEmpty()) ({ showRoomInfo = true }) else null,
         ) {
             // Picking, as the web's: Select all and Done in place of the page's buttons.
@@ -468,13 +469,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (canCall && (!compact || hasActiveCall)) {
                 SpaceCallButtons(openReadableVault!!)
             }
-            if (liveSharedVault != null) {
-                val silenced = liveSharedVault.notify?.isMuted() == true
+            val sharedControlsInMenu = compact && inSpaceId != null && liveSharedVault != null
+            val notifySilenced = liveSharedVault?.notify?.isMuted() == true
+            if (liveSharedVault != null && !sharedControlsInMenu) {
                 IconButton(onClick = { showNotify = true }) {
                     Icon(
-                        if (silenced) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
+                        if (notifySilenced) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
                         "Notifications: ${liveSharedVault.notify?.describe() ?: "All messages"}",
-                        tint = if (silenced) Theme.muted else Theme.text,
+                        tint = if (notifySilenced) Theme.muted else Theme.text,
                     )
                 }
                 IconButton(onClick = { showRoomInfo = true }) {
@@ -497,6 +499,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     inSpaceId,
                     here = if (filter.archived) SpacePlace.Archive else null,
                     includeCalls = compact && canCall && !hasActiveCall,
+                    notifySilenced = notifySilenced,
+                    onNotify = if (sharedControlsInMenu) ({ showNotify = true }) else null,
+                    onRoomInfo = if (sharedControlsInMenu) ({ showRoomInfo = true }) else null,
                 )
             }
         }

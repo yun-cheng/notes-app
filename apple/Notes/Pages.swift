@@ -311,18 +311,23 @@ struct LinksPage: View {
         _filter = State(initialValue: initialFilter)
     }
 
-    struct Link: Identifiable { let id: String }
+    struct Link: Identifiable {
+        let id: String
+        let url: String
+    }
 
     var body: some View {
         let days = HeldDay<Link>.of(model, window, filter, once: false) { card in
-            ([card.content] + card.morePages).flatMap { Doc.linkUrls($0) }.map(Link.init)
+            ([card.content] + card.morePages)
+                .flatMap { Doc.linkUrls($0) }
+                .map { Link(id: "\(card.id)|\($0)", url: $0) }
         }
-        HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isNarrowed, text: { $0.id },
+        HeldList(title: "Links", noun: ("link", "links"), days: days, filter: $filter, filtered: filter.isNarrowed, text: { $0.url },
             empty: "Paste or type a web address into an entry and it shows here.",
             emptyFiltered: "Take a filter off above, or pick another.", mode: .links) {
             EmptyView()
         } row: { link, card in
-            LinkCard(url: link.id, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
+            LinkCard(url: link.url, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
         }
     }
 }

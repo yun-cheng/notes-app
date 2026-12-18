@@ -463,13 +463,19 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
         } else 0
         hScroll.scrollTo(targetPx)
     }
-    val rangeLabel = remember(days) {
+    val rangeLabel = remember(days, narrow, model.today) {
         val d0 = LocalDate.parse(days.first())
         val d1 = LocalDate.parse(days.last())
         val m0 = d0.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
         val m1 = d1.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
-        if (d0.year == d1.year) "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}, ${d1.year}"
-        else "$m0 ${d0.dayOfMonth}, ${d0.year} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+        val thisYear = LocalDate.parse(model.today).year
+        when {
+            // As the web's compact `formatRange`, so the label fits beside the arrows on a narrow bar: no years across a
+            // year boundary, and otherwise the year only when it isn't this one.
+            narrow && (d0.year != d1.year || d1.year == thisYear) -> "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}"
+            d0.year == d1.year -> "$m0 ${d0.dayOfMonth} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+            else -> "$m0 ${d0.dayOfMonth}, ${d0.year} – $m1 ${d1.dayOfMonth}, ${d1.year}"
+        }
     }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
         TopBar(
@@ -526,7 +532,9 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
                 }
             }
             Box(Modifier.width(1.dp).height(headHeight + 34.dp * rows.size + 8.dp).background(Theme.line))
-            Column(Modifier.weight(1f).horizontalScroll(hScroll)) {
+            // horizontalScroll clips only along x and leaves room above and below for shadows; clip y too so nothing in
+            // the day strip can spill past the card's rounded border.
+            Column(Modifier.weight(1f).clipToBounds().horizontalScroll(hScroll)) {
                 Row {
                     for (cell in dayCells) {
                         val today = cell.key == model.today

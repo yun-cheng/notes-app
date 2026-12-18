@@ -19,7 +19,7 @@ struct PlacePicker: View {
 
     /// `doing` is what happened there: "written", "taken" or "shot".
     init(_ doing: String = "written", initial: PhotoPlace?, save: @escaping (PhotoPlace?) -> Void) {
-        title = "Where it was \(doing)"
+        title = "Pick a place"
         prompt = "Press the map where it was \(doing), or find a town."
         self.initial = initial
         self.save = save

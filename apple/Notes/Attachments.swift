@@ -2814,7 +2814,12 @@ struct ScrollTopBottomButtons: View {
             .help("Scroll to bottom")
             .accessibilityLabel("Scroll to bottom")
         }
-        .padding(.trailing, 30)
+        #if os(macOS)
+        // Clear the 44pt Date Rail and its right-aligned year labels on macOS.
+        .padding(.trailing, 52)
+        #else
+        .padding(.trailing, 16)
+        #endif
         .padding(.bottom, 16)
     }
 }

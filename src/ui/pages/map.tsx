@@ -354,6 +354,7 @@ export function MapPage() {
 
   return (
     <Page
+      className="page--wide"
       viewOnly={false}
       title={
         <>

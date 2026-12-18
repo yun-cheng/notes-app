@@ -10,6 +10,7 @@ import dev.notesapp.core.ChangeEntry
 import dev.notesapp.core.SavedTranslation
 import dev.notesapp.core.Vault
 import dev.notesapp.core.json
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 /**
  * Cards, vaults and sync state in SQLite, one database for each account, as the Swift app's `CardStore`: a local
@@ -38,43 +39,58 @@ class SqliteStore(context: Context, name: String) : CardStore {
             runCatching { db.execSQL("ALTER TABLE cards ADD COLUMN silent INTEGER") }
         }
     }
-    private val db get() = helper.writableDatabase
+    private val lifecycleLock = ReentrantReadWriteLock()
+    @Volatile private var closed = false
 
-    private inline fun <T> tx(block: SQLiteDatabase.() -> T): T {
-        val d = db
+    private inline fun <T> withDb(fallback: T, block: (SQLiteDatabase) -> T): T {
+        val readLock = lifecycleLock.readLock()
+        readLock.lock()
+        try {
+            if (closed) return fallback
+            return block(helper.writableDatabase)
+        } finally {
+            readLock.unlock()
+        }
+    }
+
+    private inline fun <T> tx(fallback: T, block: SQLiteDatabase.() -> T): T = withDb(fallback) { d ->
         d.beginTransaction()
         try {
             val r = d.block()
             d.setTransactionSuccessful()
-            return r
+            r
         } finally {
             d.endTransaction()
         }
     }
 
-    private fun query(sql: String, vararg args: String): List<List<Any?>> = db.rawQuery(sql, args).use { c ->
-        val rows = mutableListOf<List<Any?>>()
-        while (c.moveToNext()) rows.add((0 until c.columnCount).map { i ->
-            when (c.getType(i)) {
-                android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
-                android.database.Cursor.FIELD_TYPE_NULL -> null
-                else -> c.getString(i)
-            }
-        })
-        rows
+    private fun query(sql: String, vararg args: String): List<List<Any?>> = withDb(emptyList()) { d ->
+        d.rawQuery(sql, args).use { c ->
+            val rows = mutableListOf<List<Any?>>()
+            while (c.moveToNext()) rows.add((0 until c.columnCount).map { i ->
+                when (c.getType(i)) {
+                    android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                    android.database.Cursor.FIELD_TYPE_NULL -> null
+                    else -> c.getString(i)
+                }
+            })
+            rows
+        }
     }
 
     private val columns = "id, vault_id, updated_at, deleted, seq, payload, expires_at, silent"
 
     /** Reads cards straight from the cursor into `CardRecord` without intermediate row lists or type boxing. */
-    private fun readCards(sql: String, vararg args: String): List<CardRecord> = db.rawQuery(sql, args).use { c ->
-        val out = ArrayList<CardRecord>(c.count.coerceAtLeast(0))
-        while (c.moveToNext()) {
-            val expiresAt = if (c.columnCount > 6 && !c.isNull(6)) c.getLong(6) else null
-            val silent = if (c.columnCount > 7 && !c.isNull(7)) c.getInt(7) != 0 else null
-            out.add(CardRecord(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3) != 0, c.getLong(4), c.getString(5), expiresAt, silent))
+    private fun readCards(sql: String, vararg args: String): List<CardRecord> = withDb(emptyList()) { d ->
+        d.rawQuery(sql, args).use { c ->
+            val out = ArrayList<CardRecord>(c.count.coerceAtLeast(0))
+            while (c.moveToNext()) {
+                val expiresAt = if (c.columnCount > 6 && !c.isNull(6)) c.getLong(6) else null
+                val silent = if (c.columnCount > 7 && !c.isNull(7)) c.getInt(7) != 0 else null
+                out.add(CardRecord(c.getString(0), c.getString(1), c.getLong(2), c.getInt(3) != 0, c.getLong(4), c.getString(5), expiresAt, silent))
+            }
+            out
         }
-        out
     }
 
     private fun SQLiteDatabase.put(r: CardRecord) {
@@ -109,7 +125,7 @@ class SqliteStore(context: Context, name: String) : CardStore {
     }
     override fun getCard(id: String) = readCards("SELECT $columns FROM cards WHERE id = ?", id).firstOrNull()
 
-    override fun putCards(records: List<CardRecord>) = tx {
+    override fun putCards(records: List<CardRecord>) = tx(Unit) {
         for (r in records) {
             put(r)
             execSQL("INSERT OR IGNORE INTO dirty (id) VALUES (?)", arrayOf(r.id))
@@ -118,7 +134,7 @@ class SqliteStore(context: Context, name: String) : CardStore {
 
     override fun listDirty() = readCards("SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, c.silent FROM cards c JOIN dirty d ON d.id = c.id")
 
-    override fun applyRemote(records: List<CardRecord>): Int = tx {
+    override fun applyRemote(records: List<CardRecord>): Int = tx(0) {
         if (records.isEmpty()) return@tx 0
         val dirty = HashSet<String>()
         rawQuery("SELECT id FROM dirty", emptyArray()).use { c -> while (c.moveToNext()) dirty.add(c.getString(0)) }
@@ -141,20 +157,20 @@ class SqliteStore(context: Context, name: String) : CardStore {
         stored
     }
 
-    override fun forceRemote(record: CardRecord, ifUpdatedAt: Long?): Boolean = tx {
+    override fun forceRemote(record: CardRecord, ifUpdatedAt: Long?): Boolean = tx(false) {
         if (ifUpdatedAt != null && getCard(record.id)?.updated_at != ifUpdatedAt) return@tx false
         put(record)
         delete("dirty", "id = ?", arrayOf(record.id))
         true
     }
 
-    override fun markSynced(id: String, updatedAt: Long, seq: Long) = tx {
+    override fun markSynced(id: String, updatedAt: Long, seq: Long) = tx(Unit) {
         val card = getCard(id) ?: return@tx
         execSQL("UPDATE cards SET seq = ? WHERE id = ?", arrayOf<Any>(seq, id))
         if (card.updated_at == updatedAt) delete("dirty", "id = ?", arrayOf(id))
     }
 
-    override fun deleteCards(ids: List<String>) = tx {
+    override fun deleteCards(ids: List<String>) = tx(Unit) {
         for (id in ids) {
             delete("cards", "id = ?", arrayOf(id))
             delete("dirty", "id = ?", arrayOf(id))
@@ -163,29 +179,30 @@ class SqliteStore(context: Context, name: String) : CardStore {
 
     override fun listVaults() = query("SELECT json FROM vaults").mapNotNull { runCatching { json.decodeFromString(Vault.serializer(), it[0] as String) }.getOrNull() }
 
-    override fun putVaults(vaults: List<Vault>) = tx {
+    override fun putVaults(vaults: List<Vault>) = tx(Unit) {
         for (v in vaults) insertWithOnConflict("vaults", null, ContentValues().apply { put("id", v.id); put("json", json.encodeToString(Vault.serializer(), v)) }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    override fun replaceVaults(vaults: List<Vault>) = tx {
+    override fun replaceVaults(vaults: List<Vault>) = tx(Unit) {
         delete("vaults", null, null)
         for (v in vaults) insert("vaults", null, ContentValues().apply { put("id", v.id); put("json", json.encodeToString(Vault.serializer(), v)) })
     }
 
     override fun getMeta(key: String) = query("SELECT value FROM meta WHERE key = ?", key).firstOrNull()?.get(0) as String?
 
-    override fun setMeta(key: String, value: String?) {
-        if (value == null) db.delete("meta", "key = ?", arrayOf(key))
-        else db.insertWithOnConflict("meta", null, ContentValues().apply { put("key", key); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
+    override fun setMeta(key: String, value: String?) = withDb(Unit) { d ->
+        if (value == null) d.delete("meta", "key = ?", arrayOf(key))
+        else d.insertWithOnConflict("meta", null, ContentValues().apply { put("key", key); put("value", value) }, SQLiteDatabase.CONFLICT_REPLACE)
+        Unit
     }
 
     private fun change(r: List<Any?>) = runCatching { json.decodeFromString(ChangeEntry.serializer(), r[1] as String).copy(n = r[0] as Long) }.getOrNull()
 
-    override fun putChange(entry: ChangeEntry) {
+    override fun putChange(entry: ChangeEntry) = withDb(Unit) { d ->
         val text = json.encodeToString(ChangeEntry.serializer(), entry.copy(n = null))
         val n = entry.n
-        if (n != null) db.execSQL("UPDATE changes SET json = ? WHERE n = ?", arrayOf<Any>(text, n))
-        else db.execSQL("INSERT INTO changes (json) VALUES (?)", arrayOf(text))
+        if (n != null) d.execSQL("UPDATE changes SET json = ? WHERE n = ?", arrayOf<Any>(text, n))
+        else d.execSQL("INSERT INTO changes (json) VALUES (?)", arrayOf(text))
     }
 
     override fun listChanges() = query("SELECT n, json FROM changes ORDER BY n").mapNotNull(::change)
@@ -194,10 +211,12 @@ class SqliteStore(context: Context, name: String) : CardStore {
 
     override fun deleteChanges(ns: List<Long>) {
         if (ns.isEmpty()) return
-        tx { for (n in ns) delete("changes", "n = ?", arrayOf(n.toString())) }
+        tx(Unit) { for (n in ns) delete("changes", "n = ?", arrayOf(n.toString())) }
     }
 
-    override fun trimChanges(limit: Int) = db.execSQL("DELETE FROM changes WHERE n NOT IN (SELECT n FROM changes ORDER BY n DESC LIMIT ?)", arrayOf<Any>(limit))
+    override fun trimChanges(limit: Int) = withDb(Unit) { d ->
+        d.execSQL("DELETE FROM changes WHERE n NOT IN (SELECT n FROM changes ORDER BY n DESC LIMIT ?)", arrayOf<Any>(limit))
+    }
 
     override fun listTranslations() =
         query("SELECT json FROM translations").mapNotNull { runCatching { json.decodeFromString(SavedTranslation.serializer(), it[0] as String) }.getOrNull() }
@@ -208,7 +227,7 @@ class SqliteStore(context: Context, name: String) : CardStore {
 
     override fun putTranslations(translations: List<SavedTranslation>) {
         if (translations.isEmpty()) return
-        tx {
+        tx(Unit) {
             for (translation in translations) {
                 insertWithOnConflict(
                     "translations",
@@ -225,12 +244,22 @@ class SqliteStore(context: Context, name: String) : CardStore {
 
     override fun deleteTranslations(cardIds: List<String>) {
         if (cardIds.isEmpty()) return
-        tx { for (id in cardIds) delete("translations", "card_id = ?", arrayOf(id)) }
+        tx(Unit) { for (id in cardIds) delete("translations", "card_id = ?", arrayOf(id)) }
     }
 
-    override fun clear() = tx {
+    override fun clear() = tx(Unit) {
         for (t in listOf("cards", "dirty", "vaults", "meta", "changes", "translations")) delete(t, null, null)
     }
 
-    fun close() = helper.close()
+    fun close() {
+        val writeLock = lifecycleLock.writeLock()
+        writeLock.lock()
+        try {
+            if (closed) return
+            closed = true
+            helper.close()
+        } finally {
+            writeLock.unlock()
+        }
+    }
 }

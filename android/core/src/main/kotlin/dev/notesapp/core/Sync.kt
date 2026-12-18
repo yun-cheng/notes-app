@@ -1,9 +1,11 @@
 package dev.notesapp.core
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,14 +34,34 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
     private val _status = MutableStateFlow(Status())
     val status: StateFlow<Status> = _status
     private val running = Mutex()
+    private val debounceLock = Any()
     @Volatile private var again = false
     @Volatile private var stopped = false
     private var debounce: Job? = null
 
     /** Syncs shortly after the latest local change. */
     fun schedule(scope: CoroutineScope, afterMs: Long = 1500) {
-        debounce?.cancel()
-        debounce = scope.launch { delay(afterMs); sync() }
+        synchronized(debounceLock) {
+            if (stopped) return
+            debounce?.cancel()
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    delay(afterMs)
+                    val self = coroutineContext[Job]
+                    synchronized(debounceLock) {
+                        if (debounce === self) debounce = null
+                    }
+                    sync()
+                } finally {
+                    val self = coroutineContext[Job]
+                    synchronized(debounceLock) {
+                        if (debounce === self) debounce = null
+                    }
+                }
+            }
+            debounce = job
+            job.start()
+        }
     }
 
     /** Returns once no sync is running (at once if none is). */
@@ -48,39 +70,43 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
     /** Runs a sync. If one is already running, another follows it. */
     suspend fun sync() {
         if (stopped) return
-        debounce?.cancel()
-        debounce = null
+        val self = currentCoroutineContext()[Job]
+        synchronized(debounceLock) {
+            val pendingDebounce = debounce
+            if (pendingDebounce != null) {
+                debounce = null
+                if (pendingDebounce !== self) pendingDebounce.cancel()
+            }
+        }
         if (_status.value.state == State.signedOut) {
             // What's written meanwhile waits for the next sign-in, and is counted.
             runCatching { repo.pendingCount() }.onSuccess { _status.value = _status.value.copy(pending = it) }
             return
         }
-        if (!running.tryLock()) {
-            again = true
-            running.withLock { }
-            return
-        }
-        try {
-            do {
+        again = true
+        running.withLock {
+            while (again && !stopped && _status.value.state != State.signedOut) {
                 again = false
                 runOnce()
-            } while (again && !stopped && _status.value.state != State.signedOut)
-        } finally {
-            running.unlock()
+            }
         }
     }
 
     /** For signing out: no more syncs start, and this returns once the one running, if any, has finished. */
     suspend fun stop() {
         stopped = true
-        debounce?.cancel()
+        synchronized(debounceLock) {
+            debounce?.cancel()
+            debounce = null
+        }
         running.withLock { }
     }
 
     private suspend fun runOnce() {
-        _status.value = _status.value.copy(state = State.syncing)
+        val previous = _status.value
+        _status.value = previous.copy(state = State.syncing)
         var next = State.idle
-        var synced = _status.value.lastSyncedAt
+        var synced = previous.lastSyncedAt
         var problem: String? = null
         try {
             // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
@@ -103,6 +129,8 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         } catch (_: ApiError.SignedOut) {
             next = State.signedOut
         } catch (e: kotlinx.coroutines.CancellationException) {
+            val restored = if (previous.state == State.syncing) State.idle else previous.state
+            _status.value = previous.copy(state = restored)
             throw e
         } catch (e: Exception) {
             next = State.error
@@ -125,15 +153,13 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                         val id = op.id ?: continue
                         val changes = (op.changes ?: continue).copy(id = id)
                         val saved = api.syncCreateVault(changes) ?: continue
-                        repo.putVaults(listOf(saved))
-                        repo.finishVaultOp(op)
+                        repo.finishVaultOp(op, saved)
                     }
                     "update" -> {
                         val id = op.id ?: continue
                         val changes = op.changes ?: continue
                         val saved = api.syncUpdateVault(id, changes) ?: continue
-                        repo.putVaults(listOf(saved))
-                        repo.finishVaultOp(op)
+                        repo.finishVaultOp(op, saved)
                     }
                     "ai_default" -> {
                         val access = op.ai_access ?: continue

@@ -126,4 +126,22 @@ class SqliteStoreTest {
         assertNull(store.getMeta("cursor"))
         assertTrue(store.listChanges().isEmpty())
     }
+
+    @Test
+    fun closedStoreRejectsStragglerWritesAndDoesNotResurrectDeletedDb() {
+        store.putCards(listOf(noteRecord("c1", title = "Before close")))
+        assertEquals(1, store.listCards().size)
+
+        store.close()
+        assertTrue(context.deleteDatabase(dbName))
+        val dbFile = context.getDatabasePath(dbName)
+        assertFalse(dbFile.exists())
+
+        // Straggler reads/writes after close must safely no-op and never re-open or recreate the SQLite file.
+        store.putCards(listOf(noteRecord("c2", title = "Straggler")))
+        store.setMeta("cursor", "99")
+        assertTrue(store.listCards().isEmpty())
+        assertNull(store.getMeta("cursor"))
+        assertFalse(dbFile.exists())
+    }
 }

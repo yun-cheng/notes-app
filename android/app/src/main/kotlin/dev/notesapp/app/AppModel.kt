@@ -1787,6 +1787,7 @@ class AppModel(private val context: Context, val site: String) {
         for (card in arrived) {
             if (card.deleted || card.id in unsyncedIds) continue
             val vault = vaultById[card.vaultId] ?: continue
+            if (vault.hidden && vault.id in lockedVaults) continue
             if (vault.isArchived) continue
             if ((vault.members ?: 1) <= 1) continue
             if (vault.id == activeVaultId) continue
@@ -1894,13 +1895,53 @@ class AppModel(private val context: Context, val site: String) {
         if (accountId.isNotEmpty()) DeviceUnlock.turnOff(context, accountId, vaultId)
     }
 
+    private val beforeLockFlushers = java.util.Collections.synchronizedSet(LinkedHashSet<() -> Unit>())
+    private val pendingMutations = java.util.Collections.synchronizedSet(LinkedHashSet<Job>())
+
+    /** Registers a synchronous flush callback run before locking any vault (e.g., open EntrySheet title/body edits). */
+    fun registerBeforeLockFlusher(flush: () -> Unit): () -> Unit {
+        beforeLockFlushers.add(flush)
+        return { beforeLockFlushers.remove(flush) }
+    }
+
+    /** Flushes any unsaved open editor state synchronously (e.g., before Undo/Redo or locking). */
+    fun flushOpenEditors() {
+        val snapshot = synchronized(beforeLockFlushers) { beforeLockFlushers.toList() }
+        snapshot.forEach { runCatching { it() } }
+    }
+
+    /** Flushes open editors and awaits all resulting repository mutations so follow-up reads/undo see the saved state. */
+    suspend fun flushOpenEditorsAndAwait() {
+        flushOpenEditors()
+        val inFlight = synchronized(pendingMutations) { pendingMutations.filter { it.isActive } }
+        if (inFlight.isNotEmpty()) {
+            kotlinx.coroutines.withTimeoutOrNull(2_000L) { inFlight.forEach { it.join() } }
+            refresh()
+        }
+    }
+
     private fun lockSet(toLock: Set<String>) {
         if (toLock.isEmpty()) return
+        val r = repo
+        flushOpenEditors()
+        val inFlight = synchronized(pendingMutations) { pendingMutations.filter { it.isActive } }
         openVaults = openVaults - toLock
-        for (id in toLock) repo.keyring.forget(id)
-        clearPrivateUiState(toLock)
-        decodePhotoPlaces()
-        scope.launch { refresh() }
+        if (inFlight.isEmpty()) {
+            for (id in toLock) r.keyring.forget(id)
+            clearPrivateUiState(toLock)
+            decodePhotoPlaces()
+            scope.launch { refresh() }
+        } else {
+            clearPrivateUiState(toLock)
+            decodePhotoPlaces()
+            scope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) { inFlight.forEach { it.join() } }
+                for (id in toLock) {
+                    if (repo !== r || id !in openVaults) r.keyring.forget(id)
+                }
+                if (repo === r) refresh()
+            }
+        }
     }
 
     fun lock(vaultId: String) {
@@ -1928,13 +1969,34 @@ class AppModel(private val context: Context, val site: String) {
     fun lockAll() {
         idleLock?.cancel()
         idleLock = null
+        val r = repo
         val hadOpen = openVaults
+        if (hadOpen.isNotEmpty()) flushOpenEditors()
+        val inFlight = synchronized(pendingMutations) { pendingMutations.filter { it.isActive } }
         openVaults = emptySet()
-        repo.keyring.forgetAll()
-        if (hadOpen.isEmpty()) return
-        clearPrivateUiState(hadOpen)
-        decodePhotoPlaces()
-        scope.launch { refresh() }
+        if (inFlight.isEmpty()) {
+            r.keyring.forgetAll()
+            if (hadOpen.isEmpty()) return
+            clearPrivateUiState(hadOpen)
+            decodePhotoPlaces()
+            scope.launch { refresh() }
+        } else {
+            if (hadOpen.isNotEmpty()) {
+                clearPrivateUiState(hadOpen)
+                decodePhotoPlaces()
+            }
+            scope.launch {
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) { inFlight.forEach { it.join() } }
+                if (repo !== r || openVaults.isEmpty()) {
+                    r.keyring.forgetAll()
+                } else {
+                    for (id in hadOpen) {
+                        if (id !in openVaults) r.keyring.forget(id)
+                    }
+                }
+                if (repo === r) refresh()
+            }
+        }
     }
 
     /** The vaults the app shows: a hidden one stays out until its PIN is entered. */
@@ -2180,8 +2242,11 @@ class AppModel(private val context: Context, val site: String) {
         return v.role != "viewer"
     }
 
-    /** The names of the vaults an entry is in: its own, then those it's shared into. */
-    fun vaultNames(card: Card) = (listOf(card.vaultId) + sharedInto[card.id].orEmpty()).mapNotNull { vault(it)?.name }
+    /** The names of the vaults an entry is in: its own, then those it's shared into, respecting locks/disguises. */
+    fun vaultNames(card: Card) = (listOf(card.vaultId) + sharedInto[card.id].orEmpty())
+        .mapNotNull { vault(it) }
+        .filterNot { it.hidden && it.id in lockedVaults }
+        .map { it.resolveLockedDisplay(it.id in lockedVaults).name }
 
     val saveContext get() = SaveContext(accountId, vaults, lockedVaults, index, sharedInto)
 
@@ -2189,7 +2254,7 @@ class AppModel(private val context: Context, val site: String) {
 
     fun perform(work: suspend (Repository) -> Unit) {
         val r = repo
-        scope.launch {
+        val job = scope.launch {
             try {
                 work(r)
             } catch (e: CancellationException) {
@@ -2204,6 +2269,8 @@ class AppModel(private val context: Context, val site: String) {
                 )
             }
         }
+        pendingMutations.add(job)
+        job.invokeOnCompletion { pendingMutations.remove(job) }
     }
 
     /** Shows a toast, with Undo when `undoable`, which takes back the last action. */

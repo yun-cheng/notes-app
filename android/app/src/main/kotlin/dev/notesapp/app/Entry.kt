@@ -218,31 +218,54 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
     var tools by remember(id) { mutableStateOf<(@Composable () -> Unit)?>(null) }
     // As it was when opened, for Discard to put back.
     val original = remember(id) { card.payload }
+    val originalVaultId = remember(id) { card.vaultId }
     // Its pages, and a blank one being added: kept only once something is written on it.
     val stored = listOf(card.content) + card.morePages
     val pages = stored + List(maxOf(0, page + 1 - stored.size)) { Doc.empty }
     val behind = maxOf(stored.size - 1, page)
     val isTodo = card.type == CardType.todo
     val showTitle = isTodo || card.title.isNotBlank() || titled || card.isStack
-    val isDirty = title != opened || original != card.payload
+    val isDirty = title != opened || title != card.title || original != card.payload || card.vaultId != originalVaultId
     fun saveTitle() {
         if (discarded) return
         val c = model.card(id) ?: return
         // Only what was typed here: a title it opened with mustn't undo a rename made elsewhere since.
         if (!model.canEdit(c) || c.deleted || title == opened || title == c.title) return
         val t = title
+        opened = t
         model.update(id, typed = true) { x -> x.withTitle(t) }
     }
-    DisposableEffect(id) { onDispose { saveTitle() } }
-    val close = { saveTitle(); dismiss() }
+    LaunchedEffect(title) {
+        if (discarded || !edit || title == opened) return@LaunchedEffect
+        kotlinx.coroutines.delay(400L)
+        saveTitle()
+    }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(id, lifecycleOwner, model) {
+        val unregisterLock = model.registerBeforeLockFlusher { saveTitle() }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                saveTitle()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterLock()
+            saveTitle()
+        }
+    }
+    val close = { model.flushOpenEditors(); saveTitle(); dismiss() }
     val discard = {
         // Without this flag the title save on dispose and the editor's still-pending debounced page save would write
         // the abandoned edits straight back over the revert.
         discarded = true
         // Keeps isDirty false for the frames before the sheet goes away.
         title = opened
-        // Only a typed title made it dirty: the payload is untouched, so a revert would just be a no-op write.
-        if (model.card(id)?.payload != original) model.update(id) { c -> c.copy(payload = original) }
+        val cur = model.card(id)
+        if (cur != null && (cur.payload != original || cur.vaultId != originalVaultId)) {
+            model.update(id) { c -> c.copy(vaultId = originalVaultId, payload = original) }
+        }
         model.say("Discarded changes")
         dismiss()
     }
@@ -283,7 +306,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                 ) { expanded, onDismiss ->
                     EntryOverflowMenu(
                         expanded = expanded,
-                        card = card,
+                        card = if (edit && !discarded && title != opened && title != card.title) card.withTitle(title) else card,
                         edit = edit,
                         canManage = canManage,
                         showTitle = showTitle,
@@ -292,6 +315,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                         onAddTitle = { titled = true },
                         onAddPage = addPage,
                         onTakeOutPage = takeOutCurrentPage,
+                        onFlush = { model.flushOpenEditors(); saveTitle() },
                         onClose = close,
                         onDismiss = onDismiss,
                     )
@@ -359,6 +383,7 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     tools = showTools,
                     isDirty = isDirty,
                     onToggleTools = { showTools = !showTools },
+                    onFlush = { model.flushOpenEditors(); saveTitle() },
                     onDiscard = discard,
                 )
             }
@@ -486,6 +511,7 @@ private fun EntryOverflowMenu(
     onAddTitle: () -> Unit,
     onAddPage: () -> Unit,
     onTakeOutPage: () -> Unit,
+    onFlush: () -> Unit,
     onClose: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -506,7 +532,12 @@ private fun EntryOverflowMenu(
                 if (card.type == CardType.todo) "Make it a note" else "Make it a todo",
                 if (card.type == CardType.todo) Icons.Outlined.Description else Icons.Outlined.CheckBox,
             ) {
-                model.perform { it.retype(card.id, if (card.type == CardType.todo) CardType.note else CardType.todo) }
+                val targetType = if (card.type == CardType.todo) CardType.note else CardType.todo
+                model.scope.launch {
+                    onFlush()
+                    model.flushOpenEditorsAndAwait()
+                    model.perform { it.retype(card.id, targetType) }
+                }
             }
         }
         if (edit && !showTitle) {
@@ -535,7 +566,13 @@ private fun EntryOverflowMenu(
             }
         }
         if (canSaveTemplate) {
-            EntryOverflowItem(onDismiss, "Save a copy as a template", Icons.Outlined.FileCopy) { model.saveAsTemplate(card) }
+            EntryOverflowItem(onDismiss, "Save a copy as a template", Icons.Outlined.FileCopy) {
+                model.scope.launch {
+                    onFlush()
+                    model.flushOpenEditorsAndAwait()
+                    model.saveAsTemplate(model.card(card.id) ?: card)
+                }
+            }
         }
         if (stack != null && edit) {
             EntryOverflowItem(onDismiss, "Take out of the stack", Icons.Outlined.Layers) {
@@ -545,7 +582,13 @@ private fun EntryOverflowMenu(
 
         if (hasStructureItems) HorizontalDivider(color = Theme.line)
 
-        EntryOverflowItem(onDismiss, "Copy", Icons.Outlined.ContentCopy) { copyEntry(context, model, card) }
+        EntryOverflowItem(onDismiss, "Copy", Icons.Outlined.ContentCopy) {
+            model.scope.launch {
+                onFlush()
+                model.flushOpenEditorsAndAwait()
+                copyEntry(context, model, model.card(card.id) ?: card)
+            }
+        }
         if (!card.deleted) {
             EntryOverflowItem(onDismiss, "Copy link", Icons.Outlined.Link) { copyEntryLink(context, model, card) }
         }
@@ -586,12 +629,21 @@ private fun EntryOverflowMenu(
                 if (card.archived) "Unarchive" else "Archive",
                 if (card.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
             ) {
-                model.archive(listOf(card.id), !card.archived)
-                onClose()
+                val nextArchived = !card.archived
+                model.scope.launch {
+                    onFlush()
+                    model.flushOpenEditorsAndAwait()
+                    model.archive(listOf(card.id), nextArchived)
+                    onClose()
+                }
             }
             EntryOverflowItem(onDismiss, "Move to Trash", Icons.Outlined.Delete, color = Theme.alert) {
-                model.trash(listOf(card.id))
-                onClose()
+                model.scope.launch {
+                    onFlush()
+                    model.flushOpenEditorsAndAwait()
+                    model.trash(listOf(card.id))
+                    onClose()
+                }
             }
         }
     }
@@ -688,6 +740,7 @@ private fun SheetBar(
     tools: Boolean,
     isDirty: Boolean,
     onToggleTools: () -> Unit,
+    onFlush: () -> Unit,
     onDiscard: () -> Unit,
 ) {
     val model = LocalModel.current
@@ -761,8 +814,20 @@ private fun SheetBar(
                     }
                     DropdownMenu(style, { style = false }) { StyleItems(card) { style = false } }
                 }
-                tool(Icons.AutoMirrored.Outlined.Undo, "Undo") { model.undo() }
-                tool(Icons.AutoMirrored.Outlined.Redo, "Redo") { model.redo() }
+                tool(Icons.AutoMirrored.Outlined.Undo, "Undo") {
+                    model.scope.launch {
+                        onFlush()
+                        model.flushOpenEditorsAndAwait()
+                        model.undo()
+                    }
+                }
+                tool(Icons.AutoMirrored.Outlined.Redo, "Redo") {
+                    model.scope.launch {
+                        onFlush()
+                        model.flushOpenEditorsAndAwait()
+                        model.redo()
+                    }
+                }
             }
         }
         Text(

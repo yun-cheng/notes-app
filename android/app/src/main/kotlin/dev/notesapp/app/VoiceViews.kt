@@ -161,6 +161,9 @@ object VoicePlayback {
         }
     }
 
+    private var loadJob: kotlinx.coroutines.Job? = null
+    private var playToken: Long = 0L
+
     /** Plays `file` from `at` seconds (or where it was), stopping any other. */
     fun play(file: Doc.FileInfo, cardId: String?, vaultId: String, model: AppModel, at: Double? = null) {
         this.model = model
@@ -173,6 +176,7 @@ object VoicePlayback {
             return
         }
         release()
+        val token = ++playToken
         item = Item(file, cardId, vaultId)
         time = at ?: 0.0
         total = file.duration ?: 0.0
@@ -180,17 +184,17 @@ object VoicePlayback {
         currentGainDb = Voice.levelGainDb(currentLevel)
         activeCurve = curves[file.id]
         playing = true
-        model.scope.launch {
+        loadJob = model.scope.launch {
             val f = Attachments.fileFor(file.id, file.name.ifEmpty { "voice.m4a" }, model)
-            if (f == null) { if (isCurrent(file.id)) stop(); model.say("That voice message can't be fetched now."); return@launch }
-            if (!isCurrent(file.id)) return@launch
+            if (token != playToken || !isCurrent(file.id)) return@launch
+            if (f == null) { stop(); model.say("That voice message can't be fetched now."); return@launch }
             if (activeCurve == null) {
                 decoding = model.scope.launch {
                     val samples = Transcriber.samples(f) ?: return@launch
                     val curve = Voice.windowLoudness(samples)
                     if (curves.size >= 32) curves.keys.firstOrNull()?.let(curves::remove)
                     curves[file.id] = curve
-                    if (isCurrent(file.id)) activeCurve = curve
+                    if (token == playToken && isCurrent(file.id)) activeCurve = curve
                 }
             }
             val mp = MediaPlayer()
@@ -199,7 +203,9 @@ object VoicePlayback {
                     mp.setDataSource(f.path)
                     mp.prepare()
                 }
-                if (!isCurrent(file.id)) { mp.release(); return@launch }
+                if (token != playToken || !isCurrent(file.id)) { mp.release(); return@launch }
+                runCatching { enhancer?.release() }; enhancer = null
+                runCatching { player?.release() }; player = null
                 mp.setOnCompletionListener { finished() }
                 if (mp.duration > 0) total = mp.duration / 1000.0
                 at?.let { mp.seekTo((it * 1000).toInt()) }
@@ -207,7 +213,13 @@ object VoicePlayback {
                 applyOutputGain(mp)
                 player = mp
                 if (playing) { mp.start(); speed(mp); tick() }
-            }.onFailure { mp.release(); stop(); model.say("That sound can't be played here.") }
+            }.onFailure {
+                runCatching { mp.release() }
+                if (token == playToken) {
+                    stop()
+                    model.say("That sound can't be played here.")
+                }
+            }
         }
     }
 
@@ -283,6 +295,8 @@ object VoicePlayback {
     }
 
     private fun release() {
+        playToken++
+        loadJob?.cancel(); loadJob = null
         decoding?.cancel(); decoding = null
         ticking?.cancel(); ticking = null
         runCatching { enhancer?.release() }; enhancer = null

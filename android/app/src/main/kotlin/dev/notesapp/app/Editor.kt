@@ -173,6 +173,19 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
     var parts by remember { mutableStateOf(splitPage(content)) }
     // Each stretch's text as last saved, by its key.
     val texts = remember { mutableMapOf<Int, JsonElement>() }
+    val emittedPages = remember { ArrayDeque<JsonElement>().apply { addLast(content) } }
+    fun recordEmittedPage(doc: JsonElement) {
+        if (emittedPages.lastOrNull() != doc) {
+            if (emittedPages.size >= 16) emittedPages.removeFirst()
+            emittedPages.addLast(doc)
+        }
+    }
+    fun consumeEmittedPage(doc: JsonElement): Boolean {
+        val idx = emittedPages.indexOf(doc)
+        if (idx < 0) return false
+        repeat(idx) { emittedPages.removeFirst() }
+        return true
+    }
     fun page(of: List<DocPart> = parts): JsonElement {
         val out = mutableListOf<JsonElement>()
         for (part in of) {
@@ -183,11 +196,27 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
         }
         return pageOf(out)
     }
-    // Changed elsewhere while open, as a voice message's transcript is written in: the attachments take it, by ID.
+    // Reconcile external updates (Undo/Redo, version restore, remote sync, or voice transcripts).
     LaunchedEffect(content) {
-        val latest = content["content"].arr.orEmpty().mapNotNull { n -> n["attrs"]["id"].str?.let { it to n } }.toMap()
-        val next = parts.map { p -> p.node?.get("attrs")?.get("id").str?.let(latest::get)?.takeIf { it != p.node }?.let { p.copy(node = it) } ?: p }
-        if (next != parts) parts = next
+        if (consumeEmittedPage(content)) return@LaunchedEffect
+        val incoming = content["content"].arr.orEmpty()
+        val curBlocks = page()["content"].arr.orEmpty()
+        val onlyAttachmentAttrsChanged = incoming.size == curBlocks.size && incoming.indices.all { i ->
+            val a = incoming[i]
+            val b = curBlocks[i]
+            if (isAttachment(a) && isAttachment(b)) a["attrs"]["id"].str == b["attrs"]["id"].str
+            else a == b
+        }
+        if (onlyAttachmentAttrsChanged) {
+            val latest = incoming.mapNotNull { n -> n["attrs"]["id"].str?.let { it to n } }.toMap()
+            val next = parts.map { p -> p.node?.get("attrs")?.get("id").str?.let(latest::get)?.takeIf { it != p.node }?.let { p.copy(node = it) } ?: p }
+            if (next != parts) parts = next
+        } else {
+            texts.clear()
+            parts = splitPage(content, (parts.maxOfOrNull { it.key } ?: 0) + 1)
+        }
+        emittedPages.clear()
+        emittedPages.addLast(content)
     }
     val media = remember(content) { Doc.media(content) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -199,11 +228,12 @@ fun DocEditor(content: JsonElement, editable: Boolean, onSave: (JsonElement) -> 
                     val joined = page(parts.filter { it.key != part.key })
                     texts.clear()
                     parts = splitPage(joined, (parts.maxOf { it.key }) + 1)
+                    recordEmittedPage(joined)
                     save(joined)
                 }) else null)
             } else {
                 TextStretch(
-                    pageOf(part.blocks), editable, { doc -> texts[part.key] = doc; save(page()) }, Modifier, onTools,
+                    pageOf(part.blocks), editable, { doc -> texts[part.key] = doc; val next = page(); recordEmittedPage(next); save(next) }, Modifier, onTools,
                     if (parts.size == 1) placeholder else "",
                     minHeight = if (part == parts.last()) 80.dp else 0.dp,
                     cardId = card.id,
@@ -270,23 +300,69 @@ private fun TextStretch(
 ) {
     val model = LocalModel.current
     val start = remember { DocText.from(content, model.index.titleOf) }
+    var stash by remember { mutableStateOf(start.stash) }
     var rich by remember { mutableStateOf(start.text) }
     var value by remember { mutableStateOf(TextFieldValue(start.text.text)) }
     var dirty by remember { mutableStateOf(0) }
+    val emittedDocs = remember { ArrayDeque<JsonElement>().apply { addLast(content) } }
+    val canEdit by rememberUpdatedState(editable)
     val save by rememberUpdatedState(onSave)
     var showHidden by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var pasted by remember { mutableStateOf<PasteOffer?>(null) }
     val colors = EditorColors(Theme.accent, Theme.sunken, Theme.muted.copy(alpha = 0.3f), Theme.muted, Theme.muted.copy(alpha = 0.55f).takeIf { !showHidden })
 
-    fun saveNow() { if (editable && dirty > 0) { save(DocText(rich, start.stash).doc()); dirty = 0 } }
+    fun saveNow() {
+        if (canEdit && dirty > 0) {
+            val doc = DocText(rich, stash).doc()
+            if (emittedDocs.lastOrNull() != doc) {
+                if (emittedDocs.size >= 16) emittedDocs.removeFirst()
+                emittedDocs.addLast(doc)
+            }
+            dirty = 0
+            save(doc)
+        }
+    }
+    LaunchedEffect(content) {
+        val idx = emittedDocs.indexOf(content)
+        if (idx >= 0) {
+            repeat(idx) { emittedDocs.removeFirst() }
+            return@LaunchedEffect
+        }
+        val next = DocText.from(content, model.index.titleOf)
+        stash = next.stash
+        rich = next.text
+        val len = next.text.text.length
+        val sel = value.selection
+        value = TextFieldValue(
+            next.text.text,
+            TextRange(sel.start.coerceIn(0, len), sel.end.coerceIn(0, len)),
+        )
+        emittedDocs.clear()
+        emittedDocs.addLast(content)
+        dirty = 0
+    }
     LaunchedEffect(dirty, saveDelayMs) {
         if (dirty > 0) {
             if (saveDelayMs > 0L) delay(saveDelayMs)
             saveNow()
         }
     }
-    DisposableEffect(Unit) { onDispose { saveNow() } }
+    DisposableEffect(lifecycleOwner, model) {
+        val unregisterLock = model.registerBeforeLockFlusher { saveNow() }
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                saveNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterLock()
+            saveNow()
+        }
+    }
 
     fun set(next: RichText, selection: TextRange) {
         rich = next

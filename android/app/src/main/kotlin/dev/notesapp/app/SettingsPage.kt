@@ -174,8 +174,8 @@ private val PROFILE_EMOJIS = listOf("🦊", "🐻", "🦉", "🌿", "🚀", "✨
 
 /** Center-crops an image stream to a 128×128 JPEG data URL under 64 KB for `/api/account/avatar`. */
 private suspend fun resizeAvatarUri(context: android.content.Context, uri: Uri): String = withContext(Dispatchers.IO) {
-    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        ?: throw IllegalStateException("Could not read that image.")
+    val raw = context.contentResolver.openInputStream(uri)?.use { it.readBounded(Attachments.MAX_IN_MEMORY_IMAGE_BYTES) }
+        ?: throw IllegalStateException("Could not read that image (or it is too large).")
     val src = Attachments.decodeScaled(raw, 512, software = true)
         ?: throw IllegalStateException("Could not decode that image.")
     val side = minOf(src.width, src.height)
@@ -1114,8 +1114,16 @@ private fun AiActivityFeed(
                         if (item.kind == "setting" && settingChange != null) {
                             val c = settingChange
                             val desc = dev.notesapp.core.SettingsChanges.describe(c)
-                            val space = c.vault_name ?: c.vault_id?.let { model.vault(it)?.name }
-                            val canUndoSetting = !isUndone && item.is_latest != false && c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE
+                            val targetVault = c.vault_id?.let { model.vault(it) }
+                            val isLocked = c.vault_id != null && c.vault_id in model.lockedVaults
+                            val space = when {
+                                targetVault != null -> targetVault.resolveLockedDisplay(isLocked).name
+                                isLocked -> "Locked space"
+                                else -> c.vault_name
+                            }
+                            val hideDetail = isLocked && c.field in setOf("name", "description", "locked_display")
+                            val settingText = if (hideDetail) desc.what else desc.what + (desc.to?.let { ": $it" } ?: "")
+                            val canUndoSetting = !isUndone && !isLocked && item.is_latest != false && c.field in dev.notesapp.core.SettingsChanges.REVERTIBLE
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     "Setting",
@@ -1124,7 +1132,7 @@ private fun AiActivityFeed(
                                 )
                                 Column(Modifier.weight(1f).clickable { onOpenSettingsHistory() }) {
                                     Text(
-                                        desc.what + (desc.to?.let { ": $it" } ?: ""),
+                                        settingText,
                                         fontSize = 13.5.sp,
                                         color = if (isUndone) Theme.muted else Theme.text,
                                         maxLines = 2,
@@ -1159,8 +1167,13 @@ private fun AiActivityFeed(
                             }
                         } else if (item.kind == "card") {
                             val vid = item.vault_id
+                            val targetVault = vid?.let { model.vault(it) }
                             val isLocked = item.locked || (vid != null && vid in model.lockedVaults)
-                            val space = item.vault_name ?: vid?.let { model.vault(it)?.name }
+                            val space = when {
+                                targetVault != null -> targetVault.resolveLockedDisplay(isLocked).name
+                                isLocked -> "Locked space"
+                                else -> item.vault_name
+                            }
                             val label = if (isLocked) "Locked entry" else item.title?.takeIf { it.isNotBlank() } ?: "Untitled"
                             val actionLabel = when (item.action) {
                                 "created" -> "Created"
@@ -1491,7 +1504,18 @@ private fun DeleteAccountSheet(dismiss: () -> Unit, onExport: () -> Unit) {
             FormSection {
                 FormText("This deletes your account and everything in the spaces you own, on the server and on your devices. It can't be undone.", muted = false)
                 summary?.let { s ->
-                    for (v in s.vaults) FormText("${v.name}: ${v.cards} ${if (v.cards == 1) "entry" else "entries"}${if (v.others > 0) ", shared with ${v.others} ${if (v.others == 1) "person" else "people"} who'll lose it" else ""}")
+                    val locked = model.lockedVaults
+                    for (v in s.vaults) {
+                        val local = model.vault(v.id)
+                        val isLocked = v.id in locked
+                        if (local != null && local.hidden && isLocked) continue
+                        if (local != null && isLocked) {
+                            FormText("${local.resolveLockedDisplay(true).name}: Locked space")
+                        } else {
+                            val label = local?.name ?: v.name
+                            FormText("$label: ${v.cards} ${if (v.cards == 1) "entry" else "entries"}${if (v.others > 0) ", shared with ${v.others} ${if (v.others == 1) "person" else "people"} who'll lose it" else ""}")
+                        }
+                    }
                     if (s.joined > 0) FormText("You'll also leave ${s.joined} ${if (s.joined == 1) "space" else "spaces"} of other people.")
                 }
                 FormButton("Export as Markdown first", onClick = onExport)

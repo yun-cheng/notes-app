@@ -211,6 +211,16 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
     var unloaded by remember { mutableStateOf(false) }
     var datesFrom by remember { mutableStateOf<String?>(null) }
     var viewing by remember { mutableStateOf<Pair<List<Pair<Doc.Media, Card>>, String>?>(null) }
+    LaunchedEffect(model.lockedVaults) {
+        val current = viewing ?: return@LaunchedEffect
+        val locked = model.lockedVaults
+        val remaining = current.first.filter { it.second.vaultId !in locked }
+        if (remaining.isEmpty() || remaining.none { it.first.id == current.second }) {
+            viewing = null
+        } else if (remaining.size != current.first.size) {
+            viewing = remaining to current.second
+        }
+    }
     val inSpace = if (!filter.across) filter.vaultId else null
     LaunchedEffect(query, inSpace) {
         val trimmed = query.trim()

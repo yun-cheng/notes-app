@@ -1,5 +1,6 @@
 package dev.notesapp.core
 
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -742,5 +743,143 @@ class AttachmentSweepTest {
         assertTrue(repo.pendingVaultOps().any { it.id == offline.id })
         repo.dropPendingVaultOps(offline.id)
         assertFalse(repo.pendingVaultOps().any { it.id == offline.id })
+    }
+
+    @Test fun scheduledSyncCompletesWithoutSelfCancelling() = runBlocking {
+        val repo = makeRepo()
+        val server = FakeServer()
+        val engine = SyncEngine(repo, server)
+        val note = repo.createNote(title = "Debounced note")
+
+        engine.schedule(this, afterMs = 20L)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < deadline &&
+            (engine.status.value.lastSyncedAt == null || engine.status.value.state != SyncEngine.State.idle)
+        ) {
+            kotlinx.coroutines.delay(15L)
+        }
+        assertEquals(SyncEngine.State.idle, engine.status.value.state)
+        assertNotNull(engine.status.value.lastSyncedAt)
+        assertTrue(note.id in server.records)
+        assertEquals(0, repo.pendingCount())
+
+        // In-flight debounced sync must NOT be cancelled by a concurrent schedule() or explicit sync().
+        val enteredPush = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releasePush = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var cancelledPush = false
+        val slowApi = object : SyncApi by server {
+            override suspend fun push(records: List<CardRecord>): List<PushResult> {
+                if (!enteredPush.isCompleted) {
+                    enteredPush.complete(Unit)
+                    try {
+                        releasePush.await()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        cancelledPush = true
+                        throw e
+                    }
+                }
+                return server.push(records)
+            }
+        }
+        val slowEngine = SyncEngine(repo, slowApi)
+        val note2 = repo.createNote(title = "Concurrent edit")
+        slowEngine.schedule(this, afterMs = 10L)
+        enteredPush.await()
+        // Concurrent schedule() + manual sync() while the debounced sync is mid-push:
+        slowEngine.schedule(this, afterMs = 500L)
+        val manualSync = launch { slowEngine.sync() }
+        kotlinx.coroutines.delay(25L)
+        releasePush.complete(Unit)
+        manualSync.join()
+        assertFalse(cancelledPush, "In-flight debounced sync must not be cancelled by concurrent schedule()/sync()")
+        assertEquals(SyncEngine.State.idle, slowEngine.status.value.state)
+        assertTrue(note2.id in server.records)
+    }
+
+    @Test fun lockedNewEncryptedCardRemainsPushableAndDecryptionRequiresKey() = runBlocking {
+        val enc = VaultKeys.create("1234", VaultKeys.Kdf(memory = 64, iterations = 1, parallelism = 1))
+        val secretVault = Vault(id = "v-e2ee", name = "Secret", owner_id = "u1", lock = "pin", encryption = enc.encryption, created_at = 2L)
+        val repo = makeRepo(vaults = listOf(personal, secretVault))
+        repo.keyring.set(secretVault.id, enc.key)
+        val created = repo.createNote(title = "Top secret", vaultId = secretVault.id)
+
+        // Lock vault before first push (seq == 0): ciphertext must stay pushable, never treated as blank.
+        repo.keyring.forget(secretVault.id)
+        val pushable = repo.pushable()
+        assertTrue(pushable.any { it.id == created.id && VaultCrypto.isEncrypted(it.payload) })
+        assertEquals(1, repo.pendingCount())
+
+        // Mark synced (seq = 5): decryptedVaultPayloads without key must throw Locked, never return empty.
+        repo.markSynced(created.id, created.updatedAt, seq = 5L)
+        assertFailsWith<Keyring.Locked> { repo.decryptedVaultPayloads(secretVault.id) }
+
+        // With explicit captured key, decryption succeeds even while keyring is locked.
+        val payloads = repo.decryptedVaultPayloads(secretVault.id, enc.key)
+        assertEquals(1, payloads.size)
+        assertTrue("Top secret" in payloads.first().payload)
+    }
+
+    @Test fun monotonicUpdatedAtAndRestoreFieldsAndVaultOpOverlay() = runBlocking {
+        // Frozen clock: same-ms update, rewrite, revert, takeBack must still strictly increase updatedAt.
+        var fixedTime = 10_000L
+        val store = MemoryStore()
+        store.putVaults(listOf(personal))
+        val repo = Repository(store, now = { fixedTime })
+        val created = repo.createNote(title = "v1")
+        val u1 = repo.update(created.id) { it.withTitle("v2") }!!
+        assertTrue(u1.updatedAt > created.updatedAt)
+        fixedTime = 5_000L // clock step backwards
+        repo.rewrite(created.id) { it.withTitle("v3") }
+        val u2 = repo.card(created.id)!!
+        assertTrue(u2.updatedAt > u1.updatedAt)
+        repo.undo()
+        val u3 = repo.card(created.id)!!
+        assertTrue(u3.updatedAt > u2.updatedAt)
+
+        // putVaults resets cursor for newly discovered non-withheld vaults.
+        repo.setCursor(99L)
+        repo.putVaults(listOf(Vault("v-brand-new", "Brand New", "u1", created_at = 3L)))
+        assertEquals(0L, repo.cursor())
+
+        // finishVaultOp preserves concurrent archived_at and encryption edits when applying saved server vault.
+        val enc = VaultKeys.create("4321", VaultKeys.Kdf(memory = 64, iterations = 1, parallelism = 1))
+        repo.updateVaultLocal(personal.id, VaultChanges(name = "Renamed"))
+        val inFlight = repo.pendingVaultOps().single()
+        repo.updateVaultLocal(personal.id, VaultChanges(encryption = enc.encryption, archived_at = 555_000L))
+        val serverSaved = personal.copy(name = "Renamed")
+        repo.finishVaultOp(inFlight, saved = serverSaved)
+        val merged = repo.vaults().first { it.id == personal.id }
+        assertTrue(merged.isEncrypted)
+        assertTrue(repo.keyring.isEncrypted(personal.id))
+        assertEquals(555_000L, merged.archived_at)
+        val remaining = repo.pendingVaultOps().single()
+        assertEquals(555_000L, remaining.changes?.archived_at)
+        assertNotNull(remaining.changes?.encryption)
+
+        // Card.restoreFields keeps waiting/completedAt/media/batch and clears cross-type stale fields.
+        val todo = Card(
+            id = "t1", vaultId = personal.id, updatedAt = 1L, deleted = false, seq = 1L,
+            payload = jobj(
+                "type" to j("todo"), "title" to j("Ship"), "content" to Doc.empty, "tags" to jstrings(emptyList()),
+                "status" to j("done"), "waiting" to j(true), "completedAt" to j(777L),
+                "media" to j("photo"), "batch" to j("b1"),
+            ),
+        )
+        val todoPatch = todo.restoreFields()
+        assertEquals(true, todoPatch["waiting"].bool)
+        assertEquals(777L, todoPatch["completedAt"].long)
+        assertEquals("photo", todoPatch["media"].str)
+        assertEquals("b1", todoPatch["batch"].str)
+        assertEquals(kotlinx.serialization.json.JsonNull, todoPatch["stack"])
+
+        val plainNote = Card(
+            id = "t1", vaultId = personal.id, updatedAt = 2L, deleted = false, seq = 2L,
+            payload = jobj("type" to j("note"), "title" to j("Note"), "content" to Doc.empty, "tags" to jstrings(emptyList())),
+        )
+        val notePatch = plainNote.restoreFields()
+        assertEquals(kotlinx.serialization.json.JsonNull, notePatch["status"])
+        assertEquals(kotlinx.serialization.json.JsonNull, notePatch["waiting"])
+        assertEquals(kotlinx.serialization.json.JsonNull, notePatch["completedAt"])
+        assertEquals(kotlinx.serialization.json.JsonNull, notePatch["stack"])
     }
 }

@@ -2296,9 +2296,23 @@ private fun CallGreenRoomDialog(
     var preferSpeaker by remember(target) { mutableStateOf(initialVideo) }
     var waitingRoom by remember(target) { mutableStateOf(false) }
 
+    val model = LocalModel.current
+    val targetVaultId = when (target) {
+        is CallGreenRoomTarget.Start -> target.vaultId
+        is CallGreenRoomTarget.Join -> target.call.vaultId
+    }
+    val targetVault = model.vault(targetVaultId)
+    val vaultLocked = targetVaultId in model.lockedVaults
+    val safeSpaceName = when {
+        targetVault != null && vaultLocked -> targetVault.resolveLockedDisplay(true).name
+        targetVault != null -> targetVault.name
+        target is CallGreenRoomTarget.Start -> target.vaultName
+        target is CallGreenRoomTarget.Join -> target.call.vaultName
+        else -> "Space"
+    }
     val title = when (target) {
-        is CallGreenRoomTarget.Start -> if (target.dropIn) "Join ${target.roomName ?: "Voice Room"}" else "Start call in ${target.vaultName}"
-        is CallGreenRoomTarget.Join -> "Join ${if (target.call.dropIn) target.call.roomName ?: "Voice Room" else target.call.vaultName}"
+        is CallGreenRoomTarget.Start -> if (target.dropIn && !vaultLocked) "Join ${target.roomName ?: "Voice Room"}" else "Start call in $safeSpaceName"
+        is CallGreenRoomTarget.Join -> "Join ${if (target.call.dropIn && !vaultLocked) target.call.roomName ?: "Voice Room" else safeSpaceName}"
     }
     val showWaitingToggle = target is CallGreenRoomTarget.Start && !target.dropIn
     val isLocked = target is CallGreenRoomTarget.Join && target.call.locked

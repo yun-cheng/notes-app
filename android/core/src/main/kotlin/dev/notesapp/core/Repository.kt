@@ -262,6 +262,8 @@ class Repository(
         write(newCard(id, vaultId, null, f), if (undoable) (group ?: action()) else null, auto = auto, notify = notify)
     }
 
+    private fun nextUpdatedAt(prev: Long): Long = maxOf(now(), prev + 1)
+
     /** Applies `change` to the card and saves it, unless nothing changed. `typed` joins typing into one change. */
     suspend fun update(
         id: String, group: String? = null, typed: Boolean = false, auto: Boolean = false,
@@ -270,7 +272,7 @@ class Repository(
         val card = read(id)?.takeIf { !it.sealed } ?: return@locked null
         val next = change(card)
         if (next == card) return@locked card
-        write(next.copy(updatedAt = now()), if (undoable) (group ?: action()) else null, typed && group == null, auto, card, notify)
+        write(next.copy(updatedAt = nextUpdatedAt(card.updatedAt)), if (undoable) (group ?: action()) else null, typed && group == null, auto, card, notify)
     }
 
     suspend fun setDone(id: String, done: Boolean, today: String = DateKey.today(), group: String? = null): String? {
@@ -302,22 +304,51 @@ class Repository(
         }
     }
 
-    /** Decodes every synced readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
-    suspend fun decryptedVaultPayloads(vaultId: String): List<DecryptedCardPayload> = locked {
+    private fun decodeWithKey(r: CardRecord, key: ByteArray?): Card {
+        if (key != null && VaultCrypto.isEncrypted(r.payload)) {
+            val plain = VaultCrypto.decryptPayload(key, r.payload, r.id, r.vault_id)?.let { parseJson(it).obj }
+                ?: throw Keyring.Locked()
+            return Card(r.id, r.vault_id, r.updated_at, r.deleted, r.seq, modernPayload(plain))
+        }
+        return decode(r)
+    }
+
+    /** Decodes every synced card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
+    suspend fun decryptedVaultPayloads(vaultId: String, key: ByteArray? = null): List<DecryptedCardPayload> = locked {
         val t = now()
-        store.listCards()
-            .filter { it.vault_id == vaultId && it.seq > 0 }
-            .map(::decode)
-            .filter { !it.sealed }
-            .map { DecryptedCardPayload(it.id, it.payload.toString(), maxOf(it.updatedAt, t), it.seq) }
+        val effectiveKey = key ?: keyring.key(vaultId)
+        val out = mutableListOf<DecryptedCardPayload>()
+        for (r in store.listCards()) {
+            if (r.vault_id != vaultId || r.seq <= 0) continue
+            val card = decodeWithKey(r, effectiveKey)
+            if (card.sealed) {
+                if (VaultCrypto.isEncrypted(r.payload)) throw Keyring.Locked()
+                continue
+            }
+            out.add(DecryptedCardPayload(card.id, card.payload.toString(), maxOf(card.updatedAt, t), card.seq))
+        }
+        out
     }
 
     /** Stores every readable card in a vault again, after its key was unlocked or its encryption changed. */
-    suspend fun recodeVault(vaultId: String) = locked {
-        val records = store.listCards().filter { it.vault_id == vaultId }.map(::decode).filter { !it.sealed }.map(::encode)
+    suspend fun recodeVault(vaultId: String, key: ByteArray? = null) = locked {
+        val effectiveKey = key ?: keyring.key(vaultId)
+        val records = mutableListOf<CardRecord>()
+        for (r in store.listCards()) {
+            if (r.vault_id != vaultId) continue
+            val card = decodeWithKey(r, effectiveKey)
+            if (card.sealed) {
+                if (VaultCrypto.isEncrypted(r.payload) && !keyring.isEncrypted(vaultId)) throw Keyring.Locked()
+                continue
+            }
+            records.add(encode(card))
+        }
         if (records.isNotEmpty()) {
             store.putCards(records)
             mirrorPut(records)
+            for (r in records) {
+                if (VaultCrypto.isEncrypted(r.payload)) parsed.remove(r.id)
+            }
             onChange?.invoke()
         }
         store.deleteChanges(store.listChanges().filter { it.after.vault_id == vaultId || it.beforeVault == vaultId }.mapNotNull { it.n })
@@ -327,7 +358,7 @@ class Repository(
     suspend fun rewrite(id: String, change: (Card) -> Card) = locked {
         val c = read(id)?.takeIf { !it.sealed } ?: return@locked
         val next = change(c)
-        if (next != c) write(next.copy(updatedAt = now()))
+        if (next != c) write(next.copy(updatedAt = nextUpdatedAt(c.updatedAt)))
     }
 
     private fun decodeChange(e: ChangeEntry): Change {
@@ -351,7 +382,7 @@ class Repository(
             val change = decodeChange(entry)
             val canApply = if (undo) Changes.canUndo(change, current) else Changes.canRedo(change, current)
             if (!canApply) continue
-            val at = now()
+            val at = nextUpdatedAt(current.updatedAt)
             if (runCatching { write(Changes.revert(current, change, undo).copy(updatedAt = at)) }.isFailure) continue
             stamp = stamp ?: at
             store.putChange(if (undo) entry.copy(undoneAt = stamp) else entry.copy(undoneAt = null, redoneAt = stamp))
@@ -381,7 +412,7 @@ class Repository(
     suspend fun takeBack(change: Change): Boolean = locked {
         val current = read(change.cardId)?.takeIf { !it.sealed } ?: return@locked false
         if (!Changes.canUndo(change, current)) return@locked false
-        write(Changes.revert(current, change, true).copy(updatedAt = now()), action(), before = current)
+        write(Changes.revert(current, change, true).copy(updatedAt = nextUpdatedAt(current.updatedAt)), action(), before = current)
         true
     }
 
@@ -411,7 +442,7 @@ class Repository(
                 store.putCards(listOf(r))
                 mirrorPut(listOf(r))
             }
-            if (r.seq == 0L && decode(r).isBlank) continue
+            if (r.seq == 0L && !VaultCrypto.isEncrypted(r.payload) && decode(r).isBlank) continue
             out.add(r)
         }
         out
@@ -505,8 +536,8 @@ class Repository(
         }
     }
 
-    /** Removes a flushed vault op, preserving any newer edits merged while it was in flight. */
-    suspend fun finishVaultOp(sent: PendingVaultOp) = locked {
+    /** Removes a flushed vault op, preserving any newer edits merged while it was in flight and atomically overlaying `saved`. */
+    suspend fun finishVaultOp(sent: PendingVaultOp, saved: Vault? = null) = locked {
         val ops = readPendingOps()
         val next = mutableListOf<PendingVaultOp>()
         for (item in ops) {
@@ -540,6 +571,8 @@ class Repository(
                             clearChat = c.clearChat && !s.clearChat,
                             pinned_at = if (c.pinned_at != s.pinned_at) c.pinned_at else null,
                             clearPinnedAt = c.clearPinnedAt && !s.clearPinnedAt,
+                            archived_at = if (c.archived_at != s.archived_at) c.archived_at else null,
+                            clearArchivedAt = c.clearArchivedAt && !s.clearArchivedAt,
                         )
                         if (rem != VaultChanges()) next.add(PendingVaultOp("update", item.id, rem))
                     }
@@ -548,6 +581,17 @@ class Repository(
             }
         }
         writePendingOps(next)
+        if (saved != null) {
+            val existing = store.listVaults()
+            val known = existing.associateBy { it.id }
+            val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "write"
+            val relevantOps = next.filter { it.op == "ai_default" || it.id == saved.id }
+            val overlaid = VaultOps.overlay(listOf(saved), existing, relevantOps, defaultAi)
+            store.putVaults(overlaid)
+            keyring.setVaults(store.listVaults())
+            if (overlaid.any { !it.isWithheld && known[it.id]?.isWithheld != false }) store.setMeta(CURSOR_KEY, "0")
+            onChange?.invoke()
+        }
     }
 
     /** Drops any queued offline create/update ops for a space that was just deleted on the server. */
@@ -644,7 +688,7 @@ class Repository(
         val known = store.listVaults().associateBy { it.id }
         store.putVaults(vaults)
         keyring.setVaults(store.listVaults())
-        if (vaults.any { !it.isWithheld && known[it.id]?.isWithheld == true }) store.setMeta(CURSOR_KEY, "0")
+        if (vaults.any { !it.isWithheld && known[it.id]?.isWithheld != false }) store.setMeta(CURSOR_KEY, "0")
         onChange?.invoke()
     }
 

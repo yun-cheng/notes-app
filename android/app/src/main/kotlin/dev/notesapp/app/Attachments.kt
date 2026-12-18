@@ -74,6 +74,9 @@ object Attachments {
     const val MAX_FILE_BYTES = 25 * 1024 * 1024
     private const val MAX_ORIGINAL_BYTES = 200 * 1024 * 1024
     const val MAX_VIDEO_BYTES = 1024 * 1024 * 1024
+    /** Bounds single-buffer reads from ContentResolver streams to prevent uncaught OOM crashes. */
+    const val MAX_IN_MEMORY_IMAGE_BYTES = 100 * 1024 * 1024
+    const val MAX_IN_MEMORY_VIDEO_BYTES = 256 * 1024 * 1024
 
     private lateinit var folder: File
     private lateinit var cache: File
@@ -874,6 +877,8 @@ object Attachments {
     }
 }
 
+private data class ReadUriPayload(val name: String, val mime: String, val isRawPhoto: Boolean, val data: ByteArray)
+
 /** Photos, videos and files picked to add, read and kept for the vault they're going into. */
 class Pickers(val photos: () -> Unit, val files: () -> Unit, val addUris: (List<Uri>) -> Unit)
 
@@ -886,20 +891,38 @@ fun rememberAttachmentPickers(vaultId: String, add: (JsonElement) -> Unit): Pick
         model.scope.launch {
             val added = mutableListOf<JsonElement>()
             for (uri in uris) try {
-                val resolver = context.contentResolver
-                val name = resolver.query(uri, null, null, null, null)?.use { c ->
-                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (i >= 0 && c.moveToFirst()) c.getString(i) else null
-                } ?: "File"
-                val mime = resolveUriMime(context, uri, name)
-                // Too big is said before reading it all into memory.
-                val size = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null }
-                val isRawPhoto = RawPreview.isRawMimeOrName(mime, name)
-                val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
-                if (size != null && size > limit && !mime.startsWith("image/") && !isRawPhoto) {
-                    throw Attachments.AddError("$name is ${Attachments.size(size)}. ${if (mime.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(limit.toLong())}.")
+                val (name, mime, isRawPhoto, data) = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    val displayName = resolver.query(uri, null, null, null, null)?.use { c ->
+                        val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+                    } ?: "File"
+                    val resolvedMime = resolveUriMime(context, uri, displayName)
+                    // Too big is said before reading it all into memory.
+                    val size = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                        if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+                    }
+                    val rawPhoto = RawPreview.isRawMimeOrName(resolvedMime, displayName)
+                    val isVideo = resolvedMime.startsWith("video/")
+                    val isImage = (resolvedMime.startsWith("image/") && resolvedMime != "image/svg+xml") || rawPhoto
+                    val readCap = when {
+                        isVideo -> Attachments.MAX_IN_MEMORY_VIDEO_BYTES
+                        isImage -> Attachments.MAX_IN_MEMORY_IMAGE_BYTES
+                        else -> Attachments.MAX_FILE_BYTES
+                    }
+                    if (size != null && size > readCap) {
+                        val kind = when {
+                            isVideo -> "Videos"
+                            isImage -> "Photos"
+                            else -> "Files"
+                        }
+                        throw Attachments.AddError("$displayName is ${Attachments.size(size)}. $kind can be up to ${Attachments.size(readCap.toLong())}.")
+                    }
+                    val stream = resolver.openInputStream(uri) ?: throw Attachments.AddError("That file can't be read.")
+                    val bytes = stream.use { it.readBounded(readCap) }
+                        ?: throw Attachments.AddError("$displayName is too large to attach on this device (max ${Attachments.size(readCap.toLong())}).")
+                    ReadUriPayload(displayName, resolvedMime, rawPhoto, bytes)
                 }
-                val data = withContext(Dispatchers.IO) { resolver.openInputStream(uri)?.use { it.readBytes() } } ?: throw Attachments.AddError("That file can't be read.")
                 val node = when {
                     mime.startsWith("video/") -> Attachments.addVideo(data, name, mime, vaultId, model)
                     (mime.startsWith("image/") && mime != "image/svg+xml") || isRawPhoto -> Attachments.addPhoto(data, vaultId, model, fileName = name)
@@ -1020,19 +1043,23 @@ internal fun File.writeTextAtomic(text: String) {
     }
 }
 
-/** Reads at most `maxBytes` from this stream, returning `null` if the stream exceeds the cap. */
+/** Reads at most `maxBytes` from this stream, returning `null` if the stream exceeds the cap or exhausts heap memory. */
 internal fun java.io.InputStream.readBounded(maxBytes: Int): ByteArray? {
-    val out = ByteArrayOutputStream()
-    val buf = ByteArray(16 * 1024)
-    var total = 0
-    while (true) {
-        val n = read(buf)
-        if (n < 0) break
-        total += n
-        if (total > maxBytes) return null
-        out.write(buf, 0, n)
+    return try {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        out.toByteArray()
+    } catch (_: OutOfMemoryError) {
+        null
     }
-    return out.toByteArray()
 }
 
 /** Queries `DISPLAY_NAME` and `SIZE` for a content URI in a single cursor call. */

@@ -1,5 +1,23 @@
 import { photoIds, plainText } from './content';
+import {
+  buildSourceVelocityBaselines,
+  computeAdaptiveReadingPace,
+  decayedSourceStat,
+  DEFAULT_FEED_READING_BUDGET,
+  extractFeedKeywords,
+  feedSourceKey,
+  formatFeedSourceKeyLabel,
+  scoreKeywordAffinity,
+  scoreSemanticAffinity,
+  scoreSourceBandit,
+  scoreVelocityBoost,
+  updateLearnedKeywords,
+  updateSourceBandit,
+  type FeedReadingBudget,
+  type FeedSourceStat,
+} from './feedAdaptive';
 import { isFeedPlatform } from './feedParser';
+import { decodeEmbedding } from './photoVision';
 import { normalizePttSeriesKey } from './pttParser';
 import type { FeedPlatform, NoteCard, TodoCard } from './types';
 
@@ -48,14 +66,25 @@ export interface FeedTasteProfile {
   lang: string;
   /** Plain-English interest steering prompt (e.g. "More deep engineering & photography; less crypto hype"). */
   interestPrompt: string;
-  /** Explicit user overrides in [-3, +3] keyed by canonical lowercase label / normalized author / content kind. */
+  /** Explicit user overrides in [-3, +3] keyed by canonical lowercase label / normalized author / content kind / source key. */
   labelWeights: Record<string, number>;
   authorWeights: Record<string, number>;
   kindWeights: Record<string, number>;
-  /** Implicit learned weights in [-2, +2] updated from pins, saves, opens, and 👍/👎 feedback. */
+  sourceWeights?: Record<string, number>;
+  /** Implicit learned weights in [-2, +2] updated from pins, saves, opens, dwell, skips, and 👍/👎 feedback. */
   learnedLabels: Record<string, number>;
   learnedAuthors: Record<string, number>;
   learnedKinds: Record<string, number>;
+  /** Learned bilingual title/entity keywords in [-2, +2]. */
+  learnedKeywords?: Record<string, number>;
+  /** Per-source/board Beta-Bernoulli bandit stats (`ptt:soft_job`, `reddit:rust`, etc.). */
+  sourceStats?: Record<string, FeedSourceStat>;
+  /** L2-normalized Int8 BGE-M3 positive taste centroid (base64, ~1.36 KB). */
+  posVec?: string;
+  /** L2-normalized Int8 BGE-M3 negative taste centroid (base64, ~1.36 KB). */
+  negVec?: string;
+  /** Rolling 7-day EMA of daily feed posts read, adapting feed depth & exploration. */
+  readingBudget?: FeedReadingBudget;
   /** Share of exploratory / under-read clusters mixed into For You (`0`..`0.5`, default `0.15`). */
   serendipity: number;
   /** Opt-in hands-free background Gemma 4 enrichment when new feed posts arrive. */
@@ -76,7 +105,7 @@ export interface FeedTasteProfile {
 }
 
 export interface FeedTasteSuggestion {
-  bucket: 'labelWeights' | 'authorWeights' | 'kindWeights';
+  bucket: 'labelWeights' | 'authorWeights' | 'kindWeights' | 'sourceWeights';
   key: string;
   display: string;
   learned: number;
@@ -89,6 +118,8 @@ export type FeedFeedbackSignal =
   | 'vote_down'
   | 'vote_clear'
   | 'open'
+  | 'dwell'
+  | 'skip'
   | 'pin'
   | 'save_photo'
   | 'todo'
@@ -161,9 +192,15 @@ export const DEFAULT_FEED_TASTE_PROFILE: FeedTasteProfile = {
   labelWeights: {},
   authorWeights: {},
   kindWeights: {},
+  sourceWeights: {},
   learnedLabels: {},
   learnedAuthors: {},
   learnedKinds: {},
+  learnedKeywords: {},
+  sourceStats: {},
+  posVec: '',
+  negVec: '',
+  readingBudget: { ...DEFAULT_FEED_READING_BUDGET },
   serendipity: 0.15,
   autoDigest: false,
   morningBriefingHour: null,
@@ -389,8 +426,16 @@ export function compileInterestPromptTerms(prompt: string): CompiledPromptTerms 
   };
 }
 
+export interface ScoreFeedCardOptions {
+  velocityBaselines?: ReadonlyMap<string, number>;
+  cardVec?: Int8Array | null;
+  posVec?: Int8Array | null;
+  negVec?: Int8Array | null;
+}
+
 /**
- * Transparently scores a single feed card against the user's explicit + learned taste profile.
+ * Transparently scores a single feed card against the user's explicit + learned taste profile,
+ * board-normalized engagement velocity, Beta-Bernoulli source bandit, learned keywords, and BGE-M3 semantic centroids.
  * Returns the numeric score and the top contributing reasons ("Why am I seeing this?").
  */
 export function scoreFeedCard(
@@ -400,6 +445,7 @@ export function scoreFeedCard(
   vote: -1 | 0 | 1,
   now: number,
   compiledTerms?: CompiledPromptTerms,
+  adaptiveOpts?: ScoreFeedCardOptions,
 ): RankedFeedItem {
   const reasons: FeedRankReason[] = [];
   const quality = Math.max(1, Math.min(5, ai?.quality ?? 3));
@@ -522,6 +568,41 @@ export function scoreFeedCard(
     reasons.push({ text: 'Pinned', delta: 10 });
   }
 
+  // Board/source-normalized engagement velocity (time-decayed gravity relative to this source's baseline).
+  const vel = scoreVelocityBoost(card, adaptiveOpts?.velocityBaselines, now);
+  if (vel.delta !== 0) {
+    score += vel.delta;
+    if (vel.reason) reasons.push({ text: vel.reason, delta: vel.delta });
+  }
+
+  // Per-user Beta-Bernoulli board/source bandit + explicit source overrides.
+  const srcKey = feedSourceKey(card.feed);
+  if (srcKey) {
+    const bandit = scoreSourceBandit(srcKey, profile.sourceStats ?? {}, profile.sourceWeights ?? {}, now);
+    if (bandit.delta !== 0) {
+      score += bandit.delta;
+      if (bandit.reason) reasons.push({ text: bandit.reason, delta: bandit.delta });
+    }
+  }
+
+  // Per-user learned bilingual title/entity keywords.
+  if (profile.learnedKeywords && Object.keys(profile.learnedKeywords).length > 0) {
+    const kw = scoreKeywordAffinity(card.title, ai?.entities ?? [], ai?.labels ?? [], profile.learnedKeywords);
+    if (kw.delta !== 0) {
+      score += kw.delta;
+      if (kw.reason) reasons.push({ text: kw.reason, delta: kw.delta });
+    }
+  }
+
+  // Per-user BGE-M3 semantic centroid affinity.
+  if (adaptiveOpts?.cardVec && (adaptiveOpts.posVec || adaptiveOpts.negVec)) {
+    const sem = scoreSemanticAffinity(adaptiveOpts.cardVec, adaptiveOpts.posVec, adaptiveOpts.negVec);
+    if (sem.delta !== 0) {
+      score += sem.delta;
+      if (sem.reason) reasons.push({ text: sem.reason, delta: sem.delta });
+    }
+  }
+
   reasons.sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta) || a.text.localeCompare(b.text));
   return {
     card,
@@ -543,10 +624,18 @@ export function groupAndRankFeedCards(
   profile: FeedTasteProfile,
   votes: ReadonlyMap<string, -1 | 0 | 1>,
   now: number,
-  opts: { filterLabel?: string; highSignalOnly?: boolean; exploreMode?: boolean } = {},
+  opts: {
+    filterLabel?: string;
+    highSignalOnly?: boolean;
+    exploreMode?: boolean;
+    embeddingsByCard?: ReadonlyMap<string, Int8Array>;
+  } = {},
 ): FeedStoryCluster[] {
   const compiledTerms = compileInterestPromptTerms(profile.interestPrompt);
   const labelFilterKey = opts.filterLabel ? feedLabelKey(opts.filterLabel) : '';
+  const velocityBaselines = buildSourceVelocityBaselines(cards, now);
+  const posVec = opts.exploreMode ? null : decodeEmbedding(profile.posVec);
+  const negVec = decodeEmbedding(profile.negVec);
   // In Explore mode, score against a neutral taste profile (keeping only negative overrides) so already-boosted topics don't drown out fresh perspectives.
   const scoringProfile: FeedTasteProfile = opts.exploreMode
     ? {
@@ -554,6 +643,7 @@ export function groupAndRankFeedCards(
         labelWeights: Object.fromEntries(Object.entries(profile.labelWeights).filter(([, v]) => v < 0)),
         authorWeights: Object.fromEntries(Object.entries(profile.authorWeights).filter(([, v]) => v < 0)),
         kindWeights: Object.fromEntries(Object.entries(profile.kindWeights).filter(([, v]) => v < 0)),
+        sourceWeights: Object.fromEntries(Object.entries(profile.sourceWeights ?? {}).filter(([, v]) => v < 0)),
       }
     : profile;
   const scoringTerms = opts.exploreMode ? { positive: [], negative: compiledTerms.negative } : compiledTerms;
@@ -573,6 +663,8 @@ export function groupAndRankFeedCards(
       if (ai && (ai.quality < 3 || ai.kind === 'promo')) continue;
       const authorKey = feedAuthorKey(card.feed.author || card.feed.source);
       if (authorKey && ((profile.authorWeights[authorKey] ?? 0) < 0 || (profile.learnedAuthors[authorKey] ?? 0) < -0.2)) continue;
+      const srcKey = feedSourceKey(card.feed);
+      if (srcKey && (profile.sourceWeights?.[srcKey] ?? 0) < 0) continue;
       if (ai?.kind && (profile.kindWeights[ai.kind] ?? 0) < 0) continue;
       if (
         ai?.labels.some((l) => {
@@ -587,7 +679,12 @@ export function groupAndRankFeedCards(
         if (compiledTerms.negative.some((t) => matchesTerm(hay, t))) continue;
       }
     }
-    const baseItem = scoreFeedCard(card, ai, scoringProfile, opts.exploreMode ? 0 : vote, now, scoringTerms);
+    const baseItem = scoreFeedCard(card, ai, scoringProfile, opts.exploreMode ? 0 : vote, now, scoringTerms, {
+      velocityBaselines,
+      cardVec: opts.embeddingsByCard?.get(card.id) ?? null,
+      posVec,
+      negVec,
+    });
     if (opts.exploreMode) {
       const authorKey = feedAuthorKey(card.feed.author || card.feed.source);
       const alreadyBoostedLabel = ai?.labels.some((l) => (profile.labelWeights[feedLabelKey(l)] ?? 0) > 0) ?? false;
@@ -715,7 +812,12 @@ export function groupAndRankFeedCards(
   }
 
   // Mix exploratory serendipity items (high-quality, neutral-label, non-promo stories from outside top boosted topics).
-  const serendipity = clampSerendipity(profile.serendipity);
+  const pace = profile.readingBudget ? computeAdaptiveReadingPace(profile.readingBudget) : null;
+  const rawSerendipity =
+    profile.serendipity === DEFAULT_FEED_TASTE_PROFILE.serendipity && pace && pace.dailyReads > 0
+      ? pace.recommendedSerendipity
+      : profile.serendipity;
+  const serendipity = clampSerendipity(rawSerendipity);
   if (serendipity > 0 && clusters.length >= 6 && !labelFilterKey) {
     const targetExplore = Math.max(1, Math.min(4, Math.floor(clusters.length * serendipity)));
     const mainCount = Math.min(clusters.length, Math.max(4, Math.floor(clusters.length * (1 - serendipity))));
@@ -726,6 +828,8 @@ export function groupAndRankFeedCards(
       if (ai && (ai.quality < 3 || ai.kind === 'promo')) return false;
       const authorKey = feedAuthorKey(c.primary.card.feed?.author || c.primary.card.feed?.source);
       if (authorKey && (profile.authorWeights[authorKey] ?? 0) < 0) return false;
+      const srcKey = feedSourceKey(c.primary.card.feed);
+      if (srcKey && (profile.sourceWeights?.[srcKey] ?? 0) < 0) return false;
       if (ai?.kind && (profile.kindWeights[ai.kind] ?? 0) < 0) return false;
       // Only pick stories outside already-boosted or explicitly downweighted labels.
       const hasExplicitLabelWeight = c.labels.some((l) => (profile.labelWeights[feedLabelKey(l)] ?? 0) !== 0);
@@ -854,21 +958,23 @@ const SIGNAL_DELTA: Record<FeedFeedbackSignal, number> = {
   save_photo: 0.3,
   todo: 0.35,
   remind: 0.25,
+  dwell: 0.22,
   open: 0.15,
+  skip: -0.08,
   dismiss: -0.35,
 };
 
 /**
- * Applies a numeric taste delta directly to learned label, author, and kind weights.
+ * Applies a numeric taste delta directly to learned label, author, kind, keyword, and source-bandit weights.
  * Supports net vote transitions (`voteWeight(next) - voteWeight(prev)`) with optional decay skip for undo.
  */
 export function applyTasteDelta(
   profile: FeedTasteProfile,
-  ai: Pick<FeedCardAi, 'labels' | 'kind'> | null | undefined,
+  ai: Pick<FeedCardAi, 'labels' | 'kind'> & { entities?: readonly string[] } | null | undefined,
   authorOrSource: string | undefined | null,
   delta: number,
   now: number,
-  opts: { skipDecay?: boolean } = {},
+  opts: { skipDecay?: boolean; sourceKey?: string; title?: string } = {},
 ): FeedTasteProfile {
   if (!Number.isFinite(delta) || Math.abs(delta) < 0.001) return profile;
 
@@ -893,12 +999,21 @@ export function applyTasteDelta(
   const labelKeys = [...new Set((ai?.labels ?? []).map(feedLabelKey).filter(Boolean))];
   const authorKey = feedAuthorKey(authorOrSource);
   const kindKeys = ai?.kind ? [ai.kind] : [];
+  const extractedKeywords = extractFeedKeywords(opts.title, ai?.entities ?? [], ai?.labels ?? []);
+  const nextSourceStats = opts.sourceKey
+    ? updateSourceBandit(profile.sourceStats ?? {}, opts.sourceKey, delta, now, { reverse: opts.skipDecay })
+    : (profile.sourceStats ?? {});
+  const nextLearnedKeywords = extractedKeywords.length
+    ? updateLearnedKeywords(profile.learnedKeywords ?? {}, extractedKeywords, delta, { skipDecay: opts.skipDecay })
+    : (profile.learnedKeywords ?? {});
 
   return {
     ...profile,
     learnedLabels: nudge(profile.learnedLabels, labelKeys, 1),
     learnedAuthors: nudge(profile.learnedAuthors, authorKey ? [authorKey] : [], 0.9),
     learnedKinds: nudge(profile.learnedKinds, kindKeys, 0.5),
+    learnedKeywords: nextLearnedKeywords,
+    sourceStats: nextSourceStats,
     updatedAt: now,
   };
 }
@@ -906,13 +1021,14 @@ export function applyTasteDelta(
 /** Pure taste update for a single signal (for vote reversals, prefer `applyTasteDelta` with net vote delta). */
 export function applyTasteSignal(
   profile: FeedTasteProfile,
-  ai: Pick<FeedCardAi, 'labels' | 'kind'> | null | undefined,
+  ai: Pick<FeedCardAi, 'labels' | 'kind'> & { entities?: readonly string[] } | null | undefined,
   authorOrSource: string | undefined | null,
   signal: FeedFeedbackSignal,
   now: number,
+  opts: { sourceKey?: string; title?: string } = {},
 ): FeedTasteProfile {
   const delta = SIGNAL_DELTA[signal] ?? 0;
-  return applyTasteDelta(profile, ai, authorOrSource, delta, now);
+  return applyTasteDelta(profile, ai, authorOrSource, delta, now, opts);
 }
 
 /**
@@ -971,6 +1087,25 @@ export function computeTasteCheckInSuggestions(
       learned: rawVal,
       suggestedWeight: positive ? 2 : -2,
       reason: positive ? `You've consistently engaged with ${display}` : `You've been dialing down ${display}`,
+    });
+  }
+
+  for (const [srcKey, stat] of Object.entries(profile.sourceStats ?? {})) {
+    if (!srcKey || (profile.sourceWeights?.[srcKey] ?? 0) !== 0) continue;
+    const { a, b } = decayedSourceStat(stat, now);
+    if (a + b < 7) continue;
+    const mean = a / (a + b);
+    if (mean < 0.72 && mean > 0.28) continue;
+    const positive = mean >= 0.72;
+    const display = formatFeedSourceKeyLabel(srcKey);
+    const learned = Math.round((mean - 0.5) * 4 * 100) / 100;
+    out.push({
+      bucket: 'sourceWeights',
+      key: srcKey,
+      display,
+      learned,
+      suggestedWeight: positive ? 2 : -2,
+      reason: positive ? `You frequently read ${display}` : `You usually skip ${display}`,
     });
   }
 

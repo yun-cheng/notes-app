@@ -204,9 +204,10 @@ test('privacy & lock boundaries: locked, disguised, and hidden spaces across Not
     // 3. Reload into Settings -> Notifications (so all PIN spaces start locked) and verify Disguise cover name only,
     //    and verify the locked hidden shared space is completely omitted from both Notifications and the sidebar.
     await page.goto('/settings/notifications');
-    await expect(page.getByText(coverPinName)).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('main').getByText(coverPinName)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('main')).not.toContainText(realPinName);
     await expect(page.getByRole('main')).not.toContainText(hiddenPinName);
+    await expect(page.locator('aside')).not.toContainText(realPinName);
     await expect(page.locator('aside')).not.toContainText(hiddenPinName);
 
     // 4. Verify AiActivityFeed hides locked space setting diffs/Undo and masks the card's disguised space name.

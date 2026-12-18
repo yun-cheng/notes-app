@@ -102,7 +102,7 @@ Open **http://localhost:5191/demo** (or **http://localhost:5191/demo/sam** for t
 | [docs/chat.md](docs/chat.md) | Chat & collaboration roadmap (Telegram, Discord, Slack, Signal, WhatsApp, Line) |
 | [docs/journaling.md](docs/journaling.md) | Personal journaling & Day One–inspired roadmap (On This Day, streaks, prompts, backdating, weather, PDF book) |
 | [docs/calls-and-meetings.md](docs/calls-and-meetings.md) | Voice/video call and meeting roadmap (Discord Voice, Google Meet, Zoom, Loom, Granola) |
-| [docs/feeds.md](docs/feeds.md) | Feed-Linked Spaces (RSS/RSSHub pull, Push bridges) and Feedly-inspired reader roadmap |
+| [docs/feeds.md](docs/feeds.md) | Feed-Linked Spaces (RSS/RSSHub/PTT pull, Push bridges), AI Personal Newsroom, Full-Article Reader, auto-archived media, and fast triage |
 | [docs/photo-ai.md](docs/photo-ai.md) | Cross-platform specification for Photo AI search (vision/OCR/embeddings) and on-device People clustering |
 | [PARITY.md](PARITY.md) | Behavior-by-behavior feature parity across Web, macOS, iOS, and Android |
 | [PLAN.md](PLAN.md) | Product decisions, milestones, and living engineering changelog |

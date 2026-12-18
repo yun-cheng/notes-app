@@ -264,6 +264,37 @@ export function hasVisualFeedMedia(card: NoteCard | TodoCard, ai?: FeedCardAi): 
   return ai?.kind === 'visual';
 }
 
+const CJK_CHAR_RE = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g;
+const WORD_RE = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
+const MD_FENCE_RE = /^(?:```|~~~)[^\n]*$/gm;
+const MD_LINK_RE = /!?\[([^\]]*)\]\([^)]*\)/g;
+const BARE_URL_RE = /https?:\/\/\S+/gi;
+
+/**
+ * Estimates reading time in whole minutes for mixed prose (~220 wpm words, ~400 chars/min CJK).
+ * Strips Markdown link targets, bare URLs, and code fences so links don't inflate reading time.
+ * Returns `0` for very short micro-posts (< 40 equivalent words) so short tweets stay uncluttered.
+ */
+export function estimateReadingMinutes(text: string): number {
+  const cleaned = text
+    .replace(MD_FENCE_RE, ' ')
+    .replace(MD_LINK_RE, '$1')
+    .replace(BARE_URL_RE, ' ')
+    .trim();
+  if (!cleaned) return 0;
+  const cjkCount = cleaned.match(CJK_CHAR_RE)?.length ?? 0;
+  const withoutCjk = cjkCount > 0 ? cleaned.replace(CJK_CHAR_RE, ' ') : cleaned;
+  const wordCount = withoutCjk.match(WORD_RE)?.length ?? 0;
+  const equivalentWords = wordCount + cjkCount * 0.55;
+  if (equivalentWords < 40) return 0;
+  return Math.max(1, Math.round(equivalentWords / 220));
+}
+
+/** Formats an estimated reading time (`0` -> `''`, `3` -> `'3 min read'`). */
+export function formatReadingTime(minutes: number): string {
+  return Number.isFinite(minutes) && minutes >= 1 ? `${Math.round(minutes)} min read` : '';
+}
+
 const MAX_WEIGHT_ENTRIES = 80;
 const HALF_LIFE_MS = 36 * 3_600_000; // 36-hour freshness half-life
 const CLUSTER_WINDOW_MS = 7 * 86_400_000;

@@ -28,8 +28,7 @@ import { formatReminderBadge, formatReminderTime } from '../domain/entryReminder
 import { feedMuteReason } from '../domain/chatSettings';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
 import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
-import { SyncAuthExpired, SyncOffline } from '../sync/engine';
-import { fetchWebPicture } from '../sync/http';
+import { archiveFeedImagesToDrive, safeFeedImageUrls } from './feedMediaArchive';
 import { useKeptHere } from './useKeptHere';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
@@ -183,7 +182,6 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
 }
 
 const SAFE_HTTP_URL = /^https?:\/\//i;
-const SAFE_HTTPS_URL = /^https:\/\//i;
 
 /** Set around a peeked muted feed post so its header can offer a quick Hide button to collapse it back. */
 const FeedRemuteContext = createContext<(() => void) | null>(null);
@@ -247,14 +245,11 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
       mountedRef.current = false;
     };
   }, []);
-  const rawImages = card.feed?.images;
-  const images = useMemo(
-    () => (rawImages ? rawImages.filter((src) => typeof src === 'string' && SAFE_HTTPS_URL.test(src)) : []),
-    [rawImages],
-  );
+  const images = useMemo(() => safeFeedImageUrls(card), [card.feed?.images]);
   const imagesKey = `${card.id}:${images.join('\n')}`;
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
+  const savingRef = useRef(false);
   useEffect(() => {
     setBroken(new Set());
   }, [imagesKey]);
@@ -265,80 +260,46 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
   const canSave = may(card).edit && !card.deleted && visible.length > 0;
 
   const saveToDrive = async () => {
-    if (saving || !canSave || !card.feed) return;
+    if (savingRef.current || saving || !canSave || !card.feed) return;
+    savingRef.current = true;
     setSaving({ done: 0, total: visible.length });
-    const savedNodes: JSONNode[] = [];
-    const savedPhotoIds: string[] = [];
-    const savedUrls = new Set<string>();
-    let failed = 0;
-    let fatalMsg: string | null = null;
-
     try {
-      for (let i = 0; i < visible.length; i++) {
-        const src = visible[i];
-        try {
-          const blob = await fetchWebPicture(src);
-          const { node } = await photos.addBlock('photo', blob, card.vaultId);
-          savedNodes.push(node);
-          if (typeof node.attrs?.id === 'string') savedPhotoIds.push(node.attrs.id);
-          savedUrls.add(src);
-        } catch (err) {
-          if (err instanceof SyncOffline) {
-            fatalMsg = 'You are offline — connect to the internet to download preview photos.';
-            break;
-          }
-          if (err instanceof SyncAuthExpired) {
-            fatalMsg = 'Your session expired — sign in again to save photos.';
-            break;
-          }
-          failed++;
-        }
-        if (mountedRef.current) setSaving({ done: i + 1, total: visible.length });
+      const res = await archiveFeedImagesToDrive(
+        card,
+        { photos, repo },
+        {
+          skipUrls: broken,
+          onProgress: (done, total) => {
+            if (mountedRef.current) setSaving({ done, total });
+          },
+        },
+      );
+      if (res.deleted) {
+        toast('Entry was deleted before photos could be saved.');
+        return;
       }
-
-      if (savedNodes.length > 0) {
-        // Read the latest stored card inside the repo queue so concurrent edits are never overwritten.
-        const updated = await repo.patchWith(card.id, (latest) => {
-          if (latest.type !== 'note' && latest.type !== 'todo') return null;
-          const existingBlocks = (latest.content.content ?? []).filter(
-            (b) => !(b.type === 'paragraph' && (!b.content || b.content.length === 0)),
-          );
-          const nextContent: JSONNode = {
-            type: 'doc',
-            content: [...savedNodes, ...(existingBlocks.length ? existingBlocks : [{ type: 'paragraph' }])],
-          };
-          const latestImages = latest.feed?.images ?? [];
-          const remainingImages = latestImages.filter((u) => !savedUrls.has(u));
-          if (!latest.feed) return { content: nextContent };
-          const { images: _drop, ...feedRest } = latest.feed;
-          const nextFeed = remainingImages.length ? { ...feedRest, images: remainingImages } : feedRest;
-          return { content: nextContent, feed: nextFeed };
-        });
-
-        if (!updated) {
-          await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
-          toast('Entry was deleted before photos could be saved.');
-          return;
-        }
-
-        await photos.upload().catch(() => undefined);
-        const these = savedNodes.length === 1 ? 'This photo stays' : 'These photos stay';
+      if (res.vaultChanged) {
+        toast('Entry was moved to another space before photos finished saving.');
+        return;
+      }
+      if (res.saved > 0) {
+        const these = res.saved === 1 ? 'This photo stays' : 'These photos stay';
         if (!keptHere(these, card.vaultId)) {
           toast(
-            fatalMsg
-              ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} before stopping: ${fatalMsg}`
-              : failed > 0
-                ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive (${failed} expired/unavailable)`
-                : `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive`,
+            res.fatalMsg
+              ? `Saved ${res.saved} ${res.saved === 1 ? 'photo' : 'photos'} before stopping: ${res.fatalMsg}`
+              : res.failed > 0
+                ? `Saved ${res.saved} ${res.saved === 1 ? 'photo' : 'photos'} to Drive (${res.failed} expired/unavailable)`
+                : `Saved ${res.saved} ${res.saved === 1 ? 'photo' : 'photos'} to Drive`,
           );
         }
       } else {
-        toast(fatalMsg ?? 'Could not download preview photos (links may have expired)');
+        toast(res.fatalMsg ?? 'Could not download preview photos (links may have expired)');
       }
     } catch (err) {
-      await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
       toast(err instanceof Error ? err.message : 'Could not save preview photos.');
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) setSaving(null);
     }
   };

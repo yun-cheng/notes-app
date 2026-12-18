@@ -13,6 +13,8 @@ import { useCanRestore, usePermissions } from './viewOnly';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useSaveEntries, type SaveOptions } from './useSaveEntry';
+import { canWriteIn } from '../domain/access';
+import { archiveFeedImagesToDrive, runBounded, safeFeedImageUrls } from './feedMediaArchive';
 import { askToDeleteInTelegram, cancelDeleteInTelegram, canDeleteInTelegram } from '../telegram/deleting';
 import { telegramOn } from '../telegram/status';
 
@@ -65,7 +67,7 @@ const live = (c: Card | undefined): c is NoteCard | TodoCard => copyable(c) && !
 /** Copy, cut, trash, restore, archive and paste for journal entries, each with a toast and, where it changes something, an undo. */
 export function useEntryActions() {
   // The cards as they are when acting: drawing nothing, it needn't redraw each time they change (every bubble has it).
-  const { repo, latest, accountId } = useServices();
+  const { repo, photos, latest, accountId } = useServices();
   const may = usePermissions();
   const canRestore = useCanRestore();
   const toast = useToast();
@@ -177,15 +179,25 @@ export function useEntryActions() {
    * said as "Moved to Family"; several with their count, and how many couldn't be moved.
    */
   const move = async (ids: string[], vaultId: string) => {
-    const cards = ids.map((id) => latest().index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
+    const { vaults, locked, index } = latest();
+    const dest = vaults.find((v) => v.id === vaultId);
+    if (!dest || !canWriteIn(dest, locked)) return;
+    const cards = ids.map((id) => index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
     const allowed = cards.filter((c) => may(c).manage);
     const moving = allowed.filter((c) => c.vaultId !== vaultId);
     if (!moving.length) return;
     const skipped = cards.length - allowed.length;
     const action = repo.action();
     await Promise.all(moving.map((c) => repo.moveToVault(c.id, vaultId)));
-    const name = latest().vaults.find((v) => v.id === vaultId)?.name ?? 'another space';
+    const name = dest.name || 'another space';
     said(`Moved ${ids.length === 1 ? '' : `${entries(moving.length)} `}to ${name}${skipped ? `; ${entries(skipped)} couldn't be moved` : ''}`, action);
+    // Automatically archive expiring external CDN preview photos into the destination space so promoted feed posts never break.
+    const toArchive = moving.filter((c): c is NoteCard | TodoCard => c.type !== 'tag' && safeFeedImageUrls(c).length > 0);
+    if (toArchive.length) {
+      void runBounded(toArchive, async (c) => {
+        await archiveFeedImagesToDrive(c, { photos, repo }, { targetVaultId: vaultId, auto: true });
+      });
+    }
   };
 
   /** Brings entries, or tags, back from the Trash, where this account may, as one action with an undo. */
@@ -253,6 +265,15 @@ export function useEntryActions() {
     const action = repo.action();
     await Promise.all(steps.map((s) => repo.update(s.id, s.patch)));
     said(`${on ? 'Pinned' : 'Unpinned'} ${entries(steps.length)}`, action);
+    if (on) {
+      const newlyPinnedIds = new Set(steps.map((s) => s.id));
+      const toArchive = pinnable.filter((c) => newlyPinnedIds.has(c.id) && may(c).edit && safeFeedImageUrls(c).length > 0);
+      if (toArchive.length) {
+        void runBounded(toArchive, async (c) => {
+          await archiveFeedImagesToDrive(c, { photos, repo }, { auto: true });
+        });
+      }
+    }
   };
 
   return { copy, copyCards, cut, trash, restore, archive, move, paste, retype, pin };

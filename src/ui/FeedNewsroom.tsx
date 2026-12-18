@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { feedMuteReason } from '../domain/chatSettings';
-import { plainText } from '../domain/content';
+import { displayTitle, plainText } from '../domain/content';
+import { canRemindEveryone as vaultAllowsRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import {
   computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
+  estimateReadingMinutes,
   FEED_CONTENT_KINDS,
   FEED_KIND_LABELS,
   feedAuthorKey,
   feedLabelKey,
+  formatReadingTime,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
   type FeedBriefing,
@@ -24,26 +27,39 @@ import {
   type RankedFeedItem,
 } from '../domain/feedDigest';
 import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
+import { fromMarkdown } from '../domain/markdownIn';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { extractPttTitleTag } from '../domain/pttParser';
-import type { NoteCard, TodoCard } from '../domain/types';
+import type { JSONNode, NoteCard, TodoCard, Vault } from '../domain/types';
+import { canWriteIn } from '../domain/access';
 import { useCardsSelect, useServices } from '../state/CardsContext';
+import { setEntryReminder } from '../state/entryReminders';
 import {
   askMyFeed,
+  clipWebUrl,
   enrichFeedDigest,
   fetchFeedBriefing,
   fetchFeedDigestState,
+  reportVaultRead,
   saveFeedTasteProfile,
   sendFeedFeedback,
+  type ClippedArticleResponse,
 } from '../sync/http';
 import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
+import { FeedArticleReader } from './FeedArticleReader';
+import { archiveFeedImagesToDrive, safeFeedImageUrls } from './feedMediaArchive';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
+import { ReminderDialog } from './ReminderPicker';
 import { useToast } from './Toast';
 import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
+import { usePopover } from './usePopover';
+import { useUndo } from './useUndo';
+import { isEditableElement } from './useVisualViewport';
+import { markVaultSeen, useVaultSeen } from './vaultSeen';
 import { usePermissions, useViewOnly } from './viewOnly';
 
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
@@ -80,6 +96,15 @@ const WINDOW_MS: Record<FeedBriefingWindow, number> = {
 };
 
 const SAFE_HTTP_URL = /^https?:\/\//i;
+const safeHttpUrl = (url?: string): string | undefined => (url && SAFE_HTTP_URL.test(url) ? url : undefined);
+const INTERACTIVE_ENTER_SELECTOR =
+  'button, a[href], summary, input, textarea, select, [role="button"], [role="tab"], [role="menuitem"], [contenteditable="true"]';
+
+const MARK_READ_OPTIONS: readonly { olderThanMs: number | null; label: string; toast: string }[] = [
+  { olderThanMs: null, label: 'Mark all as read', toast: 'Marked all feed posts as read' },
+  { olderThanMs: 86_400_000, label: 'Mark older than 24h as read', toast: 'Marked posts older than 24h as read' },
+  { olderThanMs: 7 * 86_400_000, label: 'Mark older than 7 days as read', toast: 'Marked posts older than 7 days as read' },
+];
 
 function formatAge(at: number, now: number): string {
   const diff = Math.max(0, now - at);
@@ -166,13 +191,19 @@ export default function FeedNewsroom({
   searchWords = '',
   chronologicalView,
 }: FeedNewsroomProps) {
-  const { repo } = useServices();
+  const { repo, photos, accountId } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
+  const locked = useCardsSelect((v) => v.locked);
+  const seen = useVaultSeen(accountId);
   const may = usePermissions();
   const viewOnly = useViewOnly();
   const navigate = useNavigate();
   const location = useLocation();
   const toast = useToast();
+  const { said } = useUndo();
+  const markReadPopover = usePopover();
+  const { close: closeMarkRead } = markReadPopover;
+  const clippingRef = useRef<Set<string>>(new Set());
 
   const mountedRef = useRef(true);
   const stateReqRef = useRef(0);
@@ -221,11 +252,26 @@ export default function FeedNewsroom({
   const [savingTaste, setSavingTaste] = useState(false);
   const [savingCheckIn, setSavingCheckIn] = useState(false);
 
-  // Card expansion & muffled peek state
+  // Card expansion, reader, triage & muffled peek state
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
   const [expandedPttComments, setExpandedPttComments] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
+  const [clippedArticles, setClippedArticles] = useState<Map<string, ClippedArticleResponse>>(() => new Map());
+  const [openReaders, setOpenReaders] = useState<Set<string>>(() => new Set());
+  const [clippingIds, setClippingIds] = useState<Set<string>>(() => new Set());
+  const [savingArticleIds, setSavingArticleIds] = useState<Set<string>>(() => new Set());
+  const [savedArticleUpdatedAt, setSavedArticleUpdatedAt] = useState<Map<string, number>>(() => new Map());
+  const [promoteCardId, setPromoteCardId] = useState<string | null>(null);
+  const [remindCard, setRemindCard] = useState<(NoteCard | TodoCard) | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [focusedCardId, setFocusedCardId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPromoteCardId(null);
+    setFocusedCardId(null);
+    closeMarkRead();
+  }, [mode, vaultId, closeMarkRead]);
 
   // Briefing & Trends state (honors `?window=24h` deep-links from Morning Briefing Web Push notifications).
   const [briefingWindow, setBriefingWindow] = useState<FeedBriefingWindow>(() => parseBriefingWindowParam(location.search) ?? '7d');
@@ -257,6 +303,24 @@ export default function FeedNewsroom({
     return map;
   }, [cards]);
 
+  const plainTextByCard = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of cards) map.set(c.id, plainText(c.content));
+    return map;
+  }, [cards]);
+
+  const cardReadMinutes = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [id, body] of plainTextByCard) map.set(id, estimateReadingMinutes(body));
+    return map;
+  }, [plainTextByCard]);
+
+  const clippedReadMinutes = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [id, art] of clippedArticles) map.set(id, estimateReadingMinutes(art.markdown));
+    return map;
+  }, [clippedArticles]);
+
   // Respect per-Space Tapestry soft-mute mufflers across every Newsroom mode.
   const muteReasonByCard = useMemo(() => {
     const map = new Map<string, string>();
@@ -264,11 +328,11 @@ export default function FeedNewsroom({
       if (!c.feed) continue;
       const settings = vaultById.get(c.vaultId)?.chat?.feed;
       if (!settings?.mutedKeywords?.length && !settings?.mutedAuthors?.length) continue;
-      const reason = feedMuteReason(c.feed, `${c.title} ${plainText(c.content)}`, settings);
+      const reason = feedMuteReason(c.feed, `${c.title} ${plainTextByCard.get(c.id) ?? ''}`, settings);
       if (reason) map.set(c.id, reason);
     }
     return map;
-  }, [cards, vaultById]);
+  }, [cards, vaultById, plainTextByCard]);
 
   const unmutedCards = useMemo(() => cards.filter((c) => !muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
   const mutedCards = useMemo(() => cards.filter((c) => muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
@@ -703,11 +767,217 @@ export default function FeedNewsroom({
     const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
     try {
       await repo.update(card.id, { pinnedAt: pinned ? null : Date.now() });
-      if (!pinned) void handleSignal(card, 'pin');
+      if (!pinned) {
+        void handleSignal(card, 'pin');
+        const hasExternalImages = may(card).edit && safeFeedImageUrls(card).length > 0;
+        if (hasExternalImages) {
+          toast('Pinned · archiving preview photos to Drive…');
+          void archiveFeedImagesToDrive(card, { photos, repo }, { auto: true })
+            .then((res) => {
+              if (!mountedRef.current) return;
+              if (res.saved > 0) {
+                toast(`Archived ${res.saved} ${res.saved === 1 ? 'photo' : 'photos'} to Drive for pinned post`);
+              } else if (res.fatalMsg) {
+                toast(`Pinned, but photo archive paused: ${res.fatalMsg}`);
+              } else if (res.failed > 0) {
+                toast('Pinned, but preview photos could not be archived (links may have expired)');
+              }
+            })
+            .catch(() => {
+              if (mountedRef.current) toast('Pinned, but preview photos could not be archived.');
+            });
+          return;
+        }
+      }
       toast(pinned ? 'Unpinned' : 'Pinned (kept forever & boosted in algo)');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Could not update pin.');
     }
+  };
+
+  const handleToggleArticle = async (card: NoteCard | TodoCard) => {
+    const safeUrl = safeHttpUrl(card.feed?.url);
+    if (!safeUrl) return;
+    if (openReaders.has(card.id)) {
+      toggleSet(setOpenReaders, card.id);
+      return;
+    }
+    if (clippedArticles.has(card.id)) {
+      setOpenReaders((cur) => new Set(cur).add(card.id));
+      return;
+    }
+    if (clippingRef.current.has(card.id) || clippingIds.has(card.id)) return;
+    clippingRef.current.add(card.id);
+    setClippingIds((cur) => new Set(cur).add(card.id));
+    try {
+      const clipped = await clipWebUrl(safeUrl);
+      if (!mountedRef.current) return;
+      setClippedArticles((cur) => {
+        const next = new Map(cur);
+        next.set(card.id, clipped);
+        return next;
+      });
+      setOpenReaders((cur) => new Set(cur).add(card.id));
+      void handleSignal(card, 'open');
+    } catch (err) {
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'Could not load full article for that link.');
+      }
+    } finally {
+      clippingRef.current.delete(card.id);
+      if (mountedRef.current) {
+        setClippingIds((cur) => {
+          const next = new Set(cur);
+          next.delete(card.id);
+          return next;
+        });
+      }
+    }
+  };
+
+  const handleSaveArticleToNote = async (card: NoteCard | TodoCard, article: ClippedArticleResponse) => {
+    if (viewOnly || !may(card).edit || savingArticleIds.has(card.id)) return;
+    setSavingArticleIds((cur) => new Set(cur).add(card.id));
+    try {
+      const parsed = fromMarkdown(article.markdown);
+      if (!article.markdown.trim() || !plainText(parsed).trim()) {
+        toast('Nothing readable to save from that article.');
+        return;
+      }
+      const articleBlocks = parsed.content ?? [];
+      // Archive expiring CDN photos first so `keptBlocks` preserves them and `patchWith` stays the latest write for Undo.
+      if (safeFeedImageUrls(card).length > 0) {
+        await archiveFeedImagesToDrive(card, { photos, repo }, { auto: true }).catch(() => undefined);
+      }
+      const action = repo.action();
+      const updated = await repo.patchWith(card.id, (latest) => {
+        if (latest.type !== 'note' && latest.type !== 'todo') return null;
+        // Preserve any Drive-archived photo/file blocks and checklist tasks already on the entry at the top.
+        const keptBlocks = (latest.content.content ?? []).filter(
+          (b) => b.type === 'photo' || b.type === 'file' || b.type === 'taskList',
+        );
+        const nextContent: JSONNode = {
+          type: 'doc',
+          content: [...keptBlocks, ...articleBlocks],
+        };
+        const nextTitle = !latest.title.trim() && article.title ? article.title.slice(0, 200) : latest.title;
+        return { title: nextTitle, content: nextContent };
+      });
+      if (!updated) {
+        toast('Entry was deleted before the article could be saved.');
+        return;
+      }
+      if (mountedRef.current) {
+        setSavedArticleUpdatedAt((cur) => {
+          const next = new Map(cur);
+          next.set(card.id, updated.updatedAt);
+          return next;
+        });
+      }
+      said('Full article saved to note (searchable & offline-ready)', action);
+    } catch (err) {
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save full article.');
+    } finally {
+      if (mountedRef.current) {
+        setSavingArticleIds((cur) => {
+          const next = new Set(cur);
+          next.delete(card.id);
+          return next;
+        });
+      }
+    }
+  };
+
+  const writableSpaces = useMemo(() => vaults.filter((v) => canWriteIn(v, locked)), [vaults, locked]);
+
+  const handlePromoteCard = async (card: NoteCard | TodoCard, dest: Vault) => {
+    setPromoteCardId(null);
+    if (viewOnly || !may(card).manage || card.archived || card.template || card.vaultId === dest.id || !canWriteIn(dest, locked)) return;
+    try {
+      const action = repo.action();
+      await repo.moveToVault(card.id, dest.id);
+      void handleSignal(card, 'save_photo');
+      const hasExternalImages = safeFeedImageUrls(card).length > 0;
+      if (hasExternalImages) {
+        said(`Saved to ${dest.name} · archiving preview photos…`, action);
+        void archiveFeedImagesToDrive(card, { photos, repo }, { targetVaultId: dest.id, auto: true })
+          .then((res) => {
+            if (!mountedRef.current) return;
+            if (res.saved > 0) {
+              toast(`Archived ${res.saved} ${res.saved === 1 ? 'photo' : 'photos'} into ${dest.name}`);
+            } else if (res.fatalMsg) {
+              toast(`Saved to ${dest.name}, but photo archive paused: ${res.fatalMsg}`);
+            } else if (res.failed > 0) {
+              toast(`Saved to ${dest.name}, but preview photos could not be archived`);
+            }
+          })
+          .catch(() => {
+            if (mountedRef.current) toast(`Saved to ${dest.name}, but preview photos could not be archived.`);
+          });
+      } else {
+        said(`Saved to ${dest.name}`, action);
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Could not move post to that space.');
+    }
+  };
+
+  // Unread feed tracking & Mark all / older as read (aligned with `vaultSeen.ts` Calm Mode & shared-space rules).
+  const feedVaultWatermarks = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of cards) {
+      if (!c.feed) continue;
+      const cur = map.get(c.vaultId) ?? 0;
+      if (c.createdAt > cur) map.set(c.vaultId, c.createdAt);
+    }
+    if (vaultId && !map.has(vaultId)) map.set(vaultId, 0);
+    return map;
+  }, [cards, vaultId]);
+
+  const unreadFeedCount = useMemo(() => {
+    let count = 0;
+    const countedVaults = new Set<string>();
+    for (const c of cards) {
+      if (!c.feed) continue;
+      const v = vaultById.get(c.vaultId);
+      if (v?.chat?.feed?.calmMode) continue;
+      const seenAt = seen[c.vaultId]?.at ?? 0;
+      const isShared = (v?.members ?? 1) > 1;
+      if ((isShared || seenAt > 0) && c.createdAt > seenAt) {
+        count++;
+        countedVaults.add(c.vaultId);
+      }
+    }
+    for (const vId of feedVaultWatermarks.keys()) {
+      if (seen[vId]?.unread && !countedVaults.has(vId)) count++;
+    }
+    return count;
+  }, [cards, vaultById, seen, feedVaultWatermarks]);
+
+  const handleMarkRead = (olderThanMs: number | null, doneToast: string) => {
+    markReadPopover.close();
+    const nowMs = Date.now();
+    const cutoff = olderThanMs === null ? null : nowMs - olderThanMs;
+    let markedVaults = 0;
+    for (const [vId, latestAt] of feedVaultWatermarks) {
+      const v = vaultById.get(vId);
+      const isShared = (v?.members ?? 1) > 1;
+      const prevSeen = seen[vId]?.at ?? 0;
+      if (cutoff !== null) {
+        // Never turn a never-visited personal space from 0 unread -> N unread, and never wipe a manual unread flag on partial cutoffs.
+        if (!isShared && prevSeen === 0) continue;
+        if (seen[vId]?.unread) continue;
+        if (cutoff <= prevSeen) continue;
+      }
+      const targetAt = cutoff === null ? latestAt || nowMs : cutoff;
+      if (cutoff === null && targetAt <= prevSeen && !seen[vId]?.unread) continue;
+      markVaultSeen(accountId, vId, targetAt);
+      if (isShared) {
+        void reportVaultRead(vId, targetAt).catch(() => undefined);
+      }
+      markedVaults++;
+    }
+    toast(markedVaults === 0 ? 'Already caught up' : doneToast);
   };
 
   const handleAsk = async (e: FormEvent) => {
@@ -785,6 +1055,146 @@ export default function FeedNewsroom({
     return out;
   }, [mode, clusters]);
 
+  const triageItems = useMemo<RankedFeedItem[]>(() => {
+    if (mode === 'stream' || mode === 'briefing') return [];
+    if (mode === 'visual') return visualItems;
+    return clusters.map((c) => c.primary);
+  }, [mode, visualItems, clusters]);
+
+  const canRemindCard = (card: NoteCard | TodoCard) =>
+    !viewOnly && !card.archived && !card.template && !(card.type === 'note' && card.service);
+
+  // Fast triage keyboard shortcuts in Newsroom card modes (capture phase so `?` wins over global shortcuts).
+  const triageRef = useRef({
+    triageItems,
+    focusedCardId,
+    promoteCardId,
+    shortcutsOpen,
+    canRemindCard,
+    handleOpenCard,
+    handlePinCard,
+    handleToggleArticle,
+    handleSignal,
+  });
+  triageRef.current = {
+    triageItems,
+    focusedCardId,
+    promoteCardId,
+    shortcutsOpen,
+    canRemindCard,
+    handleOpenCard,
+    handlePinCard,
+    handleToggleArticle,
+    handleSignal,
+  };
+
+  useEffect(() => {
+    if (mode === 'stream' || mode === 'briefing') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(document.activeElement)) return;
+      if (document.querySelector('.dialog-backdrop, [role="menu"], [role="listbox"]')) return;
+      const {
+        triageItems: list,
+        focusedCardId: curId,
+        promoteCardId: openPromote,
+        shortcutsOpen: openShortcuts,
+        canRemindCard: allowRemind,
+        handleOpenCard: openCard,
+        handlePinCard: pinCard,
+        handleToggleArticle: toggleArticle,
+        handleSignal: signalCard,
+      } = triageRef.current;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape' && (openPromote || openShortcuts)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setPromoteCardId(null);
+        setShortcutsOpen(false);
+        return;
+      }
+      if (!list.length) return;
+
+      const curIdx = curId ? list.findIndex((it) => it.card.id === curId) : -1;
+      const moveFocus = (nextIdx: number) => {
+        const clamped = Math.max(0, Math.min(list.length - 1, nextIdx));
+        const targetId = list[clamped].card.id;
+        setFocusedCardId(targetId);
+        requestAnimationFrame(() => {
+          const el = document.querySelector<HTMLElement>(`[data-newsroom-card="${CSS.escape(targetId)}"]`);
+          el?.focus({ preventScroll: true });
+          el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        });
+      };
+
+      if (e.key === 'j') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        moveFocus(curIdx < 0 ? 0 : curIdx + 1);
+        return;
+      }
+      if (e.key === 'k') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        moveFocus(curIdx < 0 ? 0 : curIdx - 1);
+        return;
+      }
+
+      const activeItem = curIdx >= 0 ? list[curIdx] : null;
+      if (!activeItem) return;
+      const { card, vote } = activeItem;
+
+      if (e.key === 'Enter') {
+        if (e.shiftKey) return;
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLElement && activeEl.matches(INTERACTIVE_ENTER_SELECTOR)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        openCard(card);
+      } else if (e.key === 'v' || e.key === 'o') {
+        const safeUrl = safeHttpUrl(card.feed?.url);
+        if (safeUrl) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          void signalCard(card, 'open');
+          window.open(safeUrl, '_blank', 'noopener,noreferrer');
+        }
+      } else if (e.key === 's') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void pinCard(card);
+      } else if (e.key === 'f') {
+        if (safeHttpUrl(card.feed?.url)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          void toggleArticle(card);
+        }
+      } else if (e.key === 'r') {
+        if (allowRemind(card)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          setRemindCard(card);
+        }
+      } else if (e.key === 'l') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void signalCard(card, vote === 1 ? 'vote_clear' : 'vote_up');
+      } else if (e.key === 'd') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void signalCard(card, vote === -1 ? 'vote_clear' : 'vote_down');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [mode]);
+
   const labelDisplayByKey = useMemo(() => {
     const map = new Map<string, string>();
     for (const t of trends) map.set(t.key, t.label);
@@ -840,77 +1250,168 @@ export default function FeedNewsroom({
     });
   };
 
+  const getCardReadTime = (cardId: string) =>
+    formatReadingTime(Math.max(cardReadMinutes.get(cardId) ?? 0, clippedReadMinutes.get(cardId) ?? 0));
+
+  const renderCardExtras = (card: NoteCard | TodoCard, showPttSeries = false) => {
+    const clipped = clippedArticles.get(card.id);
+    const clipReadTime = clipped ? formatReadingTime(clippedReadMinutes.get(card.id) ?? 0) : '';
+    return (
+      <>
+        {clipped && openReaders.has(card.id) && (
+          <FeedArticleReader
+            article={clipped}
+            readTime={clipReadTime}
+            canSave={!viewOnly && may(card).edit}
+            saving={savingArticleIds.has(card.id)}
+            saved={savedArticleUpdatedAt.get(card.id) === card.updatedAt}
+            onSaveToNote={() => void handleSaveArticleToNote(card, clipped)}
+            onClose={() => toggleSet(setOpenReaders, card.id)}
+          />
+        )}
+        {showPttSeries && isPttArticleCard(card) && <PttSeriesNav card={card} compact />}
+        {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
+          <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+        )}
+      </>
+    );
+  };
+
   const renderCardActions = (item: RankedFeedItem) => {
     const { card, vote } = item;
-    const safeUrl = card.feed?.url && SAFE_HTTP_URL.test(card.feed.url) ? card.feed.url : undefined;
+    const safeUrl = safeHttpUrl(card.feed?.url);
     const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
     const canPin = !viewOnly && may(card).pin && !card.archived && !card.template;
+    const canRemind = canRemindCard(card);
+    const canPromote = !viewOnly && may(card).manage && !card.archived && !card.template;
+    const hasPromoteTarget = canPromote && writableSpaces.some((v) => v.id !== card.vaultId);
+    const readerOpen = openReaders.has(card.id);
+    const clipping = clippingIds.has(card.id);
+    const promoteOpen = promoteCardId === card.id;
+    const promoteTargets = promoteOpen && hasPromoteTarget ? writableSpaces.filter((v) => v.id !== card.vaultId) : [];
     return (
-      <div className="newsroom-card__actions">
-        <button
-          type="button"
-          className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
-          aria-pressed={vote === 1}
-          title="More like this"
-          onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
-        >
-          👍 More
-        </button>
-        <button
-          type="button"
-          className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
-          aria-pressed={vote === -1}
-          title="Less like this"
-          onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
-        >
-          👎 Less
-        </button>
-        {canPin && (
+      <>
+        <div className="newsroom-card__actions">
           <button
             type="button"
-            className={`newsroom-act${pinned ? ' is-on' : ''}`}
-            aria-pressed={pinned}
-            onClick={() => void handlePinCard(card)}
+            className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
+            aria-pressed={vote === 1}
+            title="More like this (l)"
+            onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
           >
-            {pinned ? 'Pinned' : 'Pin'}
+            👍 More
           </button>
-        )}
-        {isPttArticleCard(card) && (
           <button
             type="button"
-            className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
-            aria-expanded={expandedPttComments.has(card.id)}
-            onClick={() => toggleSet(setExpandedPttComments, card.id)}
+            className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
+            aria-pressed={vote === -1}
+            title="Less like this (d)"
+            onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
           >
-            {expandedPttComments.has(card.id)
-              ? '收起推文'
-              : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
-                ? `💬 推文 (${card.feed.pttCommentCount})`
-                : '💬 推文'}
+            👎 Less
           </button>
+          {canPin && (
+            <button
+              type="button"
+              className={`newsroom-act${pinned ? ' is-on' : ''}`}
+              aria-pressed={pinned}
+              title="Pin & archive photos to Drive (s)"
+              onClick={() => void handlePinCard(card)}
+            >
+              {pinned ? 'Pinned' : 'Pin'}
+            </button>
+          )}
+          {safeUrl && (
+            <button
+              type="button"
+              className={`newsroom-act${readerOpen ? ' is-on' : ''}`}
+              aria-expanded={readerOpen}
+              disabled={clipping}
+              title="Load readable full article inline (f)"
+              onClick={() => void handleToggleArticle(card)}
+            >
+              {clipping ? 'Loading…' : readerOpen ? 'Hide article' : 'Read article'}
+            </button>
+          )}
+          {canRemind && (
+            <button
+              type="button"
+              className="newsroom-act"
+              title="Set a reminder for later (r)"
+              onClick={() => setRemindCard(card)}
+            >
+              Remind
+            </button>
+          )}
+          {hasPromoteTarget && (
+            <button
+              type="button"
+              className={`newsroom-act${promoteOpen ? ' is-on' : ''}`}
+              aria-expanded={promoteOpen}
+              title="Move post to a permanent space & archive photos"
+              onClick={() => setPromoteCardId(promoteOpen ? null : card.id)}
+            >
+              Save to space…
+            </button>
+          )}
+          {isPttArticleCard(card) && (
+            <button
+              type="button"
+              className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
+              aria-expanded={expandedPttComments.has(card.id)}
+              onClick={() => toggleSet(setExpandedPttComments, card.id)}
+            >
+              {expandedPttComments.has(card.id)
+                ? '收起推文'
+                : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
+                  ? `💬 推文 (${card.feed.pttCommentCount})`
+                  : '💬 推文'}
+            </button>
+          )}
+          <button type="button" className="newsroom-act" title="Open note (Enter)" onClick={() => handleOpenCard(card)}>
+            Open note
+          </button>
+          {safeUrl && (
+            <a
+              className="newsroom-act"
+              href={safeUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open original link (v)"
+              onClick={() => void handleSignal(card, 'open')}
+            >
+              Original ↗
+            </a>
+          )}
+        </div>
+        {promoteOpen && promoteTargets.length > 0 && (
+          <div className="newsroom-promote" role="group" aria-label="Save post to space">
+            <span className="prose-note">Move to:</span>
+            {promoteTargets.map((dest) => (
+              <button
+                key={dest.id}
+                type="button"
+                className="newsroom-promote__btn"
+                onClick={() => void handlePromoteCard(card, dest)}
+              >
+                {dest.name}
+              </button>
+            ))}
+            <button type="button" className="newsroom-act" onClick={() => setPromoteCardId(null)}>
+              Cancel
+            </button>
+          </div>
         )}
-        <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
-          Open note
-        </button>
-        {safeUrl && (
-          <a
-            className="newsroom-act"
-            href={safeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => void handleSignal(card, 'open')}
-          >
-            Original ↗
-          </a>
-        )}
-      </div>
+      </>
     );
   };
 
   const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
     const { card, ai } = item;
     const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
-    const excerpt = plainText(card.content).slice(0, isRelated ? 180 : 320);
+    const fullBodyText = plainTextByCard.get(card.id) ?? '';
+    const excerpt = fullBodyText.slice(0, isRelated ? 180 : 320);
+    const readTime = getCardReadTime(card.id);
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
 
@@ -922,6 +1423,7 @@ export default function FeedNewsroom({
           {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
           {author && <span className="newsroom-card__author">{author}</span>}
           <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
+          {readTime && <span className="newsroom-readtime-pill">{readTime}</span>}
           {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
           {onHideMuted && (
             <button type="button" className="bubble__muffler-btn" onClick={onHideMuted}>
@@ -1025,10 +1527,7 @@ export default function FeedNewsroom({
         )}
 
         {renderCardActions(item)}
-        {isPttArticleCard(card) && <PttSeriesNav card={card} compact />}
-        {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
-          <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
-        )}
+        {renderCardExtras(card, true)}
       </div>
     );
   };
@@ -1110,8 +1609,63 @@ export default function FeedNewsroom({
           >
             Tune Algo
           </button>
+          {feedVaultWatermarks.size > 0 && (
+            <div className="newsroom-markread-wrap" ref={markReadPopover.root}>
+              <button
+                type="button"
+                className={`btn btn--quiet${markReadPopover.open ? ' is-active' : ''}`}
+                aria-expanded={Boolean(markReadPopover.open)}
+                aria-haspopup="menu"
+                onClick={markReadPopover.toggle}
+              >
+                {unreadFeedCount > 0 ? `Mark read (${unreadFeedCount})` : 'Mark read'}
+              </button>
+              {markReadPopover.open && (
+                <div
+                  className="newsroom-markread-menu"
+                  style={markReadPopover.fixedStyle(240, true)}
+                  role="menu"
+                  aria-label="Mark feed posts as read"
+                >
+                  {MARK_READ_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleMarkRead(opt.olderThanMs, opt.toast)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {mode !== 'stream' && mode !== 'briefing' && (
+            <button
+              type="button"
+              className={`btn btn--quiet newsroom-keys-btn${shortcutsOpen ? ' is-active' : ''}`}
+              aria-expanded={shortcutsOpen}
+              title="Keyboard triage shortcuts (?)"
+              onClick={() => setShortcutsOpen((v) => !v)}
+            >
+              ?
+            </button>
+          )}
         </div>
       </div>
+
+      {shortcutsOpen && mode !== 'stream' && mode !== 'briefing' && (
+        <div className="newsroom-shortcuts-bar" role="region" aria-label="Keyboard triage shortcuts">
+          <span><kbd>j</kbd>/<kbd>k</kbd> Next/Prev</span>
+          <span><kbd>f</kbd> Full article</span>
+          <span><kbd>s</kbd> Pin &amp; archive</span>
+          <span><kbd>r</kbd> Remind</span>
+          <span><kbd>l</kbd>/<kbd>d</kbd> More/Less</span>
+          <span><kbd>v</kbd>/<kbd>o</kbd> Original</span>
+          <span><kbd>Enter</kbd> Open note</span>
+        </div>
+      )}
 
       {tasteOpen && (
         <section className="newsroom-taste" aria-label="Algorithm and taste preferences">
@@ -1680,9 +2234,17 @@ export default function FeedNewsroom({
                     const { card, ai } = item;
                     const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
                     const author = card.feed?.author || card.feed?.source || '';
-                    const caption = ai?.summary || card.title || plainText(card.content).slice(0, 140);
+                    const fullBodyText = plainTextByCard.get(card.id) ?? '';
+                    const readTime = getCardReadTime(card.id);
+                    const caption = ai?.summary || card.title || fullBodyText.slice(0, 140);
                     return (
-                      <article key={card.id} className="newsroom-visual-card">
+                      <article
+                        key={card.id}
+                        tabIndex={-1}
+                        data-newsroom-card={card.id}
+                        className={`newsroom-visual-card${focusedCardId === card.id ? ' is-focused' : ''}`}
+                        onClick={() => setFocusedCardId(card.id)}
+                      >
                         <div className="newsroom-visual-card__media">
                           <FeedMedia card={card} />
                           <AttachedPhotos card={card} includePureMedia />
@@ -1694,6 +2256,7 @@ export default function FeedNewsroom({
                             {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
                             {author && <span className="newsroom-card__author">{author}</span>}
                             <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
+                            {readTime && <span className="newsroom-readtime-pill">{readTime}</span>}
                           </div>
                           {caption && (
                             <p className="newsroom-visual-card__caption">
@@ -1717,9 +2280,7 @@ export default function FeedNewsroom({
                             </div>
                           )}
                           {renderCardActions(item)}
-                          {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
-                            <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
-                          )}
+                          {renderCardExtras(card)}
                         </div>
                       </article>
                     );
@@ -1854,7 +2415,10 @@ export default function FeedNewsroom({
                     return (
                       <article
                         key={cluster.id}
-                        className={`newsroom-card${cluster.exploratory ? ' newsroom-card--explore' : ''}`}
+                        tabIndex={-1}
+                        data-newsroom-card={cluster.primary.card.id}
+                        className={`newsroom-card${cluster.exploratory ? ' newsroom-card--explore' : ''}${focusedCardId === cluster.primary.card.id ? ' is-focused' : ''}`}
+                        onClick={() => setFocusedCardId(cluster.primary.card.id)}
                       >
                         {(cluster.related.length > 0 || cluster.exploratory) && (
                           <div className="newsroom-card__ribbon">
@@ -1937,6 +2501,35 @@ export default function FeedNewsroom({
             </div>
           )}
         </div>
+      )}
+
+      {remindCard && (
+        <ReminderDialog
+          title="Remind me about this post"
+          subtitle={displayTitle(remindCard) || undefined}
+          onClose={() => setRemindCard(null)}
+          mode="remind"
+          canRemindEveryone={vaultAllowsRemindEveryone(vaultById.get(remindCard.vaultId))}
+          onPick={async ({ at: remindAt, scope }) => {
+            const target = remindCard;
+            const remVault = vaultById.get(target.vaultId);
+            await setEntryReminder({
+              cardId: target.id,
+              vaultId: target.vaultId,
+              remindAt,
+              scope,
+              title: remVault?.encryption ? '' : displayTitle(target),
+            });
+            void handleSignal(target, 'remind');
+            if (!mountedRef.current) return;
+            toast(
+              scope === 'everyone'
+                ? `Reminder set for everyone · ${formatReminderTime(remindAt)}`
+                : `Reminder set · ${formatReminderTime(remindAt)}`,
+            );
+            setRemindCard(null);
+          }}
+        />
       )}
     </div>
   );

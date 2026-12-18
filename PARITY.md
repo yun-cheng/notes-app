@@ -327,6 +327,12 @@ _Last checked 2026-12-13._
 | Storage: whether the browser has agreed to keep the notes | ➖ | ➖ | ➖ | C |
 | A new version is looked for every half hour and on coming back, and offered with Reload, which takes the newest one in one go (one still downloading is waited for) | ➖ the apps update as releases | ➖ | ➖ | C |
 
+## Feeds and AI Personal Newsroom
+
+| Web behavior | Mac | iPhone | Android | How |
+|---|---|---|---|---|
+| Full-Article Reader, auto-archive media & fast Newsroom triage (2026-12-18, Web first): reading-time badges (`estimateReadingMinutes`), inline XSS-safe **Read article** (`f`) + **Save to note** with Undo, automatic Drive archival of expiring feed CDN photos on Pin / Save to note / Move to Space (`archiveFeedImagesToDrive`), **Remind** (`r`), **Save to space…** promote picker, **Mark read** (`all` / `>24h` / `>7d`) aligned with Calm Mode & shared spaces, and capture-phase keyboard triage (`j`/`k`/`Enter`/`f`/`s`/`r`/`l`/`d`/`v`/`o`/`?`) | ❌ (waiting for web to be final) | ❌ (waiting for web to be final) | ❌ (waiting for web to be final) | T (web) |
+
 ## The platform's own way
 
 The native apps should do what the web does the way their platform does it, not copy how a web page has to do it.
@@ -345,6 +351,6 @@ Reviewed 2026-11-24, after Android's sign-in turned out to send people to Chrome
 
 ## Not checked yet
 
-No rows marked **?** or **❌** remain. Rows marked **C** were read in the code, not tried live yet, so they're next.
+Rows marked **❌** are Web-first features waiting for the web design to be final before porting to native apps. Rows marked **C** were read in the code, not tried live yet, so they're next.
 
 (Locking open vaults by themselves, the wait after wrong PINs, the button back to the newest entries, dragging an open stack's cards into a new order, pasting pictures or picture URLs into the writing box, and Paste as are all done.)

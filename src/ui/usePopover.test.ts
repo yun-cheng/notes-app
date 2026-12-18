@@ -38,4 +38,11 @@ describe('computePopoverStyle', () => {
     expect(popoverDirection({ bottom: 320 }, iosWithKeyboard)).toBe('up');
     expect(popoverDirection({ bottom: 200 }, iosWithKeyboard)).toBe('down');
   });
+
+  it('clamps right-aligned popovers near the left edge so they never clip off-screen on narrow phones', () => {
+    const style = computePopoverStyle({ left: 16, right: 104, top: 120, bottom: 150 }, 'down', 240, true, iosWithKeyboard);
+    // Max right = 390 - 240 - 8 = 142 so left edge stays at >= 8px instead of -106px.
+    expect(style.right).toBe(142);
+    expect(style.left).toBe('auto');
+  });
 });

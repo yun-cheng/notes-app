@@ -225,6 +225,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const nextFeed: SpaceFeedSettings = {
       ...latestFeedPrefsRef.current,
       ...patch,
+      enabled: true,
     };
     const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: nextFeed });
     if (nextChat === undefined) {

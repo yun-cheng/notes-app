@@ -383,7 +383,7 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
       .catch(() => null);
     const targetId = typeof body?.targetId === 'string' ? body.targetId.trim() : '';
     const targetType = body?.targetType === 'database' ? 'database' : body?.targetType === 'page' ? 'page' : null;
-    const since = typeof body?.since === 'number' && Number.isFinite(body.since) && body.since > 0 ? body.since : 0;
+    const since = typeof body?.since === 'number' && Number.isFinite(body.since) && body.since > 0 && body.since <= 8_640_000_000_000_000 ? body.since : 0;
     const startCursor = typeof body?.startCursor === 'string' && body.startCursor.trim() ? body.startCursor.trim().slice(0, 200) : undefined;
     if (!targetType || !NOTION_ID.test(targetId)) {
       return c.json({ error: 'Invalid Notion page or database ID' }, 400);

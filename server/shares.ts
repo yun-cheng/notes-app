@@ -264,7 +264,8 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
   app.post('/cards/:id/links', async (c) => {
     const cardId = c.req.param('id');
     if (!(await mayShare(c, cardId))) return c.json({ error: 'Card not found' }, 404);
-    const body = await c.req.json<{ expires_in_days?: unknown }>().catch(() => ({}) as { expires_in_days?: unknown });
+    const raw = await c.req.json<unknown>().catch(() => null);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { expires_in_days?: unknown }) : {};
     const days = body.expires_in_days;
     if (days !== undefined && days !== null && (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 3650)) {
       return c.json({ error: 'Expiry must be 1 to 3650 days, or none' }, 400);

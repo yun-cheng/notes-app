@@ -18,8 +18,10 @@ import type {
 } from '../src/calls/protocol';
 import type { Account } from '../src/sync/protocol';
 import { parseLockedDisplay } from '../src/domain/lockedDisplay';
+import { CAN_WRITE_ACCESS } from './access';
 import { pushSender } from './chatNotify';
 import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
+import { fetchWithTimeout } from './integrationUtils';
 import { wakeUsers } from './live';
 import { isPieceWav, TRANSCRIBE_MODEL } from './transcribe';
 import { TRANSLATE_MODEL, translatePieces, type AiBinding } from './translate';
@@ -151,11 +153,20 @@ async function callVaultMeta(
   callId: string,
 ): Promise<{ vaultId: string; vaultName: string; encrypted: boolean; locked: boolean; state: CallSessionState } | null> {
   const row = await db
-    .prepare(`SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption, v.lock FROM calls c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`)
+    .prepare(
+      `SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption, v.lock, v.members_need_pin
+       FROM calls c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
+    )
     .bind(callId)
-    .first<{ vault_id: string; state: CallSessionState; vault_name: string; encryption: string | null; lock: string }>();
+    .first<{ vault_id: string; state: CallSessionState; vault_name: string; encryption: string | null; lock: string; members_need_pin: number }>();
   if (!row) return null;
-  return { vaultId: row.vault_id, vaultName: row.vault_name, encrypted: !!row.encryption, locked: row.lock === 'pin', state: row.state };
+  return {
+    vaultId: row.vault_id,
+    vaultName: row.vault_name,
+    encrypted: !!row.encryption,
+    locked: row.lock === 'pin' || row.members_need_pin !== 0,
+    state: row.state,
+  };
 }
 
 const WHISPER_HALLUCINATION_RE =
@@ -544,21 +555,85 @@ export async function pruneStaleCalls(db: Database, now: number): Promise<void> 
 }
 
 const CALL_SELECT = `SELECT c.id, c.vault_id, v.name AS vault_name, c.kind, c.mode, c.drop_in, c.room_name, c.created_by,
-  COALESCE(u.name, 'Someone') AS creator_name, u.picture AS creator_picture,
+  CASE WHEN cm.user_id IS NULL THEN 'Former member' ELSE COALESCE(cm.alias, u.name, 'Someone') END AS creator_name,
+  CASE WHEN cm.user_id IS NULL OR cm.alias IS NOT NULL THEN NULL ELSE COALESCE(u.avatar, u.picture) END AS creator_picture,
   c.state, c.created_at, c.answered_at, c.ended_at, c.end_reason, c.invite_token,
   c.locked, c.waiting_room, c.co_hosts
   FROM calls c
   JOIN vaults v ON v.id = c.vault_id
-  LEFT JOIN users u ON u.id = c.created_by`;
+  LEFT JOIN users u ON u.id = c.created_by
+  LEFT JOIN vault_members cm ON cm.vault_id = c.vault_id AND cm.user_id = c.created_by`;
+
+const PARTICIPANT_SELECT = `SELECT p.call_id, p.user_id, p.peer_id,
+  CASE
+    WHEN p.is_guest = 1 OR p.user_id IS NULL THEN p.user_name
+    WHEN pm.user_id IS NULL THEN 'Former member'
+    ELSE COALESCE(pm.alias, p.user_name)
+  END AS user_name,
+  CASE
+    WHEN p.is_guest = 1 OR p.user_id IS NULL THEN p.user_picture
+    WHEN pm.user_id IS NULL OR pm.alias IS NOT NULL THEN NULL
+    ELSE p.user_picture
+  END AS user_picture,
+  p.is_guest, p.state, p.muted, p.deafened, p.video, p.screen, p.joined_at, p.last_seen
+  FROM call_participants p
+  JOIN calls c ON c.id = p.call_id
+  LEFT JOIN vault_members pm ON pm.vault_id = c.vault_id AND pm.user_id = p.user_id`;
+
+async function resolveCallParticipantIdentity(
+  db: Database,
+  vaultId: string,
+  user: Account,
+): Promise<{ displayName: string; displayPicture: string | null; actorRef: string }> {
+  const row = await db
+    .prepare(`SELECT alias, alias_id FROM vault_members WHERE vault_id = ? AND user_id = ?`)
+    .bind(vaultId, user.id)
+    .first<{ alias: string | null; alias_id: string | null }>();
+  if (row?.alias) return { displayName: row.alias, displayPicture: null, actorRef: row.alias_id ?? 'anon' };
+  return { displayName: user.name, displayPicture: user.picture ?? null, actorRef: user.id };
+}
+
+/** Loads a map of `user_id -> alias_id | null` for current members of `vaultId` to mask outgoing IDs. */
+async function loadVaultAliasMap(db: Database, vaultId: string): Promise<Map<string, string | null>> {
+  const { results } = await db
+    .prepare(`SELECT user_id, alias_id FROM vault_members WHERE vault_id = ?`)
+    .bind(vaultId)
+    .all<{ user_id: string; alias_id: string | null }>();
+  return new Map(results.map((r) => [r.user_id, r.alias_id]));
+}
+
+function maskCallUserId(rawId: string, viewerId: string, memberAliases: Map<string, string | null>): string {
+  if (!rawId || rawId === viewerId || rawId.startsWith('guest:')) return rawId;
+  if (memberAliases.has(rawId)) return memberAliases.get(rawId) ?? rawId;
+  return 'former';
+}
+
+function maskCallSessionWithMap(session: CallSession, viewerId: string, memberAliases: Map<string, string | null>): CallSession {
+  const mask = (id: string) => maskCallUserId(id, viewerId, memberAliases);
+  return {
+    ...session,
+    createdBy: mask(session.createdBy),
+    ...(session.coHosts ? { coHosts: session.coHosts.map(mask) } : {}),
+    participants: session.participants.map((p) => (p.isGuest ? p : { ...p, userId: mask(p.userId) })),
+  };
+}
+
+async function maskCallSession(db: Database, session: CallSession | null, viewerId: string): Promise<CallSession | null> {
+  if (!session) return null;
+  const aliases = await loadVaultAliasMap(db, session.vaultId);
+  return maskCallSessionWithMap(session, viewerId, aliases);
+}
+
+async function getCallSessionForViewer(db: Database, callId: string, viewerId: string): Promise<CallSession | null> {
+  const session = await getCallSession(db, callId);
+  return maskCallSession(db, session, viewerId);
+}
 
 async function getCallSession(db: Database, callId: string): Promise<CallSession | null> {
   const [row, parts] = await Promise.all([
     db.prepare(`${CALL_SELECT} WHERE c.id = ?`).bind(callId).first<CallRow>(),
     db
-      .prepare(
-        `SELECT call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen
-         FROM call_participants WHERE call_id = ? ORDER BY joined_at ASC, peer_id ASC`,
-      )
+      .prepare(`${PARTICIPANT_SELECT} WHERE p.call_id = ? ORDER BY p.joined_at ASC, p.peer_id ASC`)
       .bind(callId)
       .all<ParticipantRow>(),
   ]);
@@ -573,10 +648,7 @@ async function getCallByInviteToken(db: Database, token: string): Promise<CallSe
     .first<CallRow>();
   if (!row) return null;
   const parts = await db
-    .prepare(
-      `SELECT call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen
-       FROM call_participants WHERE call_id = ? ORDER BY joined_at ASC, peer_id ASC`,
-    )
+    .prepare(`${PARTICIPANT_SELECT} WHERE p.call_id = ? ORDER BY p.joined_at ASC, p.peer_id ASC`)
     .bind(row.id)
     .all<ParticipantRow>();
   return toSession(row, parts.results.map(toParticipant));
@@ -586,34 +658,52 @@ async function listActiveCallsForUser(db: Database, userId: string): Promise<Cal
   const { results: rows } = await db
     .prepare(
       `SELECT c.id, c.vault_id, v.name AS vault_name, c.kind, c.mode, c.drop_in, c.room_name, c.created_by,
-              COALESCE(u.name, 'Someone') AS creator_name, u.picture AS creator_picture,
+              CASE WHEN cm.user_id IS NULL THEN 'Former member' ELSE COALESCE(cm.alias, u.name, 'Someone') END AS creator_name,
+              CASE WHEN cm.user_id IS NULL OR cm.alias IS NOT NULL THEN NULL ELSE COALESCE(u.avatar, u.picture) END AS creator_picture,
               c.state, c.created_at, c.answered_at, c.ended_at, c.end_reason, c.invite_token,
               c.locked, c.waiting_room, c.co_hosts
        FROM calls c
        JOIN vault_access a ON a.vault_id = c.vault_id AND a.user_id = ?
        JOIN vaults v ON v.id = c.vault_id
        LEFT JOIN users u ON u.id = c.created_by
+       LEFT JOIN vault_members cm ON cm.vault_id = c.vault_id AND cm.user_id = c.created_by
        WHERE c.state IN ('ringing', 'active')
-       ORDER BY c.created_at DESC`,
+       ORDER BY c.created_at DESC
+       LIMIT 200`,
     )
     .bind(userId)
     .all<CallRow>();
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const { results: parts } = await db
-    .prepare(
-      `SELECT call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen
-       FROM call_participants WHERE call_id IN (${ids.map(() => '?').join(',')}) ORDER BY joined_at ASC, peer_id ASC`,
-    )
-    .bind(...ids)
-    .all<ParticipantRow>();
+  const vaultIds = [...new Set(rows.map((r) => r.vault_id))];
+  const [{ results: parts }, { results: aliasRows }] = await Promise.all([
+    db
+      .prepare(`${PARTICIPANT_SELECT} WHERE p.call_id IN (SELECT value FROM json_each(?)) ORDER BY p.joined_at ASC, p.peer_id ASC`)
+      .bind(JSON.stringify(ids))
+      .all<ParticipantRow>(),
+    db
+      .prepare(`SELECT vault_id, user_id, alias_id FROM vault_members WHERE vault_id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(vaultIds))
+      .all<{ vault_id: string; user_id: string; alias_id: string | null }>(),
+  ]);
   const byCall = new Map<string, CallParticipant[]>();
   for (const p of parts) {
     const list = byCall.get(p.call_id) ?? [];
     list.push(toParticipant(p));
     byCall.set(p.call_id, list);
   }
-  return rows.map((r) => toSession(r, byCall.get(r.id) ?? []));
+  const aliasesByVault = new Map<string, Map<string, string | null>>();
+  for (const a of aliasRows) {
+    let m = aliasesByVault.get(a.vault_id);
+    if (!m) {
+      m = new Map();
+      aliasesByVault.set(a.vault_id, m);
+    }
+    m.set(a.user_id, a.alias_id);
+  }
+  return rows.map((r) =>
+    maskCallSessionWithMap(toSession(r, byCall.get(r.id) ?? []), userId, aliasesByVault.get(r.vault_id) ?? new Map()),
+  );
 }
 
 async function vaultMemberIds(db: Database, vaultId: string): Promise<string[]> {
@@ -627,6 +717,14 @@ async function vaultMemberIds(db: Database, vaultId: string): Promise<string[]> 
 async function userHasVaultAccess(db: Database, userId: string, vaultId: string): Promise<boolean> {
   const row = await db
     .prepare(`SELECT 1 AS ok FROM vault_access WHERE user_id = ? AND vault_id = ?`)
+    .bind(userId, vaultId)
+    .first<{ ok: number }>();
+  return !!row;
+}
+
+async function userCanWriteVault(db: Database, userId: string, vaultId: string): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT 1 AS ok FROM vault_access a WHERE a.user_id = ? AND a.vault_id = ? AND ${CAN_WRITE_ACCESS('a')}`)
     .bind(userId, vaultId)
     .first<{ ok: number }>();
   return !!row;
@@ -702,25 +800,30 @@ async function notifyNativeCallPushes(
   for (const row of results) {
     const { nativeVaultName: shownVaultName, nativeCaller: shownCaller } = resolveCallPushDisplay(row, session.vaultName, callerDisplayName);
     if (row.platform === 'ios_voip' && apnsJwt) {
-      const res = await webFetch(`${apnsHost}/3/device/${encodeURIComponent(row.token)}`, {
-        method: 'POST',
-        headers: {
-          authorization: `bearer ${apnsJwt}`,
-          'apns-topic': `${env.APNS_BUNDLE_ID}.voip`,
-          'apns-push-type': 'voip',
-          'apns-priority': '10',
-          'apns-expiration': String(Math.floor(now / 1000) + 45),
-          'content-type': 'application/json',
+      const res = await fetchWithTimeout(
+        webFetch,
+        `${apnsHost}/3/device/${encodeURIComponent(row.token)}`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `bearer ${apnsJwt}`,
+            'apns-topic': `${env.APNS_BUNDLE_ID}.voip`,
+            'apns-push-type': 'voip',
+            'apns-priority': '10',
+            'apns-expiration': String(Math.floor(now / 1000) + 45),
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            callId: session.id,
+            vaultId: session.vaultId,
+            vaultName: shownVaultName,
+            callerName: shownCaller,
+            kind: session.kind,
+            mode: session.mode,
+          }),
         },
-        body: JSON.stringify({
-          callId: session.id,
-          vaultId: session.vaultId,
-          vaultName: shownVaultName,
-          callerName: shownCaller,
-          kind: session.kind,
-          mode: session.mode,
-        }),
-      }).catch(() => null);
+        8_000,
+      ).catch(() => null);
       if (res && !res.ok) {
         if (res.status === 410) {
           stale.push(row.id);
@@ -730,35 +833,40 @@ async function notifyNativeCallPushes(
         }
       }
     } else if (row.platform === 'android_fcm' && hasFcm) {
-      const res = await webFetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(env.FCM_PROJECT_ID!)}/messages:send`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${env.FCM_ACCESS_TOKEN}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          message: {
-            token: row.token,
-            android: { priority: 'HIGH', ttl: '45s' },
-            data: {
-              type: 'incoming_call',
-              callId: session.id,
-              vaultId: session.vaultId,
-              vaultName: shownVaultName,
-              callerName: shownCaller,
-              kind: session.kind,
-              mode: session.mode,
-            },
+      const res = await fetchWithTimeout(
+        webFetch,
+        `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(env.FCM_PROJECT_ID!)}/messages:send`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${env.FCM_ACCESS_TOKEN}`,
+            'content-type': 'application/json',
           },
-        }),
-      }).catch(() => null);
+          body: JSON.stringify({
+            message: {
+              token: row.token,
+              android: { priority: 'HIGH', ttl: '45s' },
+              data: {
+                type: 'incoming_call',
+                callId: session.id,
+                vaultId: session.vaultId,
+                vaultName: shownVaultName,
+                callerName: shownCaller,
+                kind: session.kind,
+                mode: session.mode,
+              },
+            },
+          }),
+        },
+        8_000,
+      ).catch(() => null);
       if (res && (res.status === 404 || res.status === 410)) stale.push(row.id);
     }
   }
   if (stale.length) {
     await db
-      .prepare(`DELETE FROM device_push_tokens WHERE id IN (${stale.map(() => '?').join(',')})`)
-      .bind(...stale)
+      .prepare(`DELETE FROM device_push_tokens WHERE id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(stale))
       .run()
       .catch(() => undefined);
   }
@@ -815,8 +923,8 @@ async function notifyIncomingCallPush(
   }
   if (gone.length) {
     await db
-      .prepare(`DELETE FROM push_subscriptions WHERE id IN (${gone.map(() => '?').join(',')})`)
-      .bind(...gone)
+      .prepare(`DELETE FROM push_subscriptions WHERE id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(gone))
       .run()
       .catch(() => undefined);
   }
@@ -833,7 +941,8 @@ async function resolveIceServers(env: Bindings, webFetch: WebFetch): Promise<Ice
   }
   if (env.TURN_KEY_ID && env.TURN_API_TOKEN) {
     try {
-      const res = await webFetch(
+      const res = await fetchWithTimeout(
+        webFetch,
         `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(env.TURN_KEY_ID)}/credentials/generate-ice-servers`,
         {
           method: 'POST',
@@ -843,6 +952,7 @@ async function resolveIceServers(env: Bindings, webFetch: WebFetch): Promise<Ice
           },
           body: JSON.stringify({ ttl: 3600 }),
         },
+        5_000,
       );
       if (res.ok) {
         const data = (await res.json()) as { iceServers?: IceServerEntry | IceServerEntry[] };
@@ -918,9 +1028,10 @@ function buildCallEventStream(
   timeoutMs: number,
   signal: AbortSignal,
   now: () => number,
-  opts: { publicView?: boolean; refreshPeer?: () => Promise<unknown> } = {},
+  opts: { publicView?: boolean; viewerUserId?: string; refreshPeer?: () => Promise<unknown> } = {},
 ): Response {
   let cleanup: (() => void) | null = null;
+  let cancelStream: (() => void) | null = null;
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       let closed = false;
@@ -949,6 +1060,7 @@ function buildCallEventStream(
         fn?.();
         close();
       };
+      cancelStream = onAbort;
       signal.addEventListener('abort', onAbort, { once: true });
       cleanup = () => {
         unsub();
@@ -984,10 +1096,15 @@ function buildCallEventStream(
         }
         const session = await getCallSession(db, callId);
         if (!session || closed) return true;
-        const sig = stateSignature(session, opts.publicView ? peerId : undefined);
+        const memberAliases = !opts.publicView && opts.viewerUserId ? await loadVaultAliasMap(db, session.vaultId) : null;
+        const outgoingSession =
+          !opts.publicView && opts.viewerUserId && memberAliases
+            ? maskCallSessionWithMap(session, opts.viewerUserId, memberAliases)
+            : session;
+        const sig = stateSignature(outgoingSession, opts.publicView ? peerId : undefined);
         if (sig !== lastSig) {
           lastSig = sig;
-          controller.enqueue(sse('state', opts.publicView ? toPublicSession(session, { viewerPeerId: peerId }) : session));
+          controller.enqueue(sse('state', opts.publicView ? toPublicSession(session, { viewerPeerId: peerId }) : outgoingSession));
         }
         const viewerJoined = !opts.publicView || session.participants.some((p) => p.peerId === peerId && p.state === 'joined');
         const { results: sigs } = viewerJoined
@@ -1013,7 +1130,12 @@ function buildCallEventStream(
           lastId = r.id;
           if (!closed) {
             const ev = parseSignalRow(r);
-            controller.enqueue(sse('signal', opts.publicView ? { ...ev, fromUser: '' } : ev));
+            const maskedEv = opts.publicView
+              ? { ...ev, fromUser: '' }
+              : opts.viewerUserId && memberAliases
+                ? { ...ev, fromUser: maskCallUserId(ev.fromUser, opts.viewerUserId, memberAliases) }
+                : ev;
+            controller.enqueue(sse('signal', maskedEv));
           }
         }
         return session.state === 'ended';
@@ -1042,6 +1164,8 @@ function buildCallEventStream(
       }
     },
     cancel() {
+      cancelStream?.();
+      cancelStream = null;
       cleanup?.();
       cleanup = null;
     },
@@ -1087,6 +1211,9 @@ export function callPublicRoutes(
     const current = await getCallByInviteToken(c.env.DB, token);
     if (!current) return c.json({ error: 'Call not found' }, 404);
     if (current.state === 'ended') return c.json({ error: 'This call has ended', call: toPublicSession(current) }, 409);
+    if (current.participants.some((p) => p.peerId === peerId && !p.isGuest)) {
+      return c.json({ error: 'Peer ID is already in use' }, 409);
+    }
     const existingGuest = current.participants.find((p) => p.peerId === peerId && p.isGuest);
     const alreadyJoined = existingGuest?.state === 'joined';
     if (current.locked && !alreadyJoined) {
@@ -1098,18 +1225,28 @@ export function callPublicRoutes(
     const nextState: ParticipantState = current.waitingRoom && !alreadyJoined ? 'waiting' : 'joined';
     const shouldActivate = nextState === 'joined' && current.state === 'ringing';
 
-    await c.env.DB.batch([
+    const joinOutcomes = await c.env.DB.batch<{ peer_id: string }>([
       c.env.DB
         .prepare(
           `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen)
            VALUES (?, NULL, ?, ?, NULL, 1, ?, ?, 0, ?, 0, ?, ?)
-           ON CONFLICT(call_id, peer_id) DO UPDATE SET user_name = excluded.user_name, state = excluded.state, muted = excluded.muted, deafened = 0, video = excluded.video, last_seen = excluded.last_seen`,
+           ON CONFLICT(call_id, peer_id) DO UPDATE SET user_name = excluded.user_name, state = excluded.state, muted = excluded.muted, deafened = 0, video = excluded.video, last_seen = excluded.last_seen
+           WHERE call_participants.is_guest = 1
+           RETURNING peer_id`,
         )
         .bind(current.id, peerId, name, nextState, muted, video, at, at),
       ...(shouldActivate
-        ? [c.env.DB.prepare(`UPDATE calls SET state = 'active', answered_at = COALESCE(answered_at, ?) WHERE id = ?`).bind(at, current.id)]
+        ? [
+            c.env.DB
+              .prepare(
+                `UPDATE calls SET state = 'active', answered_at = COALESCE(answered_at, ?)
+                 WHERE id = ? AND EXISTS (SELECT 1 FROM call_participants WHERE call_id = ? AND peer_id = ? AND is_guest = 1 AND state = 'joined')`,
+              )
+              .bind(at, current.id, current.id, peerId),
+          ]
         : []),
     ]);
+    if (!joinOutcomes[0].results.length) return c.json({ error: 'Peer ID is already in use' }, 409);
     notifyCall(current.id);
     const updated = (await getCallSession(c.env.DB, current.id))!;
     return c.json({ call: toPublicSession(updated, { viewerPeerId: peerId }) });
@@ -1126,17 +1263,18 @@ export function callPublicRoutes(
     const current = await getCallByInviteToken(c.env.DB, token);
     if (!current) return c.json({ error: 'Call not found' }, 404);
 
-    await c.env.DB.batch([
-      c.env.DB
-        .prepare(`UPDATE call_participants SET state = 'left', last_seen = ? WHERE call_id = ? AND peer_id = ? AND is_guest = 1`)
-        .bind(at, current.id, peerId),
-      c.env.DB
-        .prepare(
-          `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
-           VALUES (?, ?, ?, NULL, 'bye', '{}', ?)`,
-        )
-        .bind(current.id, peerId, `guest:${peerId}`, at),
-    ]);
+    const leftGuest = await c.env.DB
+      .prepare(`UPDATE call_participants SET state = 'left', last_seen = ? WHERE call_id = ? AND peer_id = ? AND is_guest = 1 RETURNING peer_id`)
+      .bind(at, current.id, peerId)
+      .first<{ peer_id: string }>();
+    if (!leftGuest) return c.json({ call: toPublicSession(current, { viewerPeerId: peerId }) });
+    await c.env.DB
+      .prepare(
+        `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
+         VALUES (?, ?, ?, NULL, 'bye', '{}', ?)`,
+      )
+      .bind(current.id, peerId, `guest:${peerId}`, at)
+      .run();
 
     if (current.state !== 'ended') {
       const remaining = await c.env.DB
@@ -1391,7 +1529,7 @@ export function callRoutes(
   app.get('/calls/:id', async (c) => {
     const callId = c.req.param('id');
     await pruneStaleCalls(c.env.DB, now());
-    const session = await getCallSession(c.env.DB, callId);
+    const session = await getCallSessionForViewer(c.env.DB, callId, c.get('user').id);
     if (!session || !(await userHasVaultAccess(c.env.DB, c.get('user').id, session.vaultId))) {
       return c.json({ error: 'Call not found' }, 404);
     }
@@ -1465,7 +1603,8 @@ export function callRoutes(
           .first<{ id: string; state: CallSessionState; created_by: string; invite_token: string | null; locked: number; co_hosts: string | null }>();
 
     if (existing) {
-      if (existing.locked === 1 && existing.created_by !== user.id && !parseCoHosts(existing.co_hosts).includes(user.id)) {
+      const isMod = existing.created_by === user.id || parseCoHosts(existing.co_hosts).includes(user.id);
+      if (existing.locked === 1 && !isMod) {
         const alreadyIn = await c.env.DB
           .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
           .bind(existing.id, user.id)
@@ -1474,25 +1613,49 @@ export function callRoutes(
           return c.json({ error: 'This call is locked by the host' }, 423);
         }
       }
+      const identity = await resolveCallParticipantIdentity(c.env.DB, vaultId, user);
       const answered = existing.state === 'ringing' && existing.created_by !== user.id;
-      const newToken = wantInvite && !existing.invite_token ? makeInviteToken() : null;
-      await c.env.DB.batch([
+      const newToken = wantInvite && !existing.invite_token && isMod ? makeInviteToken() : null;
+      const joinOutcomes = await c.env.DB.batch<{ peer_id: string }>([
         c.env.DB
           .prepare(
             `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen)
              VALUES (?, ?, ?, ?, ?, 0, 'joined', ?, 0, ?, 0, ?, ?)
-             ON CONFLICT(call_id, peer_id) DO UPDATE SET state = 'joined', muted = excluded.muted, deafened = 0, video = excluded.video, last_seen = excluded.last_seen`,
+             ON CONFLICT(call_id, peer_id) DO UPDATE SET user_name = excluded.user_name, user_picture = excluded.user_picture, state = 'joined', muted = excluded.muted, deafened = 0, video = excluded.video, last_seen = excluded.last_seen
+             WHERE call_participants.user_id = excluded.user_id AND call_participants.is_guest = 0
+             RETURNING peer_id`,
           )
-          .bind(existing.id, user.id, peerId, user.name, user.picture ?? null, muted, kind === 'video' ? 1 : 0, at, at),
+          .bind(existing.id, user.id, peerId, identity.displayName, identity.displayPicture, muted, kind === 'video' ? 1 : 0, at, at),
         ...(answered
-          ? [c.env.DB.prepare(`UPDATE calls SET state = 'active', answered_at = COALESCE(answered_at, ?) WHERE id = ?`).bind(at, existing.id)]
+          ? [
+              c.env.DB
+                .prepare(
+                  `UPDATE calls SET state = 'active', answered_at = COALESCE(answered_at, ?)
+                   WHERE id = ? AND EXISTS (SELECT 1 FROM call_participants WHERE call_id = ? AND peer_id = ? AND user_id = ? AND is_guest = 0)`,
+                )
+                .bind(at, existing.id, existing.id, peerId, user.id),
+            ]
           : []),
-        ...(newToken ? [c.env.DB.prepare(`UPDATE calls SET invite_token = ? WHERE id = ? AND invite_token IS NULL`).bind(newToken, existing.id)] : []),
+        ...(newToken
+          ? [
+              c.env.DB
+                .prepare(
+                  `UPDATE calls SET invite_token = ?
+                   WHERE id = ? AND invite_token IS NULL AND EXISTS (SELECT 1 FROM call_participants WHERE call_id = ? AND peer_id = ? AND user_id = ? AND is_guest = 0)`,
+                )
+                .bind(newToken, existing.id, existing.id, peerId, user.id),
+            ]
+          : []),
       ]);
+      if (!joinOutcomes[0].results.length) return c.json({ error: 'Peer ID is already in use' }, 409);
       notifyCall(existing.id);
       if (members.length > 1) await wakeUsers(c.env.DB, members);
-      const session = await getCallSession(c.env.DB, existing.id);
+      const session = await getCallSessionForViewer(c.env.DB, existing.id, user.id);
       return c.json({ call: session });
+    }
+
+    if (!(await userCanWriteVault(c.env.DB, user.id, vaultId))) {
+      return c.json({ error: 'Only editors and admins can start calls in this space' }, 403);
     }
 
     if (dropIn) {
@@ -1505,6 +1668,7 @@ export function callRoutes(
       }
     }
 
+    const identity = await resolveCallParticipantIdentity(c.env.DB, vaultId, user);
     const callId = crypto.randomUUID();
     const mode: CallMode = dropIn || members.length > 2 ? 'group' : 'direct';
     const initialState: CallSessionState = dropIn ? 'active' : 'ringing';
@@ -1522,7 +1686,7 @@ export function callRoutes(
           `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen)
            VALUES (?, ?, ?, ?, ?, 0, 'joined', ?, 0, ?, 0, ?, ?)`,
         )
-        .bind(callId, user.id, peerId, user.name, user.picture ?? null, muted, kind === 'video' ? 1 : 0, at, at),
+        .bind(callId, user.id, peerId, identity.displayName, identity.displayPicture, muted, kind === 'video' ? 1 : 0, at, at),
     ]);
     if (members.length > 1) await wakeUsers(c.env.DB, members);
     const session = (await getCallSession(c.env.DB, callId))!;
@@ -1542,7 +1706,7 @@ export function callRoutes(
         }
       }
     }
-    return c.json({ call: session }, 201);
+    return c.json({ call: await maskCallSession(c.env.DB, session, user.id) }, 201);
   });
 
   /** Enables or fetches a guest invite link token for an active call. */
@@ -1561,11 +1725,14 @@ export function callRoutes(
     }
 
     if (!current.inviteToken) {
+      if (!isCallModerator(current, user.id)) {
+        return c.json({ error: 'Only the host or a co-host can create an invite link' }, 403);
+      }
       const token = makeInviteToken();
       await c.env.DB.prepare(`UPDATE calls SET invite_token = ? WHERE id = ? AND invite_token IS NULL`).bind(token, callId).run();
       notifyCall(callId);
     }
-    const updated = (await getCallSession(c.env.DB, callId))!;
+    const updated = (await getCallSessionForViewer(c.env.DB, callId, user.id))!;
     return c.json({ inviteToken: updated.inviteToken, call: updated });
   });
 
@@ -1585,7 +1752,7 @@ export function callRoutes(
     }
     await c.env.DB.prepare(`UPDATE calls SET invite_token = NULL WHERE id = ?`).bind(callId).run();
     notifyCall(callId);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Host or co-host updates room moderation settings (room lock, guest waiting room). */
@@ -1615,7 +1782,7 @@ export function callRoutes(
     notifyCall(callId);
     const members = await vaultMemberIds(c.env.DB, current.vaultId);
     if (members.length > 1) await wakeUsers(c.env.DB, members);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Host or co-host admits one waiting guest (or all waiting guests) into the call. */
@@ -1657,7 +1824,7 @@ export function callRoutes(
         : []),
     ]);
     notifyCall(callId);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Host or co-host denies a waiting guest's request to join. */
@@ -1682,6 +1849,7 @@ export function callRoutes(
     if (!target) return c.json({ error: 'Guest is no longer waiting' }, 404);
 
     const at = now();
+    const modIdentity = await resolveCallParticipantIdentity(c.env.DB, current.vaultId, user);
     await c.env.DB.batch([
       c.env.DB
         .prepare(`UPDATE call_participants SET state = 'declined', last_seen = ? WHERE call_id = ? AND peer_id = ? AND state = 'waiting'`)
@@ -1691,10 +1859,10 @@ export function callRoutes(
           `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
            VALUES (?, ?, ?, ?, 'control', ?, ?)`,
         )
-        .bind(callId, `host:${user.id}`, user.id, targetPeer, JSON.stringify({ action: 'denied', by: user.name }), at),
+        .bind(callId, `host:${modIdentity.actorRef}`, user.id, targetPeer, JSON.stringify({ action: 'denied', by: modIdentity.displayName }), at),
     ]);
     notifyCall(callId);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Host or co-host mutes a specific participant or mutes everyone else in the call. */
@@ -1729,7 +1897,8 @@ export function callRoutes(
 
     if (targets.length > 0) {
       const at = now();
-      const payload = JSON.stringify({ action: 'mute', by: user.name });
+      const modIdentity = await resolveCallParticipantIdentity(c.env.DB, current.vaultId, user);
+      const payload = JSON.stringify({ action: 'mute', by: modIdentity.displayName });
       await c.env.DB.batch(
         targets.flatMap((t) => [
           c.env.DB
@@ -1740,12 +1909,12 @@ export function callRoutes(
               `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
                VALUES (?, ?, ?, ?, 'control', ?, ?)`,
             )
-            .bind(callId, `host:${user.id}`, user.id, t.peerId, payload, at),
+            .bind(callId, `host:${modIdentity.actorRef}`, user.id, t.peerId, payload, at),
         ]),
       );
       notifyCall(callId);
     }
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Host promotes or demotes a signed-in member participant as a co-host. */
@@ -1753,8 +1922,8 @@ export function callRoutes(
     const user = c.get('user');
     const callId = c.req.param('id');
     const body = await c.req.json<{ user_id?: unknown; co_host?: unknown }>().catch(() => null);
-    const targetUserId = typeof body?.user_id === 'string' ? body.user_id.trim() : '';
-    if (!targetUserId || typeof body?.co_host !== 'boolean') {
+    const targetRef = typeof body?.user_id === 'string' ? body.user_id.trim() : '';
+    if (!targetRef || typeof body?.co_host !== 'boolean') {
       return c.json({ error: 'Specify user_id and co_host boolean' }, 400);
     }
     const current = await getCallSession(c.env.DB, callId);
@@ -1767,6 +1936,12 @@ export function callRoutes(
     if (current.state === 'ended') {
       return c.json({ error: 'Call has ended' }, 409);
     }
+    // Resolve anonymous member alias_id to their real user_id internally.
+    const resolvedMember = await c.env.DB
+      .prepare(`SELECT user_id FROM vault_members WHERE vault_id = ? AND (user_id = ? OR alias_id = ?)`)
+      .bind(current.vaultId, targetRef, targetRef)
+      .first<{ user_id: string }>();
+    const targetUserId = resolvedMember?.user_id ?? targetRef;
     if (targetUserId === user.id) {
       return c.json({ error: 'Host already has full permissions' }, 400);
     }
@@ -1788,7 +1963,7 @@ export function callRoutes(
       .bind(JSON.stringify([...currentSet]), callId)
       .run();
     notifyCall(callId);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Host or co-host removes a participant (e.g. a guest) from an active call. */
@@ -1833,7 +2008,7 @@ export function callRoutes(
       const members = await vaultMemberIds(c.env.DB, current.vaultId);
       await wakeUsers(c.env.DB, members);
     }
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Joins a ringing or active call (answers a ringing call when a second user joins). */
@@ -1851,32 +2026,43 @@ export function callRoutes(
       return c.json({ error: 'Call not found' }, 404);
     }
     if (current.state === 'ended') {
-      return c.json({ error: 'Call has ended', call: current }, 409);
+      return c.json({ error: 'Call has ended', call: await maskCallSession(c.env.DB, current, user.id) }, 409);
     }
     const alreadyJoined = current.participants.some((p) => p.userId === user.id && p.state === 'joined');
     if (current.locked && !alreadyJoined && !isCallModerator(current, user.id)) {
-      return c.json({ error: 'This call is locked by the host', call: current }, 423);
+      return c.json({ error: 'This call is locked by the host', call: await maskCallSession(c.env.DB, current, user.id) }, 423);
     }
     const video = typeof body?.video === 'boolean' ? (body.video ? 1 : 0) : current.kind === 'video' ? 1 : 0;
     const muted = body?.muted === true ? 1 : 0;
     const shouldActivate = current.state === 'ringing' && current.createdBy !== user.id;
 
-    await c.env.DB.batch([
+    const identity = await resolveCallParticipantIdentity(c.env.DB, current.vaultId, user);
+    const joinOutcomes = await c.env.DB.batch<{ peer_id: string }>([
       c.env.DB
         .prepare(
           `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen)
            VALUES (?, ?, ?, ?, ?, 0, 'joined', ?, 0, ?, 0, ?, ?)
-           ON CONFLICT(call_id, peer_id) DO UPDATE SET state = 'joined', muted = excluded.muted, deafened = 0, video = excluded.video, last_seen = excluded.last_seen`,
+           ON CONFLICT(call_id, peer_id) DO UPDATE SET user_name = excluded.user_name, user_picture = excluded.user_picture, state = 'joined', muted = excluded.muted, deafened = 0, video = excluded.video, last_seen = excluded.last_seen
+           WHERE call_participants.user_id = excluded.user_id AND call_participants.is_guest = 0
+           RETURNING peer_id`,
         )
-        .bind(callId, user.id, peerId, user.name, user.picture ?? null, muted, video, at, at),
+        .bind(callId, user.id, peerId, identity.displayName, identity.displayPicture, muted, video, at, at),
       ...(shouldActivate
-        ? [c.env.DB.prepare(`UPDATE calls SET state = 'active', answered_at = COALESCE(answered_at, ?) WHERE id = ?`).bind(at, callId)]
+        ? [
+            c.env.DB
+              .prepare(
+                `UPDATE calls SET state = 'active', answered_at = COALESCE(answered_at, ?)
+                 WHERE id = ? AND EXISTS (SELECT 1 FROM call_participants WHERE call_id = ? AND peer_id = ? AND user_id = ? AND is_guest = 0)`,
+              )
+              .bind(at, callId, callId, peerId, user.id),
+          ]
         : []),
     ]);
+    if (!joinOutcomes[0].results.length) return c.json({ error: 'Peer ID is already in use' }, 409);
     notifyCall(callId);
     const members = await vaultMemberIds(c.env.DB, current.vaultId);
     await wakeUsers(c.env.DB, members);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Declines an incoming call. Ends a 1-on-1 ringing call immediately; leaves group calls running. */
@@ -1890,23 +2076,34 @@ export function callRoutes(
     if (!current || !(await userHasVaultAccess(c.env.DB, user.id, current.vaultId))) {
       return c.json({ error: 'Call not found' }, 404);
     }
+    const identity = await resolveCallParticipantIdentity(c.env.DB, current.vaultId, user);
     const endDirect = current.mode === 'direct' && current.state === 'ringing' && !current.inviteToken && current.createdBy !== user.id;
-    await c.env.DB.batch([
+    const declineOutcomes = await c.env.DB.batch<{ peer_id: string }>([
       c.env.DB
         .prepare(
           `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, video, screen, joined_at, last_seen)
            VALUES (?, ?, ?, ?, ?, 0, 'declined', 0, 0, 0, ?, ?)
-           ON CONFLICT(call_id, peer_id) DO UPDATE SET state = 'declined', last_seen = excluded.last_seen`,
+           ON CONFLICT(call_id, peer_id) DO UPDATE SET user_name = excluded.user_name, user_picture = excluded.user_picture, state = 'declined', last_seen = excluded.last_seen
+           WHERE call_participants.user_id = excluded.user_id AND call_participants.is_guest = 0
+           RETURNING peer_id`,
         )
-        .bind(callId, user.id, peerId, user.name, user.picture ?? null, at, at),
+        .bind(callId, user.id, peerId, identity.displayName, identity.displayPicture, at, at),
       ...(endDirect
-        ? [c.env.DB.prepare(`UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'declined' WHERE id = ?`).bind(at, callId)]
+        ? [
+            c.env.DB
+              .prepare(
+                `UPDATE calls SET state = 'ended', ended_at = ?, end_reason = 'declined'
+                 WHERE id = ? AND EXISTS (SELECT 1 FROM call_participants WHERE call_id = ? AND peer_id = ? AND user_id = ? AND is_guest = 0 AND state = 'declined')`,
+              )
+              .bind(at, callId, callId, peerId, user.id),
+          ]
         : []),
     ]);
+    if (!declineOutcomes[0].results.length) return c.json({ error: 'Peer ID is already in use' }, 409);
     notifyCall(callId);
     const members = await vaultMemberIds(c.env.DB, current.vaultId);
     await wakeUsers(c.env.DB, members);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Leaves a call. Ends the call if cancelled before answer, if a 1-on-1 party hangs up, or when the host ends an invite call. */
@@ -1923,17 +2120,18 @@ export function callRoutes(
       return c.json({ error: 'Call not found' }, 404);
     }
 
-    await c.env.DB.batch([
-      c.env.DB
-        .prepare(`UPDATE call_participants SET state = 'left', last_seen = ? WHERE call_id = ? AND peer_id = ? AND user_id = ?`)
-        .bind(at, callId, peerId, user.id),
-      c.env.DB
-        .prepare(
-          `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
-           VALUES (?, ?, ?, NULL, 'bye', '{}', ?)`,
-        )
-        .bind(callId, peerId, user.id, at),
-    ]);
+    const leftRow = await c.env.DB
+      .prepare(`UPDATE call_participants SET state = 'left', last_seen = ? WHERE call_id = ? AND peer_id = ? AND user_id = ? RETURNING peer_id`)
+      .bind(at, callId, peerId, user.id)
+      .first<{ peer_id: string }>();
+    if (!leftRow) return c.json({ call: await maskCallSession(c.env.DB, current, user.id) });
+    await c.env.DB
+      .prepare(
+        `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
+         VALUES (?, ?, ?, NULL, 'bye', '{}', ?)`,
+      )
+      .bind(callId, peerId, user.id, at)
+      .run();
 
     if (current.state !== 'ended') {
       const remaining = await c.env.DB
@@ -1967,7 +2165,7 @@ export function callRoutes(
     notifyCall(callId);
     const members = await vaultMemberIds(c.env.DB, current.vaultId);
     await wakeUsers(c.env.DB, members);
-    return c.json({ call: await getCallSession(c.env.DB, callId) });
+    return c.json({ call: await getCallSessionForViewer(c.env.DB, callId, user.id) });
   });
 
   /** Updates participant media flags (muted, deafened, video, screen) and refreshes heartbeat `last_seen`. */
@@ -1981,7 +2179,13 @@ export function callRoutes(
     if (!peerId) return c.json({ error: 'Missing peer_id' }, 400);
 
     const existing = await c.env.DB
-      .prepare(`SELECT muted, deafened, video, screen, state FROM call_participants WHERE call_id = ? AND peer_id = ? AND user_id = ?`)
+      .prepare(
+        `SELECT p.muted, p.deafened, p.video, p.screen, p.state
+         FROM call_participants p
+         JOIN calls c ON c.id = p.call_id
+         JOIN vault_access a ON a.vault_id = c.vault_id AND a.user_id = p.user_id
+         WHERE p.call_id = ? AND p.peer_id = ? AND p.user_id = ? AND p.state = 'joined' AND c.state != 'ended'`,
+      )
       .bind(callId, peerId, user.id)
       .first<{ muted: number; deafened: number; video: number; screen: number; state: ParticipantState }>();
     if (!existing) return c.json({ error: 'Not in call' }, 404);
@@ -2023,7 +2227,13 @@ export function callRoutes(
     }
 
     const joined = await c.env.DB
-      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND peer_id = ? AND user_id = ? AND state = 'joined'`)
+      .prepare(
+        `SELECT 1 AS ok
+         FROM call_participants p
+         JOIN calls c ON c.id = p.call_id
+         JOIN vault_access a ON a.vault_id = c.vault_id AND a.user_id = p.user_id
+         WHERE p.call_id = ? AND p.peer_id = ? AND p.user_id = ? AND p.state = 'joined' AND c.state != 'ended'`,
+      )
       .bind(callId, fromPeer, user.id)
       .first<{ ok: number }>();
     if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
@@ -2057,6 +2267,7 @@ export function callRoutes(
     }
 
     return buildCallEventStream(c.env.DB, callId, peerId, afterParam, timeoutMs, c.req.raw.signal, now, {
+      viewerUserId: user.id,
       refreshPeer: () =>
         c.env.DB
           .prepare(`UPDATE call_participants SET last_seen = ? WHERE call_id = ? AND peer_id = ? AND user_id = ? AND state = 'joined'`)
@@ -2075,7 +2286,13 @@ export function callRoutes(
     const user = c.get('user');
     const callId = c.req.param('id');
     const joined = await c.env.DB
-      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
+      .prepare(
+        `SELECT 1 AS ok
+         FROM call_participants p
+         JOIN calls c ON c.id = p.call_id
+         JOIN vault_access a ON a.vault_id = c.vault_id AND a.user_id = p.user_id
+         WHERE p.call_id = ? AND p.user_id = ? AND p.state = 'joined'`,
+      )
       .bind(callId, user.id)
       .first<{ ok: number }>();
     if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
@@ -2096,7 +2313,13 @@ export function callRoutes(
     const user = c.get('user');
     const callId = c.req.param('id');
     const joined = await c.env.DB
-      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
+      .prepare(
+        `SELECT 1 AS ok
+         FROM call_participants p
+         JOIN calls c ON c.id = p.call_id
+         JOIN vault_access a ON a.vault_id = c.vault_id AND a.user_id = p.user_id
+         WHERE p.call_id = ? AND p.user_id = ? AND p.state = 'joined'`,
+      )
       .bind(callId, user.id)
       .first<{ ok: number }>();
     if (!joined) return c.json({ error: 'Not joined in this call' }, 403);
@@ -2121,7 +2344,13 @@ export function callRoutes(
       return c.json({ error: 'Specify text and to' }, 400);
     }
     const joined = await c.env.DB
-      .prepare(`SELECT 1 AS ok FROM call_participants WHERE call_id = ? AND user_id = ? AND state = 'joined'`)
+      .prepare(
+        `SELECT 1 AS ok
+         FROM call_participants p
+         JOIN calls c ON c.id = p.call_id
+         JOIN vault_access a ON a.vault_id = c.vault_id AND a.user_id = p.user_id
+         WHERE p.call_id = ? AND p.user_id = ? AND p.state = 'joined'`,
+      )
       .bind(callId, user.id)
       .first<{ ok: number }>();
     if (!joined) return c.json({ error: 'Not joined in this call' }, 403);

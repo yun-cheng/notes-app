@@ -287,7 +287,7 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
       aliasId = `anon:${crypto.randomUUID()}`;
     }
 
-    // Atomically claim a use so concurrent joins cannot exceed `max_uses`.
+    // Atomically claim a use only while the vault still exists and the caller is not yet a member.
     const claimed = await c.env.DB.prepare(
       `UPDATE vault_invite_links
        SET uses = uses + 1
@@ -295,22 +295,58 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
          AND revoked_at IS NULL
          AND (expires_at IS NULL OR expires_at > ?)
          AND (max_uses IS NULL OR uses < max_uses)
+         AND EXISTS (SELECT 1 FROM vaults WHERE id = vault_invite_links.vault_id)
+         AND NOT EXISTS (SELECT 1 FROM vault_members WHERE vault_id = vault_invite_links.vault_id AND user_id = ?)
        RETURNING vault_id`,
     )
-      .bind(token, at)
+      .bind(token, at, me.id)
       .first<{ vault_id: string }>();
-    if (!claimed) return c.json({ error: 'This invite link is no longer available' }, 410);
+    if (!claimed) {
+      const racedRole = await roleIn(c.env.DB, r.vault_id, me.id);
+      if (racedRole) {
+        return c.json<JoinInviteResult>({
+          vaultId: r.vault_id,
+          vaultName: r.vault_name,
+          role: racedRole,
+          alreadyMember: true,
+          encrypted: !!r.encryption,
+          membersNeedPin: !!r.members_need_pin,
+        });
+      }
+      return c.json({ error: 'This invite link is no longer available' }, 410);
+    }
 
-    await c.env.DB.prepare(
-      `INSERT INTO vault_members (vault_id, user_id, role, is_admin, alias, alias_id) VALUES (?, ?, ?, 0, ?, ?)
-       ON CONFLICT(vault_id, user_id) DO NOTHING`,
-    )
-      .bind(r.vault_id, me.id, r.role, alias, aliasId)
-      .run();
-    // Drop any pending email invite for this user now that they've joined.
-    await c.env.DB.prepare(`DELETE FROM vault_invites WHERE vault_id = ? AND lower(email) = ?`)
-      .bind(r.vault_id, me.email.toLowerCase())
-      .run();
+    const joinBatch = await c.env.DB.batch<{ user_id: string }>([
+      c.env.DB.prepare(
+        `INSERT INTO vault_members (vault_id, user_id, role, is_admin, alias, alias_id)
+         SELECT ?, ?, ?, 0, ?, ?
+         WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ?)
+         ON CONFLICT(vault_id, user_id) DO NOTHING
+         RETURNING user_id`,
+      ).bind(r.vault_id, me.id, r.role, alias, aliasId, r.vault_id),
+      // Drop any pending email invite for this user now that they've joined.
+      c.env.DB.prepare(
+        `DELETE FROM vault_invites
+         WHERE vault_id = ? AND lower(email) = ?
+           AND EXISTS (SELECT 1 FROM vault_members WHERE vault_id = ? AND user_id = ?)`,
+      ).bind(r.vault_id, me.email.toLowerCase(), r.vault_id, me.id),
+    ]);
+    if (!joinBatch[0].results.length) {
+      // Refund the claimed use when a concurrent join or vault deletion beat our insert.
+      await c.env.DB.prepare(`UPDATE vault_invite_links SET uses = MAX(0, uses - 1) WHERE token = ?`).bind(token).run().catch(() => undefined);
+      const racedRole = await roleIn(c.env.DB, r.vault_id, me.id);
+      if (racedRole) {
+        return c.json<JoinInviteResult>({
+          vaultId: r.vault_id,
+          vaultName: r.vault_name,
+          role: racedRole,
+          alreadyMember: true,
+          encrypted: !!r.encryption,
+          membersNeedPin: !!r.members_need_pin,
+        });
+      }
+      return c.json({ error: 'This invite link is no longer available' }, 410);
+    }
     await logSettings(c.env.DB, { id: me.id }, at, [
       peopleChange(r.vault_id, me.id, alias ?? me.email, null, r.role),
     ]);

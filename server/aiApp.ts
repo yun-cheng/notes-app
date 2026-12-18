@@ -82,9 +82,10 @@ export function wellKnown() {
 
 async function readParams(c: Context): Promise<Record<string, string>> {
   const type = c.req.header('content-type') ?? '';
-  const raw: Record<string, unknown> = type.includes('application/json')
-    ? ((await c.req.json().catch(() => ({}))) as Record<string, unknown>)
-    : ((await c.req.parseBody().catch(() => ({}))) as Record<string, unknown>);
+  const parsed: unknown = type.includes('application/json')
+    ? await c.req.json().catch(() => null)
+    : await c.req.parseBody().catch(() => null);
+  const raw = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
   return Object.fromEntries(
     Object.entries(raw).flatMap(([k, v]) => (typeof v === 'string' ? [[k, v]] : typeof v === 'boolean' ? [[k, String(v)]] : [])),
   );
@@ -104,8 +105,11 @@ export function aiPublicRoutes(
   app.use('/mcp/reports', openCors);
 
   app.post('/oauth/register', async (c) => {
-    const body = await c.req.json<Record<string, unknown>>().catch(() => null);
-    if (!body) return c.json({ error: 'invalid_client_metadata', error_description: 'Expected JSON' }, 400);
+    const raw = await c.req.json<unknown>().catch(() => null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 'invalid_client_metadata', error_description: 'Expected JSON' }, 400);
+    }
+    const body = raw as Record<string, unknown>;
     try {
       const at = now();
       const client = await registerClient(c.env.DB, { name: body.client_name, redirect_uris: body.redirect_uris }, at);

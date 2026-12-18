@@ -255,35 +255,47 @@ export async function createVault(db: Database, userId: string, input: VaultInpu
   const lockedDisplay = hasLock && input.locked_display ? JSON.stringify(input.locked_display) : null;
   const cloudTranslate = encryption ? 0 : input.cloud_translate === false ? 0 : 1;
   const photoOcr = encryption ? 0 : input.photo_ocr === false ? 0 : 1;
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, locked_display, encryption, members_need_pin, chat_settings, only_admins_post, cloud_translate, photo_ocr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        id,
-        userId,
-        name,
-        hasLock ? 'pin' : 'none',
-        aiAccess,
-        override,
-        now,
-        pin?.salt ?? null,
-        pin?.hash ?? null,
-        pin?.iterations ?? null,
-        hasLock && input.hidden ? 1 : 0,
-        lockedDisplay,
-        encryption,
-        membersNeedPin,
-        input.chat ? JSON.stringify(input.chat) : null,
-        input.chat?.onlyAdminsPost ? 1 : 0,
-        cloudTranslate,
-        photoOcr,
-      ),
-    db
-      .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at, archived_at) VALUES (?, ?, 'owner', ?, ?, ?)`)
-      .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null, input.archived_at ?? null),
-  ]);
+  try {
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO vaults (id, owner_id, name, lock, ai_access, ai_access_override, created_at, pin_salt, pin_hash, pin_iterations, hidden, locked_display, encryption, members_need_pin, chat_settings, only_admins_post, cloud_translate, photo_ocr) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          userId,
+          name,
+          hasLock ? 'pin' : 'none',
+          aiAccess,
+          override,
+          now,
+          pin?.salt ?? null,
+          pin?.hash ?? null,
+          pin?.iterations ?? null,
+          hasLock && input.hidden ? 1 : 0,
+          lockedDisplay,
+          encryption,
+          membersNeedPin,
+          input.chat ? JSON.stringify(input.chat) : null,
+          input.chat?.onlyAdminsPost ? 1 : 0,
+          cloudTranslate,
+          photoOcr,
+        ),
+      db
+        .prepare(`INSERT INTO vault_members (vault_id, user_id, role, notify, pinned_at, archived_at) VALUES (?, ?, 'owner', ?, ?, ?)`)
+        .bind(id, userId, input.notify ? JSON.stringify(input.notify) : null, input.pinned_at ?? null, input.archived_at ?? null),
+    ]);
+  } catch (err) {
+    if (input.id && (String(err).includes('UNIQUE') || String(err).includes('SQLITE_CONSTRAINT'))) {
+      const existing = await db.prepare(`SELECT owner_id FROM vaults WHERE id = ?`).bind(id).first<{ owner_id: string }>();
+      if (existing) {
+        if (existing.owner_id !== userId) return { error: 'conflict' };
+        const own = await getVault(db, userId, id);
+        if (own) return own;
+      }
+    }
+    throw err;
+  }
   return (await getVault(db, userId, id))!;
 }
 
@@ -395,12 +407,13 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   // Dropping the PIN of an encrypted vault must say the encryption goes too, after the device decrypted its cards.
   if (update.pin === null && encryption && update.encryption === undefined) return { error: 'encrypted_open' };
   // Never clear the vault's encryption key while any card or pending scheduled message on the server is still ciphertext (`e1:`).
-  if (!encryption && current.encryption) {
+  const disablingEncryption = !encryption && !!current.encryption;
+  if (disablingEncryption) {
     const remaining = await db
       .prepare(
-        `SELECT 1 AS yes FROM cards WHERE vault_id = ? AND payload LIKE 'e1:%'
+        `SELECT 1 AS yes FROM cards WHERE vault_id = ? AND payload GLOB 'e1:*'
          UNION ALL
-         SELECT 1 AS yes FROM scheduled_cards WHERE vault_id = ? AND sent_at IS NULL AND payload LIKE 'e1:%'
+         SELECT 1 AS yes FROM scheduled_cards WHERE vault_id = ? AND sent_at IS NULL AND payload GLOB 'e1:*'
          LIMIT 1`,
       )
       .bind(id, id)
@@ -437,10 +450,15 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   // Encrypting a space, or making an open one private, ends its timed AI session.
   const clearTempAi = !!encryption || becamePrivate;
   const chat = update.chat === undefined ? (current.chat ?? null) : keepTelegram(update.chat, current.chat);
+  const saveSql = disablingEncryption
+    ? `UPDATE vaults SET name = ?, lock = ?, ai_access = ?, ai_access_override = ?, pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, members_need_pin = ?, chat_settings = ?, only_admins_post = ?, cloud_translate = ?, photo_ocr = ?, ai_temp_access = CASE WHEN ? = 1 THEN NULL ELSE ai_temp_access END, ai_access_until = CASE WHEN ? = 1 THEN NULL ELSE ai_access_until END
+       WHERE id = ?
+         AND NOT EXISTS (SELECT 1 FROM cards WHERE vault_id = ? AND payload GLOB 'e1:*')
+         AND NOT EXISTS (SELECT 1 FROM scheduled_cards WHERE vault_id = ? AND sent_at IS NULL AND payload GLOB 'e1:*')
+       RETURNING id`
+    : `UPDATE vaults SET name = ?, lock = ?, ai_access = ?, ai_access_override = ?, pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, members_need_pin = ?, chat_settings = ?, only_admins_post = ?, cloud_translate = ?, photo_ocr = ?, ai_temp_access = CASE WHEN ? = 1 THEN NULL ELSE ai_temp_access END, ai_access_until = CASE WHEN ? = 1 THEN NULL ELSE ai_access_until END WHERE id = ?`;
   const save = db
-    .prepare(
-      `UPDATE vaults SET name = ?, lock = ?, ai_access = ?, ai_access_override = ?, pin_salt = ?, pin_hash = ?, pin_iterations = ?, hidden = ?, locked_display = ?, encryption = ?, members_need_pin = ?, chat_settings = ?, only_admins_post = ?, cloud_translate = ?, photo_ocr = ?, ai_temp_access = CASE WHEN ? = 1 THEN NULL ELSE ai_temp_access END, ai_access_until = CASE WHEN ? = 1 THEN NULL ELSE ai_access_until END WHERE id = ?`,
-    )
+    .prepare(saveSql)
     .bind(
       update.name ?? current.name,
       hasLock ? 'pin' : 'none',
@@ -460,6 +478,7 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
       clearTempAi ? 1 : 0,
       clearTempAi ? 1 : 0,
       id,
+      ...(disablingEncryption ? [id, id] : []),
     );
   // Nobody a card was shared with can read it once it's encrypted, and its shares could no longer be managed: end them.
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
@@ -496,7 +515,8 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
         )
         .bind(at, `%?vault=${escaped}`, `%?vault=${escaped}&%`, `%&vault=${escaped}`, `%&vault=${escaped}&%`),
       db.prepare(`UPDATE entry_reminders SET title = '' WHERE vault_id = ? AND title != ''`).bind(id),
-      db.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND payload NOT LIKE 'e1:%'`).bind(id),
+      db.prepare(`DELETE FROM reminders WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),
+      db.prepare(`DELETE FROM scheduled_cards WHERE vault_id = ? AND NOT (payload GLOB 'e1:*')`).bind(id),
       db.prepare(`UPDATE space_feeds SET paused = 1, last_error = 'Paused: space is now encrypted', updated_at = ? WHERE vault_id = ?`).bind(at, id),
       db.prepare(`DELETE FROM ptt_comments_snapshots WHERE vault_id = ?`).bind(id),
     );
@@ -513,32 +533,46 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
     ending.push(db.prepare(`UPDATE calls SET invite_token = NULL WHERE vault_id = ? AND invite_token IS NOT NULL`).bind(id));
   }
   // Members' copies of a key that's gone are no use; reset their hidden/locked_display too when they have no own PIN left.
-  const copies =
-    !encryption && current.encryption
-      ? [
-          db
-            .prepare(
-              `UPDATE vault_members
-               SET encryption = NULL, key_grant = NULL,
-                   hidden = CASE WHEN pin_hash IS NULL THEN 0 ELSE hidden END,
-                   locked_display = CASE WHEN pin_hash IS NULL THEN NULL ELSE locked_display END
-               WHERE vault_id = ?`,
-            )
-            .bind(id),
-        ]
-      : [];
+  // Guard with EXISTS (vaults.encryption IS NULL) so a concurrent e1: write never leaves wiped member keys.
+  const memberGuard = disablingEncryption ? ` AND EXISTS (SELECT 1 FROM vaults WHERE id = ? AND encryption IS NULL)` : '';
+  const copies = disablingEncryption
+    ? [
+        db
+          .prepare(
+            `UPDATE vault_members
+             SET encryption = NULL, key_grant = NULL,
+                 hidden = CASE WHEN pin_hash IS NULL THEN 0 ELSE hidden END,
+                 locked_display = CASE WHEN pin_hash IS NULL THEN NULL ELSE locked_display END
+             WHERE vault_id = ?${memberGuard}`,
+          )
+          .bind(id, id),
+      ]
+    : [];
   const memberUpdates = [
     ...(update.notify !== undefined
-      ? [db.prepare(`UPDATE vault_members SET notify = ? WHERE vault_id = ? AND user_id = ?`).bind(update.notify ? JSON.stringify(update.notify) : null, id, userId)]
+      ? [
+          db
+            .prepare(`UPDATE vault_members SET notify = ? WHERE vault_id = ? AND user_id = ?${memberGuard}`)
+            .bind(update.notify ? JSON.stringify(update.notify) : null, id, userId, ...(disablingEncryption ? [id] : [])),
+        ]
       : []),
     ...(update.pinned_at !== undefined
-      ? [db.prepare(`UPDATE vault_members SET pinned_at = ? WHERE vault_id = ? AND user_id = ?`).bind(update.pinned_at, id, userId)]
+      ? [
+          db
+            .prepare(`UPDATE vault_members SET pinned_at = ? WHERE vault_id = ? AND user_id = ?${memberGuard}`)
+            .bind(update.pinned_at, id, userId, ...(disablingEncryption ? [id] : [])),
+        ]
       : []),
     ...(update.archived_at !== undefined
-      ? [db.prepare(`UPDATE vault_members SET archived_at = ? WHERE vault_id = ? AND user_id = ?`).bind(update.archived_at, id, userId)]
+      ? [
+          db
+            .prepare(`UPDATE vault_members SET archived_at = ? WHERE vault_id = ? AND user_id = ?${memberGuard}`)
+            .bind(update.archived_at, id, userId, ...(disablingEncryption ? [id] : [])),
+        ]
       : []),
   ];
-  await db.batch([save, ...ending, ...copies, ...memberUpdates]);
+  const outcomes = await db.batch<{ id: string }>([save, ...ending, ...copies, ...memberUpdates]);
+  if (disablingEncryption && outcomes[0].results.length === 0) return { error: 'sealed_cards_remain' };
   return { vault: (await getVault(db, userId, id, at))! };
 }
 

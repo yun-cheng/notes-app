@@ -1,6 +1,6 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
-test('production bundle: first sign-in redirect, SW precache, lazy chunks, and cold offline reload', async ({
+test('production bundle: first sign-in redirect, SW precache, lazy chunks, and cold offline boot', async ({
   context,
   page,
 }) => {
@@ -78,30 +78,43 @@ test('production bundle: first sign-in redirect, SW precache, lazy chunks, and c
   await page.keyboard.press('Escape');
   await expect(palette).toHaveCount(0);
 
-  // 4. Cut network completely and verify cold PWA reload + lazy-loaded routes & sheets work offline!
+  // 4. Cut network completely and verify a true cold offline PWA boot + lazy-loaded routes & sheets work offline!
+  // Open a fresh tab rather than calling `page.reload()` right after `setOffline(true)`: a fresh tab has zero in-memory
+  // JS/DOM state (a stronger cold-boot proof) and avoids a Chromium CDP `Page.reload` + Service Worker stall while offline.
   await context.setOffline(true);
+  let offlinePage: Page | null = null;
   try {
-    await page.reload();
-    await expect(page.getByRole('heading', { level: 1 })).toContainText('Quick notes', { timeout: 15_000 });
-    const firstBubble = page.getByRole('article').first();
+    offlinePage = await context.newPage();
+    offlinePage.on('pageerror', (err) => pageErrors.push(err.message || String(err)));
+    await offlinePage.goto('/journal?vault=notes-u-demo');
+    const offlineState = await offlinePage.evaluate(() => ({
+      onLine: navigator.onLine,
+      controlled: !!navigator.serviceWorker?.controller,
+    }));
+    expect(offlineState.onLine, 'cold offline tab should see navigator.onLine === false').toBe(false);
+    expect(offlineState.controlled, 'cold offline tab should be served by the Workbox service worker').toBe(true);
+
+    await expect(offlinePage.getByRole('heading', { level: 1 })).toContainText('Quick notes', { timeout: 15_000 });
+    const firstBubble = offlinePage.getByRole('article').first();
     await expect(firstBubble).toBeVisible({ timeout: 15_000 });
 
     // Open a lazy-loaded route (/settings) while completely offline (proves Workbox precached lazy chunks).
-    await page.getByRole('link', { name: 'Settings' }).click();
-    await page.waitForURL((u) => u.pathname === '/settings', { timeout: 15_000 });
-    await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible({ timeout: 15_000 });
+    await offlinePage.getByRole('link', { name: 'Settings' }).click();
+    await offlinePage.waitForURL((u) => u.pathname === '/settings', { timeout: 15_000 });
+    await expect(offlinePage.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible({ timeout: 15_000 });
 
     // Navigate back to Quick notes and open a lazy-loaded EntrySheet while still offline.
-    await page.getByRole('link', { name: /Quick notes/i }).first().click();
-    await page.waitForURL((u) => u.searchParams.get('vault') === 'notes-u-demo', { timeout: 15_000 });
-    const bubbleOffline = page.getByRole('article').first();
+    await offlinePage.getByRole('link', { name: /Quick notes/i }).first().click();
+    await offlinePage.waitForURL((u) => u.searchParams.get('vault') === 'notes-u-demo', { timeout: 15_000 });
+    const bubbleOffline = offlinePage.getByRole('article').first();
     await expect(bubbleOffline).toBeVisible({ timeout: 15_000 });
     await bubbleOffline.dblclick();
-    const sheet = page.getByRole('dialog');
+    const sheet = offlinePage.getByRole('dialog');
     await expect(sheet).toBeVisible({ timeout: 15_000 });
-    await page.keyboard.press('Escape');
+    await offlinePage.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
   } finally {
+    if (offlinePage && !offlinePage.isClosed()) await offlinePage.close().catch(() => {});
     await context.setOffline(false);
   }
 

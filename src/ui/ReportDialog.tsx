@@ -104,7 +104,7 @@ function ReportDialog({ asked }: { asked: Asked }) {
 
   const close = () => askForReport(null);
   const backdrop = useBackdropClose(close);
-  useBackToClose(close);
+  useBackToClose(close, true, { global: true });
 
   // The page's own picture is of this time only: another report has its own.
   useEffect(() => {

@@ -59,7 +59,7 @@ function matches(command: Command, words: string[]): boolean {
 export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; onShortcuts: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(onClose);
-  useBackToClose(onClose);
+  useBackToClose(onClose, true, { global: true });
   useDialogFocus(dialogRef);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

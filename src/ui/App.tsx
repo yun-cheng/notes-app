@@ -334,10 +334,10 @@ function SignedInApp() {
             <Route path="files" element={<FilesPage />} />
             {/* Templates were a page of their own until they became a journal filter. */}
             <Route path="templates" element={<Navigate to={journalPath({ template: true })} replace />} />
-            <Route path="journal" element={<JournalPage />}>
+            <Route path="journal" element={<JournalPage key="journal" />}>
               <Route path=":id" element={<EntrySheet />} />
             </Route>
-            <Route path="archive" element={<JournalPage />} />
+            <Route path="archive" element={<JournalPage key="archive" />} />
             <Route path="trash" element={<TrashPage />} />
             <Route path="history" element={<ChangesPage />} />
             <Route path="notes/:id?" element={<OldNoteRedirect />} />

@@ -9,6 +9,8 @@ export interface LiveNews {
   changed?: boolean;
 }
 
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
+
 export class LiveSync {
   private source: EventSource | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -43,7 +45,7 @@ export class LiveSync {
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
-    if (document.visibilityState === 'visible' && navigator.onLine !== false) void this.connect();
+    if (this.canConnect()) void this.connect();
 
     return () => {
       this.running = false;
@@ -54,9 +56,14 @@ export class LiveSync {
     };
   }
 
+  private canConnect(): boolean {
+    return this.running && this.shouldConnect() && document.visibilityState === 'visible' && !isOffline();
+  }
+
   private resume() {
-    if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (!this.canConnect()) return;
     this.backoffMs = 1000;
+    this.failedSyncMs = 1000;
     this.clearRetry();
     if (!this.source) void this.connect();
   }
@@ -77,7 +84,7 @@ export class LiveSync {
   }
 
   private scheduleReconnect(delayMs: number) {
-    if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (!this.canConnect()) return;
     this.clearRetry();
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -86,7 +93,7 @@ export class LiveSync {
   }
 
   private async connect() {
-    if (!this.running || !this.shouldConnect() || this.source || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+    if (this.source || !this.canConnect()) return;
     let since = 0;
     try {
       since = await this.getCursor();
@@ -94,7 +101,7 @@ export class LiveSync {
       this.scheduleReconnect(this.backoffMs);
       return;
     }
-    if (!this.running || !this.shouldConnect() || this.source || document.visibilityState !== 'visible') return;
+    if (this.source || !this.canConnect()) return;
     const params = new URLSearchParams({ account: this.accountId, since: String(since) });
     if (this.lastComments > 0) params.set('commentsSince', String(this.lastComments));
     if (this.lastMark !== null) params.set('markSince', String(this.lastMark));
@@ -147,7 +154,7 @@ export class LiveSync {
         .then((ok) => {
           if (ok && commentsAt !== null && commentsAt > this.lastComments) this.lastComments = commentsAt;
           if (ok && mark !== null && (this.lastMark === null || mark > this.lastMark)) this.lastMark = mark;
-          if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible') return;
+          if (!this.canConnect()) return;
           if (ok) {
             this.failedSyncMs = 1000;
             this.scheduleReconnect(150);
@@ -162,7 +169,7 @@ export class LiveSync {
       if (handled) return;
       if (this.source === es) this.source = null;
       es.close();
-      if (!this.running || !this.shouldConnect() || document.visibilityState !== 'visible' || navigator.onLine === false) return;
+      if (!this.canConnect()) return;
       // Normal 25s server cycle emits `done` before closing: reconnect promptly; aborted streams back off.
       const delay = gotDone ? 250 : this.backoffMs;
       if (!gotDone) this.backoffMs = Math.min(this.backoffMs * 2, 15_000);

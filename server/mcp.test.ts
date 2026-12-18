@@ -1598,9 +1598,11 @@ describe('MCP server', () => {
       .bind(secret.id, ann.user.id, Date.parse(tomorrow), payload({ type: 'note', title: 'Secret Launch' }), start, start)
       .run();
 
-    // Past time and invalid formats are rejected.
+    // Past time, impossible calendar dates, invalid formats, and tag cards are rejected.
     expect((await tool('set_reminder', { card_id: 'note-1', remind_at: '2026-12-17T09:00:00Z' })).error).toBe(true);
+    expect((await tool('set_reminder', { card_id: 'note-1', remind_at: '2026-02-30T09:00:00Z' })).error).toBe(true);
     expect((await tool('set_reminder', { card_id: 'note-1', remind_at: 'tomorrow at 9' })).error).toBe(true);
+    expect((await tool('set_reminder', { card_id: 'tag-1', remind_at: tomorrow })).text).toContain('tag');
     // Closed space cards are invisible.
     expect((await tool('set_reminder', { card_id: 'secret-1', remind_at: tomorrow })).error).toBe(true);
 
@@ -1627,6 +1629,16 @@ describe('MCP server', () => {
     expect(cardView.text).toContain('## Active reminders');
     expect(cardView.text).toContain('Pack passport');
 
+    // A stale reminder row left behind in a different space (e.g. before a card move) is not shown on get_card.
+    await db
+      .prepare(
+        `INSERT INTO entry_reminders (id, card_id, vault_id, user_id, scope, remind_at, title, sent_at, created_at, updated_at)
+         VALUES ('rem-stale-space', 'note-2', ?, ?, 'me', ?, 'Old Space Leak', NULL, ?, ?)`,
+      )
+      .bind(secret.id, ann.user.id, Date.parse(tomorrow), start, start)
+      .run();
+    expect((await tool('get_card', { id: 'note-2' })).text).not.toContain('Old Space Leak');
+
     // Schedule a note and a todo, then reschedule the note.
     const schedNote = await tool('schedule_card', {
       title: 'Monday standup',
@@ -1650,6 +1662,12 @@ describe('MCP server', () => {
     const resched = await tool('schedule_card', { id: schedId, send_at: nextDay, title: 'Tuesday standup' });
     expect(resched.error).toBe(false);
     expect(resched.text).toContain('Tuesday standup');
+
+    // Scheduled update guards: reject no-op, changing type/vault, or clearing todo title.
+    expect((await tool('schedule_card', { id: schedId })).text).toContain('Nothing to change');
+    expect((await tool('schedule_card', { id: schedId, type: 'todo' })).error).toBe(true);
+    const schedTodoId = schedTodo.text.match(/id: ([a-f0-9-]+)/)?.[1]!;
+    expect((await tool('schedule_card', { id: schedTodoId, title: '   ' })).error).toBe(true);
 
     const listedSched = await tool('list_scheduled');
     expect(listedSched.text).toContain('Tuesday standup');
@@ -1795,8 +1813,20 @@ describe('MCP server', () => {
 
     await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true }) }, ann.cookie);
 
-    // SSRF check rejects private/localhost URLs.
+    // Seed a single-space stale briefing (older than 6h TTL) — must be ignored by get_feed_digest.
+    await db
+      .prepare(
+        `INSERT INTO feed_briefings (user_id, scope_key, window_key, label, lang, fingerprint, headline, summary, highlights, contrarian, card_count, generated_at)
+         VALUES (?, ?, '7d', '', 'en', 'fp2', 'EXPIRED BRIEFING HEADLINE', 'Stale summary', '[]', '', 1, ?)`,
+      )
+      .bind(ann.user.id, JSON.stringify(['7d', ann.vault, 'all', 'en']), start - 8 * 3_600_000)
+      .run();
+    expect((await tool('get_feed_digest', { vault: ann.vault, window: '7d' })).text).not.toContain('EXPIRED BRIEFING HEADLINE');
+
+    // SSRF check rejects private/localhost URLs; invalid platform and push-bridge interval are rejected.
     expect((await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'http://127.0.0.1/feed.xml' })).error).toBe(true);
+    expect((await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://blog.example.com/rss.xml', platform: 'tiktok' })).error).toBe(true);
+    expect((await tool('manage_feed', { action: 'update', id: 'feed-open', interval_minutes: 60 })).text).toContain('Push bridges');
 
     // Add, pause, and remove an RSS feed.
     const addedFeed = await tool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://blog.example.com/rss.xml', title: 'Eng Blog', interval_minutes: 60 });
@@ -1810,6 +1840,9 @@ describe('MCP server', () => {
 
     expect((await tool('manage_feed', { action: 'remove', id: newFeedId })).error).toBe(false);
     expect((await tool('list_feeds')).text).not.toContain('Eng Blog (Paused)');
+
+    // Preserve cron's last_morning_briefing_day across taste updates and sync tz_offset_minutes from time_zone.
+    await db.prepare(`UPDATE feed_taste_profiles SET last_morning_briefing_day = '2026-12-17' WHERE user_id = ?`).bind(ann.user.id).run();
 
     // Tune taste profile.
     const tuned = await tool('update_feed_taste', {
@@ -1829,5 +1862,10 @@ describe('MCP server', () => {
     expect(tasteText).toContain('webgpu (+2)');
     expect(tasteText).toContain('crypto (-2)');
     expect(tasteText).toContain('08:00 (America/Los_Angeles)');
+    const storedTaste = await db
+      .prepare(`SELECT tz_offset_minutes, last_morning_briefing_day FROM feed_taste_profiles WHERE user_id = ?`)
+      .bind(ann.user.id)
+      .first<{ tz_offset_minutes: number; last_morning_briefing_day: string }>();
+    expect(storedTaste).toEqual({ tz_offset_minutes: -480, last_morning_briefing_day: '2026-12-17' });
   });
 });

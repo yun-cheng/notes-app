@@ -179,17 +179,22 @@ export interface CardReminderRow {
   title: string;
 }
 
-export async function loadCardReminders(db: Database, userId: string, cardId: string): Promise<CardReminderRow[]> {
+export async function loadCardReminders(db: Database, userId: string, cardId: string, vaultId: string): Promise<CardReminderRow[]> {
   const { results } = await db
     .prepare(
       `SELECT id, scope, remind_at, title
        FROM entry_reminders
-       WHERE card_id = ? AND sent_at IS NULL AND (user_id = ? OR scope = 'everyone')
+       WHERE card_id = ? AND vault_id = ? AND sent_at IS NULL AND (user_id = ? OR scope = 'everyone')
        ORDER BY remind_at, id`,
     )
-    .bind(cardId, userId)
+    .bind(cardId, vaultId, userId)
     .all<CardReminderRow>();
   return results;
+}
+
+export function isConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return msg.includes('SQLITE_CONSTRAINT') || msg.includes('UNIQUE constraint failed') || msg.includes('PRIMARY KEY');
 }
 
 export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] = [], reminders: CardReminderRow[] = []): string {
@@ -310,8 +315,8 @@ export function futureTimeMs(args: Json, key: string, nowMs: number, optional = 
     ms = v;
   } else if (typeof v === 'string') {
     const trimmed = v.trim();
-    if (!ISO_TZ_RE.test(trimmed)) {
-      throw new ToolError(`"${key}" must be an ISO-8601 timestamp with timezone (like 2026-12-18T09:00:00Z or 2026-12-18T17:00:00+08:00) or epoch ms.`);
+    if (!ISO_TZ_RE.test(trimmed) || !isDateKey(trimmed.slice(0, 10))) {
+      throw new ToolError(`"${key}" must be a valid ISO-8601 timestamp with timezone (like 2026-12-18T09:00:00Z or 2026-12-18T17:00:00+08:00) or epoch ms.`);
     }
     ms = Date.parse(trimmed);
     if (!Number.isFinite(ms)) throw new ToolError(`"${key}" is not a valid timestamp.`);

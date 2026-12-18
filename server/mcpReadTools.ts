@@ -265,7 +265,7 @@ export const READ_TOOLS: Tool[] = [
       const card = visibleCard(scope, str(args, 'id'));
       const [comments, reminders] = await Promise.all([
         loadCardComments(db, card.id),
-        loadCardReminders(db, caller.user.id, card.id),
+        loadCardReminders(db, caller.user.id, card.id, card.vaultId),
       ]);
       return renderCard(scope, card, comments, reminders);
     },

@@ -219,7 +219,7 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     if (!card) throw new ResourceNotFoundError('Resource not found.');
     const [comments, reminders] = await Promise.all([
       loadCardComments(db, card.id),
-      loadCardReminders(db, caller.user.id, card.id),
+      loadCardReminders(db, caller.user.id, card.id, card.vaultId),
     ]);
     return [{ uri, mimeType: 'text/markdown', text: renderCard(scope, card, comments, reminders) }];
   }

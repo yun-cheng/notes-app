@@ -16,6 +16,7 @@ import {
   enumArg,
   findVault,
   futureTimeMs,
+  isConstraintError,
   limit,
   names,
   repeat,
@@ -59,11 +60,6 @@ export interface OpenScheduledRow {
   remind_scope: 'me' | 'everyone';
 }
 
-function isConstraintError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return msg.includes('SQLITE_CONSTRAINT') || msg.includes('UNIQUE constraint failed') || msg.includes('PRIMARY KEY');
-}
-
 function cleanReminderTitle(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, MAX_TITLE_CHARS);
 }
@@ -75,6 +71,12 @@ function titleFromPayload(payload: string): string {
   } catch {
     return '';
   }
+}
+
+async function resolveEffectiveScope(db: Database, vaultId: string, requested: 'me' | 'everyone'): Promise<'me' | 'everyone'> {
+  if (requested !== 'everyone') return 'me';
+  const row = await db.prepare(`SELECT COUNT(*) AS n FROM vault_members WHERE vault_id = ?`).bind(vaultId).first<{ n: number }>();
+  return (row?.n ?? 1) > 1 ? 'everyone' : 'me';
 }
 
 export async function loadOpenReminders(
@@ -244,12 +246,13 @@ export const REMINDER_TOOLS: Tool[] = [
       const vault = w.scope.vaults.get(cardRow.vault_id);
       if (!vault) throw new ToolError(`No visible entry with ID ${cardId}.`);
       if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);
+      try {
+        if (parsePayload(cardRow.payload).type === 'tag') throw new ToolError('Cannot set a reminder on a tag.');
+      } catch (err) {
+        if (err instanceof ToolError) throw err;
+      }
 
-      const memberRow =
-        requestedScope === 'everyone'
-          ? await w.db.prepare(`SELECT COUNT(*) AS n FROM vault_members WHERE vault_id = ?`).bind(vault.id).first<{ n: number }>()
-          : null;
-      const effectiveScope: 'me' | 'everyone' = requestedScope === 'everyone' && (memberRow?.n ?? 1) > 1 ? 'everyone' : 'me';
+      const effectiveScope = await resolveEffectiveScope(w.db, vault.id, requestedScope);
       const title = cleanReminderTitle(customTitle ?? '') || titleFromPayload(cardRow.payload);
       const userId = w.caller.user.id;
 
@@ -462,6 +465,23 @@ export const REMINDER_TOOLS: Tool[] = [
         if (!vault) throw new ToolError(`No pending scheduled entry with ID ${existingId}.`);
         if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);
 
+        if (args.type !== undefined) throw new ToolError('Cannot change "type" on an existing scheduled entry.');
+        if (args.vault !== undefined) throw new ToolError('Cannot change "vault" on an existing scheduled entry.');
+        const hasChange =
+          args.send_at !== undefined ||
+          args.title !== undefined ||
+          args.markdown !== undefined ||
+          args.tags !== undefined ||
+          args.color !== undefined ||
+          args.due !== undefined ||
+          args.start !== undefined ||
+          args.time !== undefined ||
+          args.repeat !== undefined ||
+          args.waiting !== undefined ||
+          args.remind !== undefined ||
+          args.remind_scope !== undefined;
+        if (!hasChange) throw new ToolError('Nothing to change.');
+
         const nextSendAt = args.send_at !== undefined ? futureTimeMs(args, 'send_at', at)! : row.send_at;
         const current = parsePayload(row.payload);
         const nextPayloadObj = { ...current } as CardPayload;
@@ -473,6 +493,10 @@ export const REMINDER_TOOLS: Tool[] = [
         const color = colorArg(args, 'color', true);
         if (rawTitle !== undefined) nextPayloadObj.title = rawTitle.trim();
         if (rawMarkdown !== undefined) nextPayloadObj.content = fromMarkdown(rawMarkdown, resolver(w.scope));
+        if (nextPayloadObj.type === 'todo' && !nextPayloadObj.title) throw new ToolError('"title" cannot be empty on a scheduled todo.');
+        if (nextPayloadObj.type === 'note' && !nextPayloadObj.title && !plainText(nextPayloadObj.content, titleOf(w.scope)).trim()) {
+          throw new ToolError('A scheduled note needs a "title" or "markdown" body.');
+        }
         if (rawTags !== undefined) nextPayloadObj.tags = tagIds(w, rawTags, vault, created);
         if (color !== undefined) nextPayloadObj.color = color;
 
@@ -501,11 +525,7 @@ export const REMINDER_TOOLS: Tool[] = [
 
         const nextRemind = bool(args, 'remind') ?? row.remind !== 0;
         const rawScope = args.remind_scope !== undefined ? enumArg(args, 'remind_scope', ['me', 'everyone'] as const, 'me') : row.remind_scope;
-        const memberRow =
-          rawScope === 'everyone'
-            ? await w.db.prepare(`SELECT COUNT(*) AS n FROM vault_members WHERE vault_id = ?`).bind(vault.id).first<{ n: number }>()
-            : null;
-        const nextScope: 'me' | 'everyone' = rawScope === 'everyone' && (memberRow?.n ?? 1) > 1 ? 'everyone' : 'me';
+        const nextScope = await resolveEffectiveScope(w.db, vault.id, rawScope);
 
         const payloadJson = JSON.stringify({ ...nextPayloadObj, createdAt: nextSendAt });
         if (utf8Bytes(payloadJson) > MAX_PAYLOAD_BYTES) throw new ToolError('That scheduled entry would be too large.');
@@ -588,11 +608,7 @@ export const REMINDER_TOOLS: Tool[] = [
 
       const remind = bool(args, 'remind') === true;
       const rawScope = enumArg(args, 'remind_scope', ['me', 'everyone'] as const, 'me');
-      const memberRow =
-        rawScope === 'everyone'
-          ? await w.db.prepare(`SELECT COUNT(*) AS n FROM vault_members WHERE vault_id = ?`).bind(vault.id).first<{ n: number }>()
-          : null;
-      const remindScope: 'me' | 'everyone' = rawScope === 'everyone' && (memberRow?.n ?? 1) > 1 ? 'everyone' : 'me';
+      const remindScope = await resolveEffectiveScope(w.db, vault.id, rawScope);
 
       if (created.length) await save(w, created);
       const id = crypto.randomUUID();

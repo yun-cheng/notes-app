@@ -4,6 +4,7 @@ import {
   applyTasteDelta,
   clampBriefingHour,
   clampSerendipity,
+  clampTzOffsetMinutes,
   computeLabelTrends,
   DEFAULT_FEED_TASTE_PROFILE,
   FEED_CONTENT_KINDS,
@@ -28,6 +29,7 @@ import {
   enumArg,
   findVault,
   intArg,
+  isConstraintError,
   limit,
   names,
   rowToCard,
@@ -37,6 +39,7 @@ import {
   titleOf,
   when,
   type RawCardRow,
+  type Scope,
   type Tool,
 } from './mcpHelpers';
 import { ToolError, type Json } from './mcpRpc';
@@ -53,6 +56,12 @@ const WINDOW_MS: Record<FeedBriefingWindow, number> = {
   '24h': 86_400_000,
   '7d': 7 * 86_400_000,
   '30d': 30 * 86_400_000,
+};
+
+const BRIEFING_TTL_MS: Record<FeedBriefingWindow, number> = {
+  '24h': 2 * 3_600_000,
+  '7d': 6 * 3_600_000,
+  '30d': 6 * 3_600_000,
 };
 
 interface SpaceFeedRow {
@@ -180,7 +189,6 @@ async function saveTasteProfile(db: Database, userId: string, profile: FeedTaste
          tz_offset_minutes = excluded.tz_offset_minutes,
          time_zone = excluded.time_zone,
          morning_briefing_push = excluded.morning_briefing_push,
-         last_morning_briefing_day = excluded.last_morning_briefing_day,
          checkin_dismissed_at = excluded.checkin_dismissed_at,
          updated_at = excluded.updated_at`,
     )
@@ -221,6 +229,53 @@ function toFeedCardAi(row: FeedCardAiRow): FeedCardAi {
     entities: parseStringArray(row.entities),
     updatedAt: row.updated_at,
   };
+}
+
+function offsetMinutesForZone(timeZone: string, at: number): number {
+  if (!timeZone) return 0;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+    }).formatToParts(new Date(at));
+    const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
+    const localMs = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'));
+    const utcMin = Math.floor(at / 60_000) * 60_000;
+    return clampTzOffsetMinutes(Math.round((localMs - utcMin) / 60_000));
+  } catch {
+    return 0;
+  }
+}
+
+function formatFeedEntryLines(
+  scope: Scope,
+  card: NoteCard | TodoCard,
+  ai: FeedCardAi | undefined,
+  vote: -1 | 0 | 1,
+  opts: { heading?: string; exploratory?: boolean; extras?: string[] } = {},
+): string[] {
+  const space = scope.vaults.get(card.vaultId)?.name ?? 'space';
+  const meta = [
+    card.feed?.platform,
+    card.feed?.author || card.feed?.source,
+    `space: ${space}`,
+    ai ? `quality ${ai.quality}/5` : '',
+    ai?.kind,
+    opts.exploratory ? 'explore pick' : '',
+    vote === 1 ? 'upvoted' : vote === -1 ? 'downvoted' : '',
+    `id: ${card.id}`,
+  ].filter(Boolean);
+  const out = [`- ${opts.heading || displayTitle(card)} (${meta.join(', ')})`];
+  const desc = ai?.summary || plainText(card.content, titleOf(scope)).slice(0, 160);
+  if (desc) out.push(`  ${desc}`);
+  if (opts.extras?.length) out.push(`  ${opts.extras.join(' · ')}`);
+  if (card.feed?.url) out.push(`  URL: ${card.feed.url}`);
+  return out;
 }
 
 function parseFeedUrl(raw: string): string {
@@ -348,7 +403,10 @@ export const FEED_TOOLS: Tool[] = [
         const rawTitle = str(args, 'title', { optional: true, max: 120 })?.trim();
         const title = rawTitle || new URL(url).hostname.replace(/^www\./, '').slice(0, 120);
         const rawPlatform = str(args, 'platform', { optional: true })?.trim().toLowerCase();
-        const platform = rawPlatform && isFeedPlatform(rawPlatform) ? rawPlatform : detectFeedPlatform(url, title);
+        if (rawPlatform && !isFeedPlatform(rawPlatform)) {
+          throw new ToolError(`Unknown feed platform "${rawPlatform}".`);
+        }
+        const platform = rawPlatform ? rawPlatform : detectFeedPlatform(url, title);
         const interval =
           args.interval_minutes !== undefined
             ? intArg(args, 'interval_minutes', { min: MIN_INTERVAL_MINUTES, max: MAX_INTERVAL_MINUTES })
@@ -364,15 +422,20 @@ export const FEED_TOOLS: Tool[] = [
         }
 
         const id = crypto.randomUUID();
-        await w.db
-          .prepare(
-            `INSERT INTO space_feeds (
-               id, vault_id, user_id, kind, platform, url, title, interval_minutes,
-               next_poll_at, last_item_count, error_streak, paused, created_at, updated_at
-             ) VALUES (?, ?, ?, 'rss', ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
-          )
-          .bind(id, vault.id, w.caller.user.id, platform, url, title, interval, at, at, at)
-          .run();
+        try {
+          await w.db
+            .prepare(
+              `INSERT INTO space_feeds (
+                 id, vault_id, user_id, kind, platform, url, title, interval_minutes,
+                 next_poll_at, last_item_count, error_streak, paused, created_at, updated_at
+               ) VALUES (?, ?, ?, 'rss', ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
+            )
+            .bind(id, vault.id, w.caller.user.id, platform, url, title, interval, at, at, at)
+            .run();
+        } catch (err) {
+          if (isConstraintError(err)) throw new ToolError(`That feed URL is already subscribed in "${vault.name}".`);
+          throw err;
+        }
         await notifyVaultMembers(w.db, [vault.id]).catch(() => undefined);
         return `Subscribed "${vault.name}" to RSS feed "${title}" (${platform}, every ${interval}m, id: ${id}). It will poll on the next sync cycle.`;
       }
@@ -399,6 +462,9 @@ export const FEED_TOOLS: Tool[] = [
         args.interval_minutes !== undefined
           ? intArg(args, 'interval_minutes', { min: MIN_INTERVAL_MINUTES, max: MAX_INTERVAL_MINUTES })
           : undefined;
+      if (nextInterval !== undefined && row.kind === 'push') {
+        throw new ToolError('Push bridges do not poll on an interval.');
+      }
       if (nextTitle === undefined && nextPaused === undefined && nextInterval === undefined) {
         throw new ToolError('Give at least one of "title", "paused", or "interval_minutes" to update.');
       }
@@ -545,19 +611,21 @@ export const FEED_TOOLS: Tool[] = [
         '',
       ];
 
-      if (cachedBriefing?.headline) {
+      if (cachedBriefing?.headline && at - cachedBriefing.generated_at < BRIEFING_TTL_MS[windowKey]) {
         lines.push(`## Cached briefing (${when(cachedBriefing.generated_at)})`, `**${cachedBriefing.headline}**`);
         if (cachedBriefing.summary) lines.push(cachedBriefing.summary);
         lines.push('');
       }
 
-      const trends = computeLabelTrends(feedCards, aiByCard, at, WINDOW_MS[windowKey]).slice(0, 8);
-      if (trends.length && !filterLabel) {
-        lines.push(
-          '## Trending topics',
-          trends.map((t) => `- ${t.label} (${t.totalCount} posts, ${t.status})`).join('\n'),
-          '',
-        );
+      if (!filterLabel) {
+        const trends = computeLabelTrends(feedCards, aiByCard, at, WINDOW_MS[windowKey]).slice(0, 8);
+        if (trends.length) {
+          lines.push(
+            '## Trending topics',
+            trends.map((t) => `- ${t.label} (${t.totalCount} posts, ${t.status})`).join('\n'),
+            '',
+          );
+        }
       }
 
       if (mode === 'latest') {
@@ -574,22 +642,8 @@ export const FEED_TOOLS: Tool[] = [
         lines.push(`## Latest items (${filtered.length})`);
         for (const card of filtered) {
           const ai = aiByCard.get(card.id);
-          const space = scope.vaults.get(card.vaultId)?.name ?? 'space';
-          const vote = votes.get(card.id) ?? 0;
-          const meta = [
-            card.feed?.platform,
-            card.feed?.author || card.feed?.source,
-            `space: ${space}`,
-            ai ? `quality ${ai.quality}/5` : '',
-            ai?.kind,
-            vote === 1 ? 'upvoted' : vote === -1 ? 'downvoted' : '',
-            `id: ${card.id}`,
-          ].filter(Boolean);
-          lines.push(`- ${displayTitle(card)} (${meta.join(', ')})`);
-          const desc = ai?.summary || plainText(card.content, titleOf(scope)).slice(0, 160);
-          if (desc) lines.push(`  ${desc}`);
-          if (ai?.labels.length) lines.push(`  Topics: ${ai.labels.join(', ')}`);
-          if (card.feed?.url) lines.push(`  URL: ${card.feed.url}`);
+          const extras = ai?.labels.length ? [`Topics: ${ai.labels.join(', ')}`] : [];
+          lines.push(...formatFeedEntryLines(scope, card, ai, votes.get(card.id) ?? 0, { extras }));
         }
         return lines.join('\n').trim();
       }
@@ -605,28 +659,13 @@ export const FEED_TOOLS: Tool[] = [
       lines.push(`## Top stories (${clusters.length} clusters from ${feedCards.length} posts)`);
       for (const cluster of clusters) {
         const { card, ai, vote, reasons } = cluster.primary;
-        const space = scope.vaults.get(card.vaultId)?.name ?? 'space';
-        const meta = [
-          card.feed?.platform,
-          card.feed?.author || card.feed?.source,
-          `space: ${space}`,
-          ai ? `quality ${ai.quality}/5` : '',
-          ai?.kind,
-          cluster.exploratory ? 'explore pick' : '',
-          vote === 1 ? 'upvoted' : vote === -1 ? 'downvoted' : '',
-          `id: ${card.id}`,
-        ].filter(Boolean);
-        lines.push(`- ${cluster.headline || displayTitle(card)} (${meta.join(', ')})`);
-        const desc = ai?.summary || plainText(card.content, titleOf(scope)).slice(0, 160);
-        if (desc) lines.push(`  ${desc}`);
         const extras: string[] = [];
         if (cluster.labels.length) extras.push(`Topics: ${cluster.labels.join(', ')}`);
         if (cluster.related.length) {
           extras.push(`+${cluster.related.length} related (${cluster.related.slice(0, 3).map((r) => r.card.id).join(', ')})`);
         }
         if (reasons.length) extras.push(`Why: ${reasons.slice(0, 2).map((r) => r.text).join(', ')}`);
-        if (extras.length) lines.push(`  ${extras.join(' · ')}`);
-        if (card.feed?.url) lines.push(`  URL: ${card.feed.url}`);
+        lines.push(...formatFeedEntryLines(scope, card, ai, vote, { heading: cluster.headline, exploratory: cluster.exploratory, extras }));
       }
       return lines.join('\n').trim();
     },
@@ -706,10 +745,10 @@ export const FEED_TOOLS: Tool[] = [
       'Shows the user’s AI Personal Newsroom ranking profile: interest steering prompt, boosted/muted topics, authors and content kinds, learned preferences, serendipity, auto-digest, and scheduled Morning Briefing.',
     cards: false,
     inputSchema: { type: 'object', properties: {} },
-    run: async (_args, { db, caller }) => {
+    run: async (_args, w) => {
       const [profile, allowed] = await Promise.all([
-        loadTasteProfile(db, caller.user.id),
-        db.prepare(`SELECT ai_settings FROM users WHERE id = ?`).bind(caller.user.id).first<{ ai_settings: number }>(),
+        loadTasteProfile(w.db, w.caller.user.id),
+        aiMayChangeSettings(w),
       ]);
       const lines = [
         '# AI Newsroom taste profile',
@@ -734,7 +773,7 @@ export const FEED_TOOLS: Tool[] = [
       if (learnedTopics.length) lines.push(`Learned favorite topics: ${learnedTopics.join(', ')}`);
       lines.push(
         '',
-        allowed?.ai_settings
+        allowed
           ? 'AI apps may update this profile via update_feed_taste.'
           : 'AI apps may not change settings yet (user can enable it in Settings → Privacy and security → AI apps).',
       );
@@ -845,6 +884,7 @@ export const FEED_TOOLS: Tool[] = [
         const cleanTz = sanitizeTimeZone(tz);
         if (tz.trim() && !cleanTz) throw new ToolError(`"${tz}" is not a valid IANA time zone (e.g. America/Los_Angeles).`);
         next.timeZone = cleanTz;
+        next.tzOffsetMinutes = offsetMinutesForZone(cleanTz, at);
         changes.push('time zone');
       }
 

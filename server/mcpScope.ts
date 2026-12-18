@@ -501,7 +501,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       ...(Array.isArray(args.pages) ? args.pages.filter((p): p is string => typeof p === 'string') : []),
     ];
     const wikiTitles = extractWikiTitles(mdTexts);
-    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
     const [tags, tpl, links] = await Promise.all([
       needTags || tplId ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       tplId ? fetchVisibleByIds(db, [tplId], open, sharedCardIds) : Promise.resolve([]),
@@ -513,7 +513,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
   if (tool.name === 'clip_url') {
     const needTags = Array.isArray(args.tags) && args.tags.length > 0;
     const wikiTitles = extractWikiTitles([typeof args.note === 'string' ? args.note : undefined]);
-    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
     const [tags, links] = await Promise.all([
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
@@ -526,7 +526,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     const needTags = items.some((it) => it && typeof it === 'object' && Array.isArray((it as { tags?: unknown }).tags) && (it as { tags: unknown[] }).tags.length > 0);
     const mdTexts = items.map((it) => (it && typeof it === 'object' && typeof (it as { markdown?: unknown }).markdown === 'string' ? (it as { markdown: string }).markdown : undefined));
     const wikiTitles = extractWikiTitles(mdTexts);
-    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
     const [tags, links] = await Promise.all([
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
@@ -545,7 +545,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       typeof args.append_markdown === 'string' ? args.append_markdown : undefined,
       typeof args.add_page === 'string' ? args.add_page : undefined,
     ]);
-    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
     const [target, tags, links] = await Promise.all([
       fetchVisibleByIds(db, id ? [id] : [], open, sharedCardIds),
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
@@ -563,7 +563,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       ...(Array.isArray(args.remove_card_ids) ? args.remove_card_ids.filter((x): x is string => typeof x === 'string') : []),
     ];
     const wikiTitles = extractWikiTitles([typeof args.markdown === 'string' ? args.markdown : undefined]);
-    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true);
+    if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
     const [stacks, targets, links] = await Promise.all([
       db
         .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE deleted = 0 AND ${jsonField('$.stack')} IS NOT NULL AND ${vis.sql}`)

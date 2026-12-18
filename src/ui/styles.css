@@ -2600,26 +2600,43 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .composer__slow { font-size: 12px; color: var(--muted); padding: 0 4px 4px; }
 .folder-tabs {
   display: flex; align-items: center; gap: 4px; padding: 2px 6px 6px;
-  overflow-x: auto; scrollbar-width: none;
   /* Pinned at the top of the list as it scrolls, so another folder is always one press away. */
   position: sticky; top: 0; z-index: 2; background: var(--bg);
 }
-.sidebar .folder-tabs {
-  padding-right: 20px;
-  mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 20px), transparent);
+.folder-tabs__scroll {
+  display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0;
+  overflow-x: auto; scrollbar-width: none;
+}
+.folder-tabs__scroll::-webkit-scrollbar { display: none; }
+.sidebar .folder-tabs__scroll {
+  padding-right: 14px;
+  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+}
+.folder-tabs__actions {
+  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;
 }
 /* On a phone's list of spaces the page scrolls, under its title bar. */
-.page--spaces .folder-tabs { top: var(--head-height, 58px); margin: 0 -16px; padding: 6px 22px 8px; }
-.folder-tabs::-webkit-scrollbar { display: none; }
+.page--spaces .folder-tabs { top: var(--head-height, 58px); margin: 0 -16px; padding: 6px 16px 8px; }
 .folder-tab {
   flex-shrink: 0; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line);
   background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 500; cursor: pointer;
 }
 .folder-tab:hover { color: var(--text); background: var(--sunken); }
 .folder-tab.is-active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
-/* Edit, at the end of the folders: to the page that edits the spaces and the folders. */
-.folder-tab--edit { margin-left: auto; border-color: transparent; background: none; color: var(--accent); font-weight: 600; text-decoration: none; }
+/* + New and Edit, pinned at the end of the folders: quick space creation and space/folder management. */
+.folder-tab--new {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+.folder-tab--new:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.folder-tab--edit { margin-left: 0; border-color: transparent; background: none; color: var(--accent); font-weight: 600; text-decoration: none; }
 .folder-tab--edit:hover { background: var(--accent-soft); color: var(--accent); }
 /*
  * A sideways swipe anywhere on a phone's list of spaces goes to the next folder: the list reaches down to the tabs, so a
@@ -9032,4 +9049,134 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   justify-content: space-between;
   gap: 8px;
   margin-top: auto;
+}
+
+/* Unified New Space wizard (Normal space vs From a feed source) */
+.new-space {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 680px;
+}
+.new-space__kind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.new-space__kind-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.new-space__kind-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.new-space__kind-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.new-space__kind-card > strong {
+  font-size: 14px;
+}
+.new-space__kind-card > span {
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.new-space__feed-form {
+  max-width: none;
+  gap: 14px;
+}
+.new-space__group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.new-space__group-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.new-space__radiogroup {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.new-space__sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 8px;
+}
+.new-space__source-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.new-space__source-card:hover {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.new-space__source-card.is-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.new-space__source-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.new-space__source-top > strong {
+  font-size: 13px;
+}
+.new-space__source-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--sunken);
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.new-space__source-card.is-active .new-space__source-badge {
+  color: var(--accent);
+  background: var(--surface);
+}
+.new-space__source-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.new-space__config {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+}
+.new-space__done {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 640px;
 }

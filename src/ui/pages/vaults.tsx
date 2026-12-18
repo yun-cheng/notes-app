@@ -22,11 +22,12 @@ import {
 } from '../../domain/privacyTiers';
 import { PrivacyTierPicker } from '../PrivacyTierPicker';
 import { FeedSourcesSection } from '../FeedSourcesSection';
+import { NewSpaceWizard } from '../NewSpaceWizard';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
 import { useTelegramStatus } from '../../telegram/status';
 const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
-import { createVaultKey, isMemberCopy } from '../../crypto/vaultKeys';
+import { isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { Vault } from '../../domain/types';
 import { useCards, useServices } from '../../state/CardsContext';
@@ -52,76 +53,6 @@ import { useDisplayPrefs } from '../displayPrefs';
 import { FoldersListContent } from './folders';
 
 const pinError = `Use at least ${MIN_PIN_LENGTH} characters.`;
-
-function CreateVaultForm() {
-  const { repo, engine, accountId, keyring, locks, vaults } = useCards();
-  const toast = useToast();
-  const leave = useLeave('/vaults/spaces');
-  const [name, setName] = useState('');
-  const [tier, setTier] = useState<PrivacyTier>('standard');
-  const [pin, setPin] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
-
-  const needsPin = tier !== 'standard';
-  const encrypt = tier === 'encrypted';
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-    if (needsPin && pin.length < MIN_PIN_LENGTH) return setError(pinError);
-    setError(null);
-    try {
-      const sealed = encrypt ? await createVaultKey(pin) : null;
-      const hashed = tier === 'locked' ? await hashPin(pin) : null;
-      const created = await repo.createVaultLocal(accountId, { name: name.trim(), pin: hashed, encryption: sealed?.encryption ?? null });
-      trackEvent('space_created');
-      if (sealed) trackEvent('space_encrypted');
-      if (sealed) {
-        keyring.setVaults([...vaults, created]);
-        keyring.set(created.id, sealed.key);
-      }
-      if (needsPin) locks.unlockVerified(created.id);
-      void engine.sync();
-      toast(`Created “${created.name}”`);
-      // Back to the list of spaces, once an encrypted one's recovery key has been seen.
-      if (sealed) setRecoveryKey(sealed.recoveryKey);
-      else leave();
-    } catch {
-      toast("That space couldn't be created.");
-    }
-  };
-
-  const privateSpacesOn = useFeature('private_spaces');
-  return (
-    <form className="vault-form" onSubmit={(e) => void submit(e)}>
-      <input className="text-input" value={name} placeholder="Space name" aria-label="Space name" maxLength={80} onChange={(e) => setName(e.target.value)} />
-      {privateSpacesOn && (
-        <>
-          <PrivacyTierPicker
-            value={tier}
-            onChange={(next) => {
-              setTier(next);
-              setError(null);
-              if (next === 'standard') setPin('');
-            }}
-          />
-          {needsPin && (
-            <>
-              <PinInput value={pin} placeholder="Set a PIN for this space" aria-label="PIN" onChange={(e) => setPin(e.target.value)} />
-              {encrypt && <PinStrength pin={pin} />}
-            </>
-          )}
-        </>
-      )}
-      <button type="submit" className="btn btn--primary" disabled={!name.trim() || (needsPin && !pin)}>
-        Create space
-      </button>
-      {error && <p className="lock-panel__error">{error}</p>}
-      {recoveryKey && <RecoveryKeyDialog recoveryKey={recoveryKey} onClose={leave} />}
-    </form>
-  );
-}
 
 function UnlockHiddenForm() {
   const { vaults, locked, locks } = useCards();
@@ -333,11 +264,11 @@ export function SpacesListPage() {
   );
 }
 
-/** A new space: its name, and a PIN to make it private, encrypted end to end unless that's turned off. */
+/** A new space: either a normal space (with optional PIN/E2EE) or created directly from a feed source. */
 export function NewSpacePage() {
   return (
     <Page title="New space" up="/vaults/spaces" viewOnly={false}>
-      <CreateVaultForm />
+      <NewSpaceWizard />
     </Page>
   );
 }

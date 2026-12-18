@@ -757,3 +757,52 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     }
   }
 });
+
+test('Sidebar + New space wizard: create a space directly from a feed source', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36).slice(-5);
+  const bridgeSpaceName = `PTT Live ${stamp}`;
+  let createdVaultId = '';
+
+  try {
+    await signInDemo(page);
+    await page.goto('/journal');
+    const newSpaceLink = page.locator('.folder-tabs__actions').getByRole('link', { name: 'New space' });
+    await expect(newSpaceLink).toBeVisible({ timeout: 15_000 });
+    await newSpaceLink.click();
+    await expect(page).toHaveURL(/\/vaults\/new$/);
+
+    // Switch from Normal space to From a feed source.
+    await page.getByRole('tab', { name: /From a feed source/ }).click();
+
+    // Selecting PTT board preset auto-suggests Space name ("PTT Stock").
+    await page.getByRole('button', { name: /Stock 股板/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('PTT Stock');
+
+    // Selecting PTT Real-Time BBS bridge creates the space + token in one step and opens the space.
+    await page.getByRole('radio', { name: /PTT 即時 BBS/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('PTT Live');
+    await page.getByLabel('Space name').fill(bridgeSpaceName);
+    await page.getByRole('button', { name: 'Create space & get token' }).click();
+
+    const bridgeRegion = page.getByRole('region', { name: 'Feed bridge created' });
+    await expect(bridgeRegion).toBeVisible({ timeout: 15_000 });
+    await expect(bridgeRegion.getByTestId('new-space-bridge-token')).not.toBeEmpty();
+    await expect(bridgeRegion).toContainText('bridges/ptt_bbs_bridge.py --watch');
+
+    await bridgeRegion.getByRole('button', { name: new RegExp(`Open “${bridgeSpaceName}”`) }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(bridgeSpaceName, { timeout: 15_000 });
+    createdVaultId = new URL(page.url()).searchParams.get('vault') ?? '';
+    expect(createdVaultId.length).toBeGreaterThan(8);
+
+    guard.assertClean();
+  } finally {
+    if (createdVaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, createdVaultId)
+        .catch(() => undefined);
+    }
+  }
+});

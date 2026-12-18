@@ -124,5 +124,25 @@ class PttFeedsTest {
         )
         assertEquals(listOf("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), media.youtubeUrls)
         assertNull(PttFeeds.normalizeImageUrl("https://imgur.com/a/album123"))
+
+        assertEquals("LocalLLaMA", PttFeeds.normalizeRedditSubreddit("r/LocalLLaMA"))
+        assertEquals("programming", PttFeeds.normalizeRedditSubreddit("/r/programming/"))
+        assertEquals("programming", PttFeeds.normalizeRedditSubreddit("https://www.reddit.com/r/programming/hot/"))
+        assertEquals("rust", PttFeeds.normalizeRedditSubreddit("https://old.reddit.com/r/rust"))
+        assertEquals("kotlin", PttFeeds.normalizeRedditSubreddit("https://m.reddit.com/r/kotlin/"))
+        assertNull(PttFeeds.normalizeRedditSubreddit("https://evil.test/r/foo"))
+        assertNull(PttFeeds.normalizeRedditSubreddit("evil/r/foo"))
+        assertNull(PttFeeds.normalizeRedditSubreddit("foo/bar"))
+
+        assertEquals("https://www.youtube.com/@3blue1brown", PttFeeds.normalizeFeedUrl("@3blue1brown", "youtube"))
+        assertNull(PttFeeds.normalizeFeedUrl("javascript:123", "rss"))
+        assertNull(PttFeeds.normalizeFeedUrl("https://user:pass@example.com/feed", "rss"))
+        assertNull(PttFeeds.normalizeFeedUrl("http://localhost/feed", "rss"))
+        assertNull(PttFeeds.normalizeFeedUrl("https://example.com/@notyt", "youtube"))
+
+        assertEquals("PTT Stock", PttFeeds.suggestFeedSpaceName("ptt", pttBoard = "Stock"))
+        assertEquals("r/rust", PttFeeds.suggestFeedSpaceName("reddit", subreddit = "r/rust"))
+        assertEquals("YouTube @3blue1brown", PttFeeds.suggestFeedSpaceName("youtube", url = "https://www.youtube.com/@3blue1brown"))
+        assertEquals("YouTube @3blue1brown", PttFeeds.suggestFeedSpaceName("youtube", url = "@3blue1brown"))
     }
 }

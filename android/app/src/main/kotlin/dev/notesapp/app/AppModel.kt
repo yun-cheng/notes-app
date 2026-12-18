@@ -853,6 +853,7 @@ class AppModel(private val context: Context, val site: String) {
         } finally { goingBack = false }
     }
     private var shownOpenEntry by mutableStateOf<String?>(null)
+    var openNewSpace by mutableStateOf(false)
     var openEntry: String?
         get() = shownOpenEntry
         set(next) {
@@ -1373,6 +1374,7 @@ class AppModel(private val context: Context, val site: String) {
         copyOffer = null
         commandPaletteOpen = false
         shortcutsOpen = false
+        openNewSpace = false
         trail = emptyList()
         Drafts.onRemoteChange = null
         Translations.detachAccount()

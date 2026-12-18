@@ -144,7 +144,14 @@ class NotesAppE2ETest {
         val model = startSignedInModel()
         model.page = Page.Journal(StreamFilter(vaultId = lockedVault.id))
 
+        var clearIme: (() -> Unit)? = null
         composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) {
                     Root()
@@ -152,13 +159,17 @@ class NotesAppE2ETest {
             }
         }
 
-        composeRule.onNodeWithText("Field Safe is locked. Type its PIN below to open it.").assertIsDisplayed()
+        // The quiet unlock composer hides both the secret note and any "locked" banner until the PIN is entered.
+        composeRule.onNodeWithText("Field Safe is locked. Type its PIN below to open it.").assertDoesNotExist()
+        composeRule.onNodeWithText("PIN").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Unlock").assertDoesNotExist()
         composeRule.onNodeWithText("Hardware keystore secret").assertDoesNotExist()
 
         composeRule.onNode(hasSetTextAction()).performTextInput("0000")
         composeRule.onNodeWithContentDescription("Unlock").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) { model.pinFailures == 1 }
         assertTrue(lockedVault.id in model.lockedVaults)
+        composeRule.onNodeWithText("Hardware keystore secret").assertDoesNotExist()
 
         composeRule.onNode(hasSetTextAction()).performTextInput("1357")
         composeRule.onNodeWithContentDescription("Unlock").performClick()
@@ -168,8 +179,10 @@ class NotesAppE2ETest {
                 model.index.live.any { it.title == "Hardware keystore secret" } &&
                 composeRule.onAllNodesWithText("Hardware keystore secret").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.runOnIdle { clearIme?.invoke() }
+        composeRule.waitForIdle()
         assertEquals(0, model.pinFailures)
-        composeRule.onNodeWithText("Hardware keystore secret").assertIsDisplayed()
+        composeRule.onNodeWithText("Hardware keystore secret").performScrollTo().assertIsDisplayed()
     }
 
     private fun startSignedInModel(preserveDisk: Boolean = false): AppModel {

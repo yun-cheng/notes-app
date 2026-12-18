@@ -249,4 +249,35 @@ describe('pttParser', () => {
     ]);
     expect(media.youtube).toEqual([{ id: 'dQw4w9WgXcQ', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }]);
   });
+
+  it('fast-counts push/boo/arrow tags identically when skipComments is enabled', () => {
+    const html = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">alice (A)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Stock</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[情報] 測試文章</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Thu Dec 17 10:00:00 2026</span></div>
+        正文內容
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u1</span><span class="f3 push-content">: +1</span><span class="push-ipdatetime"> 12/17 10:01</span></div>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u2</span><span class="f3 push-content">: +2</span><span class="push-ipdatetime"> 12/17 10:02</span></div>
+        <div class="push"><span class="f1 hl push-tag">噓 </span><span class="f3 hl push-userid">u3</span><span class="f3 push-content">: -1</span><span class="push-ipdatetime"> 12/17 10:03</span></div>
+        <div class="push"><span class="f1 hl push-tag">→ </span><span class="f3 hl push-userid">u4</span><span class="f3 push-content">: note</span><span class="push-ipdatetime"> 12/17 10:04</span></div>
+      </div>
+    `;
+    const url = 'https://www.ptt.cc/bbs/Stock/M.1765936800.A.001.html';
+    const full = parsePttArticleHtml(html, url);
+    const fast = parsePttArticleHtml(html, url, Date.now(), { skipComments: true });
+    expect(full).not.toBeNull();
+    expect(fast).not.toBeNull();
+    expect(fast!.title).toBe(full!.title);
+    expect(fast!.markdown).toBe(full!.markdown);
+    expect(fast!.pushCount).toBe(2);
+    expect(fast!.booCount).toBe(1);
+    expect(fast!.arrowCount).toBe(1);
+    expect(fast!.netScore).toBe(1);
+    expect(fast!.pushLabel).toBe('1');
+    expect(fast!.comments).toEqual([]);
+  });
 });

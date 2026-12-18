@@ -509,6 +509,19 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     let extraLiveComment = false;
 
     const indexHtml = `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8">
+        <script>
+        (() => {
+          if (document.cookie.indexOf('over18=1') === -1) {
+            location = 'https://www.ptt.cc/ask/over18?from=' + encodeURIComponent(location.pathname);
+          }
+        })();
+        </script>
+      </head>
+      <body>
       <div class="btn-group btn-group-paging">
         <a class="btn wide" href="/bbs/Gossiping/index39000.html">&lsaquo; 上頁</a>
       </div>
@@ -530,6 +543,7 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
           <div class="meta"><div class="author">mod</div><div class="date">12/01</div></div>
         </div>
       </div>
+      </body></html>
     `;
 
     const prevIndexHtml = `
@@ -914,5 +928,27 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(liveComments2.source).toBe('bbs');
     expect(liveComments2.comments).toHaveLength(3);
     expect(liveComments2.comments[2].content).toBe('噴爆了');
+  });
+
+  it('reports an age-gate error only when ptt.cc returns an interstitial without board markup', async () => {
+    const webFetch: WebFetch = async () =>
+      new Response(
+        '<!DOCTYPE html><html><body><div class="over18-notice"><p>本網站已依網站內容分級規定處理</p><button class="btn-big" name="yes">我同意，我已年滿十八歲</button></div></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+      );
+    const { call, signIn } = setup({ webFetch });
+    const ann = await signIn('ann');
+    const created = (await (
+      await call(
+        `/api/vaults/${ann.vault}/feeds`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'rss', pttBoard: 'Gossiping' }),
+        },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+    expect(created.imported).toBe(0);
+    expect(created.feed.lastError).toMatch(/age verification gate/i);
   });
 });

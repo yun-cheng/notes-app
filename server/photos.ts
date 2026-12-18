@@ -1,7 +1,10 @@
 import type { Context, Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
+import { randomToken, resolveSessions } from './auth';
 import type { StoredAttachment } from '../src/domain/attachments';
 import type { AppEnv } from './db';
+import { setOAuthBindingCookie, takeOAuthBindingCookie } from './integrationUtils';
 import { blanked, SHARES_PLACES, videoPlaceBytes, withoutPlaceFor } from './photoPlaces';
 import { PHOTOS_CHANGED } from './photoVersions';
 import { isOriginal } from '../src/domain/content';
@@ -92,17 +95,26 @@ function driveError(c: Context<AppEnv>, err: unknown) {
   throw err;
 }
 
-/** Google redirects here after the user approves Drive access. There is no session cookie on this request. */
+/** Google redirects here after the user approves Drive access. Web flows verify the SameSite=Lax binding cookie. */
 export function drivePublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => number) {
   app.get('/drive/callback', async (c) => {
     const { code, state, error } = c.req.query();
     // A native app opened this in its sign-in sheet or the browser, and is waiting at notesapp://drive (notesapp-dev:// for a dev build).
     const scheme = appScheme(state);
     const back = (result: string) => c.redirect(scheme ? `${scheme}://drive?result=${result}` : `/settings?drive=${result}`, 302);
+    const cookieNonce = takeOAuthBindingCookie(c, 'drive', '/api/drive');
     const config = driveConfig(c, fetcher);
     if (!config || error || !code || !state) return back(error === 'access_denied' ? 'denied' : 'failed');
+    let browserSessionUserIds: string[] = [];
+    if (scheme) {
+      const rawTokens = [...new Set((getCookie(c, 'session') ?? '').split('.').filter(Boolean))].slice(0, 5);
+      if (rawTokens.length) {
+        const sessions = await resolveSessions(c.env.DB, rawTokens, now());
+        browserSessionUserIds = sessions.map((s) => s.user.id);
+      }
+    }
     try {
-      return back((await finishConnect(c.env.DB, config, state, code, now())) ? 'connected' : 'expired');
+      return back((await finishConnect(c.env.DB, config, state, code, now(), { cookieNonce, browserSessionUserIds })) ? 'connected' : 'expired');
     } catch (err) {
       if (!(err instanceof DriveFailed)) throw err;
       console.error(err);
@@ -166,7 +178,10 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const body = await c.req.json<{ app?: unknown }>().catch(() => null);
     // `app: true` from a released app, `app: "dev"` from a dev build.
     const toApp = body?.app === true ? '.app' : body?.app === 'dev' ? '.app-dev' : null;
-    return c.json({ url: await startConnect(c.env.DB, config, c.get('user').id, now(), toApp) });
+    const isNativeApp = /^Bearer\s+/i.test(c.req.header('Authorization') ?? '') && toApp !== null;
+    const bindingNonce = isNativeApp ? null : randomToken();
+    if (bindingNonce) setOAuthBindingCookie(c, 'drive', bindingNonce, 15 * 60, '/api/drive');
+    return c.json({ url: await startConnect(c.env.DB, config, c.get('user').id, now(), toApp, bindingNonce) });
   });
 
   app.delete('/drive', async (c) => {
@@ -363,7 +378,8 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
    * latest can't send it there.
    */
   app.post('/attachments/state', async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as { trash?: unknown; keep?: unknown };
+    const raw = await c.req.json<unknown>().catch(() => null);
+    const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { trash?: unknown; keep?: unknown }) : {};
     const trash = (Array.isArray(body.trash) ? body.trash : []).filter((t): t is { id: string; from?: unknown; name?: unknown } => typeof t?.id === 'string');
     const keep = (Array.isArray(body.keep) ? body.keep : []).filter((id): id is string => typeof id === 'string');
     if (trash.length + keep.length > MAX_STATE_CHANGES) return c.json({ error: 'Too many at once' }, 400);
@@ -507,7 +523,14 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     // A report's screenshot, in the owner's Reports space, is kept with the report.
     if (!row.drive_file_id) {
       const shot = await c.env.DB.prepare(`SELECT mime, data FROM report_shots WHERE id = ?`).bind(row.id).first<{ mime: string; data: string }>();
-      if (shot) return new Response(Uint8Array.from(atob(shot.data), (ch) => ch.charCodeAt(0)), { headers: attachmentHeaders(shot.mime, 'private, max-age=31536000, immutable') });
+      if (shot) {
+        try {
+          const bytes = Uint8Array.from(atob(shot.data), (ch) => ch.charCodeAt(0));
+          return new Response(bytes as BodyInit, { headers: attachmentHeaders(shot.mime, 'private, max-age=31536000, immutable') });
+        } catch {
+          return c.json({ error: 'Photo not found' }, 404);
+        }
+      }
     }
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);

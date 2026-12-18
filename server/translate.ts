@@ -527,6 +527,9 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
         }
       }
     } else if (vaultId) {
+      // Never allow an attacker to pair a victim's existing cardId with their own open vaultId to probe or overwrite card_translations.
+      const existingCard = await c.env.DB.prepare(`SELECT 1 AS yes FROM cards WHERE id = ?`).bind(cardId).first<{ yes: number }>();
+      if (existingCard) return c.json({ error: 'Card not found' }, 404);
       const vaultRow = await c.env.DB.prepare(
         `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
          FROM vaults v
@@ -546,30 +549,32 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const sourceText = text.join('\n');
     const storedTo = dbLang(to);
     const storedOtherwise = otherwise ? dbLang(otherwise) : undefined;
-    // Check durable D1 translations first: instant hit with zero AI calls and zero quota spent.
-    const langs = storedOtherwise && !sameLanguage(storedOtherwise, storedTo) ? [storedTo, storedOtherwise] : [storedTo];
-    const { results: savedRows } = await c.env.DB.prepare(
-      `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
-       FROM card_translations
-       WHERE card_id = ? AND source_text = ? AND target_lang IN (${langs.map(() => '?').join(',')})`,
-    )
-      .bind(cardId, sourceText, ...langs)
-      .all<StoredTranslationRow>();
-    const directHit = savedRows.find((r) => r.target_lang === storedTo);
-    const fallbackHit = storedOtherwise ? savedRows.find((r) => r.target_lang === storedOtherwise && sameLanguage(r.from_lang, to)) : undefined;
-    if (directHit) {
-      const savedPieces = parseStoredPieces(directHit.pieces);
-      if (savedPieces && savedPieces.length === text.length) {
-        return c.json<ServerTranslation>({ kind: 'done', from: directHit.from_lang, to, pieces: savedPieces });
+    // Check durable D1 translations first for synced cards: instant hit with zero AI calls and zero quota spent.
+    if (hasCard) {
+      const langs = storedOtherwise && !sameLanguage(storedOtherwise, storedTo) ? [storedTo, storedOtherwise] : [storedTo];
+      const { results: savedRows } = await c.env.DB.prepare(
+        `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
+         FROM card_translations
+         WHERE card_id = ? AND source_text = ? AND target_lang IN (${langs.map(() => '?').join(',')})`,
+      )
+        .bind(cardId, sourceText, ...langs)
+        .all<StoredTranslationRow>();
+      const directHit = savedRows.find((r) => r.target_lang === storedTo);
+      const fallbackHit = storedOtherwise ? savedRows.find((r) => r.target_lang === storedOtherwise && sameLanguage(r.from_lang, to)) : undefined;
+      if (directHit) {
+        const savedPieces = parseStoredPieces(directHit.pieces);
+        if (savedPieces && savedPieces.length === text.length) {
+          return c.json<ServerTranslation>({ kind: 'done', from: directHit.from_lang, to, pieces: savedPieces });
+        }
+        if (savedPieces && savedPieces.length === 0 && sameLanguage(directHit.from_lang, to) && (!otherwise || sameLanguage(otherwise, to))) {
+          return c.json<ServerTranslation>({ kind: 'same', from: directHit.from_lang });
+        }
       }
-      if (savedPieces && savedPieces.length === 0 && sameLanguage(directHit.from_lang, to) && (!otherwise || sameLanguage(otherwise, to))) {
-        return c.json<ServerTranslation>({ kind: 'same', from: directHit.from_lang });
-      }
-    }
-    if (fallbackHit) {
-      const savedPieces = parseStoredPieces(fallbackHit.pieces);
-      if (savedPieces && savedPieces.length === text.length) {
-        return c.json<ServerTranslation>({ kind: 'done', from: fallbackHit.from_lang, to: otherwise ?? fallbackHit.target_lang, pieces: savedPieces });
+      if (fallbackHit) {
+        const savedPieces = parseStoredPieces(fallbackHit.pieces);
+        if (savedPieces && savedPieces.length === text.length) {
+          return c.json<ServerTranslation>({ kind: 'done', from: fallbackHit.from_lang, to: otherwise ?? fallbackHit.target_lang, pieces: savedPieces });
+        }
       }
     }
 
@@ -592,7 +597,7 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     let done = await translatePieces(ai, text, into);
     if (done && sameLanguage(done.from, into)) {
       if (!otherwise || sameLanguage(otherwise, into)) {
-        if (done.from !== 'und') {
+        if (hasCard && done.from !== 'und') {
           await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: [] }], at);
         }
         logTranslateTelemetry({ op: 'single', to: dbLang(into), items: 1, cacheHits: 0, aiCalls, ms: Date.now() - t0 });
@@ -604,7 +609,9 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     logTranslateTelemetry({ op: 'single', to: dbLang(into), items: 1, cacheHits: 0, aiCalls, ms: Date.now() - t0 });
     if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
-    await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: done.pieces }], at);
+    if (hasCard) {
+      await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: done.pieces }], at);
+    }
     return c.json<ServerTranslation>({ kind: 'done', from: done.from, to: into, pieces: done.pieces, usage });
   });
 

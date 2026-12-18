@@ -112,30 +112,33 @@ export async function pushRecords(
   onWritten?: (written: Written[]) => Promise<void>,
 ): Promise<PushResult[]> {
   const writable = await writableVaults(db, userId);
-  // Only the vaults written to: the table holds every account's.
-  const targets = [...new Set(records.map((r) => r.vault_id))];
+  const editable = await editableShares(db, userId, records.map((r) => r.id));
+  const { results: rows } = await db
+    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload, expires_at FROM cards WHERE id IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(records.map((r) => r.id)))
+    .all<CardRow>();
+  const existing = new Map(rows.map((r) => [r.id, toRecord(r)]));
+  // Load metadata for both target vaults and source vaults (for cross-space moves).
+  const involvedVaults = [...new Set([...records.map((r) => r.vault_id), ...rows.map((r) => r.vault_id)])];
   const { results: vaultRows } = await db
     .prepare(
       `SELECT v.id, v.encryption, v.lock, v.cloud_translate, v.photo_ocr, v.chat_settings, ${ROLE_SQL('m')} AS role, m.last_posted_at
        FROM vaults v LEFT JOIN vault_members m ON m.vault_id = v.id AND m.user_id = ?
-       WHERE v.id IN (${targets.map(() => '?').join(',')})`,
+       WHERE v.id IN (SELECT value FROM json_each(?))`,
     )
-    .bind(userId, ...targets)
+    .bind(userId, JSON.stringify(involvedVaults))
     .all<{ id: string; encryption: string | null; lock: string; cloud_translate: number; photo_ocr: number; chat_settings: string | null; role: VaultRole | null; last_posted_at: number | null }>();
   const encrypted = new Set(vaultRows.filter((v) => !!v.encryption).map((v) => v.id));
   const noTranslate = new Set(vaultRows.filter((v) => !!v.encryption || v.cloud_translate === 0).map((v) => v.id));
   const noPhotoOcr = new Set(vaultRows.filter((v) => !!v.encryption || v.photo_ocr === 0).map((v) => v.id));
   const vaultMeta = new Map<string, { isAdmin: boolean; chat: VaultChatSettings | null; lastPostedAt: number | null }>();
+  const sharesPlaces = new Set<string>();
   for (const v of vaultRows) {
     // Not a member (a card shared in) is no admin of it.
-    vaultMeta.set(v.id, { isAdmin: !!v.role && isVaultAdmin(v.role), chat: jsonColumn(v.chat_settings, parseVaultChatSettings), lastPostedAt: v.last_posted_at });
+    const chat = jsonColumn(v.chat_settings, parseVaultChatSettings);
+    vaultMeta.set(v.id, { isAdmin: !!v.role && isVaultAdmin(v.role), chat, lastPostedAt: v.last_posted_at });
+    if (!v.encryption && chat?.sharePlaces) sharesPlaces.add(v.id);
   }
-  const editable = await editableShares(db, userId, records.map((r) => r.id));
-  const { results: rows } = await db
-    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload, expires_at FROM cards WHERE id IN (${records.map(() => '?').join(',')})`)
-    .bind(...records.map((r) => r.id))
-    .all<CardRow>();
-  const existing = new Map(rows.map((r) => [r.id, toRecord(r)]));
 
   const resolveExpiry = (record: CardRecord, chat: VaultChatSettings | null | undefined): number | null => {
     if (record.deleted) return null;
@@ -369,15 +372,35 @@ export async function pushRecords(
       const unshared = (col: string) =>
         `NOT EXISTS (SELECT 1 FROM cards c2 WHERE c2.vault_id = ? AND c2.id != ? AND c2.deleted = 0 AND instr(c2.payload, ${col}) > 0)`;
       const these = `photo_id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('photo_id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`;
+      // Never carry another user's private photo_places out of a non-sharePlaces space (blocks exfiltration by moving into a sharePlaces space).
+      const placeStatements = encrypted.has(r.vault_id)
+        ? [db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)]
+        : sharesPlaces.has(from)
+          ? [db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id)]
+          : [
+              db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these} AND user_id = ?`).bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id, userId),
+              db.prepare(`DELETE FROM photo_places WHERE ${these} AND user_id != ?`).bind(JSON.stringify(media), from, from, r.id, r.id, userId),
+            ];
+      // Never move another user's location-bearing attachments (videos or originals) out of a non-sharePlaces space,
+      // which would otherwise bypass GPS stripping when moved into a sharePlaces:true space.
+      const attachStmt = sharesPlaces.has(from)
+        ? db
+            .prepare(
+              `UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('attachments.id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+            )
+            .bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id)
+        : db
+            .prepare(
+              `UPDATE attachments SET vault_id = ?
+               WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ?
+                 AND (added_by IS NULL OR added_by = ? OR (mime NOT LIKE 'video/%' AND id NOT LIKE '%-original'))
+                 AND ${unshared('attachments.id')}
+                 AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+            )
+            .bind(r.vault_id, JSON.stringify(media), from, userId, from, r.id, r.id);
       statements.push(
-        db
-          .prepare(
-            `UPDATE attachments SET vault_id = ? WHERE id IN (SELECT value FROM json_each(?)) AND vault_id = ? AND ${unshared('attachments.id')} AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
-          )
-          .bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
-        encrypted.has(r.vault_id)
-          ? db.prepare(`DELETE FROM photo_places WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
-          : db.prepare(`UPDATE photo_places SET vault_id = ? WHERE ${these}`).bind(r.vault_id, JSON.stringify(media), from, from, r.id, r.id),
+        attachStmt,
+        ...placeStatements,
         noPhotoOcr.has(r.vault_id)
           ? db.prepare(`DELETE FROM photo_vision WHERE ${these}`).bind(JSON.stringify(media), from, from, r.id, r.id)
           : db.prepare(`UPDATE photo_vision SET vault_id = ?, updated_at = ? WHERE ${these}`).bind(r.vault_id, now, JSON.stringify(media), from, from, r.id, r.id),

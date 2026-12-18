@@ -1,5 +1,31 @@
 import { hashToken, randomToken } from './auth';
 import type { Database } from './db';
+import { boundStateHash, fetchWithTimeout } from './integrationUtils';
+
+const DRIVE_API_TIMEOUT_MS = 15_000;
+const DRIVE_TRANSFER_TIMEOUT_MS = 30_000;
+const DRIVE_REVOKE_TIMEOUT_MS = 5_000;
+
+async function driveFetch(
+  config: DriveConfig,
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = DRIVE_API_TIMEOUT_MS,
+): Promise<Response> {
+  try {
+    return await fetchWithTimeout(config.fetch, url, init, timeoutMs);
+  } catch (err) {
+    if (
+      err instanceof DriveFailed ||
+      err instanceof DriveNotConnected ||
+      err instanceof DriveRefused ||
+      err instanceof UploadExpired
+    ) {
+      throw err;
+    }
+    throw new DriveFailed(`Google Drive request failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
 
 /**
  * Photos are stored in the vault owner's Google Drive, under the drive.file scope, so the app can
@@ -43,9 +69,17 @@ export function appScheme(state: string | undefined): string | null {
   return end && end in APP_RETURNS ? APP_RETURNS[end] : null;
 }
 
-export async function startConnect(db: Database, config: DriveConfig, userId: string, now: number, toApp: AppReturn | null = null): Promise<string> {
+export async function startConnect(
+  db: Database,
+  config: DriveConfig,
+  userId: string,
+  now: number,
+  toApp: AppReturn | null = null,
+  bindingNonce: string | null = null,
+): Promise<string> {
   const state = randomToken() + (toApp ?? '');
-  await db.prepare(`INSERT INTO drive_states (state_hash, user_id, expires_at) VALUES (?, ?, ?)`).bind(await hashToken(state), userId, now + STATE_TTL).run();
+  const stateHash = bindingNonce ? await boundStateHash(state, bindingNonce) : await hashToken(state);
+  await db.prepare(`INSERT INTO drive_states (state_hash, user_id, expires_at) VALUES (?, ?, ?)`).bind(stateHash, userId, now + STATE_TTL).run();
   const params = new URLSearchParams({
     client_id: config.clientId,
     redirect_uri: config.redirectUri,
@@ -72,18 +106,50 @@ function emailFromIdToken(idToken: unknown): string | null {
 }
 
 /** Finishes connecting after Google's redirect. Returns the user it was for, or null if the state is unknown. */
-export async function finishConnect(db: Database, config: DriveConfig, state: string, code: string, now: number): Promise<string | null> {
-  const row = await db
-    .prepare(`DELETE FROM drive_states WHERE state_hash = ? RETURNING user_id, expires_at`)
-    .bind(await hashToken(state))
-    .first<{ user_id: string; expires_at: number }>();
+export async function finishConnect(
+  db: Database,
+  config: DriveConfig,
+  state: string,
+  code: string,
+  now: number,
+  opts: { cookieNonce?: string | null; browserSessionUserIds?: string[] } = {},
+): Promise<string | null> {
+  let row: { user_id: string; expires_at: number } | null = null;
+  if (opts.cookieNonce) {
+    // Browser OAuth: strict CSRF cookie-bound state verification.
+    row = await db
+      .prepare(`DELETE FROM drive_states WHERE state_hash = ? RETURNING user_id, expires_at`)
+      .bind(await boundStateHash(state, opts.cookieNonce))
+      .first<{ user_id: string; expires_at: number }>();
+  }
+  if (!row && appScheme(state)) {
+    // Native app OAuth (ASWebAuthenticationSession / Custom Tabs) cannot share an HttpOnly web binding cookie,
+    // and a stale web binding cookie in Chrome Custom Tabs must not block a valid native callback.
+    // Still reject cross-account phishing when the callback browser is signed into a different Notes account.
+    const stateHash = await hashToken(state);
+    const candidate = await db
+      .prepare(`SELECT user_id, expires_at FROM drive_states WHERE state_hash = ?`)
+      .bind(stateHash)
+      .first<{ user_id: string; expires_at: number }>();
+    if (candidate && (!opts.browserSessionUserIds?.length || opts.browserSessionUserIds.includes(candidate.user_id))) {
+      row = await db
+        .prepare(`DELETE FROM drive_states WHERE state_hash = ? RETURNING user_id, expires_at`)
+        .bind(stateHash)
+        .first<{ user_id: string; expires_at: number }>();
+    }
+  }
   if (!row || row.expires_at < now) return null;
 
-  const res = await config.fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ code, client_id: config.clientId, client_secret: config.clientSecret, redirect_uri: config.redirectUri, grant_type: 'authorization_code' }),
-  });
+  const res = await driveFetch(
+    config,
+    TOKEN_URL,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ code, client_id: config.clientId, client_secret: config.clientSecret, redirect_uri: config.redirectUri, grant_type: 'authorization_code' }),
+    },
+    DRIVE_API_TIMEOUT_MS,
+  );
   const tokens = (await res.json().catch(() => ({}))) as { refresh_token?: string; access_token?: string; expires_in?: number; scope?: string; id_token?: string };
   if (!res.ok || !tokens.refresh_token || !tokens.access_token) throw new DriveFailed('Google did not return tokens');
   if (!tokens.scope?.split(' ').includes(DRIVE_SCOPE)) throw new DriveFailed('Drive access was not granted');
@@ -124,9 +190,12 @@ const quotaBytes = (v: unknown): number | null => {
 /** Reads the user's Google Drive storage quota (`about.get`). Works under `drive.file`. */
 export async function driveStorage(db: Database, config: DriveConfig, userId: string, now: number): Promise<DriveStorage> {
   const { token } = await accessToken(db, config, userId, now);
-  const res = await config.fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
-    headers: { authorization: `Bearer ${token}` },
-  });
+  const res = await driveFetch(
+    config,
+    'https://www.googleapis.com/drive/v3/about?fields=storageQuota',
+    { headers: { authorization: `Bearer ${token}` } },
+    DRIVE_API_TIMEOUT_MS,
+  );
   const body = (await res.json().catch(() => ({}))) as {
     storageQuota?: { usage?: string; limit?: string; usageInDrive?: string; usageInDriveTrash?: string };
   };
@@ -143,7 +212,12 @@ export async function disconnect(db: Database, config: DriveConfig | null, userI
   const row = await db.prepare(`DELETE FROM drive_accounts WHERE user_id = ? RETURNING refresh_token`).bind(userId).first<{ refresh_token: string }>();
   if (row && config) {
     // Best effort: the connection is gone from this app either way.
-    await config.fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(row.refresh_token)}`, { method: 'POST' }).catch(() => undefined);
+    await driveFetch(
+      config,
+      `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(row.refresh_token)}`,
+      { method: 'POST' },
+      DRIVE_REVOKE_TIMEOUT_MS,
+    ).catch(() => undefined);
   }
 }
 
@@ -163,11 +237,16 @@ async function accessToken(db: Database, config: DriveConfig, userId: string, no
   if (!account) throw new DriveNotConnected('Google Drive is not connected');
   if (account.access_token && (account.access_expires_at ?? 0) - EARLY > now) return { token: account.access_token, account };
 
-  const res = await config.fetch(TOKEN_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ refresh_token: account.refresh_token, client_id: config.clientId, client_secret: config.clientSecret, grant_type: 'refresh_token' }),
-  });
+  const res = await driveFetch(
+    config,
+    TOKEN_URL,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ refresh_token: account.refresh_token, client_id: config.clientId, client_secret: config.clientSecret, grant_type: 'refresh_token' }),
+    },
+    DRIVE_API_TIMEOUT_MS,
+  );
   const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (body.error === 'invalid_grant') {
     // The user revoked access in their Google account.
@@ -184,11 +263,16 @@ async function accessToken(db: Database, config: DriveConfig, userId: string, no
 
 async function folder(db: Database, config: DriveConfig, userId: string, token: string, account: Account): Promise<string> {
   if (account.folder_id) return account.folder_id;
-  const res = await config.fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }),
-  });
+  const res = await driveFetch(
+    config,
+    'https://www.googleapis.com/drive/v3/files?fields=id',
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }),
+    },
+    DRIVE_API_TIMEOUT_MS,
+  );
   const body = (await res.json().catch(() => ({}))) as { id?: string };
   if (!res.ok || !body.id) throw new DriveFailed('Creating the photos folder failed');
   // Two first uploads at once both make a folder. The first one saved is kept, and the other removed.
@@ -198,7 +282,12 @@ async function folder(db: Database, config: DriveConfig, userId: string, token: 
     .first<{ folder_id: string }>();
   if (!kept) throw new DriveNotConnected('Drive was disconnected');
   if (kept.folder_id !== body.id) {
-    await config.fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(body.id)}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
+    await driveFetch(
+      config,
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(body.id)}`,
+      { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+      DRIVE_API_TIMEOUT_MS,
+    ).catch(() => undefined);
   }
   return kept.folder_id;
 }
@@ -214,11 +303,16 @@ export async function uploadFile(db: Database, config: DriveConfig, userId: stri
     file.bytes,
     `\r\n--${boundary}--`,
   ]);
-  const res = await config.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/related; boundary=${boundary}` },
-    body: await body.arrayBuffer(),
-  });
+  const res = await driveFetch(
+    config,
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/related; boundary=${boundary}` },
+      body: await body.arrayBuffer(),
+    },
+    DRIVE_TRANSFER_TIMEOUT_MS,
+  );
   const result = (await res.json().catch(() => ({}))) as { id?: string };
   if (!res.ok || !result.id) throw new DriveFailed(`Drive upload failed with ${res.status}`);
   return result.id;
@@ -234,16 +328,21 @@ export type UploadProgress = { next: number } | { fileId: string };
 export async function startUpload(db: Database, config: DriveConfig, userId: string, file: { name: string; mime: string; size: number }, now: number): Promise<string> {
   const { token, account } = await accessToken(db, config, userId, now);
   const parent = await folder(db, config, userId, token, account);
-  const res = await config.fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id', {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json; charset=UTF-8',
-      'x-upload-content-type': file.mime,
-      'x-upload-content-length': String(file.size),
+  const res = await driveFetch(
+    config,
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id',
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json; charset=UTF-8',
+        'x-upload-content-type': file.mime,
+        'x-upload-content-length': String(file.size),
+      },
+      body: JSON.stringify({ name: file.name, parents: [parent] }),
     },
-    body: JSON.stringify({ name: file.name, parents: [parent] }),
-  });
+    DRIVE_API_TIMEOUT_MS,
+  );
   const session = res.headers.get('location');
   if (!res.ok || !session?.startsWith('https://www.googleapis.com/')) throw new DriveFailed(`Starting a Drive upload failed with ${res.status}`);
   return session;
@@ -264,7 +363,12 @@ export async function sendPiece(
 ): Promise<UploadProgress> {
   const { token } = await accessToken(db, config, userId, now);
   const range = piece && piece.bytes.byteLength ? `bytes ${piece.start}-${piece.start + piece.bytes.byteLength - 1}/${total}` : `bytes */${total}`;
-  const res = await config.fetch(session, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-range': range }, body: piece?.bytes.byteLength ? piece.bytes : null });
+  const res = await driveFetch(
+    config,
+    session,
+    { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-range': range }, body: piece?.bytes.byteLength ? piece.bytes : null },
+    DRIVE_TRANSFER_TIMEOUT_MS,
+  );
   if (res.status === 308) {
     // "bytes=0-1048575": what it has so far, if anything.
     const have = /bytes=0-(\d+)/.exec(res.headers.get('range') ?? '');
@@ -281,7 +385,12 @@ export async function downloadFile(db: Database, config: DriveConfig, userId: st
   const { token } = await accessToken(db, config, userId, now);
   const headers: Record<string, string> = { authorization: `Bearer ${token}` };
   if (range && /^bytes=\d*-\d*$/.test(range)) headers.range = range;
-  const res = await config.fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, { headers });
+  const res = await driveFetch(
+    config,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    { headers },
+    DRIVE_TRANSFER_TIMEOUT_MS,
+  );
   if (!res.ok) throw new DriveFailed(`Drive download failed with ${res.status}`);
   return res;
 }
@@ -289,7 +398,12 @@ export async function downloadFile(db: Database, config: DriveConfig, userId: st
 /** Deletes a file from the owner's Drive for good, not to Drive's own trash. One already gone is fine. */
 export async function deleteFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<void> {
   const { token } = await accessToken(db, config, userId, now);
-  const res = await config.fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
+  const res = await driveFetch(
+    config,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+    { method: 'DELETE', headers: { authorization: `Bearer ${token}` } },
+    DRIVE_API_TIMEOUT_MS,
+  );
   if (!res.ok && res.status !== 404 && res.status !== 410) throw new DriveFailed(`Drive delete failed with ${res.status}`);
 }
 
@@ -300,14 +414,19 @@ export async function deleteFile(db: Database, config: DriveConfig, userId: stri
 export async function shareFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<string> {
   const { token } = await accessToken(db, config, userId, now);
   const file = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`;
-  const res = await config.fetch(`${file}/permissions?fields=id`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ role: 'reader', type: 'anyone' }),
-  });
+  const res = await driveFetch(
+    config,
+    `${file}/permissions?fields=id`,
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ role: 'reader', type: 'anyone' }),
+    },
+    DRIVE_API_TIMEOUT_MS,
+  );
   if (res.status === 403) throw new DriveRefused('Drive would not share the file by link');
   if (!res.ok) throw new DriveFailed(`Sharing on Drive failed with ${res.status}`);
-  const got = await config.fetch(`${file}?fields=webViewLink`, { headers: { authorization: `Bearer ${token}` } });
+  const got = await driveFetch(config, `${file}?fields=webViewLink`, { headers: { authorization: `Bearer ${token}` } }, DRIVE_API_TIMEOUT_MS);
   const body = (await got.json().catch(() => ({}))) as { webViewLink?: string };
   if (!got.ok || !body.webViewLink?.startsWith('https://')) throw new DriveFailed('Drive gave no link');
   return body.webViewLink;
@@ -316,9 +435,14 @@ export async function shareFile(db: Database, config: DriveConfig, userId: strin
 /** Stops anyone opening the file by its Drive link. One not shared, or gone, is fine. */
 export async function unshareFile(db: Database, config: DriveConfig, userId: string, fileId: string, now: number): Promise<void> {
   const { token } = await accessToken(db, config, userId, now);
-  const res = await config.fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/anyoneWithLink`, {
-    method: 'DELETE',
-    headers: { authorization: `Bearer ${token}` },
-  });
+  const res = await driveFetch(
+    config,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}/permissions/anyoneWithLink`,
+    {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${token}` },
+    },
+    DRIVE_API_TIMEOUT_MS,
+  );
   if (!res.ok && res.status !== 404 && res.status !== 410) throw new DriveFailed(`Stopping the Drive link failed with ${res.status}`);
 }

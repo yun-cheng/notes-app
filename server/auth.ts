@@ -143,9 +143,9 @@ export async function resolveSessions(db: Database, tokens: string[], now: numbe
   const { results } = await db
     .prepare(
       `SELECT s.token_hash, s.expires_at, u.id, u.email, u.name, COALESCE(u.avatar, u.picture) AS picture FROM sessions s JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash IN (${hashes.map(() => '?').join(', ')}) AND s.expires_at > ?`,
+       WHERE s.token_hash IN (SELECT value FROM json_each(?)) AND s.expires_at > ?`,
     )
-    .bind(...hashes, now)
+    .bind(JSON.stringify(hashes), now)
     .all<Account & { token_hash: string; expires_at: number }>();
   const byHash = new Map(results.map(({ token_hash, expires_at, ...user }) => [token_hash, { user, expiresAt: expires_at }]));
   return tokens.flatMap((token, i) => {

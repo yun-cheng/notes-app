@@ -301,7 +301,7 @@ export function googleCalendarPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFet
       } else {
         // Native Bearer-initiated OAuth: require the callback browser to ALSO hold a valid Notes session for the
         // exact same user_id, preventing cross-account OAuth consent phishing.
-        const rawTokens = (getCookie(c, 'session') ?? '').split('.').filter(Boolean);
+        const rawTokens = [...new Set((getCookie(c, 'session') ?? '').split('.').filter(Boolean))].slice(0, 5);
         const sessions = rawTokens.length ? await resolveSessions(c.env.DB, rawTokens, now()) : [];
         if (sessions.length > 0) {
           const sessionHash = await boundStateHash(state, 'session');

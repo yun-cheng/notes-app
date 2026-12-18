@@ -147,14 +147,29 @@ async function canRead(db: Database, userId: string, cardId: string): Promise<bo
   return !!(await cardAccess(db, userId, cardId));
 }
 
-const INFO = `v.id, v.started_at, v.saved_at, u.name AS author, v.via`;
+const AUTHOR_SQL = `CASE
+  WHEN v.author_id IS NULL THEN NULL
+  WHEN m.user_id IS NOT NULL THEN COALESCE(m.alias, u.name)
+  WHEN v.author_id = ? THEN u.name
+  WHEN EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id AND cs.target_type = 'user' AND cs.target_id = v.author_id) THEN u.name
+  ELSE 'Former member'
+END AS author`;
+const INFO = `v.id, v.started_at, v.saved_at, ${AUTHOR_SQL}, v.via`;
 
 /** Newest first, or null if the card isn't readable by this user. */
 export async function listVersions(db: Database, userId: string, cardId: string): Promise<VersionInfo[] | null> {
   if (!(await canRead(db, userId, cardId))) return null;
   const { results } = await db
-    .prepare(`SELECT ${INFO} FROM card_versions v LEFT JOIN users u ON u.id = v.author_id WHERE v.card_id = ? ORDER BY v.id DESC`)
-    .bind(cardId)
+    .prepare(
+      `SELECT ${INFO}
+       FROM card_versions v
+       JOIN cards c ON c.id = v.card_id
+       LEFT JOIN users u ON u.id = v.author_id
+       LEFT JOIN vault_members m ON m.vault_id = c.vault_id AND m.user_id = v.author_id
+       WHERE v.card_id = ?
+       ORDER BY v.id DESC`,
+    )
+    .bind(userId, cardId)
     .all<VersionInfo>();
   return results;
 }
@@ -162,8 +177,15 @@ export async function listVersions(db: Database, userId: string, cardId: string)
 export async function getVersion(db: Database, userId: string, cardId: string, versionId: number): Promise<VersionResponse | null> {
   if (!(await canRead(db, userId, cardId))) return null;
   return db
-    .prepare(`SELECT ${INFO}, v.payload FROM card_versions v LEFT JOIN users u ON u.id = v.author_id WHERE v.card_id = ? AND v.id = ?`)
-    .bind(cardId, versionId)
+    .prepare(
+      `SELECT ${INFO}, v.payload
+       FROM card_versions v
+       JOIN cards c ON c.id = v.card_id
+       LEFT JOIN users u ON u.id = v.author_id
+       LEFT JOIN vault_members m ON m.vault_id = c.vault_id AND m.user_id = v.author_id
+       WHERE v.card_id = ? AND v.id = ?`,
+    )
+    .bind(userId, cardId, versionId)
     .first<VersionResponse>();
 }
 
@@ -203,13 +225,14 @@ export async function listRecentVersions(db: Database, userId: string, device: s
        FROM card_versions v
        JOIN cards c ON c.id = v.card_id
        JOIN users u ON u.id = v.author_id
+       LEFT JOIN vault_members m ON m.vault_id = c.vault_id AND m.user_id = v.author_id
        LEFT JOIN card_versions p ON p.id = (SELECT MAX(id) FROM card_versions WHERE card_id = v.card_id AND id < v.id)
        WHERE (v.saved_at < ? OR (v.saved_at = ? AND v.id < ?))
          AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
               OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH}))
        ORDER BY v.saved_at DESC, v.id DESC LIMIT ?`,
     )
-    .bind(at, at, id, userId, userId, userId, RECENT_LIMIT + 1)
+    .bind(userId, at, at, id, userId, userId, userId, RECENT_LIMIT + 1)
     .all<RecentRow>();
 
   const versions: RecentVersion[] = [];

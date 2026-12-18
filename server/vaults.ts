@@ -603,11 +603,17 @@ function isEncryption(value: unknown): boolean {
 }
 
 /** Reads the fields of a vault create or update, or returns null if any is invalid. */
-function parseVaultBody(body: Record<string, unknown> | null, allowId = false): VaultUpdate | null {
+function parseVaultBody(body: Record<string, unknown> | null, allowId = false, userId?: string): VaultUpdate | null {
   if (!body) return null;
   const out: VaultUpdate = {};
   if (allowId && body.id !== undefined) {
-    if (typeof body.id !== 'string' || !CLIENT_VAULT_ID.test(body.id) || RESERVED_VAULT_PREFIXES.some((p) => (body.id as string).startsWith(p))) return null;
+    const isOwnQuickNotes = !!userId && body.id === quickNotesVaultId(userId);
+    if (
+      typeof body.id !== 'string' ||
+      (!isOwnQuickNotes && (!CLIENT_VAULT_ID.test(body.id) || RESERVED_VAULT_PREFIXES.some((p) => (body.id as string).startsWith(p))))
+    ) {
+      return null;
+    }
     out.id = body.id;
   }
   if (body.name !== undefined) {
@@ -757,11 +763,12 @@ export async function deleteVault(
 /** Making a vault, changing it, and dropping its readable history once it is encrypted. */
 export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: GoogleFetch) {
   app.post('/vaults', async (c) => {
-    const input = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null), true);
+    const userId = c.get('user').id;
+    const input = parseVaultBody(await c.req.json<Record<string, unknown>>().catch(() => null), true, userId);
     if (!input?.name) return c.json({ error: 'Invalid space' }, 400);
     const created = await createVault(
       c.env.DB,
-      c.get('user').id,
+      userId,
       {
         id: input.id,
         name: input.name,
@@ -863,6 +870,8 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
         return c.json({ error: 'Invalid decrypted record' }, 400);
       }
       seen.add(r.id);
+      // Local-only unsynced drafts (`seq === 0`) do not exist in D1 (server seqs start at 1); skip them safely.
+      if (r.seq === 0) continue;
       updates.push({ id: r.id, payload: r.payload, updated_at: r.updated_at as number, seq: r.seq as number | undefined });
     }
     let updatedCount = 0;
@@ -892,8 +901,10 @@ export function vaultRoutes(app: Hono<AppEnv>, now: () => number, googleFetch?: 
         await syncReminders(c.env.DB, written).catch((err) => console.error('Could not sync decrypted reminders', err));
         await notifyVaultMembers(c.env.DB, [vault.id], written.map((w) => w.id)).catch(() => undefined);
       }
-      const missed = updates.length - written.length;
-      if (missed > 0 && updates.some((u) => u.seq !== undefined)) {
+      const writtenIds = new Set(written.map((w) => w.id));
+      const seqUpdates = updates.filter((u) => u.seq !== undefined);
+      const missed = seqUpdates.filter((u) => !writtenIds.has(u.id)).length;
+      if (missed > 0) {
         return c.json(
           {
             error: 'Concurrent edits detected; sync and try again.',

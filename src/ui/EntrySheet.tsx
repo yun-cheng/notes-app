@@ -123,7 +123,8 @@ export function EntrySheet() {
 }
 
 function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard | TodoCard; fresh: boolean; edit: boolean; comments: boolean; onClose: () => void }) {
-  const { repo, vaults } = useCards();
+  const { repo, vaults, keyring } = useCards();
+  const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const scheduleExisting = useScheduleExistingEntry();
   const navigate = useNavigate();
   const may = usePermissions();
@@ -218,7 +219,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
             autoFocus={focusTitle}
             readOnly={!can.edit}
             onSave={(title) => {
-              if (discardedRef.current) return;
+              if (discardedRef.current || isSealedNow()) return;
               void repo.update(card.id, { title, ...(card.type === 'note' && card.media && title.trim() ? { media: null, batch: null } : {}) });
             }}
           />
@@ -238,7 +239,7 @@ function EntryDetail({ card, fresh, edit, comments, onClose }: { card: NoteCard 
           placeholder={onLaterPage ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
           // A blank page is skipped in the bubble, and one at the end is taken off.
           onChange={(content) => {
-            if (discardedRef.current) return;
+            if (discardedRef.current || isSealedNow()) return;
             if (onLaterPage) {
               const patch = withPage(card, page - 1, content);
               void repo.update(card.id, { ...patch, ...(card.type === 'note' && card.media && patch.pages?.length ? { media: null, batch: null } : {}) });

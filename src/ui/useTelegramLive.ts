@@ -141,6 +141,7 @@ export function useTelegramLive() {
             void handleIncomingTelegramCard(card, vault, {
               drafts,
               isEncrypted: (vid) => keyring.isEncrypted(vid),
+              isLocked: (vid) => latest().locked.has(vid),
               notifyDefault: getNotifyDefault(accountId),
               isReplyToMe: repliedToMe || mentionedMe,
             }).catch(() => undefined);

@@ -3,6 +3,15 @@ import type { Vault } from './types';
 
 export type UnlockResult = 'ok' | 'wrong' | 'throttled';
 
+/** Dispatched synchronously on `window` right before open vaults lock so editors can flush pending keystrokes first. */
+export const BEFORE_LOCK_EVENT = 'notes:before-lock';
+
+function notifyBeforeLock() {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event(BEFORE_LOCK_EVENT));
+  }
+}
+
 /** Opening and forgetting the keys of end-to-end encrypted vaults, alongside their locks. */
 export interface VaultKeyHooks {
   /** Unwraps the vault key with the PIN. False if the PIN is wrong. */
@@ -117,6 +126,7 @@ export class VaultLocks {
   }
 
   lock(id: string) {
+    if (this.open.has(id)) notifyBeforeLock();
     this.keys.forget(id);
     if (this.open.has(id)) {
       this.set(new Set([...this.open].filter((v) => v !== id)));
@@ -131,24 +141,19 @@ export class VaultLocks {
       this.lockAll();
       return;
     }
-    let changed = false;
-    const next = new Set<string>();
-    for (const id of this.open) {
-      if (id === keepId) next.add(id);
-      else {
-        this.keys.forget(id);
-        changed = true;
-      }
-    }
-    if (changed) {
-      this.set(next);
-      this.touch();
-    }
+    const locking = [...this.open].filter((id) => id !== keepId);
+    if (!locking.length) return;
+    notifyBeforeLock();
+    const next = new Set<string>(this.open.has(keepId) ? [keepId] : []);
+    for (const id of locking) this.keys.forget(id);
+    this.set(next);
+    this.touch();
   }
 
   lockAll() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    if (this.open.size) notifyBeforeLock();
     this.keys.forgetAll();
     if (this.open.size) this.set(new Set());
   }

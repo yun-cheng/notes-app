@@ -108,7 +108,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (features) hydrateFeatures(user.id, features);
       const { store, repo } = openAccountStorage(user.id);
       try {
-        await store.putVaults(vaults);
+        await repo.putVaults(vaults);
         await repo.init();
         await claimLegacyNotes(repo);
       } finally {

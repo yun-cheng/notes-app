@@ -22,6 +22,7 @@ import { VoiceBar } from './voice';
 import { composing } from './composing';
 import { usePagePlace } from './scrollPlace';
 import { tagsFor } from '../domain/tagScope';
+import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import { placeNow, placeSoon } from './location';
 
 /**
@@ -326,11 +327,14 @@ export function TitleField({ value, onSave, autoFocus, readOnly, saveDelay = 300
     const onHide = () => {
       if (document.visibilityState === 'hidden') flush();
     };
-    document.addEventListener('visibilitychange', onHide);
+    // Capture phase ensures pending title edits enqueue before VaultLocks's bubble-phase listener forgets E2EE keys.
+    document.addEventListener('visibilitychange', onHide, true);
     window.addEventListener('pagehide', flush);
+    window.addEventListener(BEFORE_LOCK_EVENT, flush);
     return () => {
-      document.removeEventListener('visibilitychange', onHide);
+      document.removeEventListener('visibilitychange', onHide, true);
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener(BEFORE_LOCK_EVENT, flush);
       flush();
     };
   }, [flush]);

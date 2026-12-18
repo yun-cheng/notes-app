@@ -259,6 +259,35 @@ describe('vaults', () => {
     stop();
     expect(seen).toEqual([1, 2]);
   });
+  it('resets pull cursor to 0 when putVaults adds a newly reachable vault', async () => {
+    await store.setMeta('cursor', 42);
+    await repo.putVaults([vault('shared-new', 5000)]);
+    expect(await store.getMeta('cursor')).toBe(0);
+  });
+  it('skips unsynced seq === 0 local notes in decryptedVaultPayloads', async () => {
+    await store.putVaults([vault('enc', 5000)]);
+    const synced = await repo.createNote({ title: 'Synced', vaultId: 'enc' });
+    await store.markSynced(synced.id, synced.updatedAt, 7);
+    await repo.createNote({ title: '', vaultId: 'enc' }); // blank local note with seq === 0
+    const payloads = await repo.decryptedVaultPayloads('enc');
+    expect(payloads.map((p) => p.id)).toEqual([synced.id]);
+    expect(payloads[0].seq).toBe(7);
+  });
+  it('keeps updatedAt strictly increasing even when the clock does not advance', async () => {
+    const frozen = new CardRepository(store, jsonCodec, () => 5000, () => `f${++n}`);
+    await frozen.init();
+    const card = await frozen.createNote({ title: 'v1' });
+    const edited = await frozen.update(card.id, { title: 'v2' });
+    expect(edited!.updatedAt).toBeGreaterThan(card.updatedAt);
+  });
+  it('settled() waits for already-queued writes before subsequent work runs', async () => {
+    const order: string[] = [];
+    const card = await repo.createNote({ title: 'before' });
+    void repo.update(card.id, { title: 'flushed' }).then(() => order.push('write'));
+    await repo.settled().then(() => order.push('settled'));
+    expect(order).toEqual(['write', 'settled']);
+    expect((await repo.decode((await store.getCard(card.id))!)).title).toBe('flushed');
+  });
 });
 
 describe('backup import', () => {

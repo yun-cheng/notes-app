@@ -302,11 +302,11 @@ class Repository(
         }
     }
 
-    /** Decodes every readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
+    /** Decodes every synced readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
     suspend fun decryptedVaultPayloads(vaultId: String): List<DecryptedCardPayload> = locked {
         val t = now()
         store.listCards()
-            .filter { it.vault_id == vaultId }
+            .filter { it.vault_id == vaultId && it.seq > 0 }
             .map(::decode)
             .filter { !it.sealed }
             .map { DecryptedCardPayload(it.id, it.payload.toString(), maxOf(it.updatedAt, t), it.seq) }

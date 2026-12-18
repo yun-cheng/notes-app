@@ -241,12 +241,52 @@ describe('vaults', () => {
     const retry = await create(ann.cookie, { id, name: 'Travel' });
     expect(retry.status).toBe(201);
     expect(retry.vault.id).toBe(id);
-    // Another user cannot take an existing ID, and reserved prefixes are rejected.
+    // Another user cannot take an existing ID, and reserved prefixes are rejected (except own quick notes vault).
     expect((await create(bob.cookie, { id, name: 'Stolen' })).status).toBe(409);
     expect((await create(ann.cookie, { id: 'vault-spoof', name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'diary-spoof', name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'notes-spoof', name: 'Bad' })).status).toBe(400);
+    expect((await create(ann.cookie, { id: `notes-${bob.user.id}`, name: 'Bad' })).status).toBe(400);
     expect((await create(ann.cookie, { id: 'reports-spoof', name: 'Bad' })).status).toBe(400);
+    // Legacy sessions without a quick-notes vault can create their own notes-<userId> vault idempotently.
+    const ownQuick = await create(ann.cookie, { id: `notes-${ann.user.id}`, name: 'Quick notes' });
+    expect(ownQuick.status).toBe(201);
+    expect(ownQuick.vault.id).toBe(`notes-${ann.user.id}`);
+  });
+  it('decrypt-cards ignores absent local-only rows without seq while still rejecting stale synced seqs with 409', async () => {
+    const { signIn, create, call, push } = vaultApi();
+    const ann = await signIn('ann');
+    const enc = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdHNhbHQ=', iterations: 1, memory: 8192, parallelism: 1 }, wrapped: 'w', recovery: 'r' };
+    const { vault } = await create(ann.cookie, { name: 'Secret', encryption: enc });
+    const [pushed] = await push(ann.cookie, [{ id: 'c1', vault_id: vault.id, updated_at: 1000, deleted: false, seq: 0, payload: 'e1:cipher' }]);
+    expect(pushed.status).toBe('ok');
+    const seq = pushed.status === 'ok' ? pushed.seq : 0;
+
+    // A stale seq still returns 409.
+    const stale = await call(
+      `/api/vaults/${vault.id}/decrypt-cards`,
+      { method: 'POST', body: JSON.stringify({ records: [{ id: 'c1', payload: '{"title":"plain"}', updated_at: 2000, seq: seq + 99 }] }) },
+      ann.cookie,
+    );
+    expect(stale.status).toBe(409);
+
+    // Extra unsynced local-only rows (seq: 0 from mobile or omitted seq) do not fail a valid decrypt batch.
+    const ok = await call(
+      `/api/vaults/${vault.id}/decrypt-cards`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          records: [
+            { id: 'c1', payload: '{"title":"plain"}', updated_at: 2000, seq },
+            { id: 'local-blank-mobile', payload: '{"title":""}', updated_at: 2000, seq: 0 },
+            { id: 'local-blank', payload: '{"title":""}', updated_at: 2000 },
+          ],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ ok: true, count: 1 });
   });
   it('migration 0063 upgrades off default for open spaces while respecting overrides and locked spaces', async () => {
     const { db, signIn, create, patch, call } = vaultApi();

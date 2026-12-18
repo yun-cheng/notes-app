@@ -617,12 +617,14 @@ export default function CallOverlay() {
 
   // Pre-Call Green Room Lobby modal (member camera/mic/device check before starting or joining).
   if (greenRoom && !currentCall) {
+    const rawGreenRoomName = greenRoom.mode === 'start' ? greenRoom.vaultName : greenRoom.call.vaultName;
+    const greenRoomVaultName = callVault ? (resolveLockedDisplay(callVault, callVaultLocked).name || callVault.name) : rawGreenRoomName;
     const title =
       greenRoom.mode === 'start'
         ? greenRoom.dropIn
           ? `Ready to join ${greenRoom.roomName ?? 'Voice Room'}?`
-          : `Ready to start call in ${greenRoom.vaultName}?`
-        : `Ready to join ${greenRoom.call.dropIn ? (greenRoom.call.roomName ?? 'Voice Room') : greenRoom.call.vaultName}?`;
+          : `Ready to start call in ${greenRoomVaultName}?`
+        : `Ready to join ${greenRoom.call.dropIn ? (greenRoom.call.roomName ?? 'Voice Room') : greenRoomVaultName}?`;
     const initialVideo = greenRoom.mode === 'start' ? greenRoom.kind === 'video' : greenRoom.initialVideo;
     const isLocked = greenRoom.mode === 'join' && Boolean(greenRoom.call.locked);
     const submitLabel =
@@ -1193,9 +1195,9 @@ export default function CallOverlay() {
           {!isGroup && remotePeers.length === 0 ? (
             <div className="call-waiting">
               <div className="call-waiting__pulse">
-                <AvatarCircle name={currentCall.vaultName} size={96} />
+                <AvatarCircle name={activeVaultName} size={96} />
               </div>
-              <div className="call-waiting__title">{currentCall.vaultName}</div>
+              <div className="call-waiting__title">{activeVaultName}</div>
               <div className="call-waiting__sub">
                 {inviteLink
                   ? 'Share the link below — anyone can join in their browser, no account needed.'

@@ -302,6 +302,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const services = useServices();
   const { accountId, repo, engine: syncEngine, latest } = services;
   const hasSharedSpaces = useCardsSelect((c) => c.vaults.some((v) => (v.members ?? 1) > 1 && !v.withheld));
+  const vaults = useCardsSelect((c) => c.vaults);
+  const locked = useCardsSelect((c) => c.locked);
 
   const [activeCalls, setActiveCalls] = useState<CallSession[]>([]);
   const [currentCall, setCurrentCall] = useState<CallSession | null>(null);
@@ -515,18 +517,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [accountId, hasSharedSpaces, refreshActive]);
 
   // Incoming call: ringing call started by someone else that we haven't joined or declined.
+  // Locked hidden spaces stay completely silent (no audible ring or banner linking to /vaults/hidden).
   const incomingCall = useMemo(() => {
     if (currentCall) return null;
+    const hiddenLocked = new Set(vaults.filter((v) => v.hidden && locked.has(v.id)).map((v) => v.id));
     return (
       activeCalls.find(
         (c) =>
           c.state === 'ringing' &&
           c.createdBy !== accountId &&
+          !hiddenLocked.has(c.vaultId) &&
           !declinedIds.has(c.id) &&
           !c.participants.some((p) => p.userId === accountId && (p.state === 'joined' || p.state === 'declined')),
       ) ?? null
     );
-  }, [activeCalls, accountId, currentCall, declinedIds]);
+  }, [activeCalls, accountId, currentCall, declinedIds, vaults, locked]);
 
   // Ringtone lifecycle: incoming ring vs outgoing ringback (silent while waiting on an invite link).
   useEffect(() => {

@@ -62,7 +62,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
@@ -926,6 +928,7 @@ class AppModel(private val context: Context, val site: String) {
     /** The signed-in account's own database on this device; each account has one. */
     var repo: Repository = Repository(MemoryStore()); private set
     private var store: SqliteStore? = null
+    private var accountTransitionJob: Job? = null
     private var device: Pair<String, String>? = null
     /** A refresh is running for local changes, and whether another change came after it started. */
     private val refreshing = kotlinx.coroutines.flow.MutableStateFlow(false)
@@ -933,7 +936,7 @@ class AppModel(private val context: Context, val site: String) {
     private var watching: Job? = null
 
     init {
-        scope.launch { start() }
+        launchAccountTransition { start() }
         // Moves `today` on at midnight, as the web's `useToday`, so "Yesterday" and what's due stay right in an app
         // left open overnight.
         scope.launch {
@@ -1413,7 +1416,12 @@ class AppModel(private val context: Context, val site: String) {
     }
 
     /** Opens an account's database and starts syncing it. */
-    private suspend fun open(account: Account, token: String, initialVaults: List<Vault>? = null) {
+    private suspend fun open(
+        account: Account,
+        token: String,
+        initialVaults: List<Vault>? = null,
+        clearAddingAccount: Boolean = false,
+    ) {
         val oldSync = sync
         sync = null
         // Cold-launch ACTION_SEND / capture intents arrive in onCreate before open() finishes.
@@ -1426,16 +1434,24 @@ class AppModel(private val context: Context, val site: String) {
         if (initialVaults != null) repo.applyAccess(initialVaults, emptyList())
         repo.onChange = { scope.launch { changed(); TelegramLiveService.notifyCardsChanged() } }
         tokens.current = account.id
-        begin(account, token)
+        begin(account, token, clearAddingAccount = clearAddingAccount)
+    }
+
+    private fun launchAccountTransition(block: suspend () -> Unit) {
+        val prev = accountTransitionJob
+        accountTransitionJob = scope.launch {
+            prev?.cancelAndJoin()
+            block()
+        }
     }
 
     fun switchTo(a: Account) {
         if (a.id == account?.id) return
         val token = tokens.token(a.id) ?: return
-        scope.launch { open(a, token) }
+        launchAccountTransition { open(a, token) }
     }
 
-    private suspend fun begin(account: Account, token: String) {
+    private suspend fun begin(account: Account, token: String, clearAddingAccount: Boolean = false) {
         this.account = account
         PhotoPeopleStore.switchAccount(account.id)
         ViewOnceState.switchAccount(account.id)
@@ -1492,6 +1508,9 @@ class AppModel(private val context: Context, val site: String) {
         loadPhotoPlacesCache()
         loadPhotoVisionCache()
         engine.sync()
+        // Dismiss add-account UI once the new account's cards & initial sync are ready, before trailing refreshes
+        // that could otherwise outlive a subsequent account switch or "Add another account" tap.
+        if (clearAddingAccount) addingAccount = false
         entryReminders.refresh()
         syncStatus = engine.status.value
         ensureQuickNotes()
@@ -1546,9 +1565,8 @@ class AppModel(private val context: Context, val site: String) {
         tokenVersion++
         info.features?.let { Settings.saveFeaturesCache(info.user.id, it) }
         saveAccounts(listOf(info.user) + accounts.filter { it.id != info.user.id })
-        scope.launch {
-            open(info.user, token, initialVaults = info.vaults)
-            addingAccount = false
+        launchAccountTransition {
+            open(info.user, token, initialVaults = info.vaults, clearAddingAccount = true)
         }
     }
 
@@ -1586,26 +1604,31 @@ class AppModel(private val context: Context, val site: String) {
         Reminders.cancelAll(context)
         DeviceUnlock.clearAccount(context, leaving.id)
         WebmStickerRenderer.clearCache(context)
-        scope.launch {
-            // A sync still running, or one about to start, would open the database again after it's deleted.
-            engine?.stop()
-            old.onChange = null
-            val keep = keepingUnsent && (runCatching { old.hasUnsent() }.getOrDefault(true) || Attachments.pending.any { it.account == leaving.id })
-            if (token != null) ServerApi(site, token).signOut()
-            if (keep) {
-                old.keyring.forgetAll()
-            } else {
-                Drafts.forget()
-                runCatching { old.clear() }
-                Attachments.forget(leaving.id, held)
-                PhotoPeopleStore.forgetAccount(leaving.id)
-                TelegramLiveService.clearStickerDiskCache(leaving.id)
-                Feedback.forget(context, leaving.id)
-                Settings.clearFeaturesCache(leaving.id)
+        // Best-effort remote session revoke outside the serialized local teardown so network latency cannot delay wipe.
+        if (token != null) scope.launch(Dispatchers.IO) { runCatching { ServerApi(site, token).signOut() } }
+        launchAccountTransition {
+            // Keep local teardown non-cancellable so signing out/deleting an account always wipes local state before
+            // a subsequent sign-in or switch can run.
+            withContext(NonCancellable) {
+                // A sync still running, or one about to start, would open the database again after it's deleted.
+                engine?.stop()
+                old.onChange = null
+                val keep = keepingUnsent && (runCatching { old.hasUnsent() }.getOrDefault(true) || Attachments.pending.any { it.account == leaving.id })
+                if (keep) {
+                    old.keyring.forgetAll()
+                } else {
+                    Drafts.forget()
+                    runCatching { old.clear() }
+                    Attachments.forget(leaving.id, held)
+                    PhotoPeopleStore.forgetAccount(leaving.id)
+                    TelegramLiveService.clearStickerDiskCache(leaving.id)
+                    Feedback.forget(context, leaving.id)
+                    Settings.clearFeaturesCache(leaving.id)
+                }
+                store?.close()
+                store = null
+                if (!keep) context.deleteDatabase("notes-${leaving.id}.sqlite")
             }
-            store?.close()
-            store = null
-            if (!keep) context.deleteDatabase("notes-${leaving.id}.sqlite")
             val next = accounts.firstOrNull()
             val t = next?.let { tokens.token(it.id) }
             if (next != null && t != null) open(next, t) else phase = Phase.signedOut

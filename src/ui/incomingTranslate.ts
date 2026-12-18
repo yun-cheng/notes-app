@@ -21,6 +21,8 @@ export interface IncomingNotificationPayload {
 export interface IncomingTranslateDeps {
   drafts: Drafts;
   isEncrypted: (vaultId: string) => boolean;
+  /** True when the vault is currently locked on this device; defaults to `vault.lock === 'pin'` when omitted. */
+  isLocked?: (vaultId: string) => boolean;
   notifyDefault: NotifyMode;
   /** True when the incoming message replies to one of this user's own entries or @mentions them (for `mode: 'replies'`). */
   isReplyToMe?: boolean;
@@ -138,7 +140,9 @@ export async function handleIncomingTelegramCard(
   // 2. Check whether we should show a notification for this incoming message.
   const canNotify = deps.canNotify ?? defaultCanNotify;
   const isFocused = deps.isSpaceFocused ?? defaultIsSpaceFocused;
-  if (!canNotify() || isFocused(vault.id)) {
+  const isVaultLocked = deps.isLocked ? deps.isLocked(vault.id) : vault.lock === 'pin';
+  // Locked hidden spaces stay completely silent (no notifications or deep links to /vaults/hidden).
+  if ((vault.hidden && isVaultLocked) || !canNotify() || isFocused(vault.id)) {
     if (translateWork) await translateWork;
     return;
   }

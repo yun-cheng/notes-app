@@ -337,11 +337,11 @@ public actor Repository {
         }
     }
 
-    /// Decodes every readable card in a vault into plaintext JSON payloads for crash-safe E2EE decryption upload.
+    /// Decodes every synced readable card in a vault into plaintext JSON payloads for crash-safe E2EE decryption upload.
     public func decryptedVaultPayloads(_ vaultId: String) throws -> [ServerAPI.DecryptedCardPayload] {
         let t = now()
         return try store.listCards()
-            .filter { $0.vault_id == vaultId }
+            .filter { $0.vault_id == vaultId && $0.seq > 0 }
             .map(decode)
             .filter { !$0.sealed }
             .map { card in

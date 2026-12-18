@@ -422,8 +422,8 @@ function JournalStream() {
   const [replyingTo, setReplyingTo] = useState<ReplyTarget | null>(null);
   const replyStateId = (location.state as ShowState | null)?.replyTo;
   useEffect(() => {
-    if (vaultLocked) setReplyingTo(null);
-  }, [vaultLocked]);
+    if (vaultLocked || (replyingTo && locked.has(replyingTo.card.vaultId))) setReplyingTo(null);
+  }, [vaultLocked, replyingTo, locked]);
   useEffect(() => {
     if (!replyStateId) setReplyingTo(null);
     // Only reset reply target when navigating to a different filter/space without a new replyTo target.

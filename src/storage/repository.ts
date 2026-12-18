@@ -254,6 +254,16 @@ export class CardRepository {
     return this.encryptedIds.has(id) || (!!vaultId && !!this.codec.isEncrypted?.(vaultId));
   }
 
+  /** Resolves once every write already queued on this repository has finished. */
+  settled(): Promise<void> {
+    return this.enqueue(async () => undefined);
+  }
+
+  /** Guarantees every local mutation gets a strictly newer timestamp so in-flight `markSynced` never drops same-ms edits. */
+  private nextUpdatedAt(prev: number): number {
+    return Math.max(this.now(), prev + 1);
+  }
+
   /**
    * Changes a card as `change` says of it as it's stored at that moment, in turn with every other write, so nothing
    * written meanwhile is lost; and not as anyone's action: it's the app's own upkeep (holding a photo's copy in place
@@ -264,16 +274,17 @@ export class CardRepository {
       const card = await this.read(id);
       if (!card || isSealed(card)) return card;
       const patch = change(card);
-      return patch ? this.write({ ...card, ...patch, updatedAt: this.now() } as Card) : card;
+      return patch ? this.write({ ...card, ...patch, updatedAt: this.nextUpdatedAt(card.updatedAt) } as Card) : card;
     });
   }
 
-  /** Decodes every readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
+  /** Decodes every synced readable card in a vault into plaintext payloads for crash-safe E2EE decryption upload. */
   decryptedVaultPayloads(vaultId: string): Promise<{ id: string; payload: string; updated_at: number; seq?: number }[]> {
     return this.enqueue(async () => {
       const out: { id: string; payload: string; updated_at: number; seq?: number }[] = [];
       for (const record of await this.store.listCards()) {
-        if (record.vault_id !== vaultId) continue;
+        // Local-only unsynced cards (e.g. blank drafts with seq === 0) don't exist on the server; `recodeVault` handles them locally.
+        if (record.vault_id !== vaultId || record.seq === 0) continue;
         const card = await this.decode(record);
         if (isSealed(card)) continue;
         const { id, vaultId: _own, updatedAt, deleted: _del, seq, ...payload } = card;
@@ -449,7 +460,7 @@ export class CardRepository {
         if (!entry || !current || isSealed(current)) continue;
         const change = await this.decodeChange(entry);
         if (!(direction === 'undo' ? canUndo(change, current) : canRedo(change, current))) continue;
-        const at = this.now();
+        const at = this.nextUpdatedAt(current.updatedAt);
         const next = { ...revertCard(current, change, direction), updatedAt: at };
         try {
           await this.write(next);
@@ -477,7 +488,7 @@ export class CardRepository {
     return this.enqueue(async () => {
       const current = await this.read(change.cardId);
       if (!current || isSealed(current) || !canUndo(change, current)) return undefined;
-      await this.write({ ...revertCard(current, change, 'undo'), updatedAt: this.now() }, action, current);
+      await this.write({ ...revertCard(current, change, 'undo'), updatedAt: this.nextUpdatedAt(current.updatedAt) }, action, current);
       return action.id;
     });
   }
@@ -619,7 +630,7 @@ export class CardRepository {
       const { title, content } = retypePatch(card, type)!.patch;
       base = { ...changeType(card, type), title, content } as Card;
     }
-    const next = { ...base, ...patch, updatedAt: this.now() } as Card;
+    const next = { ...base, ...patch, updatedAt: this.nextUpdatedAt(card.updatedAt) } as Card;
     if (next.type === 'todo' && patch.status) next.completedAt = patch.status === 'done' ? this.now() : null;
     return this.write(next, action, card);
   }
@@ -628,7 +639,7 @@ export class CardRepository {
     const action = this.acting();
     return this.enqueue(async () => {
       const card = await this.read(id);
-      if (card) await this.write({ ...card, deleted, updatedAt: this.now() }, action, card);
+      if (card) await this.write({ ...card, deleted, updatedAt: this.nextUpdatedAt(card.updatedAt) }, action, card);
     });
   }
 
@@ -636,7 +647,7 @@ export class CardRepository {
     const action = this.acting();
     return this.enqueue(async () => {
       const card = await this.read(id);
-      if (card && card.vaultId !== vaultId) await this.write({ ...card, vaultId, updatedAt: this.now() }, action, card);
+      if (card && card.vaultId !== vaultId) await this.write({ ...card, vaultId, updatedAt: this.nextUpdatedAt(card.updatedAt) }, action, card);
     });
   }
 
@@ -651,16 +662,16 @@ export class CardRepository {
       if (card?.type !== 'tag') return;
       const { scope: _, ...rest } = card;
       const next: Card = vaultId ? { ...rest, vaultId, scope: 'vault' } : { ...rest, vaultId: (await this.defaultVault()).id };
-      if (next.vaultId !== card.vaultId || next.scope !== card.scope) await this.write({ ...next, updatedAt: this.now() }, action, card);
+      if (next.vaultId !== card.vaultId || next.scope !== card.scope) await this.write({ ...next, updatedAt: this.nextUpdatedAt(card.updatedAt) }, action, card);
     });
   }
 
-  /** Saves vaults as changed here. One no longer withheld has its cards pulled again, as they're older than the cursor. */
+  /** Saves vaults as changed here. Any newly reachable or un-withheld vault resets the pull cursor so older cards aren't missed. */
   putVaults(vaults: Vault[]): Promise<void> {
     return this.enqueue(async () => {
       const known = new Map((await this.store.listVaults()).map((v) => [v.id, v]));
       await this.store.putVaults(vaults);
-      if (vaults.some((v) => !v.withheld && known.get(v.id)?.withheld)) await this.store.setMeta('cursor', 0);
+      if (vaults.some((v) => !v.withheld && (!known.has(v.id) || known.get(v.id)?.withheld))) await this.store.setMeta('cursor', 0);
     });
   }
 
@@ -764,6 +775,13 @@ export class CardRepository {
           }
           await this.store.putCards([next]);
           await this.forget((entry) => entry.cardId === record.id && !isEncryptedPayload(entry.after.payload));
+        } else if (this.codec.isEncrypted && !this.codec.isEncrypted(record.vault_id) && record.payload.startsWith('e1:')) {
+          // Written as ciphertext offline before another device turned encryption off: decode if key is still open and push plaintext.
+          const card = await this.decode(record);
+          if (!isSealed(card)) {
+            next = await this.encode(card);
+            await this.store.putCards([next]);
+          }
         }
         if (await this.staysLocal(next)) continue;
         out.push(next);

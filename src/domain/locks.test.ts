@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { isDefaultVault, lockedVaultIds, sortVaults, suppressWindowBlur, unreadVaultIds, VaultLocks } from './locks';
+import { BEFORE_LOCK_EVENT, isDefaultVault, lockedVaultIds, sortVaults, suppressWindowBlur, unreadVaultIds, VaultLocks } from './locks';
 import { hashPin } from './pin';
 import type { Vault } from './types';
 
@@ -171,6 +171,44 @@ describe('VaultLocks', () => {
       vi.stubGlobal('window', origWindow);
       vi.stubGlobal('document', origDocument);
       vi.stubGlobal('HTMLInputElement', origInput);
+    }
+  });
+  it('dispatches BEFORE_LOCK_EVENT synchronously before forgetting vault keys', async () => {
+    const origWindow = globalThis.window;
+    const events: string[] = [];
+    const target = new EventTarget();
+    target.addEventListener(BEFORE_LOCK_EVENT, () => events.push('before-lock'));
+    vi.stubGlobal('window', target);
+    try {
+      const l = new VaultLocks(() => now, 60_000, {
+        unlock: async () => true,
+        unlockStored: async () => true,
+        forget: (id) => events.push(`forget:${id}`),
+        forgetAll: () => events.push('forgetAll'),
+      });
+      l.unlockVerified('a');
+      l.unlockVerified('b');
+      l.lock('a');
+      expect(events).toEqual(['before-lock', 'forget:a']);
+
+      events.length = 0;
+      l.unlockVerified('a');
+      l.lockExcept('a');
+      expect(events).toEqual(['before-lock', 'forget:b']);
+      expect([...l.getOpen()]).toEqual(['a']);
+
+      // Passing an unopened vault ID to lockExcept must lock open vaults without unlocking keepId.
+      events.length = 0;
+      l.lockExcept('never-unlocked');
+      expect(events).toEqual(['before-lock', 'forget:a']);
+      expect([...l.getOpen()]).toEqual([]);
+
+      events.length = 0;
+      l.unlockVerified('a');
+      l.lockAll();
+      expect(events).toEqual(['before-lock', 'forgetAll']);
+    } finally {
+      vi.stubGlobal('window', origWindow);
     }
   });
 });

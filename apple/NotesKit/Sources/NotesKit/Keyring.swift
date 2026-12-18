@@ -54,6 +54,7 @@ public struct VaultLocked: Error {}
 public final class Keyring: Sendable {
     private struct State {
         var keys: [String: SymmetricKey] = [:]
+        var versions: [String: UInt64] = [:]
         var encrypted: Set<String> = []
     }
 
@@ -67,10 +68,27 @@ public final class Keyring: Sendable {
 
     public func isEncrypted(_ vaultId: String) -> Bool { state.withLock { $0.encrypted.contains(vaultId) } }
     public func hasKey(_ vaultId: String) -> Bool { state.withLock { $0.keys[vaultId] != nil } }
+    /// Monotonic per-vault version incremented whenever `set(_:key:)` loads a key.
+    public func keyVersion(_ vaultId: String) -> UInt64 { state.withLock { $0.versions[vaultId] ?? 0 } }
+    /// Vault IDs whose symmetric keys are currently held in memory.
+    public func keyIds() -> [String] { state.withLock { Array($0.keys.keys) } }
     /// The open key of a vault, to seal or open what isn't a card: its comments, photos and files.
     public func key(_ vaultId: String) -> SymmetricKey? { state.withLock { $0.keys[vaultId] } }
-    public func set(_ vaultId: String, key: SymmetricKey) { state.withLock { $0.keys[vaultId] = key } }
+    public func set(_ vaultId: String, key: SymmetricKey) {
+        state.withLock {
+            $0.keys[vaultId] = key
+            $0.versions[vaultId, default: 0] &+= 1
+        }
+    }
     public func forget(_ vaultId: String) { state.withLock { _ = $0.keys.removeValue(forKey: vaultId) } }
+    /// Forgets `vaultId`'s key only if no newer `set(_:key:)` occurred since `version` was captured.
+    public func forgetIfUnchanged(_ vaultId: String, version: UInt64) {
+        state.withLock {
+            if ($0.versions[vaultId] ?? 0) == version {
+                _ = $0.keys.removeValue(forKey: vaultId)
+            }
+        }
+    }
     public func forgetAll() { state.withLock { $0.keys.removeAll() } }
 
     public func encode(_ payload: [String: JSONValue], id: String, vaultId: String) throws -> String {

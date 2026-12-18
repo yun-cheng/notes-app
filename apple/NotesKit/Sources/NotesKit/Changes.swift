@@ -348,6 +348,11 @@ public enum SettingsChanges {
         return "\(who) (\(role))"
     }
 
+    public static func describe(_ c: SettingsChange, locked: Bool) -> Description {
+        if locked { return Description(what: "Changed a space setting") }
+        return describe(c)
+    }
+
     public static func describe(_ c: SettingsChange) -> Description {
         let b = c.before
         let a = c.after

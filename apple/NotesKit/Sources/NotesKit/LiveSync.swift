@@ -17,6 +17,8 @@ public actor LiveSync {
     private let getCursor: @Sendable () async -> Int64
     private let onSync: @Sendable (LiveNews) async -> Bool
     private var task: Task<Void, Never>?
+    private var runId: UInt64 = 0
+    private var desiredRunning = false
     private var lastComments: Int64 = 0
 
     public init(
@@ -32,16 +34,46 @@ public actor LiveSync {
     }
 
     public func start() {
+        desiredRunning = true
         guard task == nil else { return }
-        task = Task { await self.loop() }
+        runId &+= 1
+        let id = runId
+        task = Task { await self.loop(runId: id) }
     }
 
     public func stop() {
+        desiredRunning = false
+        runId &+= 1
         task?.cancel()
         task = nil
     }
 
-    private func loop() async {
+    /// Serializes foreground/background toggles so rapid switches never leave two SSE loops overlapping or running in background.
+    public func setActive(_ active: Bool) async {
+        desiredRunning = active
+        if !active {
+            runId &+= 1
+            let prev = task
+            task = nil
+            prev?.cancel()
+            await prev?.value
+            return
+        }
+        if task != nil { return }
+        runId &+= 1
+        let id = runId
+        let next = Task { await self.loop(runId: id) }
+        task = next
+    }
+
+    private func finishLoop(runId id: UInt64) {
+        if self.runId == id {
+            self.task = nil
+        }
+    }
+
+    private func loop(runId id: UInt64) async {
+        defer { finishLoop(runId: id) }
         var backoffMs: UInt64 = 1_000
         var failedSyncMs: UInt64 = 1_000
         let config = URLSessionConfiguration.default
@@ -50,7 +82,7 @@ public actor LiveSync {
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
 
-        while !Task.isCancelled {
+        while !Task.isCancelled && desiredRunning && self.runId == id {
             let since = await getCursor()
             var components = URLComponents(url: site.appending(path: "api/sync/events"), resolvingAgainstBaseURL: false)
             var query = [URLQueryItem(name: "since", value: String(since))]

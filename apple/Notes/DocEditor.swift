@@ -84,6 +84,8 @@ struct DocEditor: View {
     var card: Card? = nil
     var saveDelayMs: Int = 400
     var isScheduled: Bool = false
+    var flushBox: DocFlushBox? = nil
+    var onDirtyChange: ((Bool) -> Void)? = nil
     let content: JSONValue
     let titleOf: (String, String) -> String
     let onSave: (JSONValue) -> Void
@@ -92,10 +94,13 @@ struct DocEditor: View {
     @State private var pendingSave: Task<Void, Never>?
     /// What the page reads back as when last saved (or as opened), so a close with no edits saves nothing.
     @State private var saved: JSONValue?
+    @State private var beforeLockToken: UUID?
+    @State private var selfFlushBox = DocFlushBox()
     @FocusState private var focus: UUID?
     /// The stretch of text the formatting buttons act on: the one last typed in.
     @State private var current: UUID?
     @Environment(\.fontResolutionContext) private var fontContext
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
 
@@ -120,7 +125,7 @@ struct DocEditor: View {
         var length: Int
     }
 
-    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, formatTrigger: DocFormatTrigger? = nil, showHidden: Binding<Bool> = .constant(false), placeholder: String = "", card: Card? = nil, saveDelayMs: Int = 400, isScheduled: Bool = false, onSave: @escaping (JSONValue) -> Void) {
+    init(content: JSONValue, editable: Bool, titleOf: @escaping (String, String) -> String, formatTrigger: DocFormatTrigger? = nil, showHidden: Binding<Bool> = .constant(false), placeholder: String = "", card: Card? = nil, saveDelayMs: Int = 400, isScheduled: Bool = false, flushBox: DocFlushBox? = nil, onDirtyChange: ((Bool) -> Void)? = nil, onSave: @escaping (JSONValue) -> Void) {
         self.editable = editable
         self.formatTrigger = formatTrigger
         self._showHidden = showHidden
@@ -128,6 +133,8 @@ struct DocEditor: View {
         self.card = card
         self.saveDelayMs = saveDelayMs
         self.isScheduled = isScheduled
+        self.flushBox = flushBox
+        self.onDirtyChange = onDirtyChange
         self.content = content
         self.titleOf = titleOf
         self.onSave = onSave
@@ -273,10 +280,33 @@ struct DocEditor: View {
         .onChange(of: showHidden) { _, shown in
             for i in parts.indices where parts[i].isText { Self.dress(&parts[i].doc.text, showHidden: shown) }
         }
-        // Changed elsewhere while open, as a voice message's transcript is written in: the attachments take it.
+        // Changed elsewhere while open (Undo/Redo, Version History restore, remote sync, or attachment transcript update).
         .onChange(of: content) { _, new in refresh(from: new) }
-        .onAppear { if saved == nil { saved = output() } }
-        .onDisappear { saveNow() }
+        .onChange(of: editable) { _, _ in
+            selfFlushBox.flush = { saveNow() }
+            flushBox?.flush = { saveNow() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { saveNow() }
+        }
+        .onAppear {
+            if saved == nil { saved = output() }
+            selfFlushBox.flush = { saveNow() }
+            flushBox?.flush = { saveNow() }
+            if beforeLockToken == nil {
+                let box = selfFlushBox
+                beforeLockToken = model.registerBeforeLockFlush { box.flush?() }
+            }
+        }
+        .onDisappear {
+            if let token = beforeLockToken {
+                model.unregisterBeforeLockFlush(token)
+                beforeLockToken = nil
+            }
+            selfFlushBox.flush = nil
+            flushBox?.flush = nil
+            saveNow()
+        }
         .background {
             if editable {
                 Button("Code") { toggleCode() }
@@ -346,13 +376,45 @@ struct DocEditor: View {
         saveNow()
     }
 
-    /// Takes in attachments changed elsewhere, by their IDs, leaving the text as it is.
+    /// Whether an incoming `content` update from the model (Undo/Redo, Version History restore, or remote sync)
+    /// should rebuild the editor's `parts` rather than only patching attachment metadata.
+    nonisolated static func shouldRebuildParts(
+        incoming: JSONValue,
+        saved: JSONValue?,
+        currentOutput: JSONValue,
+        hasPendingSave: Bool
+    ) -> Bool {
+        guard incoming != currentOutput else { return false }
+        guard !hasPendingSave else { return false }
+        guard let saved else { return true }
+        return saved == currentOutput
+    }
+
+    /// Rebuilds the editor on external changes (Undo/Redo, version restore, remote sync) when no local edits are in
+    /// flight; otherwise merges updated attachment metadata (such as voice transcripts) without clobbering typing.
     private func refresh(from content: JSONValue) {
+        let currentOut = output()
+        if Self.shouldRebuildParts(
+            incoming: content,
+            saved: saved,
+            currentOutput: currentOut,
+            hasPendingSave: pendingSave != nil
+        ) {
+            ignoringChangeForPart = nil
+            pasted = nil
+            parts = DocPart.split(content, inline: card != nil, titleOf: titleOf, showHidden: showHidden)
+            if !parts.contains(where: { $0.id == current }) {
+                current = parts.first(where: \.isText)?.id
+            }
+            saved = output()
+            onDirtyChange?(false)
+            return
+        }
         var latest: [String: JSONValue] = [:]
         for node in content["content"]?.arrayValue ?? [] {
             if let id = node["attrs"]?["id"]?.stringValue { latest[id] = node }
         }
-        let unchanged = saved == output()
+        let unchanged = saved == currentOut
         for i in parts.indices {
             guard let node = parts[i].node, let id = node["attrs"]?["id"]?.stringValue, let now = latest[id], now != node else { continue }
             parts[i].node = now
@@ -469,6 +531,7 @@ struct DocEditor: View {
             saveNow()
             return
         }
+        onDirtyChange?(true)
         let delay = saveDelayMs
         pendingSave = Task {
             try? await Task.sleep(for: .milliseconds(delay))
@@ -479,6 +542,7 @@ struct DocEditor: View {
     private func saveNow() {
         pendingSave?.cancel()
         pendingSave = nil
+        onDirtyChange?(false)
         guard editable else { return }
         let out = output()
         guard out != saved else { return }

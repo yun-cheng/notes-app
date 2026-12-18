@@ -1232,7 +1232,7 @@ struct MediaViewer: View {
                             }()
                             Button {
                                 close()
-                                window.openEntry = card.id
+                                window.openEntryAfterDismiss(card.id)
                             } label: {
                                 HStack(spacing: 6) {
                                     Text(label).fontWeight(.semibold).lineLimit(1)
@@ -1469,7 +1469,7 @@ struct MediaViewer: View {
                     PhotoInfoPanel(media: m, card: card, facts: currentFacts, dark: false, openEntry: {
                         infoOpen = false
                         close()
-                        window.openEntry = card.id
+                        window.openEntryAfterDismiss(card.id)
                     }, showInSpace: {
                         infoOpen = false
                         close()
@@ -2233,7 +2233,11 @@ struct MediaSendSheet: View {
                             let selected = i == idx
                             let hasCap = !item.caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                             ZStack(alignment: .topTrailing) {
-                                Button { active = i } label: {
+                                Button {
+                                    if let currentIdx = items.firstIndex(where: { $0.id == item.id }) {
+                                        active = currentIdx
+                                    }
+                                } label: {
                                     ZStack {
                                         Theme.sunken
                                         if let img = item.preview {
@@ -2254,9 +2258,12 @@ struct MediaSendSheet: View {
                                 .buttonStyle(.plain)
                                 if !sending {
                                     Button {
-                                        items.remove(at: i)
-                                        if items.isEmpty { onCancel() }
-                                        else { active = min(active, items.count - 1) }
+                                        let removeId = item.id
+                                        if let removeIdx = items.firstIndex(where: { $0.id == removeId }) {
+                                            items.remove(at: removeIdx)
+                                            if items.isEmpty { onCancel() }
+                                            else { active = min(active, items.count - 1) }
+                                        }
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .font(.system(size: 15))
@@ -2363,6 +2370,7 @@ struct MediaSendSheet: View {
                         .background(RoundedRectangle(cornerRadius: 12).fill(Theme.sunken))
                         #if os(macOS)
                         .onKeyPress(.return, phases: .down) { press in
+                            if MacInputMethod.isComposing { return .ignored }
                             if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
                                 if items.indices.contains(idx) { items[idx].caption += "\n" }
                                 return .handled

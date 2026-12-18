@@ -2,6 +2,22 @@ import NotesKit
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(macOS)
+import AppKit
+
+@MainActor
+enum MacInputMethod {
+    /// True while a macOS IME (Pinyin, Zhuyin, Japanese, Korean, dead-key accents) has active uncommitted marked text.
+    static var isComposing: Bool {
+        if let client = NSApp?.keyWindow?.firstResponder as? NSTextInputClient, client.hasMarkedText() {
+            return true
+        }
+        return (NSApp?.windows ?? []).contains { win in
+            (win.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+        }
+    }
+}
+#endif
 
 /// The box at the foot of the journal, as the web app's `JournalBox`: `[]` makes a checkbox, a todo (`TodoLines`),
 /// `#tag` files it, `#diary` sends it to the Diary vault, and `@fri @3pm @weekly` give a todo its date, time and
@@ -109,6 +125,30 @@ struct JournalBox: View {
         return v?.isEncrypted == true || v?.isPrivate == true
     }
 
+    /// Removes the first attachment matching `node` (preferring `attrs.id`, falling back to value equality) without
+    /// relying on a potentially stale captured `ForEach` array offset.
+    static func removeAttachment(from list: inout [JSONValue], matching node: JSONValue) {
+        if let id = node["attrs"]?["id"]?.stringValue,
+           let idx = list.firstIndex(where: { $0["attrs"]?["id"]?.stringValue == id }) {
+            list.remove(at: idx)
+            return
+        }
+        if let idx = list.firstIndex(of: node) {
+            list.remove(at: idx)
+        }
+    }
+
+    /// The current reply target only when it belongs to (or is shared into) the space this box writes into.
+    private var activeReply: ReplyTarget? {
+        guard let target = window.replyingTo else { return nil }
+        if let scopeVault = filter.vaultId {
+            let inTarget = target.card.vaultId == scopeVault
+                || (model.sharedInto[target.card.id]?.contains(scopeVault) == true)
+            guard inTarget else { return nil }
+        }
+        return target
+    }
+
     private func effectiveSendTarget(for cfg: SpaceTranslateConfig) -> InferredSendLanguage {
         if cfg.sendTo != TranslationCore.sendLangAuto {
             return InferredSendLanguage(code: cfg.sendTo, inferred: false, source: "manual")
@@ -119,7 +159,7 @@ struct JournalBox: View {
         let spaceCards = model.index.live.filter { $0.vaultId == targetVault && $0.isEntry && !$0.archived && !$0.template }
         return TranslationCore.inferSendLanguage(
             cards: spaceCards,
-            replyToId: window.replyingTo?.card.id,
+            replyToId: activeReply?.card.id,
             accountId: model.accountId,
             myAliasId: model.vault(targetVault)?.my_alias_id,
             readingTo: cfg.to,
@@ -187,8 +227,10 @@ struct JournalBox: View {
             if !attached.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(Array(attached.enumerated()), id: \.offset) { i, node in
-                            AttachedThumb(node: node, vaultId: targetVault) { attached.remove(at: i) }
+                        ForEach(Array(attached.enumerated()), id: \.offset) { _, node in
+                            AttachedThumb(node: node, vaultId: targetVault) {
+                                Self.removeAttachment(from: &attached, matching: node)
+                            }
                         }
                     }
                 }
@@ -253,7 +295,7 @@ struct JournalBox: View {
                 .padding(.horizontal, 6)
             }
             if recording.isRecording { VoiceRecordingBar(recording: recording) }
-            if let target = window.replyingTo {
+            if let target = activeReply {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Replying to \(target.card.author?.name ?? "entry")")
@@ -402,6 +444,7 @@ struct JournalBox: View {
                     // A picture or file pasted in is added to the box, as on the web; text pastes where the cursor is.
                     .onPasteCommand(of: [.image, .fileURL]) { _ in pasteFromClipboard() }
                     .onKeyPress(.return, phases: .down) { press in
+                        if MacInputMethod.isComposing { return .ignored }
                         if press.modifiers.contains(.shift) || press.modifiers.contains(.option) {
                             if let editor { editor.insertText("\n", replacementRange: editor.selectedRange()) } else { text += "\n" }
                             return .handled
@@ -573,7 +616,7 @@ struct JournalBox: View {
                             let loc = location
                             let words = typed.trimmingCharacters(in: .whitespacesAndNewlines)
                             let boxAlone = TodoLines.isBlank(typed) && Self.startsTodo(words)
-                            let target = window.replyingTo
+                            let target = activeReply
                             let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
                             let spaceTags = tagsFor(model.index.tags, vaultId: vid, model.sharedInto)
                             let author = model.author(forVault: vid)
@@ -662,7 +705,7 @@ struct JournalBox: View {
         }
         .onChange(of: text) { old, new in
             #if os(macOS)
-            if let carried = TodoLines.typed(from: old, to: new) {
+            if !MacInputMethod.isComposing, let carried = TodoLines.typed(from: old, to: new) {
                 put(carried)
                 return
             }
@@ -900,7 +943,7 @@ struct JournalBox: View {
 
     /// Closes the tray and sends a sticker as a reply to what the reply bar shows, clearing the bar once it's sent.
     private func sendFromTray(_ send: @escaping @MainActor (CardReply?) async -> Bool) {
-        let target = window.replyingTo
+        let target = activeReply
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         showEmojiTray = false
         Task {
@@ -1009,7 +1052,7 @@ struct JournalBox: View {
             sendProgress = (i + 1, drafts.count)
         }
         guard !ready.isEmpty else { return }
-        let target = window.replyingTo
+        let target = activeReply
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let loc = location
         let exp: Int64? = options.disappearSeconds > 0 ? Repository.milliseconds() + Int64(options.disappearSeconds) * 1000 : nil
@@ -1214,7 +1257,7 @@ struct JournalBox: View {
                 let now = Repository.milliseconds()
                 let expiresAt = now + Int64(minutes) * 60 * 1000
                 let live = LiveLocation(expiresAt: expiresAt, active: true, updatedAt: now)
-                let target = window.replyingTo
+                let target = activeReply
                 let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
                 let entry = Entry(kind: .note, diary: false, title: "", content: Doc.empty, tags: [], due: nil)
                 let opts = SaveOptions(
@@ -1314,7 +1357,7 @@ struct JournalBox: View {
            !words.contains("#"), !words.contains("@"), !Self.startsTodo(words),
            (!spaceTrCfg.sendEnabled || skipTranslate || words.isEmpty),
            let cap = words.isEmpty ? "" : Drafts.doc(words).flatMap({ MediaEntry.extractShortCaption($0) }) {
-            let target = window.replyingTo
+            let target = activeReply
             let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
             sending = true
             Task {
@@ -1349,7 +1392,7 @@ struct JournalBox: View {
         // Photos and files go with the last entry written, as in the web's box, where they sit after the words; alone
         // they're a note of their own, or a todo named Photo.
         let entries = parseComposerEntries(typed: typed, pasteChoice: pasteChoice, added: added, loc: loc, boxAlone: boxAlone)
-        let target = window.replyingTo
+        let target = activeReply
         let reply = target.map { CardReply.of($0.card, quote: $0.quote) }
         let opts = SaveOptions(
             journal: filter,

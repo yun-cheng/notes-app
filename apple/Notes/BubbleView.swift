@@ -2115,17 +2115,17 @@ struct VaultLabel: View {
 
     var body: some View {
         let ids = [card.vaultId] + (model.sharedInto[card.id] ?? [])
-        let vaults = ids.compactMap { model.vault($0) }
-        if vaults.isEmpty {
+        let displays = ids.compactMap { model.visibleVaultDisplay($0) }
+        if displays.isEmpty {
             if model.vault(card.vaultId) == nil { Label("Shared with you", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon).help("Shared with you from someone else's space") }
-        } else if model.vaults.count > 1, !(window.page.filter?.vaultId != nil && vaults.count < 2) {
+        } else if model.shownVaults.count > 1, !(window.page.filter?.vaultId != nil && displays.count < 2) {
             HStack(spacing: 3) {
-                ForEach(Array(vaults.enumerated()), id: \.element.id) { i, v in
-                    if v.isPrivate { Image(systemName: "lock").imageScale(.small) }
-                    Text(v.name + (i < vaults.count - 1 ? "," : ""))
+                ForEach(Array(displays.enumerated()), id: \.element.id) { i, d in
+                    if d.showLock { Image(systemName: "lock").imageScale(.small) }
+                    Text(d.name + (i < displays.count - 1 ? "," : ""))
                 }
             }
-            .help("In \(vaults.map(\.name).joined(separator: ", "))")
+            .help("In \(displays.map(\.name).joined(separator: ", "))")
         }
     }
 }

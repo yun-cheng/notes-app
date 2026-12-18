@@ -48,6 +48,9 @@ final class WindowState: Identifiable {
         set {
             let old = tabStrip.activeValue
             guard old != newValue else { return }
+            if old.spaceVaultId != newValue.spaceVaultId || old.place != newValue.place {
+                replyingTo = nil
+            }
             tabStrip.navigate(to: newValue, place: \.place, isRoot: \.isList)
             recordLastSpace(for: newValue)
             persistTabsIfNeeded()
@@ -62,7 +65,11 @@ final class WindowState: Identifiable {
         if !tabStrip.goBack() {
             tabStrip.replaceActive(with: .journal(StreamFilter(sort: page.filter?.sort ?? .written)), clearingTrail: true)
         }
-        recordLastSpace(for: tabStrip.activeValue)
+        let next = tabStrip.activeValue
+        if old.spaceVaultId != next.spaceVaultId || old.place != next.place {
+            replyingTo = nil
+        }
+        recordLastSpace(for: next)
         persistTabsIfNeeded()
         notifyFocusChange(from: old)
     }
@@ -128,6 +135,8 @@ final class WindowState: Identifiable {
             }
         }
     }
+    /// Deferred `openEntry` ID queued while another modal (`.sheet` / `.fullScreenCover`) is dismissing on iOS.
+    var pendingOpenEntry: String?
     var openStacks: Set<String> = []
     var panel: EntryPanel?
     var viewer: ViewerRequest?
@@ -218,8 +227,26 @@ final class WindowState: Identifiable {
         persistTabsIfNeeded()
     }
 
+    /// Opens an entry after an active modal (`CommandPalette` or `MediaViewer`) dismisses.
+    /// On iOS, setting `openEntry` while another `.sheet` / `.fullScreenCover` is still dismissing can be dropped by UIKit.
+    func openEntryAfterDismiss(_ id: String) {
+        #if os(iOS)
+        pendingOpenEntry = id
+        #else
+        openEntry = id
+        #endif
+    }
+
+    /// Presents any entry queued via `openEntryAfterDismiss(_:)` once its triggering modal has finished dismissing.
+    func flushPendingOpenEntry() {
+        guard let id = pendingOpenEntry else { return }
+        pendingOpenEntry = nil
+        openEntry = id
+    }
+
     private func clearOverlays() {
         openEntry = nil
+        pendingOpenEntry = nil
         openStacks = []
         panel = nil
         viewer = nil
@@ -257,6 +284,7 @@ final class WindowState: Identifiable {
 
     private func clearTabTransientOverlays() {
         openEntry = nil
+        pendingOpenEntry = nil
         viewer = nil
         panel = nil
         replyingTo = nil
@@ -376,6 +404,10 @@ final class WindowState: Identifiable {
         if let entryId = openEntry {
             let vid = model.index.byId[entryId]?.vaultId ?? model.index.lockedCards[entryId]
             if vid == nil || lockedIds.contains(vid!) { openEntry = nil }
+        }
+        if let pendingId = pendingOpenEntry {
+            let vid = model.index.byId[pendingId]?.vaultId ?? model.index.lockedCards[pendingId]
+            if vid == nil || lockedIds.contains(vid!) { pendingOpenEntry = nil }
         }
         if let reply = replyingTo, lockedIds.contains(reply.card.vaultId) { replyingTo = nil }
         viewer = nil

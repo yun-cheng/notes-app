@@ -57,11 +57,11 @@ enum VaultGuard {
 
 /// What trying a PIN came to, with the web's words for it.
 enum PinResult: Equatable {
-    case ok, wrong, throttled
+    case ok, wrong, throttled, cancelled
 
     var problem: String? {
         switch self {
-        case .ok: nil
+        case .ok, .cancelled: nil
         case .wrong: "That PIN isn't right."
         case .throttled: "Too many tries. Wait 30 seconds and try again."
         }
@@ -95,17 +95,22 @@ extension AppModel {
     /// Opens a private vault with its PIN, unless too many wrong ones were just tried.
     func unlock(_ vault: Vault, pin: String) async -> PinResult {
         guard !pinThrottled else { return .throttled }
-        return await unlock(vault, pin: pin, recoveryKey: false) ? .ok : pinFailed()
+        let epoch = lockEpoch
+        if await unlock(vault, pin: pin, recoveryKey: false) { return .ok }
+        return lockEpoch == epoch ? pinFailed() : .cancelled
     }
 
     /// Opens every hidden vault this PIN opens, as one try, as the web's.
     func unlockHidden(pin: String) async -> PinResult {
         guard !pinThrottled else { return .throttled }
+        let epoch = lockEpoch
         var opened = 0
         for vault in vaults where vault.hidden && !openVaults.contains(vault.id) {
+            guard lockEpoch == epoch else { return .cancelled }
             if await unlock(vault, pin: pin, recoveryKey: false) { opened += 1 }
         }
-        return opened > 0 ? .ok : pinFailed()
+        if opened > 0 { return .ok }
+        return lockEpoch == epoch ? pinFailed() : .cancelled
     }
 }
 

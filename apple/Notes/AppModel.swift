@@ -714,6 +714,13 @@ final class AppModel {
     private(set) var sync: SyncEngine?
     @ObservationIgnored private var live: LiveSync?
     @ObservationIgnored private var liveActive = true
+    @ObservationIgnored private var liveToggleTask: Task<Void, Never>?
+    @ObservationIgnored private var accountGeneration: UInt64 = 0
+    @ObservationIgnored private var accountTransition: Task<Void, Never>?
+    @ObservationIgnored private var beginExtrasTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var lockEpoch: UInt64 = 0
+    @ObservationIgnored private var beforeLockFlushes: [UUID: () -> Void] = [:]
+    @ObservationIgnored private var inflightWrites: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var knownCardIds: Set<String> = []
     /// Whether `knownCardIds` holds the open account's cards yet: its first refresh fills it without notifying, so
     /// opening an account, or switching to one, never notifies of what was already there.
@@ -728,7 +735,47 @@ final class AppModel {
         calls.setAppActive(active, model: self)
         entryReminders.setActive(active, model: self)
         guard let live else { return }
-        Task { if active { await live.start() } else { await live.stop() } }
+        let prev = liveToggleTask
+        liveToggleTask = Task {
+            await prev?.value
+            await live.setActive(active)
+        }
+    }
+
+    @discardableResult
+    private func enqueueAccountTransition(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let prev = accountTransition
+        let next = Task { @MainActor in
+            await prev?.value
+            await work()
+        }
+        accountTransition = next
+        return next
+    }
+
+    /// Registers a synchronous flush callback invoked immediately before locking vaults (while E2EE keys are still open).
+    @discardableResult
+    func registerBeforeLockFlush(_ flush: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        beforeLockFlushes[id] = flush
+        return id
+    }
+
+    func unregisterBeforeLockFlush(_ id: UUID) {
+        beforeLockFlushes.removeValue(forKey: id)
+    }
+
+    private func runBeforeLockFlushes() {
+        for flush in Array(beforeLockFlushes.values) {
+            flush()
+        }
+    }
+
+    /// Waits for all queued local repository writes and SQLite actor mutations to finish.
+    func flushInflightWrites() async {
+        let pending = Array(inflightWrites.values)
+        for task in pending { await task.value }
+        await repo.settled()
     }
     /// What a toast says, with an action to undo, for a moment.
     var toast: Toast?
@@ -886,7 +933,9 @@ final class AppModel {
         if let key = UserDefaults.standard.string(forKey: "page"), let named = Page.destinations.first(where: { $0.key == key }) { launchPage = named.page }
         repo = try! Repository(path: ":memory:")
         AppModel.sharedCaptureModel = self
-        Task { await start() }
+        enqueueAccountTransition { [weak self] in
+            await self?.start()
+        }
     }
 
     private static let accountKey = AppBuild.kept("account")
@@ -928,11 +977,18 @@ final class AppModel {
     }
 
     /// Opens an account's database and starts syncing it.
-    private func open(account: Account, token: String) async {
+    private func open(account: Account, token: String, initialVaults: [Vault]? = nil) async {
+        accountGeneration &+= 1
+        lockEpoch &+= 1
+        let gen = accountGeneration
+        beginExtrasTask?.cancel()
+        beginExtrasTask = nil
+        liveToggleTask?.cancel()
+        liveToggleTask = nil
         notionAutoSync.stop()
         calendarAutoSync.stop()
         driveAutoBackup.stop()
-        if let old = live { await old.stop(); live = nil }
+        if let old = live { live = nil; await old.stop() }
         sync = nil
         Drafts.shared.detach()
         presence.reset()
@@ -963,27 +1019,41 @@ final class AppModel {
         searchTask?.cancel()
         searchedVersion = -1
         readySearch = nil
-        repo.keyring.forgetAll()
+        let oldRepo = repo
+        let pendingWrites = Array(inflightWrites.values)
+        for task in pendingWrites { await task.value }
+        await oldRepo.settled()
+        oldRepo.keyring.forgetAll()
+        guard gen == accountGeneration else { return }
         repo = try! Repository(path: Self.database(for: account.id))
+        if let initialVaults {
+            try? await repo.putVaults(initialVaults)
+        }
         await repo.onChange { [weak self] in
             Task { @MainActor in self?.changed() }
         }
         UserDefaults.standard.set(account.id, forKey: Self.currentKey)
-        await begin(account: account, token: token)
+        guard gen == accountGeneration else { return }
+        await begin(account: account, token: token, generation: gen)
     }
 
     /// Switches to another account signed in on this device.
     func switchTo(_ account: Account) {
-        guard account.id != self.account?.id, let token = Keychain.token(for: account.id) else { return }
-        Task { await open(account: account, token: token) }
+        guard account.id != self.account?.id, Keychain.token(for: account.id) != nil else { return }
+        enqueueAccountTransition { [weak self] in
+            guard let self, account.id != self.account?.id, let token = Keychain.token(for: account.id) else { return }
+            await self.open(account: account, token: token)
+        }
     }
 
-    private func begin(account: Account, token: String) async {
+    private func begin(account: Account, token: String, generation: UInt64) async {
         self.account = account
         askedQuickNotes = false
         autoArchiving = false
         await repo.setMainVault("vault-\(account.id)")
+        guard generation == accountGeneration else { return }
         if let id = try? await repo.deviceId() { device = (id, Self.deviceName) }
+        guard generation == accountGeneration else { return }
         let sessionApi = ServerAPI(site: site, token: token, device: device)
         let engine = SyncEngine(repo: repo, api: sessionApi)
         sync = engine
@@ -996,6 +1066,7 @@ final class AppModel {
             onSync: { [weak self] news in
                 if let self {
                     Task { @MainActor in
+                        guard self.accountGeneration == generation else { return }
                         await self.calls.refreshActiveCalls(model: self)
                         self.entryReminders.refresh(model: self)
                     }
@@ -1007,7 +1078,10 @@ final class AppModel {
                 await engine.sync()
                 let ok = await engine.state == .idle
                 if ok, let self {
-                    Task { @MainActor in Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self) }
+                    Task { @MainActor in
+                        guard self.accountGeneration == generation else { return }
+                        Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self)
+                    }
                 }
                 return ok
             }
@@ -1015,10 +1089,11 @@ final class AppModel {
         live = liveClient
         Drafts.shared.switchAccount(id: account.id, api: ServerAPI(site: site, token: token, device: device))
         Drafts.shared.onArrived = { [weak self] kind, key, value in
+            guard let self, self.accountGeneration == generation else { return }
             if kind == "seen" {
-                self?.applyRemoteSeen(vaultId: key, raw: value)
+                self.applyRemoteSeen(vaultId: key, raw: value)
             } else if kind == "stickers" {
-                self?.stickers.applyRemoteDraft(key: key, value: value)
+                self.stickers.applyRemoteDraft(key: key, value: value)
             } else if kind == TranslationCore.draftKind {
                 Translations.shared.applyRemoteDraft(key: key, value: value)
             }
@@ -1026,11 +1101,16 @@ final class AppModel {
         hydrateSeenFromDrafts()
         stickers.hydrateFromCachedDrafts()
         await Translations.shared.bindAccount(repo: repo, accountId: account.id)
+        guard generation == accountGeneration else { return }
         phase = .signedIn
         await refresh()
+        guard generation == accountGeneration else { return }
         await loadPhotoPlacesCache()
+        guard generation == accountGeneration else { return }
         await loadPhotoVisionCache()
+        guard generation == accountGeneration else { return }
         await engine.sync()
+        guard generation == accountGeneration else { return }
         entryReminders.refresh(model: self)
         ViewOnceStore.shared.switchAccount(accountId)
         ensureQuickNotes()
@@ -1038,27 +1118,39 @@ final class AppModel {
         pruneExpiredDisappearingIfDue()
         let syncAccountId = account.id
         let fetchVersion = featuresVersion
-        Task {
+        beginExtrasTask?.cancel()
+        beginExtrasTask = Task { [weak self] in
+            guard let self, !Task.isCancelled, self.accountGeneration == generation else { return }
             await ViewOnceStore.shared.refresh(api: sessionApi)
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             if let remoteFeatures = try? await sessionApi.features(),
+               !Task.isCancelled,
+               self.accountGeneration == generation,
                self.account?.id == syncAccountId,
                self.featuresVersion == fetchVersion {
                 self.features = remoteFeatures
                 self.saveFeaturesCache(remoteFeatures, for: syncAccountId)
             }
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Drafts.shared.sync()
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             if self.account?.id == syncAccountId {
                 self.stickers.seedEmptyDraftsIfNeeded()
             }
             await self.syncPhotoPlaces()
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await self.syncPhotoVision()
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Translations.shared.syncFromServer(model: self)
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             await Translations.shared.refreshUsage(model: self)
+            guard !Task.isCancelled, self.accountGeneration == generation else { return }
             Translations.shared.upgradeDeviceFallbacksIfNeeded(model: self)
         }
         // A session that ended keeps everything here, as on the web: `SessionBanner` asks to sign in again.
-        if engine.state != .signedOut, liveActive {
-            await liveClient.start()
+        if engine.state != .signedOut, liveActive, generation == accountGeneration {
+            await liveClient.setActive(true)
+            guard generation == accountGeneration, liveActive else { return }
             presence.startOnlinePolling(model: self)
             calls.startPollingIfNeeded(model: self)
         }
@@ -1194,17 +1286,19 @@ final class AppModel {
 
     /// Signed in, on its own or as another account: it goes first in the list, and is opened.
     func signedIn(_ info: SessionInfo, token: String) async {
-        Keychain.save(token, for: info.user.id)
-        cachedAPI = nil
-        if let initialFeatures = info.features {
-            saveFeaturesCache(initialFeatures, for: info.user.id)
+        let task = enqueueAccountTransition { [weak self] in
+            guard let self else { return }
+            Keychain.save(token, for: info.user.id)
+            self.cachedAPI = nil
+            if let initialFeatures = info.features {
+                self.saveFeaturesCache(initialFeatures, for: info.user.id)
+            }
+            self.accounts = [info.user] + self.accounts.filter { $0.id != info.user.id }
+            self.saveAccounts()
+            self.addingAccount = false
+            await self.open(account: info.user, token: token, initialVaults: info.vaults)
         }
-        accounts = [info.user] + accounts.filter { $0.id != info.user.id }
-        saveAccounts()
-        addingAccount = false
-        repo = try! Repository(path: Self.database(for: info.user.id))
-        _ = try? await repo.applyAccess(vaults: info.vaults, shared: [])
-        await open(account: info.user, token: token)
+        await task.value
     }
 
     /// Signs this account out of this device: its database, token and drafts go, unless changes or photos aren't on the
@@ -1217,6 +1311,13 @@ final class AppModel {
 
     private func leave(keepingUnsent: Bool) {
         guard let leaving = account else { return }
+        accountGeneration &+= 1
+        lockEpoch &+= 1
+        let leaveGen = accountGeneration
+        beginExtrasTask?.cancel()
+        beginExtrasTask = nil
+        liveToggleTask?.cancel()
+        liveToggleTask = nil
         LiveLocationTracker.shared.stopAll()
         ViewOnceStore.shared.clear()
         notionAutoSync.stop()
@@ -1227,6 +1328,7 @@ final class AppModel {
         accounts.removeAll { $0.id == leaving.id }
         saveAccounts()
         let old = repo
+        let pendingWrites = Array(inflightWrites.values)
         // A refresh still reading the old one would show its cards again.
         repo = try! Repository(path: ":memory:")
         refreshes += 1
@@ -1236,7 +1338,6 @@ final class AppModel {
         flushTelemetry()
         telemetryClient = nil
         live = nil
-        if let oldLive { Task { await oldLive.stop() } }
         account = nil
         sync = nil
         knownCardIds = []
@@ -1282,30 +1383,42 @@ final class AppModel {
         Reminders.reschedule(index, vaults: [], locked: [])
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
-        Task {
+        let signOutSite = site
+        enqueueAccountTransition { [weak self] in
+            if let oldLive { await oldLive.stop() }
+            for task in pendingWrites { await task.value }
+            await old.settled()
             var keep = false
             if keepingUnsent {
                 let unsent = (try? await old.hasUnsent()) ?? true
                 keep = unsent || Attachments.shared.pending.contains { $0.account == leaving.id }
             }
-            if let token { await ServerAPI(site: site, token: token).signOut() }
             if keep {
                 old.keyring.forgetAll()
             } else {
                 Drafts.shared.forget(accountId: leaving.id)
-                forgetVaultSeen(accountId: leaving.id)
-                forgetFeaturesCache(accountId: leaving.id)
-                stickers.forget(accountId: leaving.id)
+                self?.forgetVaultSeen(accountId: leaving.id)
+                self?.forgetFeaturesCache(accountId: leaving.id)
+                self?.stickers.forget(accountId: leaving.id)
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
                 Feedback.shared.forget(account: leaving.id)
                 WindowState.forgetSavedTabs(accountId: leaving.id)
-                people.forget(accountId: leaving.id)
-                telegram.forget(accountId: leaving.id)
+                self?.people.forget(accountId: leaving.id)
+                self?.telegram.forget(accountId: leaving.id)
                 // SQLite's write-ahead log and its index go with it.
                 for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: Self.database(for: leaving.id) + suffix) }
             }
-            if let next = accounts.first, let t = Keychain.token(for: next.id) { await open(account: next, token: t) } else { phase = .signedOut }
+            // Best-effort remote session revocation never blocks local cleanup or immediate re-sign-in.
+            if let token {
+                Task { await ServerAPI(site: signOutSite, token: token).signOut() }
+            }
+            guard let self, self.accountGeneration == leaveGen else { return }
+            if let next = self.accounts.first, let t = Keychain.token(for: next.id) {
+                await self.open(account: next, token: t)
+            } else {
+                self.phase = .signedOut
+            }
         }
     }
 
@@ -1469,6 +1582,7 @@ final class AppModel {
         for card in arrived {
             guard !card.deleted, !unsynced.contains(card.id) else { continue }
             guard let vault = vaultById[card.vaultId], !vault.isArchived, (vault.members ?? 1) > 1 else { continue }
+            guard !(vault.hidden && locked.contains(vault.id)) else { continue }
             guard !activeVaultIds.contains(vault.id) else { continue }
             if card.sealed {
                 guard !card.silent, nowMs - card.updatedAt <= 10 * 60_000 else { continue }
@@ -1579,14 +1693,29 @@ final class AppModel {
         for entry in openWindows {
             entry.value?.scrubLockedVaults(lockedIds, model: self)
         }
+        calls.onVaultsLocked(lockedIds, model: self)
     }
 
     private func lockSet(_ toLock: Set<String>) {
         guard !toLock.isEmpty else { return }
+        runBeforeLockFlushes()
+        lockEpoch &+= 1
         openVaults.subtract(toLock)
-        for id in toLock { repo.keyring.forget(id) }
+        let repoRef = repo
+        let keyVersions: [(String, UInt64)] = toLock.compactMap { id in
+            let v = repoRef.keyring.keyVersion(id)
+            return v > 0 ? (id, v) : nil
+        }
+        let pendingWrites = Array(inflightWrites.values)
         clearPrivateUiState(lockedIds: toLock, singleVaultId: toLock.count == 1 ? toLock.first : nil)
-        Task { await refresh() }
+        Task { [weak self] in
+            for task in pendingWrites { await task.value }
+            await repoRef.settled()
+            for (id, version) in keyVersions {
+                repoRef.keyring.forgetIfUnchanged(id, version: version)
+            }
+            await self?.refresh()
+        }
     }
 
     /// Locks one private vault again and forgets its key and transient decrypted state.
@@ -1636,12 +1765,34 @@ final class AppModel {
     func lockAll() {
         idleLock?.cancel()
         idleLock = nil
+        lockEpoch &+= 1
         let hadOpen = openVaults
+        let keyIds = repo.keyring.keyIds()
+        if !hadOpen.isEmpty || !keyIds.isEmpty {
+            runBeforeLockFlushes()
+        }
         openVaults = []
-        repo.keyring.forgetAll()
-        guard !hadOpen.isEmpty else { return }
-        clearPrivateUiState(lockedIds: hadOpen)
-        Task { await refresh() }
+        let repoRef = repo
+        let keyVersions: [(String, UInt64)] = keyIds.compactMap { id in
+            let v = repoRef.keyring.keyVersion(id)
+            return v > 0 ? (id, v) : nil
+        }
+        let pendingWrites = Array(inflightWrites.values)
+        if !hadOpen.isEmpty {
+            clearPrivateUiState(lockedIds: hadOpen)
+        }
+        if !keyVersions.isEmpty || !hadOpen.isEmpty {
+            Task { [weak self] in
+                for task in pendingWrites { await task.value }
+                await repoRef.settled()
+                for (id, version) in keyVersions {
+                    repoRef.keyring.forgetIfUnchanged(id, version: version)
+                }
+                if !hadOpen.isEmpty {
+                    await self?.refresh()
+                }
+            }
+        }
     }
 
     /// Vaults with a PIN that this device hasn't opened. Their cards never reach a screen.
@@ -1863,9 +2014,27 @@ final class AppModel {
 
     func title(of id: String, fallback: String) -> String { index.linkTitle(id, fallback: fallback) }
 
-    /// The names of the vaults an entry is in: its own, then those it's shared into.
+    struct VisibleVaultDisplay: Identifiable, Equatable, Hashable {
+        let id: String
+        let name: String
+        let showLock: Bool
+    }
+
+    /// Display metadata for a vault across cross-space surfaces: omits hidden locked vaults and masks locked disguised vaults.
+    func visibleVaultDisplay(_ id: String) -> VisibleVaultDisplay? {
+        guard let v = vault(id) else { return nil }
+        let isLocked = lockedVaults.contains(id)
+        if v.hidden && isLocked { return nil }
+        if isLocked {
+            let resolved = v.resolveLockedDisplay(locked: true)
+            return VisibleVaultDisplay(id: id, name: resolved.name, showLock: resolved.showLockIcon)
+        }
+        return VisibleVaultDisplay(id: id, name: v.name, showLock: v.isPrivate)
+    }
+
+    /// The names of the vaults an entry is in: its own, then those it's shared into (omitting hidden locked vaults and masking locked disguised ones).
     func vaultNames(_ card: Card) -> [String] {
-        ([card.vaultId] + (sharedInto[card.id] ?? [])).compactMap { vault($0)?.name }
+        ([card.vaultId] + (sharedInto[card.id] ?? [])).compactMap { visibleVaultDisplay($0)?.name }
     }
 
     var saveContext: SaveContext {
@@ -1875,13 +2044,18 @@ final class AppModel {
     // MARK: Changes
 
     func perform(_ work: @escaping @Sendable (Repository) async throws -> Void) {
-        Task {
-            do { try await work(repo) } catch is CancellationError {} catch {
+        let id = UUID()
+        let repoRef = repo
+        let task = Task { [weak self] in
+            defer { self?.inflightWrites.removeValue(forKey: id) }
+            do { try await work(repoRef) } catch is CancellationError {} catch {
+                guard let self else { return }
                 print("Change failed: \(error)")
                 Trail.shared.note("error", "A change failed: \(Trail.plainError(error))")
-                toast = Toast(message: "Something couldn't be saved. Try again, and download a backup if it keeps happening.", undo: false, action: .init(name: "Report") { Feedback.shared.here(self) })
+                self.toast = Toast(message: "Something couldn't be saved. Try again, and download a backup if it keeps happening.", undo: false, action: .init(name: "Report") { Feedback.shared.here(self) })
             }
         }
+        inflightWrites[id] = task
     }
 
     /// Changes one card, as an action of its own; `typed` folds it into the typing just before, as typing is logged.
@@ -2007,7 +2181,9 @@ final class AppModel {
 
     func undo() {
         let locked = lockedVaults
+        let priorWrites = Array(inflightWrites.values)
         perform { repo in
+            for task in priorWrites { await task.value }
             guard try await repo.undo(locked: locked) > 0 else {
                 await MainActor.run { self.say("Nothing to undo") }
                 return
@@ -2019,7 +2195,9 @@ final class AppModel {
 
     func redo() {
         let locked = lockedVaults
+        let priorWrites = Array(inflightWrites.values)
         perform { repo in
+            for task in priorWrites { await task.value }
             let n = try await repo.redo(locked: locked)
             await MainActor.run { if n == 0 { self.say("Nothing to redo") } }
         }

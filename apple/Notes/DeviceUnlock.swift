@@ -163,19 +163,22 @@ extension AppModel {
     /// Opens a private vault with Face ID or Touch ID. An encrypted one gets its key back from the Keychain.
     func unlockWithDeviceDetailed(_ vault: Vault) async -> DeviceUnlockOutcome {
         guard let userId = account?.id else { return .failed }
+        let epoch = lockEpoch
+        let repoRef = repo
         switch await DeviceUnlock.readDetailed(vault, userId: userId) {
         case .cancelled:
             return .cancelled
         case .failed:
             return .failed
         case .secret(let secret):
+            guard lockEpoch == epoch, repo === repoRef else { return .cancelled }
             if vault.isEncrypted {
                 // A mark kept before the vault was encrypted holds no key: the PIN has to open it now.
                 guard secret.count == 32 else {
                     DeviceUnlock.turnOff(userId, vault.id)
                     return .failed
                 }
-                repo.keyring.set(vault.id, key: SymmetricKey(data: secret))
+                repoRef.keyring.set(vault.id, key: SymmetricKey(data: secret))
             }
             pinFailures = 0
             await open(vault.id)

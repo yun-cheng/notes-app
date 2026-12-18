@@ -77,16 +77,25 @@ struct AiActivityFeedView: View {
         return [spaceName, timeText].compactMap { $0 }.joined(separator: " · ")
     }
 
+    private func displaySpaceName(vaultId: String?, fallback: String?, locked: Bool) -> String? {
+        if let vaultId, let vault = model.vault(vaultId) {
+            return vault.resolveLockedDisplay(locked: locked || model.lockedVaults.contains(vaultId)).name
+        }
+        return fallback
+    }
+
     @ViewBuilder
     private func cardRow(_ item: AiCardActivityItem) -> some View {
         let isLocked = item.locked || model.lockedVaults.contains(item.vault_id)
+        let vault = model.vault(item.vault_id)
+        let display = vault?.resolveLockedDisplay(locked: isLocked)
         let undone = undoneIds.contains(item.id)
         let liveCard = model.card(item.card_id)
         let change = decoded[item.id]
         let canUndo = !isLocked && !undone && isUndoable(change, on: liveCard)
         let nonEmptyTitle = item.title.flatMap { $0.isEmpty ? nil : $0 }
-        let titleText = isLocked ? "Private space" : (nonEmptyTitle ?? "Untitled")
-        let meta = metaText(spaceName: item.vault_name ?? model.vault(item.vault_id)?.name, at: item.at)
+        let titleText = isLocked ? (display?.isDisguised == true ? (display?.preview ?? "Activity") : "Private space") : (nonEmptyTitle ?? "Untitled")
+        let meta = metaText(spaceName: displaySpaceName(vaultId: item.vault_id, fallback: item.vault_name, locked: isLocked), at: item.at)
 
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
@@ -128,11 +137,11 @@ struct AiActivityFeedView: View {
 
     @ViewBuilder
     private func settingRow(_ item: AiSettingActivityItem) -> some View {
-        let desc = SettingsChanges.describe(item.change)
         let isLocked = item.change.vault_id.map { model.lockedVaults.contains($0) } == true
+        let desc = SettingsChanges.describe(item.change, locked: isLocked)
         let undone = undoneIds.contains(item.id)
         let canUndo = !isLocked && !undone && item.is_latest == true && SettingsChanges.revertible.contains(item.change.field)
-        let meta = metaText(spaceName: item.change.vault_name ?? item.change.vault_id.flatMap { model.vault($0)?.name }, at: item.at)
+        let meta = metaText(spaceName: displaySpaceName(vaultId: item.change.vault_id, fallback: item.change.vault_name, locked: isLocked), at: item.at)
 
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {

@@ -51,10 +51,28 @@ struct EntryOverlay: View {
 
 /// An entry opened to read or change, over the page it was opened from, as the web app's sheet at `/journal/:id`:
 /// a todo's title and checkbox, the text, its pages, tags, due date and vaults, and its links.
+/// Snapshot of an entry when opened in `EntrySheet`, used by Discard to restore both payload edits and vault moves.
+struct EntryOriginalSnapshot: Equatable {
+    let cardId: String
+    let vaultId: String
+    let payload: [String: JSONValue]
+
+    func differs(from card: Card) -> Bool {
+        card.id == cardId && (card.vaultId != vaultId || card.payload != payload)
+    }
+}
+
+/// Mutable flush bridge allowing `EntrySheet` (Undo/Redo/Done/lock) to synchronously flush pending debounced `DocEditor` edits.
+@MainActor
+final class DocFlushBox {
+    var flush: (() -> Void)?
+}
+
 struct EntrySheet: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
     private static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     #endif
@@ -80,9 +98,14 @@ struct EntrySheet: View {
     /// Whether the title field was explicitly revealed on a note from the header overflow menu.
     @State private var titled = false
     /// The entry as it was when opened, for Discard to put back.
-    @State private var original: [String: JSONValue]?
+    @State private var original: EntryOriginalSnapshot?
     /// Set when discarding or trashing so `.onDisappear` flushes from `DocEditor` or the title field don't write back.
     @State private var discarded = false
+    /// Whether `DocEditor` currently has un-flushed edits within its debounce window.
+    @State private var bodyDirty = false
+    @State private var titleSaveTask: Task<Void, Never>?
+    @State private var beforeLockToken: UUID?
+    @State private var bodyFlushBox = DocFlushBox()
 
     #if os(macOS)
     init(id: String, maxScrollHeight: CGFloat = 640, initialTools: Bool = false) {
@@ -107,9 +130,26 @@ struct EntrySheet: View {
             #endif
         }
         .onChange(of: page) { showHidden = false }
-        .onChange(of: id) {
+        .onChange(of: id) { oldId, newId in
+            if let oldCard = model.card(oldId) {
+                saveTitle(oldCard)
+            }
+            titleSaveTask?.cancel()
+            titleSaveTask = nil
+            page = 0
             showHidden = false
             discarded = false
+            titled = false
+            bodyDirty = false
+            if let nextCard = model.card(newId) {
+                title = nextCard.title
+                opened = nextCard.title
+                original = EntryOriginalSnapshot(cardId: nextCard.id, vaultId: nextCard.vaultId, payload: nextCard.payload)
+            } else {
+                title = ""
+                opened = ""
+                original = nil
+            }
         }
     }
 
@@ -233,7 +273,9 @@ struct EntrySheet: View {
                         formatTrigger: formatTrigger,
                         showHidden: $showHidden,
                         placeholder: page > 0 ? "Page \(page + 1)" : isTodo ? "Details" : "Note",
-                        card: card
+                        card: card,
+                        flushBox: bodyFlushBox,
+                        onDirtyChange: { dirty in bodyDirty = dirty }
                     ) { doc in
                         savePage(card.id, page, doc)
                     }
@@ -283,9 +325,17 @@ struct EntrySheet: View {
                     tools: $tools,
                     original: original,
                     titleDirty: title != opened,
+                    bodyDirty: bodyDirty,
+                    onBeforeUndoRedo: {
+                        saveTitle(card)
+                        bodyFlushBox.flush?()
+                    },
                     onDiscard: {
                         // Suppress `.onDisappear` flushes from both `DocEditor` and `saveTitle` before closing.
                         discarded = true
+                        titleSaveTask?.cancel()
+                        titleSaveTask = nil
+                        bodyDirty = false
                         // Not needed for saving (`discarded` already blocks it): it shows the put-back title and hides
                         // Discard while the sheet animates away, instead of the typed title lingering on screen.
                         title = opened
@@ -306,16 +356,36 @@ struct EntrySheet: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .onAppear {
-            title = card.title
-            opened = card.title
-            if original == nil { original = card.payload }
+            if original?.cardId != card.id {
+                title = card.title
+                opened = card.title
+                original = EntryOriginalSnapshot(cardId: card.id, vaultId: card.vaultId, payload: card.payload)
+                bodyDirty = false
+            }
+            if beforeLockToken == nil {
+                beforeLockToken = model.registerBeforeLockFlush { [cardId = card.id] in
+                    if let live = model.card(cardId) { saveTitle(live) }
+                }
+            }
         }
         // Renamed elsewhere while open: the field follows, unless something was typed in it.
         .onChange(of: card.title) { _, renamed in
             if title == opened { title = renamed }
             opened = renamed
         }
-        .onDisappear { saveTitle(card) }
+        .onChange(of: title) { _, _ in
+            scheduleTitleSave(card)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { saveTitle(card) }
+        }
+        .onDisappear {
+            if let token = beforeLockToken {
+                model.unregisterBeforeLockFlush(token)
+                beforeLockToken = nil
+            }
+            saveTitle(card)
+        }
         #if os(macOS)
         .onExitCommand { close() }
         #endif
@@ -337,7 +407,20 @@ struct EntrySheet: View {
         model.say("Took out page \(at + 1)", undoable: true)
     }
 
+    private func scheduleTitleSave(_ card: Card) {
+        titleSaveTask?.cancel()
+        guard !discarded, model.canEdit(card), title != opened else { return }
+        let cardId = card.id
+        titleSaveTask = Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            if let live = model.card(cardId) { saveTitle(live) }
+        }
+    }
+
     private func saveTitle(_ card: Card) {
+        titleSaveTask?.cancel()
+        titleSaveTask = nil
         // Only what was typed here: a title it opened with mustn't undo a rename made elsewhere since.
         guard !discarded, model.canEdit(card), title != opened, title != card.title else { return }
         let t = title
@@ -742,12 +825,14 @@ struct SheetBar: View {
     let card: Card
     let edit: Bool
     @Binding var tools: Bool
-    let original: [String: JSONValue]?
+    let original: EntryOriginalSnapshot?
     let titleDirty: Bool
+    let bodyDirty: Bool
+    let onBeforeUndoRedo: () -> Void
     let onDiscard: () -> Void
 
     private var isDirty: Bool {
-        titleDirty || (original != nil && original != card.payload)
+        titleDirty || bodyDirty || (original?.differs(from: card) ?? false)
     }
 
     var body: some View {
@@ -782,8 +867,14 @@ struct SheetBar: View {
                         }
                         icon("tag", "Tags") { window.panel = .tags(card.id) }
                         StyleMenu(card: card)
-                        icon("arrow.uturn.backward", "Undo") { model.undo() }
-                        icon("arrow.uturn.forward", "Redo") { model.redo() }
+                        icon("arrow.uturn.backward", "Undo") {
+                            onBeforeUndoRedo()
+                            model.undo()
+                        }
+                        icon("arrow.uturn.forward", "Redo") {
+                            onBeforeUndoRedo()
+                            model.redo()
+                        }
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -801,9 +892,27 @@ struct SheetBar: View {
             .help("See every version")
             if edit && isDirty {
                 Button("Discard") {
-                    if let original, original != card.payload {
-                        let back = original
-                        model.update(card.id) { $0.payload = back }
+                    if let original, original.differs(from: card) {
+                        let backPayload = original.payload
+                        let backVaultId = original.vaultId
+                        let targetVault = model.vault(backVaultId)
+                        let canRestoreVault = backVaultId != card.vaultId
+                            && targetVault?.canPost == true
+                            && targetVault?.isWithheld != true
+                            && !model.lockedVaults.contains(backVaultId)
+                        let fromEnc = model.vault(card.vaultId)?.isEncrypted == true
+                        let toEnc = targetVault?.isEncrypted == true
+                        let cardId = card.id
+                        model.perform { repo in
+                            _ = try await repo.update(cardId) { c in
+                                c.payload = backPayload
+                                if canRestoreVault { c.vaultId = backVaultId }
+                            }
+                            if canRestoreVault && fromEnc != toEnc {
+                                await model.refresh()
+                                _ = try? await VaultEncryption(model: model).reseal(backVaultId, seal: toEnc)
+                            }
+                        }
                         model.say("Discarded changes", undoable: true)
                     } else {
                         model.say("Discarded changes")

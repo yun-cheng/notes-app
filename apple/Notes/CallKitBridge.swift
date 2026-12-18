@@ -35,7 +35,7 @@ final class CallKitBridge: NSObject {
         config.maximumCallGroups = 1
         config.maximumCallsPerCallGroup = 8
         config.supportedHandleTypes = [.generic]
-        config.includesCallsInRecents = true
+        config.includesCallsInRecents = false
 
         let p = CXProvider(configuration: config)
         self.provider = p

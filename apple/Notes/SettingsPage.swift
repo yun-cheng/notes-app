@@ -1445,6 +1445,35 @@ struct ExportFile: FileDocument {
     }
 }
 
+enum DeleteAccountSummaryFormatter {
+    struct Row: Identifiable, Equatable {
+        let id: String
+        let text: String
+    }
+
+    static func rows(
+        summary: AccountSummary,
+        vaults: [Vault],
+        lockedVaults: Set<String>
+    ) -> [Row] {
+        let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        return summary.vaults.compactMap { v in
+            if let local = vaultById[v.id] {
+                let isLocked = lockedVaults.contains(v.id)
+                if local.hidden && isLocked { return nil }
+                if isLocked {
+                    let display = local.resolveLockedDisplay(locked: true)
+                    let text = display.showLockIcon ? "\(display.name) (locked)" : display.name
+                    return Row(id: v.id, text: text)
+                }
+            }
+            let entryWord = v.cards == 1 ? "entry" : "entries"
+            let sharedPart = v.others > 0 ? ", shared with \(v.others) \(v.others == 1 ? "person" : "people") who'll lose it" : ""
+            return Row(id: v.id, text: "\(v.name): \(v.cards) \(entryWord)\(sharedPart)")
+        }
+    }
+}
+
 /// Deleting this account, after it says what goes with it and the account's email is typed to confirm.
 struct DeleteAccountSheet: View {
     @Environment(AppModel.self) private var model
@@ -1460,8 +1489,8 @@ struct DeleteAccountSheet: View {
                 Section {
                     Text("This deletes your account and everything in the spaces you own, on the server and on your devices. It can't be undone.")
                     if let summary {
-                        ForEach(summary.vaults) { v in
-                            Text("\(v.name): \(v.cards) \(v.cards == 1 ? "entry" : "entries")\(v.others > 0 ? ", shared with \(v.others) \(v.others == 1 ? "person" : "people") who'll lose it" : "")")
+                        ForEach(DeleteAccountSummaryFormatter.rows(summary: summary, vaults: model.vaults, lockedVaults: model.lockedVaults)) { row in
+                            Text(row.text)
                         }
                         if summary.joined > 0 { Text("You'll also leave \(summary.joined) \(summary.joined == 1 ? "space" : "spaces") of other people.") }
                     }

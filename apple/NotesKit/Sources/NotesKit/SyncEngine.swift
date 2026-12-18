@@ -174,8 +174,15 @@ public final class SyncEngine {
                     }
                 case .retry:
                     break
-                case .refused:
-                    refused.insert(local.id)
+                case .refused(_, let server):
+                    // When the server returns a canonical copy (e.g., viewer downgrade on a standard shared space),
+                    // safely adopt it and preserve readable local edits in the user's home vault without downgrading
+                    // private/hidden/encrypted spaces or dropping sealed edits.
+                    if let server, try await repo.resolveRefusedPush(local: local, server: server) {
+                        break
+                    } else {
+                        refused.insert(local.id)
+                    }
                 }
             }
             if results.allSatisfy({ if case .retry = $0 { true } else { false } }) { return refused.count }
@@ -191,6 +198,7 @@ public final class SyncEngine {
     private func pull() async throws {
         var since = try await repo.cursor()
         while true {
+            let batchStart = since
             var records: [CardRecord] = []
             var at: [String: Int] = [:]
             var gone: Set<String> = []
@@ -208,7 +216,12 @@ public final class SyncEngine {
             } while more && records.count < Self.pullBatch
             try await repo.applyRemote(records)
             if !gone.isEmpty { try await repo.dropCards(Array(gone)) }
-            try await repo.setCursor(since)
+            let advanced = try await repo.advanceCursor(from: batchStart, to: since)
+            if !advanced {
+                // Cursor was concurrently reset to 0 (e.g. a newly reachable vault arrived); restart from the new cursor.
+                since = try await repo.cursor()
+                continue
+            }
             if !more { return }
         }
     }

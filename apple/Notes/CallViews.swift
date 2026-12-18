@@ -1675,9 +1675,14 @@ struct CallGreenRoomSheet: View {
     private var titleText: String {
         switch target {
         case .start(let vault, _):
-            return "Ready to call \(vault.name)?"
+            let name = CallController.safeCallTitle(vaultId: vault.id, fallback: vault.name, model: model)
+            return "Ready to call \(name)?"
         case .join(let call, _):
-            return "Ready to join \(call.dropIn == true ? (call.roomName ?? "Voice Room") : call.vaultName)?"
+            let isLocked = model.lockedVaults.contains(call.vaultId)
+            let name = (call.dropIn == true && !isLocked)
+                ? (call.roomName ?? "Voice Room")
+                : CallController.safeCallTitle(vaultId: call.vaultId, fallback: call.vaultName, model: model)
+            return "Ready to join \(name)?"
         }
     }
 

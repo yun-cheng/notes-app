@@ -754,4 +754,165 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       pttCommentCount: 152,
     });
   });
+
+  it('supports PTT board tag/keyword/author filters (POST & PATCH), live BBS comment snapshots, and push-metric updates', async () => {
+    const start = 1_765_880_000_000;
+    const indexHtml = `
+      <div class="r-list-container">
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f3">42</span></div>
+          <div class="title"><a href="/bbs/Stock/M.1765880100.A.AAA.html">[標的] 2330 台積電法說多</a></div>
+          <div class="meta"><div class="author">trader1</div><div class="date">12/16</div></div>
+        </div>
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f3">88</span></div>
+          <div class="title"><a href="/bbs/Stock/M.1765880200.A.BBB.html">[閒聊] 今天天氣真好</a></div>
+          <div class="meta"><div class="author">other</div><div class="date">12/16</div></div>
+        </div>
+      </div>`;
+    const articleHtml = `
+      <div id="main-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">trader1 (Chip)</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[標的] 2330 台積電法說多</span></div>
+        看好 Q4 毛利率！
+        --
+        ※ 發信站: 批踢踢實業坊(ptt.cc)
+        <div class="push"><span class="hl push-tag">推 </span><span class="push-userid">u1</span><span class="push-content">: 已上車</span><span class="push-ipdatetime">12/16 10:00</span></div>
+      </div>`;
+
+    const webFetch: WebFetch = async (url) => {
+      if (url === 'https://www.ptt.cc/bbs/Stock/index.html') return new Response(indexHtml, { status: 200 });
+      if (url === 'https://www.ptt.cc/bbs/Stock/M.1765880100.A.AAA.html') return new Response(articleHtml, { status: 200 });
+      return new Response('Not found yet on web mirror', { status: 404 });
+    };
+
+    const { signIn, call, pull, advance } = setup({ startAt: start, webFetch });
+    const ann = await signIn('ann');
+    const vRes = await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PTT Stock' }) }, ann.cookie);
+    const space = (await vRes.json()) as { id: string };
+
+    // Subscribe with titleTags + keywords + authors filter -> only 1 of 2 posts matches.
+    const createRes = await call(
+      `/api/vaults/${space.id}/feeds`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'rss',
+          pttBoard: 'Stock',
+          minPush: 30,
+          titleTags: ['[標的]', '情報'],
+          keywords: ['台積電'],
+          authors: ['trader1'],
+        }),
+      },
+      ann.cookie,
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as CreateSpaceFeedResponse;
+    expect(created.imported).toBe(1);
+    expect(created.feed.url).toContain('tags=');
+    expect(created.feed.url).toContain('authors=trader1');
+
+    // PATCH updates PTT board filters cleanly without recreating the feed.
+    const patchRes = await call(
+      `/api/vaults/${space.id}/feeds/${created.feed.id}`,
+      { method: 'PATCH', body: JSON.stringify({ minPush: 10, titleTags: [], keywords: [], authors: [] }) },
+      ann.cookie,
+    );
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as CreateSpaceFeedResponse;
+    expect(patched.feed.url).toBe('https://www.ptt.cc/bbs/Stock/index.html#minPush=10');
+
+    // Create a PyPtt real-time push bridge and push a brand-new BBS article with live comments (404 on www.ptt.cc).
+    const bridgeRes = await call(
+      `/api/vaults/${space.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PyPtt Live' }) },
+      ann.cookie,
+    );
+    const bridge = (await bridgeRes.json()) as CreateSpaceFeedResponse;
+
+    const push1Res = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:Stock:M.1765880555.A.LIVE',
+            platform: 'ptt',
+            pttBoard: 'Stock',
+            author: 'liveop (Live)',
+            title: '[LIVE] 盤中即時串',
+            text: 'BBS 即時開盤觀察',
+            url: 'https://www.ptt.cc/bbs/Stock/M.1765880555.A.LIVE.html',
+            publishedAt: start,
+            pttComments: [
+              { tag: '推', userId: 'a1', content: '頭推', time: '12/16 09:00' },
+              { tag: '推', userId: 'a2', content: '來了', time: '12/16 09:01' },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(push1Res.status).toBe(200);
+    const push1 = (await push1Res.json()) as { imported: number; updated: number; cardIds: string[] };
+    expect(push1.imported).toBe(1);
+    expect(push1.updated).toBe(0);
+    const liveCardId = push1.cardIds[0];
+
+    // GET /api/feeds/ptt/comments serves instant BBS snapshot even though www.ptt.cc returns 404!
+    const liveComments1 = (await (
+      await call(`/api/feeds/ptt/comments?cardId=${liveCardId}`, {}, ann.cookie)
+    ).json()) as PttCommentsResponse;
+    expect(liveComments1.source).toBe('bbs');
+    expect(liveComments1.pushCount).toBe(2);
+    expect(liveComments1.comments).toHaveLength(2);
+
+    // Re-pushing the same article with more comments updates push badge & BBS snapshot without duplicating the card.
+    advance(90_000);
+    const push2Res = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:Stock:M.1765880555.A.LIVE',
+            platform: 'ptt',
+            pttBoard: 'Stock',
+            author: 'liveop (Live)',
+            title: '[LIVE] 盤中即時串',
+            text: 'BBS 即時開盤觀察',
+            url: 'https://www.ptt.cc/bbs/Stock/M.1765880555.A.LIVE.html',
+            publishedAt: start,
+            pttPushScore: 100,
+            pttPushLabel: '爆',
+            pttComments: [
+              { tag: '推', userId: 'a1', content: '頭推', time: '12/16 09:00' },
+              { tag: '推', userId: 'a2', content: '來了', time: '12/16 09:01' },
+              { tag: '推', userId: 'a3', content: '噴爆了', time: '12/16 09:02' },
+            ],
+          },
+        ],
+      }),
+    });
+    expect(push2Res.status).toBe(200);
+    const push2 = (await push2Res.json()) as { imported: number; updated: number };
+    expect(push2.imported).toBe(0);
+    expect(push2.updated).toBe(1);
+
+    const pulled = (await pull(ann.cookie, 0)) as PullResponse;
+    const liveRecords = pulled.records.filter((r) => r.id === liveCardId);
+    expect(liveRecords).toHaveLength(1);
+    expect(JSON.parse(liveRecords[0].payload).feed).toMatchObject({
+      pttPushLabel: '爆',
+      pttPushScore: 100,
+      pttCommentCount: 3,
+    });
+
+    const liveComments2 = (await (
+      await call(`/api/feeds/ptt/comments?cardId=${liveCardId}&refresh=1`, {}, ann.cookie)
+    ).json()) as PttCommentsResponse;
+    expect(liveComments2.source).toBe('bbs');
+    expect(liveComments2.comments).toHaveLength(3);
+    expect(liveComments2.comments[2].content).toBe('噴爆了');
+  });
 });

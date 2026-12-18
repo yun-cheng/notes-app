@@ -1,5 +1,6 @@
 import { photoIds, plainText } from './content';
 import { isFeedPlatform } from './feedParser';
+import { normalizePttSeriesKey } from './pttParser';
 import type { FeedPlatform, NoteCard, TodoCard } from './types';
 
 export const FEED_CONTENT_KINDS = [
@@ -626,7 +627,18 @@ export function groupAndRankFeedCards(
   scored.sort((a, b) => b.card.createdAt - a.card.createdAt || a.card.id.localeCompare(b.card.id));
 
   for (const item of scored) {
-    const key = normalizeClusterKey(item.ai?.clusterKey);
+    const pttSeries =
+      item.card.feed?.platform === 'ptt'
+        ? normalizePttSeriesKey(item.card.feed.pttBoard, item.card.title)
+        : null;
+    const pttTitleSlug = pttSeries
+      ? normalizeClusterKey(pttSeries.baseTitle.replace(/^\[[^\[\]]{1,16}\]\s*/, ''))
+      : '';
+    const pttClusterKey =
+      pttSeries && pttTitleSlug.length >= 2
+        ? `ptt:${normalizeClusterKey(item.card.feed?.pttBoard)}:${pttTitleSlug}`
+        : '';
+    const key = normalizeClusterKey(item.ai?.clusterKey) || pttClusterKey;
     if (!key) {
       standalones.push(item);
       continue;

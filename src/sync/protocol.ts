@@ -740,6 +740,8 @@ export interface PttCommentsResponse {
   comments: PttComment[];
   fetchedAt: number;
   cached: boolean;
+  /** `'bbs'` when served from a real-time PyPtt BBS bridge snapshot; `'web'` when fetched from `www.ptt.cc`. */
+  source?: 'bbs' | 'web';
 }
 
 export interface PttCommentsSummaryResponse {

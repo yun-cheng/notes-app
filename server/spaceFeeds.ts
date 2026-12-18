@@ -11,12 +11,18 @@ import {
 import { fromMarkdown } from '../src/domain/markdownIn';
 import {
   buildPttBoardUrl,
+  extractPttAuthorId,
+  formatPttPushLabel,
+  matchesPttBoardFilters,
   normalizePttBoardName,
+  normalizePttFilterList,
   parsePttArticleHtml,
   parsePttArticleUrl,
   parsePttBoardIndex,
   parsePttBoardUrl,
   type ParsedPttBoardUrl,
+  type PttComment,
+  type PttCommentTag,
 } from '../src/domain/pttParser';
 import type { CardFeedSource, CardRecord, FeedPlatform, NoteCard } from '../src/domain/types';
 import {
@@ -50,11 +56,16 @@ const MAX_FEED_BYTES = 512 * 1024;
 const MAX_PTT_HTML_BYTES = 1024 * 1024;
 const MAX_PTT_ARTICLES_PER_POLL = 8;
 const MAX_PTT_ARTICLES_PER_CRON = 4;
+const MAX_PTT_PUSH_REFRESH_PER_SYNC = 4;
 const PTT_ARTICLE_CONCURRENCY = 2;
 const CRON_FEED_CONCURRENCY = 2;
 const PTT_COMMENTS_CACHE_TTL_MS = 15_000;
 const PTT_COMMENTS_CACHE_MAX = 40;
-const MAX_PUSH_BODY_BYTES = 256 * 1024;
+const BBS_SNAPSHOT_FRESH_MS = 60_000;
+const BBS_SNAPSHOT_RETENTION_MS = 30 * 86_400_000;
+const MAX_BBS_SNAPSHOT_COMMENTS = 400;
+const MAX_BBS_COMMENT_JSON_BYTES = 128 * 1024;
+const MAX_PUSH_BODY_BYTES = 512 * 1024;
 const MAX_FEED_REDIRECTS = 3;
 const FEED_FETCH_TIMEOUT_MS = 8_000;
 const MAX_IMPORT_PER_POLL = 25;
@@ -366,8 +377,17 @@ async function ingestFeedItems(
   feed: SpaceFeedRow,
   items: { item: ParsedFeedItem; platform?: FeedPlatform }[],
   now: number,
-): Promise<{ imported: number; skipped: number; rejected: number; rejectedExternalIds: string[]; cardIds: string[] }> {
-  if (!items.length) return { imported: 0, skipped: 0, rejected: 0, rejectedExternalIds: [], cardIds: [] };
+): Promise<{
+  imported: number;
+  skipped: number;
+  rejected: number;
+  rejectedExternalIds: string[];
+  existingExternalIds: string[];
+  cardIds: string[];
+}> {
+  if (!items.length) {
+    return { imported: 0, skipped: 0, rejected: 0, rejectedExternalIds: [], existingExternalIds: [], cardIds: [] };
+  }
 
   // Deduplicate within this incoming batch and sort oldest-first so chronological chat stream reads top-to-bottom.
   const uniqueInBatch: { item: ParsedFeedItem; platform?: FeedPlatform }[] = [];
@@ -462,7 +482,16 @@ async function ingestFeedItems(
   }
   if (housekeep.length) await db.batch(housekeep);
 
-  if (!claimed.length) return { imported: 0, skipped, rejected: 0, rejectedExternalIds: [] as string[], cardIds: [] };
+  if (!claimed.length) {
+    return {
+      imported: 0,
+      skipped,
+      rejected: 0,
+      rejectedExternalIds: [] as string[],
+      existingExternalIds,
+      cardIds: [],
+    };
+  }
 
   try {
     const pushResults = await pushRecords(
@@ -487,7 +516,14 @@ async function ingestFeedItems(
       );
     }
     const accepted = claimed.filter((c) => !rejectedIds.has(c.record.id)).map((c) => c.record.id);
-    return { imported: accepted.length, skipped, rejected: rejectedIds.size, rejectedExternalIds, cardIds: accepted };
+    return {
+      imported: accepted.length,
+      skipped,
+      rejected: rejectedIds.size,
+      rejectedExternalIds,
+      existingExternalIds,
+      cardIds: accepted,
+    };
   } catch (err) {
     await db
       .batch(
@@ -500,6 +536,211 @@ async function ingestFeedItems(
       .catch(() => undefined);
     throw err;
   }
+}
+
+interface PttSnapshotInput {
+  externalId: string;
+  board: string;
+  articleId: string;
+  url: string;
+  author: string;
+  title: string;
+  publishedAt: number;
+  pushCount: number;
+  booCount: number;
+  arrowCount: number;
+  netScore: number;
+  pushLabel: string;
+  totalCount: number;
+  comments: PttComment[];
+  source: 'bbs' | 'web';
+}
+
+interface PttMetricUpdate {
+  externalId: string;
+  pttPushLabel?: string;
+  pttPushScore?: number;
+  pttCommentCount?: number;
+}
+
+function serializeCappedComments(comments: readonly PttComment[]): string {
+  const encoder = new TextEncoder();
+  const capped = comments.slice(-MAX_BBS_SNAPSHOT_COMMENTS);
+  let json = JSON.stringify(capped);
+  if (encoder.encode(json).byteLength <= MAX_BBS_COMMENT_JSON_BYTES) return json;
+  // Keep newest comments when a mega-thread exceeds the per-snapshot byte cap.
+  let lo = 0;
+  let hi = capped.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const trial = JSON.stringify(capped.slice(-mid));
+    if (encoder.encode(trial).byteLength <= MAX_BBS_COMMENT_JSON_BYTES) {
+      lo = mid;
+      json = trial;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo > 0 ? JSON.stringify(capped.slice(-lo)) : '[]';
+}
+
+async function upsertPttCommentsSnapshots(
+  db: Database,
+  vaultId: string,
+  snapshots: readonly PttSnapshotInput[],
+  now: number,
+): Promise<void> {
+  if (!snapshots.length) return;
+  const stmts = snapshots.map((s) =>
+    db
+      .prepare(
+        `INSERT INTO ptt_comments_snapshots
+         (vault_id, external_id, board, article_id, url, author, title, published_at,
+          push_count, boo_count, arrow_count, net_score, push_label, total_count, comments_json, source, fetched_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(vault_id, external_id) DO UPDATE SET
+           board = excluded.board,
+           article_id = excluded.article_id,
+           url = excluded.url,
+           author = CASE WHEN excluded.author != '' THEN excluded.author ELSE ptt_comments_snapshots.author END,
+           title = CASE WHEN excluded.title != '' THEN excluded.title ELSE ptt_comments_snapshots.title END,
+           published_at = CASE WHEN excluded.published_at > 0 THEN excluded.published_at ELSE ptt_comments_snapshots.published_at END,
+           push_count = excluded.push_count,
+           boo_count = excluded.boo_count,
+           arrow_count = excluded.arrow_count,
+           net_score = excluded.net_score,
+           push_label = excluded.push_label,
+           total_count = excluded.total_count,
+           comments_json = excluded.comments_json,
+           source = excluded.source,
+           fetched_at = excluded.fetched_at
+         WHERE excluded.fetched_at >= ptt_comments_snapshots.fetched_at`,
+      )
+      .bind(
+        vaultId,
+        s.externalId,
+        s.board,
+        s.articleId,
+        s.url,
+        s.author,
+        s.title,
+        s.publishedAt,
+        s.pushCount,
+        s.booCount,
+        s.arrowCount,
+        s.netScore,
+        s.pushLabel,
+        s.totalCount,
+        serializeCappedComments(s.comments),
+        s.source,
+        now,
+      ),
+  );
+  await db.batch(stmts);
+}
+
+/**
+ * Updates PTT live push badges & comment counts on already-imported cards without overwriting
+ * any user edits, pins, tags, or body content. Uses optimistic `AND seq = ?` + wakes live SSE clients.
+ */
+async function refreshExistingPttCardMetrics(
+  db: Database,
+  vaultId: string,
+  updates: readonly PttMetricUpdate[],
+  now: number,
+): Promise<{ updated: number; cardIds: string[] }> {
+  if (!updates.length) return { updated: 0, cardIds: [] };
+  const byExtId = new Map<string, PttMetricUpdate>();
+  for (const u of updates) byExtId.set(u.externalId, u);
+  const extIds = [...byExtId.keys()];
+
+  const { results: rows } = await db
+    .prepare(
+      `SELECT sfi.external_id, c.id, c.seq, c.payload
+       FROM space_feed_items sfi
+       JOIN cards c ON c.id = sfi.card_id AND c.vault_id = sfi.vault_id
+       WHERE sfi.vault_id = ? AND c.deleted = 0
+         AND sfi.external_id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(vaultId, JSON.stringify(extIds))
+    .all<{ external_id: string; id: string; seq: number; payload: string }>();
+
+  const toApply: { id: string; seq: number; payload: string }[] = [];
+  for (const r of rows) {
+    const upd = byExtId.get(r.external_id);
+    if (!upd) continue;
+    let obj: Record<string, unknown> | null = null;
+    try {
+      obj = JSON.parse(r.payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== 'object' || !obj.feed || typeof obj.feed !== 'object') continue;
+    const feedObj = obj.feed as Record<string, unknown>;
+    if (feedObj.platform !== 'ptt') continue;
+
+    let changed = false;
+    const nextFeed: Record<string, unknown> = { ...feedObj };
+    const prevScore = typeof feedObj.pttPushScore === 'number' ? feedObj.pttPushScore : undefined;
+    const prevLabel = typeof feedObj.pttPushLabel === 'string' ? feedObj.pttPushLabel : '';
+    const isCappedBoom = upd.pttPushLabel === '爆' && upd.pttPushScore === 100 && prevScore !== undefined && prevScore >= 100;
+    const isCappedBoo = upd.pttPushLabel === 'XX' && upd.pttPushScore === -100 && prevScore !== undefined && prevScore <= -100;
+    const xBandMatch = upd.pttPushLabel?.match(/^X([1-9])$/);
+    const isCoarseXBand =
+      !!xBandMatch &&
+      prevScore !== undefined &&
+      upd.pttPushScore === -Number(xBandMatch[1]) * 10 &&
+      prevScore <= upd.pttPushScore &&
+      prevScore > upd.pttPushScore - 10;
+    if (!isCappedBoom && !isCappedBoo && !isCoarseXBand && typeof upd.pttPushScore === 'number' && prevScore !== upd.pttPushScore) {
+      nextFeed.pttPushScore = upd.pttPushScore;
+      changed = true;
+    }
+    if (upd.pttPushLabel !== undefined && prevLabel !== upd.pttPushLabel) {
+      if (upd.pttPushLabel) nextFeed.pttPushLabel = upd.pttPushLabel;
+      else delete nextFeed.pttPushLabel;
+      changed = true;
+    }
+    if (typeof upd.pttCommentCount === 'number' && feedObj.pttCommentCount !== upd.pttCommentCount) {
+      const prevCount = typeof feedObj.pttCommentCount === 'number' ? feedObj.pttCommentCount : -1;
+      if (upd.pttCommentCount > prevCount || changed) {
+        nextFeed.pttCommentCount = upd.pttCommentCount;
+        changed = true;
+      }
+    }
+    if (!changed) continue;
+    const nextPayload = JSON.stringify({ ...obj, feed: nextFeed });
+    if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) continue;
+    toApply.push({ id: r.id, seq: r.seq, payload: nextPayload });
+  }
+
+  if (!toApply.length) return { updated: 0, cardIds: [] };
+
+  const stmts = [
+    db.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(toApply.length),
+    ...toApply.map((row, i) => {
+      const offset = toApply.length - 1 - i;
+      return db
+        .prepare(
+          `UPDATE cards
+           SET payload = ?, updated_at = MAX(updated_at + 1, ?), seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
+           WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+             AND EXISTS (SELECT 1 FROM vaults v WHERE v.id = cards.vault_id AND v.encryption IS NULL)
+           RETURNING id`,
+        )
+        .bind(row.payload, now + i, offset, row.id, vaultId, row.seq);
+    }),
+  ];
+  const results = await db.batch<{ id: string }>(stmts);
+  const updatedIds: string[] = [];
+  for (let i = 1; i < results.length; i++) {
+    const hit = results[i]?.results?.[0];
+    if (hit?.id) updatedIds.push(hit.id);
+  }
+  if (updatedIds.length > 0) {
+    await notifyVaultMembers(db, [vaultId], updatedIds).catch(() => undefined);
+  }
+  return { updated: updatedIds.length, cardIds: updatedIds };
 }
 
 async function mapWithConcurrency<T, R>(
@@ -531,6 +772,7 @@ async function syncPttBoardFeed(
   fetcher: WebFetch,
   now: number,
   maxArticlesPerPoll = MAX_PTT_ARTICLES_PER_POLL,
+  allowLookback = true,
 ): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number }> {
   const fetched = await fetchFeedDocument(
     pttBoard.fetchUrl,
@@ -593,14 +835,20 @@ async function syncPttBoardFeed(
 
   const allEntries = [...index.entries];
   const seenExtIds = new Set(allEntries.map((e) => e.externalId));
-  const matchesFilter = (e: (typeof allEntries)[number]) =>
-    (!pttBoard.skipAnnouncements || !e.isAnnouncement) && e.pushScore >= pttBoard.minPush;
+  const matchesFilter = (e: (typeof allEntries)[number]) => matchesPttBoardFilters(e, pttBoard);
 
   let matching = allEntries.filter(matchesFilter);
 
-  // When a push threshold is active and the latest page has few hot posts, look back 1 page.
+  const hasAnyFilter =
+    pttBoard.minPush > 0 ||
+    pttBoard.titleTags.length > 0 ||
+    pttBoard.keywords.length > 0 ||
+    pttBoard.authors.length > 0;
+
+  // When any board filter is active on interactive sync and the latest page has few matches, look back 1 page.
   if (
-    pttBoard.minPush > 0 &&
+    allowLookback &&
+    hasAnyFilter &&
     matching.length < maxArticlesPerPoll &&
     index.prevPageUrl &&
     isPttHost(index.prevPageUrl)
@@ -639,6 +887,20 @@ async function syncPttBoardFeed(
         )
         .bind(now, feed.vault_id, JSON.stringify([...existingIds]))
         .run();
+
+      // Refresh push badges on already-imported articles from page 1 using zero extra HTTP requests.
+      const pushRefreshes = matching
+        .filter((e) => existingIds.has(e.externalId) && (e.pushScore !== 0 || e.pushLabel !== ''))
+        .sort((a, b) => b.publishedAt - a.publishedAt)
+        .slice(0, MAX_PTT_PUSH_REFRESH_PER_SYNC)
+        .map((e) => ({
+          externalId: e.externalId,
+          pttPushLabel: e.pushLabel,
+          pttPushScore: e.pushScore,
+        }));
+      if (pushRefreshes.length > 0) {
+        await refreshExistingPttCardMetrics(db, feed.vault_id, pushRefreshes, now).catch(() => undefined);
+      }
     }
   }
 
@@ -727,6 +989,7 @@ export async function syncSpaceFeed(
     allowDiscover?: boolean;
     explicitPlatform?: boolean;
     maxPttArticlesPerPoll?: number;
+    allowPttLookback?: boolean;
   } = {},
 ): Promise<{ feed: SpaceFeedRow; imported: number; skipped: number; duplicateUrl?: string }> {
   if (feed.kind !== 'rss' || !feed.url) {
@@ -752,7 +1015,15 @@ export async function syncSpaceFeed(
 
   const pttBoard = parsePttBoardUrl(feed.url);
   if (pttBoard) {
-    return syncPttBoardFeed(db, feed, pttBoard, fetcher, now, opts.maxPttArticlesPerPoll ?? MAX_PTT_ARTICLES_PER_POLL);
+    return syncPttBoardFeed(
+      db,
+      feed,
+      pttBoard,
+      fetcher,
+      now,
+      opts.maxPttArticlesPerPoll ?? MAX_PTT_ARTICLES_PER_POLL,
+      opts.allowPttLookback ?? true,
+    );
   }
 
   const fetched = await fetchFeedDocument(feed.url, fetcher, {
@@ -936,7 +1207,10 @@ export async function pollDueSpaceFeeds(
 
   const settled = await mapWithConcurrency(results, CRON_FEED_CONCURRENCY, async (row) => {
     try {
-      return await syncSpaceFeed(env.DB, row, fetcher, now, { maxPttArticlesPerPoll: MAX_PTT_ARTICLES_PER_CRON });
+      return await syncSpaceFeed(env.DB, row, fetcher, now, {
+        maxPttArticlesPerPoll: MAX_PTT_ARTICLES_PER_CRON,
+        allowPttLookback: false,
+      });
     } catch (err) {
       // Never leave a crashing feed stuck at the front of the cron queue.
       const streak = row.error_streak + 1;
@@ -1106,10 +1380,18 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
   if (touchedVaults.length > 0) {
     await notifyVaultMembers(db, touchedVaults, prunedCardIds).catch(() => undefined);
   }
+  await db
+    .prepare(`DELETE FROM ptt_comments_snapshots WHERE fetched_at < ?`)
+    .bind(now - BBS_SNAPSHOT_RETENTION_MS)
+    .run()
+    .catch(() => undefined);
   return prunedTotal;
 }
 
-function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem; platform?: FeedPlatform } | null {
+function normalizePushedItem(
+  raw: unknown,
+  now: number,
+): { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   const externalId = typeof o.externalId === 'string' ? o.externalId.trim().slice(0, 240) : '';
@@ -1147,23 +1429,98 @@ function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem;
 
   if (!title && !markdown && !images.length && !url) return null;
   const platform = isFeedPlatform(o.platform) ? o.platform : undefined;
-  const pttBoard = typeof o.pttBoard === 'string' ? normalizePttBoardName(o.pttBoard) ?? undefined : undefined;
-  const pttPushLabel =
+  const parsedPttUrl = url ? parsePttArticleUrl(url) : null;
+  const pttBoard =
+    (typeof o.pttBoard === 'string' ? normalizePttBoardName(o.pttBoard) : null) ??
+    parsedPttUrl?.board ??
+    undefined;
+
+  const explicitPushLabel =
     typeof o.pttPushLabel === 'string' && o.pttPushLabel.trim() ? o.pttPushLabel.trim().slice(0, 12) : undefined;
-  const pttPushScore =
+  const explicitPushScore =
     typeof o.pttPushScore === 'number' && Number.isFinite(o.pttPushScore)
       ? Math.max(-999, Math.min(9999, Math.round(o.pttPushScore)))
       : undefined;
-  const pttCommentCount =
+  const explicitCommentCount =
     typeof o.pttCommentCount === 'number' && Number.isFinite(o.pttCommentCount) && o.pttCommentCount >= 0
       ? Math.min(100_000, Math.round(o.pttCommentCount))
       : undefined;
+
+  // Optional real-time BBS 推文 snapshot pushed by bridges/ptt_bbs_bridge.py (require non-empty array so [] never wipes existing comments).
+  let pttSnapshot: PttSnapshotInput | undefined;
+  let derivedPushScore: number | undefined;
+  let derivedPushLabel: string | undefined;
+  let derivedCommentCount: number | undefined;
+  if (Array.isArray(o.pttComments) && o.pttComments.length > 0 && parsedPttUrl) {
+    const rawSlice =
+      o.pttComments.length > MAX_BBS_SNAPSHOT_COMMENTS
+        ? o.pttComments.slice(-MAX_BBS_SNAPSHOT_COMMENTS)
+        : o.pttComments;
+    const comments: PttComment[] = [];
+    let pushCount = 0;
+    let booCount = 0;
+    let arrowCount = 0;
+    for (const entry of rawSlice) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const cObj = entry as Record<string, unknown>;
+      const userId = typeof cObj.userId === 'string' ? cObj.userId.trim().slice(0, 40) : '';
+      if (!userId) continue;
+      const rawTag = typeof cObj.tag === 'string' ? cObj.tag.trim() : '';
+      const tag: PttCommentTag = rawTag === '推' ? '推' : rawTag === '噓' ? '噓' : '→';
+      const content = typeof cObj.content === 'string' ? cObj.content.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      const time = typeof cObj.time === 'string' ? cObj.time.replace(/\s+/g, ' ').trim().slice(0, 32) : '';
+      if (tag === '推') pushCount++;
+      else if (tag === '噓') booCount++;
+      else arrowCount++;
+      comments.push({ tag, userId, content, time });
+    }
+    if (comments.length > 0) {
+      const sliceNetScore = pushCount - booCount;
+      const finalNetScore = explicitPushScore ?? sliceNetScore;
+      const finalPushLabel = explicitPushLabel ?? formatPttPushLabel(finalNetScore);
+      const totalCount = Math.max(explicitCommentCount ?? 0, comments.length);
+      derivedPushScore = finalNetScore;
+      derivedPushLabel = finalPushLabel;
+      derivedCommentCount = totalCount;
+      pttSnapshot = {
+        externalId,
+        board: pttBoard ?? parsedPttUrl.board,
+        articleId: parsedPttUrl.articleId,
+        url: parsedPttUrl.canonicalUrl,
+        author: author ?? '',
+        title,
+        publishedAt,
+        pushCount:
+          typeof o.pttPushCount === 'number' && Number.isFinite(o.pttPushCount) && o.pttPushCount >= pushCount
+            ? Math.min(100_000, Math.round(o.pttPushCount))
+            : pushCount,
+        booCount:
+          typeof o.pttBooCount === 'number' && Number.isFinite(o.pttBooCount) && o.pttBooCount >= booCount
+            ? Math.min(100_000, Math.round(o.pttBooCount))
+            : booCount,
+        arrowCount:
+          typeof o.pttArrowCount === 'number' && Number.isFinite(o.pttArrowCount) && o.pttArrowCount >= arrowCount
+            ? Math.min(100_000, Math.round(o.pttArrowCount))
+            : arrowCount,
+        netScore: finalNetScore,
+        pushLabel: finalPushLabel,
+        totalCount,
+        comments,
+        source: 'bbs',
+      };
+    }
+  }
+
+  const pttPushLabel = explicitPushLabel ?? (derivedPushLabel || undefined);
+  const pttPushScore = explicitPushScore ?? derivedPushScore;
+  const pttCommentCount = explicitCommentCount ?? derivedCommentCount;
+
   return {
     item: {
       externalId,
       title,
       markdown,
-      url,
+      url: parsedPttUrl?.canonicalUrl ?? url,
       author,
       publishedAt,
       images,
@@ -1173,6 +1530,7 @@ function normalizePushedItem(raw: unknown, now: number): { item: ParsedFeedItem;
       ...(pttCommentCount !== undefined ? { pttCommentCount } : {}),
     },
     platform,
+    ...(pttSnapshot ? { pttSnapshot } : {}),
   };
 }
 
@@ -1197,7 +1555,7 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const contentLen = Number(c.req.header('content-length') ?? '0');
     if (Number.isFinite(contentLen) && contentLen > MAX_PUSH_BODY_BYTES) {
-      return c.json({ error: 'Push payload exceeds 256 KB limit' }, 413);
+      return c.json({ error: 'Push payload exceeds 512 KB limit' }, 413);
     }
 
     const tokenHash = await hashToken(secret);
@@ -1212,10 +1570,11 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
       return c.json({ error: 'Target space is encrypted or feed owner is no longer a space admin' }, 409);
     }
 
-    const rawBody = await c.req.text();
-    if (new TextEncoder().encode(rawBody).byteLength > MAX_PUSH_BODY_BYTES) {
-      return c.json({ error: 'Push payload exceeds 256 KB limit' }, 413);
+    const bodyBytes = await readUpToBytes(c.req.raw as unknown as Response, MAX_PUSH_BODY_BYTES + 1);
+    if (bodyBytes.byteLength > MAX_PUSH_BODY_BYTES) {
+      return c.json({ error: 'Push payload exceeds 512 KB limit' }, 413);
     }
+    const rawBody = new TextDecoder().decode(bodyBytes);
     let body: { items?: unknown } | null = null;
     try {
       body = JSON.parse(rawBody) as { items?: unknown };
@@ -1232,13 +1591,56 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const at = now();
     const normalized = body.items
       .map((raw) => normalizePushedItem(raw, at))
-      .filter((x): x is { item: ParsedFeedItem; platform?: FeedPlatform } => x !== null);
+      .filter((x): x is { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } => x !== null);
 
     if (!normalized.length) {
-      return c.json({ imported: 0, skipped: body.items.length, rejected: 0, rejectedExternalIds: [], cardIds: [] });
+      return c.json({
+        imported: 0,
+        updated: 0,
+        skipped: body.items.length,
+        rejected: 0,
+        rejectedExternalIds: [],
+        cardIds: [],
+      });
     }
 
     const result = await ingestFeedItems(c.env.DB, feed, normalized, at);
+    const rejectedSet = new Set(result.rejectedExternalIds);
+
+    // Upsert fresh BBS 推文 snapshots for both new and existing PTT articles.
+    const snapshots = normalized
+      .map((n) => n.pttSnapshot)
+      .filter((s): s is PttSnapshotInput => !!s && !rejectedSet.has(s.externalId));
+    if (snapshots.length > 0) {
+      await upsertPttCommentsSnapshots(c.env.DB, feed.vault_id, snapshots, at).catch((err) =>
+        console.error('Failed saving PTT BBS comments snapshot', err),
+      );
+    }
+
+    // Refresh push badges / comment counts only on pre-existing PTT cards when pushed again with fresher metrics.
+    const existingSet = new Set(result.existingExternalIds);
+    const pttMetricUpdates: PttMetricUpdate[] = normalized
+      .filter(
+        (n) =>
+          existingSet.has(n.item.externalId) &&
+          (n.platform === 'ptt' || feed.platform === 'ptt') &&
+          !rejectedSet.has(n.item.externalId) &&
+          (n.item.pttPushScore !== undefined || n.item.pttPushLabel !== undefined || n.item.pttCommentCount !== undefined),
+      )
+      .map((n) => ({
+        externalId: n.item.externalId,
+        pttPushLabel: n.item.pttPushLabel,
+        pttPushScore: n.item.pttPushScore,
+        pttCommentCount: n.item.pttCommentCount,
+      }));
+    const refreshed =
+      pttMetricUpdates.length > 0
+        ? await refreshExistingPttCardMetrics(c.env.DB, feed.vault_id, pttMetricUpdates, at).catch(() => ({
+            updated: 0,
+            cardIds: [] as string[],
+          }))
+        : { updated: 0, cardIds: [] as string[] };
+
     await c.env.DB.prepare(
       `UPDATE space_feeds
        SET last_polled_at = ?, last_error = ?, error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
@@ -1266,7 +1668,8 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
 
     return c.json({
       imported: result.imported,
-      skipped: result.skipped + result.rejected + (body.items.length - normalized.length),
+      updated: refreshed.updated,
+      skipped: Math.max(0, result.skipped - refreshed.updated) + result.rejected + (body.items.length - normalized.length),
       rejected: result.rejected,
       rejectedExternalIds: result.rejectedExternalIds,
       cardIds: result.cardIds,
@@ -1284,7 +1687,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     cardId: string,
     requireCloudAi: boolean,
   ): Promise<
-    | { ok: true; cardId: string; vaultId: string; articleUrl: string; cardTitle: string }
+    | { ok: true; cardId: string; vaultId: string; articleUrl: string; externalId: string; cardTitle: string }
     | { ok: false; status: 400 | 403 | 404 | 409; error: string }
   > {
     if (!cardId || cardId.length > 128) {
@@ -1305,9 +1708,9 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     if (requireCloudAi && row.cloud_translate !== 1) {
       return { ok: false, status: 403, error: 'Enable cloud AI for this space to summarize PTT comments' };
     }
-    let payload: { title?: unknown; feed?: { url?: unknown } } | null = null;
+    let payload: { title?: unknown; feed?: { url?: unknown; externalId?: unknown } } | null = null;
     try {
-      payload = JSON.parse(row.payload) as { title?: unknown; feed?: { url?: unknown } };
+      payload = JSON.parse(row.payload) as { title?: unknown; feed?: { url?: unknown; externalId?: unknown } };
     } catch {
       payload = null;
     }
@@ -1316,37 +1719,127 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     if (!parsedArticle) {
       return { ok: false, status: 400, error: 'This entry is not a PTT article' };
     }
+    const externalId =
+      typeof payload?.feed?.externalId === 'string' && payload.feed.externalId.trim()
+        ? payload.feed.externalId.trim()
+        : `ptt:${parsedArticle.board}:${parsedArticle.articleId}`;
     return {
       ok: true,
       cardId: row.id,
       vaultId: row.vault_id,
       articleUrl: parsedArticle.canonicalUrl,
+      externalId,
       cardTitle: typeof payload?.title === 'string' ? payload.title : '',
     };
   }
 
-  async function fetchLivePttComments(
+  async function loadBbsCommentsSnapshot(
+    db: Database,
+    vaultId: string,
+    externalId: string,
     articleUrl: string,
+  ): Promise<{ data: PttCommentsResponse; totalCount: number } | null> {
+    const row = await db
+      .prepare(
+        `SELECT board, article_id, url, author, title, published_at,
+                push_count, boo_count, arrow_count, net_score, push_label, total_count, comments_json, source, fetched_at
+         FROM ptt_comments_snapshots
+         WHERE vault_id = ? AND (external_id = ? OR url = ?)
+         ORDER BY fetched_at DESC
+         LIMIT 1`,
+      )
+      .bind(vaultId, externalId, articleUrl)
+      .first<{
+        board: string;
+        article_id: string;
+        url: string;
+        author: string;
+        title: string;
+        published_at: number;
+        push_count: number;
+        boo_count: number;
+        arrow_count: number;
+        net_score: number;
+        push_label: string;
+        total_count: number;
+        comments_json: string;
+        source: string;
+        fetched_at: number;
+      }>()
+      .catch(() => null);
+    if (!row) return null;
+    let comments: PttComment[] = [];
+    try {
+      const parsed = JSON.parse(row.comments_json);
+      if (Array.isArray(parsed)) comments = parsed as PttComment[];
+    } catch {
+      return null;
+    }
+    const totalCount = Math.max(row.total_count ?? 0, row.push_count + row.boo_count + row.arrow_count, comments.length);
+    return {
+      totalCount,
+      data: {
+        board: row.board,
+        articleId: row.article_id,
+        url: row.url,
+        author: row.author,
+        authorId: extractPttAuthorId(row.author),
+        title: row.title,
+        publishedAt: row.published_at,
+        pushCount: row.push_count,
+        booCount: row.boo_count,
+        arrowCount: row.arrow_count,
+        netScore: row.net_score,
+        pushLabel: row.push_label,
+        comments,
+        fetchedAt: row.fetched_at,
+        cached: true,
+        source: row.source === 'bbs' ? 'bbs' : 'web',
+      },
+    };
+  }
+
+  async function fetchLivePttComments(
+    db: Database,
+    auth: { vaultId: string; externalId: string; articleUrl: string },
     at: number,
     refresh: boolean,
   ): Promise<{ ok: true; data: PttCommentsResponse } | { ok: false; status: 502; error: string }> {
+    const bbsSnap = await loadBbsCommentsSnapshot(db, auth.vaultId, auth.externalId, auth.articleUrl);
+    const cachedHit = !refresh ? pttCommentsCache.get(auth.articleUrl) : undefined;
+    const validWebCache = cachedHit && cachedHit.expiresAt > at ? cachedHit.data : null;
+
     if (!refresh) {
-      const hit = pttCommentsCache.get(articleUrl);
-      if (hit && hit.expiresAt > at) {
-        return { ok: true, data: { ...hit.data, cached: true } };
+      if (bbsSnap && at - bbsSnap.data.fetchedAt <= BBS_SNAPSHOT_FRESH_MS) {
+        if (validWebCache && validWebCache.comments.length > bbsSnap.totalCount) {
+          return { ok: true, data: { ...validWebCache, cached: true } };
+        }
+        return { ok: true, data: bbsSnap.data };
+      }
+      if (validWebCache) {
+        if (
+          bbsSnap &&
+          (bbsSnap.totalCount > validWebCache.comments.length ||
+            (bbsSnap.totalCount === validWebCache.comments.length && bbsSnap.data.fetchedAt > validWebCache.fetchedAt))
+        ) {
+          return { ok: true, data: bbsSnap.data };
+        }
+        return { ok: true, data: { ...validWebCache, cached: true } };
       }
     }
     const fetched = await fetchFeedDocument(
-      articleUrl,
+      auth.articleUrl,
       webFetch,
       { etag: null, lastModified: null },
       { maxBytes: MAX_PTT_HTML_BYTES, onlyPttHost: true },
     );
     if (fetched.status !== 'ok') {
+      if (bbsSnap) return { ok: true, data: bbsSnap.data };
       return { ok: false, status: 502, error: fetched.status === 'error' ? fetched.message : 'Could not fetch PTT article' };
     }
-    const parsed = parsePttArticleHtml(fetched.body, articleUrl, at);
+    const parsed = parsePttArticleHtml(fetched.body, auth.articleUrl, at);
     if (!parsed) {
+      if (bbsSnap) return { ok: true, data: bbsSnap.data };
       return { ok: false, status: 502, error: 'Could not parse PTT article comments' };
     }
     const data: PttCommentsResponse = {
@@ -1365,13 +1858,19 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       comments: parsed.comments,
       fetchedAt: at,
       cached: false,
+      source: 'web',
     };
-    if (pttCommentsCache.has(articleUrl)) pttCommentsCache.delete(articleUrl);
+    if (pttCommentsCache.has(auth.articleUrl)) pttCommentsCache.delete(auth.articleUrl);
     if (pttCommentsCache.size >= PTT_COMMENTS_CACHE_MAX) {
       const oldestKey = pttCommentsCache.keys().next().value;
       if (oldestKey !== undefined) pttCommentsCache.delete(oldestKey);
     }
-    pttCommentsCache.set(articleUrl, { data, expiresAt: at + PTT_COMMENTS_CACHE_TTL_MS });
+    pttCommentsCache.set(auth.articleUrl, { data, expiresAt: at + PTT_COMMENTS_CACHE_TTL_MS });
+
+    // Prefer the real-time BBS bridge snapshot when it has more total comments than www.ptt.cc.
+    if (bbsSnap && bbsSnap.totalCount > data.comments.length) {
+      return { ok: true, data: bbsSnap.data };
+    }
     return { ok: true, data };
   }
 
@@ -1383,7 +1882,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const auth = await loadAuthorizedPttCard(c.env.DB, userId, cardId, false);
     if (!auth.ok) return c.json({ error: auth.error }, auth.status);
 
-    const fetched = await fetchLivePttComments(auth.articleUrl, now(), refresh);
+    const fetched = await fetchLivePttComments(c.env.DB, auth, now(), refresh);
     if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
     return c.json<PttCommentsResponse>(fetched.data);
   });
@@ -1412,7 +1911,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       );
     }
 
-    const fetched = await fetchLivePttComments(auth.articleUrl, at, refresh);
+    const fetched = await fetchLivePttComments(c.env.DB, auth, at, refresh);
     if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
 
     const summary = await summarizePttCommentsWithAi(c.env.DB, c.env.AI, userId, {
@@ -1472,6 +1971,9 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         pttBoard?: unknown;
         minPush?: unknown;
         skipAnnouncements?: unknown;
+        titleTags?: unknown;
+        keywords?: unknown;
+        authors?: unknown;
       }>()
       .catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
@@ -1525,9 +2027,21 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         typeof body.skipAnnouncements === 'boolean'
           ? body.skipAnnouncements
           : parsedFromUrl?.skipAnnouncements ?? true;
-      const builtUrl = buildPttBoardUrl(board, { minPush, skipAnnouncements });
+      const titleTags =
+        Array.isArray(body.titleTags) || typeof body.titleTags === 'string'
+          ? normalizePttFilterList(body.titleTags as string[] | string, { maxItems: 8, maxLen: 16, stripBrackets: true })
+          : parsedFromUrl?.titleTags ?? [];
+      const keywords =
+        Array.isArray(body.keywords) || typeof body.keywords === 'string'
+          ? normalizePttFilterList(body.keywords as string[] | string, { maxItems: 8, maxLen: 32 })
+          : parsedFromUrl?.keywords ?? [];
+      const authors =
+        Array.isArray(body.authors) || typeof body.authors === 'string'
+          ? normalizePttFilterList(body.authors as string[] | string, { maxItems: 12, maxLen: 24, authorId: true })
+          : parsedFromUrl?.authors ?? [];
+      const builtUrl = buildPttBoardUrl(board, { minPush, skipAnnouncements, titleTags, keywords, authors });
       if (!builtUrl) {
-        return c.json({ error: 'Enter a valid PTT board name (e.g. Gossiping, Stock, Soft_Job)' }, 400);
+        return c.json({ error: 'PTT board filters are too long — shorten tags or keywords and try again' }, 400);
       }
       url = builtUrl;
       pttConfig = parsePttBoardUrl(url);
@@ -1629,6 +2143,11 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         paused?: unknown;
         intervalMinutes?: unknown;
         rotateToken?: unknown;
+        minPush?: unknown;
+        skipAnnouncements?: unknown;
+        titleTags?: unknown;
+        keywords?: unknown;
+        authors?: unknown;
       }>()
       .catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
@@ -1637,6 +2156,48 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const rotating = body.rotateToken === true && existing.kind === 'push';
     if (auth.encrypted && (resuming || rotating)) {
       return c.json({ error: 'Feed sources cannot be active on an end-to-end encrypted space' }, 409);
+    }
+
+    const existingPtt = existing.kind === 'rss' && existing.url ? parsePttBoardUrl(existing.url) : null;
+    const hasPttFilterUpdate =
+      existingPtt !== null &&
+      (body.minPush !== undefined ||
+        body.skipAnnouncements !== undefined ||
+        body.titleTags !== undefined ||
+        body.keywords !== undefined ||
+        body.authors !== undefined);
+
+    let nextUrl = existing.url;
+    if (hasPttFilterUpdate && existingPtt) {
+      const nextMinPush =
+        typeof body.minPush === 'number' && Number.isFinite(body.minPush)
+          ? Math.max(0, Math.min(100, Math.round(body.minPush)))
+          : existingPtt.minPush;
+      const nextSkipAnn =
+        typeof body.skipAnnouncements === 'boolean' ? body.skipAnnouncements : existingPtt.skipAnnouncements;
+      const nextTitleTags =
+        body.titleTags !== undefined
+          ? normalizePttFilterList(body.titleTags as string[] | string, { maxItems: 8, maxLen: 16, stripBrackets: true })
+          : existingPtt.titleTags;
+      const nextKeywords =
+        body.keywords !== undefined
+          ? normalizePttFilterList(body.keywords as string[] | string, { maxItems: 8, maxLen: 32 })
+          : existingPtt.keywords;
+      const nextAuthors =
+        body.authors !== undefined
+          ? normalizePttFilterList(body.authors as string[] | string, { maxItems: 12, maxLen: 24, authorId: true })
+          : existingPtt.authors;
+      const built = buildPttBoardUrl(existingPtt.board, {
+        minPush: nextMinPush,
+        skipAnnouncements: nextSkipAnn,
+        titleTags: nextTitleTags,
+        keywords: nextKeywords,
+        authors: nextAuthors,
+      });
+      if (!built || !isPublicWebUrl(built)) {
+        return c.json({ error: 'PTT board filters are too long — shorten tags or keywords and try again' }, 400);
+      }
+      nextUrl = built;
     }
 
     const title =
@@ -1659,16 +2220,24 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const nextUserId = resuming || rotating ? userId : existing.user_id;
     const nextError = resuming ? null : existing.last_error;
     const nextStreak = resuming ? 0 : existing.error_streak;
-    const nextPollAt = resuming ? at : existing.next_poll_at;
+    const nextPollAt = resuming || hasPttFilterUpdate ? at : existing.next_poll_at;
 
-    await c.env.DB.prepare(
-      `UPDATE space_feeds
-       SET user_id = ?, title = ?, platform = ?, paused = ?, interval_minutes = ?, token_hash = ?,
-           last_error = ?, error_streak = ?, next_poll_at = ?, updated_at = ?
-       WHERE id = ? AND vault_id = ?`,
-    )
-      .bind(nextUserId, title, platform, paused, intervalMinutes, tokenHash, nextError, nextStreak, nextPollAt, at, feedId, vaultId)
-      .run();
+    try {
+      await c.env.DB.prepare(
+        `UPDATE space_feeds
+         SET user_id = ?, url = ?, title = ?, platform = ?, paused = ?, interval_minutes = ?, token_hash = ?,
+             last_error = ?, error_streak = ?, next_poll_at = ?, updated_at = ?
+         WHERE id = ? AND vault_id = ?`,
+      )
+        .bind(nextUserId, nextUrl, title, platform, paused, intervalMinutes, tokenHash, nextError, nextStreak, nextPollAt, at, feedId, vaultId)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/UNIQUE constraint failed/i.test(msg)) {
+        return c.json({ error: 'That feed URL is already connected to this space' }, 409);
+      }
+      throw err;
+    }
 
     const updated = (await c.env.DB.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(feedId).first<SpaceFeedRow>())!;
     const origin = new URL(c.req.url).origin;

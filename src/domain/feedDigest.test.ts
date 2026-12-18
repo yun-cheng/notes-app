@@ -7,6 +7,8 @@ import {
   computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
+  estimateReadingMinutes,
+  formatReadingTime,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
   localDateAndHour,
@@ -281,5 +283,46 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(computeTasteCheckInSuggestions(dismissed, displays, NOW)).toEqual([]);
     const expiredCooldown = { ...learnedProfile, checkinDismissedAt: NOW - TASTE_CHECKIN_COOLDOWN_MS - 1 };
     expect(computeTasteCheckInSuggestions(expiredCooldown, displays, NOW)).toHaveLength(4);
+  });
+
+  it('estimates and formats reading time for English, CJK, mixed text, and short micro-posts', () => {
+    expect(estimateReadingMinutes('')).toBe(0);
+    expect(estimateReadingMinutes('Just a quick tweet with twenty words or less.')).toBe(0);
+    expect(formatReadingTime(0)).toBe('');
+
+    // ~60 Latin words -> 1 min read (minimum non-zero badge once >= 40 equivalent words).
+    const shortArticle = Array.from({ length: 60 }, (_, i) => `word${i}`).join(' ');
+    expect(estimateReadingMinutes(shortArticle)).toBe(1);
+    expect(formatReadingTime(estimateReadingMinutes(shortArticle))).toBe('1 min read');
+
+    // ~440 Latin words -> 2 min read.
+    const mediumArticle = Array.from({ length: 440 }, (_, i) => `paragraph${i}`).join(' ');
+    expect(estimateReadingMinutes(mediumArticle)).toBe(2);
+    expect(formatReadingTime(estimateReadingMinutes(mediumArticle))).toBe('2 min read');
+
+    // ~800 CJK characters -> 800 * 0.55 = 440 equivalent words -> 2 min read.
+    const cjkArticle = '台積電最新製程技術發表會整理'.repeat(58);
+    expect(estimateReadingMinutes(cjkArticle)).toBe(2);
+    expect(estimateReadingMinutes('哈囉早安')).toBe(0);
+
+    // Mixed English + CJK prose.
+    const mixedArticle = `${'Camera ISP pipeline optimization '.repeat(55)}${'影像處理演算法深度解析'.repeat(25)}`;
+    expect(estimateReadingMinutes(mixedArticle)).toBe(2);
+
+    // Markdown URLs, bare links, and code fences must not inflate reading time of short posts.
+    const linkHeavyMicroPost =
+      'Check out [docs](https://example.com/very/long/path/with/many/query/segments?a=1&b=2&c=3&d=4) and https://example.org/another/huge/url/that/looks/like/twenty/words/if/split\n```typescript\nconst x = 1;\n```';
+    expect(estimateReadingMinutes(linkHeavyMicroPost)).toBe(0);
+
+    // Accented Latin & non-ASCII scripts count as words rather than splitting or dropping to 0.
+    const accented = 'Résumé café naïve über '.repeat(15);
+    expect(estimateReadingMinutes(accented)).toBe(1);
+    const cyrillic = 'Привет мир новости технологии '.repeat(15);
+    expect(estimateReadingMinutes(cyrillic)).toBe(1);
+
+    // Non-finite formatting guards.
+    expect(formatReadingTime(Number.NaN)).toBe('');
+    expect(formatReadingTime(Number.POSITIVE_INFINITY)).toBe('');
+    expect(formatReadingTime(2.6)).toBe('3 min read');
   });
 });

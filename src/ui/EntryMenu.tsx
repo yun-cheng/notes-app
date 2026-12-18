@@ -6,7 +6,8 @@ import type { ChipAnchor } from './clipboardChoice';
 import { clipboardPrefs } from './clipboardPrefs';
 import { createPortal } from 'react-dom';
 import type { NoteCard, TodoCard } from '../domain/types';
-import { useCards } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
+import { archiveFeedImagesToDrive, safeFeedImageUrls } from './feedMediaArchive';
 import { useEntryViewOnly } from './BubbleTools';
 import { entries, useEntryActions, writeClipboard } from './entryActions';
 import { useCopyPhoto } from './copyPhoto';
@@ -464,6 +465,7 @@ export function LinkItems({ href, onClose }: { href: string; onClose: () => void
 /** What one entry can do, or, right-clicked among several picked ones, what all of them can. */
 function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const { repo, drafts, index, vaults, locked, accountId } = useCards();
+  const { photos } = useServices();
   const author = useAuthor();
   const toast = useToast();
   const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'schedule' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
@@ -1040,6 +1042,9 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
                 if (pinning && shared && pinAuthor) {
                   repo.action({ more: action });
                   void repo.createNote({ vaultId: card.vaultId, author: pinAuthor, service: 'pinned', replyTo: { id: card.id, ...(card.author ? { authorName: card.author.name } : {}), preview: displayTitle(card).slice(0, 120) } });
+                }
+                if (pinning && can.edit && safeFeedImageUrls(card).length > 0) {
+                  void archiveFeedImagesToDrive(card, { photos, repo }, { auto: true }).catch(() => undefined);
                 }
                 said(pinning ? 'Pinned' : 'Unpinned', action);
               })}

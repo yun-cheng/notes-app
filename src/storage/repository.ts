@@ -589,7 +589,7 @@ export class CardRepository {
     const action = this.acting();
     return this.enqueue(async () => {
       const card = await this.read(id);
-      if (!card || card.deleted) return undefined;
+      if (!card || card.deleted || isSealed(card)) return undefined;
       const patch = build(card);
       if (!patch) return undefined;
       return this.applyUpdate(card, patch, action);

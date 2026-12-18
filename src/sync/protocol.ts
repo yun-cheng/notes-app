@@ -4,6 +4,7 @@ import type { ServerFeatureFlags, UserFeaturesState } from '../domain/features';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
 import type { MemberRole, VaultRole } from '../domain/chatSettings';
+import type { FeedBoardDiscovery } from '../domain/feedAdaptive';
 import type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile } from '../domain/feedDigest';
 import type { PttComment } from '../domain/pttParser';
 import type { AiAccess, CardRecord, FeedPlatform, Vault } from '../domain/types';
@@ -690,12 +691,17 @@ export interface FeedDigestStateResponse {
   aiAvailable: boolean;
   /** Fresh (<24h) cached 24h global briefing, e.g. from the scheduled Morning Briefing. */
   latestMorningBriefing?: FeedBriefing | null;
+  /** Compact Int8 BGE-M3 embeddings keyed by cardId (from shared public-URL cache). */
+  embeddings?: Record<string, string>;
+  /** Unfollowed PTT boards matching the user's learned interests. */
+  discoveries?: FeedBoardDiscovery[];
 }
 
 export interface EnrichFeedDigestResponse {
   enriched: FeedCardAi[];
   remainingUnenriched: number;
   usage: FeedAiUsage;
+  embeddings?: Record<string, string>;
 }
 
 export interface FeedTasteResponse {
@@ -705,6 +711,11 @@ export interface FeedTasteResponse {
 export interface FeedFeedbackResponse {
   profile: FeedTasteProfile;
   vote: -1 | 0 | 1;
+}
+
+export interface FeedFeedbackBatchResponse {
+  profile: FeedTasteProfile;
+  processed: number;
 }
 
 export interface FeedBriefingResponse {
@@ -752,7 +763,7 @@ export interface PttCommentsSummaryResponse {
   usage: FeedAiUsage;
 }
 
-export type { FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile, PttComment };
+export type { FeedBoardDiscovery, FeedBriefing, FeedBriefingWindow, FeedCardAi, FeedFeedbackSignal, FeedTasteProfile, PttComment };
 
 /** One GIF returned by `GET /api/gifs/trending` or `GET /api/gifs/search`. */
 export interface GifItem {

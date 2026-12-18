@@ -1,6 +1,16 @@
 import type { Hono } from 'hono';
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
 import {
+  computeAdaptivePollMinutes,
+  feedSourceKey,
+  normalizeSourceKey,
+  sanitizeReadingBudget,
+  sanitizeSourceStats,
+  type FeedReadingBudget,
+  type FeedSourceStat,
+} from '../src/domain/feedAdaptive';
+import { sanitizeWeightMap } from '../src/domain/feedDigest';
+import {
   detectFeedPlatform,
   discoverFeedLinks,
   feedHtmlToMarkdown,
@@ -38,6 +48,7 @@ import {
 } from '../src/sync/protocol';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
+import { upsertPublicFeedMetadata } from './feedEmbeddings';
 import { autoDigestVaultCards, getFeedAiUsageForAt, summarizePttCommentsWithAi } from './feedDigest';
 import { notifyVaultMembers } from './live';
 import { pushRecords } from './sync';
@@ -522,7 +533,42 @@ async function ingestFeedItems(
         ),
       );
     }
-    const accepted = claimed.filter((c) => !rejectedIds.has(c.record.id)).map((c) => c.record.id);
+    const acceptedClaimed = claimed.filter((c) => !rejectedIds.has(c.record.id));
+    const accepted = acceptedClaimed.map((c) => c.record.id);
+    // Index strictly public RSS/PTT URL metadata for shared embedding dedup & cross-board discovery (only for open, unlocked, visible Spaces with cloud AI enabled).
+    if (feed.kind === 'rss' && acceptedClaimed.length > 0) {
+      const vaultRow = await db
+        .prepare(`SELECT encryption, cloud_translate, lock, hidden FROM vaults WHERE id = ?`)
+        .bind(feed.vault_id)
+        .first<{ encryption: string | null; cloud_translate: number; lock: string; hidden: number }>()
+        .catch(() => null);
+      if (vaultRow && !vaultRow.encryption && vaultRow.cloud_translate === 1 && vaultRow.lock === 'none' && vaultRow.hidden === 0) {
+        const publicMeta = acceptedClaimed
+          .map((c) => {
+            try {
+              const p = JSON.parse(c.record.payload) as { title?: string; createdAt?: number; feed?: CardFeedSource };
+              if (!p.feed?.url || !p.title) return null;
+              return {
+                url: p.feed.url,
+                platform: p.feed.platform,
+                sourceKey: feedSourceKey(p.feed),
+                title: p.title,
+                author: p.feed.author ?? '',
+                pushLabel: p.feed.pttPushLabel ?? '',
+                pushScore: typeof p.feed.pttPushScore === 'number' ? p.feed.pttPushScore : null,
+                commentCount: typeof p.feed.pttCommentCount === 'number' ? p.feed.pttCommentCount : null,
+                publishedAt: typeof p.createdAt === 'number' ? p.createdAt : now,
+              };
+            } catch {
+              return null;
+            }
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        if (publicMeta.length) {
+          await upsertPublicFeedMetadata(db, publicMeta, now).catch(() => undefined);
+        }
+      }
+    }
     return {
       imported: accepted.length,
       skipped,
@@ -1217,12 +1263,82 @@ export async function pollDueSpaceFeeds(
     .bind(now, MAX_CRON_FEEDS_PER_TICK)
     .all<SpaceFeedRow>();
 
+  const ownerIds = [...new Set(results.map((r) => r.user_id))];
+  const ownerTaste = new Map<
+    string,
+    {
+      sourceStats: Record<string, FeedSourceStat>;
+      sourceWeights: Record<string, number>;
+      readingBudget: FeedReadingBudget;
+    }
+  >();
+  if (ownerIds.length) {
+    const placeholders = ownerIds.map(() => '?').join(',');
+    const { results: tasteRows } = await env.DB.prepare(
+      `SELECT user_id, source_stats, source_weights, reading_budget FROM feed_taste_profiles WHERE user_id IN (${placeholders})`,
+    )
+      .bind(...ownerIds)
+      .all<{ user_id: string; source_stats: string | null; source_weights: string | null; reading_budget: string | null }>()
+      .catch(() => ({ results: [] }));
+    for (const tr of tasteRows) {
+      let sourceStats: Record<string, FeedSourceStat> = {};
+      let sourceWeights: Record<string, number> = {};
+      let readingBudget: FeedReadingBudget = { emaDailyReads: 0, todayDay: '', todayReads: 0 };
+      try {
+        if (tr.source_stats) sourceStats = sanitizeSourceStats(JSON.parse(tr.source_stats));
+      } catch {
+        // Ignore malformed JSON.
+      }
+      try {
+        if (tr.source_weights) sourceWeights = sanitizeWeightMap(JSON.parse(tr.source_weights), -3, 3, normalizeSourceKey);
+      } catch {
+        // Ignore malformed JSON.
+      }
+      try {
+        if (tr.reading_budget) readingBudget = sanitizeReadingBudget(JSON.parse(tr.reading_budget));
+      } catch {
+        // Ignore malformed JSON.
+      }
+      ownerTaste.set(tr.user_id, { sourceStats, sourceWeights, readingBudget });
+    }
+  }
+
   const settled = await mapWithConcurrency(results, CRON_FEED_CONCURRENCY, async (row) => {
     try {
-      return await syncSpaceFeed(env.DB, row, fetcher, now, {
+      const outcome = await syncSpaceFeed(env.DB, row, fetcher, now, {
         maxPttArticlesPerPoll: MAX_PTT_ARTICLES_PER_CRON,
         allowPttLookback: false,
       });
+      // Adapt next_poll_at to the user's engagement with this board/source & overall reading cadence.
+      if (outcome.feed.error_streak === 0 && !outcome.feed.paused && !outcome.feed.last_error) {
+        const taste = ownerTaste.get(row.user_id);
+        if (taste) {
+          const liveFeed = outcome.feed;
+          const pttParsed = liveFeed.url ? parsePttBoardUrl(liveFeed.url) : null;
+          const srcKey = feedSourceKey({
+            platform: isFeedPlatform(liveFeed.platform) ? liveFeed.platform : 'web',
+            url: liveFeed.url ?? undefined,
+            source: liveFeed.title,
+            pttBoard: pttParsed?.board,
+          });
+          const adaptiveMin = computeAdaptivePollMinutes({
+            baseMinutes: liveFeed.interval_minutes,
+            sourceStat: srcKey ? taste.sourceStats[srcKey] : undefined,
+            explicitWeight: srcKey ? taste.sourceWeights[srcKey] : undefined,
+            lastImported: outcome.imported,
+            readingBudget: taste.readingBudget,
+            now,
+          });
+          if (adaptiveMin !== liveFeed.interval_minutes) {
+            const adaptiveNext = now + adaptiveMin * 60_000;
+            await env.DB.prepare(`UPDATE space_feeds SET next_poll_at = ? WHERE id = ? AND paused = 0 AND error_streak = 0`)
+              .bind(adaptiveNext, liveFeed.id)
+              .run()
+              .catch(() => undefined);
+          }
+        }
+      }
+      return outcome;
     } catch (err) {
       // Never leave a crashing feed stuck at the front of the cron queue.
       const streak = row.error_streak + 1;

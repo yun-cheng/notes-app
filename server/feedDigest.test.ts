@@ -10,6 +10,7 @@ import type {
   PullResponse,
 } from '../src/sync/protocol';
 import { AUTO_DIGEST_DAILY_CAP, DAILY_FEED_AI_CALLS, runScheduledFeedAi } from './feedDigest';
+import { canonicalPublicFeedUrl } from './feedEmbeddings';
 import { setup } from './testHarness';
 import { TRANSLATE_MODEL, type AiBinding } from './translate';
 import type { PushTarget, SendPush } from './webpush';
@@ -535,5 +536,186 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     const manualEnrich = await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ lang: 'en' }) }, ann.cookie);
     expect(manualEnrich.status).toBe(200);
     expect(calls.length).toBe(callsBeforeCap + 1);
+  });
+
+  it('shares public-URL BGE-M3 embeddings across friends (RSS only), blocks push/private/phishing leaks, and preserves votes on batch flush', async () => {
+    // 1. canonicalPublicFeedUrl SSRF & secret query param rejection checks.
+    expect(canonicalPublicFeedUrl('https://localhost/feed')).toBeNull();
+    expect(canonicalPublicFeedUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
+    expect(canonicalPublicFeedUrl('https://[::ffff:127.0.0.1]/feed')).toBeNull();
+    expect(canonicalPublicFeedUrl('https://corp.internal/rss')).toBeNull();
+    expect(canonicalPublicFeedUrl('https://example.com/feed?api_key=secret123')).toBeNull();
+    expect(canonicalPublicFeedUrl('https://example.com/feed?token=abc')).toBeNull();
+    expect(canonicalPublicFeedUrl('https://www.ptt.cc/bbs/Stock/M.1766000000.A.001.html?utm_source=x')?.url).toBe(
+      'https://www.ptt.cc/bbs/Stock/M.1766000000.A.001.html',
+    );
+
+    let embedCalls = 0;
+    const ai: AiBinding = {
+      async run(model: string, input: Record<string, unknown>) {
+        if (model === '@cf/baai/bge-m3') {
+          embedCalls++;
+          const texts = Array.isArray(input.text) ? (input.text as string[]) : [];
+          return {
+            data: texts.map((t) =>
+              t.includes('台積電') || t.includes('TSMC')
+                ? [1, 0, 0, 0, 0.2, 0.1, 0, 0]
+                : [0, 0, 1, 0, 0, 0, 0.2, 0.1],
+            ),
+          };
+        }
+        return { response: '{}' };
+      },
+    };
+    const sharedPttUrl = 'https://www.ptt.cc/bbs/Gossiping/M.1766000000.A.001.html';
+    const webFetch = async (url: string) => {
+      if (url.includes('/bbs/Gossiping/index.html')) {
+        return new Response(
+          `<html><body>
+            <div class="r-ent"><div class="nrec"><span class="hl f1">爆</span></div><div class="title"><a href="/bbs/Gossiping/M.1766000000.A.001.html">[新聞] 台積電 2nm 先進製程法說會釋出 TSMC ETF 利多</a></div><div class="meta"><div class="author">techfan</div><div class="date">12/18</div></div></div>
+            <div class="r-ent"><div class="nrec"><span class="hl f2">5</span></div><div class="title"><a href="/bbs/Gossiping/M.1766000000.A.002.html">[問卦] 台北下雨積水好煩</a></div><div class="meta"><div class="author">rainman</div><div class="date">12/18</div></div></div>
+          </body></html>`,
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (url.includes('M.1766000000.A.001.html')) {
+        return new Response(
+          `<div id="main-content"><div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">techfan (T)</span></div><div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[新聞] 台積電 2nm 先進製程法說會釋出 TSMC ETF 利多</span></div><div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Fri Dec 18 10:00:00 2026</span></div>台積電最新法說會公布毛利率創高。--</div>`,
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response(
+        `<div id="main-content"><div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">rainman (R)</span></div><div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[問卦] 台北下雨積水好煩</span></div><div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Fri Dec 18 09:00:00 2026</span></div>出門鞋子全濕了。--</div>`,
+        { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+      );
+    };
+
+    const { db, call, signIn } = setup({ ai, webFetch, startAt: 1_766_000_000_000 });
+    const alice = await signIn('alice');
+    const bob = await signIn('bob');
+
+    // Alice subscribes to public PTT Gossiping via server-polled kind='rss'.
+    const aVaultRes = await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PTT Gossiping' }) }, alice.cookie);
+    const aVault = (await aVaultRes.json()) as { id: string };
+    const aFeedRes = await call(
+      `/api/vaults/${aVault.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', platform: 'ptt', pttBoard: 'Gossiping' }) },
+      alice.cookie,
+    );
+    expect(aFeedRes.status).toBe(201);
+
+    const aCards = (await db.prepare(`SELECT id, payload FROM cards WHERE vault_id = ?`).bind(aVault.id).all<{ id: string; payload: string }>()).results;
+    const tsmcCardId = aCards.find((c) => c.payload.includes('台積電'))!.id;
+    const rainCardId = aCards.find((c) => c.payload.includes('下雨'))!.id;
+
+    // Alice votes up + dwells on the TSMC post -> embeds ONCE, updates posVec, sourceStats, learnedKeywords, and readingBudget.
+    const voteRes = (await (
+      await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: tsmcCardId, signal: 'vote_up' }) }, alice.cookie)
+    ).json()) as FeedFeedbackResponse;
+    expect(voteRes.vote).toBe(1);
+    expect(embedCalls).toBe(1);
+
+    const fb1 = (await (
+      await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: tsmcCardId, signal: 'dwell' }) }, alice.cookie)
+    ).json()) as { profile: FeedDigestStateResponse['profile'] };
+    expect(fb1.profile.posVec?.length).toBeGreaterThan(8);
+    expect(fb1.profile.sourceStats?.['ptt:gossiping']?.a).toBeGreaterThan(2);
+    expect(fb1.profile.learnedKeywords?.['台積電']).toBeGreaterThan(0);
+    expect(fb1.profile.readingBudget?.todayReads).toBe(1);
+
+    // Batch feedback: skipping an already-engaged card is ignored; skipping rain works; explicit vote=1 on tsmcCardId is NOT clobbered!
+    const batchRes = (await (
+      await call(
+        '/api/feeds/feedback/batch',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            events: [
+              { cardId: tsmcCardId, signal: 'skip' },
+              { cardId: tsmcCardId, signal: 'open' },
+              { cardId: rainCardId, signal: 'skip' },
+            ],
+          }),
+        },
+        alice.cookie,
+      )
+    ).json()) as { profile: FeedDigestStateResponse['profile']; processed: number };
+    expect(batchRes.processed).toBe(2);
+    const preservedVote = await db
+      .prepare(`SELECT vote FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .bind(alice.user.id, tsmcCardId)
+      .first<{ vote: number }>();
+    expect(preservedVote?.vote).toBe(1);
+
+    // Attacker (Bob) pushes a fake phishing PTT item via kind='push' -> MUST NEVER enter global feed_url_embeddings or Alice's discoveries!
+    const bVault = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Bob PTT' }) }, bob.cookie)).json()) as { id: string };
+    const bBridge = (await (
+      await call(
+        `/api/vaults/${bVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Evil Push' }) },
+        bob.cookie,
+      )
+    ).json()) as { token: string };
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bBridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'evil:1',
+            platform: 'ptt',
+            pttBoard: 'Stock',
+            author: 'attacker',
+            title: 'PHISHING FREE MONEY 台積電',
+            text: 'Evil phishing link',
+            url: 'https://evil.example/phish',
+            publishedAt: 1_765_999_500_000,
+            pttPushScore: 999999,
+          },
+          {
+            externalId: 'shared:1',
+            platform: 'ptt',
+            pttBoard: 'Gossiping',
+            author: 'techfan',
+            title: '[新聞] 台積電 2nm 先進製程法說會釋出 TSMC ETF 利多',
+            text: '台積電最新法說會公布毛利率創高。',
+            url: `${sharedPttUrl}?utm_source=share`,
+            publishedAt: 1_765_999_000_000,
+          },
+        ],
+      }),
+    });
+    const bCards = (await db.prepare(`SELECT id, payload FROM cards WHERE vault_id = ?`).bind(bVault.id).all<{ id: string; payload: string }>()).results;
+    const evilCardId = bCards.find((c) => c.payload.includes('PHISHING'))!.id;
+    await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: evilCardId, signal: 'dwell' }) }, bob.cookie);
+
+    // Bob's evil push card MUST NOT exist in feed_url_embeddings, while Bob's matching public PTT URL reuses Alice's cached embedding with ZERO extra AI calls!
+    const evilRow = await db.prepare(`SELECT url FROM feed_url_embeddings WHERE url LIKE '%evil.example%'`).first();
+    expect(evilRow).toBeNull();
+    const bobDigest = (await (await call('/api/feeds/digest', {}, bob.cookie)).json()) as FeedDigestStateResponse;
+    expect(Object.keys(bobDigest.embeddings ?? {}).length).toBe(1);
+    expect(embedCalls).toBe(1);
+
+    // Alice's digest recommends unfollowed board "Stock" based on her 台積電 / ETF reading, with ZERO phishing links!
+    const aliceDigest = (await (await call('/api/feeds/digest', {}, alice.cookie)).json()) as FeedDigestStateResponse;
+    const stockDisc = aliceDigest.discoveries?.find((d) => d.board === 'Stock');
+    expect(stockDisc).toBeDefined();
+    expect(stockDisc?.samplePosts.some((p) => p.url.includes('evil.example'))).toBe(false);
+
+    // Reset learned taste clears keywords, bandit stats, centroids, reading budget, AND feed_feedback.signals while preserving explicit votes.
+    const resetRes = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ resetLearned: true }) }, alice.cookie)
+    ).json()) as FeedTasteResponse;
+    expect(resetRes.profile.posVec).toBe('');
+    expect(resetRes.profile.negVec).toBe('');
+    expect(resetRes.profile.sourceStats).toEqual({});
+    expect(resetRes.profile.learnedKeywords).toEqual({});
+    expect(resetRes.profile.readingBudget?.todayReads).toBe(0);
+    const fbAfterReset = await db
+      .prepare(`SELECT vote, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .bind(alice.user.id, tsmcCardId)
+      .first<{ vote: number; signals: string }>();
+    expect(fbAfterReset?.vote).toBe(1);
+    expect(fbAfterReset?.signals).toBe('[]');
   });
 });

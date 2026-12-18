@@ -1,6 +1,17 @@
 import type { Hono } from 'hono';
 import { plainText } from '../src/domain/content';
 import {
+  blendTasteCentroid,
+  DEFAULT_FEED_READING_BUDGET,
+  feedSourceKey,
+  normalizeFeedKeyword,
+  normalizeSourceKey,
+  recordDailyRead,
+  sanitizeReadingBudget,
+  sanitizeSourceStats,
+  suggestUnfollowedPttBoards,
+} from '../src/domain/feedAdaptive';
+import {
   applyTasteDelta,
   applyTasteSignal,
   clampBriefingHour,
@@ -27,6 +38,7 @@ import {
   type FeedFeedbackSignal,
   type FeedTasteProfile,
 } from '../src/domain/feedDigest';
+import { decodeEmbedding } from '../src/domain/photoVision';
 import { parsePayload } from '../src/domain/payload';
 import type { NoteCard, TodoCard } from '../src/domain/types';
 import type {
@@ -36,12 +48,19 @@ import type {
   FeedAskResponse,
   FeedBriefingResponse,
   FeedDigestStateResponse,
+  FeedFeedbackBatchResponse,
   FeedFeedbackResponse,
   FeedTasteResponse,
   PttComment,
   PttCommentsSummaryResponse,
 } from '../src/sync/protocol';
 import type { AppEnv, Bindings, Database } from './db';
+import {
+  ensureFeedEmbeddings,
+  loadEmbeddingsForCards,
+  loadRecentPublicPttItems,
+  pruneStaleFeedUrlEmbeddings,
+} from './feedEmbeddings';
 import { pushSubject, vapidKeys } from './reminders';
 import { answerOf, dbLang, languageName, TRANSLATE_MODEL, utcDay, type AiBinding } from './translate';
 import { webPushSender, type PushTarget, type SendPush } from './webpush';
@@ -79,12 +98,16 @@ const VALID_SIGNALS = new Set<FeedFeedbackSignal>([
   'vote_down',
   'vote_clear',
   'open',
+  'dwell',
+  'skip',
   'pin',
   'save_photo',
   'todo',
   'remind',
   'dismiss',
 ]);
+
+const MAX_FEEDBACK_BATCH = 20;
 
 const ASK_STOPWORDS = new Set([
   'what', 'when', 'where', 'which', 'who', 'whom', 'why', 'how', 'did', 'does', 'was', 'were', 'are',
@@ -264,9 +287,15 @@ interface StoredTasteRow {
   label_weights: string;
   author_weights: string;
   kind_weights: string;
+  source_weights?: string | null;
   learned_labels: string;
   learned_authors: string;
   learned_kinds: string;
+  learned_keywords?: string | null;
+  source_stats?: string | null;
+  pos_vec?: string | null;
+  neg_vec?: string | null;
+  reading_budget?: string | null;
   serendipity: number;
   auto_digest?: number | null;
   morning_briefing_hour?: number | null;
@@ -276,6 +305,15 @@ interface StoredTasteRow {
   last_morning_briefing_day?: string | null;
   checkin_dismissed_at?: number | null;
   updated_at: number;
+}
+
+function parseJsonObject<T>(raw: string | null | undefined, sanitize: (v: unknown) => T, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return sanitize(JSON.parse(raw));
+  } catch {
+    return fallback;
+  }
 }
 
 async function loadTasteProfile(db: Database, userId: string): Promise<FeedTasteProfile> {
@@ -290,9 +328,15 @@ async function loadTasteProfile(db: Database, userId: string): Promise<FeedTaste
     labelWeights: parseJsonWeightMap(row.label_weights, -3, 3, feedLabelKey),
     authorWeights: parseJsonWeightMap(row.author_weights, -3, 3, feedAuthorKey),
     kindWeights: parseJsonWeightMap(row.kind_weights, -3, 3, (k) => (isFeedContentKind(k) ? k : '')),
+    sourceWeights: parseJsonWeightMap(row.source_weights, -3, 3, normalizeSourceKey),
     learnedLabels: parseJsonWeightMap(row.learned_labels, -2, 2, feedLabelKey),
     learnedAuthors: parseJsonWeightMap(row.learned_authors, -2, 2, feedAuthorKey),
     learnedKinds: parseJsonWeightMap(row.learned_kinds, -2, 2, (k) => (isFeedContentKind(k) ? k : '')),
+    learnedKeywords: parseJsonWeightMap(row.learned_keywords, -2, 2, normalizeFeedKeyword),
+    sourceStats: parseJsonObject(row.source_stats, sanitizeSourceStats, {}),
+    posVec: typeof row.pos_vec === 'string' && row.pos_vec.length <= 4096 ? row.pos_vec : '',
+    negVec: typeof row.neg_vec === 'string' && row.neg_vec.length <= 4096 ? row.neg_vec : '',
+    readingBudget: parseJsonObject(row.reading_budget, sanitizeReadingBudget, { ...DEFAULT_FEED_READING_BUDGET }),
     serendipity: clampSerendipity(row.serendipity),
     autoDigest: !!row.auto_digest,
     morningBriefingHour: clampBriefingHour(row.morning_briefing_hour),
@@ -311,18 +355,25 @@ async function persistTasteProfile(db: Database, userId: string, profile: FeedTa
   const persisted = await db
     .prepare(
       `INSERT INTO feed_taste_profiles
-       (user_id, lang, interest_prompt, label_weights, author_weights, kind_weights, learned_labels, learned_authors, learned_kinds, serendipity,
-        auto_digest, morning_briefing_hour, tz_offset_minutes, time_zone, morning_briefing_push, last_morning_briefing_day, checkin_dismissed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
+       (user_id, lang, interest_prompt, label_weights, author_weights, kind_weights, source_weights,
+        learned_labels, learned_authors, learned_kinds, learned_keywords, source_stats, pos_vec, neg_vec, reading_budget,
+        serendipity, auto_digest, morning_briefing_hour, tz_offset_minutes, time_zone, morning_briefing_push, last_morning_briefing_day, checkin_dismissed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)
        ON CONFLICT (user_id) DO UPDATE SET
          lang = excluded.lang,
          interest_prompt = excluded.interest_prompt,
          label_weights = excluded.label_weights,
          author_weights = excluded.author_weights,
          kind_weights = excluded.kind_weights,
+         source_weights = excluded.source_weights,
          learned_labels = excluded.learned_labels,
          learned_authors = excluded.learned_authors,
          learned_kinds = excluded.learned_kinds,
+         learned_keywords = excluded.learned_keywords,
+         source_stats = excluded.source_stats,
+         pos_vec = excluded.pos_vec,
+         neg_vec = excluded.neg_vec,
+         reading_budget = excluded.reading_budget,
          serendipity = excluded.serendipity,
          auto_digest = excluded.auto_digest,
          morning_briefing_hour = excluded.morning_briefing_hour,
@@ -340,9 +391,15 @@ async function persistTasteProfile(db: Database, userId: string, profile: FeedTa
       JSON.stringify(clean.labelWeights),
       JSON.stringify(clean.authorWeights),
       JSON.stringify(clean.kindWeights),
+      JSON.stringify(clean.sourceWeights ?? {}),
       JSON.stringify(clean.learnedLabels),
       JSON.stringify(clean.learnedAuthors),
       JSON.stringify(clean.learnedKinds),
+      JSON.stringify(clean.learnedKeywords ?? {}),
+      JSON.stringify(clean.sourceStats ?? {}),
+      clean.posVec ?? '',
+      clean.negVec ?? '',
+      JSON.stringify(clean.readingBudget ?? DEFAULT_FEED_READING_BUDGET),
       clean.serendipity,
       clean.autoDigest ? 1 : 0,
       clean.morningBriefingHour,
@@ -945,15 +1002,17 @@ function tasteFingerprintPart(profile: FeedTasteProfile): string {
     profile.labelWeights,
     profile.authorWeights,
     profile.kindWeights,
+    profile.sourceWeights ?? {},
     profile.learnedLabels,
     profile.learnedAuthors,
     profile.learnedKinds,
+    profile.learnedKeywords ?? {},
     profile.serendipity,
   ]);
 }
 
 type EnrichOutcome =
-  | { ok: true; enriched: FeedCardAi[]; remainingUnenriched: number; usage: FeedAiUsage }
+  | { ok: true; enriched: FeedCardAi[]; remainingUnenriched: number; usage: FeedAiUsage; embeddings?: Record<string, string> }
   | { ok: false; status: 429 | 502; error: string; usage?: FeedAiUsage };
 
 /**
@@ -1153,11 +1212,23 @@ async function enrichFeedCardsForUser(
   }
 
   await db.batch(stmts);
+  // Populate shared public-URL BGE-M3 embeddings alongside Gemma 4 enrichment (0 extra calls on cache hits across friends).
+  const embMap = await ensureFeedEmbeddings(
+    db,
+    ai,
+    batch.map((b) => b.card),
+    opts.at,
+    batch.length,
+  ).catch(() => new Map<string, string>());
+  const embeddings: Record<string, string> = {};
+  for (const [k, v] of embMap) embeddings[k] = v;
+
   return {
     ok: true,
     enriched: saved,
     remainingUnenriched: Math.max(0, needEnrich.length - saved.length),
     usage: usagePayload(used, day),
+    ...(Object.keys(embeddings).length ? { embeddings } : {}),
   };
 }
 
@@ -1494,6 +1565,11 @@ export async function runScheduledFeedAi(
     return { autoDigestedUsers: 0, autoDigestedCards: 0, briefingsGenerated: 0, briefingsPushed: 0 };
   }
 
+  // Opportunistically prune >30d shared public embedding cache rows (runs at most once per hour on minute 0..4).
+  if (new Date(at).getUTCMinutes() < 5) {
+    await pruneStaleFeedUrlEmbeddings(env.DB, at);
+  }
+
   const day = utcDay(at);
   const autoSinceMs = at - 7 * 86_400_000;
   let autoDigestedUsers = 0;
@@ -1666,9 +1742,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const readableSet = new Set(cardIds);
     const morningScopeKey = JSON.stringify(['24h', 'all', 'all', preferredLang]);
 
-    const [aiMap, voteMap, latestMorningRow] = await Promise.all([
+    const [aiMap, voteMap, embMap, latestMorningRow, subFeedRows, publicPttItems] = await Promise.all([
       loadEnrichmentsForCards(c.env.DB, cardIds, preferredLang),
       loadVotesForCards(c.env.DB, userId, cardIds),
+      loadEmbeddingsForCards(c.env.DB, cards),
       !vaultId
         ? c.env.DB.prepare(
             `SELECT * FROM feed_briefings WHERE user_id = ? AND scope_key = ? AND card_count > 0 AND generated_at > ?`,
@@ -1676,6 +1753,15 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
             .bind(userId, morningScopeKey, at - 86_400_000)
             .first<StoredBriefingRow>()
         : Promise.resolve(null),
+      c.env.DB.prepare(
+        `SELECT sf.url, sf.title
+         FROM space_feeds sf
+         JOIN vault_access va ON va.vault_id = sf.vault_id AND va.user_id = ?
+         WHERE sf.platform = 'ptt' AND sf.paused = 0`,
+      )
+        .bind(userId)
+        .all<{ url: string | null; title: string }>(),
+      loadRecentPublicPttItems(c.env.DB, at, 80),
     ]);
 
     // Validate that every card referenced by the cached morning briefing is still currently readable (guards against hidden/locked/deleted leaks).
@@ -1689,6 +1775,27 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const enrichments = [...aiMap.values()];
     const votes: Record<string, -1 | 0 | 1> = {};
     for (const [k, v] of voteMap) votes[k] = v;
+    const embeddings: Record<string, string> = {};
+    for (const [k, v] of embMap) embeddings[k] = v;
+
+    const subscribedBoards = new Set<string>();
+    for (const card of cards) {
+      if (card.feed?.platform === 'ptt' && card.feed.pttBoard) subscribedBoards.add(card.feed.pttBoard.toLowerCase());
+    }
+    for (const sf of subFeedRows.results) {
+      const m = (sf.url ?? '').match(/\/bbs\/([A-Za-z0-9_.-]+)\//i);
+      if (m?.[1]) subscribedBoards.add(m[1].toLowerCase());
+    }
+    const discoveries = suggestUnfollowedPttBoards({
+      subscribedBoards,
+      learnedKeywords: profile.learnedKeywords ?? {},
+      learnedLabels: profile.learnedLabels,
+      labelWeights: profile.labelWeights,
+      sourceWeights: profile.sourceWeights ?? {},
+      posVec: decodeEmbedding(profile.posVec),
+      publicItems: publicPttItems,
+      maxResults: 3,
+    });
 
     return c.json<FeedDigestStateResponse>({
       enrichments,
@@ -1698,6 +1805,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       usage,
       aiAvailable: !!c.env.AI,
       latestMorningBriefing,
+      embeddings,
+      discoveries,
     });
   });
 
@@ -1741,6 +1850,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       enriched: outcome.enriched,
       remainingUnenriched: outcome.remainingUnenriched,
       usage: outcome.usage,
+      ...(outcome.embeddings ? { embeddings: outcome.embeddings } : {}),
     });
   });
 
@@ -1753,6 +1863,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         labelWeights?: unknown;
         authorWeights?: unknown;
         kindWeights?: unknown;
+        sourceWeights?: unknown;
         serendipity?: unknown;
         resetLearned?: unknown;
         autoDigest?: unknown;
@@ -1793,6 +1904,10 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       next.kindWeights = sanitizeWeightMap(body.kindWeights, -3, 3, (k) => (isFeedContentKind(k) ? k : ''));
       tasteChanged = true;
     }
+    if (body.sourceWeights !== undefined) {
+      next.sourceWeights = sanitizeWeightMap(body.sourceWeights, -3, 3, normalizeSourceKey);
+      tasteChanged = true;
+    }
     if (body.serendipity !== undefined) {
       next.serendipity = clampSerendipity(body.serendipity);
       tasteChanged = true;
@@ -1801,6 +1916,11 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       next.learnedLabels = {};
       next.learnedAuthors = {};
       next.learnedKinds = {};
+      next.learnedKeywords = {};
+      next.sourceStats = {};
+      next.posVec = '';
+      next.negVec = '';
+      next.readingBudget = { ...DEFAULT_FEED_READING_BUDGET };
       tasteChanged = true;
     }
     if (body.autoDigest !== undefined) {
@@ -1836,6 +1956,9 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const saved = await persistTasteProfile(c.env.DB, userId, next, at);
+    if (body.resetLearned === true) {
+      await c.env.DB.prepare(`UPDATE feed_feedback SET signals = '[]', updated_at = ? WHERE user_id = ?`).bind(at, userId).run();
+    }
     if (tasteChanged) {
       await c.env.DB.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId).run();
     }
@@ -1851,20 +1974,30 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const cardId = body.cardId.trim();
     const signal = body.signal as FeedFeedbackSignal;
 
-    // Authorize via `vault_access` (blocks withheld members) + non-encrypted + cloud AI enabled.
+    // Authorize via `vault_access` (blocks withheld members) + non-encrypted + cloud AI enabled + unlocked & visible.
     const row = await c.env.DB.prepare(
       `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq
        FROM cards c
        JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
        JOIN vaults v ON v.id = c.vault_id
-       WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1`,
+       LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+       WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+         AND (CASE WHEN v.owner_id = ? THEN v.lock = 'none' AND v.hidden = 0 ELSE vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0 END)`,
     )
-      .bind(userId, cardId)
+      .bind(userId, userId, cardId, userId)
       .first<ReadableFeedCardRow>();
     const card = row ? decodeFeedCard(row) : null;
     if (!card) return c.json({ error: 'Feed post not found' }, 404);
 
     const at = now();
+    // Fetch/ensure shared public-URL BGE-M3 embedding BEFORE reading mutable user state so the RMW window stays tiny.
+    const preEmbMap =
+      signal !== 'vote_clear'
+        ? await ensureFeedEmbeddings(c.env.DB, signal === 'skip' ? undefined : c.env.AI, [card], at, 1).catch(
+            () => new Map<string, string>(),
+          )
+        : new Map<string, string>();
+
     const [existingFb, profile] = await Promise.all([
       c.env.DB.prepare(`SELECT vote, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
         .bind(userId, cardId)
@@ -1876,21 +2009,71 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const cardAi = aiMap.get(cardId) ?? null;
 
     const prevVote = (existingFb?.vote === 1 || existingFb?.vote === -1 ? existingFb.vote : 0) as -1 | 0 | 1;
-    const appliedSignals = new Set(parseJsonStringArray(existingFb?.signals, 16));
+    const appliedSignals = new Set(parseJsonStringArray(existingFb?.signals, 24));
     let nextVote: -1 | 0 | 1 = prevVote;
     let nextProfile = profile;
     const author = card.feed?.author || card.feed?.source;
+    const sourceKey = feedSourceKey(card.feed);
+    let centroidPolarity: 1 | -1 | 0 = 0;
+    let centroidLr = 0.2;
+    const isAlreadyEngaged =
+      prevVote === 1 ||
+      appliedSignals.has('open') ||
+      appliedSignals.has('dwell') ||
+      appliedSignals.has('pin') ||
+      appliedSignals.has('save_photo') ||
+      appliedSignals.has('todo') ||
+      appliedSignals.has('remind');
 
     if (signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear') {
       nextVote = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
       // Apply exact net transition delta so vote_up -> vote_clear -> vote_up never pumps weights and flips reverse cleanly.
       const netDelta = VOTE_WEIGHT[nextVote] - VOTE_WEIGHT[prevVote];
       if (Math.abs(netDelta) >= 0.001) {
-        nextProfile = applyTasteDelta(profile, cardAi, author, netDelta, at, { skipDecay: nextVote === 0 });
+        nextProfile = applyTasteDelta(profile, cardAi, author, netDelta, at, {
+          skipDecay: nextVote === 0,
+          sourceKey,
+          title: card.title,
+        });
+        if (nextVote === 1) {
+          centroidPolarity = 1;
+          centroidLr = 0.28;
+        } else if (nextVote === -1) {
+          centroidPolarity = -1;
+          centroidLr = 0.28;
+        }
       }
-    } else if (!appliedSignals.has(signal)) {
+    } else if (!appliedSignals.has(signal) && !(signal === 'skip' && isAlreadyEngaged)) {
+      const hadRead = appliedSignals.has('open') || appliedSignals.has('dwell');
       appliedSignals.add(signal);
-      nextProfile = applyTasteSignal(profile, cardAi, author, signal, at);
+      nextProfile = applyTasteSignal(profile, cardAi, author, signal, at, { sourceKey, title: card.title });
+      if (signal === 'open' || signal === 'dwell') {
+        if (!hadRead) {
+          const { localDay } = localDateAndHour(at, nextProfile.tzOffsetMinutes, nextProfile.timeZone);
+          nextProfile = {
+            ...nextProfile,
+            readingBudget: recordDailyRead(nextProfile.readingBudget ?? DEFAULT_FEED_READING_BUDGET, localDay),
+          };
+        }
+        centroidPolarity = 1;
+        centroidLr = signal === 'dwell' ? 0.22 : 0.14;
+      } else if (signal === 'pin' || signal === 'save_photo' || signal === 'todo' || signal === 'remind') {
+        centroidPolarity = 1;
+        centroidLr = 0.24;
+      } else if (signal === 'dismiss' || signal === 'skip') {
+        centroidPolarity = -1;
+        centroidLr = signal === 'dismiss' ? 0.22 : 0.08;
+      }
+    }
+
+    if (centroidPolarity !== 0) {
+      const cardEmb = preEmbMap.get(card.id);
+      if (cardEmb) {
+        nextProfile =
+          centroidPolarity > 0
+            ? { ...nextProfile, posVec: blendTasteCentroid(nextProfile.posVec, cardEmb, centroidLr) }
+            : { ...nextProfile, negVec: blendTasteCentroid(nextProfile.negVec, cardEmb, centroidLr) };
+      }
     }
 
     await c.env.DB.prepare(
@@ -1909,6 +2092,163 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     return c.json<FeedFeedbackResponse>({ profile: nextProfile, vote: nextVote });
+  });
+
+  app.post('/feeds/feedback/batch', async (c) => {
+    const userId = c.get('user').id;
+    const body = await c.req.json<{ events?: unknown }>().catch(() => null);
+    if (!body || !Array.isArray(body.events)) {
+      return c.json({ error: 'Provide an events array' }, 400);
+    }
+    const events: { cardId: string; signal: FeedFeedbackSignal }[] = [];
+    const seenPairs = new Set<string>();
+    for (const raw of body.events) {
+      if (!raw || typeof raw !== 'object') continue;
+      const obj = raw as { cardId?: unknown; signal?: unknown };
+      const cardId = typeof obj.cardId === 'string' ? obj.cardId.trim() : '';
+      const signal = obj.signal as FeedFeedbackSignal;
+      if (!cardId || !VALID_SIGNALS.has(signal)) continue;
+      // Batch endpoint is for implicit signals (`open`, `dwell`, `skip`, `pin`, `dismiss`, etc.), not votes.
+      if (signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear') continue;
+      const pairKey = `${cardId}:${signal}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      events.push({ cardId, signal });
+      if (events.length >= MAX_FEEDBACK_BATCH) break;
+    }
+
+    const at = now();
+    const profile = await loadTasteProfile(c.env.DB, userId);
+    if (!events.length) {
+      return c.json<FeedFeedbackBatchResponse>({ profile, processed: 0 });
+    }
+
+    const uniqueCardIds = [...new Set(events.map((e) => e.cardId))];
+    const placeholders = uniqueCardIds.map(() => '?').join(',');
+    const [{ results: cardRows }, { results: fbRows }] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq
+         FROM cards c
+         JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+         JOIN vaults v ON v.id = c.vault_id
+         LEFT JOIN vault_members vm ON vm.vault_id = c.vault_id AND vm.user_id = ?
+         WHERE c.id IN (${placeholders}) AND c.deleted = 0 AND v.encryption IS NULL AND v.cloud_translate = 1
+           AND (CASE WHEN v.owner_id = ? THEN v.lock = 'none' AND v.hidden = 0 ELSE vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0 END)`,
+      )
+        .bind(userId, userId, ...uniqueCardIds, userId)
+        .all<ReadableFeedCardRow>(),
+      c.env.DB.prepare(`SELECT card_id, vote, signals FROM feed_feedback WHERE user_id = ? AND card_id IN (${placeholders})`)
+        .bind(userId, ...uniqueCardIds)
+        .all<{ card_id: string; vote: number; signals: string }>(),
+    ]);
+
+    const cardsById = new Map<string, NoteCard | TodoCard>();
+    for (const r of cardRows) {
+      const card = decodeFeedCard(r);
+      if (card) cardsById.set(card.id, card);
+    }
+    if (!cardsById.size) {
+      return c.json<FeedFeedbackBatchResponse>({ profile, processed: 0 });
+    }
+
+    const preferredLang = normalizeLang(profile.lang, 'en');
+    const validCards = [...cardsById.values()];
+    const [aiMap, embMap] = await Promise.all([
+      loadEnrichmentsForCards(c.env.DB, [...cardsById.keys()], preferredLang),
+      loadEmbeddingsForCards(c.env.DB, validCards),
+    ]);
+
+    const fbByCard = new Map<string, { vote: number; signals: Set<string>; dirty: boolean }>();
+    for (const row of fbRows) {
+      fbByCard.set(row.card_id, {
+        vote: row.vote,
+        signals: new Set(parseJsonStringArray(row.signals, 24)),
+        dirty: false,
+      });
+    }
+
+    let nextProfile = profile;
+    let processed = 0;
+    const { localDay } = localDateAndHour(at, nextProfile.tzOffsetMinutes, nextProfile.timeZone);
+
+    for (const ev of events) {
+      const card = cardsById.get(ev.cardId);
+      if (!card) continue;
+      let state = fbByCard.get(ev.cardId);
+      if (!state) {
+        state = { vote: 0, signals: new Set(), dirty: false };
+        fbByCard.set(ev.cardId, state);
+      }
+      if (state.signals.has(ev.signal)) continue;
+      // Ignore a scroll-past `skip` if the user already engaged positively with this card.
+      if (
+        ev.signal === 'skip' &&
+        (state.vote === 1 ||
+          state.signals.has('open') ||
+          state.signals.has('dwell') ||
+          state.signals.has('pin') ||
+          state.signals.has('save_photo') ||
+          state.signals.has('todo') ||
+          state.signals.has('remind'))
+      ) {
+        continue;
+      }
+      const hadRead = state.signals.has('open') || state.signals.has('dwell');
+      state.signals.add(ev.signal);
+      state.dirty = true;
+      processed++;
+
+      const cardAi = aiMap.get(card.id) ?? null;
+      const author = card.feed?.author || card.feed?.source;
+      const sourceKey = feedSourceKey(card.feed);
+      nextProfile = applyTasteSignal(nextProfile, cardAi, author, ev.signal, at, { sourceKey, title: card.title });
+
+      if ((ev.signal === 'open' || ev.signal === 'dwell') && !hadRead) {
+        nextProfile = {
+          ...nextProfile,
+          readingBudget: recordDailyRead(nextProfile.readingBudget ?? DEFAULT_FEED_READING_BUDGET, localDay),
+        };
+      }
+
+      const cardEmb = embMap.get(card.id);
+      if (cardEmb) {
+        if (
+          ev.signal === 'open' ||
+          ev.signal === 'dwell' ||
+          ev.signal === 'pin' ||
+          ev.signal === 'save_photo' ||
+          ev.signal === 'todo' ||
+          ev.signal === 'remind'
+        ) {
+          const lr = ev.signal === 'open' ? 0.14 : 0.22;
+          nextProfile = { ...nextProfile, posVec: blendTasteCentroid(nextProfile.posVec, cardEmb, lr) };
+        } else if (ev.signal === 'skip' || ev.signal === 'dismiss') {
+          const lr = ev.signal === 'skip' ? 0.06 : 0.2;
+          nextProfile = { ...nextProfile, negVec: blendTasteCentroid(nextProfile.negVec, cardEmb, lr) };
+        }
+      }
+    }
+
+    const fbStmts = [];
+    for (const [cardId, state] of fbByCard) {
+      if (!state.dirty) continue;
+      // Never overwrite `vote` on conflict — implicit batch flushes only maintain `signals`.
+      fbStmts.push(
+        c.env.DB.prepare(
+          `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT (user_id, card_id) DO UPDATE SET
+             signals = excluded.signals,
+             updated_at = excluded.updated_at`,
+        ).bind(userId, cardId, state.vote, JSON.stringify([...state.signals]), at),
+      );
+    }
+    if (fbStmts.length) await c.env.DB.batch(fbStmts);
+    if (nextProfile !== profile) {
+      nextProfile = await persistTasteProfile(c.env.DB, userId, nextProfile, at);
+    }
+
+    return c.json<FeedFeedbackBatchResponse>({ profile: nextProfile, processed });
   });
 
   app.post('/feeds/briefing', async (c) => {

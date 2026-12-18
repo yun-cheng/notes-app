@@ -4,6 +4,7 @@ import { CardsProvider, forgetAccountStorage, hasUnsent, openAccountStorage } fr
 import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
+import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import type { Account, SessionInfo } from '../sync/protocol';
 import { SignInScreen } from './SignInScreen';
 
@@ -68,6 +69,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [account, setAccount] = useState<Account | null>(() => {
     const saved = load<Account | null>(ACCOUNT_KEY, null);
     setRequestAccount(saved?.id ?? null);
+    setFeedSignalsAccount(saved?.id ?? null);
     return saved;
   });
   const [signedIn, setSignedIn] = useState<Account[]>(() => load(ACCOUNTS_KEY, []));
@@ -75,6 +77,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   const open = useCallback((user: Account | null) => {
     setRequestAccount(user?.id ?? null);
+    setFeedSignalsAccount(user?.id ?? null);
     save(ACCOUNT_KEY, user);
     setAccount(user);
     setAdding(false);

@@ -156,7 +156,13 @@ const CONTROLS = 'a, button, input, label, [role="button"], [role="slider"]';
  * to the first and the last. Escape leaves the bubble (after it has stopped picking, if picking). A right-click with
  * a mouse, or the menu key, opens `onMenu`.
  */
-export function useSelectable(id: string, open: (edit?: boolean) => void, onMenu?: (e: ReactMouseEvent<HTMLElement>) => void) {
+export function useSelectable(
+  id: string,
+  open: (edit?: boolean) => void,
+  onMenu?: (e: ReactMouseEvent<HTMLElement>) => void,
+  opts?: { singleClickOpen?: boolean },
+) {
+  const singleClickOpen = !!opts?.singleClickOpen;
   const selection = useContext(SelectionContext);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -189,17 +195,17 @@ export function useSelectable(id: string, open: (edit?: boolean) => void, onMenu
           selection.toggle(id, e.shiftKey);
           return;
         }
-        // A tap opens; a mouse click is left for selecting text.
-        if (touch.current && !String(window.getSelection() ?? '')) open();
+        // Feed cards open directly on single click (read view); regular chat/note bubbles open on touch tap and leave mouse clicks for text selection.
+        if ((singleClickOpen || touch.current) && e.detail <= 1 && !String(window.getSelection() ?? '')) open(false);
       },
       onMouseDown: (e: ReactMouseEvent) => {
         const onControl = e.target instanceof Element && !!e.target.closest(CONTROLS);
         if (e.detail <= 1) onControlFirst.current = onControl;
         // The second press of a double-click opens the bubble, so it doesn't also pick a word.
-        else if (!onControl && !onControlFirst.current) e.preventDefault();
+        else if (!singleClickOpen && !onControl && !onControlFirst.current) e.preventDefault();
       },
       onDoubleClick: (e: ReactMouseEvent) => {
-        if (touch.current || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        if (singleClickOpen || touch.current || selection?.selecting || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         // Clicked twice quickly, a button (a page arrow, say) keeps both clicks, though the second missed it.
         if (onControlFirst.current || (e.target instanceof Element && e.target.closest(CONTROLS))) return;
         window.getSelection()?.removeAllRanges();

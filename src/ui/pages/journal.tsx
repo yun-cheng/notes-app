@@ -243,9 +243,19 @@ function JournalStream() {
       )
       .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
   }, [vault, vaultLocked, filter.archived, filter.template, scheduleView, filter.board, index.live, sharedInto]);
+  const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
+  const spaceHasFeeds = useMemo(() => {
+    if (!openReadableVaultId) return false;
+    return index.live.some((c) => c.type !== 'tag' && !c.archived && !c.template && c.vaultId === openReadableVaultId && !!c.feed);
+  }, [openReadableVaultId, index.live]);
+  // Feed-linked spaces and the unified Feeds view scroll top-to-bottom (newest at the top) like normal news/social feeds.
+  const isFeedStream = !!filter.feeds || (!!openReadableVaultId && spaceHasFeeds && !isChatSpace(vault!));
+  const defaultSort: StreamSort = isFeedStream ? 'newest' : 'written';
+  const effectiveSort: StreamSort = filter.sort ?? defaultSort;
+
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
   // The field takes the title's place, so it names the space it searches.
-  const search = usePageSearch({ placeholder: vault && !filter.archived && !filter.template ? `Search ${vault.name}` : 'Search entries', fromFoot: (filter.sort ?? 'written') === 'written' && !filter.board, off: vaultLocked });
+  const search = usePageSearch({ placeholder: vault && !filter.archived && !filter.template ? `Search ${vault.name}` : 'Search entries', fromFoot: effectiveSort === 'written' && !filter.board, off: vaultLocked });
   const { words, found } = search;
   const { reminders: activeReminders, scheduled: activeScheduled } = useEntryRemindersState(scheduleView);
   const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
@@ -351,18 +361,18 @@ function JournalStream() {
       }
       return true;
     });
-    return filter.sort === 'newest' ? [...out].reverse() : out;
-  }, [scheduleView, scopedScheduled, filter.vaultId, filter.vaultIds, filter.has, filter.when, filter.tagId, filter.sort, locked, needsSchedFilter, needle, decodedSchedCards, parsedPlainSched, today, sharedInto]);
+    return effectiveSort === 'newest' ? [...out].reverse() : out;
+  }, [scheduleView, scopedScheduled, filter.vaultId, filter.vaultIds, filter.has, filter.when, filter.tagId, effectiveSort, locked, needsSchedFilter, needle, decodedSchedCards, parsedPlainSched, today, sharedInto]);
   // Worked out again only when the cards, the filter, the day or what's found change: not on every redraw, a
   // keystroke in the search field that finds the same entries or a pick included.
-  const filterKey = JSON.stringify(filter);
+  const filterKey = `${JSON.stringify(filter)}|${effectiveSort}`;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const listed = useMemo(() => {
     if (scheduleView && remindedCardIds) {
       const remFilter = {
         vaultId: filter.vaultId,
         vaultIds: filter.vaultIds,
-        sort: filter.sort,
+        sort: effectiveSort,
         has: filter.has,
         when: filter.when,
         tagId: filter.tagId,
@@ -379,11 +389,11 @@ function JournalStream() {
       }
       return base;
     }
-    return streamItems(index, filter, today, sharedInto);
+    return streamItems(index, { ...filter, sort: effectiveSort }, today, sharedInto);
   }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds]);
   // A shared space's comings and goings, as lines among its entries, as a chat shows them: only in the whole space
   // in the order written, not narrowed or searched.
-  const eventsShown = !!vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !found;
+  const eventsShown = !!vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !isNarrowed(filter) && effectiveSort === 'written' && !filter.board && !found;
   const events = useSpaceEvents(eventsShown ? vault.id : null, vault?.members, vault?.name);
   const all = useMemo(() => (found ? listed.filter((i) => found.has(i.card.id)) : events.length ? withEvents(listed, events, accountId) : listed), [listed, found, events, accountId]);
   // Shown as a board, by todo state or by a group that still has tags; otherwise the board asks which.
@@ -441,7 +451,7 @@ function JournalStream() {
     });
   }, [replyStateId, index, location.pathname, location.search, location.state, navigate]);
   // Saved Messages is one's own alone: a feed down one side, as Telegram shows it, not a chat of two sides.
-  const chatRoom = !!vault && isChatSpace(vault) && !isSavedMessages(vault) && (filter.sort ?? 'written') === 'written' && !filter.board;
+  const chatRoom = !!vault && isChatSpace(vault) && !isSavedMessages(vault) && effectiveSort === 'written' && !filter.board;
   // A chat with one other person: its entries don't say who wrote them. Who else wrote in it is counted (up to two)
   // only for a chat that doesn't say, a Telegram chat linked before that was kept.
   const oneOnOne = useMemo(() => {
@@ -454,7 +464,6 @@ function JournalStream() {
       }
     return isOneOnOne(vault, others.size);
   }, [vault, index, accountId]);
-  const openReadableVaultId = vault && !vaultLocked && !vault.withheld ? vault.id : null;
   const isSharedOpen = !!openReadableVaultId && (vault!.members ?? 1) > 1;
   const isTelegramOpen = !!openReadableVaultId && !!vault?.chat?.telegram && !isSavedMessages(vault!);
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
@@ -478,10 +487,6 @@ function JournalStream() {
   // Always show sender aliases when any member in the space is anonymous (even in a 2-member space) so people know who to @mention.
   const hasAnonymousMember = spaceMembers.some((m) => m.anonymous);
   const effectiveOneOnOne = oneOnOne && !hasAnonymousMember;
-  const spaceHasFeeds = useMemo(() => {
-    if (!openReadableVaultId) return false;
-    return index.live.some((c) => c.type !== 'tag' && !c.archived && !c.template && c.vaultId === openReadableVaultId && !!c.feed);
-  }, [openReadableVaultId, index.live]);
   const trackRead =
     !!openReadableVaultId &&
     ((vault!.members ?? 1) > 1 || (isChatSpace(vault!) && !isSavedMessages(vault!)) || spaceHasFeeds);
@@ -506,7 +511,7 @@ function JournalStream() {
   }, [filter.feeds, filter.vaultId, filter.vaultIds, filter.feedPlatform, index.live, sharedInto]);
   // Snapshot unread boundary once upon entering an unfiltered written-order chat/feed space, before `markVaultSeen` advances it.
   const unreadScopeKey =
-    trackRead && !vault?.chat?.feed?.calmMode && !isNarrowed(filter) && (filter.sort ?? 'written') === 'written' && !filter.board && !words
+    trackRead && !vault?.chat?.feed?.calmMode && !isNarrowed(filter) && effectiveSort === 'written' && !filter.board && !words
       ? `${accountId}:${vault!.id}`
       : null;
   const unreadSnap = useRef<{
@@ -841,7 +846,7 @@ function JournalStream() {
                 filter={filter}
                 end={
                   <>
-                    {filter.board ? <BoardMenu filter={filter} /> : !inNewsroomPanel ? <SortMenu filter={filter} /> : null}
+                    {filter.board ? <BoardMenu filter={filter} /> : !inNewsroomPanel ? <SortMenu filter={filter} defaultSort={defaultSort} /> : null}
                     {!scheduleView && <LayoutMenu filter={filter} only={filter.archived || filter.template ? 'lists' : undefined} />}
                   </>
                 }
@@ -923,10 +928,10 @@ function JournalStream() {
                   chronologicalView={
                     <>
                       <Stream
-                        key={`stream:${journalPath(filter)}`}
+                        key={`stream:${journalPath(filter)}:${effectiveSort}`}
                         place={`stream:${journalPath(filter)}`}
                         items={items}
-                        sort={filter.sort ?? 'written'}
+                        sort={effectiveSort}
                         chatRoom={chatRoom}
                         vaultAliasId={vault?.my_alias_id}
                         jumpTo={pendingJump}
@@ -938,7 +943,7 @@ function JournalStream() {
                         }
                       />
                       <FloatDock open={selecting || viewOnly}>
-                        {viewOnly && !selecting ? <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
+                        {viewOnly && !selecting ? <ViewOnlyBar to={effectiveSort === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
                       </FloatDock>
                       {!selecting && !viewOnly && <ScrollJump to="both" floating />}
                     </>
@@ -955,10 +960,10 @@ function JournalStream() {
             <SpacePresenceProvider value={spacePresence}>
             <OneOnOneProvider value={effectiveOneOnOne}>
             <Stream
-              key={`stream:${journalPath(filter)}`}
+              key={`stream:${journalPath(filter)}:${effectiveSort}`}
               place={`stream:${journalPath(filter)}`}
               items={items}
-              sort={filter.sort ?? 'written'}
+              sort={effectiveSort}
               chatRoom={chatRoom}
               vaultAliasId={vault?.my_alias_id}
               jumpTo={pendingJump}
@@ -996,7 +1001,7 @@ function JournalStream() {
               <>
                 <FloatDock open={selecting || viewOnly}>
                   {/* Hidden, the picked entries' bar keeps its room, so picking moves nothing. */}
-                  {viewOnly && !selecting ? <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
+                  {viewOnly && !selecting ? <ViewOnlyBar to={effectiveSort === 'written' ? 'bottom' : 'top'} /> : <BatchBar selection={selection} />}
                 </FloatDock>
                 {!selecting && !viewOnly && <ScrollJump to="both" floating />}
               </>
@@ -1013,18 +1018,18 @@ function JournalStream() {
                   </div>
                 )}
                 {selecting && <BatchBar selection={selection} />}
-                {viewOnly && !selecting && <ViewOnlyBar to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />}
+                {viewOnly && !selecting && <ViewOnlyBar to={effectiveSort === 'written' ? 'bottom' : 'top'} />}
                 {!viewOnly && !selecting && vault && !canPostWithRole(vault.role, vault.chat) && (
                   <div className="readonly-bar" role="status">
                     {vault.chat?.onlyAdminsPost && vault.role !== 'viewer' ? 'Only admins can post in this space.' : 'You have view-only access to this space.'}
-                    <ScrollJump to={(filter.sort ?? 'written') === 'written' ? 'bottom' : 'top'} />
+                    <ScrollJump to={effectiveSort === 'written' ? 'bottom' : 'top'} />
                   </div>
                 )}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}
                 <div style={{ display: selecting || viewOnly || (vault && !canPostWithRole(vault.role, vault.chat)) ? 'none' : 'contents' }}>
                   <JournalBox
                     key={`composer:${journalPath({ ...filter, sort: undefined })}`}
-                    filter={filter}
+                    filter={{ ...filter, sort: effectiveSort }}
                     replyTo={replyingTo}
                     onClearReply={() => setReplyingTo(null)}
                     onSent={() => setUnreadDismissed(unreadSnap.current.visit)}

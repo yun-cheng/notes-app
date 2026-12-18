@@ -219,6 +219,7 @@ describe('filter in the address', () => {
     expect(parseFilter(filterParams(filter))).toEqual(filter);
     expect(parseFilter(new URLSearchParams('type=card&status=x&when=soon&archived=yes'))).toEqual({});
     expect(parseFilter(new URLSearchParams('sort=group:p'))).toEqual({ sort: 'group:p' });
+    expect(parseFilter(filterParams({ sort: 'written' }))).toEqual({ sort: 'written' });
     expect(parseFilter(new URLSearchParams('type=stack'))).toEqual({ type: 'stack' });
     expect(parseFilter(filterParams({ feeds: true, feedPlatform: 'instagram' }))).toEqual({ feeds: true, feedPlatform: 'instagram' });
     expect(parseFilter(new URLSearchParams('feeds=1&platform=bogus'))).toEqual({ feeds: true });

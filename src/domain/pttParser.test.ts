@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPttBoardUrl,
+  cleanPttCommentTime,
   extractPttAuthorId,
   extractPttCommentMedia,
   extractPttTitleTag,
@@ -279,5 +280,12 @@ describe('pttParser', () => {
     expect(fast!.netScore).toBe(1);
     expect(fast!.pushLabel).toBe('1');
     expect(fast!.comments).toEqual([]);
+
+    expect(cleanPttCommentTime('114.32.12.5 12/18 14:20')).toBe('12/18 14:20');
+    expect(cleanPttCommentTime('2001:b011:3800::1 12/18 14:20')).toBe('12/18 14:20');
+    expect(cleanPttCommentTime('::ffff:114.32.12.5 12/18 14:20')).toBe('12/18 14:20');
+    expect(cleanPttCommentTime('114.32.12.5')).toBe('');
+    expect(cleanPttCommentTime('12/18 14:20')).toBe('12/18 14:20');
+    expect(cleanPttCommentTime('14:20:35')).toBe('14:20:35');
   });
 });

@@ -198,15 +198,38 @@ function parsePublicFeedUrl(raw: string, presetId: FeedSourcePresetId): { url: U
   return { url: parsed };
 }
 
+export const DEFAULT_FEED_SPACE_RETENTION_DAYS = 14;
+export const MAX_MULTI_PTT_BOARDS = 12;
+
+/** Deduplicates and normalizes one or more PTT board names/URLs entered in the wizard. */
+export function resolvePttBoardSelection(boards: readonly string[] = [], extraRaw = '', maxItems = MAX_MULTI_PTT_BOARDS): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushOne = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    const resolved = normalizePttBoardName(clean) ?? parsePttBoardUrl(clean)?.board ?? null;
+    if (!resolved) return;
+    const key = resolved.toLowerCase();
+    if (seen.has(key) || out.length >= maxItems) return;
+    seen.add(key);
+    out.push(resolved);
+  };
+  for (const b of boards) pushOne(b);
+  for (const part of extraRaw.split(/[,，\s]+/)) pushOne(part);
+  return out;
+}
+
 /** Suggests a clean default Space name for the currently selected feed source and input. */
 export function suggestFeedSpaceName(
   presetId: FeedSourcePresetId,
-  opts: { pttBoard?: string; url?: string; subreddit?: string } = {},
+  opts: { pttBoard?: string; pttBoards?: readonly string[]; url?: string; subreddit?: string } = {},
 ): string {
   const preset = getFeedSourcePreset(presetId);
   if (preset.mode === 'ptt') {
-    const board = opts.pttBoard ? normalizePttBoardName(opts.pttBoard) ?? parsePttBoardUrl(opts.pttBoard)?.board : null;
-    return board ? `PTT ${board}` : preset.defaultSpaceName;
+    const boards = resolvePttBoardSelection(opts.pttBoards, opts.pttBoard ?? '');
+    if (boards.length === 1) return `PTT ${boards[0]}`;
+    return preset.defaultSpaceName;
   }
   if (preset.mode === 'reddit') {
     const sub = opts.subreddit ? normalizeRedditSubreddit(opts.subreddit) : null;
@@ -234,6 +257,7 @@ export function suggestFeedSpaceName(
 export interface BuildFeedSpaceInput {
   presetId: FeedSourcePresetId;
   pttBoard?: string;
+  pttBoards?: readonly string[];
   minPush?: number;
   skipAnnouncements?: boolean;
   titleTags?: readonly string[];
@@ -245,53 +269,73 @@ export interface BuildFeedSpaceInput {
   spaceName?: string;
 }
 
+export interface BuiltSpaceFeedSpec {
+  kind: 'rss' | 'push';
+  platform?: FeedPlatform;
+  url?: string;
+  title?: string;
+  intervalMinutes?: number;
+  pttBoard?: string;
+  minPush?: number;
+  skipAnnouncements?: boolean;
+  titleTags?: string[];
+  keywords?: string[];
+  authors?: string[];
+}
+
 export type BuiltFeedSpacePayload =
   | {
       ok: true;
       spaceName: string;
-      feed: {
-        kind: 'rss' | 'push';
-        platform?: FeedPlatform;
-        url?: string;
-        title?: string;
-        intervalMinutes?: number;
-        pttBoard?: string;
-        minPush?: number;
-        skipAnnouncements?: boolean;
-        titleTags?: string[];
-        keywords?: string[];
-        authors?: string[];
-      };
+      feed: BuiltSpaceFeedSpec;
+      feeds: BuiltSpaceFeedSpec[];
     }
   | { ok: false; error: string };
 
-/** Validates user input for a Feed Space wizard step and returns the exact `createSpaceFeed` payload. */
+/** Validates user input for a Feed Space wizard step and returns the exact `createSpaceFeed` payload(s). */
 export function buildFeedSpacePayload(input: BuildFeedSpaceInput): BuiltFeedSpacePayload {
   const preset = getFeedSourcePreset(input.presetId);
   const intervalMinutes = input.intervalMinutes ?? 30;
   const customName = (input.spaceName ?? '').trim().slice(0, 80);
 
   if (preset.mode === 'ptt') {
-    const raw = (input.pttBoard ?? '').trim();
-    const board = normalizePttBoardName(raw) ?? parsePttBoardUrl(raw)?.board ?? null;
-    if (!board) {
-      return { ok: false, error: 'Pick a PTT board above or enter a valid board name (e.g. Gossiping, Stock, Soft_Job).' };
+    const rawExtra = (input.pttBoard ?? '').trim();
+    // If the user typed something in the custom board input, validate every token so typos aren't silently dropped.
+    if (rawExtra) {
+      const tokens = rawExtra.split(/[,，\s]+/).filter(Boolean);
+      const invalid = tokens.find((t) => !(normalizePttBoardName(t) ?? parsePttBoardUrl(t)?.board));
+      if (invalid) {
+        return { ok: false, error: `“${invalid}” isn't a valid PTT board name (e.g. Gossiping, Stock, Soft_Job).` };
+      }
     }
-    const spaceName = customName || `PTT ${board}`;
+    const allBoards = resolvePttBoardSelection(input.pttBoards, rawExtra, MAX_MULTI_PTT_BOARDS + 1);
+    if (allBoards.length > MAX_MULTI_PTT_BOARDS) {
+      return { ok: false, error: `Pick up to ${MAX_MULTI_PTT_BOARDS} PTT boards at once (you can add more later in Space Settings).` };
+    }
+    const boards = allBoards;
+    if (!boards.length) {
+      return { ok: false, error: 'Pick at least one PTT board above or enter a board name (e.g. Gossiping, Stock, Soft_Job).' };
+    }
+    const spaceName = customName || (boards.length === 1 ? `PTT ${boards[0]}` : preset.defaultSpaceName);
+    const titleTags = normalizePttFilterList(input.titleTags, { maxItems: 8, maxLen: 16, stripBrackets: true });
+    const keywords = normalizePttFilterList(input.keywordsText, { maxItems: 8, maxLen: 32 });
+    const authors = normalizePttFilterList(input.authorsText, { maxItems: 12, maxLen: 24, authorId: true });
+    const feeds: BuiltSpaceFeedSpec[] = boards.map((board) => ({
+      kind: 'rss',
+      platform: 'ptt',
+      pttBoard: board,
+      minPush: input.minPush ?? 0,
+      skipAnnouncements: input.skipAnnouncements ?? true,
+      titleTags,
+      keywords,
+      authors,
+      intervalMinutes,
+    }));
     return {
       ok: true,
       spaceName,
-      feed: {
-        kind: 'rss',
-        platform: 'ptt',
-        pttBoard: board,
-        minPush: input.minPush ?? 0,
-        skipAnnouncements: input.skipAnnouncements ?? true,
-        titleTags: normalizePttFilterList(input.titleTags, { maxItems: 8, maxLen: 16, stripBrackets: true }),
-        keywords: normalizePttFilterList(input.keywordsText, { maxItems: 8, maxLen: 32 }),
-        authors: normalizePttFilterList(input.authorsText, { maxItems: 12, maxLen: 24, authorId: true }),
-        intervalMinutes,
-      },
+      feed: feeds[0],
+      feeds,
     };
   }
 
@@ -301,17 +345,14 @@ export function buildFeedSpacePayload(input: BuildFeedSpaceInput): BuiltFeedSpac
       return { ok: false, error: 'Enter a valid subreddit name (e.g. LocalLLaMA or r/programming).' };
     }
     const spaceName = customName || `r/${sub}`;
-    return {
-      ok: true,
-      spaceName,
-      feed: {
-        kind: 'rss',
-        platform: 'reddit',
-        url: `https://www.reddit.com/r/${sub}/.rss`,
-        title: `r/${sub}`,
-        intervalMinutes,
-      },
+    const feed: BuiltSpaceFeedSpec = {
+      kind: 'rss',
+      platform: 'reddit',
+      url: `https://www.reddit.com/r/${sub}/.rss`,
+      title: `r/${sub}`,
+      intervalMinutes,
     };
+    return { ok: true, spaceName, feed, feeds: [feed] };
   }
 
   if (preset.mode === 'rss') {
@@ -322,27 +363,21 @@ export function buildFeedSpacePayload(input: BuildFeedSpaceInput): BuiltFeedSpac
     const href = parsedRes.url.href;
     const platform = preset.id === 'youtube' ? 'youtube' : detectFeedPlatform(href);
     const spaceName = customName || suggestFeedSpaceName(preset.id, { url: href });
-    return {
-      ok: true,
-      spaceName,
-      feed: {
-        kind: 'rss',
-        platform,
-        url: href,
-        intervalMinutes,
-      },
+    const feed: BuiltSpaceFeedSpec = {
+      kind: 'rss',
+      platform,
+      url: href,
+      intervalMinutes,
     };
+    return { ok: true, spaceName, feed, feeds: [feed] };
   }
 
   // Push bridge preset (PTT Real-Time BBS, Instagram, Threads, X, Facebook)
   const spaceName = customName || preset.defaultSpaceName;
-  return {
-    ok: true,
-    spaceName,
-    feed: {
-      kind: 'push',
-      platform: preset.platform,
-      title: preset.id === 'ptt-live' ? 'PyPtt Real-Time Bridge' : `${preset.name} Push Bridge`,
-    },
+  const feed: BuiltSpaceFeedSpec = {
+    kind: 'push',
+    platform: preset.platform,
+    title: preset.id === 'ptt-live' ? 'PyPtt Real-Time Bridge' : `${preset.name} Push Bridge`,
   };
+  return { ok: true, spaceName, feed, feeds: [feed] };
 }

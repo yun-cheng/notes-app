@@ -863,10 +863,15 @@ function PickSheet({
  * The journal's order, at the right of its filter row: the order in use, named, over the same menu as the filters'
  * (a sheet on a phone). The board's columns take its place on the board (`BoardMenu`).
  */
-export const SortMenu = memo(function SortMenu({ filter }: { filter: StreamFilter }) {
+export const SortMenu = memo(function SortMenu({ filter, defaultSort = 'written' }: { filter: StreamFilter; defaultSort?: StreamSort }) {
   const groups = useCardsSelect((v) => v.index.tagGroups.groups);
-  const sort = filter.sort ?? 'written';
-  const item = (s: StreamSort): PickItem => ({ key: s, label: sortLabel(s, groups), checked: sort === s, next: { ...filter, sort: s } });
+  const sort = filter.sort ?? defaultSort;
+  const item = (s: StreamSort): PickItem => ({
+    key: s,
+    label: sortLabel(s, groups),
+    checked: sort === s,
+    next: { ...filter, sort: s === defaultSort ? undefined : s },
+  });
   return (
     <PickMenu
       name="Sort"
@@ -1523,16 +1528,18 @@ export const FilterPanel = memo(function FilterPanel({
   const now = Date.now();
   const tz = deviceTimeZone();
 
+  const navSort = filter.sort === 'written' ? undefined : filter.sort;
+
   return (
     <div className="filters">
       <div className="filters__body">
         {activeTab === 'views' && (
           <nav aria-label="More">
             {/* Open todos due by today, across the spaces in the folder picked: the most used view, so first. */}
-            {link('today', 'Today', journalPath({ sort: filter.sort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
+            {link('today', 'Today', journalPath({ sort: navSort, status: 'today' }), onJournal && filter.status === 'today' && !filter.tagId && !filter.vaultId, 'today')}
             {link('reminders', 'Reminders', '/reminders', pathname === '/reminders', 'bell', visibleUpcomingCount || undefined)}
-            {link('feeds', 'Feeds', journalPath({ sort: filter.sort, feeds: true }), onJournal && !!filter.feeds && !filter.vaultId, 'rss')}
-            {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? { ...filter, feeds: undefined, feedPlatform: undefined } : { sort: filter.sort }), across: true }), onHistory && across, 'history')}
+            {link('feeds', 'Feeds', journalPath({ sort: navSort, feeds: true }), onJournal && !!filter.feeds && !filter.vaultId, 'rss')}
+            {link('history', 'History', historyPath({ ...(onJournal || onDated || onArchive || onLibrary ? { ...filter, sort: navSort, feeds: undefined, feedPlatform: undefined } : { sort: navSort }), across: true }), onHistory && across, 'history')}
             {/* Across every space (the folder picked): the calendar, the timeline, Photos, Links and Files, whose Space
                 chip narrows them. A space's own are in its Layout menu (`LayoutMenu`). */}
             {planningOn && link('calendar', 'Calendar', datedPath('/calendar', { across: true }), pathname === '/calendar' && !!filter.across, 'calendar')}
@@ -1542,7 +1549,7 @@ export const FilterPanel = memo(function FilterPanel({
             {link('links', 'Links', libraryPath(LINKS_PATH, { across: true }), pathname === LINKS_PATH && !!filter.across, 'link')}
             {link('files', 'Files', libraryPath(FILES_PATH, { across: true }), pathname === FILES_PATH && !!filter.across, 'file')}
             {/* Put away, and thrown away: each a page of its own, out of the journal. */}
-            {link('archive', 'Archive', journalPath({ sort: filter.sort, archived: true, across: true }), onArchive && across, 'archive', archivedCount || undefined)}
+            {link('archive', 'Archive', journalPath({ sort: navSort, archived: true, across: true }), onArchive && across, 'archive', archivedCount || undefined)}
             {link('trash', 'Trash', trashPath({ across: true }), pathname === TRASH_PATH && across, 'trash', trashCount || undefined)}
           </nav>
         )}
@@ -1603,10 +1610,10 @@ export const FilterPanel = memo(function FilterPanel({
               const act: VaultActivity | undefined = activity.get(v.id);
               const narrowSheet = !!onPick && !!filter.across;
               const to = isLocked
-                ? journalPath({ vaultId: v.id, sort: filter.sort })
+                ? journalPath({ vaultId: v.id, sort: navSort })
                 : narrowSheet
-                  ? path({ ...filter, vaultId: v.id, across: undefined })
-                  : spacePath(v, filter.sort, lastBoard(tagGroups));
+                  ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
+                  : spacePath(v, navSort, lastBoard(tagGroups));
               return (
                 <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
                   {/* Opens the space in its default layout (or its unlock box when locked); in a sheet over an across-spaces view, narrows it. */}
@@ -1682,10 +1689,10 @@ export const FilterPanel = memo(function FilterPanel({
                     const act: VaultActivity | undefined = activity.get(v.id);
                     const narrowSheet = !!onPick && !!filter.across;
                     const to = isLocked
-                      ? journalPath({ vaultId: v.id, sort: filter.sort })
+                      ? journalPath({ vaultId: v.id, sort: navSort })
                       : narrowSheet
-                        ? path({ ...filter, vaultId: v.id, across: undefined })
-                        : spacePath(v, filter.sort, lastBoard(tagGroups));
+                        ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
+                        : spacePath(v, navSort, lastBoard(tagGroups));
                     return (
                       <div key={v.id} className={`nav-chat__row nav-chat__row--archived${active ? ' is-active' : ''}`}>
                         <Link

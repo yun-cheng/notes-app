@@ -14,6 +14,7 @@
 - **Fast inline syntax:** Type `[] ` or `TODO ` to create tasks; `@today`, `@fri`, `@3pm`, `@weekly` for due dates, times, and repeats; `#tag` for scoped or grouped tags (e.g., `Priority: High/Medium/Low`); `||spoiler||` for hidden text; ` ```lang ` for syntax-highlighted code; and `[[links]]` for bidirectional backlinks.
 - **Rich organization:** Kanban boards (by todo state or tag group), drag-to-reorder **Stacks**, multi-page cards, reusable **Templates** (`{date}` expansion), full-text search (`Cmd+K` / `/`), multi-select batch actions, local **Undo/Redo** (`Cmd+Z`), and cross-device **Version History**.
 - **Own your data:** Offline-first local storage, JSON backups, Markdown export/import (Obsidian, Bear), Google Takeout / iCloud Photos import, and live Notion sync.
+- **Feed-Linked Spaces & personal reader:** Follow RSS/Atom, Reddit, YouTube, Taiwan PTT (zero-login multi-board or real-time BBS bridge), and social Push bridges inside normal spaces with top-to-bottom newest-first scrolling, unified Threads-style collapsible cards, AI topic digests, and automatic 14-day pruning of untouched posts.
 
 ### Shared Spaces, Live Chat & Telegram
 - **Full chat experience in shared spaces:** Real-time SSE sync, left/right chat bubbles, replies & highlighted-snippet quotes, quick forwarding, emoji reactions, pinned messages, comment threads, `@mentions`, unread dividers, **Mark as unread**, and revocable invite links (including opt-in **anonymous alias** joining).

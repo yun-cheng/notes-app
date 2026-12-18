@@ -26,8 +26,9 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
-import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
-import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
+import { formatFeedHeader } from '../domain/feedDisplay';
+import { formatPttPushLabel } from '../domain/pttParser';
+import { isPttArticleCard, pttPushTone } from './PttComments';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
 import { useKeptHere } from './useKeptHere';
@@ -188,24 +189,32 @@ const SAFE_HTTPS_URL = /^https:\/\//i;
 /** Set around a peeked muted feed post so its header can offer a quick Hide button to collapse it back. */
 const FeedRemuteContext = createContext<(() => void) | null>(null);
 
-/** Social / RSS feed attribution bar (platform pill, author/source, and external link). */
-export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
+/** Threads-style unified feed attribution bar (`author` or `author › Source`, hiding redundant source inside its own Space). */
+export function FeedSourceHead({ card, alwaysShowSource = false }: { card: NoteCard | TodoCard; alwaysShowSource?: boolean }) {
   const feed = card.feed;
   const onRemute = useContext(FeedRemuteContext);
+  const filter = useJournalFilter();
+  const currentSpaceName = useCardsSelect((v) =>
+    filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined,
+  );
   if (!feed) return null;
-  const platform = isFeedPlatform(feed.platform) ? feed.platform : 'web';
   const safeUrl = feed.url && SAFE_HTTP_URL.test(feed.url) ? feed.url : undefined;
-  const who = feed.author || feed.source;
-  const secondary = feed.author && feed.source && feed.source !== feed.author ? feed.source : null;
+  const header = formatFeedHeader(feed, { currentSpaceName, alwaysShowSource });
   return (
     <div className="bubble__feed-head">
-      <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>
-        {feedPlatformLabel(platform)}
+      <span className="bubble__feed-trail">
+        <span className="bubble__feed-author" title={header.primaryTitle}>
+          {header.primary}
+        </span>
+        {header.destination && (
+          <>
+            <span className="bubble__feed-sep" aria-hidden="true">
+              ›
+            </span>
+            <span className="bubble__feed-source">{header.destination}</span>
+          </>
+        )}
       </span>
-      {platform === 'ptt' && feed.pttBoard && <span className="ptt-board-pill">{feed.pttBoard}</span>}
-      {platform === 'ptt' && <PttPushBadge label={feed.pttPushLabel} score={feed.pttPushScore} />}
-      {who && <span className="bubble__feed-author">{who}</span>}
-      {secondary && <span className="bubble__feed-source">· {secondary}</span>}
       {onRemute && (
         <button
           type="button"
@@ -224,10 +233,11 @@ export function FeedSourceHead({ card }: { card: NoteCard | TodoCard }) {
           href={safeUrl}
           target="_blank"
           rel="noopener noreferrer"
+          aria-label="Open original post"
           title="Open original post"
           onClick={(e) => e.stopPropagation()}
         >
-          Open ↗
+          {alwaysShowSource ? 'Open original ↗' : '↗'}
         </a>
       )}
     </div>
@@ -414,18 +424,21 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
 /** Tapestry soft-mute muffler bar: collapses muted feed posts into a 1-line expandable stub without mounting `useBubble`. */
 function MuffledBubble({ card, reason, mine, onPeek }: { card: NoteCard | TodoCard; reason: string; mine?: boolean; onPeek: () => void }) {
   const menu = useEntryMenu(card, {});
-  const { selected, handlers } = useSelectable(card.id, onPeek, menu.onContextMenu);
-  const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
+  const { selected, handlers } = useSelectable(card.id, onPeek, menu.onContextMenu, { singleClickOpen: true });
+  const filter = useJournalFilter();
+  const currentSpaceName = useCardsSelect((v) =>
+    filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined,
+  );
+  const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName }) : null;
   return (
     <div
-      className={`bubble bubble--muffled${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`}
+      className={`bubble bubble--feed bubble--muffled${mine ? ' bubble--mine' : ''}${selected ? ' is-selected' : ''}`}
       role="article"
       aria-current={selected || undefined}
       {...handlers}
     >
-      <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
       <span className="bubble__muffler-text">
-        Muted ({reason}){card.feed?.author ? ` · ${card.feed.author}` : ''}
+        Muted ({reason}){header?.primary ? ` · ${header.primary}` : ''}
       </span>
       <button
         type="button"
@@ -619,10 +632,11 @@ function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: Not
           )}
         </span>
       )}
-      {/* On the left, its reactions; on the right, More or Less, then the vault and the time it was written. */}
+      {/* On the left, its reactions and integrated feed actions; on the right, More or Less, then the vault and the time it was written. */}
       <span className="bubble__meta">
         {card.viewOnly && <ViewOnlyMark />}
         <ReactionsRow card={card} />
+        {card.feed && <FeedFooterActions card={card} />}
         <CommentButton card={card} />
         <ReplyButton card={card} />
         <span className="bubble__end">
@@ -763,6 +777,57 @@ function useOpenComments(card: NoteCard | TodoCard) {
     e.stopPropagation();
     void navigate(cardPath(card), { state: sheetState(location, card, { comments: true }) });
   };
+}
+
+/**
+ * Source-agnostic feed engagement & comments action placed inside our app's native bottom bar (`BubbleMeta`).
+ * Clicking the comments button opens `EntrySheet` scrolled directly to the post's live comments section.
+ */
+function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const trashed = useInTrash();
+  const feed = card.feed;
+  if (!feed || trashed || card.deleted || card.seq <= 0) return null;
+
+  const hasSourceComments = isPttArticleCard(card);
+  const count = typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0 ? feed.pttCommentCount : null;
+  const heatText =
+    (feed.pttPushLabel ?? '').trim() ||
+    (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
+  const heatTone = heatText ? pttPushTone(heatText, feed.pttPushScore) : 'neutral';
+  if (!hasSourceComments && !heatText) return null;
+
+  return (
+    <>
+      {hasSourceComments && (
+        <button
+          type="button"
+          className="bubble__feed-action"
+          aria-label={count !== null ? `Comments (${count})` : 'View comments'}
+          title={count !== null ? `View ${count} comments` : 'View comments'}
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void navigate(cardPath(card), { state: sheetState(location, card, { feedComments: true }) });
+          }}
+        >
+          <Icon name="comment" size={13} />
+          <span>{count !== null ? count : 'Comments'}</span>
+        </button>
+      )}
+      {heatText && (
+        <span
+          className={`bubble__feed-heat bubble__feed-heat--${heatTone}`}
+          aria-label={`Engagement ${heatText}`}
+          title={`Engagement: ${heatText}`}
+        >
+          {heatText}
+        </span>
+      )}
+    </>
+  );
 }
 
 /**
@@ -930,16 +995,16 @@ function getFoldObserver(): ResizeObserver | null {
  * copy button. A long one can be folded to its first few lines, and unfolded again, with the toggle in the bubble's
  * bottom row (`BubbleMeta`), without opening the entry.
  */
-function useFold(id: string, parts: PreviewPart[]) {
+function useFold(id: string, parts: PreviewPart[], disableFold = false) {
   // What the bubble shows, as one string, so its length is measured again only when it changes.
   const shown = parts.map((p) => (p.kind === 'text' ? p.lines.join('\n') : `\u0000${p.language ?? ''}\u0000${p.text}`)).join('\u0001');
   const ref = useRef<HTMLDivElement>(null);
-  const [folded, setFolded] = useState(() => foldedEntries.has(id));
+  const [folded, setFolded] = useState(() => !disableFold && foldedEntries.has(id));
   const [long, setLong] = useState(false);
 
   useEffect(() => {
     const el = ref.current;
-    if (!el || folded) return;
+    if (!el || folded || disableFold) return;
     const observer = getFoldObserver();
     if (!observer) return;
     foldWatchers.set(el, setLong);
@@ -948,17 +1013,19 @@ function useFold(id: string, parts: PreviewPart[]) {
       foldWatchers.delete(el);
       observer.unobserve(el);
     };
-  }, [shown, folded]);
+  }, [shown, folded, disableFold]);
 
-  const fold: Fold = {
-    folded,
-    long,
-    toggle: () => {
-      if (folded) foldedEntries.delete(id);
-      else foldedEntries.add(id);
-      setFolded(!folded);
-    },
-  };
+  const fold: Fold = disableFold
+    ? NO_FOLD
+    : {
+        folded,
+        long,
+        toggle: () => {
+          if (folded) foldedEntries.delete(id);
+          else foldedEntries.add(id);
+          setFolded(!folded);
+        },
+      };
   const view = parts.length ? (
     <div ref={ref} className={`bubble__text${folded ? ' is-folded' : ''}`}>
       {parts.map((part, i) =>
@@ -1694,7 +1761,7 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     return () => io.disconnect();
   }, [autoOn, requestAutoTranslate, skipAutoRequest, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
   const replaceDone = done && !bilingual ? done : null;
-  const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked));
+  const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked), !!card.feed);
   const open = useOpen(card);
   const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));
   const toggleShown = (nextShown: boolean, manual = false) => {
@@ -1782,7 +1849,9 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
         ))}
       </div>
     ) : null;
-  const selectable = useSelectable(card.id, open, sched ? sched.onContextMenu : menu.onContextMenu);
+  const selectable = useSelectable(card.id, open, sched ? sched.onContextMenu : menu.onContextMenu, {
+    singleClickOpen: !!card.feed && !sched,
+  });
   // ← and → on the focused bubble step through its pages.
   const onKeyDown = (e: ReactKeyboardEvent) => {
     const way = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
@@ -1810,6 +1879,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
   const sched = useContext(ScheduledBubbleContext);
   // One to three emoji alone are drawn large with no bubble, as in Telegram.
   const big = useMemo(() => bigEmojiOf(note), [note]);
+  const isFeed = !!note.feed;
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big, !!mine);
   if (big)
     return (
@@ -1822,10 +1892,9 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       </div>
     );
   return (
-    <div ref={bubbleRef} className={`bubble${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+    <div ref={bubbleRef} className={`bubble${isFeed ? ' bubble--feed' : ''}${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />
-      <AttachedPhotos card={note} />
-      <FeedMedia card={note} />
+      {!isFeed && <AttachedPhotos card={note} />}
       {title && (
         <strong className="bubble__title">
           <LinkedText text={title} />
@@ -1833,46 +1902,13 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       )}
       {text.view}
       {bilingualView}
+      {isFeed && <AttachedPhotos card={note} />}
+      <FeedMedia card={note} />
       <AttachedFiles card={note} />
-      {!sched && isPttArticleCard(note) && <PttBubbleComments card={note} />}
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       <PageEdges pager={pager} />
       <BubbleCopy card={note} />
       {!sched && menu.view}
-    </div>
-  );
-}
-
-/** Expandable inline PTT推文 drawer inside a stream bubble (note or todo). */
-function PttBubbleComments({ card }: { card: NoteCard | TodoCard }) {
-  const inTrash = useInTrash();
-  const [open, setOpen] = useState(false);
-  if (inTrash || card.deleted || card.seq <= 0) return null;
-  const count = card.feed?.pttCommentCount;
-  return (
-    <div className="bubble__ptt-wrap">
-      <div className="bubble__ptt-bar">
-        <button
-          type="button"
-          className={`bubble__ptt-toggle${open ? ' is-open' : ''}`}
-          aria-expanded={open}
-          onMouseDown={(e) => e.stopPropagation()}
-          onDoubleClick={(e) => e.stopPropagation()}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            setOpen((v) => !v);
-          }}
-        >
-          {open
-            ? '收起推文'
-            : typeof count === 'number' && count > 0
-              ? `💬 推文 (${count})`
-              : '💬 查看推文'}
-        </button>
-        <PttSeriesNav card={card} compact />
-      </div>
-      {open && <PttComments card={card} compact />}
     </div>
   );
 }
@@ -2767,13 +2803,14 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
   const sched = useContext(ScheduledBubbleContext);
   const may = usePermissions();
   const tick = useTickTodo();
+  const isFeed = !!todo.feed;
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(todo, displayTitle(todo), false, false, !!mine);
   const done = todo.status === 'done';
   const waiting = !done && !!todo.waiting;
   return (
     <div
       ref={bubbleRef}
-      className={`bubble bubble--todo${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
+      className={`bubble bubble--todo${isFeed ? ' bubble--feed' : ''}${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(todo)}${pagerClass(pager)}${done ? ' is-done' : ''}${selected ? ' is-selected' : ''}`}
       role="article"
       aria-current={selected || undefined}
       {...handlers}
@@ -2797,7 +2834,6 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
         <AttachedPhotos card={todo} />
         <FeedMedia card={todo} />
         <AttachedFiles card={todo} />
-        {!sched && isPttArticleCard(todo) && <PttBubbleComments card={todo} />}
         <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       </div>
       <PageEdges pager={pager} />

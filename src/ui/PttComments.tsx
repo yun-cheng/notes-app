@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { splitLinks } from '../domain/content';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
+  cleanPttCommentTime,
   extractPttAuthorId,
   extractPttCommentMedia,
   formatPttPushLabel,
@@ -18,6 +19,7 @@ import {
   type PttCommentsSummaryResponse,
 } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
+import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 
 export function isPttArticleCard(card: NoteCard | TodoCard): boolean {
@@ -191,8 +193,9 @@ export function PttSeriesNav({
         aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
       >
-        <span>
-          🧵 同標題串 ({currentIdx + 1}/{siblings.length})
+        <span className="ptt-series__label">
+          <Icon name="link" size={13} />
+          <span>同標題串 ({currentIdx + 1}/{siblings.length})</span>
         </span>
         <span className="ptt-series__chevron">{expanded ? '▴' : '▾'}</span>
       </button>
@@ -245,14 +248,17 @@ export function PttComments({
   aiAvailable = true,
   onUsage,
   defaultCollapsed = false,
+  scrollIntoView = false,
 }: {
   card: NoteCard | TodoCard;
   compact?: boolean;
   aiAvailable?: boolean;
   onUsage?: (usage: FeedAiUsage) => void;
   defaultCollapsed?: boolean;
+  scrollIntoView?: boolean;
 }) {
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const sectionRef = useRef<HTMLElement | null>(null);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [data, setData] = useState<PttCommentsResponse | null>(null);
   const [loading, setLoading] = useState(!defaultCollapsed);
@@ -329,6 +335,17 @@ export function PttComments({
     setShowAll(false);
     if (!defaultCollapsed) void load(false);
   }, [card.id, defaultCollapsed, load]);
+
+  const scrolledLoadedForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!scrollIntoView || collapsed) return;
+    if (!loading && scrolledLoadedForRef.current === card.id) return;
+    if (!loading) scrolledLoadedForRef.current = card.id;
+    const raf = requestAnimationFrame(() => {
+      sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [scrollIntoView, collapsed, loading, card.id]);
 
   const toggleInlineImages = () => {
     setShowImages((cur) => {
@@ -437,28 +454,25 @@ export function PttComments({
 
   return (
     <section
+      ref={sectionRef}
       className={`ptt-comments${compact ? ' ptt-comments--compact' : ''}`}
       aria-label="PTT comments"
       {...stopBubblePropagation}
     >
       <div className="ptt-comments__head">
         <div className="ptt-comments__title-wrap">
-          <strong className="ptt-comments__title">PTT 推文</strong>
+          <Icon name="comment" size={14} />
+          <strong className="ptt-comments__title">Comments</strong>
           {data?.source === 'bbs' && (
             <span className="ptt-source-badge" title="即時來自 PyPtt BBS 連線，無 www.ptt.cc 延遲">
               BBS 即時
             </span>
           )}
           {data && (
-            <>
-              <PttPushBadge label={data.pushLabel} score={data.netScore} />
-              <span className="ptt-comments__stats">
-                <span className="ptt-stat ptt-stat--push">推 {data.pushCount}</span>
-                <span className="ptt-stat ptt-stat--boo">噓 {data.booCount}</span>
-                <span className="ptt-stat ptt-stat--arrow">→ {data.arrowCount}</span>
-                <span className="ptt-stat">({data.comments.length} 樓)</span>
-              </span>
-            </>
+            <span className="ptt-comments__stats">
+              <span>{data.comments.length}</span>
+              {data.pushLabel && <PttPushBadge label={data.pushLabel} score={data.netScore} />}
+            </span>
           )}
         </div>
         <div className="ptt-comments__actions">
@@ -607,6 +621,7 @@ export function PttComments({
                 const isOp = !!authorId && c.userId.toLowerCase() === authorId;
                 const tagClass = c.tag === '推' ? 'push' : c.tag === '噓' ? 'boo' : 'arrow';
                 const isFocusedUser = !!focusUser && c.userId.toLowerCase() === focusUser.toLowerCase();
+                const displayTime = cleanPttCommentTime(c.time);
                 return (
                   <li key={`${c.floor}-${c.userId}-${c.time}`} className={`ptt-comment${isOp ? ' is-op' : ''}`}>
                     <span className="ptt-comment__floor">{c.floor}F</span>
@@ -623,7 +638,7 @@ export function PttComments({
                     <span className="ptt-comment__text">
                       <CommentBodyText text={c.content} showImages={showImages} />
                     </span>
-                    {c.time && <span className="ptt-comment__time">{c.time}</span>}
+                    {displayTime && <span className="ptt-comment__time">{displayTime}</span>}
                   </li>
                 );
               })}

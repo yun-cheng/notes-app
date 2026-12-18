@@ -1,12 +1,15 @@
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { signInDemo, watchPageErrors } from './helpers';
+import { assertLayoutInvariants } from './layoutInvariants';
 
 test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry mufflers, All Feeds view, and Rotate confirmation', async ({ page }) => {
   const guard = watchPageErrors(page);
   const stamp = Date.now().toString(36);
   const spaceName = `Instagram ${stamp}`;
+  const destSpaceName = `Keepers ${stamp}`;
   let vaultId = '';
+  let destVaultId = '';
 
   try {
     const TINY_PNG = Buffer.from(
@@ -19,9 +22,11 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.route('**/api/fetch-image', (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
     );
+    let attachmentPutCount = 0;
     await page.route('**/api/attachments/**', async (route) => {
       const req = route.request();
       if (req.method() === 'PUT') {
+        attachmentPutCount++;
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
       } else if (req.method() === 'GET') {
         await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
@@ -42,6 +47,42 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
       return data.id;
     }, spaceName);
 
+    destVaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      if (!res.ok) throw new Error(`create dest vault failed: ${res.status}`);
+      const { id } = (await res.json()) as { id: string };
+      // Seed 1 initial feed item so opening `destVaultId` records a non-zero `seen[destVaultId].at` watermark before promotion.
+      const bridgeRes = await fetch(`/api/vaults/${encodeURIComponent(id)}/feeds`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: 'push', platform: 'rss', title: 'Keepers Seed' }),
+      });
+      if (!bridgeRes.ok) throw new Error(`dest bridge failed: ${bridgeRes.status}`);
+      const { token: destTok } = (await bridgeRes.json()) as { token: string };
+      await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${destTok}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: `seed:${id}:1`,
+              platform: 'rss',
+              author: '@seed',
+              text: 'Initial keeper baseline',
+              publishedAt: Date.now() - 60_000,
+            },
+          ],
+        }),
+      });
+      return id;
+    }, destSpaceName);
+    await page.goto(`/journal?vault=${encodeURIComponent(destVaultId)}`);
+    await expect(page.locator('.bubble', { hasText: 'Initial keeper baseline' })).toBeVisible({ timeout: 15_000 });
+
     // 1. Open Space Settings -> Feed sources -> create an Instagram Push bridge & configure a soft-mute muffler.
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
@@ -61,11 +102,13 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.getByLabel('Muted keywords').fill('spoilers');
     await page.getByRole('button', { name: 'Save mufflers' }).click();
 
-    // 2. Push 4 Instagram posts (text, image-only, emoji-only, and muted spoiler post) + verify dedup.
+    // 2. Push 6 Instagram posts (text, image-only, emoji-only, muted spoiler, pin auto-archive photo, promote auto-archive photo) + verify dedup.
     const postCaption = `Sunset over Reykjavik ${stamp}`;
     const spoilerCaption = `Episode finale spoilers ${stamp}`;
+    const pinPhotoCaption = `Glacier aurora capture ${stamp}`;
+    const promotePhotoCaption = `Keeper street photo ${stamp}`;
     const pushResult = await page.evaluate(
-      async ({ tok, caption, spoiler, s }) => {
+      async ({ tok, caption, spoiler, pinCap, promCap, s }) => {
         const send = () =>
           fetch('/api/feeds/push', {
             method: 'POST',
@@ -101,6 +144,20 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
                   author: '@tvfan',
                   text: spoiler,
                 },
+                {
+                  externalId: `ig:${s}:5`,
+                  platform: 'instagram',
+                  author: '@pinarchive',
+                  text: pinCap,
+                  images: ['https://feed-img.test/pin-photo.png'],
+                },
+                {
+                  externalId: `ig:${s}:6`,
+                  platform: 'instagram',
+                  author: '@promotefan',
+                  text: promCap,
+                  images: ['https://feed-img.test/promote-photo.png'],
+                },
               ],
             }),
           }).then((r) => r.json());
@@ -108,10 +165,10 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
         const second = await send();
         return { first, second };
       },
-      { tok: token, caption: postCaption, spoiler: spoilerCaption, s: stamp },
+      { tok: token, caption: postCaption, spoiler: spoilerCaption, pinCap: pinPhotoCaption, promCap: promotePhotoCaption, s: stamp },
     );
-    expect(pushResult.first).toMatchObject({ imported: 4, skipped: 0 });
-    expect(pushResult.second).toMatchObject({ imported: 0, skipped: 4 });
+    expect(pushResult.first).toMatchObject({ imported: 6, skipped: 0 });
+    expect(pushResult.second).toMatchObject({ imported: 0, skipped: 6 });
 
     // 3. Open the Instagram Space and verify normal, image-only, emoji-only, and muffled posts.
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
@@ -260,6 +317,22 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
       });
     });
 
+    const clippedTitle = `Reykjavik Golden Hour Field Notes ${stamp}`;
+    const longClippedParagraph = Array.from({ length: 440 }, (_, i) => `icelandword${i}`).join(' ');
+    await page.route('**/api/clip-url', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          url: 'https://www.instagram.com/p/DEMO123/',
+          title: clippedTitle,
+          description: 'Full long-form field notes from Iceland.',
+          site: 'Instagram',
+          markdown: `# ${clippedTitle}\n\n${longClippedParagraph}`,
+        }),
+      });
+    });
+
     await page.goto('/journal?feeds=1');
     await expect(page.getByRole('heading', { level: 1 })).toContainText('Feeds', { timeout: 15_000 });
     await expect(page.locator('.composer')).toHaveCount(0);
@@ -313,6 +386,88 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await checkIn.getByRole('button', { name: 'Apply all' }).click();
     await expect(checkIn).toHaveCount(0);
 
+    // Full-Article Reader + Save to note (verifying real persistence) + Reading-time badge.
+    await natgeoCard.getByRole('button', { name: 'Read article' }).first().click();
+    const reader = natgeoCard.getByRole('region', { name: 'Full article reader' });
+    await expect(reader).toBeVisible({ timeout: 10_000 });
+    await expect(reader).toContainText(clippedTitle);
+    await expect(reader).toContainText('2 min read');
+    await assertLayoutInvariants(page, 'newsroom-desktop-light-reader');
+    await reader.getByRole('button', { name: 'Save to note' }).click();
+    // After Save to note replaces the card's body & title with the full clipped article, re-locate by `clippedTitle`.
+    const savedNatgeoCard = page.locator('.newsroom-card__inner, .newsroom-related__item', { hasText: clippedTitle }).first();
+    const savedReader = savedNatgeoCard.getByRole('region', { name: 'Full article reader' });
+    await expect(savedReader.getByRole('button', { name: 'Saved to note' })).toBeVisible({ timeout: 10_000 });
+    await savedReader.getByRole('button', { name: 'Close reader' }).click();
+    await expect(savedReader).toHaveCount(0);
+    await expect(savedNatgeoCard.locator('.newsroom-readtime-pill')).toHaveText('2 min read');
+    await expect(savedNatgeoCard).toContainText('icelandword0');
+
+    // Pinning an image-bearing feed post automatically archives its expiring CDN image to Drive.
+    const pinPhotoCard = page.locator('.newsroom-card', { hasText: pinPhotoCaption }).first();
+    await expect(pinPhotoCard.getByRole('button', { name: 'Save photo to Drive' })).toBeVisible();
+    const putsBeforePin = attachmentPutCount;
+    await pinPhotoCard.getByRole('button', { name: 'Pin' }).first().click();
+    await expect(pinPhotoCard.getByRole('button', { name: 'Save photo to Drive' })).toHaveCount(0, { timeout: 10_000 });
+    await expect.poll(() => attachmentPutCount).toBeGreaterThan(putsBeforePin);
+
+    // Fast triage: Remind dialog (actually commits a reminder), Save to space… (actually moves + auto-archives photo), Mark read, and `?`/`j`/`k`/`f`/`Enter` keyboard shortcuts.
+    await savedNatgeoCard.getByRole('button', { name: 'Remind' }).first().click();
+    const remindDialog = page.getByRole('dialog');
+    await expect(remindDialog).toBeVisible({ timeout: 10_000 });
+    await expect(remindDialog).toContainText('Remind me about this post');
+    await remindDialog.getByRole('button', { name: /In 1 hour/i }).click();
+    await expect(page.locator('.dialog-backdrop')).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByText(/Reminder set/)).toBeVisible({ timeout: 10_000 });
+
+    // Save to space… moves `@promotefan` into temporary `destSpaceName` (never polluting demo spaces) and auto-archives its preview photo.
+    const promoteCard = page.locator('.newsroom-card', { hasText: promotePhotoCaption }).first();
+    const promoteBtn = promoteCard.getByRole('button', { name: 'Save to space…' }).first();
+    await expect(promoteBtn).toBeVisible();
+    const putsBeforePromote = attachmentPutCount;
+    await promoteBtn.click();
+    const promoteGroup = promoteCard.getByRole('group', { name: 'Save post to space' });
+    await expect(promoteGroup).toBeVisible();
+    await promoteGroup.getByRole('button', { name: destSpaceName, exact: true }).click();
+    await expect(promoteGroup).toHaveCount(0);
+    await expect(page.getByText(`Saved to ${destSpaceName}`)).toBeVisible({ timeout: 10_000 });
+    await expect.poll(() => attachmentPutCount).toBeGreaterThan(putsBeforePromote);
+
+    // Mark read dropdown detects the newly-arrived unread feed post in non-calm `destSpaceName` and marks it read.
+    await expect(page.getByRole('button', { name: /^Mark read \(\d+\)$/ })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: /^Mark read/ }).click();
+    const markReadMenu = page.getByRole('menu', { name: 'Mark feed posts as read' });
+    await expect(markReadMenu).toBeVisible();
+    await assertLayoutInvariants(page, 'newsroom-desktop-light-markread-menu');
+    await markReadMenu.getByRole('menuitem', { name: 'Mark all as read' }).click();
+    await expect(markReadMenu).toHaveCount(0);
+    await expect(page.getByText('Marked all feed posts as read')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Mark read', exact: true })).toBeVisible();
+
+    // Keyboard triage: `?` opens Newsroom shortcuts bar (NOT global ShortcutsDialog), `j`/`k` actually changes focused card, and `Enter` on a focused button doesn't hijack it!
+    await page.locator('.newsroom-card').first().click({ position: { x: 8, y: 8 } });
+    const focusedCard = page.locator('.newsroom-card.is-focused');
+    await expect(focusedCard).toHaveCount(1);
+    const firstFocusedId = await focusedCard.first().getAttribute('data-newsroom-card');
+    await page.keyboard.press('?');
+    await expect(page.getByRole('region', { name: 'Keyboard triage shortcuts' })).toBeVisible();
+    await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+    await page.keyboard.press('j');
+    await expect(focusedCard).toHaveCount(1);
+    const secondFocusedId = await focusedCard.first().getAttribute('data-newsroom-card');
+    expect(secondFocusedId).not.toBe(firstFocusedId);
+    await page.keyboard.press('k');
+    await expect(focusedCard.first()).toHaveAttribute('data-newsroom-card', firstFocusedId!);
+    // Pressing Enter while a button has focus must activate that button (toggling Tune Algo) instead of opening the Note sheet!
+    const tuneBtn = page.getByRole('button', { name: 'Tune Algo' });
+    const expandedBefore = await tuneBtn.getAttribute('aria-expanded');
+    await tuneBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'Note' })).toHaveCount(0);
+    await expect(tuneBtn).toHaveAttribute('aria-expanded', expandedBefore === 'true' ? 'false' : 'true');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: 'Keyboard triage shortcuts' })).toHaveCount(0);
+
     // Switch to High Signal tab -> shows high-quality (5/5) Iceland story.
     await page.getByRole('tab', { name: 'High Signal' }).click();
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible();
@@ -349,7 +504,32 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
 
     // Switch to Chronological mode -> classic `.bubble` stream renders cleanly and URL `?mode=stream` updates cleanly.
     await page.getByRole('tab', { name: 'Chronological' }).click();
-    await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.bubble', { hasText: clippedTitle })).toBeVisible({ timeout: 10_000 });
+
+    // Mobile (390px) + Dark mode layout invariants & reload persistence of saved article.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.goto('/journal?feeds=1');
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+    });
+    const reloadedCard = page.locator('.newsroom-card', { hasText: clippedTitle }).first();
+    await expect(reloadedCard).toBeVisible({ timeout: 15_000 });
+    await expect(reloadedCard).toContainText('icelandword0');
+    await reloadedCard.getByRole('button', { name: 'Read article' }).click();
+    await expect(reloadedCard.locator('.newsroom-reader')).toBeVisible({ timeout: 10_000 });
+    await assertLayoutInvariants(page, 'newsroom-mobile-dark-reader', { expectDark: true });
+    // Also verify Mark read popover stays clamped inside the 390px viewport in dark mode.
+    await page.getByRole('button', { name: /^Mark read/ }).click();
+    await expect(page.getByRole('menu', { name: 'Mark feed posts as read' })).toBeVisible();
+    await assertLayoutInvariants(page, 'newsroom-mobile-dark-markread-menu', { expectDark: true });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu', { name: 'Mark feed posts as read' })).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.theme;
+    });
 
     // 5. Verify Rotate token shows inline confirmation before rotating.
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
@@ -376,10 +556,11 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
         }),
       }).catch(() => undefined);
     }).catch(() => undefined);
-    if (vaultId) {
-      await page.evaluate(async (id) => {
-        await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' }).catch(() => undefined);
-      }, vaultId).catch(() => undefined);
+    for (const id of [vaultId, destVaultId]) {
+      if (!id) continue;
+      await page.evaluate(async (vid) => {
+        await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' }).catch(() => undefined);
+      }, id).catch(() => undefined);
     }
   }
 });

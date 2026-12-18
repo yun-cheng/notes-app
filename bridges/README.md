@@ -53,6 +53,29 @@ export X_COOKIES_FILE="$HOME/.config/notes-bridges/x-cookies.json"
 python3 bridges/x_home_bridge.py
 ```
 
+### Real-Time Taiwan PTT BBS (`ptt_bbs_bridge.py`)
+For zero-lag Taiwan PTT boards (`Stock`, `Gossiping`, `Lifeismoney`, `NBA`/`Baseball` `[LIVE]` threads) where `www.ptt.cc` lags behind BBS, run `ptt_bbs_bridge.py` with [PyPtt](https://github.com/PyPtt/PyPtt) using your PTT account:
+
+```bash
+pip install PyPtt requests
+export NOTES_PUSH_URL="https://your-notes-app.example/api/feeds/push"
+export NOTES_FEED_TOKEN="<paste token from Space -> Settings -> Feed sources -> Push bridge token>"
+export PTT_ID="your_ptt_id"
+export PTT_PASSWORD="your_ptt_password"
+export PTT_BOARDS="Stock,Soft_Job,Lifeismoney"
+# Optional board filters:
+export PTT_MIN_PUSH="10"
+export PTT_TAGS="情報,標的,新聞"
+export PTT_KEYWORDS=""
+export PTT_POLL_INTERVAL="45"
+
+# One-shot (cron) or continuous real-time watcher:
+python3 bridges/ptt_bbs_bridge.py --watch
+```
+
+- Uses the exact canonical `externalId` (`ptt:<Board>:M.<ts>.A.<HEX>`) so it deduplicates seamlessly with zero-login `www.ptt.cc` subscriptions.
+- Re-pushes live push score & fresh `pttComments` snapshots as active threads heat up — Web, Android, and Apple automatically display a **`BBS 即時`** badge when serving real-time BBS comments ahead of `www.ptt.cc`.
+
 ---
 
 ## Push API Contract (`POST /api/feeds/push`)

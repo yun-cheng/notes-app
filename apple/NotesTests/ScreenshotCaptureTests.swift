@@ -179,12 +179,11 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 EntryMenu(card: card, picked: false, onPick: {})
                             }
                             .buttonStyle(.plain)
-                            #if os(iOS)
                             .listStyle(.plain)
+                            #if os(iOS)
                             .environment(\.defaultMinListRowHeight, 36)
                             .frame(maxWidth: 300, maxHeight: 740)
                             #else
-                            .listStyle(.plain)
                             .environment(\.defaultMinListRowHeight, 26)
                             .frame(width: 260, height: 440)
                             #endif
@@ -193,12 +192,26 @@ final class ScreenshotCaptureTests: XCTestCase {
                     }
                 case .contextMenuMoreOverlay:
                     modalCardOverlay(cornerRadius: 14) {
-                        PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: Self.contextMenuMoreItems, backTitle: "More", onBack: {}, close: {})
-                            #if os(iOS)
-                            .frame(width: 280, height: 420)
-                            #else
-                            .frame(width: 260, height: 320)
+                        VStack(spacing: 0) {
+                            #if os(macOS)
+                            // Stands in for the real submenu's back row, which macOS draws in its native menu.
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.left").font(.caption.weight(.semibold))
+                                Text("More").font(.subheadline.weight(.semibold))
+                                Spacer()
+                            }
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            Divider()
                             #endif
+                            PickMenuContent(title: "More", searchNoun: nil, emptyText: nil, items: Self.contextMenuMoreItems, close: {})
+                        }
+                        #if os(iOS)
+                        .frame(width: 280, height: 470)
+                        #else
+                        .frame(width: 260, height: 380)
+                        #endif
                     }
                 case .spaceMenuOverlay(let vaultId, let includeCalls):
                     modalCardOverlay(
@@ -220,8 +233,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                     }
                 case .multiSelectOverlay(let ids):
                     mainContent
-                        .onAppear { window.pendingPicked = Set(ids) }
-                        .onChange(of: ids) { _, next in window.pendingPicked = Set(next) }
+                        .onChange(of: ids, initial: true) { _, next in window.previewSeedPicked = Set(next) }
                         .onDisappear { window.clearSelectionTick += 1 }
                 case .editorFormattingOverlay(let cardId):
                     #if os(macOS)
@@ -373,6 +385,17 @@ final class ScreenshotCaptureTests: XCTestCase {
         signedInAccountId = nil
     }
 
+    private static func resetOverlays(window: WindowState, host: CaptureHostState) {
+        host.mode = .main
+        window.showPalette = false
+        window.openEntry = nil
+        window.panel = nil
+        window.previewSeedPicked = nil
+        window.viewer = nil
+        window.replyingTo = nil
+        window.settingsRoute = nil
+    }
+
     func testCaptureAllAppleScreensLightAndDark() async throws {
         let env = ProcessInfo.processInfo.environment
         let outPath = (env["NOTES_SCREENSHOTS_DIR"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -432,12 +455,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         }
 
         let go: @MainActor (Page, SettingsPage.Route?) -> Void = { page, sRoute in
-            hostState.mode = .main
-            windowState.showPalette = false
-            windowState.openEntry = nil
-            windowState.panel = nil
-            windowState.viewer = nil
-            windowState.replyingTo = nil
+            Self.resetOverlays(window: windowState, host: hostState)
             m.addingAccount = false
             windowState.settingsRoute = sRoute
             windowState.page = page
@@ -557,10 +575,11 @@ final class ScreenshotCaptureTests: XCTestCase {
             },
             CaptureStep("feature-multi-select", settleMs: 600) {
                 go(.journal(StreamFilter(vaultId: prepared.personalVaultId)), nil)
-                let visibleEntries = m.index.live
+                let entries = m.index.live
                     .filter { $0.vaultId == prepared.personalVaultId && !$0.archived && $0.isEntry }
                     .sorted { $0.createdAt < $1.createdAt }
-                let pickIds = Array(visibleEntries.suffix(2).map(\.id))
+                // The newest two, at the foot of the journal where it opens, so the picked ones are on screen.
+                let pickIds = Array(entries.suffix(2).map(\.id))
                 hostState.mode = .multiSelectOverlay(pickIds.isEmpty ? [prepared.sampleNoteId] : pickIds)
             },
             CaptureStep("feature-reply-composer", settleMs: 650) {
@@ -698,13 +717,7 @@ final class ScreenshotCaptureTests: XCTestCase {
             }
 
             // Reset modal & navigation state between Light and Dark passes cleanly.
-            windowState.showPalette = false
-            windowState.openEntry = nil
-            windowState.panel = nil
-            windowState.viewer = nil
-            windowState.replyingTo = nil
-            windowState.settingsRoute = nil
-            hostState.mode = .main
+            Self.resetOverlays(window: windowState, host: hostState)
             await pumpRunLoop(milliseconds: 300)
 
             func assertDistinct(_ a: String, _ b: String) throws {
@@ -762,13 +775,7 @@ final class ScreenshotCaptureTests: XCTestCase {
         screenCapture.applyTheme("light")
 
         let goJournal: @MainActor () -> Void = {
-            hostState.mode = .main
-            windowState.showPalette = false
-            windowState.openEntry = nil
-            windowState.panel = nil
-            windowState.viewer = nil
-            windowState.replyingTo = nil
-            windowState.settingsRoute = nil
+            Self.resetOverlays(window: windowState, host: hostState)
             windowState.page = .journal(StreamFilter(vaultId: prepared.personalVaultId))
         }
 

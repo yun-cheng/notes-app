@@ -88,34 +88,15 @@ h1, h2, p { margin: 0; }
  * place scrolled or not: a filter that leaves too little to scroll doesn't drop it.
  */
 .page--headed { padding-top: 0; }
-/*
- * On a page wider than the reading column (Photos, the board, an entry's history) the bar still spans the page, but
- * what's in it keeps to the column, so the title and its buttons don't move going from one page to another.
- */
+/* By default the sticky header spans the page while its contents align to the 720px reading column; wide-canvas pages override this below. */
 .page__head {
   position: sticky; top: 0; z-index: 7; display: flex; align-items: center; gap: 12px;
   margin: 0 -16px 14px; padding: max(14px, env(safe-area-inset-top)) max(16px, calc((100% - 720px) / 2 + 16px)) 10px;
   background: var(--bg); box-shadow: 0 1px 0 var(--line);
 }
-/* Wide-canvas pages align their sticky header and filter bar to the full content width instead of a 720px center track. */
-.page:is(:has(> .board), :has(> .board-setup), :has(> .timeline), :has(.photos), :has(> .map-page), :has(> .history)) .page__head {
-  padding-inline: 16px;
-}
+/* Wide-canvas pages align their sticky header to the full content width instead of a 720px center track. */
+.page--wide .page__head { padding-inline: 16px; }
 .page__head h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 28px/1.2 var(--serif); letter-spacing: -0.01em; }
-.page__title-stack, .page__title-text { display: inline; }
-.page__title-name { display: inline; }
-@media (max-width: 639px) {
-  .page__head h1:has(.page__title-stack) { display: flex; align-items: center; gap: 6px; overflow: hidden; }
-  .page__head h1:has(.page__title-stack) .page__title-avatar { margin-right: 0; flex: none; }
-  .page__title-stack { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
-  .page__title-stack .page__title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 22px; line-height: 1.15; }
-  .page__title-stack .page__members {
-    align-self: flex-start; margin-left: 0; padding: 0; border-radius: 0; background: none;
-    color: var(--muted); font: 500 12px/1.2 var(--sans); letter-spacing: 0;
-  }
-  .page__title-stack .page__members.page__presence--online { color: var(--accent); }
-  .vault-notify-btn { display: none; }
-}
 /* As tall as an icon button whatever it holds, so swapping its buttons (picking entries) doesn't move the page. */
 .page__actions { display: flex; align-items: center; gap: 6px; flex: none; min-height: 40px; }
 /* A second row of the title bar: the filters, in one line that scrolls sideways, out to the screen's edges. */
@@ -238,7 +219,7 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 @media (max-width: 419px) { .page__head { gap: 6px; } .page__actions { gap: 0; } .page__actions .icon-btn { width: 36px; } .demo-tag--head { padding: 2px 6px; letter-spacing: 0; } }
 /* Still too tight for "Journal" with its count beside Demo and five buttons, which left "Jo…": the count goes, and the
    Demo tag, as the demo's avatar is marked too. */
-@media (max-width: 419px) { .page__head h1 > .page__count, .page__head > .demo-tag--head { display: none; } }
+@media (max-width: 419px) { .page__head h1 .page__count, .page__head > .demo-tag--head { display: none; } }
 .style-menu.account-menu { padding: 8px; gap: 2px; font-size: 14px; }
 .account-menu__me { display: flex; align-items: center; gap: 10px; padding: 6px 6px 10px; }
 .account-menu__who { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
@@ -700,7 +681,7 @@ a.change__title:hover { color: var(--accent); }
   .history { grid-template-columns: minmax(0, 1fr) 260px; align-items: start; }
   .history__list { order: 2; max-height: calc(100dvh - 160px); position: sticky; top: 20px; }
 }
-.page:has(> .history) { max-width: 1040px; }
+.page--history { max-width: 1040px; }
 
 /* Connecting an AI app */
 .connect { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; }
@@ -1584,7 +1565,7 @@ body:has(.batch) .toast-slot { bottom: calc(var(--dock-clear) + var(--kb, 0px) +
 }
 
 /* The Photos page: every photo whole, placed by `layoutPhotos` in rows that fill the width. */
-.page:has(.photos) { max-width: 1200px; }
+.page--photos { max-width: 1200px; }
 .photos { padding-bottom: 32px; }
 .photos__count { color: var(--muted); margin: -6px 0 4px; font-size: 14px; }
 .photos__canvas { position: relative; }
@@ -1754,9 +1735,6 @@ button.reaction:hover { border-color: var(--muted); color: var(--text); }
 .style-menu__note { margin: 0; padding: 4px 8px; color: var(--muted); font-size: 13px; line-height: 1.4; }
 .style-menu__note + .style-menu__group { border-top: 1px solid var(--line); padding-top: 6px; }
 .style-menu__hint { margin-left: auto; color: var(--muted); font-size: 12px; }
-@media (pointer: coarse), (max-width: 859px) {
-  .style-menu__key, .context-menu__note { display: none; }
-}
 .swatches { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 8px 4px; }
 .swatch { width: 22px; height: 22px; padding: 0; border: 1px solid color-mix(in srgb, var(--tint, var(--line)) 70%, var(--text)); border-radius: 50%; background: var(--tint); cursor: pointer; }
 .swatch[aria-checked="true"] { outline: 2px solid var(--text); outline-offset: 2px; }
@@ -2061,7 +2039,10 @@ span.bubble__template { color: var(--muted); cursor: default; }
 /* The timeline: names in a column that stays put, and a bar for each todo on a strip of days that scrolls sideways. */
 .page:has(> .timeline) { max-width: none; }
 .timeline { --names: 240px; overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-@media (max-width: 640px) { .timeline { --names: 144px; } }
+@media (max-width: 639px) {
+  .timeline { --names: 144px; }
+  .timeline__zoom, .timeline__label { display: none; }
+}
 .timeline__inner { position: relative; }
 .timeline__head { position: sticky; top: 0; z-index: 3; display: flex; border-bottom: 1px solid var(--line); background: var(--surface); }
 .timeline__corner { position: sticky; left: 0; z-index: 2; flex: none; width: var(--names); border-right: 1px solid var(--line); background: var(--surface); }
@@ -2079,9 +2060,6 @@ span.bubble__template { color: var(--muted); cursor: default; }
 .timeline__now { position: absolute; top: 0; bottom: 0; z-index: 1; width: 2px; margin-left: -1px; background: var(--accent); opacity: 0.5; pointer-events: none; }
 .timeline__controls { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .timeline__zoom button { min-height: 26px; padding: 2px 9px; font-size: 12px; }
-@media (max-width: 640px) {
-  .timeline__zoom, .timeline__label { display: none; }
-}
 .timeline__row { position: relative; height: 34px; }
 .timeline__row:hover { background: color-mix(in srgb, var(--sunken) 50%, transparent); }
 .timeline__name { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 7px; width: var(--names); height: 34px; padding: 0 10px; overflow: hidden; border: 0; border-right: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
@@ -2113,6 +2091,9 @@ span.bubble__template { color: var(--muted); cursor: default; }
 .template-note { display: flex; align-items: center; gap: 10px; margin: -4px 0 10px; padding: 8px 12px; border-radius: 9px; background: var(--accent-soft); font-size: 14px; }
 .template-note span { flex: 1; }
 .context-menu__note { display: block; padding: 6px 12px 2px; color: var(--muted); font-size: 11px; }
+@media (pointer: coarse), (max-width: 859px) {
+  .style-menu__key, .context-menu__note--desktop { display: none; }
+}
 /* A menu opened on a photo shown full screen sits over it. */
 body:has(.viewer) .context-menu { z-index: 70; }
 /* What the menu is for, named over it: a photo's entry and day. */
@@ -5961,6 +5942,24 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   .page__presence--online { color: #52d694; }
 }
 [data-theme='dark'] .page__presence--online { color: #52d694; }
+@media (max-width: 639px) {
+  .page__head h1:has(.page__title-stack) { display: flex; align-items: center; gap: 6px; overflow: hidden; }
+  .page__head h1:has(.page__title-stack) .page__title-avatar { margin-right: 0; flex: none; }
+  .page__title-stack { display: flex; flex-direction: column; min-width: 0; flex: 1; gap: 1px; }
+  .page__title-stack .page__title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 22px; line-height: 1.15; }
+  .page__title-stack .page__members,
+  .page__title-stack .page__members:hover {
+    align-self: flex-start; margin-left: 0; padding: 0; border-radius: 0; background: none;
+    color: var(--muted); font: 500 12px/1.2 var(--sans); letter-spacing: 0;
+  }
+  .page__title-stack .page__presence--online,
+  .page__title-stack .page__presence--online:hover { background: none; color: var(--accent); }
+}
+/* At `PHONE` (FilterPanel.tsx) widths the space's ⋯ menu opens as a sheet that lists Notifications itself, so the
+   header bell would repeat it; the component stays mounted for the dialog it controls. */
+@media (max-width: 859px) {
+  .vault-notify-btn { display: none; }
+}
 
 .composer__typing {
   display: inline-flex;

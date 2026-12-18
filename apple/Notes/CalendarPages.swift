@@ -412,14 +412,16 @@ struct TimelinePage: View {
     private var names: CGFloat { narrow ? 144 : 220 }
     private var inSpace: String? { !filter.across ? filter.vaultId : nil }
 
+    /// "Nov 3 – Nov 9, 2026". `compact`, for a phone's width, follows Web's `formatRange(…, { compact })`: no years
+    /// across New Year (the months place it), none within this year, and one trailing year for a range wholly in another.
     private static func rangeLabel(from a: String, to b: String, compact: Bool = false) -> String {
         guard let d0 = DateKey.date(a), let d1 = DateKey.date(b) else { return "\(a) – \(b)" }
         let short = Date.FormatStyle.dateTime.month(.abbreviated).day()
-        if compact {
+        let withYear = short.year()
+        let sameYear = Calendar.current.isDate(d0, equalTo: d1, toGranularity: .year)
+        if compact && (!sameYear || Calendar.current.isDate(d0, equalTo: .now, toGranularity: .year)) {
             return "\(d0.formatted(short)) – \(d1.formatted(short))"
         }
-        let withYear = Date.FormatStyle.dateTime.month(.abbreviated).day().year()
-        let sameYear = Calendar.current.isDate(d0, equalTo: d1, toGranularity: .year)
         return "\(d0.formatted(sameYear ? short : withYear)) – \(d1.formatted(withYear))"
     }
 
@@ -521,7 +523,6 @@ struct TimelinePage: View {
                                 .frame(width: CGFloat(Self.length) * Self.day)
                             }
                             .clipped()
-                            .clipShape(Rectangle())
                             // Default window (`from == nil`) opens near today; paged windows start at `days[0]`. `jumpToToday` re-scrolls when `from` is already nil.
                             .onChange(of: start, initial: true) { proxy.scrollTo(from == nil ? anchorDay : days[0], anchor: .leading) }
                             .onChange(of: jumpToToday) { proxy.scrollTo(anchorDay, anchor: .leading) }

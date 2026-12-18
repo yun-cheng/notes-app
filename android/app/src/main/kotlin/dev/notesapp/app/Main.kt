@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -100,6 +101,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Tune
@@ -154,7 +156,10 @@ fun Root() {
                     androidx.compose.runtime.CompositionLocalProvider(LocalUnderBanner provides (ended || update)) {
                         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f)) {
                             // A tablet or an unfolded phone shows the sidebar beside the page, as the web app does on a wide screen.
-                            if (maxWidth >= 840.dp) WideFrame() else PhoneFrame()
+                            val compact = maxWidth < 840.dp
+                            androidx.compose.runtime.CompositionLocalProvider(LocalCompactLayout provides compact) {
+                                if (compact) PhoneFrame() else WideFrame()
+                            }
                         }
                     }
                 }
@@ -195,6 +200,13 @@ fun Root() {
         }
     }
 }
+
+/**
+ * Whether the page is in the phone frame rather than the wide one. Layout choices that should flip with the frame (like
+ * the entry menu's bottom sheet) read this instead of measuring the screen again, so they can't disagree about where
+ * "phone" ends.
+ */
+internal val LocalCompactLayout = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /** Whether `SessionBanner` or `UpdateBanner` is over the page, under the status bar in its place. */
 internal val LocalUnderBanner = androidx.compose.runtime.staticCompositionLocalOf { false }
@@ -1345,12 +1357,14 @@ fun TopBar(
     search: TopBarSearch? = null,
     leading: (@Composable () -> Unit)? = null,
     subtitleColor: Color? = null,
+    stackedSubtitle: Boolean = false,
     onTitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) {
     val model = LocalModel.current
+    // A minimum rather than a fixed height: a stacked subtitle, or a larger font scale, needs room to grow the bar.
     Row(
-        Modifier.fillMaxWidth().background(Theme.bg).padding(top = pageTop()).padding(start = 4.dp, end = 8.dp).height(52.dp),
+        Modifier.fillMaxWidth().background(Theme.bg).padding(top = pageTop()).padding(start = 4.dp, end = 8.dp).heightIn(min = 52.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // On a phone every page but the list of spaces has its way back to it.
@@ -1378,38 +1392,25 @@ fun TopBar(
             }
             return@Row
         }
+        // The tappable title keeps its vertical padding small so a stacked title and subtitle still fit the 52dp bar.
         Row(
             Modifier
                 .weight(1f)
-                .then(if (onTitleClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onTitleClick).padding(horizontal = 4.dp, vertical = 4.dp) else Modifier),
+                .then(if (onTitleClick != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onTitleClick).padding(horizontal = 4.dp, vertical = 2.dp) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (leading != null) {
                 Box(Modifier.padding(end = 8.dp)) { leading() }
             }
-            // Stack presence subtitle below the space name in shared spaces so narrow phone headers never crush the title.
-            if (subtitle != null && onTitleClick != null) {
+            if (subtitle != null && stackedSubtitle) {
                 Column(Modifier.weight(1f)) {
                     PageTitle(title)
-                    Text(
-                        subtitle,
-                        fontSize = 12.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = subtitleColor ?: Theme.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    TopBarSubtitle(subtitle, subtitleColor, stacked = true)
                 }
             } else {
-                // The name first, the count left after it.
                 PageTitle(title)
                 if (subtitle != null) {
-                    Text(
-                        subtitle,
-                        Modifier.weight(1f, fill = false).padding(start = 10.dp, top = 2.dp),
-                        fontSize = 14.sp, fontWeight = FontWeight.Medium, color = subtitleColor ?: Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    TopBarSubtitle(subtitle, subtitleColor, Modifier.weight(1f, fill = false).padding(start = 10.dp, top = 2.dp))
                 }
             }
         }
@@ -1423,6 +1424,21 @@ fun TopBar(
             actions()
         }
     }
+}
+
+/** A title's count or presence line: beside the title, or smaller and tighter when stacked beneath it. */
+@Composable
+private fun TopBarSubtitle(text: String, color: Color?, modifier: Modifier = Modifier, stacked: Boolean = false) {
+    Text(
+        text,
+        modifier,
+        fontSize = if (stacked) 12.sp else 14.sp,
+        lineHeight = if (stacked) 14.sp else TextUnit.Unspecified,
+        fontWeight = FontWeight.Medium,
+        color = color ?: Theme.muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** The title bar's view-only indicator: shown only while view-only is on; pressing it turns view-only off. */

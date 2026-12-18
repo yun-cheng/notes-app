@@ -35,15 +35,29 @@ describe('dates', () => {
     expect(relativeDayInSentence('2026-11-10', '2026-11-10')).toBe('today');
     expect(relativeDayInSentence('2026-11-20', '2026-11-10', 'en-US')).toBe('Fri, Nov 20');
   });
-  it('omits cross-year digits in compact date ranges', () => {
-    const full = formatRange('2026-12-06', '2027-01-30', '2026-12-17', 'en-US');
-    const compact = formatRange('2026-12-06', '2027-01-30', '2026-12-17', 'en-US', true);
+  it('leaves the years off a compact range across New Year', () => {
+    const full = formatRange('2026-12-06', '2027-01-30', '2026-12-17', { locale: 'en-US' });
+    const compact = formatRange('2026-12-06', '2027-01-30', '2026-12-17', { locale: 'en-US', compact: true });
     expect(full).toContain('2026');
     expect(full).toContain('2027');
     expect(compact).not.toContain('2026');
     expect(compact).not.toContain('2027');
     expect(compact).toContain('Dec 6');
     expect(compact).toContain('Jan 30');
+  });
+  it('formats a compact range within one year as the full one does', () => {
+    // Same-year ranges delegate to Intl.DateTimeFormat.formatRange (collapsing repeated month).
+    expect(formatRange('2026-11-03', '2026-11-09', '2026-12-17', { locale: 'en-US', compact: true })).toBe(
+      formatRange('2026-11-03', '2026-11-09', '2026-12-17', { locale: 'en-US', compact: false }),
+    );
+    const sameYearCrossMonth = formatRange('2026-11-28', '2026-12-05', '2026-12-17', { locale: 'en-US', compact: true });
+    expect(sameYearCrossMonth).not.toContain('2026');
+    expect(sameYearCrossMonth).toContain('Nov 28');
+    expect(sameYearCrossMonth).toContain('Dec 5');
+  });
+  it('keeps the one year of a compact range wholly in another year', () => {
+    const futureYear = formatRange('2027-02-01', '2027-02-14', '2026-12-17', { locale: 'en-US', compact: true });
+    expect(futureYear).toContain('2027');
   });
 });
 

@@ -92,8 +92,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -513,11 +511,6 @@ fun PickMenuChip(
     }
 }
 
-/** The pick menu takes at most this share of the window, never less than [MenuMinHeight]; [MenuFallbackHeight] before the window is measured. */
-private const val MENU_MAX_HEIGHT_FRACTION = 0.72f
-private val MenuMinHeight = 240.dp
-private val MenuFallbackHeight = 420.dp
-
 @Composable
 private fun PickMenuSheet(
     title: String,
@@ -567,8 +560,7 @@ private fun PickMenuSheet(
                     }
                 }
             }
-            val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
-            val maxMenuHeight = if (windowHeight > 0.dp) (windowHeight * MENU_MAX_HEIGHT_FRACTION).coerceAtLeast(MenuMinHeight) else MenuFallbackHeight
+            val maxMenuHeight = cappedSheetHeight()
             Column(Modifier.weight(1f, fill = false).heightIn(max = maxMenuHeight).verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
                 if (nonAnyCount == 0 && emptyText != null) {
                     Text(emptyText, Modifier.padding(18.dp), color = Theme.muted, fontSize = 14.sp)
@@ -1055,14 +1047,14 @@ fun LayoutMenu(current: SpaceLayout, filter: StreamFilter, compact: Boolean, onl
     }
 }
 
-/** A space's `⋯` button in its title bar: optional calls, View only, Archive, Trash, History, and Space settings. */
+/** A space's `⋯` button in its title bar (space places, settings, and on phones, call and shared-space actions). */
 @Composable
 fun SpaceMenuButton(
     vaultId: String,
     here: SpacePlace? = null,
     includeCalls: Boolean = false,
-    onNotify: (() -> Unit)? = null,
     notifySilenced: Boolean = false,
+    onNotify: (() -> Unit)? = null,
     onRoomInfo: (() -> Unit)? = null,
 ) {
     val model = LocalModel.current
@@ -1103,7 +1095,8 @@ fun SpaceMenuButton(
                         headingId = spaceHeadingId,
                         headingTitle = spaceHeadingTitle,
                         checked = false,
-                    ) { onNotify() },
+                        onPick = onNotify,
+                    ),
                 )
             }
             if (onRoomInfo != null) {
@@ -1115,7 +1108,8 @@ fun SpaceMenuButton(
                         headingId = spaceHeadingId,
                         headingTitle = spaceHeadingTitle,
                         checked = false,
-                    ) { onRoomInfo() },
+                        onPick = onRoomInfo,
+                    ),
                 )
             }
         }

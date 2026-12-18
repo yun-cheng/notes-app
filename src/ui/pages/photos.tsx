@@ -384,6 +384,7 @@ export function PhotosPage() {
   let n = 0;
   return (
     <Page
+      className="page--photos page--wide"
       viewOnly={false}
       title={
         selecting ? (

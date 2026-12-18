@@ -769,16 +769,11 @@ struct JournalView: View {
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
         .onChange(of: window.clearSelectionTick) { _, _ in picked = [] }
-        .onAppear {
-            if let seeded = window.pendingPicked {
-                picked = seeded
-                window.pendingPicked = nil
-            }
-        }
-        .onChange(of: window.pendingPicked) { _, seeded in
+        .onChange(of: window.previewSeedPicked, initial: true) { _, seeded in
             if let seeded {
-                picked = seeded
-                window.pendingPicked = nil
+                // A locked space shows no entries to pick, as picking stops when it locks (below).
+                if locked == nil { picked = seeded }
+                window.previewSeedPicked = nil
             }
         }
         .onChange(of: locked?.id) { _, id in
@@ -1748,10 +1743,10 @@ private struct UnreadDividerView: View {
                 .foregroundStyle(Theme.accent)
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(1)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 3)
                 .background(Capsule().fill(Theme.accentSoft))
+                .layoutPriority(1)
             Rectangle().fill(Theme.accent.opacity(0.35)).frame(height: 1)
         }
         .padding(.vertical, 6)

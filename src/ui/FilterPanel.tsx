@@ -966,8 +966,8 @@ export function useSpacePlaceTitle(filter: StreamFilter, place: string): string 
 }
 
 /**
- * A space's ⋯, in its title bar: View only, optional mobile call actions, Archive, Trash, History, and Space settings.
- * Each opens that space's own page, titled by it and with no Space chip, and back returns to the space.
+ * A space's ⋯ menu in its title bar (space places, settings, and on phones, call and shared-space actions).
+ * Each place opens that space's own page, titled by it and with no Space chip, and back returns to the space.
  */
 export function SpaceMenu({
   vault,

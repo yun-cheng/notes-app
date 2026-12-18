@@ -13,6 +13,7 @@ import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.onFirst
@@ -593,7 +594,7 @@ class EmulatorScreenshotTest {
                         composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
                         pumpFrames(1_000L)
                         runCatching {
-                            composeRule.onNodeWithText("← More", useUnmergedTree = true).performClick()
+                            composeRule.onNode(hasContentDescription("Back") and hasText("More")).performClick()
                             pumpFrames(800L)
                         }.onFailure { Log.w("EmuShots", "optional step skipped: $flowId back", it) }
                     }

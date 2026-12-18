@@ -7,7 +7,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -226,5 +229,57 @@ class SharingAndRolesUiTest {
         composeRule.onNode(hasSetTextAction()).performTextReplacement("brandnew")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Make “brandnew”").assertDoesNotExist()
+    }
+
+    /** Opens a two-member shared space's journal through the real app frame. */
+    private fun showSharedFamilyJournal() {
+        val family = Vault(id = "v-family", name = "Family", owner_id = "u-demo", created_at = 2_000L, role = "owner", members = 2)
+        server.vaults.add(family)
+        model = NotesUiTestEnv.createModel(context, server)
+        model.page = Page.Journal(StreamFilter(vaultId = family.id))
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun compactSharedSpaceStacksSubtitleAndMovesNotifyAndRoomInfoIntoSpaceMenu() {
+        showSharedFamilyJournal()
+
+        // Compact phone stacks presence subtitle beneath the space title and removes standalone bell/info icons from TopBar.
+        val titleBounds = composeRule.onNodeWithText("Family", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        val subtitleBounds = composeRule.onNodeWithText("2 members", useUnmergedTree = true).assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(subtitleBounds.top >= titleBounds.bottom, "Expected subtitle below title, got title=$titleBounds subtitle=$subtitleBounds")
+        composeRule.onAllNodes(hasContentDescription("About this space"), useUnmergedTree = true).assertCountEquals(0)
+        composeRule.onAllNodes(hasContentDescription("Notifications", substring = true), useUnmergedTree = true).assertCountEquals(0)
+
+        // Both Notifications and About this space move cleanly into the Space overflow menu.
+        composeRule.onNodeWithContentDescription("More in Family").performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Notifications").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("About this space").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h1200dp")
+    fun wideSharedSpaceKeepsNotifyAndRoomInfoInTopBar() {
+        showSharedFamilyJournal()
+
+        // The wide frame has room for the bell and room info beside the title, so the space menu doesn't repeat them.
+        composeRule.onNodeWithContentDescription("Notifications", substring = true).assertExists()
+        composeRule.onNodeWithContentDescription("About this space").assertExists()
+        composeRule.onNodeWithContentDescription("More in Family").performSemanticsAction(SemanticsActions.OnClick)
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Translate space").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithText("Notifications").assertCountEquals(0)
+        composeRule.onAllNodesWithText("About this space").assertCountEquals(0)
     }
 }

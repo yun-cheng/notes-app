@@ -115,7 +115,7 @@ export function HeldMenu({ card, day, at, onOpen, onShow, onClose, label, lead, 
           </Item>
         </div>
         {children}
-        <span className="context-menu__note">Shift-right-click for the browser's menu</span>
+        <span className="context-menu__note context-menu__note--desktop">Shift-right-click for the browser's menu</span>
       </ContextMenu>
     </Shield>,
     document.body,

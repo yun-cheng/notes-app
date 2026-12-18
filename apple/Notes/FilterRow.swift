@@ -82,6 +82,10 @@ struct FilterRow<Lead: View, End: View>: View {
         inSpace && offerSchedule ? model.entryReminders.countsForVault(filter.vaultId, model: model) : VaultScheduleCounts()
     }
 
+    /// How wide the fade at the chips' trailing edge is, hinting there are more to scroll to. (Computed: a generic
+    /// type can't hold a stored static.)
+    private static var edgeFade: CGFloat { 18 }
+
     var body: some View {
         HStack(spacing: 4) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -128,15 +132,14 @@ struct FilterRow<Lead: View, End: View>: View {
                     }
                 }
                 .padding(.leading, 16)
-                .padding(.trailing, 20)
+                // Just past the fade below, so the last chip scrolled to the end shows whole, not faded.
+                .padding(.trailing, Self.edgeFade + 2)
                 .padding(.vertical, 8)
             }
-            .mask {
-                HStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 18)
-                }
+            .overlay(alignment: .trailing) {
+                LinearGradient(colors: [.clear, Theme.bg], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: Self.edgeFade)
+                    .allowsHitTesting(false)
             }
             end()
         }
@@ -545,8 +548,6 @@ struct PickMenuContent: View {
     let searchNoun: String?
     let emptyText: String?
     let items: [FilterPickItem]
-    var backTitle: String? = nil
-    var onBack: (() -> Void)? = nil
     let close: () -> Void
 
     @State private var query = ""
@@ -624,20 +625,6 @@ struct PickMenuContent: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.accent)
-                Divider()
-            } else if let backTitle, let onBack {
-                Button(action: onBack) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.left").font(.caption.weight(.semibold))
-                        Text(backTitle).font(.subheadline.weight(.semibold))
-                        Spacer()
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.muted)
                 Divider()
             }
             ScrollView {
@@ -1370,6 +1357,7 @@ struct SpaceMenuButton: View {
             }) {
                 let items = buildItems(for: vault)
                 PickMenuContent(title: vault.name, searchNoun: nil, emptyText: nil, items: items, close: { open = false })
+                    // More than 7 rows overflow .medium on an iPhone, so a long menu opens taller rather than cut off.
                     .presentationDetents(items.count > 7 ? [.fraction(0.72), .large] : [.medium, .large])
                     .presentationDragIndicator(.visible)
             }

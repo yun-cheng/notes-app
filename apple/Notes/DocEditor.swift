@@ -429,13 +429,8 @@ struct DocEditor: View {
 
     /// How the text looks, as the web editor shows it, without changing what it reads back as: a heading's # marks
     /// drawn as nothing (the space after them keeps the heading's size for what's typed there), a ticked box in the
-    /// accent, and hidden words covered unless shown.
+    /// accent, hidden words covered unless shown, links in the accent, and everything else in `Theme.text`.
     static func dress(_ text: inout AttributedString, showHidden: Bool) {
-        // Explicit dynamic foreground color prevents iOS 26 TextEditor in a Dark Mode sheet from bridging nil runs to black.
-        let nilColorRanges = text.runs.compactMap { $0.foregroundColor == nil ? $0.range : nil }
-        for range in nilColorRanges {
-            text[range].foregroundColor = Theme.text
-        }
         var start = text.startIndex
         while start < text.endIndex {
             var end = start
@@ -457,6 +452,15 @@ struct DocEditor: View {
             text[run.range].foregroundColor = showHidden ? Theme.text : .clear
             text[run.range].backgroundColor = showHidden ? DocText.hiddenTint : Theme.muted.opacity(0.55)
         }
+        // Every run gets a colour: iOS 26's TextEditor in a dark sheet draws a run with none in black. Links first, so
+        // they keep the accent they'd otherwise take from having none.
+        let linkRanges = text.runs.compactMap { $0.foregroundColor == nil && $0.link != nil ? $0.range : nil }
+        for range in linkRanges {
+            text[range].foregroundColor = Theme.accent
+        }
+        var defaults = AttributeContainer()
+        defaults.foregroundColor = Theme.text
+        text.mergeAttributes(defaults, mergePolicy: .keepCurrent)
     }
 
     private func scheduleSave() {
@@ -485,6 +489,7 @@ struct DocEditor: View {
     private static func marker(_ s: String) -> AttributedString {
         var a = AttributedString(s)
         a.font = DocText.bodyFont
+        a.foregroundColor = Theme.text
         return a
     }
 
@@ -585,6 +590,7 @@ struct DocEditor: View {
                 let end = text.characters.index(at, offsetBy: 1)
                 text.replaceSubrange(at..<end, with: Self.marker(task.checked ? "☐" : "☑"))
             }
+            Self.dress(&t, showHidden: showHidden)
         }
     }
 
@@ -861,6 +867,7 @@ struct DocEditor: View {
         let openOffset = text.characters.distance(from: text.startIndex, to: openIdx)
         var code = AttributedString(inner)
         code.font = Font.body.monospaced()
+        code.foregroundColor = Theme.text
         text.replaceSubrange(openIdx..<cursor, with: code)
         let afterOffset = min(openOffset + code.characters.count, text.characters.count)
         let after = text.characters.index(text.startIndex, offsetBy: afterOffset)
@@ -959,9 +966,7 @@ struct DocEditor: View {
         linkText.font = DocText.bodyFont
         linkText.link = DocText.cardURL(target.id)
         linkText.foregroundColor = Theme.accent
-        var trailingSpace = AttributedString(" ")
-        trailingSpace.font = DocText.bodyFont
-        let inserted = linkText + trailingSpace
+        let inserted = linkText + Self.marker(" ")
         ignoringChangeForPart = partId
         edit(partId) { text, sel in
             let at: AttributedString.Index = switch sel.indices(in: text) {

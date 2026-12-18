@@ -301,7 +301,7 @@ fun CallBubble(
                 }
             }
         }
-        EntryMenu(card, menu, onDismiss = { menu = false }, revealHidden = {}, onPick = onPick)
+        EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = {}, onPick = onPick)
     }
 }
 

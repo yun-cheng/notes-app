@@ -137,19 +137,22 @@ fun AppModel.savePlaceOfPhoto(id: String, card: Card, place: PhotoPlace?) {
     say(if (place == null) "Location removed" else "Location updated")
 }
 
-/** Show on map and Open in Google Maps, for an entry, a photo or a video that has a place. */
+/**
+ * Show on map and Open in Google Maps, for an entry, a photo or a video that has a place. [showIcons] is on in the entry
+ * menu, whose items all have icons, and off in the photo menu, whose items have none.
+ */
 @Composable
-fun LocationItems(place: PhotoPlace, cardId: String, photoId: String?, close: () -> Unit) {
+fun LocationItems(place: PhotoPlace, cardId: String, photoId: String?, showIcons: Boolean = true, close: () -> Unit) {
     val model = LocalModel.current
     val uris = LocalUriHandler.current
     DropdownMenuItem(
         text = { Text("Show on map") },
-        leadingIcon = { Icon(Icons.Outlined.Map, null, Modifier.size(20.dp), tint = Theme.muted) },
+        leadingIcon = if (showIcons) ({ Icon(Icons.Outlined.Map, null, Modifier.size(EntryMenuIconSize), tint = Theme.muted) }) else null,
         onClick = { close(); model.showOnMap(place, cardId, photoId) },
     )
     DropdownMenuItem(
         text = { Text("Open in Google Maps") },
-        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(20.dp), tint = Theme.muted) },
+        leadingIcon = if (showIcons) ({ Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(EntryMenuIconSize), tint = Theme.muted) }) else null,
         onClick = { close(); runCatching { uris.openUri(place.googleMapsUrl) } },
     )
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
@@ -251,11 +251,15 @@ export function VaultNotifyButton({
   onOpenChange?: (next: boolean) => void;
 }) {
   const [localOpen, setLocalOpen] = useState(false);
-  const open = controlledOpen ?? localOpen;
-  const setOpen = (next: boolean) => {
-    setLocalOpen(next);
-    onOpenChange?.(next);
-  };
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : localOpen;
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (!isControlled) setLocalOpen(next);
+      onOpenChange?.(next);
+    },
+    [isControlled, onOpenChange],
+  );
   const backdrop = useBackdropClose(() => setOpen(false));
   useBackToClose(() => setOpen(false), open);
   const now = Date.now();
@@ -274,7 +278,7 @@ export function VaultNotifyButton({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [open]);
+  }, [open, setOpen]);
 
   return (
     <>

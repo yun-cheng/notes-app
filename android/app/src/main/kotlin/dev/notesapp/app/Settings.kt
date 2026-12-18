@@ -40,6 +40,7 @@ object Settings {
         val wide = context.resources.configuration.screenWidthDp >= 840
         feedbackLeft = prefs.getBoolean("feedbackLeft", !wide)
         feedbackY = prefs.getFloat("feedbackY", if (wide) 0.94f else 0.62f)
+        // Hidden until turned on, as on Web and Apple. The key stays the same so anyone who chose to show it keeps it.
         feedbackOff = prefs.getBoolean("feedbackOff", true)
         privacyTiersNoteSeen = prefs.getBoolean("privacyTiersNoteSeen", false)
         photoStacks = prefs.getBoolean("photoStacks", true)
@@ -83,6 +84,7 @@ object Settings {
         private set
     var feedbackY by mutableStateOf(0.62f)
         private set
+    // Hidden by default on every platform; see `init`.
     var feedbackOff by mutableStateOf(true)
         private set
 

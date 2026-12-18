@@ -50,15 +50,19 @@ export function monthGrid(month: string, weekStart: number): string[] {
 }
 
 const formats = new Map<string, Intl.DateTimeFormat>();
+function getFormat(opts: Intl.DateTimeFormatOptions, locale?: string): Intl.DateTimeFormat {
+  const key = `${locale ?? ''}|${JSON.stringify(opts)}`;
+  let format = formats.get(key);
+  if (!format) formats.set(key, (format = new Intl.DateTimeFormat(locale, opts)));
+  return format;
+}
+
 /**
  * A date (or a time) written as the locale writes it, as `toLocaleDateString` does, with a formatter made once for
  * each locale and set of options: making one is slow, and a long page writes thousands of dates.
  */
 export function formatDate(date: Date, opts: Intl.DateTimeFormatOptions, locale?: string): string {
-  const key = `${locale ?? ''}|${JSON.stringify(opts)}`;
-  let format = formats.get(key);
-  if (!format) formats.set(key, (format = new Intl.DateTimeFormat(locale, opts)));
-  return format.format(date);
+  return getFormat(opts, locale).format(date);
 }
 
 export function formatDay(key: string, locale?: string): string {
@@ -114,17 +118,30 @@ export function formatMoment(ms: number, locale?: string): string {
   return formatDate(new Date(ms), { dateStyle: 'medium', timeStyle: 'short' }, locale);
 }
 
-/** Two days as one short range, with the year when either isn't this one (unless `compact` omits the year for narrow phones). */
-export function formatRange(from: string, to: string, today: string, locale?: string, compact = false): string {
+/**
+ * Two days as one short range, with the year when either isn't this one: "Nov 3 – 9", "Dec 28, 2026 – Jan 3, 2027".
+ * `compact`, for a phone's width, leaves the years off a range across New Year ("Dec 28 – Jan 3"), whose months
+ * already place it; a range wholly in another year keeps its one year ("Feb 1 – 14, 2027").
+ */
+export function formatRange(
+  from: string,
+  to: string,
+  today: string,
+  options?: { locale?: string; compact?: boolean },
+): string {
+  const { locale, compact = false } = options ?? {};
   const opts: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric' };
-  if (compact) {
-    // Intl.DateTimeFormat.formatRange auto-injects years across a year boundary; format endpoints individually to stay compact.
-    const fmt = new Intl.DateTimeFormat(locale, opts);
+  const fromYear = from.slice(0, 4);
+  const toYear = to.slice(0, 4);
+  if (compact && fromYear !== toYear) {
+    // `formatRange` puts the years back across a year boundary whatever the options say, so each end is formatted on
+    // its own. Its separator is a plain " – ", not the locale's own (thin spaces in recent ICU), a difference too small to see.
+    const fmt = getFormat(opts, locale);
     return `${fmt.format(parseDateKey(from))} – ${fmt.format(parseDateKey(to))}`;
   }
   const year = today.slice(0, 4);
-  if (from.slice(0, 4) !== year || to.slice(0, 4) !== year) opts.year = 'numeric';
-  return new Intl.DateTimeFormat(locale, opts).formatRange(parseDateKey(from), parseDateKey(to));
+  if (fromYear !== year || toYear !== year) opts.year = 'numeric';
+  return getFormat(opts, locale).formatRange(parseDateKey(from), parseDateKey(to));
 }
 
 export function formatTime(key: string, locale?: string): string {

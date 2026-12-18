@@ -4,28 +4,47 @@ import { Icon } from './Icon';
 import { currentVisualViewport } from './useVisualViewport';
 
 /** Where the button sits: at which edge, how far down (0 to 1), or not at all. Kept on this device. */
-interface Place {
+export interface FeedbackPlace {
   side: 'left' | 'right';
   y: number;
-  off?: boolean;
+  off: boolean;
 }
 const KEY = 'notes-app:feedback-button';
 const within = (y: number) => Math.max(0.06, Math.min(0.96, y));
-let place: Place = (() => {
-  // Clear of the date rail: below it on a computer, at the other edge on a phone.
-  const wide = typeof window !== 'undefined' && window.matchMedia('(min-width: 860px)').matches;
-  const start: Place = wide ? { side: 'right', y: 0.96, off: true } : { side: 'left', y: 0.62, off: true };
+
+export function parseFeedbackPlace(rawJson: string | null, wide: boolean): FeedbackPlace {
+  // Clear of the date rail: below it on a computer, at the other edge on a phone. Hidden until turned on in Settings,
+  // as on every platform; a place kept from before (dragged, or turned on or off) keeps its own choice.
+  const start: FeedbackPlace = wide ? { side: 'right', y: 0.96, off: true } : { side: 'left', y: 0.62, off: true };
+  if (!rawJson) return start;
   try {
-    const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Place>;
+    const raw: unknown = JSON.parse(rawJson);
+    if (typeof raw !== 'object' || raw === null) return start;
+    const obj = raw as Record<string, unknown>;
     return {
-      side: raw.side === 'left' || raw.side === 'right' ? raw.side : start.side,
-      y: typeof raw.y === 'number' ? within(raw.y) : start.y,
-      off: typeof raw.off === 'boolean' ? raw.off : true,
+      side: obj.side === 'left' || obj.side === 'right' ? obj.side : start.side,
+      y: typeof obj.y === 'number' && Number.isFinite(obj.y) ? within(obj.y) : start.y,
+      off: typeof obj.off === 'boolean' ? obj.off : start.off,
     };
   } catch {
     return start;
   }
-})();
+}
+
+export function moveFeedbackPlace(prev: FeedbackPlace, side: 'left' | 'right', y: number): FeedbackPlace {
+  return { ...prev, side, y: within(y) };
+}
+
+function loadFeedbackPlace(): FeedbackPlace {
+  const wide = typeof window !== 'undefined' && window.matchMedia('(min-width: 860px)').matches;
+  try {
+    return parseFeedbackPlace(localStorage.getItem(KEY), wide);
+  } catch {
+    return parseFeedbackPlace(null, wide);
+  }
+}
+
+let place: FeedbackPlace = loadFeedbackPlace();
 const listeners = new Set<() => void>();
 export function subscribeFeedbackPlace(listener: () => void): () => void {
   listeners.add(listener);
@@ -33,7 +52,7 @@ export function subscribeFeedbackPlace(listener: () => void): () => void {
     listeners.delete(listener);
   };
 }
-function setPlace(next: Place) {
+function setPlace(next: FeedbackPlace) {
   place = next;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
@@ -100,7 +119,7 @@ export function FeedbackButton() {
       if (e.type === 'pointercancel') return;
       if (moved) {
         const vv = currentVisualViewport();
-        setPlace({ side: e.clientX < vv.width / 2 ? 'left' : 'right', y: within((e.clientY - vv.top) / Math.max(1, vv.height)) });
+        setPlace(moveFeedbackPlace(place, e.clientX < vv.width / 2 ? 'left' : 'right', (e.clientY - vv.top) / Math.max(1, vv.height)));
       } else {
         swallowClick();
         reportHere('bug');

@@ -43,21 +43,6 @@ struct EntryOverlay: View {
         }
     }
 }
-#else
-/// Uses content-sized bottom-sheet detents on compact iPhone while letting iPad present a standard centered page sheet.
-private struct EntrySheetPresentation: ViewModifier {
-    let compact: Bool
-    let contentHeight: CGFloat
-    let barHeight: CGFloat
-
-    func body(content: Content) -> some View {
-        if compact {
-            content.presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720)), .large])
-        } else {
-            content.presentationSizing(.page)
-        }
-    }
-}
 #endif
 
 /// An entry opened to read or change, over the page it was opened from, as the web app's sheet at `/journal/:id`:
@@ -67,17 +52,19 @@ struct EntrySheet: View {
     @Environment(WindowState.self) private var window
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
-    @Environment(\.horizontalSizeClass) private var sizeClass
+    private static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     #endif
     let id: String
     #if os(macOS)
     var maxScrollHeight: CGFloat = 640
     #endif
     @State private var page = 0
-    /// How tall its content is, so the sheet on a Mac fits it, as the web's does, up to most of the window.
+    /// Measured content height for macOS overlay sizing and iPhone sheet detents (unused on iPad).
     @State private var contentHeight: CGFloat = 240
+    #if os(iOS)
     /// How tall the bar is, so a phone's sheet fits the entry and its bar, as the web's does.
     @State private var barHeight: CGFloat = 96
+    #endif
     @State private var title = ""
     /// The title as last taken from the card: the field differs from it only once something is typed there.
     @State private var opened = ""
@@ -109,12 +96,25 @@ struct EntrySheet: View {
             // Over the page in an overlay of its own, as the web's dialog (`EntryOverlay`), so no navigation stack.
             frame
             #else
-            NavigationStack { frame }
+            iosSheet(NavigationStack { frame })
             #endif
         }
         .onChange(of: page) { showHidden = false }
         .onChange(of: id) { showHidden = false }
     }
+
+    #if os(iOS)
+    @ViewBuilder
+    private func iosSheet<V: View>(_ root: V) -> some View {
+        if Self.isPad {
+            // UIKit sheets override horizontalSizeClass to .compact on iPad, so branch on idiom.
+            root.presentationSizing(.page)
+        } else {
+            // Fit content height, plus .large so iOS can auto-expand the sheet when the keyboard opens.
+            root.presentationDetents([.height(min(max(contentHeight, 140) + barHeight + 12, 720)), .large])
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var frame: some View {
@@ -216,14 +216,18 @@ struct EntrySheet: View {
                     Backlinks(card: card)
                 }
                 .padding(20)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { next in
+                    #if os(iOS)
+                    guard !Self.isPad else { return }
+                    #endif
+                    contentHeight = next
+                }
             }
             #if os(macOS)
             .frame(height: min(max(contentHeight, 140), maxScrollHeight))
             #endif
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
-            .modifier(EntrySheetPresentation(compact: sizeClass == .compact, contentHeight: contentHeight, barHeight: barHeight))
             #endif
             VStack(spacing: 0) {
                 if edit && tools {
@@ -238,7 +242,12 @@ struct EntrySheet: View {
                     close()
                 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+            #if os(iOS)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { next in
+                guard !Self.isPad else { return }
+                barHeight = next
+            }
+            #endif
         }
         .foregroundStyle(Theme.text)
         .pageBackground()

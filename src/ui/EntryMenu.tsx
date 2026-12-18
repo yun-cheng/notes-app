@@ -240,7 +240,7 @@ function TextMenu({
         )}
       </div>
       <WordItems words={words} vaultId={may(card).edit ? card.vaultId : undefined} onClose={onClose} />
-      <span className="context-menu__note">Shift-right-click for the browser's menu</span>
+      <span className="context-menu__note context-menu__note--desktop">Shift-right-click for the browser's menu</span>
     </ContextMenu>
   );
 }

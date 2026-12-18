@@ -176,7 +176,7 @@ function History({ card }: { card: Card }) {
 
   if (unsynced || versions?.length === 0) {
     return (
-      <Page title="History" back={back}>
+      <Page className="page--history page--wide" title="History" back={back}>
         <p className="history__subject">{heading}</p>
         <Empty>
           {unsynced
@@ -188,7 +188,7 @@ function History({ card }: { card: Card }) {
   }
 
   return (
-    <Page title="History" back={back}>
+    <Page className="page--history page--wide" title="History" back={back}>
       <p className="history__subject">{heading}</p>
       {error && (
         <p className="history__error" role="alert">

@@ -644,7 +644,7 @@ fun PhotoMenu(id: String, card: Card, close: () -> Unit) {
     })
     DropdownMenuItem(text = { Text("Open entry") }, onClick = { close(); model.openEntry = liveCard.id })
     DropdownMenuItem(text = { Text("Show in journal") }, onClick = { close(); model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = liveCard.vaultId)); model.lastSaved = liveCard.id })
-    model.placeOfPhoto(id, facts)?.let { LocationItems(it, liveCard.id, id, close) }
+    model.placeOfPhoto(id, facts)?.let { LocationItems(it, liveCard.id, id, showIcons = false, close = close) }
     PublicLinkMenu(id, liveCard.vaultId, close)
     if (dev.notesapp.core.MediaEntry.isPureMedia(liveCard) && model.canManage(liveCard)) {
         HorizontalDivider()

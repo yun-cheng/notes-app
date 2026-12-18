@@ -121,23 +121,23 @@ export function useEditorMenu({ paste, addFiles, vaultId }: EditorMenuOptions) {
           {menu.href && <LinkItems href={menu.href} onClose={close} />}
           <div className="style-menu__group">
             {editable && menu.words && (
-              <Item icon="cut" hint={`${MOD}X`} onClick={run((v) => command(v, 'cut'))}>
+              <Item icon="cut" shortcut={`${MOD}X`} onClick={run((v) => command(v, 'cut'))}>
                 Cut
               </Item>
             )}
             {menu.words && (
-              <Item icon="copy" hint={`${MOD}C`} onClick={run((v) => command(v, 'copy'))}>
+              <Item icon="copy" shortcut={`${MOD}C`} onClick={run((v) => command(v, 'copy'))}>
                 Copy
               </Item>
             )}
             {editable && (
-              <Item icon="paste" hint={`${MOD}V`} onClick={run(pasteHere)}>
+              <Item icon="paste" shortcut={`${MOD}V`} onClick={run(pasteHere)}>
                 Paste
               </Item>
             )}
             <Item
               icon="list"
-              hint={`${MOD}A`}
+              shortcut={`${MOD}A`}
               onClick={run((v) => {
                 v.focus();
                 v.dispatch(v.state.tr.setSelection(new AllSelection(v.state.doc)));
@@ -147,7 +147,7 @@ export function useEditorMenu({ paste, addFiles, vaultId }: EditorMenuOptions) {
             </Item>
           </div>
           {menu.words && <WordItems words={menu.words} vaultId={vaultId?.()} onClose={close} />}
-          <span className="context-menu__note">Shift-right-click for the browser's menu</span>
+          <span className="context-menu__note context-menu__note--desktop">Shift-right-click for the browser's menu</span>
         </ContextMenu>
       </Shield>,
       document.body,

@@ -9,6 +9,20 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/**
+ * Caps a menu sheet's scrollable body to a share of the window, so a long menu scrolls inside the sheet instead of
+ * reaching under the status bar; never less than [min], and [fallback] before the window has been measured.
+ */
+@Composable
+internal fun cappedSheetHeight(fraction: Float = 0.72f, min: Dp = 240.dp, fallback: Dp = 420.dp): Dp {
+    val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    return if (windowHeight > 0.dp) (windowHeight * fraction).coerceAtLeast(min) else fallback
+}
 
 /** A sheet from the foot of the screen, as the Swift app's sheets and the web's dialogs on a phone. */
 @OptIn(ExperimentalMaterial3Api::class)

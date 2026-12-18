@@ -12,12 +12,19 @@ export class VaultSealed extends Error {}
  */
 export class Keyring implements PayloadCodec {
   private keys = new Map<string, CryptoKey>();
+  private keyVersions = new Map<string, number>();
   private encrypted = new Set<string>();
   private listeners = new Set<() => void>();
   private generation = 0;
 
   /** Changes whenever a key is added or forgotten, so decoded cards can be refreshed. */
   getGeneration = () => this.generation;
+
+  /** Monotonic per-vault version incremented whenever `set(vaultId, key)` loads a key. */
+  keyVersion = (vaultId: string) => this.keyVersions.get(vaultId) ?? 0;
+
+  /** IDs of vaults whose keys are currently held in memory. */
+  keyIds = () => [...this.keys.keys()];
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -43,6 +50,7 @@ export class Keyring implements PayloadCodec {
 
   set(vaultId: string, key: CryptoKey) {
     this.keys.set(vaultId, key);
+    this.keyVersions.set(vaultId, (this.keyVersions.get(vaultId) ?? 0) + 1);
     this.changed();
   }
 

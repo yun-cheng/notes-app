@@ -80,6 +80,9 @@ function openAccount(accountId: string) {
   const engine = new SyncEngine(repo, httpTransport(() => repo.deviceId()));
   repo.onChange = () => engine.schedule();
   engine.onNotifyDefault = (mode) => setNotifyDefaultLocal(accountId, mode);
+  // Deferring `keyring.forget*` until `repo.settled()` lets editor writes queued during `BEFORE_LOCK_EVENT` finish
+  // encrypting before keys are wiped, while Keyring's per-vault `keyVersion` protects any freshly unlocked key
+  // (including direct `keyring.set` callers like wizard/encrypt/recover).
   const keys: VaultKeyHooks = {
     unlock: async (vault, pin) => {
       const key = vault.encryption && (await unlockWithPin(vault.encryption, pin, vault.id));
@@ -92,8 +95,21 @@ function openAccount(accountId: string) {
       keyring.set(vault.id, key);
       return true;
     },
-    forget: (id) => keyring.forget(id),
-    forgetAll: () => keyring.forgetAll(),
+    forget: (id) => {
+      const ver = keyring.keyVersion(id);
+      void repo.settled().finally(() => {
+        if (keyring.keyVersion(id) === ver) keyring.forget(id);
+      });
+    },
+    forgetAll: () => {
+      const snap = new Map(keyring.keyIds().map((id) => [id, keyring.keyVersion(id)]));
+      if (!snap.size) return;
+      void repo.settled().finally(() => {
+        for (const [id, oldVer] of snap) {
+          if (keyring.keyVersion(id) === oldVer) keyring.forget(id);
+        }
+      });
+    },
   };
   const photos = new PhotoService(store, photoTransport, preparePhoto, undefined, undefined, probeVideo, keyring);
   // Where photos were taken, apart from the entries: sealed with an encrypted space's key, opened here as it's open.

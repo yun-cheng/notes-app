@@ -79,7 +79,8 @@ export function CardPage() {
 }
 
 function CardDetail({ card }: { card: Card }) {
-  const { repo } = useCards();
+  const { repo, keyring } = useCards();
+  const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const may = usePermissions();
   const can = may(card);
   const remove = useDeleteCard();
@@ -150,7 +151,7 @@ function CardDetail({ card }: { card: Card }) {
             />
           </label>
         )}
-        <TitleField value={card.title} autoFocus={fresh} readOnly={!can.edit} onSave={(title) => void repo.update(card.id, { title })} />
+        <TitleField value={card.title} autoFocus={fresh} readOnly={!can.edit} onSave={(title) => { if (!isSealedNow()) void repo.update(card.id, { title }); }} />
       </div>
 
       {card.type === 'todo' && (
@@ -177,7 +178,7 @@ function CardDetail({ card }: { card: Card }) {
         editable={can.edit}
         toolbar={tools}
         placeholder={card.type === 'tag' ? 'Describe this tag' : 'Details'}
-        onChange={(content) => void repo.update(card.id, { content })}
+        onChange={(content) => { if (!isSealedNow()) void repo.update(card.id, { content }); }}
       />
 
       <Comments card={card} />

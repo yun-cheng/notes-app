@@ -8,6 +8,7 @@ import { StarterKit } from '@tiptap/starter-kit';
 import { Placeholder } from '@tiptap/extensions';
 import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
 import { mainVault } from '../../domain/access';
+import { BEFORE_LOCK_EVENT } from '../../domain/locks';
 import { Echoes } from './echoes';
 import { displayTitle } from '../../domain/content';
 import type { CardIndex } from '../../domain/cardIndex';
@@ -395,16 +396,19 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
     return () => clearTimeout(timer);
   }, [editor]);
 
-  // Save straight away when the app is backgrounded: Android may kill it without warning.
+  // Save straight away when the app is backgrounded or before vaults lock: Android may kill it without warning,
+  // and E2EE locks wipe keys immediately after queued writes drain.
   useEffect(() => {
     const onHide = () => {
       if (document.visibilityState === 'hidden') flush();
     };
-    document.addEventListener('visibilitychange', onHide);
+    document.addEventListener('visibilitychange', onHide, true);
     window.addEventListener('pagehide', flush);
+    window.addEventListener(BEFORE_LOCK_EVENT, flush);
     return () => {
-      document.removeEventListener('visibilitychange', onHide);
+      document.removeEventListener('visibilitychange', onHide, true);
       window.removeEventListener('pagehide', flush);
+      window.removeEventListener(BEFORE_LOCK_EVENT, flush);
       flush();
     };
   }, [flush]);

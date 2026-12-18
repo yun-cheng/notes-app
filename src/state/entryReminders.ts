@@ -300,8 +300,9 @@ export function useEntryRemindersWatcher() {
   const [tick, setTick] = useState(0);
   const index = useCardsSelect((v) => v.index);
   const locked = useCardsSelect((v) => v.locked);
-  const latestRef = useRef({ index, locked, toast, navigate, engine, accountId });
-  latestRef.current = { index, locked, toast, navigate, engine, accountId };
+  const vaults = useCardsSelect((v) => v.vaults);
+  const latestRef = useRef({ index, locked, vaults, toast, navigate, engine, accountId });
+  latestRef.current = { index, locked, vaults, toast, navigate, engine, accountId };
 
   // Initial load + refresh on live wake / focus / online.
   useEffect(() => {
@@ -335,10 +336,11 @@ export function useEntryRemindersWatcher() {
 
   // Exact-minute timer for the earliest upcoming reminder or scheduled card (clock-skew & backoff safe).
   useEffect(() => {
+    const hiddenLockedVaults = new Set(vaults.filter((v) => v.hidden && locked.has(v.id)).map((v) => v.id));
     const localNow = Date.now();
     const wakeTimes: number[] = [];
     for (const r of snap.reminders) {
-      if (firedIds.has(r.id)) continue;
+      if (firedIds.has(r.id) || hiddenLockedVaults.has(r.vaultId)) continue;
       // Convert server target timestamp into local clock target, respecting any retry backoff.
       const targetLocal = r.remindAt - clockOffsetMs;
       const waitUntil = retryAfter.get(r.id) ?? 0;
@@ -357,10 +359,11 @@ export function useEntryRemindersWatcher() {
     const timer = window.setTimeout(() => {
       const nowLocal = Date.now();
       const nowServer = nowLocal + clockOffsetMs;
-      const { index: curIndex, locked: curLocked, toast: showToast, navigate: go, engine: syncEngine, accountId: curAcc } = latestRef.current;
+      const { index: curIndex, locked: curLocked, vaults: curVaults, toast: showToast, navigate: go, engine: syncEngine, accountId: curAcc } = latestRef.current;
+      const curHiddenLocked = new Set(curVaults.filter((v) => v.hidden && curLocked.has(v.id)).map((v) => v.id));
 
       const dueReminders = state.reminders.filter((r) => {
-        if (firedIds.has(r.id)) return false;
+        if (firedIds.has(r.id) || curHiddenLocked.has(r.vaultId)) return false;
         if (curIndex.byId.get(r.cardId)?.deleted) return false;
         const waitUntil = retryAfter.get(r.id) ?? 0;
         return r.remindAt <= nowServer && nowLocal >= waitUntil;
@@ -484,5 +487,5 @@ export function useEntryRemindersWatcher() {
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [snap.reminders, snap.scheduled, tick]);
+  }, [snap.reminders, snap.scheduled, vaults, locked, tick]);
 }

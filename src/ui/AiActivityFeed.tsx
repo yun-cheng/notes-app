@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { changeTitle, describeChange, syncedChange, versionEntry, type Change } from '../domain/changes';
 import { formatMoment } from '../domain/dates';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from '../domain/settingsChanges';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
@@ -149,9 +150,10 @@ export function AiActivityFeed({
   };
 
   const undoSetting = async (itemId: string, c: SettingsChange) => {
+    if (c.vault_id && locked.has(c.vault_id)) return;
     setBusyId(itemId);
     try {
-      await revertSettingsChange(c, { repo, engine, vaults, accountId });
+      await revertSettingsChange(c, { repo, engine, vaults, locked, accountId });
       setUndoneIds((prev) => new Set(prev).add(itemId));
       toast('Changed back');
       reload();
@@ -180,6 +182,8 @@ export function AiActivityFeed({
   const visible = items.filter((item) => {
     const vid = item.kind === 'card' ? item.vault_id : item.change.vault_id;
     if (!vid) return true;
+    // Never reveal settings diffs or Undo controls for locked spaces (matching SettingsHistory).
+    if (item.kind === 'setting' && locked.has(vid)) return false;
     const v = vaultsById.get(vid);
     return !(v?.hidden && locked.has(vid));
   });
@@ -200,7 +204,8 @@ export function AiActivityFeed({
           if (item.kind === 'setting') {
             const desc = describeSettingsChange(item.change);
             const space = item.change.vault_name ?? (item.change.vault_id ? vaultsById.get(item.change.vault_id)?.name : null);
-            const canUndoSetting = !isUndone && item.is_latest !== false && REVERTIBLE.has(item.change.field);
+            const settingLocked = !!item.change.vault_id && locked.has(item.change.vault_id);
+            const canUndoSetting = !isUndone && !settingLocked && item.is_latest !== false && REVERTIBLE.has(item.change.field);
             return (
               <li className={`ai-activity__row${isUndone ? ' is-undone' : ''}`} key={item.id}>
                 <span className="ai-activity__badge ai-activity__badge--setting">Setting</span>
@@ -231,7 +236,8 @@ export function AiActivityFeed({
             );
           }
           const isLocked = item.locked || locked.has(item.vault_id);
-          const space = item.vault_name ?? vaultsById.get(item.vault_id)?.name ?? null;
+          const vault = vaultsById.get(item.vault_id);
+          const space = vault ? resolveLockedDisplay(vault, isLocked).name : isLocked ? null : item.vault_name ?? null;
           const label = isLocked ? 'Locked entry' : item.title || 'Untitled';
           const href = isLocked ? null : item.deleted ? '/trash' : `/journal/${encodeURIComponent(item.card_id)}`;
           const change = !isLocked ? decoded.get(item.id) : undefined;

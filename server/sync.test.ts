@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_PAYLOAD_BYTES, PULL_LIMIT, PUSH_LIMIT } from '../src/sync/protocol';
-import { pushRecords } from './sync';
+import { pullRecords, pushRecords } from './sync';
 import { rec, setup } from './testHarness';
 
 describe('push and pull', () => {
@@ -92,6 +92,53 @@ describe('push and pull', () => {
     const second = await pull(cookie, first.next);
     expect(second.more).toBe(false);
     expect(new Set([...first.records, ...second.records].map((r) => r.id)).size).toBe(first.records.length + second.records.length);
+  });
+  it('returns retry instead of 500 when a target vault is deleted mid-push', async () => {
+    const { db, signIn, call } = setup();
+    const { cookie, vault, user } = await signIn('ann');
+    const created = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Doomed' }) }, cookie)).json()) as { id: string };
+    const realPrepare = db.prepare;
+    let deletedMidPush = false;
+    db.prepare = (sql) => {
+      if (sql.includes('UPDATE seq_counter') && !deletedMidPush) {
+        deletedMidPush = true;
+        db.raw.prepare(`DELETE FROM vaults WHERE id = ?`).run(created.id);
+      }
+      return realPrepare(sql);
+    };
+    const results = await pushRecords(db, user.id, [rec(created.id, 'in-gone'), rec(vault, 'in-ok')], 1_000_000);
+    expect(results.map((r) => ({ id: r.id, status: r.status }))).toEqual([
+      { id: 'in-gone', status: 'retry' },
+      { id: 'in-ok', status: 'ok' },
+    ]);
+    expect((await pullRecords(db, user.id, 0)).records.map((r) => r.id)).toEqual(['in-ok']);
+  });
+  it('reads cards and moves from one batch snapshot in pullRecords so concurrent moves cannot skip new cards', async () => {
+    const { db, signIn } = setup();
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+    const shared = (await pushRecords(db, ann.user.id, [rec(ann.vault, 'seed')], 1_000_000))[0];
+    expect(shared.status).toBe('ok');
+    db.raw.prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'editor')`).run(ann.vault, bob.user.id);
+    const first = await pullRecords(db, bob.user.id, 0);
+    expect(first.next).toBe(1);
+
+    let batchCalls = 0;
+    const realBatch = db.batch;
+    db.batch = async (stmts) => {
+      batchCalls++;
+      return realBatch(stmts);
+    };
+    const next = await pullRecords(db, bob.user.id, first.next);
+    expect(batchCalls).toBe(1);
+    expect(next).toEqual({ records: [], gone: [], next: 1, more: false });
+  });
+  it('returns the readable server copy when a non-encrypted vault refuses stale e1: ciphertext', async () => {
+    const { signIn, push } = setup();
+    const { cookie, vault } = await signIn('ann');
+    await push(cookie, [rec(vault, 'plain-card', { payload: '{"type":"note","title":"Plain"}' })]);
+    const [res] = await push(cookie, [rec(vault, 'plain-card', { seq: 1, updated_at: 2_000_000, payload: 'e1:stale-cipher' })]);
+    expect(res).toMatchObject({ id: 'plain-card', status: 'forbidden', server: { id: 'plain-card', payload: '{"type":"note","title":"Plain"}' } });
   });
 });
 

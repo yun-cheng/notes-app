@@ -345,6 +345,20 @@ export function MapPage() {
     const at = ids.indexOf(id);
     setViewing(at >= 0 ? { ids, at } : { ids: [id], at: 0 });
   };
+  // Reconcile an open PhotoViewer against live visible photos so locking a space closes it immediately.
+  useEffect(() => {
+    if (!viewing) return;
+    const liveIds = new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.id));
+    const activeId = viewing.ids[viewing.at];
+    if (!activeId || !liveIds.has(activeId)) {
+      setViewing(null);
+      return;
+    }
+    const filtered = viewing.ids.filter((id) => liveIds.has(id));
+    if (filtered.length !== viewing.ids.length) {
+      setViewing({ ids: filtered, at: Math.max(0, filtered.indexOf(activeId)) });
+    }
+  }, [viewing, shown]);
   const open = (point: MapPoint) => {
     if (point.kind === 'entry') return entry.open(point.card);
     openPhotoId(point.id);

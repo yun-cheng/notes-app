@@ -17,11 +17,14 @@ import { useToast } from '../Toast';
 import { AI_ACCESS_LABEL, AiAccessField } from '../AiAccessField';
 import { ActiveAiSessions } from '../AiSession';
 import { SettingToggle } from '../DisplaySection';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
 
-const vaultSummary = (vaults: Vault[]) => {
-  const shown = vaults.slice(0, 5).map((v) => `${v.name} (${AI_ACCESS_LABEL[v.ai_access].toLowerCase()}${v.role && v.role !== 'owner' ? ', shared' : ''})`);
+const vaultSummary = (vaults: Vault[], locked: ReadonlySet<string>) => {
+  const shown = vaults
+    .slice(0, 5)
+    .map((v) => `${resolveLockedDisplay(v, locked.has(v.id)).name} (${AI_ACCESS_LABEL[v.ai_access].toLowerCase()}${v.role && v.role !== 'owner' ? ', shared' : ''})`);
   return vaults.length > 5 ? `${shown.join(', ')} and ${vaults.length - 5} more` : shown.join(', ');
 };
 
@@ -99,7 +102,7 @@ export function ConnectPage() {
               <ReportsReach name={client.name} />
             ) : reachable.length ? (
               <p className="prose-note">
-                Currently open to AI: {vaultSummary(reachable)}.
+                Currently open to AI: {vaultSummary(reachable, locked)}.
               </p>
             ) : (
               <p className="connect__warn">No space is open to AI yet, so {client.name} will see nothing until you turn it on.</p>

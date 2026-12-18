@@ -211,5 +211,20 @@ describe('handleIncomingTelegramCard', () => {
       getTranslation: (id) => translatedStore.get(id),
     });
     expect(shown).toHaveLength(1);
+
+    // Locked hidden spaces stay completely silent (never notify or expose /vaults/hidden).
+    shown.length = 0;
+    resetIncomingNotifyState();
+    await handleIncomingTelegramCard(makeCard('secret'), makeVault({ lock: 'pin', hidden: true }), {
+      drafts,
+      isEncrypted: () => false,
+      isLocked: () => true,
+      notifyDefault: 'all',
+      isSpaceFocused: () => false,
+      canNotify: () => true,
+      showNotification: (p) => void shown.push(p),
+      translateBatch,
+    });
+    expect(shown).toHaveLength(0);
   });
 });

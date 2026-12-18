@@ -229,7 +229,8 @@ export async function pushRecords(
       results.set(id, { id, status: 'forbidden' });
     } else if (!encrypted.has(record.vault_id) && record.payload.startsWith('e1:')) {
       // A non-encrypted vault refuses ciphertext so an offline device can't overwrite decrypted cards with unreadable e1: blobs.
-      results.set(id, { id, status: 'forbidden' });
+      // Return the server's decrypted copy when readable so a device without the old key converges instead of looping forever.
+      results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!mayWrite(record, current, writable, editable) || slowBlocked || pinBlocked) {
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
@@ -271,13 +272,17 @@ export async function pushRecords(
         expected === null
           ? db
               .prepare(
-                `INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload, expires_at) VALUES (?, ?, ?, ?, ${seq}, ?, ?)
+                `INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload, expires_at)
+                 SELECT ?, ?, ?, ?, ${seq}, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE id = ?)
                  ON CONFLICT(id) DO NOTHING RETURNING seq`,
               )
-              .bind(r.id, r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt)
+              .bind(r.id, r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt, r.vault_id)
           : db
-              .prepare(`UPDATE cards SET vault_id = ?, updated_at = ?, deleted = ?, seq = ${seq}, payload = ?, expires_at = ? WHERE id = ? AND seq = ? RETURNING seq`)
-              .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt, r.id, expected),
+              .prepare(
+                `UPDATE cards SET vault_id = ?, updated_at = ?, deleted = ?, seq = ${seq}, payload = ?, expires_at = ?
+                 WHERE id = ? AND seq = ? AND EXISTS (SELECT 1 FROM vaults WHERE id = ?) RETURNING seq`,
+              )
+              .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt, r.id, expected, r.vault_id),
       );
     });
     // Soft-deleted cards purge any server-stored AI feed enrichments & view-once/ephemeral state immediately.
@@ -380,9 +385,10 @@ export async function pushRecords(
     });
     if (photosMoved.size) {
       const movedJson = JSON.stringify([...photosMoved]);
+      const existingVaults = `SELECT v.id AS vault_id FROM json_each(?) j JOIN vaults v ON v.id = j.value`;
       statements.push(
-        db.prepare(PHOTOS_CHANGED('places', `SELECT value AS vault_id FROM json_each(?)`)).bind(movedJson),
-        db.prepare(PHOTOS_CHANGED('vision', `SELECT value AS vault_id FROM json_each(?)`)).bind(movedJson),
+        db.prepare(PHOTOS_CHANGED('places', existingVaults)).bind(movedJson),
+        db.prepare(PHOTOS_CHANGED('vision', existingVaults)).bind(movedJson),
       );
     }
     const outcomes = await db.batch<{ seq: number }>(statements);
@@ -418,31 +424,36 @@ export async function pushRecords(
 }
 
 export async function pullRecords(db: Database, userId: string, since: number): Promise<PullResponse> {
-  const { results } = await db
-    .prepare(
-      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at FROM cards c
-       WHERE c.seq > ?
-         AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-              OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH}))
-       ORDER BY c.seq LIMIT ?`,
-    )
-    .bind(since, userId, userId, userId, PULL_LIMIT + 1)
-    .all<CardRow>();
+  // Run both reads in one batch snapshot so concurrent writes + moves can never advance `next` past an unseen card.
+  const [cardsRes, movesRes] = await db.batch<CardRow | { card_id: string; seq: number }>([
+    db
+      .prepare(
+        `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at FROM cards c
+         WHERE c.seq > ?
+           AND (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+                OR c.id IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH}))
+         ORDER BY c.seq LIMIT ?`,
+      )
+      .bind(since, userId, userId, userId, PULL_LIMIT + 1),
+    // Cards that left one of this account's vaults for somewhere it can't see.
+    db
+      .prepare(
+        `SELECT m.card_id, MAX(m.seq) AS seq FROM card_moves m JOIN cards c ON c.id = m.card_id
+         WHERE m.seq > ?
+           AND m.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+           AND c.vault_id NOT IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
+           AND c.id NOT IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})
+         GROUP BY m.card_id`,
+      )
+      .bind(since, userId, userId, userId, userId),
+  ]);
+  const results = cardsRes.results as CardRow[];
   const more = results.length > PULL_LIMIT;
   const page = results.slice(0, PULL_LIMIT).map(toRecord);
   const last = page.length ? page[page.length - 1].seq : since;
-  // Cards that left one of this account's vaults for somewhere it can't see. Within this page's range while more pages follow.
-  const { results: moved } = await db
-    .prepare(
-      `SELECT m.card_id, MAX(m.seq) AS seq FROM card_moves m JOIN cards c ON c.id = m.card_id
-       WHERE m.seq > ? AND m.seq <= ?
-         AND m.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-         AND c.vault_id NOT IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-         AND c.id NOT IN (SELECT s.card_id FROM card_shares s WHERE ${SHARED_WITH})
-       GROUP BY m.card_id`,
-    )
-    .bind(since, more ? last : Number.MAX_SAFE_INTEGER, userId, userId, userId, userId)
-    .all<{ card_id: string; seq: number }>();
+  const allMoved = movesRes.results as { card_id: string; seq: number }[];
+  // Within this page's range while more pages follow.
+  const moved = more ? allMoved.filter((m) => m.seq <= last) : allMoved;
   return { records: page, gone: moved.map((m) => m.card_id), next: more ? last : moved.reduce((m, r) => Math.max(m, r.seq), last), more };
 }
 

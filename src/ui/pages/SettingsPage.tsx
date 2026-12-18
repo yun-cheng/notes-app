@@ -10,6 +10,7 @@ import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
 import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
 import { deviceTimeZone, describeNotify, effectiveNotify, NOTIFY_MODES, type NotifyMode } from '../../domain/notifications';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { setNotifyDefaultLocal, useNotifyDefault } from '../../state/notifyDefault';
 import { fetchChatPrivacy, updateAccountAvatar, updateChatPrivacy, updateNotifyDefault } from '../../sync/http';
 import { Avatar } from '../Avatar';
@@ -471,20 +472,23 @@ function NotificationSettings() {
         <p className="prose-note">The default for every shared space. A space can have its own instead, from its settings.</p>
         {shared.length ? (
           <div className="list">
-            {shared.map((v) => (
-              <Link key={v.id} className="row row--link" to={`/vault/${encodeURIComponent(v.id)}`}>
-                <span className="row__icon">
-                  <Icon name="comment" size={18} />
-                </span>
-                <span className="row__body">
-                  <span className="row__title">{v.name}</span>
-                  <span className="row__preview">
-                    {v.notify?.mode ? 'Its own: ' : 'Default: '}
-                    {describeNotify(effectiveNotify(v.notify, fallback), now, tz)}
+            {shared.map((v) => {
+              const display = resolveLockedDisplay(v, locked.has(v.id));
+              return (
+                <Link key={v.id} className="row row--link" to={`/vault/${encodeURIComponent(v.id)}`}>
+                  <span className="row__icon">
+                    <Icon name="comment" size={18} />
                   </span>
-                </span>
-              </Link>
-            ))}
+                  <span className="row__body">
+                    <span className="row__title">{display.name}</span>
+                    <span className="row__preview">
+                      {v.notify?.mode ? 'Its own: ' : 'Default: '}
+                      {describeNotify(effectiveNotify(v.notify, fallback), now, tz)}
+                    </span>
+                  </span>
+                </Link>
+              );
+            })}
           </div>
         ) : (
           <p className="prose-note">No shared spaces yet. Their messages and replies notify you here once you have some.</p>

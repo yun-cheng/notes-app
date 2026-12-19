@@ -1,3 +1,4 @@
+import { dcardForumDisplayName, normalizeDcardForumAlias } from './dcardParser';
 import { detectFeedPlatform } from './feedParser';
 import { normalizePttBoardName, normalizePttFilterList, parsePttBoardUrl } from './pttParser';
 import type { FeedPlatform } from './types';
@@ -9,6 +10,7 @@ import type { FeedPlatform } from './types';
 
 export type FeedSourcePresetId =
   | 'ptt'
+  | 'dcard'
   | 'rss'
   | 'youtube'
   | 'reddit'
@@ -23,7 +25,7 @@ export type FeedSourceGroup = 'direct' | 'bridge';
 export interface FeedSourceCatalogItem {
   id: FeedSourcePresetId;
   group: FeedSourceGroup;
-  mode: 'ptt' | 'rss' | 'reddit' | 'push';
+  mode: 'ptt' | 'dcard' | 'rss' | 'reddit' | 'push';
   platform: FeedPlatform;
   name: string;
   subtitle: string;
@@ -43,6 +45,17 @@ export const FEED_SOURCE_CATALOG: readonly FeedSourceCatalogItem[] = [
     badge: 'Zero-login',
     defaultSpaceName: 'PTT',
     placeholder: 'Board name or URL (e.g. Gossiping, Stock, Soft_Job)',
+  },
+  {
+    id: 'dcard',
+    group: 'bridge',
+    mode: 'dcard',
+    platform: 'dcard',
+    name: 'Dcard 低卡',
+    subtitle: 'Taiwan Dcard forums with ❤️ likes & B1/B2 comments via browser extension or RSSHub',
+    badge: 'Extension / RSSHub',
+    defaultSpaceName: 'Dcard',
+    placeholder: 'Optional self-hosted RSSHub Dcard URL (e.g. https://rsshub.example/dcard/forum/tech_job/popular)',
   },
   {
     id: 'rss',
@@ -200,6 +213,24 @@ function parsePublicFeedUrl(raw: string, presetId: FeedSourcePresetId): { url: U
 
 export const DEFAULT_FEED_SPACE_RETENTION_DAYS = 14;
 export const MAX_MULTI_PTT_BOARDS = 12;
+export const MAX_MULTI_DCARD_FORUMS = 12;
+
+/** Deduplicates and normalizes one or more Dcard forum aliases/labels/URLs entered in the wizard. */
+export function resolveDcardForumSelection(forums: readonly string[] = [], extraRaw = '', maxItems = MAX_MULTI_DCARD_FORUMS): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushOne = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    const resolved = normalizeDcardForumAlias(clean);
+    if (!resolved || seen.has(resolved) || out.length >= maxItems) return;
+    seen.add(resolved);
+    out.push(resolved);
+  };
+  for (const f of forums) pushOne(f);
+  for (const part of extraRaw.split(/[,，\s]+/)) pushOne(part);
+  return out;
+}
 
 /** Deduplicates and normalizes one or more PTT board names/URLs entered in the wizard. */
 export function resolvePttBoardSelection(boards: readonly string[] = [], extraRaw = '', maxItems = MAX_MULTI_PTT_BOARDS): string[] {
@@ -223,7 +254,7 @@ export function resolvePttBoardSelection(boards: readonly string[] = [], extraRa
 /** Suggests a clean default Space name for the currently selected feed source and input. */
 export function suggestFeedSpaceName(
   presetId: FeedSourcePresetId,
-  opts: { pttBoard?: string; pttBoards?: readonly string[]; url?: string; subreddit?: string } = {},
+  opts: { pttBoard?: string; pttBoards?: readonly string[]; dcardForums?: readonly string[]; dcardForum?: string; url?: string; subreddit?: string } = {},
 ): string {
   const preset = getFeedSourcePreset(presetId);
   if (preset.mode === 'ptt') {
@@ -231,6 +262,12 @@ export function suggestFeedSpaceName(
     if (boards.length === 1) return `PTT ${boards[0]}`;
     return preset.defaultSpaceName;
   }
+  if (preset.mode === 'dcard') {
+    const forums = resolveDcardForumSelection(opts.dcardForums, opts.dcardForum ?? '');
+    if (forums.length === 1) return `Dcard ${dcardForumDisplayName(forums[0])}`;
+    return preset.defaultSpaceName;
+  }
+
   if (preset.mode === 'reddit') {
     const sub = opts.subreddit ? normalizeRedditSubreddit(opts.subreddit) : null;
     return sub ? `r/${sub}` : preset.defaultSpaceName;
@@ -258,6 +295,8 @@ export interface BuildFeedSpaceInput {
   presetId: FeedSourcePresetId;
   pttBoard?: string;
   pttBoards?: readonly string[];
+  dcardForums?: readonly string[];
+  dcardForum?: string;
   minPush?: number;
   skipAnnouncements?: boolean;
   titleTags?: readonly string[];
@@ -337,6 +376,59 @@ export function buildFeedSpacePayload(input: BuildFeedSpaceInput): BuiltFeedSpac
       feed: feeds[0],
       feeds,
     };
+  }
+
+  if (preset.mode === 'dcard') {
+    const rawRsshubUrl = (input.url ?? '').trim();
+    const rawExtra = (input.dcardForum ?? '').trim();
+    if (rawExtra) {
+      const tokens = rawExtra.split(/[,，\s]+/).filter(Boolean);
+      const invalid = tokens.find((t) => !normalizeDcardForumAlias(t));
+      if (invalid) {
+        return {
+          ok: false,
+          error: `“${invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`,
+        };
+      }
+    }
+    const allForums = resolveDcardForumSelection(input.dcardForums, rawExtra, MAX_MULTI_DCARD_FORUMS + 1);
+    if (allForums.length > MAX_MULTI_DCARD_FORUMS) {
+      return {
+        ok: false,
+        error: `Pick up to ${MAX_MULTI_DCARD_FORUMS} Dcard forums at once.`,
+      };
+    }
+    const forums = allForums;
+    const spaceName =
+      customName || (forums.length === 1 ? `Dcard ${dcardForumDisplayName(forums[0])}` : preset.defaultSpaceName);
+    if (rawRsshubUrl) {
+      const parsedRes = parsePublicFeedUrl(rawRsshubUrl, preset.id);
+      if ('error' in parsedRes) {
+        return { ok: false, error: parsedRes.error };
+      }
+      const host = parsedRes.url.hostname.toLowerCase();
+      if (host === 'dcard.tw' || host.endsWith('.dcard.tw')) {
+        return {
+          ok: false,
+          error:
+            'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Leave the RSSHub URL blank to create a Browser Extension Push Bridge instead, or paste your self-hosted RSSHub Dcard URL.',
+        };
+      }
+      const feed: BuiltSpaceFeedSpec = {
+        kind: 'rss',
+        platform: 'dcard',
+        url: parsedRes.url.href,
+        title: forums.length === 1 ? `Dcard ${dcardForumDisplayName(forums[0])}` : 'Dcard RSSHub',
+        intervalMinutes,
+      };
+      return { ok: true, spaceName, feed, feeds: [feed] };
+    }
+    const feed: BuiltSpaceFeedSpec = {
+      kind: 'push',
+      platform: 'dcard',
+      title: forums.length === 1 ? `Dcard ${dcardForumDisplayName(forums[0])}` : 'Dcard Browser Bridge',
+    };
+    return { ok: true, spaceName, feed, feeds: [feed] };
   }
 
   if (preset.mode === 'reddit') {

@@ -1,4 +1,5 @@
 import { decodeEmbedding, cosineSimilarity, quantizeEmbedding } from './photoVision';
+import { DCARD_FORUM_PRESETS, dcardForumDisplayName, normalizeDcardForumAlias, parseDcardPostUrl } from './dcardParser';
 import { isFeedPlatform } from './feedParser';
 import type { CardFeedSource, NoteCard, TodoCard } from './types';
 
@@ -77,6 +78,11 @@ export function feedSourceKey(feed: CardFeedSource | undefined | null): string {
     if (m?.[1]) return `ptt:${m[1].toLowerCase()}`;
     return 'ptt';
   }
+  if (platform === 'dcard') {
+    const forum = normalizeDcardForumAlias(feed.dcardForum) ?? parseDcardPostUrl(feed.url)?.forum;
+    if (forum) return `dcard:${forum}`;
+    return 'dcard';
+  }
   if (platform === 'reddit') {
     const raw = (feed.source ?? '').trim();
     const mSrc = raw.match(/^r\/([A-Za-z0-9_]+)$/i);
@@ -109,6 +115,11 @@ export function formatFeedSourceKeyLabel(key: string): string {
     const known = PTT_BOARD_TOPIC_PROFILES.find((p) => p.board.toLowerCase() === board);
     return `PTT ${known ? known.board : board}`;
   }
+  if (k.startsWith('dcard:')) {
+    const alias = k.slice(6);
+    return `Dcard ${dcardForumDisplayName(alias) || alias}`;
+  }
+  if (k === 'dcard') return 'Dcard';
   if (k.startsWith('reddit:')) return `r/${k.slice(7)}`;
   if (k.startsWith('rss:') || k.startsWith('web:')) return k.slice(k.indexOf(':') + 1);
   if (k.startsWith('youtube:')) return `YouTube · ${k.slice(8)}`;
@@ -173,11 +184,21 @@ const SOURCE_VELOCITY_PRIORS: Record<string, number> = {
   'ptt:tech_job': 1.6,
   'ptt:japan_travel': 1.3,
   'ptt:home-sale': 1.5,
+  ...Object.fromEntries(DCARD_FORUM_PRESETS.map((p) => [`dcard:${p.alias}`, p.priorVelocity])),
 };
 
 /** Extracts a comparable engagement count from feed metadata, or `null` if the source does not report engagement. */
 export function computeRawEngagement(feed: CardFeedSource | undefined | null): number | null {
   if (!feed) return null;
+  if (feed.platform === 'dcard') {
+    const hasLikes = typeof feed.dcardLikeCount === 'number' && Number.isFinite(feed.dcardLikeCount);
+    const hasComments = typeof feed.dcardCommentCount === 'number' && Number.isFinite(feed.dcardCommentCount);
+    if (!hasLikes && !hasComments) return null;
+    const likes = hasLikes ? Math.max(0, feed.dcardLikeCount!) : 0;
+    const comments = hasComments ? Math.max(0, feed.dcardCommentCount!) : 0;
+    // Dcard likes are more abundant than PTT pushes; weight comments slightly higher for active discussion velocity.
+    return Math.max(0, likes * 0.6 + comments * 0.9);
+  }
   const hasPush = typeof feed.pttPushScore === 'number' && Number.isFinite(feed.pttPushScore);
   const hasComments = typeof feed.pttCommentCount === 'number' && Number.isFinite(feed.pttCommentCount);
   const label = (feed.pttPushLabel ?? '').trim();
@@ -261,7 +282,11 @@ export function scoreVelocityBoost(
   const rawDelta = Math.log2(Math.max(0.25, ratio)) * 7.5;
   const delta = Math.round(Math.max(-3, Math.min(20, rawDelta)));
   if (delta >= 7) {
-    const board = card.feed?.pttBoard?.trim();
+    const board =
+      card.feed?.pttBoard?.trim() ||
+      (card.feed?.platform === 'dcard'
+        ? dcardForumDisplayName(card.feed.dcardForum, card.feed.dcardForumName)
+        : '');
     return {
       delta,
       reason: board ? `Fast rising in ${board}` : 'Fast rising',

@@ -1,5 +1,13 @@
 import type { Hono } from 'hono';
 import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import { plainText } from '../src/domain/content';
+import {
+  canonicalDcardExternalId,
+  dcardForumDisplayName,
+  normalizeDcardForumAlias,
+  parseDcardPostUrl,
+  sanitizeDcardComments,
+} from '../src/domain/dcardParser';
 import {
   computeAdaptivePollMinutes,
   feedSourceKey,
@@ -34,7 +42,7 @@ import {
   type PttComment,
   type PttCommentTag,
 } from '../src/domain/pttParser';
-import type { CardFeedSource, CardRecord, FeedPlatform, NoteCard } from '../src/domain/types';
+import type { CardFeedSource, CardRecord, DcardComment, FeedPlatform, NoteCard } from '../src/domain/types';
 import {
   MAX_PAYLOAD_BYTES,
   PUSH_LIMIT,
@@ -49,7 +57,12 @@ import {
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
 import { upsertPublicFeedMetadata } from './feedEmbeddings';
-import { autoDigestVaultCards, getFeedAiUsageForAt, summarizePttCommentsWithAi } from './feedDigest';
+import {
+  autoDigestVaultCards,
+  getFeedAiUsageForAt,
+  summarizeDcardCommentsWithAi,
+  summarizePttCommentsWithAi,
+} from './feedDigest';
 import { notifyVaultMembers } from './live';
 import { pushRecords } from './sync';
 import { isPublicWebUrl, type WebFetch } from './unfurl';
@@ -342,6 +355,18 @@ async function fetchFeedDocument(
   return { status: 'error', message: 'Too many redirects' };
 }
 
+function isDirectDcardHost(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === 'dcard.tw' || host.endsWith('.dcard.tw');
+  } catch {
+    return false;
+  }
+}
+
+const DIRECT_DCARD_ERROR =
+  'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Use a Dcard Browser Extension Push Bridge instead, or paste your self-hosted RSSHub Dcard URL.';
+
 function buildFeedCardPayload(
   item: ParsedFeedItem,
   opts: { platform: FeedPlatform; sourceTitle: string; now: number },
@@ -373,6 +398,11 @@ function buildFeedCardPayload(
     ...(item.pttPushLabel ? { pttPushLabel: item.pttPushLabel } : {}),
     ...(typeof item.pttPushScore === 'number' ? { pttPushScore: item.pttPushScore } : {}),
     ...(typeof item.pttCommentCount === 'number' ? { pttCommentCount: item.pttCommentCount } : {}),
+    ...(item.dcardForum ? { dcardForum: item.dcardForum } : {}),
+    ...(item.dcardForumName ? { dcardForumName: item.dcardForumName } : {}),
+    ...(typeof item.dcardLikeCount === 'number' ? { dcardLikeCount: item.dcardLikeCount } : {}),
+    ...(typeof item.dcardCommentCount === 'number' ? { dcardCommentCount: item.dcardCommentCount } : {}),
+    ...(item.dcardComments?.length ? { dcardComments: item.dcardComments } : {}),
     externalId: item.externalId,
   };
   const payload: Omit<NoteCard, 'id' | 'vaultId' | 'updatedAt' | 'deleted' | 'seq'> = {
@@ -556,7 +586,12 @@ async function ingestFeedItems(
                 author: p.feed.author ?? '',
                 pushLabel: p.feed.pttPushLabel ?? '',
                 pushScore: typeof p.feed.pttPushScore === 'number' ? p.feed.pttPushScore : null,
-                commentCount: typeof p.feed.pttCommentCount === 'number' ? p.feed.pttCommentCount : null,
+                commentCount:
+                  typeof p.feed.pttCommentCount === 'number'
+                    ? p.feed.pttCommentCount
+                    : typeof p.feed.dcardCommentCount === 'number'
+                      ? p.feed.dcardCommentCount
+                      : null,
                 publishedAt: typeof p.createdAt === 'number' ? p.createdAt : now,
               };
             } catch {
@@ -763,6 +798,181 @@ async function refreshExistingPttCardMetrics(
     }
     if (!changed) continue;
     const nextPayload = JSON.stringify({ ...obj, feed: nextFeed });
+    if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) continue;
+    toApply.push({ id: r.id, seq: r.seq, payload: nextPayload });
+  }
+
+  if (!toApply.length) return { updated: 0, cardIds: [] };
+
+  const stmts = [
+    db.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(toApply.length),
+    ...toApply.map((row, i) => {
+      const offset = toApply.length - 1 - i;
+      return db
+        .prepare(
+          `UPDATE cards
+           SET payload = ?, updated_at = MAX(updated_at + 1, ?), seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
+           WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+             AND EXISTS (SELECT 1 FROM vaults v WHERE v.id = cards.vault_id AND v.encryption IS NULL)
+           RETURNING id`,
+        )
+        .bind(row.payload, now + i, offset, row.id, vaultId, row.seq);
+    }),
+  ];
+  const results = await db.batch<{ id: string }>(stmts);
+  const updatedIds: string[] = [];
+  for (let i = 1; i < results.length; i++) {
+    const hit = results[i]?.results?.[0];
+    if (hit?.id) updatedIds.push(hit.id);
+  }
+  if (updatedIds.length > 0) {
+    await notifyVaultMembers(db, [vaultId], updatedIds).catch(() => undefined);
+  }
+  return { updated: updatedIds.length, cardIds: updatedIds };
+}
+
+interface DcardMetricUpdate {
+  externalId: string;
+  url?: string;
+  markdown?: string;
+  images?: string[];
+  dcardForum?: string;
+  dcardForumName?: string;
+  dcardLikeCount?: number;
+  dcardCommentCount?: number;
+  dcardComments?: DcardComment[];
+}
+
+function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly DcardComment[]): DcardComment[] {
+  const byFloor = new Map<number, DcardComment>();
+  for (const c of sanitizeDcardComments(prevRaw)) {
+    byFloor.set(c.floor, c);
+  }
+  for (const c of nextComments) {
+    const existing = byFloor.get(c.floor);
+    if (!existing) {
+      byFloor.set(c.floor, c);
+    } else {
+      byFloor.set(c.floor, {
+        ...existing,
+        ...c,
+        likeCount: Math.max(existing.likeCount ?? 0, c.likeCount ?? 0) || undefined,
+        isHost: existing.isHost || c.isHost ? true : undefined,
+      });
+    }
+  }
+  return [...byFloor.values()].sort((a, b) => a.floor - b.floor).slice(0, 25);
+}
+
+/**
+ * Refreshes ❤️ likes, 💬 comment counts, forum metadata, full article body/images (when upgrading from a forum-list excerpt),
+ * and merged B1/B2 comments in place on already-imported Dcard cards (only for non-encrypted Spaces, with
+ * optimistic `seq` locking and without touching user pins/tags/status).
+ */
+async function refreshExistingDcardCardMetrics(
+  db: Database,
+  vaultId: string,
+  updates: readonly DcardMetricUpdate[],
+  now: number,
+): Promise<{ updated: number; cardIds: string[] }> {
+  if (!updates.length) return { updated: 0, cardIds: [] };
+  const byExtId = new Map<string, DcardMetricUpdate>();
+  for (const u of updates) byExtId.set(u.externalId, u);
+  const extIds = [...byExtId.keys()];
+
+  const { results: rows } = await db
+    .prepare(
+      `SELECT sfi.external_id, c.id, c.seq, c.payload
+       FROM space_feed_items sfi
+       JOIN cards c ON c.id = sfi.card_id AND c.vault_id = sfi.vault_id
+       WHERE sfi.vault_id = ? AND c.deleted = 0
+         AND sfi.external_id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(vaultId, JSON.stringify(extIds))
+    .all<{ external_id: string; id: string; seq: number; payload: string }>();
+
+  const toApply: { id: string; seq: number; payload: string }[] = [];
+  for (const r of rows) {
+    const upd = byExtId.get(r.external_id);
+    if (!upd) continue;
+    let obj: Record<string, unknown> | null = null;
+    try {
+      obj = JSON.parse(r.payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    if (!obj || typeof obj !== 'object' || !obj.feed || typeof obj.feed !== 'object') continue;
+    const feedObj = obj.feed as Record<string, unknown>;
+    if (feedObj.platform !== 'dcard') continue;
+
+    let changed = false;
+    const nextObj: Record<string, unknown> = { ...obj };
+    const nextFeed: Record<string, unknown> = { ...feedObj };
+    if (upd.dcardForum && !feedObj.dcardForum) {
+      nextFeed.dcardForum = upd.dcardForum;
+      changed = true;
+    }
+    if (upd.dcardForumName && !feedObj.dcardForumName) {
+      nextFeed.dcardForumName = upd.dcardForumName;
+      changed = true;
+    }
+    // Upgrade bare /p/<id> URL to /f/<forum>/p/<id> once the forum becomes known.
+    if (upd.url) {
+      const prevParsed = typeof feedObj.url === 'string' ? parseDcardPostUrl(feedObj.url) : null;
+      const nextParsed = parseDcardPostUrl(upd.url);
+      if (nextParsed?.forum && (!prevParsed || !prevParsed.forum)) {
+        nextFeed.url = nextParsed.canonicalUrl;
+        changed = true;
+      }
+    }
+    // Upgrade forum-list excerpt to full article body when the article tab is opened (only if untouched excerpt).
+    const incomingMd = (upd.markdown ?? '').trim();
+    if (incomingMd) {
+      const prevPlain = plainText(obj.content as NoteCard['content']).trim();
+      const looksLikeExcerptUpgrade =
+        prevPlain.length === 0 ||
+        (incomingMd.length > prevPlain.length + 20 &&
+          (prevPlain.length <= 420 || incomingMd.startsWith(prevPlain.slice(0, Math.min(40, prevPlain.length)))));
+      if (looksLikeExcerptUpgrade) {
+        const safeBodyMd = incomingMd.replace(/\(attachment:/gi, '(attachment\\:');
+        nextObj.content = fromMarkdown(safeBodyMd);
+        changed = true;
+      }
+    }
+    if (upd.images && upd.images.length > 0) {
+      const prevImgs = Array.isArray(feedObj.images)
+        ? feedObj.images.filter((u): u is string => typeof u === 'string')
+        : [];
+      const mergedImgs = [...new Set([...prevImgs, ...upd.images])].slice(0, 6);
+      if (mergedImgs.length > prevImgs.length) {
+        nextFeed.images = mergedImgs;
+        changed = true;
+      }
+    }
+    if (typeof upd.dcardLikeCount === 'number' && feedObj.dcardLikeCount !== upd.dcardLikeCount) {
+      const prev = typeof feedObj.dcardLikeCount === 'number' ? feedObj.dcardLikeCount : -1;
+      if (upd.dcardLikeCount > prev) {
+        nextFeed.dcardLikeCount = upd.dcardLikeCount;
+        changed = true;
+      }
+    }
+    if (typeof upd.dcardCommentCount === 'number' && feedObj.dcardCommentCount !== upd.dcardCommentCount) {
+      const prev = typeof feedObj.dcardCommentCount === 'number' ? feedObj.dcardCommentCount : -1;
+      if (upd.dcardCommentCount > prev) {
+        nextFeed.dcardCommentCount = upd.dcardCommentCount;
+        changed = true;
+      }
+    }
+    if (upd.dcardComments && upd.dcardComments.length > 0) {
+      const prevComments = sanitizeDcardComments(feedObj.dcardComments);
+      const mergedComments = mergeDcardCommentsByFloor(prevComments, upd.dcardComments);
+      if (JSON.stringify(prevComments) !== JSON.stringify(mergedComments)) {
+        nextFeed.dcardComments = mergedComments;
+        changed = true;
+      }
+    }
+    if (!changed) continue;
+    const nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
     if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) continue;
     toApply.push({ id: r.id, seq: r.seq, payload: nextPayload });
   }
@@ -1066,6 +1276,28 @@ export async function syncSpaceFeed(
       .run();
     return {
       feed: { ...feed, paused: 1, last_polled_at: now, next_poll_at: nextPoll, last_error: msg, updated_at: now },
+      imported: 0,
+      skipped: 0,
+    };
+  }
+
+  if (isDirectDcardHost(feed.url)) {
+    const nextPoll = now + Math.max(feed.interval_minutes, 60) * 60_000;
+    await db
+      .prepare(
+        `UPDATE space_feeds SET paused = 1, last_polled_at = ?, next_poll_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
+      )
+      .bind(now, nextPoll, DIRECT_DCARD_ERROR.slice(0, MAX_ERROR_CHARS), now, feed.id)
+      .run();
+    return {
+      feed: {
+        ...feed,
+        paused: 1,
+        last_polled_at: now,
+        next_poll_at: nextPoll,
+        last_error: DIRECT_DCARD_ERROR.slice(0, MAX_ERROR_CHARS),
+        updated_at: now,
+      },
       imported: 0,
       skipped: 0,
     };
@@ -1558,10 +1790,37 @@ function normalizePushedItem(
   if (!title && !markdown && !images.length && !url) return null;
   const platform = isFeedPlatform(o.platform) ? o.platform : undefined;
   const parsedPttUrl = url ? parsePttArticleUrl(url) : null;
+  const parsedDcardUrl = url ? parseDcardPostUrl(url) : null;
+  const normalizedExternalId =
+    parsedDcardUrl ? canonicalDcardExternalId(parsedDcardUrl.postId) || externalId : externalId;
   const pttBoard =
     (typeof o.pttBoard === 'string' ? normalizePttBoardName(o.pttBoard) : null) ??
     parsedPttUrl?.board ??
     undefined;
+  const dcardForum =
+    (typeof o.dcardForum === 'string' ? normalizeDcardForumAlias(o.dcardForum) : null) ??
+    parsedDcardUrl?.forum ??
+    undefined;
+  const dcardForumName = dcardForum
+    ? dcardForumDisplayName(dcardForum, typeof o.dcardForumName === 'string' ? o.dcardForumName : undefined)
+    : typeof o.dcardForumName === 'string' && o.dcardForumName.trim()
+      ? o.dcardForumName.replace(/\s+/g, ' ').trim().slice(0, 40)
+      : undefined;
+  const dcardLikeCount =
+    typeof o.dcardLikeCount === 'number' && Number.isFinite(o.dcardLikeCount) && o.dcardLikeCount >= 0
+      ? Math.min(1_000_000, Math.round(o.dcardLikeCount))
+      : undefined;
+  const dcardComments = sanitizeDcardComments(o.dcardComments);
+  const rawDcardCommentCount =
+    typeof o.dcardCommentCount === 'number' && Number.isFinite(o.dcardCommentCount) && o.dcardCommentCount >= 0
+      ? Math.min(100_000, Math.round(o.dcardCommentCount))
+      : undefined;
+  const dcardCommentCount =
+    rawDcardCommentCount !== undefined
+      ? Math.max(rawDcardCommentCount, dcardComments.length)
+      : dcardComments.length > 0
+        ? dcardComments.length
+        : undefined;
 
   const explicitPushLabel =
     typeof o.pttPushLabel === 'string' && o.pttPushLabel.trim() ? o.pttPushLabel.trim().slice(0, 12) : undefined;
@@ -1645,10 +1904,10 @@ function normalizePushedItem(
 
   return {
     item: {
-      externalId,
+      externalId: normalizedExternalId,
       title,
       markdown,
-      url: parsedPttUrl?.canonicalUrl ?? url,
+      url: parsedDcardUrl?.canonicalUrl ?? parsedPttUrl?.canonicalUrl ?? url,
       author,
       publishedAt,
       images,
@@ -1656,6 +1915,11 @@ function normalizePushedItem(
       ...(pttPushLabel ? { pttPushLabel } : {}),
       ...(pttPushScore !== undefined ? { pttPushScore } : {}),
       ...(pttCommentCount !== undefined ? { pttCommentCount } : {}),
+      ...(dcardForum ? { dcardForum } : {}),
+      ...(dcardForumName ? { dcardForumName } : {}),
+      ...(dcardLikeCount !== undefined ? { dcardLikeCount } : {}),
+      ...(dcardCommentCount !== undefined ? { dcardCommentCount } : {}),
+      ...(dcardComments.length ? { dcardComments } : {}),
     },
     platform,
     ...(pttSnapshot ? { pttSnapshot } : {}),
@@ -1769,6 +2033,39 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
           }))
         : { updated: 0, cardIds: [] as string[] };
 
+    const dcardMetricUpdates: DcardMetricUpdate[] = normalized
+      .filter(
+        (n) =>
+          existingSet.has(n.item.externalId) &&
+          (n.platform === 'dcard' || feed.platform === 'dcard') &&
+          !rejectedSet.has(n.item.externalId) &&
+          (n.item.dcardLikeCount !== undefined ||
+            n.item.dcardCommentCount !== undefined ||
+            (n.item.dcardComments && n.item.dcardComments.length > 0) ||
+            !!n.item.dcardForum ||
+            !!n.item.markdown ||
+            n.item.images.length > 0),
+      )
+      .map((n) => ({
+        externalId: n.item.externalId,
+        url: n.item.url,
+        markdown: n.item.markdown,
+        images: n.item.images,
+        dcardForum: n.item.dcardForum,
+        dcardForumName: n.item.dcardForumName,
+        dcardLikeCount: n.item.dcardLikeCount,
+        dcardCommentCount: n.item.dcardCommentCount,
+        dcardComments: n.item.dcardComments,
+      }));
+    const dcardRefreshed =
+      dcardMetricUpdates.length > 0
+        ? await refreshExistingDcardCardMetrics(c.env.DB, feed.vault_id, dcardMetricUpdates, at).catch(() => ({
+            updated: 0,
+            cardIds: [] as string[],
+          }))
+        : { updated: 0, cardIds: [] as string[] };
+    const totalRefreshed = refreshed.updated + dcardRefreshed.updated;
+
     await c.env.DB.prepare(
       `UPDATE space_feeds
        SET last_polled_at = ?, last_error = ?, error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
@@ -1796,8 +2093,8 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
 
     return c.json({
       imported: result.imported,
-      updated: refreshed.updated,
-      skipped: Math.max(0, result.skipped - refreshed.updated) + result.rejected + (body.items.length - normalized.length),
+      updated: totalRefreshed,
+      skipped: Math.max(0, result.skipped - totalRefreshed) + result.rejected + (body.items.length - normalized.length),
       rejected: result.rejected,
       rejectedExternalIds: result.rejectedExternalIds,
       cardIds: result.cardIds,
@@ -2058,6 +2355,77 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     return c.json<PttCommentsSummaryResponse>(summary.data);
   });
 
+  app.post('/feeds/dcard/comments/summarize', async (c) => {
+    const userId = c.get('user').id;
+    const body = await c.req.json<{ cardId?: unknown; lang?: unknown }>().catch(() => null);
+    if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
+
+    const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
+    const lang = typeof body.lang === 'string' ? body.lang.trim() : undefined;
+    if (!cardId || cardId.length > 128) {
+      return c.json({ error: 'Missing or invalid cardId' }, 400);
+    }
+
+    const row = await c.env.DB.prepare(
+      `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate
+       FROM cards c
+       JOIN vaults v ON v.id = c.vault_id
+       JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
+       WHERE c.id = ? AND c.deleted = 0`,
+    )
+      .bind(userId, cardId)
+      .first<{ id: string; vault_id: string; payload: string; encryption: string | null; cloud_translate: number }>();
+    if (!row) return c.json({ error: 'Card not found' }, 404);
+    if (row.encryption) return c.json({ error: 'Dcard comments are not available for encrypted spaces' }, 409);
+    if (row.cloud_translate !== 1) {
+      return c.json({ error: 'Enable cloud AI for this space to summarize Dcard comments' }, 403);
+    }
+    if (!c.env.AI) return c.json({ error: 'Cloud AI is not configured on this server' }, 501);
+
+    let payload: { title?: unknown; feed?: CardFeedSource } | null = null;
+    try {
+      payload = JSON.parse(row.payload) as { title?: unknown; feed?: CardFeedSource };
+    } catch {
+      return c.json({ error: 'Could not read card metadata' }, 400);
+    }
+    const feed = payload?.feed;
+    if (!feed || feed.platform !== 'dcard') {
+      return c.json({ error: 'This entry is not a Dcard post' }, 400);
+    }
+    const comments = sanitizeDcardComments(feed.dcardComments);
+    const at = now();
+    const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
+    if (comments.length === 0) {
+      return c.json<PttCommentsSummaryResponse>({
+        summary: '目前還沒有已同步的留言可供整理，請用瀏覽器開啟此篇 Dcard 文章以同步 B1/B2 留言。',
+        highlights: [],
+        contrarian: '',
+        commentCount: 0,
+        usage: currentUsage,
+      });
+    }
+    if (currentUsage.remaining <= 0) {
+      return c.json(
+        { error: `Daily AI digest limit reached (${currentUsage.limit}/day)`, usage: currentUsage },
+        429,
+      );
+    }
+
+    const summary = await summarizeDcardCommentsWithAi(c.env.DB, c.env.AI, userId, {
+      forum: dcardForumDisplayName(feed.dcardForum, feed.dcardForumName) || 'Dcard',
+      title: typeof payload?.title === 'string' ? payload.title : '',
+      likeCount: typeof feed.dcardLikeCount === 'number' ? feed.dcardLikeCount : 0,
+      commentCount: typeof feed.dcardCommentCount === 'number' ? feed.dcardCommentCount : comments.length,
+      comments,
+      lang,
+      at,
+    });
+    if (!summary.ok) {
+      return c.json({ error: summary.error, ...(summary.usage ? { usage: summary.usage } : {}) }, summary.status);
+    }
+    return c.json<PttCommentsSummaryResponse>(summary.data);
+  });
+
   app.get('/vaults/:vaultId/feeds', async (c) => {
     const vaultId = c.req.param('vaultId');
     const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, c.get('user').id);
@@ -2177,6 +2545,9 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
 
     if (!isPublicWebUrl(url)) {
       return c.json({ error: 'Enter a valid public http(s) feed URL' }, 400);
+    }
+    if (isDirectDcardHost(url)) {
+      return c.json({ error: DIRECT_DCARD_ERROR }, 400);
     }
 
     if (pttConfig) {

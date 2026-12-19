@@ -1,4 +1,5 @@
 import { plainText } from '../src/domain/content';
+import { dcardForumDisplayName, parseDcardPostUrl } from '../src/domain/dcardParser';
 import {
   computeRawEngagement,
   feedSourceKey,
@@ -82,6 +83,9 @@ function isTrustedPublicRecord(platform: string, url: string): boolean {
   if (platform === 'ptt') {
     return parsePttArticleUrl(url) !== null;
   }
+  if (platform === 'dcard') {
+    return parseDcardPostUrl(url) !== null;
+  }
   return true;
 }
 
@@ -118,7 +122,12 @@ export async function upsertPublicFeedMetadata(
 
   const stmts = [...deduped.values()].slice(0, 40).map((r) => {
     const pttParsed = r.platform === 'ptt' ? parsePttArticleUrl(r.url) : null;
-    const safeSourceKey = pttParsed ? `ptt:${pttParsed.board.toLowerCase()}` : r.sourceKey.slice(0, 64);
+    const dcardParsed = r.platform === 'dcard' ? parseDcardPostUrl(r.url) : null;
+    const safeSourceKey = pttParsed
+      ? `ptt:${pttParsed.board.toLowerCase()}`
+      : dcardParsed?.forum
+        ? `dcard:${dcardParsed.forum.toLowerCase()}`
+        : r.sourceKey.slice(0, 64);
     return db
       .prepare(
         `INSERT INTO feed_url_embeddings
@@ -219,7 +228,11 @@ async function filterEligiblePublicRssCardIds(db: Database, cardIds: readonly st
 
 function embeddingTextForCard(card: NoteCard | TodoCard): string {
   const body = plainText(card.content).replace(/\s+/g, ' ').trim().slice(0, 650);
-  const board = card.feed?.pttBoard ? `PTT ${card.feed.pttBoard}` : card.feed?.source ?? '';
+  const board = card.feed?.pttBoard
+    ? `PTT ${card.feed.pttBoard}`
+    : card.feed?.platform === 'dcard'
+      ? `Dcard ${dcardForumDisplayName(card.feed.dcardForum, card.feed.dcardForumName) || ''}`.trim()
+      : (card.feed?.source ?? '');
   return [board, card.title.trim(), body].filter(Boolean).join('\n').slice(0, 900);
 }
 
@@ -291,8 +304,19 @@ export async function ensureFeedEmbeddings(
     const feed = item.card.feed;
     const platform = (feed?.platform ?? 'web').slice(0, 24);
     const pttParsed = platform === 'ptt' ? parsePttArticleUrl(item.url) : null;
-    const safeSourceKey = pttParsed ? `ptt:${pttParsed.board.toLowerCase()}` : feedSourceKey(feed).slice(0, 64);
+    const dcardParsed = platform === 'dcard' ? parseDcardPostUrl(item.url) : null;
+    const safeSourceKey = pttParsed
+      ? `ptt:${pttParsed.board.toLowerCase()}`
+      : dcardParsed?.forum
+        ? `dcard:${dcardParsed.forum.toLowerCase()}`
+        : feedSourceKey(feed).slice(0, 64);
     const eng = computeRawEngagement(feed);
+    const rawCommentCount =
+      typeof feed?.pttCommentCount === 'number' && Number.isFinite(feed.pttCommentCount)
+        ? feed.pttCommentCount
+        : typeof feed?.dcardCommentCount === 'number' && Number.isFinite(feed.dcardCommentCount)
+          ? feed.dcardCommentCount
+          : null;
     // On conflict, NEVER overwrite already-ingested public title/author/push metadata with a user's card text — only fill embedding/source_hash!
     stmts.push(
       db
@@ -314,9 +338,7 @@ export async function ensureFeedEmbeddings(
           (feed?.author ?? '').trim().slice(0, 80),
           (feed?.pttPushLabel ?? '').trim().slice(0, 12),
           clampPushScore(typeof feed?.pttPushScore === 'number' ? feed.pttPushScore : eng),
-          typeof feed?.pttCommentCount === 'number' && Number.isFinite(feed.pttCommentCount)
-            ? Math.max(0, Math.min(50_000, Math.round(feed.pttCommentCount)))
-            : null,
+          rawCommentCount !== null ? Math.max(0, Math.min(50_000, Math.round(rawCommentCount))) : null,
           Number.isFinite(item.card.createdAt) ? Math.floor(item.card.createdAt) : now,
           item.textHash,
           b64,

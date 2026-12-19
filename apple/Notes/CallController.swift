@@ -240,6 +240,7 @@ final class CallController {
             CallKitBridge.Callbacks(
                 onAnswer: { [weak self, weak model] callId, hasVideo in
                     guard let self, let model else { return }
+                    guard self.currentCall?.id != callId else { return }
                     guard let call = self.activeCalls.first(where: { $0.id == callId }) else {
                         self.callKit.endCallFailed(callId: callId)
                         return

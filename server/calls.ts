@@ -1536,7 +1536,11 @@ export function callPublicRoutes(
     if (!Number.isSafeInteger(afterParam) || afterParam < 0) return c.json({ error: 'Invalid cursor' }, 400);
     const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, SSE_MAX_TIMEOUT_MS) : SSE_DEFAULT_TIMEOUT_MS;
 
-    const resolved = await getCallIdForGuestToken(c.env.DB, token, peerId, { allowEnded: true, allowWaiting: true });
+    const resolved = await getCallIdForGuestToken(c.env.DB, token, peerId, {
+      allowEnded: true,
+      allowWaiting: true,
+      allowLeft: true,
+    });
     if (resolved === 'not_found') return c.json({ error: 'Call not found' }, 404);
     if (resolved === 'not_guest') return c.json({ error: 'Not a guest in this call' }, 403);
 
@@ -1880,19 +1884,20 @@ export function callRoutes(
              RETURNING id`,
           )
           .bind(callId, vaultId, kind, mode, roomName, user.id, initialState, at, answeredAt, inviteToken, locked, waitingRoom, vaultId);
-    const created = await insertCall.first<{ id: string }>();
+    const insertCreator = c.env.DB
+      .prepare(
+        `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen)
+         SELECT ?, ?, ?, ?, ?, 0, 'joined', ?, 0, ?, 0, ?, ?
+         WHERE EXISTS (SELECT 1 FROM calls WHERE id = ?)`,
+      )
+      .bind(callId, user.id, peerId, identity.displayName, identity.displayPicture, muted, kind === 'video' ? 1 : 0, at, at, callId);
+    const [insertRes] = await c.env.DB.batch<{ id: string }>([insertCall, insertCreator]);
+    const created = insertRes.results[0];
     if (!created) {
       const raced = await findExisting();
       if (raced) return joinExisting(raced);
       return c.json({ error: `Up to ${MAX_DROP_IN_ROOMS_PER_VAULT} voice rooms can be active in a space` }, 400);
     }
-    await c.env.DB
-      .prepare(
-        `INSERT INTO call_participants (call_id, user_id, peer_id, user_name, user_picture, is_guest, state, muted, deafened, video, screen, joined_at, last_seen)
-         VALUES (?, ?, ?, ?, ?, 0, 'joined', ?, 0, ?, 0, ?, ?)`,
-      )
-      .bind(callId, user.id, peerId, identity.displayName, identity.displayPicture, muted, kind === 'video' ? 1 : 0, at, at)
-      .run();
     if (members.length > 1) await wakeUsers(c.env.DB, members);
     const session = (await getCallSession(c.env.DB, callId))!;
 
@@ -2348,19 +2353,23 @@ export function callRoutes(
     }
 
     const leftRow = await c.env.DB
-      .prepare(`UPDATE call_participants SET state = 'left', last_seen = ? WHERE call_id = ? AND peer_id = ? AND user_id = ? RETURNING peer_id`)
+      .prepare(
+        `UPDATE call_participants SET state = 'left', last_seen = ?
+         WHERE call_id = ? AND peer_id = ? AND user_id = ? AND state = 'joined'
+         RETURNING peer_id`,
+      )
       .bind(at, callId, peerId, user.id)
       .first<{ peer_id: string }>();
     if (!leftRow) return c.json({ call: await maskCallSession(c.env.DB, current, user.id) });
-    await c.env.DB
-      .prepare(
-        `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
-         VALUES (?, ?, ?, NULL, 'bye', '{}', ?)`,
-      )
-      .bind(callId, peerId, user.id, at)
-      .run();
 
     if (current.state !== 'ended') {
+      await c.env.DB
+        .prepare(
+          `INSERT INTO call_signals (call_id, from_peer, from_user, to_peer, kind, payload, created_at)
+           VALUES (?, ?, ?, NULL, 'bye', '{}', ?)`,
+        )
+        .bind(callId, peerId, user.id, at)
+        .run();
       const remaining = await c.env.DB
         .prepare(
           `SELECT COUNT(*) AS peers,
@@ -2522,10 +2531,10 @@ export function callRoutes(
     if (!initial || !(await userHasVaultAccess(c.env.DB, user.id, initial.vaultId))) {
       return c.json({ error: 'Call not found' }, 404);
     }
-    const isJoinedPeer = initial.participants.some(
-      (p) => p.peerId === peerId && p.userId === user.id && !p.isGuest && p.state === 'joined',
+    const isMemberPeer = initial.participants.some(
+      (p) => p.peerId === peerId && p.userId === user.id && !p.isGuest && (p.state === 'joined' || p.state === 'left'),
     );
-    if (!isJoinedPeer) {
+    if (!isMemberPeer) {
       return c.json({ error: 'Not joined in this call' }, 403);
     }
 

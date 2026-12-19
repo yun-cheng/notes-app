@@ -183,9 +183,11 @@ extension CallKitBridge: CXProviderDelegate {
         let uuid = action.callUUID
         Task { @MainActor [weak self] in
             if let self, let callId = self.callIdByUUID[uuid] {
-                self.answeredUUIDs.insert(uuid)
-                let hasVideo = self.videoByUUID[uuid] ?? false
-                self.callbacks?.onAnswer(callId, hasVideo)
+                // Skip duplicate onAnswer when answerIncomingCall(callId:) already triggered an in-app answer.
+                if self.answeredUUIDs.insert(uuid).inserted {
+                    let hasVideo = self.videoByUUID[uuid] ?? false
+                    self.callbacks?.onAnswer(callId, hasVideo)
+                }
             }
         }
         action.fulfill()

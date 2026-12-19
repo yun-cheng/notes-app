@@ -70,12 +70,26 @@ final class CallsIntegrationTests: XCTestCase {
     }
 
     func testLockedVaultBlocksCallStartAndGreenRoom() async throws {
-        let vault = try XCTUnwrap(model.quickNotesVault ?? model.vaults.first)
-        model.calls.setAppActive(true, model: model)
-        model.lockedVaults.insert(vault.id)
-        defer { model.lockedVaults.remove(vault.id) }
+        let account = server.snapshot().account
+        let lockedVault = FakeNotesHttpServer.makeVault(
+            id: "v-call-locked-\(account.id)",
+            name: "Private Vault",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("1111"),
+            hidden: false,
+            members: 2
+        )
+        server.withState { $0.vaults.append(lockedVault) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            self.model.vault(lockedVault.id) != nil
+        }
+        let vault = try XCTUnwrap(model.vault(lockedVault.id))
+        XCTAssertTrue(model.lockedVaults.contains(vault.id))
 
-        model.calls.openGreenRoom(.start(vault: vault, initialKind: .voice))
+        model.calls.setAppActive(true, model: model)
+        model.calls.openGreenRoom(.start(vault: vault, kind: .voice))
         XCTAssertNil(model.calls.greenRoom)
 
         await model.calls.startCall(in: vault, kind: .voice, model: model)

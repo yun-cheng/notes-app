@@ -642,7 +642,7 @@ export default function CallOverlay() {
           : 'Join call';
     return (
       <div className="call-greenroom-backdrop" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="call-greenroom-modal">
+        <div className="call-greenroom-modal" style={{ colorScheme: 'dark' }}>
           <header className="call-greenroom-modal__head">
             <div>
               <h2 className="call-greenroom-modal__title">{title}</h2>
@@ -955,6 +955,7 @@ export default function CallOverlay() {
       {remoteAudioElements}
       <div
         className={`call-overlay${docked ? ' call-overlay--docked' : ''}`}
+        style={{ colorScheme: 'dark' }}
         role="dialog"
         aria-modal={!docked}
         aria-label={currentCall.dropIn ? `Voice room ${visibleRoomName} in ${activeVaultName}` : `Call in ${activeVaultName}`}

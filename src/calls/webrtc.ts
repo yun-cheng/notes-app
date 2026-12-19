@@ -360,6 +360,7 @@ export class CallEngine {
       this.speakUntilMs.delete('local');
       this.speakingPeers.delete('local');
       this.notice = 'Microphone disconnected.';
+      this.teardownScreenAudioMix(false);
       this.rebuildLocalStream();
       void this.replaceAudioTrack(this.screenAudioTrack && this.screenAudioTrack.readyState === 'live' ? this.screenAudioTrack : null);
       this.emit();

@@ -89,6 +89,13 @@ sealed interface CallGreenRoomTarget {
     ) : CallGreenRoomTarget
 }
 
+private data class LifecycleWatch(
+    val live: Boolean,
+    val locked: Set<String>,
+    val phase: AppModel.Phase,
+    val incomingId: String?,
+)
+
 /**
  * Coordinates voice, video, and group calls across shared spaces, Telegram invite-to-call chats,
  * and public `/call/:token` guest links — mirroring Web's `CallContext.tsx` and `guestCall.tsx`.
@@ -245,7 +252,9 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
         lifecycleObserverJob?.cancel()
         lifecycleObserverJob = model.scope.launch {
-            snapshotFlow { Triple(model.isLiveActive, model.lockedVaults, model.phase) }.collect { (live, lockedSet, _) ->
+            snapshotFlow {
+                LifecycleWatch(model.isLiveActive, model.lockedVaults, model.phase, incomingCall?.id)
+            }.collect { (live, lockedSet, _, incomingId) ->
                 // Dismiss Green Room immediately if its target space was locked (e.g. on app background lockAll).
                 greenRoom?.let { target ->
                     val vid = when (target) {
@@ -256,8 +265,9 @@ class CallController(private val model: AppModel, private val context: Context) 
                 }
                 updateRingtone()
                 syncCallService()
-                // When backgrounded while an incoming call is ringing, poll briefly so remote cancel clears the system notification.
-                if (!live && incomingCall != null && bgRingPollJob?.isActive != true) {
+                // When backgrounded while an incoming call is ringing (including calls arriving via push while backgrounded),
+                // poll briefly so remote cancel clears the system notification.
+                if (!live && incomingId != null && bgRingPollJob?.isActive != true) {
                     bgRingPollJob = model.scope.launch {
                         repeat(20) {
                             delay(3_000L)
@@ -265,7 +275,7 @@ class CallController(private val model: AppModel, private val context: Context) 
                             refreshActive()
                         }
                     }
-                } else if (live || incomingCall == null) {
+                } else if (live || incomingId == null) {
                     bgRingPollJob?.cancel()
                     bgRingPollJob = null
                 }

@@ -1151,4 +1151,71 @@ describe('calls signaling & lifecycle API', () => {
       .run();
     expect((await send(ann.cookie, 'POST', `/api/calls/${openCall.call.id}/invite`)).status).toBe(403);
   });
+
+  it('allows member and guest SSE reconnect after call end or kick without leaking room signals and keeps /leave idempotent', async () => {
+    const { ann, ben, send, call, json } = await people();
+    const shared = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Team Room' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'editor' });
+
+    const started = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', '/api/calls', { vault_id: shared.id, kind: 'voice', peer_id: 'p-ann-sse', invite: true }),
+    );
+    const callId = started.call.id;
+    const token = started.call.inviteToken!;
+
+    // Ben and guest Gus join.
+    expect((await send(ben.cookie, 'POST', `/api/calls/${callId}/join`, { peer_id: 'p-ben-sse' })).status).toBe(200);
+    expect(
+      (
+        await call(`/api/public/calls/${token}/join`, {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Gus', peer_id: 'p-gus-sse' }),
+        })
+      ).status,
+    ).toBe(200);
+
+    // Ann kicks Gus, then sends a private room caption signal afterwards.
+    expect(
+      (
+        await send(ann.cookie, 'POST', `/api/calls/${callId}/kick`, {
+          peer_id: 'p-gus-sse',
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await send(ann.cookie, 'POST', `/api/calls/${callId}/signal`, {
+          from_peer: 'p-ann-sse',
+          kind: 'caption',
+          payload: { text: 'post-kick secret', final: true },
+        })
+      ).status,
+    ).toBe(201);
+
+    // Kicked guest reconnecting to SSE receives 200 with terminal state (and own kick control), never room captions, and closes immediately.
+    const gusSse = await call(`/api/public/calls/${token}/events?peer=p-gus-sse&after=0&timeout=2000`);
+    expect(gusSse.status).toBe(200);
+    const gusBody = await readStreamText(gusSse);
+    expect(gusBody).toContain('event: state');
+    expect(gusBody).toContain('"state":"left"');
+    expect(gusBody).not.toContain('post-kick secret');
+    expect(gusBody).not.toContain('"peerId":"p-ben-sse"');
+
+    // Ann ends the call by leaving; duplicate /leave is idempotent (no duplicate bye signal).
+    expect((await send(ben.cookie, 'POST', `/api/calls/${callId}/leave`, { peer_id: 'p-ben-sse' })).status).toBe(200);
+    expect((await send(ben.cookie, 'POST', `/api/calls/${callId}/leave`, { peer_id: 'p-ben-sse' })).status).toBe(200);
+    expect((await send(ann.cookie, 'POST', `/api/calls/${callId}/leave`, { peer_id: 'p-ann-sse' })).status).toBe(200);
+
+    // Member reconnecting to SSE after call ended receives 200 with ended state and closes cleanly (no 403 retry loop).
+    const benSse = await call(`/api/calls/${callId}/events?peer=p-ben-sse&after=0&timeout=2000`, {}, ben.cookie);
+    expect(benSse.status).toBe(200);
+    const benBody = await readStreamText(benSse);
+    expect(benBody).toContain('event: state');
+    expect(benBody).toContain('"state":"ended"');
+    expect(benBody).not.toContain('post-kick secret');
+
+    // Unrelated peerId that was never in the call still receives 403.
+    const fakeBenSse = await call(`/api/calls/${callId}/events?peer=p-never-joined&after=0&timeout=2000`, {}, ben.cookie);
+    expect(fakeBenSse.status).toBe(403);
+  });
 });

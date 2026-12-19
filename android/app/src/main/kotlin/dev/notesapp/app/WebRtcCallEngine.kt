@@ -1394,13 +1394,13 @@ class WebRtcCallEngine(
                         }
                     }
                 } else if (state == PeerConnection.IceConnectionState.FAILED) {
-                    scope.launch(Dispatchers.Default) { restartPeerIce(slot) }
+                    scope.launch(rtcDispatcher) { restartPeerIce(slot) }
                 } else if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
                     // Grace period lets transient Wi-Fi/cellular blips self-heal before forcing ICE restart.
                     val graceMs = if (slot.polite) 3_200L else 2_500L
-                    slot.disconnectJob = scope.launch(Dispatchers.Default) {
+                    slot.disconnectJob = scope.launch(rtcDispatcher) {
                         delay(graceMs)
-                        if (!destroyed && peers[remotePeerId] === slot && slot.connState == "disconnected") {
+                        if (!destroyed && !slot.disposed && peers[remotePeerId] === slot && slot.connState == "disconnected") {
                             restartPeerIce(slot)
                         }
                     }
@@ -1483,10 +1483,13 @@ class WebRtcCallEngine(
             }
 
             override fun onRenegotiationNeeded() {
-                if (destroyed) return
-                // Only the impolite peer initiates the very first offer so startup doesn't collide.
-                if (slot.polite && slot.pc.localDescription == null && slot.pc.remoteDescription == null) return
-                scope.launch(Dispatchers.Default) { negotiateOffer(slot) }
+                if (destroyed || slot.disposed) return
+                scope.launch(rtcDispatcher) {
+                    if (destroyed || slot.disposed || peers[remotePeerId] !== slot) return@launch
+                    // Only the impolite peer initiates the very first offer so startup doesn't collide.
+                    if (slot.polite && slot.pc.localDescription == null && slot.pc.remoteDescription == null) return@launch
+                    negotiateOffer(slot)
+                }
             }
         }
 
@@ -1653,6 +1656,7 @@ class WebRtcCallEngine(
         }
 
     private fun updateSafetyEmojis() {
+        if (destroyed) return
         if (peers.size != 1) {
             if (safetyEmojis != null) {
                 safetyEmojis = null
@@ -1662,45 +1666,64 @@ class WebRtcCallEngine(
             return
         }
         val slot = peers.values.firstOrNull() ?: return
-        val localFp = Calls.extractSdpFingerprint(slot.pc.localDescription?.description)
-        val remoteFp = Calls.extractSdpFingerprint(slot.pc.remoteDescription?.description)
-        if (localFp == null || remoteFp == null) return
-        val key = "$localFp|$remoteFp"
-        if (key == safetyKey) return
-        safetyKey = key
-        safetyEmojis = Calls.deriveCallSafetyEmojis(localFp, remoteFp)
-        emit()
+        scope.launch(rtcDispatcher) {
+            if (destroyed || slot.disposed || peers.size != 1 || peers[slot.peerId] !== slot) return@launch
+            val localFp = runCatching { Calls.extractSdpFingerprint(slot.pc.localDescription?.description) }.getOrNull()
+            val remoteFp = runCatching { Calls.extractSdpFingerprint(slot.pc.remoteDescription?.description) }.getOrNull()
+            if (localFp == null || remoteFp == null) return@launch
+            val key = "$localFp|$remoteFp"
+            if (key == safetyKey) return@launch
+            safetyKey = key
+            safetyEmojis = Calls.deriveCallSafetyEmojis(localFp, remoteFp)
+            emit()
+        }
     }
 
     fun setMuted(next: Boolean): Boolean {
+        if (destroyed) return true
         if (!next && micTrack == null && hasPermission(Manifest.permission.RECORD_AUDIO)) {
-            val f = factory
-            if (f != null) {
-                runCatching {
-                    val src = f.createAudioSource(MediaConstraints())
-                    val track = f.createAudioTrack("notes-audio-$myPeerId", src).apply { setEnabled(!audioInterrupted) }
-                    audioSource = src
-                    micTrack = track
-                    if (notice?.contains("Microphone", ignoreCase = true) == true) notice = null
-                    for (slot in peers.values) {
-                        val existing = slot.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
-                        if (existing != null) {
-                            existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
-                            existing.sender.setTrack(track, false)
-                            slot.audioSender = existing.sender
-                            if (slot.pc.signalingState() == PeerConnection.SignalingState.STABLE) {
-                                scope.launch(Dispatchers.Default) { negotiateOffer(slot) }
+            muted = false
+            scope.launch(rtcDispatcher) {
+                if (destroyed) return@launch
+                val f = factory ?: return@launch
+                if (micTrack == null) {
+                    runCatching {
+                        val src = f.createAudioSource(MediaConstraints())
+                        val track = f.createAudioTrack("notes-audio-$myPeerId", src).apply { setEnabled(!muted && !audioInterrupted) }
+                        audioSource = src
+                        micTrack = track
+                        if (notice?.contains("Microphone", ignoreCase = true) == true) notice = null
+                        for (slot in peers.values.toList()) {
+                            if (slot.disposed) continue
+                            val existing = slot.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                            if (existing != null) {
+                                existing.direction = RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+                                existing.sender.setTrack(track, false)
+                                slot.audioSender = existing.sender
+                                if (slot.pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+                                    negotiateOffer(slot)
+                                }
+                            } else {
+                                slot.audioSender = runCatching { slot.pc.addTrack(track, listOf("notes-local")) }.getOrNull()
                             }
-                        } else {
-                            slot.audioSender = runCatching { slot.pc.addTrack(track, listOf("notes-local")) }.getOrNull()
                         }
                     }
                 }
+                val mic = micTrack
+                if (mic != null) {
+                    mic.setEnabled(!muted && !audioInterrupted)
+                    if (!muted && peers.isEmpty()) startSoloMicMonitor()
+                } else {
+                    muted = true
+                }
+                emit()
             }
+            emit()
+            return muted
         }
         val mic = micTrack
         if (mic != null) {
-            mic.setEnabled(!next && !audioInterrupted)
+            runCatching { mic.setEnabled(!next && !audioInterrupted) }
             muted = next
         } else {
             muted = true
@@ -2137,35 +2160,37 @@ class WebRtcCallEngine(
         runCatching { micTrack?.setEnabled(false) }
         runCatching { cameraTrack?.setEnabled(false) }
         runCatching { screenTrack?.setEnabled(false) }
-        rtcExecutor.execute {
-            runCatching { Thread.sleep(60L) }
-            for (id in peers.keys.toList()) removePeer(id)
-            stopScreenShare()
-            synchronized(cameraLock) {
-                cameraGen++
-                cameraCapturing = false
-                runCatching { cameraCapturer?.stopCapture() }
-                runCatching { cameraCapturer?.dispose() }
-                cameraCapturer = null
-                runCatching { cameraTrack?.dispose() }
-                cameraTrack = null
-                runCatching { videoSource?.dispose() }
-                videoSource = null
-                runCatching { surfaceHelper?.dispose() }
-                surfaceHelper = null
+        runCatching {
+            rtcExecutor.execute {
+                runCatching { Thread.sleep(60L) }
+                for (id in peers.keys.toList()) removePeer(id)
+                stopScreenShare()
+                synchronized(cameraLock) {
+                    cameraGen++
+                    cameraCapturing = false
+                    runCatching { cameraCapturer?.stopCapture() }
+                    runCatching { cameraCapturer?.dispose() }
+                    cameraCapturer = null
+                    runCatching { cameraTrack?.dispose() }
+                    cameraTrack = null
+                    runCatching { videoSource?.dispose() }
+                    videoSource = null
+                    runCatching { surfaceHelper?.dispose() }
+                    surfaceHelper = null
+                }
+                runCatching { micTrack?.dispose() }
+                micTrack = null
+                runCatching { audioSource?.dispose() }
+                audioSource = null
+                runCatching { factory?.dispose() }
+                factory = null
+                runCatching { audioDeviceModule?.release() }
+                audioDeviceModule = null
+                runCatching { eglBase?.release() }
+                eglBase = null
+                eglContext = null
+                runCatching { rtcDispatcher.close() }
             }
-            runCatching { micTrack?.dispose() }
-            micTrack = null
-            runCatching { audioSource?.dispose() }
-            audioSource = null
-            runCatching { factory?.dispose() }
-            factory = null
-            runCatching { audioDeviceModule?.release() }
-            audioDeviceModule = null
-            runCatching { eglBase?.release() }
-            eglBase = null
-            eglContext = null
-            runCatching { rtcDispatcher.close() }
         }
     }
 }

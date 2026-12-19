@@ -535,7 +535,10 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
   const blockedPage = await blockedCtx.newPage();
   const hostGuard = watchPageErrors(hostPage);
   const guestGuard = watchPageErrors(guestPage);
-  const blockedGuard = watchPageErrors(blockedPage);
+  const blockedGuard = watchPageErrors(blockedPage, {
+    allowHttp: (url, status) => status === 404 && url.includes('/api/public/calls/'),
+    allowConsole: (text) => text.includes('status of 404 (Not Found)'),
+  });
 
   let since = 0;
   let personalVaultId = '';
@@ -608,7 +611,10 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
     await expect(blockedPage.locator('.guest-call__join')).toBeDisabled();
 
     // 6. Host revokes the invite link -> already-joined guest stays live in the call, while a new visit gets 404/unavailable.
-    await hostPage.locator('[aria-label="Host controls"]').click();
+    // Note: checking "Lock room" keeps the Host Controls popover open; only open it if it isn't already visible.
+    if (!(await hostPage.locator('.call-popover--host').isVisible())) {
+      await hostPage.locator('[aria-label="Host controls"]').click();
+    }
     await hostPage.locator('.call-popover--host').getByRole('button', { name: 'Revoke invite link' }).click();
     await expect(hostPage.locator('.call-overlay')).toContainText('2 in call');
     await expect(guestPage.locator('.call-overlay')).toBeVisible();

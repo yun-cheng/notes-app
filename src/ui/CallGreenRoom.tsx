@@ -270,7 +270,7 @@ export function CallGreenRoomPreview({
   const micBars = [0.55, 1, 0.8, 0.45].map((scale) => Math.round(4 + Math.min(1, micLevel) * scale * 12));
 
   return (
-    <form className="call-greenroom" onSubmit={handleSubmit}>
+    <form className="call-greenroom" style={{ colorScheme: 'dark' }} onSubmit={handleSubmit}>
       <div className={`call-greenroom__stage${hasLiveVideo ? ' has-video' : ''}`}>
         <video
           ref={videoRef}

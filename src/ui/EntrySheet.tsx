@@ -32,7 +32,8 @@ import { useEntryViewOnly } from './BubbleTools';
 import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
-import { AddToStack, FeedMedia, FeedSourceHead } from './bubbles';
+import { AddToStack, FeedSourceHead } from './bubbles';
+import { FeedReaderBody } from './FeedReaderBody';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
 import { DcardComments, isDcardArticleCard } from './DcardComments';
 import { useTakeOut } from './useStacking';
@@ -44,7 +45,10 @@ import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
+import { parseFeedTitle } from '../domain/feedDisplay';
+import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { markFeedCardRead } from './feedReadState';
 import { useFeedDwellTracker } from './useFeedSignals';
 
 /** A note or todo, in a sheet over the page it was opened from. */
@@ -123,7 +127,14 @@ export function EntrySheet() {
 
   return (
     <div className="dialog-backdrop" {...backdrop}>
-      <div ref={dialogRef} tabIndex={-1} className="dialog note-sheet" role="dialog" aria-modal="true" aria-label={entry?.type === 'todo' ? 'Todo' : 'Note'}>
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`dialog note-sheet${entry?.feed ? ' note-sheet--feed' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={entry?.type === 'todo' ? 'Todo' : 'Note'}
+      >
         {body}
         {!entry && (
           <div className="note-sheet__bar">
@@ -184,7 +195,7 @@ function EntryDetail({
     !!activeReminder &&
     (activeReminder.userId === accountId || (activeReminder.scope === 'everyone' && !!homeVault && homeVault.role !== 'viewer'));
   const editableReminder = canEditActiveReminder ? activeReminder : null;
-  const safeFeedUrl = card.feed?.url && /^https?:\/\//i.test(card.feed.url) ? card.feed.url : undefined;
+  const safeFeedUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
   const toast = useToast();
   const { pin } = useEntryActions();
   useFeedDwellTracker(
@@ -201,6 +212,9 @@ function EntryDetail({
       !card.template &&
       card.seq > 0,
   );
+  useEffect(() => {
+    if (card.feed) markFeedCardRead(card.id);
+  }, [card.id, card.feed]);
   // The formatting toolbar docks above the bottom bar; Undo and Redo mount inline at the end of the left tool strip.
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);
@@ -265,11 +279,10 @@ function EntryDetail({
       {card.feed && (
         <div className="note-sheet__feed">
           <FeedSourceHead card={card} alwaysShowSource />
-          <FeedMedia card={card} />
         </div>
       )}
       {isFeedReader ? (
-        card.title.trim() ? <h2 className="note-sheet__feed-title">{card.title}</h2> : null
+        card.title.trim() ? <h2 className="note-sheet__feed-title">{parseFeedTitle(card.feed, card.title).displayTitle}</h2> : null
       ) : (
         showTitle && (
           <div className={`title-row${isTodo ? ' title-row--todo' : ''}`}>
@@ -296,31 +309,35 @@ function EntryDetail({
           </div>
         )
       )}
-      {/* One editor for each page, so each has its own undo. */}
+      {/* One editor for each page, so each has its own undo; read-only feed posts render inline images cleanly. */}
       <div key={page} className={`note-sheet__page${slide}`}>
-        <Editor
-          content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
-          selfId={card.id}
-          vaultId={card.vaultId}
-          editable={canEditHere}
-          toolbar={canEditHere && tools}
-          toolbarHost={canEditHere ? toolbarHost : null}
-          historyHost={canEditHere ? historyHost : null}
-          autofocus={onLaterPage ? canEditHere : focusBody}
-          placeholder={isFeedReader ? '' : onLaterPage ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
-          // A blank page is skipped in the bubble, and one at the end is taken off.
-          onChange={(content) => {
-            if (!canEditHere || discardedRef.current || isSealedNow()) return;
-            if (onLaterPage) {
-              const patch = withPage(card, page - 1, content);
-              void repo.update(card.id, { ...patch, ...(card.type === 'note' && card.media && patch.pages?.length ? { media: null, batch: null } : {}) });
-              return;
-            }
-            const prevMedia = card.type === 'note' ? card.media : undefined;
-            const nextMedia = prevMedia ? detectPureMediaKind(content, card.title, cardPages(card)) : undefined;
-            void repo.update(card.id, { content, ...(nextMedia !== undefined && nextMedia !== prevMedia ? { media: nextMedia, ...(nextMedia ? {} : { batch: null }) } : {}) });
-          }}
-        />
+        {isFeedReader ? (
+          <FeedReaderBody card={card} content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content} />
+        ) : (
+          <Editor
+            content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
+            selfId={card.id}
+            vaultId={card.vaultId}
+            editable={canEditHere}
+            toolbar={canEditHere && tools}
+            toolbarHost={canEditHere ? toolbarHost : null}
+            historyHost={canEditHere ? historyHost : null}
+            autofocus={onLaterPage ? canEditHere : focusBody}
+            placeholder={onLaterPage ? `Page ${page + 1}` : isTodo ? 'Details' : 'Note'}
+            // A blank page is skipped in the bubble, and one at the end is taken off.
+            onChange={(content) => {
+              if (!canEditHere || discardedRef.current || isSealedNow()) return;
+              if (onLaterPage) {
+                const patch = withPage(card, page - 1, content);
+                void repo.update(card.id, { ...patch, ...(card.type === 'note' && card.media && patch.pages?.length ? { media: null, batch: null } : {}) });
+                return;
+              }
+              const prevMedia = card.type === 'note' ? card.media : undefined;
+              const nextMedia = prevMedia ? detectPureMediaKind(content, card.title, cardPages(card)) : undefined;
+              void repo.update(card.id, { content, ...(nextMedia !== undefined && nextMedia !== prevMedia ? { media: nextMedia, ...(nextMedia ? {} : { batch: null }) } : {}) });
+            }}
+          />
+        )}
       </div>
       {!isFeedReader && (
         tagging && canEditHere ? (

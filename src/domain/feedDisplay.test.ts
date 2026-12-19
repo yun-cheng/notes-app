@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatFeedAuthor, formatFeedHeader, formatFeedSourceLabel, isFeedSourceRedundant } from './feedDisplay';
+import { feedMuteReason } from './chatSettings';
+import { formatFeedAuthor, formatFeedHeader, formatFeedSourceLabel, isFeedSourceRedundant, parseFeedTitle } from './feedDisplay';
 
 describe('feedDisplay', () => {
   it('formats PTT authors cleanly without parenthetical nickname noise', () => {
@@ -32,6 +33,7 @@ describe('feedDisplay', () => {
       primary: 'opdev',
       primaryTitle: 'opdev (原PO)',
       destination: null,
+      category: null,
       sourceLabel: 'PTT Gossiping',
     });
 
@@ -42,6 +44,7 @@ describe('feedDisplay', () => {
       primary: 'opdev',
       primaryTitle: 'opdev (原PO)',
       destination: 'Gossiping',
+      category: null,
       sourceLabel: 'PTT Gossiping',
     });
 
@@ -49,6 +52,7 @@ describe('feedDisplay', () => {
       primary: 'opdev',
       primaryTitle: 'opdev (原PO)',
       destination: 'PTT Gossiping',
+      category: null,
       sourceLabel: 'PTT Gossiping',
     });
 
@@ -56,6 +60,7 @@ describe('feedDisplay', () => {
       primary: 'opdev',
       primaryTitle: 'opdev (原PO)',
       destination: 'PTT Gossiping',
+      category: null,
       sourceLabel: 'PTT Gossiping',
     });
 
@@ -70,7 +75,73 @@ describe('feedDisplay', () => {
     expect(formatFeedHeader(rss, { currentSpaceName: 'Stratechery' })).toEqual({
       primary: 'Stratechery',
       destination: null,
+      category: null,
       sourceLabel: 'Stratechery',
     });
+  });
+
+  it('extracts PTT [category] subgroup labels into who › Board › Category and cleans the title', () => {
+    const ptt = { platform: 'ptt' as const, author: 'alice (愛麗絲)', pttBoard: 'Gossiping', source: 'PTT Gossiping' };
+    expect(parseFeedTitle(ptt, '[問卦] 為什麼今天這麼冷')).toEqual({
+      category: '問卦',
+      displayTitle: '為什麼今天這麼冷',
+    });
+    expect(parseFeedTitle(ptt, 'Re: [請益] 2026 軟體工程師面試心得')).toEqual({
+      category: '請益',
+      displayTitle: 'Re: 2026 軟體工程師面試心得',
+    });
+    expect(parseFeedTitle(ptt, 'Fw: [新聞] 台積電法說會')).toEqual({
+      category: '新聞',
+      displayTitle: 'Fw: 台積電法說會',
+    });
+    // Empty remainder or purely numeric bracket tags stay untouched.
+    expect(parseFeedTitle(ptt, '[閒聊]')).toEqual({ category: null, displayTitle: '[閒聊]' });
+    expect(parseFeedTitle(ptt, '[12/19] 今日重點')).toEqual({ category: null, displayTitle: '[12/19] 今日重點' });
+    // Non-PTT feeds keep brackets untouched.
+    expect(parseFeedTitle({ platform: 'rss' }, '[News] Release notes')).toEqual({
+      category: null,
+      displayTitle: '[News] Release notes',
+    });
+
+    // Multi-board PTT space renders alice › Gossiping › 問卦.
+    expect(formatFeedHeader(ptt, { currentSpaceName: 'PTT', title: '[問卦] 為什麼今天這麼冷' })).toEqual({
+      primary: 'alice',
+      primaryTitle: 'alice (愛麗絲)',
+      destination: 'Gossiping',
+      category: '問卦',
+      sourceLabel: 'PTT Gossiping',
+    });
+    // Single-board PTT Gossiping space omits redundant board and renders alice › 問卦.
+    expect(formatFeedHeader(ptt, { currentSpaceName: 'PTT Gossiping', title: '[問卦] 為什麼今天這麼冷' })).toEqual({
+      primary: 'alice',
+      primaryTitle: 'alice (愛麗絲)',
+      destination: null,
+      category: '問卦',
+      sourceLabel: 'PTT Gossiping',
+    });
+  });
+
+  it('matches muted PTT author by base userId even with nested parens or legacy full-string mute', () => {
+    expect(
+      feedMuteReason(
+        { author: 'opdev (台北新暱稱)', source: 'PTT Soft_Job' },
+        '面試心得',
+        { mutedAuthors: ['opdev'] },
+      ),
+    ).toBe('@opdev');
+    expect(
+      feedMuteReason(
+        { author: 'alice ((つд⊂))', source: 'PTT Gossiping' },
+        '閒聊',
+        { mutedAuthors: ['alice'] },
+      ),
+    ).toBe('@alice');
+    expect(
+      feedMuteReason(
+        { author: 'alice (新暱稱)', source: 'PTT Gossiping' },
+        '閒聊',
+        { mutedAuthors: ['alice (舊暱稱)'] },
+      ),
+    ).toBe('@alice');
   });
 });

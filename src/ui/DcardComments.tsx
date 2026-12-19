@@ -1,60 +1,121 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { splitLinks } from '../domain/content';
 import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import type { DcardComment, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
+import { resolveInlineImageUrl } from './FeedReaderBody';
+import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
+import { useViewOnly } from './viewOnly';
 
 export function isDcardArticleCard(card: NoteCard | TodoCard): boolean {
   return card.feed?.platform === 'dcard';
 }
 
-function safeCommentHref(raw: string): string | null {
-  try {
-    const u = new URL(raw);
-    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return null;
-    return u.href;
-  } catch {
-    return null;
-  }
-}
-
 function CommentText({ text }: { text: string }) {
   const parts = useMemo(() => splitLinks(text), [text]);
-  if (parts.length === 1 && !parts[0].href) return <span>{text}</span>;
+  const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  const images = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const part of parts) {
+      if (!part.href) continue;
+      const img = resolveInlineImageUrl(part.href);
+      if (img && !seen.has(img)) {
+        seen.add(img);
+        out.push(img);
+        if (out.length >= 3) break;
+      }
+    }
+    return out;
+  }, [parts]);
+
+  const visibleImages = images.filter((src) => !broken.has(src));
+  const renderedImageSet = new Set(visibleImages);
+  const visibleParts = parts.filter((part) => {
+    if (!part.href) return true;
+    const img = resolveInlineImageUrl(part.href);
+    return !(img && renderedImageSet.has(img));
+  });
+  const hasVisibleText = visibleParts.some((p) => p.text.trim().length > 0);
+
   return (
-    <span>
-      {parts.map((part, i) => {
-        const href = part.href ? safeCommentHref(part.href) : null;
-        return href ? (
-          <a
-            key={i}
-            className="ptt-comment__link"
-            href={href}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {part.text}
-          </a>
-        ) : (
-          <span key={i}>{part.text}</span>
-        );
-      })}
-    </span>
+    <>
+      {hasVisibleText && (
+        <p className="feed-comment__body">
+          {visibleParts.map((part, i) => {
+            const href = part.href ? safeHttpHref(part.href) : null;
+            return href ? (
+              <a
+                key={i}
+                className="feed-comment__link"
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {part.text}
+              </a>
+            ) : (
+              <span key={i}>{part.text}</span>
+            );
+          })}
+        </p>
+      )}
+      {visibleImages.length > 0 && (
+        <div className="feed-comment__media">
+          {visibleImages.map((src) => (
+            <a
+              key={src}
+              href={src}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="feed-comment__thumb-link"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <img
+                src={src}
+                alt="Comment image"
+                loading="lazy"
+                referrerPolicy="no-referrer"
+                className="feed-comment__thumb"
+                onError={() =>
+                  setBroken((cur) => {
+                    if (cur.has(src)) return cur;
+                    const next = new Set(cur);
+                    next.add(src);
+                    return next;
+                  })
+                }
+              />
+            </a>
+          ))}
+        </div>
+      )}
+    </>
   );
 }
 
+type DcardFilterMode = 'all' | 'popular' | 'host';
+
+const FILTER_LABELS: Record<DcardFilterMode, string> = {
+  all: 'All',
+  popular: 'Popular',
+  host: 'OP only',
+};
+
+const FILTER_SHOW_MIN = 6;
+
 /**
- * Clean Taiwan Dcard `B1` / `B2` / `原PO` comments panel inside the Reader Sheet and FeedNewsroom,
- * supporting offline snapshots, filter pills (`全部` / `熱門` / `原PO`), floor search (`B5`), and Gemma 4 AI summary.
+ * Clean native-styled external comments panel for Dcard posts inside the Reader Sheet,
+ * matching our app's `Comments.tsx` card design with optional dropdown filtering and AI summary.
  */
 export function DcardComments({
   card,
-  compact = false,
   scrollIntoView = false,
   aiAvailable = true,
   onUsage,
@@ -76,13 +137,14 @@ export function DcardComments({
     };
   }, []);
 
+  const viewOnly = useViewOnly();
   const homeVault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const comments: readonly DcardComment[] = card.feed?.dcardComments ?? [];
   const totalCount = Math.max(card.feed?.dcardCommentCount ?? 0, comments.length);
-  const likeLabel = formatDcardLikeLabel(card.feed?.dcardLikeCount);
-  const safePostUrl = card.feed?.url && safeCommentHref(card.feed.url);
+  const safePostUrl = card.feed?.url ? safeHttpHref(card.feed.url) : null;
 
-  const [filterMode, setFilterMode] = useState<'all' | 'popular' | 'host'>('all');
+  const [filterMode, setFilterMode] = useState<DcardFilterMode>('all');
+  const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
@@ -90,6 +152,7 @@ export function DcardComments({
 
   useEffect(() => {
     setFilterMode('all');
+    setSearchOpen(false);
     setQuery('');
     setSummary(null);
     setSummaryError(null);
@@ -120,6 +183,7 @@ export function DcardComments({
   }, [comments, filterMode, query]);
 
   const canAiSummarize =
+    !viewOnly &&
     aiAvailable &&
     comments.length > 0 &&
     !card.deleted &&
@@ -149,24 +213,52 @@ export function DcardComments({
 
   if (!comments.length && totalCount === 0) return null;
 
+  const filterItems = (): PickItem[] => {
+    const out: PickItem[] = [
+      { key: 'all', label: 'All comments', hint: String(comments.length), checked: filterMode === 'all', onPick: () => setFilterMode('all') },
+    ];
+    if (popularCount > 0) {
+      out.push({ key: 'popular', label: 'Popular', hint: String(popularCount), checked: filterMode === 'popular', onPick: () => setFilterMode('popular') });
+    }
+    if (hostCount > 0) {
+      out.push({ key: 'host', label: 'Author (OP)', hint: String(hostCount), checked: filterMode === 'host', onPick: () => setFilterMode('host') });
+    }
+    return out;
+  };
+
+  const showControls = comments.length >= FILTER_SHOW_MIN || filterMode !== 'all' || searchOpen;
+
   return (
-    <section
-      ref={rootRef}
-      className={`ptt-comments dcard-comments${compact ? ' ptt-comments--compact' : ''}`}
-      aria-label="Dcard comments"
-    >
-      <div className="ptt-comments__head">
-        <div className="ptt-comments__title-wrap">
-          <Icon name="comment" size={14} />
-          <strong className="ptt-comments__title">Comments</strong>
-          {totalCount > 0 && <span className="ptt-comments__stats">· {totalCount}</span>}
-          {likeLabel && (
-            <span className="dcard-heat-pill" title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}>
-              ♥ {likeLabel}
-            </span>
+    <section ref={rootRef} className="section comments feed-comments" aria-label="Comments">
+      <div className="feed-comments__head">
+        <h2>Comments{totalCount > 0 ? ` (${totalCount})` : ''}</h2>
+        <div className="feed-comments__actions">
+          {showControls && (
+            <>
+              <PickMenu
+                name="Filter"
+                label="Filter comments"
+                title="Filter comments"
+                value={filterMode !== 'all' ? FILTER_LABELS[filterMode] : undefined}
+                items={filterItems}
+              />
+              <button
+                type="button"
+                className={`icon-btn${searchOpen ? ' is-active' : ''}`}
+                aria-label="Search comments"
+                aria-expanded={searchOpen}
+                title="Search comments"
+                onClick={() => {
+                  setSearchOpen((v) => {
+                    if (v) setQuery('');
+                    return !v;
+                  });
+                }}
+              >
+                <Icon name="search" size={14} />
+              </button>
+            </>
           )}
-        </div>
-        <div className="ptt-comments__head-actions">
           {canAiSummarize && (
             <button
               type="button"
@@ -174,28 +266,55 @@ export function DcardComments({
               disabled={summarizing}
               onClick={() => void handleSummarize()}
             >
-              {summarizing ? '整理中…' : 'AI 整理留言'}
+              {summarizing ? 'Summarizing…' : 'Summarize'}
             </button>
           )}
         </div>
       </div>
 
-      {summaryError && <p className="field-error">{summaryError}</p>}
+      {searchOpen && (
+        <input
+          type="search"
+          className="text-input feed-comments__search"
+          placeholder="Search comments…"
+          aria-label="Search comments"
+          autoFocus
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              if (query) setQuery('');
+              else setSearchOpen(false);
+            }
+          }}
+        />
+      )}
+
+      {summaryError && (
+        <p className="field-error" role="alert">
+          {summaryError}
+        </p>
+      )}
 
       {summary && (
-        <div className="ptt-comments__ai" role="region" aria-label="AI comment summary">
-          <p className="ptt-comments__ai-summary">{summary.summary}</p>
+        <div className="feed-comments__summary" role="region" aria-label="AI comment summary">
+          <div className="feed-comments__summary-head">
+            <strong>Comment summary</strong>
+            <span className="prose-note">{summary.commentCount} comments</span>
+          </div>
+          <p className="feed-comments__summary-text">{summary.summary}</p>
           {summary.highlights.length > 0 && (
-            <ul className="ptt-comments__ai-list">
+            <ul className="feed-comments__summary-list">
               {summary.highlights.map((h, i) => (
                 <li key={i}>{h}</li>
               ))}
             </ul>
           )}
           {summary.contrarian && (
-            <p className="ptt-comments__ai-contrarian">
-              <strong>不同聲音：</strong>
-              {summary.contrarian}
+            <p className="feed-comments__summary-contra">
+              <strong>Different angle:</strong> {summary.contrarian}
             </p>
           )}
         </div>
@@ -203,82 +322,34 @@ export function DcardComments({
 
       {comments.length === 0 ? (
         <p className="prose-note">
-          This post has {totalCount} {totalCount === 1 ? 'comment' : 'comments'} on Dcard.{' '}
+          This post has {totalCount} {totalCount === 1 ? 'comment' : 'comments'}.{' '}
           {safePostUrl ? (
             <a href={safePostUrl} target="_blank" rel="noopener noreferrer">
-              Open on Dcard ↗
+              Open original ↗
             </a>
           ) : (
-            'Open the post tab with the browser extension to sync B1/B2 replies.'
+            'Open the post tab with the browser extension to sync replies.'
           )}
         </p>
+      ) : visible.length === 0 ? (
+        <p className="prose-note">No matching comments.</p>
       ) : (
-        <>
-          <div className="ptt-comments__controls">
-            <div className="ptt-comments__filters" role="group" aria-label="Filter Dcard comments">
-              <button
-                type="button"
-                className={`chip filter-chip${filterMode === 'all' ? ' is-set' : ''}`}
-                aria-pressed={filterMode === 'all'}
-                onClick={() => setFilterMode('all')}
-              >
-                全部 ({comments.length})
-              </button>
-              {popularCount > 0 && (
-                <button
-                  type="button"
-                  className={`chip filter-chip${filterMode === 'popular' ? ' is-set' : ''}`}
-                  aria-pressed={filterMode === 'popular'}
-                  onClick={() => setFilterMode('popular')}
-                >
-                  熱門 ({popularCount})
-                </button>
-              )}
-              {hostCount > 0 && (
-                <button
-                  type="button"
-                  className={`chip filter-chip${filterMode === 'host' ? ' is-set' : ''}`}
-                  aria-pressed={filterMode === 'host'}
-                  onClick={() => setFilterMode('host')}
-                >
-                  原PO ({hostCount})
-                </button>
-              )}
-            </div>
-            <input
-              type="search"
-              className="ptt-comments__search"
-              placeholder="搜尋留言 / B5"
-              aria-label="Search Dcard comments"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-
-          {visible.length === 0 ? (
-            <p className="prose-note">沒有符合條件的留言。</p>
-          ) : (
-            <ol className="ptt-comments__list">
-              {visible.map((c) => (
-                <li key={c.floor} className="ptt-comment dcard-comment">
-                  <span className="ptt-comment__floor">B{c.floor}</span>
-                  <span className="dcard-comment__body">
-                    <span className="dcard-comment__meta">
-                      <strong className="ptt-comment__user">{c.author}</strong>
-                      {c.isHost && <span className="dcard-host-pill">原PO</span>}
-                      {typeof c.likeCount === 'number' && c.likeCount > 0 && (
-                        <span className="dcard-comment__likes">♥ {formatDcardLikeLabel(c.likeCount)}</span>
-                      )}
-                    </span>
-                    <span className="ptt-comment__text">
-                      <CommentText text={c.content} />
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </>
+        <div className="feed-comments__list">
+          {visible.map((c) => (
+            <article key={c.floor} className="comment feed-comment">
+              <header className="feed-comment__head">
+                <span className="feed-comment__who">
+                  <strong>{c.author}</strong>
+                  {c.isHost && <span className="feed-comment__op">OP</span>}
+                </span>
+                {typeof c.likeCount === 'number' && c.likeCount > 0 && (
+                  <span className="muted feed-comment__likes">♥ {formatDcardLikeLabel(c.likeCount)}</span>
+                )}
+              </header>
+              <CommentText text={c.content} />
+            </article>
+          ))}
+        </div>
       )}
     </section>
   );

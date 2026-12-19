@@ -88,6 +88,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       primary: '國立臺灣大學',
       primaryTitle: undefined,
       destination: 'Dcard 科技業',
+      category: null,
       sourceLabel: 'Dcard 科技業',
     });
     expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard' }).destination).toBe('科技業');

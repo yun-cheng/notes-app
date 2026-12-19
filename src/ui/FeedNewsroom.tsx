@@ -1,22 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
-import { dcardForumDisplayName } from '../domain/dcardParser';
-import {
-  computeAdaptiveReadingPace,
-  decayedSourceStat,
-  DEFAULT_FEED_READING_BUDGET,
-  feedSourceKey,
-  formatFeedSourceKeyLabel,
-  normalizeSourceKey,
-  type FeedBoardDiscovery,
-} from '../domain/feedAdaptive';
+import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
 import {
   computeLabelTrends,
   computeTasteCheckInSuggestions,
   DEFAULT_FEED_TASTE_PROFILE,
-  FEED_CONTENT_KINDS,
   FEED_KIND_LABELS,
   feedAuthorKey,
   feedLabelKey,
@@ -25,7 +16,6 @@ import {
   type FeedBriefing,
   type FeedBriefingWindow,
   type FeedCardAi,
-  type FeedContentKind,
   type FeedFeedbackSignal,
   type FeedLabelTrend,
   type FeedStoryCluster,
@@ -33,12 +23,10 @@ import {
   type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
-import { formatDcardLikeLabel } from '../domain/dcardParser';
-import { formatFeedHeader } from '../domain/feedDisplay';
+import { formatFeedHeader, parseFeedTitle } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
-import { extractPttTitleTag } from '../domain/pttParser';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
@@ -53,34 +41,69 @@ import {
 import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
-import { DcardComments, isDcardArticleCard } from './DcardComments';
-import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
+import { isDcardArticleCard } from './DcardComments';
+import { useEntryMenu, type MenuExtras } from './EntryMenu';
+import { useReadFeedIds } from './feedReadState';
+import { stripImageUrlsFromExcerpt } from './FeedReaderBody';
+import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
+import { isPttArticleCard } from './PttComments';
 import { useToast } from './Toast';
-import { defaultTargetLanguage, TRANSLATE_LANGUAGES } from './translate';
-import { markFeedCardEngaged, resetFeedSignalsSession, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
+import { defaultTargetLanguage } from './translate';
+import { markFeedCardEngaged, useFeedScrollSkipObserver, useFeedSignalProfileUpdates } from './useFeedSignals';
 import { usePermissions, useViewOnly } from './viewOnly';
 
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
+export type FeedTimeRange = 'all' | '24h' | '3d' | '7d';
+export type FeedStreamSort = 'newest' | 'hot' | 'oldest';
 
-const BRIEFING_HOURS = Array.from({ length: 24 }, (_, h) => {
-  const suffix = h < 12 ? 'AM' : 'PM';
-  const display = h === 0 ? 12 : h > 12 ? h - 12 : h;
-  return { value: String(h), label: `${display}:00 ${suffix}` };
-});
+export interface FeedFilterOption {
+  key: string;
+  label: string;
+  count?: number;
+}
+
+const MODE_OPTIONS: readonly { id: NewsroomMode; label: string }[] = [
+  { id: 'for-you', label: 'For You' },
+  { id: 'stream', label: 'Latest' },
+  { id: 'briefing', label: 'Briefing & Trends' },
+  { id: 'high-signal', label: 'High Signal' },
+  { id: 'visual', label: 'Visual Wall' },
+  { id: 'explore', label: 'Explore' },
+];
+
+const MODE_LABELS: Record<NewsroomMode, string> = {
+  'for-you': 'For You',
+  stream: 'Latest',
+  briefing: 'Briefing & Trends',
+  'high-signal': 'High Signal',
+  visual: 'Visual Wall',
+  explore: 'Explore',
+};
+
+const TIME_OPTIONS: readonly { key: FeedTimeRange; label: string; short: string }[] = [
+  { key: 'all', label: 'All time', short: 'Time' },
+  { key: '24h', label: 'Last 24h', short: '24h' },
+  { key: '3d', label: 'Last 3 days', short: '3d' },
+  { key: '7d', label: 'Last 7 days', short: '7d' },
+];
+
+const SORT_OPTIONS: readonly { key: FeedStreamSort; label: string }[] = [
+  { key: 'newest', label: 'Newest' },
+  { key: 'hot', label: 'Hot' },
+  { key: 'oldest', label: 'Oldest' },
+];
+
+const SORT_LABELS: Record<FeedStreamSort, string> = {
+  newest: 'Newest',
+  hot: 'Hot',
+  oldest: 'Oldest',
+};
 
 function parseBriefingWindowParam(search: string): FeedBriefingWindow | null {
   const w = new URLSearchParams(search).get('window');
   return w === '24h' || w === '7d' || w === '30d' ? w : null;
-}
-
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-  } catch {
-    return '';
-  }
 }
 
 const WINDOW_OPTIONS: { key: FeedBriefingWindow; label: string }[] = [
@@ -113,57 +136,31 @@ function trendBadgeText(t: FeedLabelTrend): string {
   return `${t.recentCount}`;
 }
 
-function WeightChipGroup({
-  title,
-  items,
-  explicit,
-  learned,
-  prefix = '',
-  disabled = false,
-  onCycle,
+function NewsroomCardMenuHost({
+  card,
+  extras,
+  children,
 }: {
-  title: string;
-  items: readonly { key: string; label: string }[];
-  explicit: Record<string, number>;
-  learned: Record<string, number>;
-  prefix?: string;
-  disabled?: boolean;
-  onCycle: (key: string, label: string, nextVal: number) => void;
+  card: NoteCard | TodoCard;
+  extras: MenuExtras;
+  children: (menu: {
+    onContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
+    openFromButton: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  }) => ReactNode;
 }) {
-  if (!items.length) return null;
+  const menu = useEntryMenu(card, extras);
   return (
-    <div className="newsroom-taste__group">
-      <span className="newsroom-taste__sub">{title}</span>
-      <div className="newsroom-weight-chips">
-        {items.map(({ key, label }) => {
-          const exp = explicit[key] ?? 0;
-          const lrn = learned[key] ?? 0;
-          const nextVal = exp > 0 ? -2 : exp < 0 ? 0 : 2;
-          const stateLabel = exp > 0 ? 'boosted' : exp < 0 ? 'dialed down' : 'normal';
-          const nextAction = nextVal > 0 ? 'boost' : nextVal < 0 ? 'dial down' : 'reset';
-          return (
-            <button
-              key={key}
-              type="button"
-              disabled={disabled}
-              aria-label={`${prefix}${label}: ${stateLabel}, click to ${nextAction}`}
-              className={`newsroom-weight-chip${exp > 0 ? ' is-boost' : exp < 0 ? ' is-less' : ''}`}
-              onClick={() => onCycle(key, label, nextVal)}
-            >
-              <span>
-                {prefix}
-                {label}
-              </span>
-              {exp !== 0 ? (
-                <strong>{exp > 0 ? `+${exp}` : exp}</strong>
-              ) : lrn !== 0 ? (
-                <em>auto {lrn > 0 ? `+${lrn.toFixed(1)}` : lrn.toFixed(1)}</em>
-              ) : null}
-            </button>
-          );
-        })}
-      </div>
-    </div>
+    <>
+      {children({
+        onContextMenu: menu.onContextMenu,
+        openFromButton: (e) => {
+          e.stopPropagation();
+          const r = e.currentTarget.getBoundingClientRect();
+          menu.openAt({ x: r.right, y: r.bottom + 4 });
+        },
+      })}
+      {menu.view}
+    </>
   );
 }
 
@@ -175,6 +172,17 @@ export interface FeedNewsroomProps {
   filtered?: boolean;
   searchWords?: string;
   chronologicalView: ReactNode;
+  sourceOptions?: readonly FeedFilterOption[];
+  sourceFilter?: string;
+  sourceFilterLabel?: string;
+  onSourceFilterChange?: (key: string) => void;
+  timeRange?: FeedTimeRange;
+  onTimeRangeChange?: (next: FeedTimeRange) => void;
+  pinnedOnly?: boolean;
+  hasPinned?: boolean;
+  onPinnedOnlyChange?: (next: boolean) => void;
+  streamSort?: FeedStreamSort;
+  onStreamSortChange?: (next: FeedStreamSort) => void;
 }
 
 export default function FeedNewsroom({
@@ -185,6 +193,17 @@ export default function FeedNewsroom({
   filtered = false,
   searchWords = '',
   chronologicalView,
+  sourceOptions = [],
+  sourceFilter = '',
+  sourceFilterLabel = 'Source',
+  onSourceFilterChange,
+  timeRange = 'all',
+  onTimeRangeChange,
+  pinnedOnly = false,
+  hasPinned = false,
+  onPinnedOnlyChange,
+  streamSort = 'newest',
+  onStreamSortChange,
 }: FeedNewsroomProps) {
   const { repo } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
@@ -192,6 +211,7 @@ export default function FeedNewsroom({
   const viewOnly = useViewOnly();
   const navigate = useNavigate();
   const location = useLocation();
+  const readFeedIds = useReadFeedIds();
   const toast = useToast();
 
   const mountedRef = useRef(true);
@@ -201,8 +221,6 @@ export default function FeedNewsroom({
   const profileSeqRef = useRef(0);
   const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const loadedVaultKeyRef = useRef<string | null>(null);
-  const modeTabRefs = useRef<Partial<Record<NewsroomMode, HTMLButtonElement | null>>>({});
-  const tuneBtnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -211,10 +229,6 @@ export default function FeedNewsroom({
   }, []);
 
   const [selectedLabel, setSelectedLabel] = useState<string>('');
-  const [selectedPttTag, setSelectedPttTag] = useState<string>('');
-  const [pttMinPushFilter, setPttMinPushFilter] = useState<0 | 30 | 100>(0);
-  const [pttSortHot, setPttSortHot] = useState(false);
-  const [tasteOpen, setTasteOpen] = useState(false);
 
   // Server digest state
   const [loading, setLoading] = useState(true);
@@ -227,44 +241,25 @@ export default function FeedNewsroom({
   const [discoveries, setDiscoveries] = useState<FeedBoardDiscovery[]>([]);
   const [dismissedDiscoveries, setDismissedDiscoveries] = useState<Set<string>>(() => new Set());
   const [followingBoard, setFollowingBoard] = useState<string | null>(null);
+
+  // Live profile & votes (used by Taste Check-In, button aria-pressed states, etc.)
   const [profile, setProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const [votes, setVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
+
+  // Frozen ranking snapshot so opening a post or voting never jumps cards or shifts scores mid-scroll.
+  const [rankingProfile, setRankingProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
+  const [rankingVotes, setRankingVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
+  const [rankingNow, setRankingNow] = useState(() => Date.now());
+
   const [enriching, setEnriching] = useState(false);
+  const [savingCheckIn, setSavingCheckIn] = useState(false);
   const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(null);
   const [morningBannerDismissed, setMorningBannerDismissed] = useState(false);
   const storyListRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (viewOnly) setTasteOpen(false);
-  }, [viewOnly]);
-
-  useEffect(() => {
-    if (!tasteOpen) return;
-    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
-      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
-      if (document.querySelector('[role="dialog"], .dialog-backdrop')) return;
-      ev.preventDefault();
-      setTasteOpen(false);
-      tuneBtnRef.current?.focus();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tasteOpen]);
-
-  // Taste form local state
-  const [promptDraft, setPromptDraft] = useState('');
-  const [langDraft, setLangDraft] = useState('');
-  const [serendipityDraft, setSerendipityDraft] = useState(0.15);
-  const [autoDigestDraft, setAutoDigestDraft] = useState(false);
-  const [morningHourDraft, setMorningHourDraft] = useState<string>('');
-  const [morningPushDraft, setMorningPushDraft] = useState(false);
-  const [savingTaste, setSavingTaste] = useState(false);
-  const [savingCheckIn, setSavingCheckIn] = useState(false);
-
   // Card expansion & muffled peek state
   const [expandedClusters, setExpandedClusters] = useState<Set<string>>(() => new Set());
   const [expandedWhy, setExpandedWhy] = useState<Set<string>>(() => new Set());
-  const [expandedPttComments, setExpandedPttComments] = useState<Set<string>>(() => new Set());
   const [peekedMuted, setPeekedMuted] = useState<Set<string>>(() => new Set());
 
   // Briefing & Trends state (honors `?window=24h` deep-links from Morning Briefing Web Push notifications).
@@ -283,6 +278,7 @@ export default function FeedNewsroom({
   const [askResult, setAskResult] = useState<{ answer: string; citations: FeedAskCitation[]; cardCount: number } | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
 
+  // Relative age clock (display only — never triggers re-ranking).
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
@@ -297,15 +293,13 @@ export default function FeedNewsroom({
 
   useEffect(() => {
     setSelectedLabel('');
-    setSelectedPttTag('');
-    setPttMinPushFilter(0);
-    setPttSortHot(false);
     briefingReqRef.current++;
     setBriefing(null);
     setBriefingError(null);
     setDiscoveries([]);
     setLatestMorningBriefing(null);
     setMorningBannerDismissed(false);
+    setRankingNow(Date.now());
   }, [vaultId]);
 
   const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
@@ -356,56 +350,6 @@ export default function FeedNewsroom({
   const unmutedCards = useMemo(() => cards.filter((c) => !muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
   const mutedCards = useMemo(() => cards.filter((c) => muteReasonByCard.has(c.id)), [cards, muteReasonByCard]);
 
-  const pttCards = useMemo(() => unmutedCards.filter((c) => c.feed?.platform === 'ptt'), [unmutedCards]);
-  const pttTagCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const c of pttCards) {
-      const tag = extractPttTitleTag(c.title);
-      if (tag) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-    }
-    return [...counts.entries()]
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 8)
-      .map(([tag, count]) => ({ tag, count }));
-  }, [pttCards]);
-
-  const pttHotDigest = useMemo(() => {
-    if (!pttCards.length) return [] as (NoteCard | TodoCard)[];
-    const cutoff = nowTick - WINDOW_MS[briefingWindow];
-    const lblKey = selectedLabel ? feedLabelKey(selectedLabel) : '';
-    let pool = pttCards.filter((c) => {
-      if (c.createdAt < cutoff) return false;
-      if (!lblKey) return true;
-      const ai = enrichments.get(c.id);
-      return ai?.labels.some((l) => feedLabelKey(l) === lblKey) ?? false;
-    });
-    const nonNegative = pool.filter((c) => (c.feed?.pttPushScore ?? 0) >= 0);
-    if (nonNegative.length > 0) pool = nonNegative;
-    return pool
-      .sort((a, b) => {
-        const scoreDiff = (b.feed?.pttPushScore ?? 0) - (a.feed?.pttPushScore ?? 0);
-        if (scoreDiff !== 0) return scoreDiff;
-        const cntDiff = (b.feed?.pttCommentCount ?? 0) - (a.feed?.pttCommentCount ?? 0);
-        if (cntDiff !== 0) return cntDiff;
-        return b.createdAt - a.createdAt;
-      })
-      .slice(0, 6);
-  }, [pttCards, nowTick, briefingWindow, selectedLabel, enrichments]);
-
-  const newsroomSourceCards = useMemo(() => {
-    if (!selectedPttTag && pttMinPushFilter === 0) return unmutedCards;
-    const tagLower = selectedPttTag.toLowerCase();
-    return unmutedCards.filter((c) => {
-      if (c.feed?.platform !== 'ptt') return false;
-      if (pttMinPushFilter > 0 && (c.feed.pttPushScore ?? 0) < pttMinPushFilter) return false;
-      if (tagLower) {
-        const tag = extractPttTitleTag(c.title)?.toLowerCase() ?? '';
-        if (tag !== tagLower) return false;
-      }
-      return true;
-    });
-  }, [unmutedCards, selectedPttTag, pttMinPushFilter]);
-
   const effectiveLang = profile.lang || defaultTargetLanguage(typeof navigator === 'undefined' ? 'en' : navigator.language);
 
   // Derive visible unenriched IDs live from visible non-muted, cloud-AI-allowed cards + active digest language.
@@ -421,23 +365,15 @@ export default function FeedNewsroom({
     return out;
   }, [unmutedCards, vaultById, enrichments, effectiveLang]);
 
-  const syncDraftsFromProfile = useCallback((raw: FeedTasteProfile) => {
-    const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
-    profileRef.current = p;
-    setProfile(p);
-    setPromptDraft(p.interestPrompt);
-    setLangDraft(p.lang);
-    setSerendipityDraft(p.serendipity);
-    setAutoDigestDraft(Boolean(p.autoDigest));
-    setMorningHourDraft(p.morningBriefingHour != null ? String(p.morningBriefingHour) : '');
-    setMorningPushDraft(Boolean(p.morningBriefingPush));
-  }, []);
-
-  const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number) => {
+  const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number, opts: { rerank?: boolean } = {}) => {
     if (!mountedRef.current || seq !== profileSeqRef.current) return;
     const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
     profileRef.current = p;
     setProfile(p);
+    if (opts.rerank) {
+      setRankingProfile(p);
+      setRankingNow(Date.now());
+    }
   }, []);
 
   const loadState = useCallback(async () => {
@@ -456,10 +392,17 @@ export default function FeedNewsroom({
       setEnrichments(aiMap);
       setRawEmbeddings(res.embeddings ?? {});
       setDiscoveries(res.discoveries ?? []);
-      if (profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+      if (profSeq === profileSeqRef.current) {
+        const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
+        profileRef.current = p;
+        setProfile(p);
+        setRankingProfile(p);
+        setRankingNow(Date.now());
+        setVotes(voteMap);
+        setRankingVotes(new Map(voteMap));
+      }
       setProfileLoaded(true);
       loadedVaultKeyRef.current = targetKey;
-      setVotes(voteMap);
       setUsage(res.usage);
       setAiAvailable(res.aiAvailable);
       setLatestMorningBriefing(res.latestMorningBriefing ?? null);
@@ -470,13 +413,13 @@ export default function FeedNewsroom({
     } finally {
       if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
     }
-  }, [vaultId, syncDraftsFromProfile]);
+  }, [vaultId]);
 
   useEffect(() => {
     void loadState();
   }, [loadState]);
 
-  // Background implicit signal batches only update learned state — never overwrite explicit prefs or race profileSeqRef.
+  // Background implicit signal batches update learned state silently without changing displayed scores or list order!
   useFeedSignalProfileUpdates((updatedProfile) => {
     if (!mountedRef.current) return;
     const merged: FeedTasteProfile = {
@@ -576,7 +519,6 @@ export default function FeedNewsroom({
       setBriefingLoading(false);
       return;
     }
-    // Reuse a fresh preloaded 24h global Morning Briefing directly without flashing or re-POSTing.
     if (
       briefingWindow === '24h' &&
       !selectedLabel &&
@@ -614,51 +556,11 @@ export default function FeedNewsroom({
     loadBriefing,
   ]);
 
-  // Clear Ask My Feed answers when scope changes so stale Q&A never displays under a different label/window.
   useEffect(() => {
     askReqRef.current++;
     setAskResult(null);
     setAskError(null);
   }, [vaultId, briefingWindow, selectedLabel]);
-
-  const handleSaveTaste = async (e: FormEvent) => {
-    e.preventDefault();
-    if (savingTaste || !canMutateTaste) return;
-    const seq = ++profileSeqRef.current;
-    setSavingTaste(true);
-    try {
-      const parsedHour = morningHourDraft === '' ? null : Number(morningHourDraft);
-      const tzOffsetMinutes = Math.round(-new Date().getTimezoneOffset());
-      const tz = browserTimeZone();
-      const prev = profileRef.current;
-      const tasteMutated =
-        promptDraft.trim() !== prev.interestPrompt ||
-        langDraft !== prev.lang ||
-        Math.abs(serendipityDraft - prev.serendipity) > 0.001;
-      const res = await saveFeedTasteProfile({
-        interestPrompt: promptDraft,
-        lang: langDraft,
-        serendipity: serendipityDraft,
-        ...(aiAvailable
-          ? {
-              autoDigest: autoDigestDraft,
-              morningBriefingHour: parsedHour,
-              tzOffsetMinutes,
-              ...(tz ? { timeZone: tz } : {}),
-              morningBriefingPush: parsedHour !== null ? morningPushDraft : false,
-            }
-          : {}),
-      });
-      if (!mountedRef.current) return;
-      if (seq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
-      if (tasteMutated) setLatestMorningBriefing(null);
-      toast('Algorithm preferences saved — stream re-ranked');
-    } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not save preferences.');
-    } finally {
-      if (mountedRef.current) setSavingTaste(false);
-    }
-  };
 
   const handleApplyCheckIn = async (items: readonly FeedTasteSuggestion[], dismissAfter: boolean) => {
     if (savingCheckIn || !canMutateTaste || !items.length) return;
@@ -697,7 +599,7 @@ export default function FeedNewsroom({
         ...(dismissAfter ? { dismissCheckIn: true } : {}),
       });
       if (!mountedRef.current) return;
-      applyServerProfile(res.profile, seq);
+      applyServerProfile(res.profile, seq, { rerank: true });
       setLatestMorningBriefing(null);
       toast(
         items.length === 1
@@ -764,7 +666,7 @@ export default function FeedNewsroom({
     try {
       const res = await saveFeedTasteProfile({ [bucket]: nextMapSnapshot });
       if (mountedRef.current) {
-        applyServerProfile(res.profile, seq);
+        applyServerProfile(res.profile, seq, { rerank: true });
         setLatestMorningBriefing(null);
         toast(toastLabel);
       }
@@ -780,22 +682,6 @@ export default function FeedNewsroom({
         }
         toast(err instanceof Error ? err.message : 'Could not update weight.');
       }
-    }
-  };
-
-  const handleResetLearned = async () => {
-    if (!canMutateTaste || savingTaste) return;
-    const seq = ++profileSeqRef.current;
-    try {
-      const res = await saveFeedTasteProfile({ resetLearned: true });
-      if (mountedRef.current) {
-        resetFeedSignalsSession();
-        applyServerProfile(res.profile, seq);
-        setLatestMorningBriefing(null);
-        toast('Cleared learned reading signals');
-      }
-    } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not reset signals.');
     }
   };
 
@@ -819,7 +705,8 @@ export default function FeedNewsroom({
     try {
       const res = await sendFeedFeedback(card.id, signal);
       if (!mountedRef.current) return;
-      applyServerProfile(res.profile, seq);
+      // Keep current list order & scores frozen while browsing; new preferences take effect on next visit.
+      applyServerProfile(res.profile, seq, { rerank: false });
       if (isVote) {
         setVotes((cur) => {
           const next = new Map(cur);
@@ -845,8 +732,12 @@ export default function FeedNewsroom({
 
   const handleOpenCard = (card: NoteCard | TodoCard) => {
     markFeedCardEngaged(card.id);
-    // `EntrySheet`'s `useFeedDwellTracker` is the single owner of `'open'` + `'dwell'` signals (prevents double-open races).
     void navigate(cardPath(card), { state: sheetState(location, card) });
+  };
+
+  const handleOpenComments = (card: NoteCard | TodoCard) => {
+    markFeedCardEngaged(card.id);
+    void navigate(cardPath(card), { state: sheetState(location, card, { feedComments: true }) });
   };
 
   const followTargetVault = useMemo(() => {
@@ -937,7 +828,7 @@ export default function FeedNewsroom({
     }
   };
 
-  // Computed trends and ranked story clusters (strictly excluding muted posts!)
+  // Computed trends and frozen-snapshot ranked clusters (strictly excluding muted posts!)
   const trends = useMemo(
     () => computeLabelTrends(unmutedCards, enrichments, nowTick, WINDOW_MS[briefingWindow]),
     [unmutedCards, enrichments, nowTick, briefingWindow],
@@ -957,31 +848,24 @@ export default function FeedNewsroom({
   const exploreMode = mode === 'explore';
   const clusters = useMemo(() => {
     if (!needsClusters) return [] as FeedStoryCluster[];
-    const ranked = groupAndRankFeedCards(newsroomSourceCards, enrichments, profile, votes, nowTick, {
+    return groupAndRankFeedCards(unmutedCards, enrichments, rankingProfile, rankingVotes, rankingNow, {
       filterLabel: selectedLabel || undefined,
       highSignalOnly,
       exploreMode,
       embeddingsByCard,
     });
-    if (!pttSortHot) return ranked;
-    const clusterPeakScore = (cl: FeedStoryCluster) =>
-      Math.max(
-        cl.primary.card.feed?.pttPushScore ?? -9999,
-        ...cl.related.map((r) => r.card.feed?.pttPushScore ?? -9999),
-      );
-    const clusterPeakComments = (cl: FeedStoryCluster) =>
-      Math.max(
-        cl.primary.card.feed?.pttCommentCount ?? 0,
-        ...cl.related.map((r) => r.card.feed?.pttCommentCount ?? 0),
-      );
-    return [...ranked].sort((a, b) => {
-      const scoreDiff = clusterPeakScore(b) - clusterPeakScore(a);
-      if (scoreDiff !== 0) return scoreDiff;
-      const cntDiff = clusterPeakComments(b) - clusterPeakComments(a);
-      if (cntDiff !== 0) return cntDiff;
-      return b.latestAt - a.latestAt;
-    });
-  }, [needsClusters, newsroomSourceCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode, pttSortHot, embeddingsByCard]);
+  }, [
+    needsClusters,
+    unmutedCards,
+    enrichments,
+    rankingProfile,
+    rankingVotes,
+    rankingNow,
+    selectedLabel,
+    highSignalOnly,
+    exploreMode,
+    embeddingsByCard,
+  ]);
 
   const skipTrackKey = useMemo(() => clusters.map((c) => c.primary.card.id).join(','), [clusters]);
   const currentVaultTrackable =
@@ -1028,65 +912,10 @@ export default function FeedNewsroom({
     [profile, labelDisplayByKey, nowTick],
   );
 
-  const knownLabels = useMemo(() => {
-    const map = new Map(labelDisplayByKey);
-    for (const k of [...Object.keys(profile.labelWeights), ...Object.keys(profile.learnedLabels)]) {
-      if (!map.has(k)) map.set(k, k);
-    }
-    return [...map.entries()].slice(0, 24).map(([key, label]) => ({ key, label }));
-  }, [labelDisplayByKey, profile.labelWeights, profile.learnedLabels]);
-
-  const knownAuthors = useMemo(() => {
-    const set = new Set<string>([...Object.keys(profile.authorWeights), ...Object.keys(profile.learnedAuthors)]);
-    return [...set].slice(0, 16).map((key) => ({ key, label: key }));
-  }, [profile.authorWeights, profile.learnedAuthors]);
-
-  const { knownSources, learnedSourceScores } = useMemo(() => {
-    const keys = new Set<string>([
-      ...Object.keys(profile.sourceWeights ?? {}),
-      ...Object.keys(profile.sourceStats ?? {}),
-    ]);
-    for (const c of unmutedCards) {
-      const k = feedSourceKey(c.feed);
-      if (k) keys.add(k);
-    }
-    const scores: Record<string, number> = {};
-    for (const [k, stat] of Object.entries(profile.sourceStats ?? {})) {
-      const { a, b } = decayedSourceStat(stat, nowTick);
-      if (a + b > 4.2) {
-        const s = Math.round((a / (a + b) - 0.5) * 4 * 100) / 100;
-        if (Math.abs(s) >= 0.08) scores[k] = s;
-      }
-    }
-    const items = [...keys].slice(0, 18).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
-    return { knownSources: items, learnedSourceScores: scores };
-  }, [profile.sourceWeights, profile.sourceStats, unmutedCards, nowTick]);
-
-  const readingPace = useMemo(
-    () => computeAdaptiveReadingPace(profile.readingBudget ?? DEFAULT_FEED_READING_BUDGET),
-    [profile.readingBudget],
-  );
-
   const visibleDiscoveries = useMemo(
     () => discoveries.filter((d) => !dismissedDiscoveries.has(d.board)),
     [discoveries, dismissedDiscoveries],
   );
-
-  const kindItems = useMemo(
-    () => FEED_CONTENT_KINDS.map((k: FeedContentKind) => ({ key: k, label: FEED_KIND_LABELS[k] })),
-    [],
-  );
-
-  const langOptions = useMemo(() => {
-    const base = [
-      { code: '', label: 'Follow browser language' },
-      ...TRANSLATE_LANGUAGES.map((l) => ({ code: l.code, label: l.label })),
-    ];
-    if (langDraft && !base.some((o) => o.code === langDraft)) {
-      base.push({ code: langDraft, label: langDraft });
-    }
-    return base;
-  }, [langDraft]);
 
   const toggleSet = (setter: (fn: (cur: Set<string>) => Set<string>) => void, id: string) => {
     setter((cur) => {
@@ -1097,330 +926,406 @@ export default function FeedNewsroom({
     });
   };
 
-  const renderCardActions = (item: RankedFeedItem) => {
-    const { card, vote } = item;
-    const safeUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
-    const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
-    const canPin = !viewOnly && may(card).pin && !card.archived && !card.template;
+  const cardMenuExtras = (card: NoteCard | TodoCard): MenuExtras => {
+    const vote = votes.get(card.id) ?? 0;
     const trackable = canTrackCardSignals(card);
+    return {
+      open: () => handleOpenCard(card),
+      feedVote: vote,
+      onFeedMore: trackable ? () => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up') : undefined,
+      onFeedLess: trackable ? () => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down') : undefined,
+      onFeedPin: () => void handlePinCard(card),
+      onFeedOpenOriginal: trackable ? () => void handleSignal(card, 'open') : undefined,
+      hideSelect: true,
+    };
+  };
+
+  const renderCardActions = (item: RankedFeedItem) => {
+    const { card } = item;
+    const pttCommentCount = isPttArticleCard(card) ? card.feed?.pttCommentCount ?? 0 : null;
+    const dcardCommentCount = isDcardArticleCard(card)
+      ? Math.max(card.feed?.dcardCommentCount ?? 0, card.feed?.dcardComments?.length ?? 0)
+      : null;
+    const externalCommentCount =
+      pttCommentCount !== null ? pttCommentCount : dcardCommentCount !== null && dcardCommentCount > 0 ? dcardCommentCount : null;
+    const hasExternalComments = isPttArticleCard(card) || (dcardCommentCount !== null && dcardCommentCount > 0);
+    const dcardLikes = isDcardArticleCard(card) ? formatDcardLikeLabel(card.feed?.dcardLikeCount) : '';
+
+    if (!hasExternalComments && !dcardLikes) return null;
+
     return (
       <div className="newsroom-card__actions">
-        {trackable && (
-          <>
-            <button
-              type="button"
-              className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
-              aria-pressed={vote === 1}
-              title="More like this"
-              onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
-            >
-              👍 More
-            </button>
-            <button
-              type="button"
-              className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
-              aria-pressed={vote === -1}
-              title="Less like this"
-              onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
-            >
-              👎 Less
-            </button>
-          </>
-        )}
-        {canPin && (
+        {hasExternalComments && (
           <button
             type="button"
-            className={`newsroom-act${pinned ? ' is-on' : ''}`}
-            aria-pressed={pinned}
-            onClick={() => void handlePinCard(card)}
-          >
-            {pinned ? 'Pinned' : 'Pin'}
-          </button>
-        )}
-        {isPttArticleCard(card) && (
-          <button
-            type="button"
-            className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
-            aria-expanded={expandedPttComments.has(card.id)}
-            onClick={() => {
-              markFeedCardEngaged(card.id);
-              toggleSet(setExpandedPttComments, card.id);
-            }}
+            className="newsroom-act"
+            aria-label={
+              externalCommentCount && externalCommentCount > 0 ? `Comments (${externalCommentCount})` : 'Comments'
+            }
+            onClick={() => handleOpenComments(card)}
           >
             <Icon name="comment" size={13} />
-            <span>
-              {expandedPttComments.has(card.id)
-                ? 'Hide comments'
-                : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
-                  ? `${card.feed.pttCommentCount}`
-                  : 'Comments'}
-            </span>
+            <span>{externalCommentCount && externalCommentCount > 0 ? `${externalCommentCount}` : 'Comments'}</span>
           </button>
         )}
-        {isDcardArticleCard(card) &&
-          ((card.feed?.dcardComments?.length ?? 0) > 0 || (card.feed?.dcardCommentCount ?? 0) > 0) && (
-            <button
-              type="button"
-              className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
-              aria-expanded={expandedPttComments.has(card.id)}
-              onClick={() => {
-                markFeedCardEngaged(card.id);
-                toggleSet(setExpandedPttComments, card.id);
-              }}
-            >
-              <Icon name="comment" size={13} />
-              <span>
-                {expandedPttComments.has(card.id)
-                  ? 'Hide comments'
-                  : `${Math.max(card.feed?.dcardCommentCount ?? 0, card.feed?.dcardComments?.length ?? 0)}`}
-              </span>
-            </button>
-          )}
-        {isDcardArticleCard(card) && formatDcardLikeLabel(card.feed?.dcardLikeCount) && (
+        {dcardLikes && (
           <span className="dcard-heat-pill" title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}>
-            ♥ {formatDcardLikeLabel(card.feed?.dcardLikeCount)}
+            ♥ {dcardLikes}
           </span>
-        )}
-        <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
-          Read
-        </button>
-        {safeUrl && (
-          <a
-            className="newsroom-act"
-            href={safeUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={() => {
-              if (trackable) void handleSignal(card, 'open');
-            }}
-          >
-            Original ↗
-          </a>
         )}
       </div>
     );
+  };
+
+  const handleCardSurfaceClick = (e: React.MouseEvent<HTMLElement>, card: NoteCard | TodoCard) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, select, textarea, [role="menu"]')) return;
+    if (String(window.getSelection() ?? '').trim()) return;
+    handleOpenCard(card);
   };
 
   const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
     const { card, ai } = item;
-    const excerpt = plainText(card.content).slice(0, isRelated ? 180 : 320);
-    const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName }) : null;
+    const excerpt = stripImageUrlsFromExcerpt(plainText(card.content), card.feed?.images).slice(0, isRelated ? 180 : 320);
+    const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
+    const displayTitle = card.title ? parseFeedTitle(card.feed, card.title).displayTitle : '';
+    const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
+    const isRead = readFeedIds.has(card.id);
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
 
     return (
-      <div className={isRelated ? 'newsroom-related__item' : 'newsroom-card__inner'}>
-        <div className="newsroom-card__meta">
-          {header && (
-            <span className="bubble__feed-trail">
-              <span className="bubble__feed-author" title={header.primaryTitle}>
-                {header.primary}
-              </span>
-              {header.destination && (
-                <>
-                  <span className="bubble__feed-sep" aria-hidden="true">
-                    ›
+      <NewsroomCardMenuHost card={card} extras={cardMenuExtras(card)}>
+        {({ onContextMenu, openFromButton }) => (
+          <div
+            className={`${isRelated ? 'newsroom-related__item' : 'newsroom-card__inner'}${isRead ? ' is-read' : ''}`}
+            onClick={(e) => handleCardSurfaceClick(e, card)}
+            onContextMenu={onContextMenu}
+          >
+            <div className="newsroom-card__meta">
+              {header && (
+                <span className="bubble__feed-trail">
+                  <span className="bubble__feed-author" title={header.primaryTitle}>
+                    {header.primary}
                   </span>
-                  <span className="bubble__feed-source">{header.destination}</span>
-                </>
+                  {header.destination && (
+                    <>
+                      <span className="bubble__feed-sep" aria-hidden="true">
+                        ›
+                      </span>
+                      <span className="bubble__feed-source">{header.destination}</span>
+                    </>
+                  )}
+                  {header.category && (
+                    <>
+                      <span className="bubble__feed-sep" aria-hidden="true">
+                        ›
+                      </span>
+                      <span className="bubble__feed-category">{header.category}</span>
+                    </>
+                  )}
+                </span>
               )}
-            </span>
-          )}
-          <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
-          {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
-          {onHideMuted && (
-            <button type="button" className="bubble__muffler-btn" onClick={onHideMuted}>
-              Hide
-            </button>
-          )}
-          {!isRelated && (
-            <button
-              type="button"
-              className="newsroom-score-pill"
-              aria-expanded={whyOpen}
-              title="Why this post is ranked here"
-              onClick={() => toggleSet(setExpandedWhy, card.id)}
-            >
-              ★ {item.score}
-            </button>
-          )}
-        </div>
-
-        {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
-        {card.title && (
-          <h3 className="newsroom-card__title">
-            <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
-              {card.title}
-            </button>
-          </h3>
-        )}
-        {excerpt && (!ai?.summary || excerpt.toLowerCase() !== ai.summary.toLowerCase()) && (
-          <p className="newsroom-card__excerpt" onClick={() => { if (!String(window.getSelection() ?? '')) handleOpenCard(card); }}>
-            {excerpt}
-          </p>
-        )}
-
-        {!isRelated && (
-          <>
-            <FeedMedia card={card} />
-            <AttachedPhotos card={card} includePureMedia />
-          </>
-        )}
-
-        {ai && ai.labels.length > 0 && (
-          <div className="newsroom-card__labels" aria-label="Topic labels">
-            {ai.labels.map((lbl) => {
-              const isSelected = feedLabelKey(lbl) === feedLabelKey(selectedLabel);
-              return (
-                <button
-                  key={lbl}
-                  type="button"
-                  className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
-                  onClick={() => setSelectedLabel(isSelected ? '' : lbl)}
-                >
-                  #{lbl}
+              <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
+              {isRead && (
+                <span className="feed-read-mark" title="Read" aria-label="Read">
+                  <Icon name="check" size={12} />
+                </span>
+              )}
+              {pinned && (
+                <span className="newsroom-card__pinned" title="Pinned" aria-label="Pinned">
+                  <Icon name="pin" size={12} />
+                </span>
+              )}
+              {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
+              {onHideMuted && (
+                <button type="button" className="bubble__muffler-btn" onClick={onHideMuted}>
+                  Hide
                 </button>
-              );
-            })}
-          </div>
-        )}
-
-        {!isRelated && whyOpen && (
-          <div className="newsroom-why" role="region" aria-label="Ranking explanation">
-            <div className="newsroom-why__reasons">
-              <strong>Why ranked #{item.score}:</strong>
-              {item.reasons.length ? (
-                item.reasons.map((r, idx) => (
-                  <span key={`${r.text}-${idx}`} className={`newsroom-why__chip${r.delta >= 0 ? ' is-pos' : ' is-neg'}`}>
-                    {r.text} ({r.delta >= 0 ? `+${r.delta}` : r.delta})
-                  </span>
-                ))
-              ) : (
-                <span>Baseline chronological & quality score</span>
               )}
+              {!isRelated && (
+                <button
+                  type="button"
+                  className="newsroom-score-pill"
+                  aria-expanded={whyOpen}
+                  title="Why this post is ranked here"
+                  onClick={() => toggleSet(setExpandedWhy, card.id)}
+                >
+                  ★ {item.score}
+                </button>
+              )}
+              <button
+                type="button"
+                className="icon-btn newsroom-card__more"
+                aria-label="Post actions"
+                title="More actions"
+                onClick={openFromButton}
+              >
+                <Icon name="more" size={15} />
+              </button>
             </div>
-            {canMutateTaste && (
-              <div className="newsroom-why__quick">
-                {ai?.labels[0] && (
-                  <>
+
+            {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
+            {displayTitle && (
+              <h3 className="newsroom-card__title">
+                <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
+                  {displayTitle}
+                </button>
+              </h3>
+            )}
+            {excerpt && (!ai?.summary || excerpt.toLowerCase() !== ai.summary.toLowerCase()) && (
+              <p className="newsroom-card__excerpt">{excerpt}</p>
+            )}
+
+            {!isRelated && (
+              <>
+                <FeedMedia card={card} />
+                <AttachedPhotos card={card} includePureMedia />
+              </>
+            )}
+
+            {ai && ai.labels.length > 0 && (
+              <div className="newsroom-card__labels" aria-label="Topic labels">
+                {ai.labels.map((lbl) => {
+                  const isSelected = feedLabelKey(lbl) === feedLabelKey(selectedLabel);
+                  return (
                     <button
+                      key={lbl}
                       type="button"
-                      className="btn btn--quiet"
-                      onClick={() => void adjustWeight('labelWeights', ai.labels[0], 2, `Boosted #${ai.labels[0]}`)}
+                      className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
+                      onClick={() => setSelectedLabel(isSelected ? '' : lbl)}
                     >
-                      Boost #{ai.labels[0]}
+                      #{lbl}
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      onClick={() => void adjustWeight('labelWeights', ai.labels[0], -2, `Dialed down #${ai.labels[0]}`)}
-                    >
-                      Less #{ai.labels[0]}
-                    </button>
-                  </>
-                )}
-                {author && (
-                  <button
-                    type="button"
-                    className="btn btn--quiet"
-                    onClick={() => void adjustWeight('authorWeights', author, 2, `Boosted ${author}`)}
-                  >
-                    Boost {author}
-                  </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {!isRelated && whyOpen && (
+              <div className="newsroom-why" role="region" aria-label="Ranking explanation">
+                <div className="newsroom-why__reasons">
+                  <strong>Why ranked #{item.score}:</strong>
+                  {item.reasons.length ? (
+                    item.reasons.map((r, idx) => (
+                      <span key={`${r.text}-${idx}`} className={`newsroom-why__chip${r.delta >= 0 ? ' is-pos' : ' is-neg'}`}>
+                        {r.text} ({r.delta >= 0 ? `+${r.delta}` : r.delta})
+                      </span>
+                    ))
+                  ) : (
+                    <span>Baseline chronological &amp; quality score</span>
+                  )}
+                </div>
+                {canMutateTaste && (
+                  <div className="newsroom-why__quick">
+                    {ai?.labels[0] && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          onClick={() => void adjustWeight('labelWeights', ai.labels[0], 2, `Boosted #${ai.labels[0]}`)}
+                        >
+                          Boost #{ai.labels[0]}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          onClick={() => void adjustWeight('labelWeights', ai.labels[0], -2, `Dialed down #${ai.labels[0]}`)}
+                        >
+                          Less #{ai.labels[0]}
+                        </button>
+                      </>
+                    )}
+                    {author && (
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        onClick={() => void adjustWeight('authorWeights', author, 2, `Boosted ${author}`)}
+                      >
+                        Boost {author}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
+
+            {renderCardActions(item)}
           </div>
         )}
-
-        {renderCardActions(item)}
-        {isPttArticleCard(card) && <PttSeriesNav card={card} compact />}
-        {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
-          <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
-        )}
-        {isDcardArticleCard(card) && expandedPttComments.has(card.id) && (
-          <DcardComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
-        )}
-      </div>
+      </NewsroomCardMenuHost>
     );
   };
 
-  const showLabelStrip = trends.length > 0 || !!selectedLabel;
   const visibleUnenrichedCount = visibleUnenrichedIds.length;
-  const hasPttFilter = !!selectedPttTag || pttMinPushFilter > 0;
-  const showMutedStubs = mode === 'for-you' && !selectedLabel && !hasPttFilter && mutedCards.length > 0;
-  const unenrichedBanner =
-    !viewOnly && visibleUnenrichedCount > 0 && cloudAiAllowed ? (
-      <div className="newsroom-banner">
-        <span>
-          {visibleUnenrichedCount} {visibleUnenrichedCount === 1 ? 'post hasn’t' : 'posts haven’t'} been AI-labeled or grouped yet.
-        </span>
-        <button type="button" className="btn btn--primary" disabled={enriching} onClick={() => void handleEnrich()}>
-          {enriching ? 'Digesting…' : `Digest next ${Math.min(10, visibleUnenrichedCount)} with Gemma 4`}
-        </button>
-      </div>
-    ) : null;
+  const showMutedStubs = mode === 'for-you' && !selectedLabel && mutedCards.length > 0;
 
-  const modeTabs = [
-    ['for-you', 'For You'],
-    ['briefing', 'Briefing & Trends'],
-    ['high-signal', 'High Signal'],
-    ['visual', 'Visual Wall'],
-    ['explore', 'Explore'],
-    ['stream', 'Latest'],
-  ] as const;
+  const activeSourceLabel = useMemo(() => {
+    if (!sourceFilter) return undefined;
+    const found = sourceOptions.find((o) => o.key === sourceFilter);
+    return found?.label ?? sourceFilter;
+  }, [sourceFilter, sourceOptions]);
 
-  const handleModeTabKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
-    const idx = modeTabs.findIndex(([id]) => id === mode);
-    let nextIdx = -1;
-    if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % modeTabs.length;
-    else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + modeTabs.length) % modeTabs.length;
-    else if (ev.key === 'Home') nextIdx = 0;
-    else if (ev.key === 'End') nextIdx = modeTabs.length - 1;
-    if (nextIdx >= 0) {
-      ev.preventDefault();
-      const next = modeTabs[nextIdx][0];
-      onModeChange(next);
-      modeTabRefs.current[next]?.focus();
+  const activeTimeLabel = useMemo(() => {
+    if (!timeRange || timeRange === 'all') return undefined;
+    return TIME_OPTIONS.find((t) => t.key === timeRange)?.short;
+  }, [timeRange]);
+
+  const hasActiveFilter =
+    !!sourceFilter || (!!onTimeRangeChange && timeRange !== 'all') || !!selectedLabel || (!!onPinnedOnlyChange && pinnedOnly);
+
+  const viewPickItems = (): PickItem[] =>
+    MODE_OPTIONS.map((opt) => ({
+      key: opt.id,
+      label: opt.label,
+      checked: mode === opt.id,
+      onPick: () => onModeChange(opt.id),
+    }));
+
+  const sourcePickItems = (): PickItem[] => [
+    {
+      key: 'all',
+      label: sourceFilterLabel === 'Platform' ? 'All platforms' : 'All sources',
+      checked: !sourceFilter,
+      onPick: () => onSourceFilterChange?.(''),
+    },
+    ...sourceOptions.map((src) => ({
+      key: src.key,
+      label: src.label,
+      hint: typeof src.count === 'number' && src.count > 0 ? String(src.count) : undefined,
+      checked: sourceFilter === src.key,
+      onPick: () => onSourceFilterChange?.(src.key),
+    })),
+  ];
+
+  const timePickItems = (): PickItem[] =>
+    TIME_OPTIONS.map((opt) => ({
+      key: opt.key,
+      label: opt.label,
+      checked: timeRange === opt.key,
+      onPick: () => onTimeRangeChange?.(opt.key),
+    }));
+
+  const topicPickItems = (): PickItem[] => {
+    const out: PickItem[] = [
+      {
+        key: 'all',
+        label: 'All topics',
+        checked: !selectedLabel,
+        onPick: () => setSelectedLabel(''),
+      },
+      ...trends.slice(0, 30).map((t) => ({
+        key: t.key,
+        label: `#${t.label}`,
+        hint: trendBadgeText(t),
+        checked: feedLabelKey(selectedLabel) === t.key,
+        onPick: () => setSelectedLabel(t.label),
+      })),
+    ];
+    if (selectedLabel && !trends.some((t) => t.key === feedLabelKey(selectedLabel))) {
+      out.push({
+        key: feedLabelKey(selectedLabel),
+        label: `#${selectedLabel}`,
+        checked: true,
+        onPick: () => setSelectedLabel(''),
+      });
     }
+    return out;
+  };
+
+  const sortPickItems = (): PickItem[] =>
+    SORT_OPTIONS.map((opt) => ({
+      key: opt.key,
+      label: opt.label,
+      checked: streamSort === opt.key,
+      onPick: () => onStreamSortChange?.(opt.key),
+    }));
+
+  const clearAllFilters = () => {
+    if (sourceFilter && onSourceFilterChange) onSourceFilterChange('');
+    if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
+    if (selectedLabel) setSelectedLabel('');
+    if (pinnedOnly && onPinnedOnlyChange) onPinnedOnlyChange(false);
   };
 
   return (
     <div className="newsroom">
-      <div className="newsroom-bar">
-        <div className="newsroom-modes" role="tablist" aria-label="Feed view mode" onKeyDown={handleModeTabKeyDown}>
-          {modeTabs.map(([id, label]) => (
+      <div className="filter-bar feed-filter-bar">
+        <div className="filter-bar__chips" role="group" aria-label="Feed filters">
+          <PickMenu
+            name="For You"
+            label="Feed view"
+            title="Feed view"
+            value={mode !== 'for-you' ? MODE_LABELS[mode] : undefined}
+            items={viewPickItems}
+          />
+          {onSourceFilterChange && (sourceOptions.length > 1 || !!sourceFilter) && (
+            <PickMenu
+              name={sourceFilterLabel}
+              label={`Filter by ${sourceFilterLabel.toLowerCase()}`}
+              title={sourceFilterLabel}
+              noun={sourceFilterLabel === 'Platform' ? 'platforms' : 'sources'}
+              value={activeSourceLabel}
+              items={sourcePickItems}
+            />
+          )}
+          {onTimeRangeChange && (
+            <PickMenu
+              name="Time"
+              label="Filter by time"
+              title="Time"
+              value={activeTimeLabel}
+              items={timePickItems}
+            />
+          )}
+          {(trends.length > 0 || !!selectedLabel) && (
+            <PickMenu
+              name="Topic"
+              label="Filter by topic"
+              title="Topic"
+              noun="topics"
+              value={selectedLabel ? `#${selectedLabel}` : undefined}
+              items={topicPickItems}
+            />
+          )}
+          {onPinnedOnlyChange && (hasPinned || pinnedOnly) && (
             <button
-              key={id}
-              ref={(el) => {
-                modeTabRefs.current[id] = el;
-              }}
-              id={`newsroom-tab-${id}`}
               type="button"
-              role="tab"
-              aria-selected={mode === id}
-              aria-controls="newsroom-panel"
-              tabIndex={mode === id ? 0 : -1}
-              className={`newsroom-mode${mode === id ? ' is-active' : ''}`}
-              onClick={() => onModeChange(id)}
+              className={`chip filter-chip filter-chip--toggle${pinnedOnly ? ' is-set' : ''}`}
+              aria-pressed={pinnedOnly}
+              onClick={() => onPinnedOnlyChange(!pinnedOnly)}
             >
-              {label}
+              Pinned
             </button>
-          ))}
+          )}
+          {hasActiveFilter && (
+            <button type="button" className="filter-bar__clear" onClick={clearAllFilters}>
+              Clear all
+            </button>
+          )}
         </div>
 
-        <div className="newsroom-bar__right">
-          {cloudAiAllowed && profile.autoDigest && (
-            <span className="newsroom-auto-pill" title="New feed posts are automatically labeled and grouped in the background">
-              Auto-digest on
-            </span>
+        <div className="filter-bar__end">
+          {mode === 'stream' && onStreamSortChange && (
+            <PickMenu
+              name="Sort"
+              label="Sort posts"
+              title="Sort"
+              icon="sort"
+              value={SORT_LABELS[streamSort]}
+              items={sortPickItems}
+            />
           )}
           {!viewOnly && cloudAiAllowed && (
             <button
               type="button"
               className="btn btn--quiet newsroom-digest-btn"
               disabled={enriching || loading || unmutedCards.length === 0}
-              title={usage ? `AI Digest calls today: ${usage.used}/${usage.limit}` : 'Label, summarize, and group unread posts with Gemma 4'}
+              title={
+                usage
+                  ? `AI Digest calls today: ${usage.used}/${usage.limit}${profile.autoDigest ? ' · Auto-digest on' : ''}`
+                  : 'Label, summarize, and group unread posts with Gemma 4'
+              }
               onClick={() => void handleEnrich()}
             >
               <Icon name="sparkle" size={13} />
@@ -1433,332 +1338,18 @@ export default function FeedNewsroom({
               </span>
             </button>
           )}
-          {!viewOnly && (
-            <button
-              ref={tuneBtnRef}
-              type="button"
-              className={`btn btn--quiet${tasteOpen ? ' is-active' : ''}`}
-              aria-expanded={tasteOpen}
-              onClick={() => setTasteOpen((v) => !v)}
-            >
-              Tune Algo
-            </button>
-          )}
         </div>
       </div>
 
-      {!viewOnly && tasteOpen && (
-        <section className="newsroom-taste" aria-label="Algorithm and taste preferences">
-          <div className="newsroom-taste__head">
-            <div>
-              <strong>Steer your personal algorithm</strong>
-              <p className="prose-note">
-                Tell the feed directly what you want more or less of. Your pins, saves, opens, and 👍/👎 votes also tune ranking automatically.
-              </p>
-            </div>
-            {usage && (
-              <span className="newsroom-quota" title={`Resets at ${usage.resetsAt}`}>
-                AI today: {usage.used}/{usage.limit}
-              </span>
-            )}
-          </div>
-
-          <form className="newsroom-taste__form" onSubmit={(e) => void handleSaveTaste(e)}>
-            <label className="feed-cfg__mute-field">
-              <span>What do you want to read? (plain-English interest prompt)</span>
-              <textarea
-                className="text-input newsroom-taste__prompt"
-                rows={2}
-                aria-label="Interest prompt"
-                placeholder="e.g. More deep engineering breakdowns, camera/ISP tech, and close friends' updates; less crypto hype and product promos"
-                value={promptDraft}
-                onChange={(e) => setPromptDraft(e.target.value)}
-              />
-            </label>
-
-            <div className="newsroom-taste__row">
-              <label className="feed-cfg__mute-field">
-                <span>AI labels & summaries language</span>
-                <select aria-label="Digest language" value={langDraft} onChange={(e) => setLangDraft(e.target.value)}>
-                  {langOptions.map((opt) => (
-                    <option key={opt.code || 'auto'} value={opt.code}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="feed-cfg__mute-field">
-                <span>Serendipity / Exploration ({Math.round(serendipityDraft * 100)}%)</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={0.5}
-                  step={0.05}
-                  aria-label="Serendipity"
-                  value={serendipityDraft}
-                  onChange={(e) => setSerendipityDraft(Number(e.target.value))}
-                />
-              </label>
-            </div>
-
-            {aiAvailable && (
-              <div className="newsroom-taste__automation">
-                <span className="newsroom-taste__sub">Hands-free automation (Gemma 4)</span>
-                <label className="newsroom-toggle-row">
-                  <input
-                    type="checkbox"
-                    aria-label="Background AI auto-digest"
-                    checked={autoDigestDraft}
-                    onChange={(e) => setAutoDigestDraft(e.target.checked)}
-                  />
-                  <span>
-                    Auto-digest new feed posts in the background{' '}
-                    <small className="prose-note">(pauses automatically when 20 daily calls remain for interactive use)</small>
-                  </span>
-                </label>
-
-                <div className="newsroom-taste__row">
-                  <label className="feed-cfg__mute-field">
-                    <span>Scheduled Morning Briefing (local time)</span>
-                    <select
-                      aria-label="Morning briefing hour"
-                      value={morningHourDraft}
-                      onChange={(e) => {
-                        setMorningHourDraft(e.target.value);
-                        if (e.target.value === '') setMorningPushDraft(false);
-                      }}
-                    >
-                      <option value="">Off</option>
-                      {BRIEFING_HOURS.map((h) => (
-                        <option key={h.value} value={h.value}>
-                          Daily at {h.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className={`newsroom-toggle-row newsroom-toggle-row--inline${morningHourDraft === '' ? ' is-disabled' : ''}`}>
-                    <input
-                      type="checkbox"
-                      aria-label="Morning briefing push notification"
-                      disabled={morningHourDraft === ''}
-                      checked={morningHourDraft !== '' && morningPushDraft}
-                      onChange={(e) => setMorningPushDraft(e.target.checked)}
-                    />
-                    <span>Send push notification when ready</span>
-                  </label>
-                </div>
-              </div>
-            )}
-
-            <div className="newsroom-taste__actions">
-              <button type="submit" className="btn btn--primary" disabled={!canMutateTaste || savingTaste || savingCheckIn}>
-                {savingTaste ? 'Saving…' : 'Save algorithm preferences'}
-              </button>
-              <button
-                type="button"
-                className="btn btn--quiet"
-                disabled={!canMutateTaste || savingTaste || savingCheckIn}
-                onClick={() => void handleResetLearned()}
-              >
-                Reset learned signals
-              </button>
-            </div>
-          </form>
-
-          {readingPace.dailyReads > 0 && (
-            <div className="newsroom-pace-pill">
-              <strong>Adaptive pace:</strong>{' '}
-              <span>
-                {readingPace.pace === 'light' ? 'Light' : readingPace.pace === 'avid' ? 'Avid' : 'Steady'} reader (~
-                {readingPace.dailyReads} {readingPace.dailyReads === 1 ? 'post' : 'posts'}/day) · auto-tuning board priority, keywords &amp; poll freshness
-              </span>
-            </div>
-          )}
-          <WeightChipGroup
-            title="Boards & sources (click to cycle Boost / Normal / Less)"
-            items={knownSources}
-            explicit={profile.sourceWeights ?? {}}
-            learned={learnedSourceScores}
-            disabled={!canMutateTaste}
-            onCycle={(key, label, nextVal) =>
-              void adjustWeight(
-                'sourceWeights',
-                key,
-                nextVal,
-                nextVal > 0 ? `Boosted ${label}` : nextVal < 0 ? `Dialed down ${label}` : `Reset ${label}`,
-              )
-            }
-          />
-          <WeightChipGroup
-            title="Content kinds (click to cycle Boost / Normal / Less)"
-            items={kindItems}
-            explicit={profile.kindWeights}
-            learned={profile.learnedKinds}
-            disabled={!canMutateTaste}
-            onCycle={(key, label, nextVal) =>
-              void adjustWeight(
-                'kindWeights',
-                key,
-                nextVal,
-                nextVal > 0 ? `Boosted ${label}` : nextVal < 0 ? `Dialed down ${label}` : `Reset ${label}`,
-              )
-            }
-          />
-          <WeightChipGroup
-            title="Topic labels (click to cycle Boost / Normal / Less)"
-            items={knownLabels}
-            explicit={profile.labelWeights}
-            learned={profile.learnedLabels}
-            prefix="#"
-            disabled={!canMutateTaste}
-            onCycle={(_key, label, nextVal) =>
-              void adjustWeight(
-                'labelWeights',
-                label,
-                nextVal,
-                nextVal > 0 ? `Boosted #${label}` : nextVal < 0 ? `Dialed down #${label}` : `Reset #${label}`,
-              )
-            }
-          />
-          <WeightChipGroup
-            title="Authors & sources (explicit + learned)"
-            items={knownAuthors}
-            explicit={profile.authorWeights}
-            learned={profile.learnedAuthors}
-            prefix="@"
-            disabled={!canMutateTaste}
-            onCycle={(key, _label, nextVal) =>
-              void adjustWeight(
-                'authorWeights',
-                key,
-                nextVal,
-                nextVal > 0 ? `Boosted @${key}` : nextVal < 0 ? `Dialed down @${key}` : `Reset @${key}`,
-              )
-            }
-          />
-        </section>
-      )}
-
       {mode === 'stream' ? (
-        <div id="newsroom-panel" role="tabpanel" aria-labelledby="newsroom-tab-stream">
-          {chronologicalView}
-        </div>
+        <div id="newsroom-panel">{chronologicalView}</div>
       ) : (
-        <div id="newsroom-panel" className="newsroom-body" role="tabpanel" aria-labelledby={`newsroom-tab-${mode}`}>
+        <div id="newsroom-panel" className="newsroom-body">
           {loadError && (
             <div className="newsroom-banner" role="alert">
               <span className="field-error">{loadError}</span>
               <button type="button" className="btn btn--quiet" onClick={() => void loadState()}>
                 Retry
-              </button>
-            </div>
-          )}
-
-          {showLabelStrip && (
-            <div className="newsroom-labels-strip" role="group" aria-label="Filter by AI topic label">
-              <button
-                type="button"
-                aria-pressed={!selectedLabel}
-                className={`chip filter-chip${!selectedLabel ? ' is-set' : ''}`}
-                onClick={() => setSelectedLabel('')}
-              >
-                All topics
-              </button>
-              {trends.slice(0, 14).map((t) => {
-                const active = feedLabelKey(selectedLabel) === t.key;
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    aria-pressed={active}
-                    className={`chip filter-chip newsroom-trend-chip newsroom-trend-chip--${t.status}${active ? ' is-set' : ''}`}
-                    onClick={() => setSelectedLabel(active ? '' : t.label)}
-                  >
-                    <span>#{t.label}</span>
-                    <span className="newsroom-trend-chip__delta">{trendBadgeText(t)}</span>
-                  </button>
-                );
-              })}
-              {selectedLabel && !trends.some((t) => t.key === feedLabelKey(selectedLabel)) && (
-                <button type="button" className="chip filter-chip is-set" onClick={() => setSelectedLabel('')}>
-                  #{selectedLabel} ×
-                </button>
-              )}
-              {selectedLabel && mode !== 'briefing' && (
-                <button
-                  type="button"
-                  className="btn btn--quiet newsroom-summarize-label"
-                  onClick={() => onModeChange('briefing')}
-                >
-                  Summarize #{selectedLabel} trends →
-                </button>
-              )}
-            </div>
-          )}
-
-          {mode !== 'briefing' && (pttCards.length > 0 || hasPttFilter) && (
-            <div className="ptt-filter-bar" role="group" aria-label="PTT quick filters">
-              <span className="ptt-filter-bar__label">PTT 快捷篩選</span>
-              <button
-                type="button"
-                aria-pressed={!hasPttFilter}
-                className={`ptt-filter-chip${!hasPttFilter ? ' is-active' : ''}`}
-                onClick={() => {
-                  setPttMinPushFilter(0);
-                  setSelectedPttTag('');
-                }}
-              >
-                全部
-              </button>
-              <button
-                type="button"
-                aria-pressed={pttMinPushFilter === 30}
-                className={`ptt-filter-chip${pttMinPushFilter === 30 ? ' is-active' : ''}`}
-                onClick={() => setPttMinPushFilter((cur) => (cur === 30 ? 0 : 30))}
-              >
-                熱門 ≥30推
-              </button>
-              <button
-                type="button"
-                aria-pressed={pttMinPushFilter === 100}
-                className={`ptt-filter-chip${pttMinPushFilter === 100 ? ' is-active' : ''}`}
-                onClick={() => setPttMinPushFilter((cur) => (cur === 100 ? 0 : 100))}
-              >
-                爆文
-              </button>
-              {pttTagCounts.map(({ tag, count }) => {
-                const active = selectedPttTag.toLowerCase() === tag.toLowerCase();
-                return (
-                  <button
-                    key={tag}
-                    type="button"
-                    aria-pressed={active}
-                    className={`ptt-filter-chip${active ? ' is-active' : ''}`}
-                    onClick={() => setSelectedPttTag(active ? '' : tag)}
-                  >
-                    [{tag}] ({count})
-                  </button>
-                );
-              })}
-              {selectedPttTag && !pttTagCounts.some((t) => t.tag.toLowerCase() === selectedPttTag.toLowerCase()) && (
-                <button
-                  type="button"
-                  aria-pressed
-                  className="ptt-filter-chip is-active"
-                  onClick={() => setSelectedPttTag('')}
-                >
-                  [{selectedPttTag}] ×
-                </button>
-              )}
-              <button
-                type="button"
-                aria-pressed={pttSortHot}
-                className={`ptt-filter-chip${pttSortHot ? ' is-active' : ''}`}
-                onClick={() => setPttSortHot((v) => !v)}
-              >
-                {pttSortHot ? '🔥 推文熱度排序' : '依推文熱度排序'}
               </button>
             </div>
           )}
@@ -1798,60 +1389,6 @@ export default function FeedNewsroom({
                   )}
                 </div>
               </div>
-
-              {pttHotDigest.length > 0 && (
-                <section className="ptt-hot-strip" aria-label="PTT 熱門與爆文精選">
-                  <div className="newsroom-section-head">
-                    <strong>🔥 PTT 熱門 / 爆文精選 ({WINDOW_OPTIONS.find((w) => w.key === briefingWindow)?.label})</strong>
-                    <span className="prose-note">依推文熱度與樓數排序</span>
-                  </div>
-                  <div className="ptt-hot-strip__grid">
-                    {pttHotDigest.map((card) => {
-                      const openComments = expandedPttComments.has(card.id);
-                      return (
-                        <article key={card.id} className="ptt-hot-card">
-                          <div className="ptt-hot-card__top">
-                            {card.feed?.pttBoard && (
-                              <span className="ptt-board-pill">{card.feed.pttBoard}</span>
-                            )}
-                            <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />
-                            <span className="ptt-hot-card__age">{formatAge(card.createdAt, nowTick)}</span>
-                          </div>
-                          <button
-                            type="button"
-                            className="ptt-hot-card__title"
-                            onClick={() => handleOpenCard(card)}
-                          >
-                            {card.title || '(Untitled PTT post)'}
-                          </button>
-                          <div className="ptt-hot-card__foot">
-                            {card.feed?.author && (
-                              <span className="prose-note">{card.feed.author}</span>
-                            )}
-                            {isPttArticleCard(card) && (
-                              <button
-                                type="button"
-                                className={`newsroom-act${openComments ? ' is-on' : ''}`}
-                                aria-expanded={openComments}
-                                onClick={() => toggleSet(setExpandedPttComments, card.id)}
-                              >
-                                {openComments
-                                  ? '收起推文'
-                                  : typeof card.feed?.pttCommentCount === 'number' && card.feed.pttCommentCount > 0
-                                    ? `💬 ${card.feed.pttCommentCount}`
-                                    : '💬 推文'}
-                              </button>
-                            )}
-                          </div>
-                          {openComments && isPttArticleCard(card) && (
-                            <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
 
               {trends.length > 0 && (
                 <section className="newsroom-radar" aria-label="Topic trend radar">
@@ -1971,9 +1508,9 @@ export default function FeedNewsroom({
 
               <section className="newsroom-ask" aria-label="Ask My Feed">
                 {!aiAvailable ? (
-                  <p className="prose-note">Ask My Feed Q&A becomes available once Cloudflare Workers AI is configured.</p>
+                  <p className="prose-note">Ask My Feed Q&amp;A becomes available once Cloudflare Workers AI is configured.</p>
                 ) : !cloudAiAllowed ? (
-                  <p className="prose-note">Ask My Feed Q&A is paused because cloud AI is disabled for this space.</p>
+                  <p className="prose-note">Ask My Feed Q&amp;A is paused because cloud AI is disabled for this space.</p>
                 ) : viewOnly ? (
                   <p className="prose-note">Read-only mode — Ask My Feed Q&amp;A is disabled.</p>
                 ) : (
@@ -2035,33 +1572,17 @@ export default function FeedNewsroom({
             </div>
           ) : mode === 'visual' ? (
             <div className="newsroom-visual-wrap">
-              {unenrichedBanner}
-
               {visualItems.length === 0 ? (
                 <div className="newsroom-empty">
                   <p>
-                    {hasPttFilter
-                      ? 'No visual PTT posts match your current PTT filters.'
-                      : selectedLabel
-                        ? `No visual posts labeled #${selectedLabel} match your current filters.`
-                        : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
+                    {selectedLabel
+                      ? `No visual posts labeled #${selectedLabel} match your current filters.`
+                      : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
                   </p>
                   {cards.length === 0 && !filtered && !searchWords && vaultId && canManageCurrentFeedSpace && (
                     <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>
-                  )}
-                  {hasPttFilter && (
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      onClick={() => {
-                        setPttMinPushFilter(0);
-                        setSelectedPttTag('');
-                      }}
-                    >
-                      Clear PTT filters
-                    </button>
                   )}
                   {selectedLabel && (
                     <button type="button" className="btn btn--quiet" onClick={() => setSelectedLabel('')}>
@@ -2073,56 +1594,98 @@ export default function FeedNewsroom({
                 <section className="newsroom-visual-grid" aria-label="Visual feed wall">
                   {visualItems.map((item) => {
                     const { card, ai } = item;
-                    const platform = card.feed && isFeedPlatform(card.feed.platform) ? card.feed.platform : 'web';
-                    const author = card.feed?.author || card.feed?.source || '';
-                    const caption = ai?.summary || card.title || plainText(card.content).slice(0, 140);
+                    const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
+                    const displayTitle = card.title ? parseFeedTitle(card.feed, card.title).displayTitle : '';
+                    const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
+                    const isRead = readFeedIds.has(card.id);
+                    const caption =
+                      ai?.summary ||
+                      displayTitle ||
+                      stripImageUrlsFromExcerpt(plainText(card.content), card.feed?.images).slice(0, 140);
                     return (
-                      <article key={card.id} className="newsroom-visual-card">
-                        <div className="newsroom-visual-card__media">
-                          <FeedMedia card={card} />
-                          <AttachedPhotos card={card} includePureMedia />
-                        </div>
-                        <div className="newsroom-visual-card__body">
-                          <div className="newsroom-card__meta">
-                            <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
-                            {platform === 'ptt' && card.feed?.pttBoard && <span className="ptt-board-pill">{card.feed.pttBoard}</span>}
-                            {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
-                            {platform === 'dcard' && (card.feed?.dcardForum || card.feed?.dcardForumName) && (
-                              <span className="ptt-board-pill">{dcardForumDisplayName(card.feed.dcardForum, card.feed.dcardForumName)}</span>
-                            )}
-                            {author && <span className="newsroom-card__author">{author}</span>}
-                            <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
-                          </div>
-                          {caption && (
-                            <p className="newsroom-visual-card__caption">
-                              <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
-                                {caption}
-                              </button>
-                            </p>
-                          )}
-                          {ai && ai.labels.length > 0 && (
-                            <div className="newsroom-card__labels" aria-label="Topic labels">
-                              {ai.labels.slice(0, 3).map((lbl) => (
-                                <button
-                                  key={lbl}
-                                  type="button"
-                                  className={`newsroom-label-pill${feedLabelKey(lbl) === feedLabelKey(selectedLabel) ? ' is-active' : ''}`}
-                                  onClick={() => setSelectedLabel(feedLabelKey(lbl) === feedLabelKey(selectedLabel) ? '' : lbl)}
-                                >
-                                  #{lbl}
-                                </button>
-                              ))}
+                      <NewsroomCardMenuHost key={card.id} card={card} extras={cardMenuExtras(card)}>
+                        {({ onContextMenu, openFromButton }) => (
+                          <article
+                            className={`newsroom-visual-card${isRead ? ' is-read' : ''}`}
+                            onClick={(e) => handleCardSurfaceClick(e, card)}
+                            onContextMenu={onContextMenu}
+                          >
+                            <div className="newsroom-visual-card__media">
+                              <FeedMedia card={card} />
+                              <AttachedPhotos card={card} includePureMedia />
                             </div>
-                          )}
-                          {renderCardActions(item)}
-                          {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
-                            <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
-                          )}
-                          {isDcardArticleCard(card) && expandedPttComments.has(card.id) && (
-                            <DcardComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
-                          )}
-                        </div>
-                      </article>
+                            <div className="newsroom-visual-card__body">
+                              <div className="newsroom-card__meta">
+                                {header && (
+                                  <span className="bubble__feed-trail">
+                                    <span className="bubble__feed-author" title={header.primaryTitle}>
+                                      {header.primary}
+                                    </span>
+                                    {header.destination && (
+                                      <>
+                                        <span className="bubble__feed-sep" aria-hidden="true">
+                                          ›
+                                        </span>
+                                        <span className="bubble__feed-source">{header.destination}</span>
+                                      </>
+                                    )}
+                                    {header.category && (
+                                      <>
+                                        <span className="bubble__feed-sep" aria-hidden="true">
+                                          ›
+                                        </span>
+                                        <span className="bubble__feed-category">{header.category}</span>
+                                      </>
+                                    )}
+                                  </span>
+                                )}
+                                <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
+                                {isRead && (
+                                  <span className="feed-read-mark" title="Read" aria-label="Read">
+                                    <Icon name="check" size={12} />
+                                  </span>
+                                )}
+                                {pinned && (
+                                  <span className="newsroom-card__pinned" title="Pinned" aria-label="Pinned">
+                                    <Icon name="pin" size={12} />
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  className="icon-btn newsroom-card__more"
+                                  aria-label="Post actions"
+                                  title="More actions"
+                                  onClick={openFromButton}
+                                >
+                                  <Icon name="more" size={15} />
+                                </button>
+                              </div>
+                              {caption && (
+                                <p className="newsroom-visual-card__caption">
+                                  <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
+                                    {caption}
+                                  </button>
+                                </p>
+                              )}
+                              {ai && ai.labels.length > 0 && (
+                                <div className="newsroom-card__labels" aria-label="Topic labels">
+                                  {ai.labels.slice(0, 3).map((lbl) => (
+                                    <button
+                                      key={lbl}
+                                      type="button"
+                                      className={`newsroom-label-pill${feedLabelKey(lbl) === feedLabelKey(selectedLabel) ? ' is-active' : ''}`}
+                                      onClick={() => setSelectedLabel(feedLabelKey(lbl) === feedLabelKey(selectedLabel) ? '' : lbl)}
+                                    >
+                                      #{lbl}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                              {renderCardActions(item)}
+                            </div>
+                          </article>
+                        )}
+                      </NewsroomCardMenuHost>
                     );
                   })}
                 </section>
@@ -2208,8 +1771,6 @@ export default function FeedNewsroom({
                 </div>
               )}
 
-              {unenrichedBanner}
-
               {!viewOnly && (mode === 'for-you' || mode === 'explore') && !selectedLabel && visibleDiscoveries.length > 0 && (
                 <section className="newsroom-discover" aria-label="Discover boards">
                   <div className="newsroom-discover__head">
@@ -2274,38 +1835,24 @@ export default function FeedNewsroom({
                   <p>
                     {searchWords
                       ? `Nothing in your feeds has “${searchWords}” in it.`
-                      : hasPttFilter
-                        ? 'No PTT posts match your current PTT filters.'
-                        : cards.length === 0 && filtered
-                          ? 'No feed posts match the current filters.'
-                          : cards.length === 0
-                            ? vaultId
-                              ? 'No feed posts yet. Add or sync a feed source in this space’s settings to start reading.'
-                              : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, RSS, or social feeds.'
-                            : mode === 'high-signal'
-                              ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
-                              : mode === 'explore'
-                                ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
-                                : selectedLabel
-                                  ? `No posts labeled #${selectedLabel} match your current filters.`
-                                  : 'No feed posts match your current filters.'}
+                      : cards.length === 0 && filtered
+                        ? 'No feed posts match the current filters.'
+                        : cards.length === 0
+                          ? vaultId
+                            ? 'No feed posts yet. Add or sync a feed source in this space’s settings to start reading.'
+                            : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds.'
+                          : mode === 'high-signal'
+                            ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
+                            : mode === 'explore'
+                              ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
+                              : selectedLabel
+                                ? `No posts labeled #${selectedLabel} match your current filters.`
+                                : 'No feed posts match your current filters.'}
                   </p>
                   {cards.length === 0 && !filtered && !searchWords && vaultId && canManageCurrentFeedSpace && (
                     <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>
-                  )}
-                  {hasPttFilter && (
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      onClick={() => {
-                        setPttMinPushFilter(0);
-                        setSelectedPttTag('');
-                      }}
-                    >
-                      Clear PTT filters
-                    </button>
                   )}
                   {selectedLabel && (
                     <button type="button" className="btn btn--quiet" onClick={() => setSelectedLabel('')}>

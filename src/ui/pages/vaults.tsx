@@ -21,6 +21,7 @@ import {
   type PrivacyTier,
 } from '../../domain/privacyTiers';
 import { PrivacyTierPicker } from '../PrivacyTierPicker';
+import { FeedAlgorithmSection } from '../FeedAlgorithmSection';
 import { FeedSourcesSection } from '../FeedSourcesSection';
 import { NewSpaceWizard } from '../NewSpaceWizard';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
@@ -1632,8 +1633,9 @@ export function VaultPage() {
       }
     >
       {vault.withheld && <SetOwnPin vault={vault} />}
-      {/* Feed Spaces promote Feed Sources to the top; normal/chat spaces keep Feed Sources hidden. */}
+      {/* Feed Spaces promote Feed Sources & Feed Algorithm to the top; normal/chat spaces keep them hidden. */}
       {!vault.withheld && showFeedSources && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
+      {!vault.withheld && showFeedSources && <FeedAlgorithmSection key={`algo-${vault.id}`} vaultId={vault.id} />}
       {/* By who it affects (since 2026-12-05): the space, for everyone; its people; who can see it; then this member's own. */}
       {!vault.withheld && <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />}
       {!vault.withheld && vault.chat?.telegram && <TelegramLinkSection key={`telegram-${vault.id}`} vault={vault} />}

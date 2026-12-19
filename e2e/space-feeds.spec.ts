@@ -392,8 +392,18 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     // Switch to Latest mode -> classic `.bubble` stream renders cleanly and URL `?mode=stream` updates cleanly.
     await page.goto('/journal?feeds=1');
     await expect(page.locator('.feed-filter-bar')).toBeVisible({ timeout: 15_000 });
+    const idxBeforePick = await page.evaluate(() => (window.history.state as { idx?: number } | null)?.idx ?? 0);
     await pickMenu(page, /^Feed view/, 'Latest');
     await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible({ timeout: 10_000 });
+    // Wait for `BackStack`'s async `navigate(-1)` + `thenReplace` unwind from closing `PickMenu` to settle before `page.goto`.
+    await expect
+      .poll(() =>
+        page.evaluate((expectedIdx) => {
+          const idx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
+          return idx <= expectedIdx && new URLSearchParams(window.location.search).get('mode') === 'stream';
+        }, idxBeforePick),
+      )
+      .toBe(true);
 
     // 5. Verify Rotate token shows inline confirmation before rotating.
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);

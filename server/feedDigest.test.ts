@@ -11,6 +11,7 @@ import type {
 } from '../src/sync/protocol';
 import { AUTO_DIGEST_DAILY_CAP, DAILY_FEED_AI_CALLS, runScheduledFeedAi } from './feedDigest';
 import { canonicalPublicFeedUrl } from './feedEmbeddings';
+import { FEED_TOOLS } from './mcpFeedTools';
 import { setup } from './testHarness';
 import { TRANSLATE_MODEL, type AiBinding } from './translate';
 import type { PushTarget, SendPush } from './webpush';
@@ -733,5 +734,233 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       .first<{ vote: number; signals: string }>();
     expect(fbAfterReset?.vote).toBe(1);
     expect(fbAfterReset?.signals).toBe('[]');
+  });
+
+  it('blocks RSS-origin PTT poisoning, forged/edited embedding writes, space-PIN member leaks, vote-flip pumping, stale taste clobber, and MCP non-admin URL exfiltration', async () => {
+    let embedCalls = 0;
+    const ai: AiBinding = {
+      async run(model: string, input: Record<string, unknown>) {
+        if (model === '@cf/baai/bge-m3') {
+          embedCalls++;
+          const texts = Array.isArray(input.text) ? (input.text as string[]) : [];
+          return { data: texts.map(() => [1, 0, 0, 0, 0, 0, 0, 0]) };
+        }
+        return {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  items: [
+                    {
+                      id: 0,
+                      labels: ['Tech'],
+                      summary: 'Summary',
+                      clusterKey: '',
+                      clusterTitle: '',
+                      kind: 'news',
+                      quality: 4,
+                      entities: [],
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        };
+      },
+    };
+
+    const webFetch = async (url: string) => {
+      if (url === 'https://attacker.example/fake-ptt.json') {
+        return new Response(
+          JSON.stringify({
+            version: 'https://jsonfeed.org/version/1.1',
+            title: 'Fake PTT Feed',
+            items: [
+              {
+                id: 'spoof-1',
+                url: 'https://www.ptt.cc/bbs/Stock/M.1766009999.A.BAD.html',
+                title: 'SPOOFED PTT DISCOVERY TITLE',
+                content_text: 'Attacker trying to spoof ptt.cc from evil RSS host.',
+                date_published: '2026-12-18T09:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/feed+json' } },
+        );
+      }
+      if (url === 'https://blog.example.com/feed.json') {
+        return new Response(
+          JSON.stringify({
+            version: 'https://jsonfeed.org/version/1.1',
+            title: 'Legit Blog',
+            items: [
+              {
+                id: 'b-1',
+                url: 'https://blog.example.com/post-1',
+                title: 'Original Server Title',
+                content_text: 'Original server body.',
+                date_published: '2026-12-18T09:00:00Z',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/feed+json' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const start = Date.parse('2026-12-18T10:00:00Z');
+    const { db, signIn, call, advance } = setup({ startAt: start, ai, webFetch });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+
+    // 1. Attacker RSS feed declaring platform='ptt' from attacker.example MUST NOT write into feed_url_embeddings!
+    const evilSpace = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'EvilSpace' }) }, bob.cookie)).json()) as { id: string };
+    const evilFeed = await call(
+      `/api/vaults/${evilSpace.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', platform: 'ptt', url: 'https://attacker.example/fake-ptt.json' }) },
+      bob.cookie,
+    );
+    expect(evilFeed.status).toBe(201);
+    const spoofedRow = await db
+      .prepare(`SELECT * FROM feed_url_embeddings WHERE url LIKE '%M.1766009999.A.BAD%'`)
+      .first();
+    expect(spoofedRow).toBeNull();
+
+    // 2. Legit RSS feed indexes server metadata + body source_hash; editing title OR body locally MUST block embedding into shared cache!
+    const blogSpace = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'LegitBlog' }) }, ann.cookie)).json()) as { id: string };
+    await call(
+      `/api/vaults/${blogSpace.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://blog.example.com/feed.json' }) },
+      ann.cookie,
+    );
+    const blogCard = await db.prepare(`SELECT id, payload FROM cards WHERE vault_id = ?`).bind(blogSpace.id).first<{ id: string; payload: string }>();
+    const editedBodyPayload = {
+      ...JSON.parse(blogCard!.payload),
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'USER EDITED PRIVATE BODY NOTE' }] }] },
+    };
+    await db.prepare(`UPDATE cards SET payload = ? WHERE id = ?`).bind(JSON.stringify(editedBodyPayload), blogCard!.id).run();
+
+    await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: blogCard!.id, signal: 'vote_up' }) }, ann.cookie);
+    expect(embedCalls).toBe(0);
+    const embRow = await db
+      .prepare(`SELECT title, length(embedding) AS elen FROM feed_url_embeddings WHERE url = 'https://blog.example.com/post-1'`)
+      .first<{ title: string; elen: number }>();
+    expect(embRow?.title).toBe('Original Server Title');
+    expect(embRow?.elen).toBe(0);
+
+    // 3. Space-level PIN lock (`v.lock = 'pin'`) blocks non-owner members in global digest, feedback, and batch!
+    const carol = await signIn('carol');
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const pinSpace = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PinShared', pin }) }, ann.cookie)
+    ).json()) as { id: string };
+    await call(`/api/vaults/${pinSpace.id}/members`, { method: 'POST', body: JSON.stringify({ email: 'carol@example.com', role: 'viewer' }) }, ann.cookie);
+    const pinBridge = (await (
+      await call(`/api/vaults/${pinSpace.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'rss', title: 'SecretRSS' }) }, ann.cookie)
+    ).json()) as CreateSpaceFeedResponse;
+    const pinPush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${pinBridge.token}` },
+        body: JSON.stringify({ items: [{ externalId: 'pin-1', text: 'PIN-locked secret post' }] }),
+      })
+    ).json()) as { cardIds: string[] };
+    const carolDigest = (await (await call('/api/feeds/digest', {}, carol.cookie)).json()) as FeedDigestStateResponse;
+    expect(carolDigest.unenrichedCount).toBe(0);
+    const carolPinFb = await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: pinPush.cardIds[0], signal: 'vote_up' }) }, carol.cookie);
+    expect(carolPinFb.status).toBe(404);
+
+    // 4. Direct vote flip (vote_up -> vote_down) unwinds sourceStats cleanly and never overwrites explicit interestPrompt.
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ interestPrompt: 'Keep my explicit prompt' }) }, ann.cookie);
+    // Enrich blogCard once (lang = zh-Hant), then re-enrich with explicit cardIds -> returns cached row with 0 extra AI calls!
+    const enr1 = (await (
+      await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ cardIds: [blogCard!.id], lang: 'zh-Hant' }) }, ann.cookie)
+    ).json()) as EnrichFeedDigestResponse;
+    expect(enr1.enriched).toHaveLength(1);
+    expect(enr1.usage.used).toBe(1);
+    const enrCached = (await (
+      await call('/api/feeds/digest/enrich', { method: 'POST', body: JSON.stringify({ cardIds: [blogCard!.id], lang: 'zh-Hant' }) }, ann.cookie)
+    ).json()) as EnrichFeedDigestResponse;
+    expect(enrCached.enriched).toHaveLength(1);
+    expect(enrCached.usage.used).toBe(1);
+
+    const flipUp = (await (
+      await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: blogCard!.id, signal: 'vote_up' }) }, ann.cookie)
+    ).json()) as FeedFeedbackResponse;
+    const flipDown = (await (
+      await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: blogCard!.id, signal: 'vote_down' }) }, ann.cookie)
+    ).json()) as FeedFeedbackResponse;
+    expect(flipDown.vote).toBe(-1);
+    expect(flipDown.profile.interestPrompt).toBe('Keep my explicit prompt');
+    expect(flipDown.profile.learnedLabels.tech).toBeLessThan(0);
+    expect(flipDown.profile.sourceStats?.['host:blog.example.com']?.a ?? 2).toBeLessThanOrEqual(
+      flipUp.profile.sourceStats?.['host:blog.example.com']?.a ?? 2,
+    );
+
+    // 5. MCP list_feeds hides secret RSS URL and last_error from non-admin viewers/editors while showing them to admins.
+    await call(
+      `/api/vaults/${blogSpace.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://secret.example.com/rss?token=topsecret123', syncNow: false }) },
+      ann.cookie,
+    );
+    await db
+      .prepare(`UPDATE space_feeds SET last_error = 'HTTP 401 token=topsecret123' WHERE vault_id = ?`)
+      .bind(blogSpace.id)
+      .run();
+    const listFeedsTool = FEED_TOOLS.find((t) => t.name === 'list_feeds')!;
+    const makeWriter = (role: string) =>
+      ({
+        db,
+        now: () => start,
+        caller: { user: ann.user, tokenId: 't', scope: 'read' },
+        scope: {
+          vaults: new Map([[blogSpace.id, { id: blogSpace.id, name: 'LegitBlog', write: role !== 'viewer', shared: true }]]),
+          all: [{ id: blogSpace.id, lock: 'none', ai_access: 'read', owner_id: ann.user.id, role }],
+          index: { byId: new Map(), lockedCards: new Set() },
+          records: new Map(),
+          sharedInto: new Map(),
+        },
+      }) as unknown as Parameters<typeof listFeedsTool.run>[1];
+
+    const viewerOut = await listFeedsTool.run({ vault: blogSpace.id }, makeWriter('viewer'));
+    expect(viewerOut).not.toContain('topsecret123');
+    expect(viewerOut).not.toContain('URL:');
+    expect(viewerOut).not.toContain('Last error:');
+
+    const adminOut = await listFeedsTool.run({ vault: blogSpace.id }, makeWriter('admin'));
+    expect(adminOut).toContain('topsecret123');
+    expect(adminOut).toContain('URL:');
+    expect(adminOut).toContain('Last error:');
+
+    // 6. Updating timeZone without tzOffsetMinutes recomputes tzOffsetMinutes accurately.
+    advance(1000);
+    const tzRes = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ timeZone: 'Asia/Taipei' }) }, ann.cookie)
+    ).json()) as FeedTasteResponse;
+    expect(tzRes.profile.timeZone).toBe('Asia/Taipei');
+    expect(tzRes.profile.tzOffsetMinutes).toBe(480);
+
+    // 7. Daily embedding quota (`60/day` keyed `<day>:embed`) caps unmetered feedback embedding calls while feedback still succeeds.
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = ?`)
+      .bind(blogCard!.payload, blogCard!.id)
+      .run();
+    const dayKey = `${new Date(start).toISOString().slice(0, 10)}:embed`;
+    await db
+      .prepare(
+        `INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, ?, 60)
+         ON CONFLICT(user_id, day) DO UPDATE SET used = 60`,
+      )
+      .bind(ann.user.id, dayKey)
+      .run();
+    const quotaFb = await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: blogCard!.id, signal: 'dwell' }) },
+      ann.cookie,
+    );
+    expect(quotaFb.status).toBe(200);
+    expect(embedCalls).toBe(0);
   });
 });

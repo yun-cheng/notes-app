@@ -951,4 +951,140 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(created.imported).toBe(0);
     expect(created.feed.lastError).toMatch(/age verification gate/i);
   });
+
+  it('prevents pruning starvation behind tagged/reacted/photo cards, survives stray malformed JSON payloads, canonicalizes PTT bridge externalId casing, and preserves admin feed renames on sync', async () => {
+    const start = Date.parse('2026-12-18T10:00:00Z');
+    const webFetch: WebFetch = async () =>
+      new Response(
+        JSON.stringify({
+          version: 'https://jsonfeed.org/version/1.1',
+          title: 'Upstream Auto Title',
+          items: [{ id: 'item-1', content_text: 'Hello', date_published: '2026-12-18T09:00:00Z' }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/feed+json' } },
+      );
+
+    const { db, call, signIn } = setup({ startAt: start, webFetch });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name: 'HardeningSpace', chat: { feed: { retentionDays: 7 } } }) },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+
+    // 1. Admin rename is preserved even when upstream feed reports a different title on sync.
+    const added = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://blog.example.com/feed.json', syncNow: false }) },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+    await call(
+      `/api/vaults/${space.id}/feeds/${added.feed.id}`,
+      { method: 'PATCH', body: JSON.stringify({ title: 'My Custom Title' }) },
+      ann.cookie,
+    );
+    const synced = (await (
+      await call(`/api/vaults/${space.id}/feeds/${added.feed.id}/sync`, { method: 'POST' }, ann.cookie)
+    ).json()) as SyncSpaceFeedResponse;
+    expect(synced.feed.title).toBe('My Custom Title');
+
+    // 2. Push bridge canonicalizes PTT externalId board casing from URL so `stock` vs `Stock` deduplicate cleanly.
+    const bridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Case Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+    const p1 = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:stock:M.1766000001.A.001',
+            platform: 'ptt',
+            pttBoard: 'stock',
+            title: 'Case dedupe',
+            text: 'Body',
+            url: 'https://www.ptt.cc/bbs/Stock/M.1766000001.A.001.html',
+          },
+        ],
+      }),
+    });
+    expect(await p1.json()).toMatchObject({ imported: 1, skipped: 0 });
+    const p2 = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:STOCK:M.1766000001.A.001',
+            platform: 'ptt',
+            pttBoard: 'Stock',
+            title: 'Case dedupe',
+            text: 'Body',
+            url: 'https://www.ptt.cc/bbs/Stock/M.1766000001.A.001.html',
+          },
+        ],
+      }),
+    });
+    expect(await p2.json()).toMatchObject({ imported: 0, skipped: 1 });
+
+    // 3. Insert 210 older tagged feed cards + 1 stray malformed JSON payload + 1 eligible old plain card.
+    const oldAt = start - 30 * 86_400_000;
+    const batch = [];
+    for (let i = 0; i < 210; i++) {
+      batch.push(
+        db
+          .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, ?, ?)`)
+          .bind(
+            `tagged-bulk-${i}`,
+            space.id,
+            oldAt + i,
+            2000 + i,
+            JSON.stringify({
+              type: 'note',
+              title: '',
+              content: { type: 'doc', content: [{ type: 'paragraph' }] },
+              tags: ['keep-me'],
+              createdAt: oldAt,
+              feed: { platform: 'rss', externalId: `tbulk-${i}` },
+            }),
+          ),
+      );
+    }
+    batch.push(
+      db
+        .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 2500, ?)`)
+        .bind('non-json-card', space.id, oldAt, 'enc:v1:opaque-ciphertext-payload'),
+      db
+        .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 2501, ?)`)
+        .bind(
+          'eligible-old-plain',
+          space.id,
+          oldAt + 1000,
+          JSON.stringify({
+            type: 'note',
+            title: 'Disposable',
+            content: { type: 'doc', content: [{ type: 'paragraph' }] },
+            tags: [],
+            createdAt: oldAt,
+            feed: { platform: 'rss', externalId: 'old-plain-x' },
+          }),
+        ),
+    );
+    await db.batch(batch);
+
+    const pruned = await pruneExpiredFeedCards(db, start);
+    expect(pruned).toBe(1);
+    const plainRow = await db.prepare(`SELECT deleted FROM cards WHERE id = 'eligible-old-plain'`).first<{ deleted: number }>();
+    const nonJsonRow = await db.prepare(`SELECT deleted FROM cards WHERE id = 'non-json-card'`).first<{ deleted: number }>();
+    expect(plainRow?.deleted).toBe(1);
+    expect(nonJsonRow?.deleted).toBe(0);
+  });
 });

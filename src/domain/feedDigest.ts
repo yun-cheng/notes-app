@@ -293,6 +293,37 @@ export function localDateAndHour(
   return { localDay: `${y}-${m}-${d}`, localHour: shifted.getUTCHours() };
 }
 
+/** Computes the signed UTC offset in minutes for an IANA time zone at `utcMs` (e.g. `+480` for `Asia/Taipei`). */
+export function tzOffsetMinutesForZone(timeZone: string, utcMs: number): number {
+  const safeTz = sanitizeTimeZone(timeZone);
+  if (!safeTz) return 0;
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: safeTz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(utcMs));
+    const num = (t: string) => Number(parts.find((p) => p.type === t)?.value);
+    const y = num('year');
+    const mo = num('month');
+    const d = num('day');
+    const h = num('hour');
+    const mi = num('minute');
+    if ([y, mo, d, h, mi].every(Number.isFinite)) {
+      const localAsUtc = Date.UTC(y, mo - 1, d, h === 24 ? 0 : h, mi);
+      const utcRoundedMin = Math.floor(utcMs / 60_000) * 60_000;
+      return clampTzOffsetMinutes(Math.round((localAsUtc - utcRoundedMin) / 60_000));
+    }
+  } catch {
+    // Fall back to 0 when Intl cannot resolve the zone.
+  }
+  return 0;
+}
+
 /** Returns true when a feed card has visual media suitable for the Visual Wall mood. */
 export function hasVisualFeedMedia(card: NoteCard | TodoCard, ai?: FeedCardAi): boolean {
   if (!card.feed || card.deleted || card.archived || card.template) return false;
@@ -886,7 +917,8 @@ export function computeLabelTrends(
 
   for (const card of cards) {
     if (!card.feed || card.deleted || card.archived || card.template) continue;
-    if (!Number.isFinite(card.createdAt) || card.createdAt > now) continue;
+    // Allow small forward clock skew (+5m) so newly synced & digested posts appear immediately before `nowTick` advances.
+    if (!Number.isFinite(card.createdAt) || card.createdAt > now + 5 * 60_000) continue;
     const ai = aiByCard.get(card.id);
     if (!ai?.labels.length) continue;
     const inRecent = card.createdAt >= recentStart;
@@ -974,7 +1006,7 @@ export function applyTasteDelta(
   authorOrSource: string | undefined | null,
   delta: number,
   now: number,
-  opts: { skipDecay?: boolean; sourceKey?: string; title?: string } = {},
+  opts: { skipDecay?: boolean; reverseBandit?: boolean; sourceKey?: string; title?: string } = {},
 ): FeedTasteProfile {
   if (!Number.isFinite(delta) || Math.abs(delta) < 0.001) return profile;
 
@@ -1001,7 +1033,7 @@ export function applyTasteDelta(
   const kindKeys = ai?.kind ? [ai.kind] : [];
   const extractedKeywords = extractFeedKeywords(opts.title, ai?.entities ?? [], ai?.labels ?? []);
   const nextSourceStats = opts.sourceKey
-    ? updateSourceBandit(profile.sourceStats ?? {}, opts.sourceKey, delta, now, { reverse: opts.skipDecay })
+    ? updateSourceBandit(profile.sourceStats ?? {}, opts.sourceKey, delta, now, { reverse: opts.reverseBandit ?? opts.skipDecay })
     : (profile.sourceStats ?? {});
   const nextLearnedKeywords = extractedKeywords.length
     ? updateLearnedKeywords(profile.learnedKeywords ?? {}, extractedKeywords, delta, { skipDecay: opts.skipDecay })

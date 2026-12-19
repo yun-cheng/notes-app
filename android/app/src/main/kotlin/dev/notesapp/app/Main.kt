@@ -228,10 +228,10 @@ private fun SessionBanner() {
     }
 }
 
-/** On a phone, the way back to the list of spaces from any other page, which its top bar shows as an arrow. */
-/** Width of the fade over the folder tabs' scrolling edge. */
-private val FolderFadeWidth = 18.dp
+/** Width of the fade over horizontally scrolling chip and folder tab strips. */
+internal val ScrollStripFadeWidth = 18.dp
 
+/** On a phone, the way back to the list of spaces from any other page, which its top bar shows as an arrow. */
 private val LocalPhoneBack = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
@@ -540,7 +540,7 @@ private fun Sidebar(
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(folderScroll)
-                        .padding(start = 8.dp, end = FolderFadeWidth + 2.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = 8.dp, end = ScrollStripFadeWidth + 2.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -566,7 +566,7 @@ private fun Sidebar(
                 }
                 if (rawVaults.size > 1 && folderScroll.canScrollForward) {
                     // Soft right-edge fade so scrolled folder pills disappear smoothly into the divider rather than hard-clipping.
-                    Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(FolderFadeWidth).background(edgeFade))
+                    Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(ScrollStripFadeWidth).background(edgeFade))
                 }
             }
             if (rawVaults.size > 1) Box(Modifier.width(1.dp).height(18.dp).background(Theme.line.copy(alpha = 0.6f)))

@@ -747,7 +747,7 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
                     .border(1.5.dp, dotColor ?: Theme.muted, CircleShape),
             )
             Text(column.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Theme.text)
-            Text("${column.items.size}", color = Theme.muted, fontSize = 13.sp)
+            Text(formatCount(column.items.size), color = Theme.muted, fontSize = 13.sp)
         }
         LazyColumn(Modifier.weight(1f).testTag("board-column-${column.key}"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(visibleItems, key = { _, item -> item.card.id }) { i, item ->
@@ -755,7 +755,9 @@ private fun BoardColumnView(column: BoardColumn, columns: List<BoardColumn>, gro
                 val held = drag.card?.id == item.card.id
                 Box(Modifier.onGloballyPositioned { drag.cards[item.card.id] = it.boundsInRoot() }.graphicsLayer(alpha = if (held) 0.35f else 1f)) {
                     // Pressing a card opens it, as the web's; its grip moves it, dragged, or from its menu, tapped.
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { BubbleView(item.card, 280.dp, compact = true) }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        BubbleView(item.card, 280.dp, compact = true, hideWaiting = column.key == "waiting")
+                    }
                     if (model.canEdit(item.card) && !model.viewOnly) Icon(
                         Icons.Outlined.DragIndicator, "Drag to move, or tap for a menu",
                         Modifier.align(Alignment.TopEnd).padding(4.dp).size(30.dp).clip(RoundedCornerShape(8.dp))

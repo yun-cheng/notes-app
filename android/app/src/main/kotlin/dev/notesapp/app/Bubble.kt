@@ -73,9 +73,12 @@ import androidx.compose.material.icons.outlined.Add
 import dev.notesapp.core.label
 import kotlinx.coroutines.launch
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -123,6 +126,7 @@ import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
 import kotlin.math.floor
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -252,6 +256,7 @@ fun BubbleView(
     groupedNext: Boolean = false,
     highlighted: Boolean = false,
     compact: Boolean = false,
+    hideWaiting: Boolean = false,
     onPick: () -> Unit = {},
 ) {
     if (card.call != null) {
@@ -349,8 +354,8 @@ fun BubbleView(
                     card.replyTo?.let { ReplyQuote(it) }
                 }
                 Text(bigEmoji.text, fontSize = emojiSize, lineHeight = emojiSize * 1.15f)
-                BubbleTags(card)
-                BubbleMeta(card, 0, 1, false, false, timePill = true) {}
+                BubbleTags(card, hideWaiting = hideWaiting)
+                BubbleMeta(card, 0, 1, false, false, timePill = true, compact = compact, hideWaiting = hideWaiting) {}
             }
             if (sched == null) EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = { revealed = !revealed }, onPick = onPick)
         }
@@ -460,13 +465,15 @@ fun BubbleView(
                 if (shown == 0 && card.liveLocation != null && card.location != null) {
                     LiveLocationBubbleView(card = card, loc = card.location!!, live = card.liveLocation!!)
                 }
-                BubbleTags(card)
+                BubbleTags(card, hideWaiting = hideWaiting)
                 BubbleMeta(
                     card = card,
                     page = shown,
                     pages = pages.size,
                     long = long,
                     unfolded = unfolded,
+                    compact = compact,
+                    hideWaiting = hideWaiting,
                     translateMark = if (page == 0 && (workingTr || resolvedTr.done != null || resolvedTr.kept != null)) {
                         { BubbleTranslateMark(card, trPieces, resolvedTr, workingTr, spaceTrCfg) }
                     } else null,
@@ -1585,7 +1592,7 @@ private fun AddToStackRow(stack: Card) {
                 value = text,
                 onValueChange = { text = it },
                 modifier = Modifier.fillMaxWidth(),
-                textStyle = androidx.compose.ui.text.TextStyle(color = Theme.text, fontSize = 15.sp),
+                textStyle = TextStyle(color = Theme.text, fontSize = 15.sp),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
                 decorationBox = { inner ->
                     if (text.isEmpty()) Text("Write an entry, or [] for a todo", color = Theme.muted, fontSize = 15.sp)
@@ -1613,7 +1620,7 @@ private fun AddToStackRow(stack: Card) {
 /** An entry's tags, grouped ones first, in their tags' colors, with a todo's dates kept to the right on the same row, as the web's `bubble__tags`. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BubbleTags(card: Card, dates: Boolean = true) {
+private fun BubbleTags(card: Card, dates: Boolean = true, hideWaiting: Boolean = false) {
     val model = LocalModel.current
     val tags = model.shown.resolveTags(model.shown.tagGroups.order(card.tags))
     val dated = dates && card.type == CardType.todo && (card.due != null || card.start != null)
@@ -1624,7 +1631,7 @@ private fun BubbleTags(card: Card, dates: Boolean = true) {
         if (dated) {
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (card.waiting && !card.isDone) WaitingMark()
+                if (!hideWaiting && card.waiting && !card.isDone) WaitingMark()
                 DueLabel(card)
             }
         }
@@ -1663,6 +1670,8 @@ private fun BubbleMeta(
     long: Boolean,
     unfolded: Boolean,
     timePill: Boolean = false,
+    compact: Boolean = false,
+    hideWaiting: Boolean = false,
     translateMark: (@Composable () -> Unit)? = null,
     fold: () -> Unit,
 ) {
@@ -1670,7 +1679,7 @@ private fun BubbleMeta(
     val sched = LocalScheduledBubble.current
     val muted = Theme.muted
     if (sched != null) {
-        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
+        CompositionLocalProvider(LocalContentColor provides muted, LocalTextStyle provides TextStyle(fontSize = 11.sp, color = muted)) {
             FlowRow(
                 Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
@@ -1753,7 +1762,7 @@ private fun BubbleMeta(
         }
         return
     }
-    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides muted, androidx.compose.material3.LocalTextStyle provides androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = muted)) {
+    CompositionLocalProvider(LocalContentColor provides muted, LocalTextStyle provides TextStyle(fontSize = 11.sp, color = muted)) {
         FlowRow(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
             if (card.isStack) {
                 val count = model.shown.stackEntries(card).size
@@ -1764,18 +1773,21 @@ private fun BubbleMeta(
                 }
             }
             if (card.viewOnly) Icon(Icons.Outlined.Visibility, "View only", Modifier.size(13.dp), tint = Theme.accent)
-            Reactions(card)
-            // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet.
-            if (!card.deleted && model.canComment(card) && (model.commentCounts[card.id] ?: 0) == 0) Icon(
-                Icons.AutoMirrored.Outlined.Comment, "Comment",
-                Modifier.size(22.dp).clip(CircleShape).clickable { model.openEntry = card.id }.padding(4.dp), tint = Theme.muted,
-            )
-            if (!card.deleted && !card.archived && !model.viewOnly) Icon(
-                Icons.AutoMirrored.Outlined.Reply, "Reply",
-                Modifier.size(22.dp).clip(CircleShape).clickable {
-                    model.startReply(card)
-                }.padding(4.dp), tint = Theme.muted.copy(alpha = 0.7f),
-            )
+            // Board cards stay visually quiet: keep any existing reaction chips, but omit chat reaction/comment/reply triggers.
+            Reactions(card, showAdd = !compact)
+            if (!compact) {
+                // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet.
+                if (!card.deleted && model.canComment(card) && (model.commentCounts[card.id] ?: 0) == 0) Icon(
+                    Icons.AutoMirrored.Outlined.Comment, "Comment",
+                    Modifier.size(22.dp).clip(CircleShape).clickable { model.openEntry = card.id }.padding(4.dp), tint = Theme.muted,
+                )
+                if (!card.deleted && !card.archived && !model.viewOnly) Icon(
+                    Icons.AutoMirrored.Outlined.Reply, "Reply",
+                    Modifier.size(22.dp).clip(CircleShape).clickable {
+                        model.startReply(card)
+                    }.padding(4.dp), tint = Theme.muted.copy(alpha = 0.7f),
+                )
+            }
             Spacer(Modifier.weight(1f))
             if (card.template) {
                 if (model.viewOnly || card.deleted) IconText(Icons.Outlined.FileCopy, "Template", Theme.accent)
@@ -1795,7 +1807,7 @@ private fun BubbleMeta(
                     Text(if (unfolded) "Less" else "More", color = Theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 }
             }
-            if ((card.type != CardType.todo || (card.due == null && card.start == null)) && card.waiting && !card.isDone) WaitingMark()
+            if (!hideWaiting && (card.type != CardType.todo || (card.due == null && card.start == null)) && card.waiting && !card.isDone) WaitingMark()
             VaultLabel(card)
             if (card.id in model.unsynced) {
                 // Saved here but not on the server yet, as the web's: a clock, or a warning once syncing has failed.
@@ -1825,12 +1837,14 @@ private fun BubbleMeta(
                     tint = Theme.muted,
                 )
             }
-            card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
-            val timeMod = if (timePill) {
-                Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)
-            } else Modifier.padding(start = 4.dp)
-            Text(formatMillis(card.createdAt, date = null), timeMod)
-            ReadReceiptMark(card)
+            if (!compact) {
+                card.editedAt?.let { Text("edited", Modifier.padding(start = 4.dp), fontSize = 11.sp, color = Theme.muted) }
+                val timeMod = if (timePill) {
+                    Modifier.padding(start = 4.dp).clip(RoundedCornerShape(999.dp)).background(Theme.text.copy(alpha = 0.08f)).padding(horizontal = 6.dp)
+                } else Modifier.padding(start = 4.dp)
+                Text(formatMillis(card.createdAt, date = null), timeMod)
+                ReadReceiptMark(card)
+            }
         }
     }
 }
@@ -1946,10 +1960,132 @@ fun dueText(card: Card, today: String, short: Boolean = false): String {
     return starts?.let { "Starts ${DateKey.relativeDayInSentence(it, today)}, due $whenDue" } ?: "Due $whenDue"
 }
 
+/**
+ * A reusable template card shown in the Templates gallery: clean title, multi-line body preview, tags, checklist
+ * summary, space label, and a pine-tinted `Use` action — without chat timestamps or reaction/reply chrome.
+ */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun TemplateCard(
+    card: Card,
+    picked: Boolean = false,
+    picking: Boolean = false,
+    onPick: () -> Unit = {},
+) {
+    val model = LocalModel.current
+    var menu by remember { mutableStateOf(false) }
+    var revealed by remember(card.id) { mutableStateOf(false) }
+    val tint = card.color?.let { Theme.tint(it) }
+    val shape = RoundedCornerShape(14.dp)
+    val bg = when {
+        picked -> Theme.accentSoft
+        tint != null -> tint.copy(alpha = 0.14f)
+        else -> Theme.surface
+    }
+    val borderColor = when {
+        picked -> Theme.accent
+        tint != null -> tint.copy(alpha = 0.45f)
+        else -> Theme.line
+    }
+    val preview = remember(card.id, card.updatedAt, model.shown, revealed) {
+        val lines = Doc.previewLines(
+            card.content,
+            model.shown.titleOf,
+            hidden = if (revealed) Doc.Hidden.show else Doc.Hidden.mask,
+        ).filter { it.isNotBlank() }
+        val bodyLines = if (card.title.isBlank()) lines.drop(1) else lines
+        bodyLines.take(5).joinToString("\n").trim()
+    }
+    val tags = model.shown.resolveTags(model.shown.tagGroups.order(card.tags))
+    val checklist = remember(card.id, card.updatedAt) { Doc.checklistProgress(card.content) }
+
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .testTag("template-card")
+                .clip(shape)
+                .background(bg)
+                .border(if (picked) 2.dp else 1.dp, borderColor, shape)
+                .onRightClick(card.id) { menu = true }
+                .combinedClickable(
+                    onClick = { if (picking) onPick() else model.openEntry = card.id },
+                    onLongClick = onPick,
+                )
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    card.displayTitle,
+                    Modifier.weight(1f),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = Theme.entrySp(16f),
+                    lineHeight = Theme.entrySp(21f),
+                    color = Theme.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val targetVault = model.vault(card.vaultId)
+                val canUse = !model.viewOnly && !card.deleted && targetVault != null && targetVault.id !in model.lockedVaults && !targetVault.isWithheld && targetVault.canPost
+                if (canUse) {
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Theme.accentSoft)
+                            .border(1.dp, Theme.accent.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                            .clickable(role = Role.Button) {
+                                if (picking) onPick() else model.startFrom(card)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Outlined.FileCopy, null, Modifier.size(13.dp), tint = Theme.accent)
+                        Text("Use", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                    }
+                }
+            }
+            if (preview.isNotEmpty()) {
+                Text(
+                    preview,
+                    color = Theme.muted,
+                    fontSize = Theme.entrySp(14f),
+                    lineHeight = Theme.entrySp(20f),
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            CompositionLocalProvider(
+                LocalContentColor provides Theme.muted,
+                LocalTextStyle provides TextStyle(fontSize = 12.sp, color = Theme.muted),
+            ) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (tag in tags) TagChip(tag)
+                    checklist?.let { (done, total) ->
+                        IconText(Icons.Outlined.Checklist, "$done/$total", Theme.muted)
+                    }
+                    VaultLabel(card)
+                }
+            }
+        }
+        EntryMenu(card, menu, onDismiss = { menu = false }, onRevealHidden = { revealed = !revealed }, onPick = onPick)
+    }
+}
+
 /** An entry's reactions as the web's chips, with who-reacted attribution on long-press (and accessibility label). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun Reactions(card: Card, large: Boolean = false) {
+fun Reactions(card: Card, large: Boolean = false, showAdd: Boolean = true) {
     val model = LocalModel.current
     var picking by remember { mutableStateOf(false) }
     var inspectEmoji by remember { mutableStateOf<String?>(null) }
@@ -1995,7 +2131,7 @@ fun Reactions(card: Card, large: Boolean = false) {
             }
         }
     }
-    if (canReact) {
+    if (canReact && showAdd) {
         Box {
             Smiley(
                 Modifier.testTag("reaction-add")

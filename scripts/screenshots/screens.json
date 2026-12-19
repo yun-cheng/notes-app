@@ -16,7 +16,7 @@
       "title": "Board",
       "group": "Core",
       "description": "Kanban board organizing a space's todos by status (Open, Waiting, Done) or tag group.",
-      "expected": "Horizontal columns (Open, Waiting, Done) with colored status dots, item counts, compact 2-line card previews, Done column capped at 20 cards with 'Show N more', drag/reorder grips, and '+ Add a card' footer on Open/Waiting.",
+      "expected": "Horizontal columns (Open, Waiting, Done) with colored status dots, locale-formatted item counts (e.g. 1,027), compact 2-line card previews without creation timestamps or redundant Waiting badges inside Waiting, Done column capped at 20 cards with 'Show N more', drag/reorder grips, and '+ Add a card' footer on Open/Waiting.",
       "differences": [
         "Web: Columns can fold into vertical strips; drag-and-drop uses pointer grips plus keyboard arrow shortcuts.",
         "Android: Cards reorder via drag handle or handle-tap Move-to menu; columns scroll horizontally.",
@@ -48,9 +48,9 @@
       "title": "Calendar",
       "group": "Planning",
       "description": "Monthly calendar grid surfacing entries and due dates with quick day jump.",
-      "expected": "Month label with Today + previous/next month controls, filter & layout switcher, 7-column month grid with accented Today circle and multi-day todo span bars, plus selected-day agenda list and quick-add todo box below.",
+      "expected": "Month label with Today + previous/next month controls, filter & layout switcher, 7-column month grid with soft pine-tinted Today cell + solid Today circle, subtle picked-day outline that preserves multi-day todo span bars, plus selected-day agenda list and quick-add todo box below.",
       "differences": [
-        "Mobile (narrow screens): Day cells show compact todo counts instead of inline span titles; full titles appear in the agenda list below."
+        "Mobile (narrow screens): Day cells show compact pine-tinted pill todo counts instead of inline span titles; full titles appear in the agenda list below."
       ]
     },
     {
@@ -79,7 +79,7 @@
       "title": "Links",
       "group": "Library",
       "description": "Automatic collection of every saved web link across your notes.",
-      "expected": "Filter bar, searchable list of saved URLs with site titles, domains, previews, source space labels, and tap-to-open entry or link.",
+      "expected": "Filter bar and full-width editorial list of saved URLs grouped by day with site titles, domains, previews, source entry links, and tap-to-open entry or URL.",
       "differences": []
     },
     {
@@ -87,7 +87,7 @@
       "title": "Files",
       "group": "Library",
       "description": "Centralized index of attached PDFs, archives, and documents.",
-      "expected": "Filter bar and list of attached non-media files showing file name, extension/icon, size, date, and source space.",
+      "expected": "Filter bar and full-width editorial rows of attached non-media files grouped by day showing file icon, name, extension, size, right-aligned download/share actions, and source entry link.",
       "differences": []
     },
     {
@@ -105,7 +105,7 @@
       "title": "Entry Sheet",
       "group": "Editor",
       "description": "Full note & todo editor with formatting, tags, pages, attachments, and metadata.",
-      "expected": "Editable title and rich body, metadata pills (due date, tags, space, location), top/bottom action controls (formatting Aa, attachments, history, more), and save/close flow.",
+      "expected": "Editable title and rich body, metadata pills (due date, tags, space, location), top header with space selector, overflow menu and Done, bottom bar with formatting (Aa), attachments, version history and Discard (when modified); Feed Reader sheets show a single clean bottom Open original ↗ bar without duplicate header links.",
       "differences": [
         "Desktop (Web Desktop, macOS): Opens as a centered modal/sheet over the journal.",
         "Mobile (Web Mobile, Android Phone, iPhone): Opens as a full-screen sheet/route for thumb reach."
@@ -128,7 +128,7 @@
       "group": "Organize",
       "fullPage": true,
       "description": "Per-space icon, default layout, 3-tier privacy picker, cloud toggles, members, and AI access.",
-      "expected": "Space name/icon/description, default layout (Journal/Board), auto-archive done todos, 3-tier Privacy level picker (Standard, Screen-Locked (PIN), End-to-End Encrypted) with discreet lock display and hidden space options, per-space cloud feature toggles (Cloud translation, Photo search & OCR), sharing/people, per-space location override, AI access policy + temporary timed AI session controls, and delete space.",
+      "expected": "Space name/icon/description, default layout (Journal/Board), auto-archive done todos, 3-tier Privacy level picker (Standard, Screen-Locked (PIN), End-to-End Encrypted) with discreet lock display and hidden space options, per-space cloud feature toggles (Cloud translation, Photo search & OCR), Feed sources (or Create a Feed Space… note on encrypted spaces), sharing/people, per-space location override, AI access policy + temporary timed AI session controls, and delete space.",
       "differences": [
         "Web: Uses inline form sections with desktop max-width column; Android/Apple use native grouped FormSection/Form rows."
       ]
@@ -146,8 +146,8 @@
       "id": "search",
       "title": "Search",
       "group": "Organize",
-      "description": "Instant cross-space full-text search with category chips and filters.",
-      "expected": "Focused search input, category count chips (All, Notes, Todos, Photos, Links, Files), Archived toggle, and matching entry snippets with highlighted terms.",
+      "description": "Instant cross-space full-text search with category chips, matching commands, and highlighted snippets.",
+      "expected": "Focused search input, category count chips (All, Notes, Todos, Photos, Links, Files), Archived toggle, matching Spaces pills and Commands card above Entries, word-boundary-snapped excerpts without untitled line-1 duplication, soft pine match highlights in titles and snippets, and consistent mobile metadata rows.",
       "differences": [
         "Web Desktop: Accessible via the sidebar Search (Ctrl K) pill or Cmd/Ctrl+K command palette.",
         "iOS / Android: Opens as a dedicated Search screen or top search bar."
@@ -166,7 +166,7 @@
       "title": "Templates",
       "group": "Organize",
       "description": "Reusable note and checklist templates to start new entries in one tap.",
-      "expected": "List of saved templates with 'Use it' one-tap creation button and edit/create template actions.",
+      "expected": "Clean Template Card Gallery (2-column grid on desktop, 1-column stack on mobile) with '+ New template' header action and no chat chrome or composer; each card displays bold title, quiet multi-line/checklist preview, tags + checklist count + space footer, and pine-tinted 'Use' pill.",
       "differences": []
     },
     {
@@ -191,7 +191,7 @@
       "group": "Settings",
       "fullPage": true,
       "description": "Multi-account switcher and grouped device & account preferences.",
-      "expected": "Account switcher (active account + Switch/Add another account), 10 grouped rows (Account & sync, Features, Spaces & folders, Tags, Notifications, Appearance, Writing, Stickers, Privacy & security, Your data), Help & feedback, and App version at the bottom. Delete account lives inside Account & sync (not on root Settings).",
+      "expected": "Account switcher (active account + Switch/Add another account), 10 grouped rows with right disclosure chevrons (Account & sync, Features, Spaces & folders, Tags, Notifications, Appearance, Writing, Stickers, Privacy & security, Your data), Help & feedback, and App version at the bottom. Delete account lives inside Account & sync (not on root Settings).",
       "differences": [
         "Web / Android / macOS: App version includes a manual 'Check for updates' button (PWA SW check on Web, GitHub APK updater on Android, Sparkle on macOS); iOS/iPadOS shows the App version string only because updates ship via App Store / TestFlight.",
         "Web: Owner accounts also see a Monitoring & health row.",
@@ -253,7 +253,7 @@
       "group": "Settings",
       "fullPage": true,
       "description": "Read receipts, Screen-Locked space auto-lock, hidden spaces, and AI MCP connector & timed sessions.",
-      "expected": "Share online status & Share read status toggles, Screen-Locked spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Anonymous usage & crash reports toggle, Settings history link, and AI apps / MCP connector management (including Active temporary AI sessions with Revoke when active).",
+      "expected": "Share online status & Share read status toggles, Screen-Locked spaces auto-lock timeout (including Leaving the space), Open a hidden space entry point, Anonymous usage & crash reports toggle, Settings history link, and AI apps / MCP connector management with Active temporary AI sessions and Revoke controls.",
       "differences": [
         "Web: Hosts the OAuth AI connector approval page (`/oauth/authorize`)."
       ]
@@ -373,7 +373,7 @@
       "title": "Todo Due Date Picker",
       "group": "Features",
       "description": "Schedule due dates, reminder times, start dates, waiting status, and repeating recurrences.",
-      "expected": "Due date quick picks + calendar, optional due time, start date for multi-day spans, Waiting toggle, and Repeat recurrence picker.",
+      "expected": "Quick picks (Today, Tomorrow, Next week) + date/time/start inputs, Waiting toggle, and Repeat recurrence picker. Desktop renders a 280px popover without wrapping; mobile renders a bottom sheet with 'Due date' header, Done button, calm grouped rows, and 16px inputs.",
       "differences": []
     },
     {

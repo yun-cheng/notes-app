@@ -305,10 +305,16 @@ extension View {
     }
 
     /// Sets `.navigationTitle` (and `.navigationSubtitle` on iOS) and, on macOS when a single tab is open, renders the
-    /// title in warm serif with an optional quiet subtitle and count pill; omits the custom title item when multiple tabs
-    /// own the titlebar.
-    func macSerifTitle(_ title: String, subtitle: String? = nil, count: String? = nil, inlineOnIOS: Bool = false) -> some View {
-        modifier(MacSerifTitle(title: title, subtitle: subtitle, count: count, inlineOnIOS: inlineOnIOS))
+    /// title in warm serif with an optional back button, quiet subtitle, and count pill; omits the custom title item
+    /// when multiple tabs own the titlebar while keeping any space back button intact.
+    func macSerifTitle(
+        _ title: String,
+        subtitle: String? = nil,
+        count: String? = nil,
+        inlineOnIOS: Bool = false,
+        backVaultId: String? = nil
+    ) -> some View {
+        modifier(MacSerifTitle(title: title, subtitle: subtitle, count: count, inlineOnIOS: inlineOnIOS, backVaultId: backVaultId))
     }
 
     /// `.borderedProminent` with `Theme.onAccent` text, muted while disabled (the outer `.disabled` reaches `isEnabled`).
@@ -323,6 +329,7 @@ private struct MacSerifTitle: ViewModifier {
     let subtitle: String?
     let count: String?
     let inlineOnIOS: Bool
+    let backVaultId: String?
 
     func body(content: Content) -> some View {
         #if os(macOS)
@@ -333,31 +340,41 @@ private struct MacSerifTitle: ViewModifier {
             .toolbar {
                 if showSerif {
                     ToolbarItem(placement: .navigation) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(title)
-                                .font(.system(size: 17, weight: .semibold, design: .serif))
-                                .foregroundStyle(Theme.text)
-                                .lineLimit(1)
-                            if let subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.muted)
-                                    .lineLimit(1)
+                        HStack(alignment: .center, spacing: 6) {
+                            if let backVaultId {
+                                SpaceBackButton(vaultId: backVaultId, iconOnly: true)
+                                    .buttonStyle(.borderless)
                             }
-                            if let count, !count.isEmpty {
-                                Text(count)
-                                    .font(.caption.weight(.medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(Theme.muted)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(Theme.sunken))
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(title)
+                                    .font(.system(size: 17, weight: .semibold, design: .serif))
+                                    .foregroundStyle(Theme.text)
                                     .lineLimit(1)
-                                    .fixedSize()
+                                if let subtitle, !subtitle.isEmpty {
+                                    Text(subtitle)
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(1)
+                                }
+                                if let count, !count.isEmpty {
+                                    Text(count)
+                                        .font(.caption.weight(.medium))
+                                        .monospacedDigit()
+                                        .foregroundStyle(Theme.muted)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Capsule().fill(Theme.sunken))
+                                        .lineLimit(1)
+                                        .fixedSize()
+                                }
                             }
                         }
                     }
                     .sharedBackgroundVisibility(.hidden)
+                } else if let backVaultId {
+                    ToolbarItem(placement: .navigation) {
+                        SpaceBackButton(vaultId: backVaultId)
+                    }
                 }
             }
         #else

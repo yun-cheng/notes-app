@@ -246,7 +246,7 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
       try {
         await page.waitForSelector('.context-menu[aria-label="Entry"]', { state: 'visible', timeout: 4_000 });
         await page.getByRole('menuitem', { name: 'Due date…' }).first().dispatchEvent('click', undefined, { timeout: 4_000 });
-        await page.waitForSelector('.context-menu[aria-label="Due date"]', { state: 'visible', timeout: 4_000 });
+        await page.waitForSelector('.context-menu[aria-label="Due date"], .due-sheet[aria-label="Due date"]', { state: 'visible', timeout: 4_000 });
         break;
       } catch (err) {
         await page.keyboard.press('Escape').catch(() => {});

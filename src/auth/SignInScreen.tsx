@@ -4,6 +4,7 @@ import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchConfig } from '../sync/http';
 import type { Account } from '../sync/protocol';
 import { Avatar } from '../ui/Avatar';
+import { Icon } from '../ui/Icon';
 
 interface GoogleIdentityServices {
   accounts: {
@@ -96,6 +97,9 @@ export function SignInScreen({ onCredential, accounts = [], onPick, onCancel }: 
   return (
     <main className="signin">
       <div className="signin__card">
+        <div className="signin__mark" aria-hidden="true">
+          <Icon name="notes" size={28} />
+        </div>
         <h1>{onCancel ? 'Add an account' : 'Notes'}</h1>
         <p className="signin__lede">
           {onCancel ? 'Sign in with another Google account. You stay signed in to this one, and can switch back any time.' : 'Your notes, todos and diary, on every device.'}

@@ -7,6 +7,7 @@ import { useKeyboardLift } from './useKeyboardLift';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
+import { Placeholder } from '@tiptap/extensions';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { diaryVault, quickNotesVault } from '../domain/access';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
@@ -14,7 +15,7 @@ import { readSticker } from '../domain/stickerFile';
 import type { PickedSticker } from './StickerPicker';
 
 const StickerPicker = lazy(() => import('./StickerPicker').then((m) => ({ default: m.StickerPicker })));
-import { DISAPPEAR_OPTIONS, formatDuration, LIVE_LOCATION_OPTIONS, slowSecondsFor } from '../domain/chatSettings';
+import { DISAPPEAR_OPTIONS, formatDuration, isChatSpace, isSavedMessages, LIVE_LOCATION_OPTIONS, slowSecondsFor } from '../domain/chatSettings';
 import { mentionHandle, MENTION_TOKEN } from '../domain/aliases';
 import { addDays, formatTime, parseDateKey, parseTime, relativeDay } from '../domain/dates';
 import { DUE, dueWord, entriesFromDoc, parseDue, TAG, type Entry } from '../domain/entry';
@@ -247,6 +248,10 @@ export function JournalBox({
   useEffect(() => clearLongPress, []);
 
   const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
+  const placeholderText =
+    activeVault && isChatSpace(activeVault) && !isSavedMessages(activeVault)
+      ? `Message ${activeVault.name}…`
+      : 'Write a note…';
   const slowSeconds = activeVault ? slowSecondsFor(activeVault.role, activeVault.chat) : 0;
   const slowRemaining = slowSeconds > 0 && slowUntil > nowSec ? Math.ceil((slowUntil - nowSec) / 1000) : 0;
 
@@ -317,8 +322,8 @@ export function JournalBox({
   const photoVault = filter.vaultId ?? quickNotesVault(vaults, accountId)?.id;
   const scheduleVault = photoVault ? vaults.find((v) => v.id === photoVault) : undefined;
   const canRemindEveryoneHere = !!scheduleVault && (scheduleVault.members ?? 1) > 1 && scheduleVault.role !== 'viewer';
-  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview, disappearSec, viewOnce });
-  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview, disappearSec, viewOnce };
+  const latest = useRef({ index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview, disappearSec, viewOnce, placeholderText });
+  latest.current = { index, today, photoVault, filter, saving, translatingDraft, vaults, locked, sharedInto, location, replyTo, onClearReply, onSent, slowSeconds, slowRemaining, members, typingVaultId, telegramTypingVaultId, spaceTranslate, effectiveSendTo, draftPreview, disappearSec, viewOnce, placeholderText };
 
   // Throttled typing indicator in shared spaces and linked Telegram chats: fires at most once per 3.5s while typing, and clears on send/blur/idle.
   const typingRef = useRef<{ vaultId: string | null; mode: 'shared' | 'telegram' | null; active: boolean; lastSent: number; timer: number | undefined }>({
@@ -1252,6 +1257,10 @@ export function JournalBox({
       TaskList,
       ClipboardChoices,
       TaskItem.configure({ nested: true }),
+      Placeholder.configure({
+        placeholder: () => latest.current.placeholderText,
+        includeChildren: true,
+      }),
       TodoWord,
       tokenHighlight(
         () => latest.current.today,
@@ -1308,6 +1317,15 @@ export function JournalBox({
     onTransaction: () => redraw((n) => n + 1),
   });
   editorRef.current = editor;
+
+  const prevPlaceholderRef = useRef(placeholderText);
+  // Refresh TipTap v3 Placeholder decorations when the active space name loads, renames, or switches.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (prevPlaceholderRef.current === placeholderText) return;
+    prevPlaceholderRef.current = placeholderText;
+    editor.view.dispatch(editor.state.tr.setSelection(editor.state.selection));
+  }, [editor, placeholderText]);
 
   // Pasted outside the box (not copied entries, which are pasted as they are): into the box, at the end.
   useEffect(() => {

@@ -244,25 +244,74 @@ struct MonthWeek: View {
 
     private func dayCell(_ d: String, count: Int, more: Int) -> some View {
         let today = d == model.today
+        let inMonth = DateKey.monthKey(d) == month
+        let dayBadge = Text(String(Int(d.suffix(2)) ?? 0))
+            .font(.system(size: 13, weight: today ? .semibold : .regular))
+            .monospacedDigit()
+            .frame(minWidth: 24, minHeight: 24)
+            .background(Circle().fill(today ? Theme.accent : .clear))
+            .foregroundStyle(today ? Theme.onAccent : inMonth ? Theme.text : Theme.muted)
         return VStack(alignment: narrow ? .center : .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                Text(String(Int(d.suffix(2)) ?? 0))
-                    .font(.system(size: 13, weight: today ? .semibold : .regular))
-                    .frame(minWidth: 24, minHeight: 24)
-                    .background(Circle().fill(today ? Theme.accent : .clear))
-                    .foregroundStyle(today ? Theme.onAccent : DateKey.monthKey(d) == month ? Theme.text : Theme.muted)
-                if diaryDays.contains(d) { Circle().fill(Theme.accent).frame(width: 5, height: 5).help("Written in the diary") }
+            if narrow {
+                // Overlay the diary dot so it never pushes the centered day number or Today circle off-center.
+                dayBadge
+                    .overlay(alignment: .trailing) {
+                        if diaryDays.contains(d) {
+                            Circle()
+                                .fill(Theme.accent)
+                                .frame(width: 5, height: 5)
+                                // 5pt dot + 2pt gap clears the 24pt day circle's trailing edge without shifting center alignment.
+                                .offset(x: 7)
+                                .help("Written in the diary")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                HStack(spacing: 4) {
+                    dayBadge
+                    if diaryDays.contains(d) {
+                        Circle()
+                            .fill(Theme.accent)
+                            .frame(width: 5, height: 5)
+                            .help("Written in the diary")
+                    }
+                }
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, narrow ? 0 : 6)
-            .frame(maxWidth: .infinity, alignment: narrow ? .center : .leading)
-            if narrow && count > 0 { Text("\(count)").font(.caption.weight(.semibold)).foregroundStyle(Theme.accent) }
+            if narrow && count > 0 {
+                Text("\(count)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Theme.accentSoft, in: Capsule())
+                    .foregroundStyle(Theme.accent)
+                    .padding(.top, 2)
+            }
             Spacer(minLength: 0)
             if more > 0 { Text("+\(more) more").font(.system(size: 11)).foregroundStyle(Theme.muted).padding(.horizontal, 6).padding(.bottom, 4) }
         }
         .padding(.top, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 9).fill(over == d ? Theme.accentSoft : DateKey.monthKey(d) == month ? Theme.surface : Theme.surface.opacity(0.45)))
-        .overlay { if d == picked { RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.accent, lineWidth: 2) } }
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(over == d ? Theme.accentSoft : inMonth ? Theme.surface : Theme.surface.opacity(0.45))
+                if today && over != d {
+                    // Subtle Today tint wash over the cell surface so today stands out alongside the day circle.
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(Theme.accent.opacity(0.08))
+                }
+            }
+        }
+        .overlay {
+            if d == picked {
+                // Stronger picked border on phones; softer on wide grids so multi-day bars aren't visually sliced.
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(Theme.accent.opacity(narrow ? 0.8 : 0.45), lineWidth: 1.5)
+            }
+        }
         .contentShape(Rectangle())
         .onTapGesture { pick(d) }
         .contextMenu {
@@ -500,7 +549,7 @@ struct TimelinePage: View {
                         ScrollViewReader { proxy in
                             ScrollView(.horizontal) {
                                 VStack(alignment: .leading, spacing: 0) {
-                                    TimelineHead(days: days)
+                                    TimelineHead(days: days, anchorDay: from == nil ? anchorDay : nil)
                                     ZStack(alignment: .topLeading) {
                                         HStack(spacing: 0) {
                                             ForEach(days, id: \.self) { d in
@@ -557,6 +606,8 @@ struct TimelinePage: View {
 struct TimelineHead: View {
     @Environment(AppModel.self) private var model
     let days: [String]
+    /// Leading visible day when scrolled to today on open so the starting month label stays in view.
+    var anchorDay: String? = nil
 
     static func weekend(_ d: String) -> Bool {
         guard let date = DateKey.date(d) else { return false }
@@ -568,6 +619,15 @@ struct TimelineHead: View {
             ForEach(Array(days.enumerated()), id: \.element) { i, d in
                 let date = DateKey.date(d) ?? Date()
                 let today = d == model.today
+                let showMonth: Bool = {
+                    if i == 0 || d.hasSuffix("-01") { return true }
+                    if let anchorDay, d == anchorDay {
+                        let prevIsFirst = i > 0 && days[i - 1].hasSuffix("-01")
+                        let nextIsFirst = i + 1 < days.count && days[i + 1].hasSuffix("-01")
+                        return !prevIsFirst && !nextIsFirst
+                    }
+                    return false
+                }()
                 VStack(spacing: 1) {
                     Text(date.formatted(.dateTime.weekday(.narrow)))
                         .font(.system(size: 10))
@@ -583,7 +643,7 @@ struct TimelineHead: View {
                 .frame(width: TimelinePage.day, height: TimelinePage.headHeight, alignment: .bottom)
                 .background(Self.weekend(d) ? Theme.sunken.opacity(0.6) : .clear)
                 .overlay(alignment: .topLeading) {
-                    if i == 0 || d.hasSuffix("-01") {
+                    if showMonth {
                         Text(date.formatted(.dateTime.month(.abbreviated))).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
                             .fixedSize().padding(.leading, 4).padding(.top, 2)
                     }

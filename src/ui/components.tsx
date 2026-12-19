@@ -3,6 +3,7 @@ import { canWriteIn, quickNotesVault } from '../domain/access';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { cardText, resolveTags, type Backlink } from '../domain/cardIndex';
 import { displayTitle } from '../domain/content';
+import { dedupLeadingTitle, tokenize } from '../domain/search';
 import { clashingTags, orderTags, pickInGroup, withTag, type TagGroup } from '../domain/tagGroups';
 import type { Card, TagCard } from '../domain/types';
 import { useCards, useCardsSelect } from '../state/CardsContext';
@@ -275,9 +276,45 @@ export function CardLink({ card, className, children }: { card: Card; className?
   );
 }
 
-export function CardRow({ card, detail, meta }: { card: Card; detail?: string; meta?: string }) {
+const REGEX_META = /[.*+?^${}()|[\]\\]/g;
+let cachedHighlight: { query: string; regex: RegExp | null } | null = null;
+
+export function getHighlightRegex(query: string): RegExp | null {
+  if (cachedHighlight?.query === query) return cachedHighlight.regex;
+  const raw = tokenize(query);
+  const tokens = raw.length ? raw : query.trim().split(/\s+/).filter(Boolean);
+  const terms = [...new Set(tokens.map((t) => t.toLowerCase()))].sort((a, b) => b.length - a.length);
+  const regex = terms.length ? new RegExp(`(${terms.map((t) => t.replace(REGEX_META, '\\$&')).join('|')})`, 'gi') : null;
+  cachedHighlight = { query, regex };
+  return regex;
+}
+
+/** Highlights case-insensitive occurrences of query words using `<mark className="search-hit">` without innerHTML. */
+export function HighlightText({ text, query }: { text: string; query?: string }) {
+  if (!query || !text) return <>{text}</>;
+  const pattern = getHighlightRegex(query);
+  if (!pattern) return <>{text}</>;
+  const parts = text.split(pattern);
+  if (parts.length <= 1) return <>{text}</>;
+  return (
+    <>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <mark key={i} className="search-hit">
+            {part}
+          </mark>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
+export function CardRow({ card, detail, meta, highlight }: { card: Card; detail?: string; meta?: string; highlight?: string }) {
   const { index } = useCards();
-  const preview = detail ?? cardText(index, card).slice(0, 140);
+  const title = displayTitle(card);
+  const preview = detail !== undefined ? detail : dedupLeadingTitle(card, cardText(index, card)).slice(0, 140);
   return (
     <CardLink className="row row--link" card={card}>
       <span className="row__icon">
@@ -285,10 +322,10 @@ export function CardRow({ card, detail, meta }: { card: Card; detail?: string; m
       </span>
       <span className="row__body">
         <span className="row__head">
-          <span className="row__title">{displayTitle(card)}</span>
+          <span className="row__title">{highlight ? <HighlightText text={title} query={highlight} /> : title}</span>
           {meta && <span className="row__meta">{meta}</span>}
         </span>
-        {preview && <span className="row__preview">{preview}</span>}
+        {preview && <span className="row__preview">{highlight ? <HighlightText text={preview} query={highlight} /> : preview}</span>}
         <TagChips tagIds={card.tags} />
       </span>
     </CardLink>

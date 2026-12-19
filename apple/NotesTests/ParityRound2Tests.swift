@@ -312,4 +312,53 @@ final class ParityRound2Tests: XCTestCase {
         XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenSharedMonogram, locked: true), .fallback)
         XCTAssertEqual(SpaceAvatar.resolve(vault: hiddenSharedMonogram, locked: false), .monogram(id: "v-hidden-monogram", name: "Work"))
     }
+
+    // MARK: - Search result highlighting
+
+    func testSearchHighlightTermsAndHighlightedSearchText() {
+        func highlightedSegments(in attr: AttributedString) -> [String] {
+            attr.runs
+                .filter { $0.backgroundColor == Theme.accentSoft }
+                .map { String(attr[$0.range].characters) }
+        }
+
+        // Deterministic order, lowercased, and deduplicated.
+        XCTAssertEqual(searchHighlightTerms(for: "Plan planning PLAN café"), ["plan", "planning", "café"])
+        XCTAssertEqual(searchHighlightTerms(for: "   "), [])
+
+        // Case- and diacritic-insensitive matching highlights every occurrence with expected colors.
+        let accented = highlightedSearchText("Café résumé plan", terms: ["cafe", "RESUME"])
+        XCTAssertEqual(String(accented.characters), "Café résumé plan")
+        XCTAssertEqual(highlightedSegments(in: accented), ["Café", "résumé"])
+        for run in accented.runs where run.backgroundColor == Theme.accentSoft {
+            XCTAssertEqual(run.foregroundColor, Theme.text)
+        }
+
+        // Overlapping ("plan", "planning") and adjacent ("foo", "bar") matches merge into single highlighted runs.
+        let overlapping = highlightedSearchText("Project planning plan", terms: ["plan", "planning"])
+        XCTAssertEqual(String(overlapping.characters), "Project planning plan")
+        XCTAssertEqual(highlightedSegments(in: overlapping), ["planning", "plan"])
+
+        let adjacent = highlightedSearchText("prefix foobar suffix", terms: ["foo", "bar"])
+        XCTAssertEqual(String(adjacent.characters), "prefix foobar suffix")
+        XCTAssertEqual(highlightedSegments(in: adjacent), ["foobar"])
+
+        // Turkish dotted capital İ expands in UTF-16 when lowercased; indexing against the original string stays safe and aligned.
+        let turkish = highlightedSearchText("İstanbul plan Café", terms: ["istanbul", "plan"])
+        XCTAssertEqual(String(turkish.characters), "İstanbul plan Café")
+        XCTAssertEqual(highlightedSegments(in: turkish), ["İstanbul", "plan"])
+
+        // Empty terms, empty query tokens, and empty text return unhighlighted text unchanged.
+        let noTerms = highlightedSearchText("Plain text", terms: [])
+        XCTAssertEqual(String(noTerms.characters), "Plain text")
+        XCTAssertTrue(highlightedSegments(in: noTerms).isEmpty)
+
+        let blankTerms = highlightedSearchText("Plain text", terms: [""])
+        XCTAssertEqual(String(blankTerms.characters), "Plain text")
+        XCTAssertTrue(highlightedSegments(in: blankTerms).isEmpty)
+
+        let emptyText = highlightedSearchText("", terms: ["plan"])
+        XCTAssertEqual(String(emptyText.characters), "")
+        XCTAssertTrue(highlightedSegments(in: emptyText).isEmpty)
+    }
 }

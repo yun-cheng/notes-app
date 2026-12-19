@@ -58,11 +58,6 @@ struct TrashPage: View {
         )
         .task { await AttachmentKeeper.shared.sweep(model: model, now: true) }
         .toolbar {
-            #if os(macOS)
-            if let vaultId = inSpace {
-                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
-            }
-            #endif
             if !picked.isEmpty {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("Select all") { picked = Set(items.map(\.id)) }
@@ -82,7 +77,8 @@ struct TrashPage: View {
         }
         .macSerifTitle(
             picked.isEmpty ? baseTitle : "\(picked.count) selected",
-            count: picked.isEmpty ? (items.count + tags.count).formatted() : "of \(items.count.formatted())"
+            count: picked.isEmpty ? (items.count + tags.count).formatted() : "of \(items.count.formatted())",
+            backVaultId: inSpace
         )
         .placesPhoneTail()
     }
@@ -245,6 +241,7 @@ struct HeldList<T: Identifiable, Row: View, Lead: View>: View where T.ID == Stri
                                     .padding(.leading, 4)
                                 }
                                 .padding(.bottom, 10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .contextMenu {
                                     Button("Open entry") { window.openEntry = pair.card.id }
                                     Button("Show in journal") { window.page = .journal(StreamFilter()); window.lastSaved = pair.card.id }
@@ -327,7 +324,7 @@ struct LinksPage: View {
             emptyFiltered: "Take a filter off above, or pick another.", mode: .links) {
             EmptyView()
         } row: { link, card in
-            LinkCard(url: link.url, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true)
+            LinkCard(url: link.url, previewing: model.vault(card.vaultId)?.isEncrypted == false, address: true, fullWidth: true)
         }
     }
 }
@@ -371,7 +368,7 @@ struct FilesPage: View {
                 }
             }
         } row: { file, card in
-            FileChip(file: file, vaultId: card.vaultId)
+            FileChip(file: file, vaultId: card.vaultId, fullWidth: true)
         }
         .fileImporter(isPresented: $addingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result, let vid = inSpace else { return }
@@ -475,6 +472,7 @@ struct SearchResults: View {
         let scope = window.folderScope(in: model)
         let vaultNames = Dictionary(uniqueKeysWithValues: model.vaults.map { ($0.id, $0.name) })
         let hits = q.isEmpty ? [] : model.searchHits(q).filter { window.inFolder($0.card, in: model) }
+        let highlightTerms = q.isEmpty ? [] : searchHighlightTerms(for: q)
         let matchedSpaces = q.isEmpty ? [] : model.shownVaults.filter { v in
             let label = v.resolveLockedDisplay(locked: model.lockedVaults.contains(v.id)).name
             return (scope?.ids.contains(v.id) ?? true) && label.localizedCaseInsensitiveContains(q)
@@ -502,14 +500,14 @@ struct SearchResults: View {
                         Image(systemName: hit.card.type == .tag ? "tag" : hit.card.type == .todo ? "checkmark.square" : "doc.text").foregroundStyle(Theme.muted).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 8) {
-                                Text(hit.card.displayTitle).fontWeight(.semibold).lineLimit(1)
+                                Text(highlightedSearchText(hit.card.displayTitle, terms: highlightTerms)).fontWeight(.semibold).lineLimit(1)
                                 Spacer(minLength: 4)
                                 if !meta.isEmpty {
                                     Text(meta).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
                                 }
                             }
                             if !hit.snippet.isEmpty {
-                                Text(hit.snippet).font(.subheadline).foregroundStyle(Theme.muted).lineLimit(2)
+                                Text(highlightedSearchText(hit.snippet, terms: highlightTerms)).font(.subheadline).foregroundStyle(Theme.muted).lineLimit(2)
                             }
                         }
                     }
@@ -1067,6 +1065,7 @@ struct CommandPalette: View {
         let showHome = parsed.words.isEmpty && !onlyCommands && kind == .all
         let matching = (marked || showHome) ? [] : Self.rankCommands(commands, words: parsed.words, onlyCommands: onlyCommands)
         let allHits = (q.isEmpty || onlyCommands) ? [] : model.searchHits(q).filter { includeArchived || $0.card.type == .tag || !$0.card.archived }
+        let highlightTerms = (q.isEmpty || onlyCommands) ? [] : searchHighlightTerms(for: q)
         let (taggedHits, kindCounts) = Self.summarizeKinds(allHits)
         let hits: [CardSearch.Hit] = kind == .all
             ? Array(allHits.prefix(25))
@@ -1108,6 +1107,15 @@ struct CommandPalette: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
                 }
+                #if os(iOS)
+                Button("Cancel") {
+                    focused = false
+                    dismiss()
+                }
+                .buttonStyle(.plain)
+                .font(.body)
+                .foregroundStyle(Theme.accent)
+                #endif
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -1127,6 +1135,11 @@ struct CommandPalette: View {
                     .padding(.vertical, 8)
                 }
                 .background(Theme.bg)
+                .overlay(alignment: .trailing) {
+                    LinearGradient(colors: [Theme.bg.opacity(0), Theme.bg], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 18)
+                        .allowsHitTesting(false)
+                }
             }
             Divider()
             List {
@@ -1166,14 +1179,14 @@ struct CommandPalette: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 8) {
-                                        Text(hit.card.displayTitle).fontWeight(.medium).lineLimit(1)
+                                        Text(highlightedSearchText(hit.card.displayTitle, terms: highlightTerms)).fontWeight(.medium).lineLimit(1)
                                         Spacer(minLength: 4)
                                         if !meta.isEmpty {
                                             Text(meta).font(.caption2).foregroundStyle(Theme.muted).lineLimit(1)
                                         }
                                     }
                                     if !hit.snippet.isEmpty {
-                                        Text(hit.snippet).font(.caption).foregroundStyle(Theme.muted).lineLimit(2)
+                                        Text(highlightedSearchText(hit.snippet, terms: highlightTerms)).font(.caption).foregroundStyle(Theme.muted).lineLimit(2)
                                     }
                                 }
                             }
@@ -1300,6 +1313,60 @@ struct CommandPalette: View {
         }
         .buttonStyle(.plain)
     }
+}
+
+/// Deduplicated, lowercased query tokens in deterministic order for search result highlighting.
+func searchHighlightTerms(for query: String) -> [String] {
+    var seen = Set<String>()
+    var out: [String] = []
+    for token in CardSearch.tokenize(query) {
+        let lower = token.lowercased()
+        if seen.insert(lower).inserted {
+            out.append(lower)
+        }
+    }
+    return out
+}
+
+/// Highlights every matched query term in `text` with a soft pine accent background.
+func highlightedSearchText(_ text: String, terms: [String]) -> AttributedString {
+    guard !text.isEmpty, !terms.isEmpty else { return AttributedString(text) }
+    var ranges: [Range<String.Index>] = []
+    for term in terms where !term.isEmpty {
+        var cursor = text.startIndex
+        while cursor < text.endIndex,
+              let range = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: cursor..<text.endIndex),
+              !range.isEmpty {
+            ranges.append(range)
+            cursor = range.upperBound
+        }
+    }
+    guard !ranges.isEmpty else { return AttributedString(text) }
+    ranges.sort { $0.lowerBound < $1.lowerBound }
+    var merged: [Range<String.Index>] = []
+    for range in ranges {
+        if let last = merged.last, range.lowerBound <= last.upperBound {
+            merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+        } else {
+            merged.append(range)
+        }
+    }
+    var out = AttributedString()
+    var cursor = text.startIndex
+    for range in merged {
+        if cursor < range.lowerBound {
+            out += AttributedString(String(text[cursor..<range.lowerBound]))
+        }
+        var marked = AttributedString(String(text[range]))
+        marked.backgroundColor = Theme.accentSoft
+        marked.foregroundColor = Theme.text
+        out += marked
+        cursor = range.upperBound
+    }
+    if cursor < text.endIndex {
+        out += AttributedString(String(text[cursor...]))
+    }
+    return out
 }
 
 private func searchResultMeta(for card: Card, vaultNames: [String: String], today: String) -> String {

@@ -93,6 +93,8 @@ struct LinkCard: View {
     var address = false
     /// Inside a bubble, draws a left accent bar instead of an outer bordered card.
     var embedded = false
+    /// On the Links page, stretches across the full reading column instead of capping at bubble width.
+    var fullWidth = false
     /// What the server said this time; until then, what was kept from before shows at once, however old.
     @State private var fetched: LinkPreview?
     private var preview: LinkPreview? { fetched ?? (previewing ? LinkPreviews.shared.kept(url) : nil) }
@@ -141,6 +143,13 @@ struct LinkCard: View {
                         }
                     }
                     .multilineTextAlignment(.leading)
+                    if fullWidth {
+                        Spacer(minLength: 8)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.muted.opacity(0.75))
+                            .padding(.trailing, 4)
+                    }
                 }
                 .padding(EdgeInsets(
                     top: rich ? 8 : 7,
@@ -148,8 +157,9 @@ struct LinkCard: View {
                     bottom: rich ? 8 : 7,
                     trailing: rich ? 8 : 12
                 ))
-                .frame(maxWidth: embedded ? .infinity : 440, alignment: .leading)
+                .frame(maxWidth: (embedded || fullWidth) ? .infinity : 440, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
+                .contentShape(Rectangle())
                 .background(RoundedRectangle(cornerRadius: embedded ? 8 : 12).fill(embedded ? Theme.sunken.opacity(0.6) : Theme.surface))
                 .overlay(alignment: .leading) {
                     if embedded {

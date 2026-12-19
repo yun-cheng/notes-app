@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -89,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -173,182 +175,196 @@ fun FilterRow(
     val offerSchedule = mode == FilterRowMode.Journal
     val vaultSchedCounts = if (inSpace && offerSchedule) model.entryReminders.countsForVault(filter.vaultId) else dev.notesapp.core.VaultScheduleCounts()
 
+    val chipScroll = rememberScrollState()
+    val bg = Theme.bg
+    val edgeFade = remember(bg) { Brush.horizontalGradient(listOf(Color.Transparent, bg)) }
+
     Column {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                lead()
-                if (!mode.isDated && !mode.isLibrary) {
-                    val type = filter.effectiveType
-                    val typeLabel = when {
-                        filter.reminder -> "Reminders"
-                        filter.template -> "Templates"
-                        type != null -> StreamLabels.type[type] ?: "Type"
-                        else -> "Type"
-                    }
-                    val typeSet = filter.reminder || filter.template || type != null
-                    PickMenuChip(title = "Type", label = typeLabel, isSet = typeSet) {
-                        buildList {
-                            add(FilterPickItem("any", "Any type", checked = !typeSet) {
-                                set(filter.copy(type = null, status = null, template = false, reminder = false))
-                            })
-                            add(FilterPickItem("note", "Notes", Icons.Outlined.Description, checked = type == StreamFilter.EntryType.note && !filter.template && !filter.reminder) {
-                                set(filter.copy(type = StreamFilter.EntryType.note, status = null, template = false, reminder = false))
-                            })
-                            add(FilterPickItem("todo", "Todos", Icons.Outlined.CheckCircle, checked = type == StreamFilter.EntryType.todo && !filter.template && !filter.reminder) {
-                                set(filter.copy(type = StreamFilter.EntryType.todo, template = false, reminder = false))
-                            })
-                            add(FilterPickItem("stack", "Stacks", Icons.Outlined.Layers, checked = type == StreamFilter.EntryType.stack && !filter.template && !filter.reminder) {
-                                set(filter.copy(type = StreamFilter.EntryType.stack, status = null, template = false, reminder = false))
-                            })
-                            if (mode.offerTemplates && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
-                                add(FilterPickItem("template", "Templates", Icons.Outlined.ContentCopy, checked = filter.template) {
-                                    set(filter.copy(type = null, status = null, template = true, reminder = false))
+        Row(Modifier.fillMaxWidth().background(bg), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                // End padding clears the right-edge fade so the final chip can scroll fully into view.
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(chipScroll)
+                        .padding(start = 16.dp, end = ScrollStripFadeWidth + 2.dp, top = 8.dp, bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    lead()
+                    if (!mode.isDated && !mode.isLibrary) {
+                        val type = filter.effectiveType
+                        val typeLabel = when {
+                            filter.reminder -> "Reminders"
+                            filter.template -> "Templates"
+                            type != null -> StreamLabels.type[type] ?: "Type"
+                            else -> "Type"
+                        }
+                        val typeSet = filter.reminder || filter.template || type != null
+                        PickMenuChip(title = "Type", label = typeLabel, isSet = typeSet) {
+                            buildList {
+                                add(FilterPickItem("any", "Any type", checked = !typeSet) {
+                                    set(filter.copy(type = null, status = null, template = false, reminder = false))
                                 })
-                            }
-                            if (offerSchedule) {
-                                val remLabel = if (vaultSchedCounts.total > 0) "Reminders (${vaultSchedCounts.total})" else "Reminders"
-                                add(FilterPickItem("reminder", remLabel, Icons.Outlined.Notifications, checked = filter.reminder) {
-                                    set(filter.copy(type = null, status = null, template = false, reminder = true, board = null))
+                                add(FilterPickItem("note", "Notes", Icons.Outlined.Description, checked = type == StreamFilter.EntryType.note && !filter.template && !filter.reminder) {
+                                    set(filter.copy(type = StreamFilter.EntryType.note, status = null, template = false, reminder = false))
                                 })
+                                add(FilterPickItem("todo", "Todos", Icons.Outlined.CheckCircle, checked = type == StreamFilter.EntryType.todo && !filter.template && !filter.reminder) {
+                                    set(filter.copy(type = StreamFilter.EntryType.todo, template = false, reminder = false))
+                                })
+                                add(FilterPickItem("stack", "Stacks", Icons.Outlined.Layers, checked = type == StreamFilter.EntryType.stack && !filter.template && !filter.reminder) {
+                                    set(filter.copy(type = StreamFilter.EntryType.stack, status = null, template = false, reminder = false))
+                                })
+                                if (mode.offerTemplates && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.TEMPLATES)) {
+                                    add(FilterPickItem("template", "Templates", Icons.Outlined.ContentCopy, checked = filter.template) {
+                                        set(filter.copy(type = null, status = null, template = true, reminder = false, board = null))
+                                    })
+                                }
+                                if (offerSchedule) {
+                                    val remLabel = if (vaultSchedCounts.total > 0) "Reminders (${vaultSchedCounts.total})" else "Reminders"
+                                    add(FilterPickItem("reminder", remLabel, Icons.Outlined.Notifications, checked = filter.reminder) {
+                                        set(filter.copy(type = null, status = null, template = false, reminder = true, board = null))
+                                    })
+                                }
                             }
                         }
                     }
-                }
-                if (!mode.isLibrary && (mode.isDated || (filter.effectiveType == StreamFilter.EntryType.todo && !filter.template && !filter.reminder))) {
-                    val statuses = StreamLabels.statusOrder.filter { !mode.isDated || it != StreamFilter.TodoStatus.undated }
-                    val statusLabel = filter.status?.let { StreamLabels.status[it] } ?: "Status"
-                    PickMenuChip(title = "Status", label = statusLabel, isSet = filter.status != null) {
-                        listOf(
-                            FilterPickItem("any", "Any status", checked = filter.status == null) {
-                                set(filter.copy(type = if (mode.isDated) filter.type else StreamFilter.EntryType.todo, status = null))
-                            }
-                        ) + statuses.map { s ->
-                            FilterPickItem(s.name, StreamLabels.status[s]!!, statusIcon(s), checked = filter.status == s) {
-                                set(filter.copy(type = StreamFilter.EntryType.todo, status = s))
-                            }
-                        }
-                    }
-                }
-                if (!mode.isDated && !mode.isLibrary) {
-                    val hasLabel = filter.has?.let { StreamLabels.contains[it] } ?: "Contains"
-                    PickMenuChip(title = "Contains", label = hasLabel, isSet = filter.has != null) {
-                        listOf(
-                            FilterPickItem("any", "Anything", checked = filter.has == null) {
-                                set(filter.copy(has = null))
-                            }
-                        ) + StreamFilter.Contains.entries.map { c ->
-                            FilterPickItem(c.name, StreamLabels.containsChoice[c]!!, containsIcon(c), checked = filter.has == c) {
-                                set(filter.copy(has = c))
+                    if (!mode.isLibrary && (mode.isDated || (filter.effectiveType == StreamFilter.EntryType.todo && !filter.template && !filter.reminder))) {
+                        val statuses = StreamLabels.statusOrder.filter { !mode.isDated || it != StreamFilter.TodoStatus.undated }
+                        val statusLabel = filter.status?.let { StreamLabels.status[it] } ?: "Status"
+                        PickMenuChip(title = "Status", label = statusLabel, isSet = filter.status != null) {
+                            listOf(
+                                FilterPickItem("any", "Any status", checked = filter.status == null) {
+                                    set(filter.copy(type = if (mode.isDated) filter.type else StreamFilter.EntryType.todo, status = null))
+                                }
+                            ) + statuses.map { s ->
+                                FilterPickItem(s.name, StreamLabels.status[s]!!, statusIcon(s), checked = filter.status == s) {
+                                    set(filter.copy(type = StreamFilter.EntryType.todo, status = s))
+                                }
                             }
                         }
                     }
-                }
-                if (offerSchedule && vaultSchedCounts.total > 0) {
-                    Row(
-                        Modifier
-                            .heightIn(min = 28.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Theme.accentSoft.copy(alpha = if (filter.reminder) 1f else 0.72f))
-                            .border(1.dp, Theme.accent.copy(alpha = if (filter.reminder) 1f else 0.28f), RoundedCornerShape(50))
-                            .clickable {
-                                set(
-                                    if (filter.reminder) filter.copy(reminder = false)
-                                    else filter.copy(type = null, status = null, template = false, reminder = true, board = null),
-                                )
+                    if (!mode.isDated && !mode.isLibrary) {
+                        val hasLabel = filter.has?.let { StreamLabels.contains[it] } ?: "Contains"
+                        PickMenuChip(title = "Contains", label = hasLabel, isSet = filter.has != null) {
+                            listOf(
+                                FilterPickItem("any", "Anything", checked = filter.has == null) {
+                                    set(filter.copy(has = null))
+                                }
+                            ) + StreamFilter.Contains.entries.map { c ->
+                                FilterPickItem(c.name, StreamLabels.containsChoice[c]!!, containsIcon(c), checked = filter.has == c) {
+                                    set(filter.copy(has = c))
+                                }
                             }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (vaultSchedCounts.scheduled > 0) Icons.Outlined.Schedule else Icons.Outlined.Notifications,
-                            "Scheduled & reminders (${vaultSchedCounts.total})",
-                            Modifier.size(13.dp),
-                            tint = Theme.accent,
-                        )
-                        Text("${vaultSchedCounts.total}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                        }
                     }
-                }
-                if (mode == FilterRowMode.History) {
-                    Row(
-                        Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50))
-                            .background(if (filter.archived) Theme.accentSoft else Theme.sunken)
-                            .clickable { set(filter.copy(archived = !filter.archived)) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (filter.archived) Icon(Icons.Outlined.Check, null, Modifier.size(14.dp), tint = Theme.text)
-                        Text("Archived", fontSize = 14.sp, fontWeight = if (filter.archived) FontWeight.Medium else FontWeight.Normal, color = if (filter.archived) Theme.text else Theme.muted)
-                    }
-                }
-                if (!mode.isDated) {
-                    val dateSet = filter.`when` != null
-                    val dateLabel = filter.`when`?.let { StreamLabels.`when`(it, model.today) } ?: "Date"
-                    Row(
-                        Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50))
-                            .background(if (dateSet) Theme.accentSoft else Theme.sunken)
-                            .clickable { localDates = true }
-                            .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(dateLabel, fontSize = 14.sp, fontWeight = if (dateSet) FontWeight.Medium else FontWeight.Normal, color = if (dateSet) Theme.text else Theme.muted, maxLines = 1)
-                        Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = if (dateSet) Theme.text else Theme.muted)
-                    }
-                }
-                val pickedTag = filter.tagId?.let { model.card(it) }
-                val tagGroup = filter.tagId?.let { model.index.tagGroups.groupOf[it] }
-                val tagLabel = when {
-                    pickedTag == null -> "Tag"
-                    tagGroup != null -> "${tagGroup.title}: ${pickedTag.displayTitle}"
-                    else -> pickedTag.displayTitle
-                }
-                PickMenuChip(
-                    title = "Tag",
-                    label = tagLabel,
-                    isSet = filter.tagId != null,
-                    tint = pickedTag?.color?.let { Theme.tint(it) },
-                    searchNoun = "tags",
-                    emptyText = "No entries shown here have tags.",
-                ) { buildTagItems(model, filter, mode, inView, set) }
-
-                if (space) {
-                    val pickedVault = filter.vaultId?.let { model.vault(it) }
-                    val pickedLocked = pickedVault != null && pickedVault.id in model.lockedVaults
-                    PickMenuChip(
-                        title = "Space",
-                        label = pickedVault?.resolveLockedDisplay(pickedLocked)?.name ?: "Space",
-                        isSet = filter.vaultId != null,
-                        searchNoun = "spaces",
-                        emptyText = "No spaces.",
-                    ) { buildSpaceItems(model, filter, set) }
-                }
-
-                FolderChip(filter)
-
-                if (hasActiveFilter) {
-                    Text(
-                        "Clear all",
-                        Modifier.clickable {
-                            set(
-                                StreamFilter(
-                                    sort = filter.sort,
-                                    vaultId = if (inSpace) filter.vaultId else null,
-                                    archived = mode == FilterRowMode.Archive,
-                                    board = filter.board,
-                                    across = filter.across,
-                                )
+                    if (offerSchedule && vaultSchedCounts.total > 0) {
+                        Row(
+                            Modifier
+                                .heightIn(min = 28.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Theme.accentSoft.copy(alpha = if (filter.reminder) 1f else 0.72f))
+                                .border(1.dp, Theme.accent.copy(alpha = if (filter.reminder) 1f else 0.28f), RoundedCornerShape(50))
+                                .clickable {
+                                    set(
+                                        if (filter.reminder) filter.copy(reminder = false)
+                                        else filter.copy(type = null, status = null, template = false, reminder = true, board = null),
+                                    )
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (vaultSchedCounts.scheduled > 0) Icons.Outlined.Schedule else Icons.Outlined.Notifications,
+                                "Scheduled & reminders (${vaultSchedCounts.total})",
+                                Modifier.size(13.dp),
+                                tint = Theme.accent,
                             )
-                            onClear?.invoke()
-                        }.padding(horizontal = 6.dp, vertical = 4.dp),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Theme.accent,
-                    )
+                            Text("${vaultSchedCounts.total}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                        }
+                    }
+                    if (mode == FilterRowMode.History) {
+                        Row(
+                            Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50))
+                                .background(if (filter.archived) Theme.accentSoft else Theme.sunken)
+                                .clickable { set(filter.copy(archived = !filter.archived)) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (filter.archived) Icon(Icons.Outlined.Check, null, Modifier.size(14.dp), tint = Theme.text)
+                            Text("Archived", fontSize = 14.sp, fontWeight = if (filter.archived) FontWeight.Medium else FontWeight.Normal, color = if (filter.archived) Theme.text else Theme.muted)
+                        }
+                    }
+                    if (!mode.isDated) {
+                        val dateSet = filter.`when` != null
+                        val dateLabel = filter.`when`?.let { StreamLabels.`when`(it, model.today) } ?: "Date"
+                        Row(
+                            Modifier.heightIn(min = 28.dp).clip(RoundedCornerShape(50))
+                                .background(if (dateSet) Theme.accentSoft else Theme.sunken)
+                                .clickable { localDates = true }
+                                .padding(start = 10.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(dateLabel, fontSize = 14.sp, fontWeight = if (dateSet) FontWeight.Medium else FontWeight.Normal, color = if (dateSet) Theme.text else Theme.muted, maxLines = 1)
+                            Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(16.dp), tint = if (dateSet) Theme.text else Theme.muted)
+                        }
+                    }
+                    val pickedTag = filter.tagId?.let { model.card(it) }
+                    val tagGroup = filter.tagId?.let { model.index.tagGroups.groupOf[it] }
+                    val tagLabel = when {
+                        pickedTag == null -> "Tag"
+                        tagGroup != null -> "${tagGroup.title}: ${pickedTag.displayTitle}"
+                        else -> pickedTag.displayTitle
+                    }
+                    PickMenuChip(
+                        title = "Tag",
+                        label = tagLabel,
+                        isSet = filter.tagId != null,
+                        tint = pickedTag?.color?.let { Theme.tint(it) },
+                        searchNoun = "tags",
+                        emptyText = "No entries shown here have tags.",
+                    ) { buildTagItems(model, filter, mode, inView, set) }
+
+                    if (space) {
+                        val pickedVault = filter.vaultId?.let { model.vault(it) }
+                        val pickedLocked = pickedVault != null && pickedVault.id in model.lockedVaults
+                        PickMenuChip(
+                            title = "Space",
+                            label = pickedVault?.resolveLockedDisplay(pickedLocked)?.name ?: "Space",
+                            isSet = filter.vaultId != null,
+                            searchNoun = "spaces",
+                            emptyText = "No spaces.",
+                        ) { buildSpaceItems(model, filter, set) }
+                    }
+
+                    FolderChip(filter)
+
+                    if (hasActiveFilter) {
+                        Text(
+                            "Clear all",
+                            Modifier.clickable {
+                                set(
+                                    StreamFilter(
+                                        sort = filter.sort,
+                                        vaultId = if (inSpace) filter.vaultId else null,
+                                        archived = mode == FilterRowMode.Archive,
+                                        board = filter.board,
+                                        across = filter.across,
+                                    )
+                                )
+                                onClear?.invoke()
+                            }.padding(horizontal = 6.dp, vertical = 4.dp),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Theme.accent,
+                        )
+                    }
+                }
+                if (chipScroll.canScrollForward) {
+                    // Soft fade so scrolled filter chips don't hard-clip against the trailing sort and layout icons.
+                    Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(ScrollStripFadeWidth).background(edgeFade))
                 }
             }
             end()

@@ -10,12 +10,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -36,7 +39,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.ui.unit.dp
@@ -131,7 +136,14 @@ object LinkPreviews {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Boolean = false, inBubble: Boolean = false) {
+fun LinkCard(
+    url: String,
+    compact: Boolean,
+    preview: Boolean = true,
+    address: Boolean = false,
+    inBubble: Boolean = false,
+    fullWidth: Boolean = false,
+) {
     val model = LocalModel.current
     val uri = LocalUriHandler.current
     val context = LocalContext.current
@@ -141,7 +153,7 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
     }
     var menu by remember { mutableStateOf(false) }
     val path = remember(url) { runCatching { java.net.URI(url).let { (it.path ?: "") + (it.query?.let { q -> "?$q" } ?: "") }.trimEnd('/') }.getOrDefault("") }
-    Box {
+    Box(if (fullWidth) Modifier.fillMaxWidth() else Modifier) {
         val open = Modifier.combinedClickable(onClick = { runCatching { uri.openUri(url) } }, onLongClick = { menu = true })
         if (compact) Row(
             Modifier.clip(RoundedCornerShape(50)).background(if (inBubble) Theme.sunken.copy(alpha = 0.7f) else Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(50)).then(open).padding(horizontal = 10.dp, vertical = 3.dp),
@@ -153,33 +165,52 @@ fun LinkCard(url: String, compact: Boolean, preview: Boolean = true, address: Bo
         } else {
             val rich = linkPreview?.title != null
             val accent = Theme.accent
+            val widthMod = if (fullWidth) Modifier.fillMaxWidth().testTag("link-card-full") else Modifier.widthIn(max = 440.dp)
             val cardMod = if (inBubble) {
-                Modifier
-                    .widthIn(max = 440.dp)
+                widthMod
                     .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 8.dp, bottomEnd = 8.dp, bottomStart = 4.dp))
                     .background(Theme.sunken.copy(alpha = 0.65f))
                     .drawBehind { drawLine(accent, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 2.5.dp.toPx()) }
                     .then(open)
                     .padding(start = 10.dp, end = 10.dp, top = 7.dp, bottom = 7.dp)
             } else {
-                Modifier.widthIn(max = 440.dp).clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).then(open)
-                    .padding(if (rich) PaddingValues(8.dp) else PaddingValues(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp))
+                widthMod.clip(RoundedCornerShape(12.dp)).background(Theme.surface).border(1.dp, Theme.line, RoundedCornerShape(12.dp)).then(open)
+                    .padding(
+                        if (fullWidth) PaddingValues(start = 12.dp, end = 6.dp, top = 9.dp, bottom = 9.dp)
+                        else if (rich) PaddingValues(8.dp)
+                        else PaddingValues(start = 9.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+                    )
             }
             Row(
                 cardMod,
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = if (rich) Alignment.Top else Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = if (rich && !fullWidth) Alignment.Top else Alignment.CenterVertically,
             ) {
                 val src = linkPreview?.image
                 val image by produceState<ImageBitmap?>(null, src) { value = src?.let { WebImages.load(it) } }
                 val img = image
                 if (img != null) Image(img, null, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
                 else Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(Icons.Outlined.Link, null, Modifier.size(16.dp), tint = Theme.muted) }
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    linkPreview?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, color = Theme.text) }
-                    linkPreview?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2) }
-                    if (!address || !rich) Text(linkPreview?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text)
-                    if (address) Text(runCatching { java.net.URLDecoder.decode(url, "UTF-8") }.getOrDefault(url), fontSize = 12.sp, color = Theme.accent, maxLines = 2)
-                    else if (path.isNotEmpty() && !rich) Text(path, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
+                Column(if (fullWidth) Modifier.weight(1f) else Modifier, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    linkPreview?.title?.let { Text(it, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Theme.text) }
+                    linkPreview?.description?.let { Text(it, fontSize = 12.sp, color = Theme.muted, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    if (!address || !rich) Text(linkPreview?.site ?: Doc.siteName(url), fontSize = if (rich) 11.sp else 13.sp, fontWeight = if (rich) FontWeight.Medium else FontWeight.SemiBold, color = if (rich) Theme.muted else Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (address) Text(runCatching { java.net.URLDecoder.decode(url, "UTF-8") }.getOrDefault(url), fontSize = 12.sp, color = Theme.accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    else if (path.isNotEmpty() && !rich) Text(path, fontSize = 12.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (fullWidth) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Outlined.ContentCopy, "Copy link address",
+                            Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { copyToClipboard(context, url, "Link"); model.say("Link copied") }.padding(9.dp),
+                            tint = Theme.muted,
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Outlined.OpenInNew, "Open link",
+                            Modifier.size(36.dp).clip(RoundedCornerShape(8.dp)).clickable { runCatching { uri.openUri(url) } }.padding(9.dp),
+                            tint = Theme.muted,
+                        )
+                    }
                 }
             }
         }

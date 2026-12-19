@@ -232,8 +232,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     return (
       <Section title="Feed sources">
         <p className="prose-note">
-          Feed sources aren’t available on end-to-end encrypted spaces because feeds sync on the server. Create a regular
-          space (for example “Instagram” or “News”) to follow RSS, RSSHub, or social bridges.
+          Feed sources aren’t available on end-to-end encrypted spaces because feeds sync on the server. Use “Create a
+          Feed Space…” (for example “Instagram” or “News”) to follow RSS, RSSHub, or social bridges.
         </p>
       </Section>
     );

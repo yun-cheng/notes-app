@@ -30,9 +30,11 @@ import { useStartFromTemplate } from './useTemplates';
 import { isTemplate } from '../domain/templates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
+import { useMediaQuery, WIDE_QUERY } from './useMediaQuery';
 import { composing } from './composing';
 
-interface Command {
+export interface Command {
   id: string;
   group: string;
   label: string;
@@ -52,73 +54,61 @@ function matches(command: Command, words: string[]): boolean {
   return words.every((w) => hay.includes(w));
 }
 
-/**
- * Cmd+K (Ctrl+K): one box for doing anything. With nothing typed it lists every action; typing narrows them,
- * offers to save the text to the journal (markers like `[]` and `#tag` work), and finds notes by their text.
- */
-export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; onShortcuts: () => void }) {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const backdrop = useBackdropClose(onClose);
-  useBackToClose(onClose, true, { global: true });
-  useDialogFocus(dialogRef);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+/** Filters and ranks commands by query words, putting label matches ahead of keyword-only matches. */
+export function matchCommands(commands: readonly Command[], query: string): Command[] {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [...commands];
+  const inLabel = (c: Command) => words.every((w) => c.label.toLowerCase().includes(w));
+  return commands.filter((c) => matches(c, words)).sort((a, b) => Number(inLabel(b)) - Number(inLabel(a)));
+}
+
+const EMPTY_COMMANDS: Command[] = [];
+
+/** Builds the live list of app commands shared by the Cmd+K palette and `/search`. */
+export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcuts?: () => void; enabled?: boolean } = {}): Command[] {
   const { index, vaults, locked, locks } = useCards();
-  const vision = usePhotoVision();
-  const today = useToday();
   const navigate = useNavigate();
-  const location = useLocation();
-  const toast = useToast();
-  const { saveText } = useSaveEntries();
   const newNote = useNewNote();
   const { undo, redo } = useUndo();
   const current = useJournalFilter();
   const filterPath = useFilterPath();
-  const [query, setQuery] = useState('');
-  const [active, setActive] = useState(0);
-  const list = useRef<HTMLDivElement>(null);
-  // Built once something is typed that could find entries: opening the box for a command needn't wait for it.
-  const searching = !!query.trim() && !query.trimStart().startsWith('/');
-  const engine = useMemo(() => (searching ? buildSearch(index, vision) : null), [index, vision, searching]);
-
   const viewOnly = useViewOnly();
   const sidebarHidden = useSidebarHidden();
   const startFrom = useStartFromTemplate();
-  const go = (to: string) => () => void navigate(to);
-  // A filter narrows the page it's picked on: the history, the calendar or the timeline from there (one the calendar
-  // can't show goes to the journal), the journal from anywhere else.
-  const narrow = (next: StreamFilter) => go(filterPath({ ...current, ...next }));
-  // A sort shows in the list, so picking one leaves the board.
-  const order = (sort: StreamFilter['sort']) => go(journalPath({ ...current, sort, board: undefined }));
-  const board = (board: string | undefined) => go(journalPath({ ...current, board }));
-
   const boardsOn = useFeature('boards');
   const planningOn = useFeature('planning');
   const templatesOn = useFeature('templates');
+  const hasBoard = !!current.board;
+  const hasShortcuts = !!onShortcuts;
+  const wide = useMediaQuery(WIDE_QUERY);
 
-  const commands = (() => {
+  const actionsRef = useRef({ navigate, newNote, undo, redo, current, filterPath, startFrom, onShortcuts });
+  actionsRef.current = { navigate, newNote, undo, redo, current, filterPath, startFrom, onShortcuts };
+
+  return useMemo(() => {
+    if (!enabled) return EMPTY_COMMANDS;
+    const go = (to: string) => () => void actionsRef.current.navigate(to);
+    // A filter narrows the page it's picked on: the history, the calendar or the timeline from there (one the calendar
+    // can't show goes to the journal), the journal from anywhere else.
+    const narrow = (next: StreamFilter) => () => void actionsRef.current.navigate(actionsRef.current.filterPath({ ...actionsRef.current.current, ...next }));
+    // A sort shows in the list, so picking one leaves the board.
+    const order = (sort: StreamFilter['sort']) => () => void actionsRef.current.navigate(journalPath({ ...actionsRef.current.current, sort, board: undefined }));
+    const board = (b: string | undefined) => () => void actionsRef.current.navigate(journalPath({ ...actionsRef.current.current, board: b }));
+
     const all: Command[] = [
-      { id: 'new-note', group: 'Write', label: 'New note', icon: 'plus', keywords: 'create add', run: () => void newNote() },
+      { id: 'new-note', group: 'Write', label: 'New note', icon: 'plus', keywords: 'create add', run: () => void actionsRef.current.newNote() },
       { id: 'go-journal', group: 'Go to', label: 'Journal', icon: 'notes', keywords: 'home all everything', run: go('/journal') },
-      { id: 'go-history', group: 'Go to', label: 'History', icon: 'history', keywords: 'changes recent activity log undo redo', run: go(historyPath(current)) },
+      { id: 'go-history', group: 'Go to', label: 'History', icon: 'history', keywords: 'changes recent activity log undo redo', run: () => void actionsRef.current.navigate(historyPath(actionsRef.current.current)) },
       ...(planningOn
         ? [
             { id: 'go-calendar', group: 'Go to', label: 'Calendar', icon: 'calendar' as const, keywords: 'month day date', run: go('/calendar') },
             { id: 'go-timeline', group: 'Go to', label: 'Timeline', icon: 'timeline' as const, keywords: 'gantt start due span weeks plan', run: go('/timeline') },
           ]
         : []),
-      { id: 'go-map', group: 'Go to', label: 'Map', icon: 'map', keywords: 'places where location world travel trips heat', run: go(libraryPath(MAP_PATH, current)) },
-      { id: 'go-photos', group: 'Go to', label: 'Photos', icon: 'image', keywords: 'pictures images gallery library album', run: go(photosPath(current)) },
-      { id: 'go-links', group: 'Go to', label: 'Links', icon: 'link', keywords: 'web pages urls addresses bookmarks sites', run: go(libraryPath(LINKS_PATH, current)) },
-      { id: 'go-files', group: 'Go to', label: 'Files', icon: 'file', keywords: 'attachments documents pdf downloads', run: go(libraryPath(FILES_PATH, current)) },
+      { id: 'go-map', group: 'Go to', label: 'Map', icon: 'map', keywords: 'places where location world travel trips heat', run: () => void actionsRef.current.navigate(libraryPath(MAP_PATH, actionsRef.current.current)) },
+      { id: 'go-photos', group: 'Go to', label: 'Photos', icon: 'image', keywords: 'pictures images gallery library album', run: () => void actionsRef.current.navigate(photosPath(actionsRef.current.current)) },
+      { id: 'go-links', group: 'Go to', label: 'Links', icon: 'link', keywords: 'web pages urls addresses bookmarks sites', run: () => void actionsRef.current.navigate(libraryPath(LINKS_PATH, actionsRef.current.current)) },
+      { id: 'go-files', group: 'Go to', label: 'Files', icon: 'file', keywords: 'attachments documents pdf downloads', run: () => void actionsRef.current.navigate(libraryPath(FILES_PATH, actionsRef.current.current)) },
       { id: 'go-archive', group: 'Go to', label: 'Archive', icon: 'archive', keywords: 'archived put away hidden old', run: go(ARCHIVE_PATH) },
       { id: 'go-trash', group: 'Go to', label: 'Trash', icon: 'trash', keywords: 'deleted removed restore bin', run: go(TRASH_PATH) },
       ...(templatesOn
@@ -128,14 +118,14 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       { id: 'go-tags', group: 'Go to', label: 'All tags', icon: 'tag', keywords: 'labels folders', run: go('/tags') },
       { id: 'go-vaults', group: 'Go to', label: 'Spaces and folders', icon: 'lock', keywords: 'private pin members folders edit', run: go('/vaults') },
       { id: 'go-settings', group: 'Go to', label: 'Settings', icon: 'settings', keywords: 'backup export import ai photos account sign out theme text size lock notifications', run: go('/settings') },
-      { id: 'undo', group: 'Edit', label: 'Undo', hint: `${MOD}Z`, icon: 'undo', keywords: 'take back revert last change', run: () => void undo() },
-      { id: 'redo', group: 'Edit', label: 'Redo', hint: REDO_KEYS, icon: 'redo', keywords: 'put back again', run: () => void redo() },
+      { id: 'undo', group: 'Edit', label: 'Undo', hint: `${MOD}Z`, icon: 'undo', keywords: 'take back revert last change', run: () => void actionsRef.current.undo() },
+      { id: 'redo', group: 'Edit', label: 'Redo', hint: REDO_KEYS, icon: 'redo', keywords: 'put back again', run: () => void actionsRef.current.redo() },
       { id: 'view-only', group: 'Edit', label: viewOnly ? 'Turn off view only' : 'Turn on view only', icon: 'eye', keywords: 'read only lock editing protect', run: () => setViewOnly(!viewOnly) },
-      { id: 'shortcuts', group: 'Help', label: 'Keyboard shortcuts', hint: '?', keywords: 'keys help copy paste select', run: onShortcuts },
+      ...(hasShortcuts ? [{ id: 'shortcuts', group: 'Help', label: 'Keyboard shortcuts', hint: '?', icon: undefined, keywords: 'keys help copy paste select', run: () => actionsRef.current.onShortcuts?.() }] : []),
       { id: 'report-bug', group: 'Help', label: 'Report a problem', hint: '!', icon: 'alert', keywords: 'bug feedback broken error wrong screenshot contact support', run: () => reportUnder('bug') },
       { id: 'report-idea', group: 'Help', label: 'Suggest something', icon: 'star', keywords: 'feature idea request feedback suggestion', run: () => reportUnder('idea') },
       { id: 'feedback', group: 'Help', label: 'Help and feedback', icon: 'comment', keywords: 'reports answers sent', run: go('/feedback') },
-      { id: 'show-all', group: 'Filter', label: 'Show everything', icon: 'notes', keywords: 'clear reset all', run: go(filterPath({ sort: current.sort })) },
+      { id: 'show-all', group: 'Filter', label: 'Show everything', icon: 'notes', keywords: 'clear reset all', run: () => void actionsRef.current.navigate(actionsRef.current.filterPath({ sort: actionsRef.current.current.sort })) },
     ];
     for (const type of Object.keys(TYPE_LABEL) as EntryType[]) {
       all.push({ id: `type-${type}`, group: 'Filter', label: `Show ${TYPE_LABEL[type].toLowerCase()}`, icon: type === 'stack' ? 'stack' : TYPE_ICON[type], keywords: type === 'stack' ? 'type only deck group pile' : 'type only', run: narrow({ type, status: undefined }) });
@@ -146,8 +136,11 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     for (const has of Object.keys(CONTAINS_LABEL) as Contains[]) {
       all.push({ id: `has-${has}`, group: 'Filter', label: `Show entries ${CONTAINS_LABEL[has].toLowerCase()}`, icon: CONTAINS_ICON[has], keywords: 'contains holds url web pictures images videos voice audio sound files attachments documents checklist code links place location hidden', run: narrow({ has }) });
     }
-    for (const t of index.live.filter(isTemplate)) {
-      all.push({ id: `template-${t.id}`, group: 'Write', label: `New from template: ${displayTitle(t)}`, icon: 'template', keywords: 'template copy start reuse', run: () => void startFrom(t) });
+    if (templatesOn) {
+      for (const t of index.live) {
+        if (!isTemplate(t)) continue;
+        all.push({ id: `template-${t.id}`, group: 'Write', label: `New from template: ${displayTitle(t)}`, icon: 'template', keywords: 'template copy start reuse', run: () => void actionsRef.current.startFrom(t) });
+      }
     }
     for (const when of Object.keys(WHEN_LABEL)) {
       all.push({ id: `when-${when}`, group: 'Filter', label: `Date: ${WHEN_LABEL[when]}`, icon: 'calendar', keywords: 'written date when day', run: narrow({ when }) });
@@ -159,8 +152,14 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     for (const vault of sortVaults(vaults).filter((v) => !(v.hidden && locked.has(v.id)))) {
       const isLocked = locked.has(vault.id);
       const display = resolveLockedDisplay(vault, isLocked);
-      const target = isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, current.sort);
-      all.push({ id: `vault-${vault.id}`, group: 'Filter', label: `Space: ${display.name}`, icon: isLocked && display.showLockIcon ? 'lock' : undefined, keywords: 'space vault private unlock', run: go(target) });
+      all.push({
+        id: `vault-${vault.id}`,
+        group: 'Filter',
+        label: `Space: ${display.name}`,
+        icon: isLocked && display.showLockIcon ? 'lock' : undefined,
+        keywords: 'space vault private unlock',
+        run: () => void actionsRef.current.navigate(isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, actionsRef.current.current.sort)),
+      });
     }
     for (const links of Object.keys(LINK_STYLES) as LinkStyle[]) {
       all.push({ id: `links-${links}`, group: 'Display', label: `Link previews: ${LINK_STYLES[links].toLowerCase()}`, icon: 'link', keywords: 'url web card preview style', run: () => setDisplayPrefs({ links }) });
@@ -178,10 +177,10 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: `sort-group-${g.id}`, group: 'Sort', label: `Sort: by ${g.title.toLowerCase()}`, icon: 'upcoming', keywords: 'order group rank', run: order(`group:${g.id}`) });
     }
     // A phone has no sidebar.
-    if (window.matchMedia('(min-width: 860px)').matches) {
+    if (wide) {
       all.push({ id: 'view-sidebar', group: 'View', label: sidebarHidden ? 'Show sidebar' : 'Hide sidebar', icon: 'sidebar', keywords: 'sidebar panel collapse expand toggle', run: () => setSidebarHidden(!sidebarHidden) });
     }
-    if (current.board) all.push({ id: 'view-list', group: 'View', label: 'Show as a list', icon: 'list', keywords: 'stream journal chat board off', run: board(undefined) });
+    if (hasBoard) all.push({ id: 'view-list', group: 'View', label: 'Show as a list', icon: 'list', keywords: 'stream journal chat board off', run: board(undefined) });
     if (boardsOn) {
       all.push({ id: 'view-board-state', group: 'View', label: 'Show as a board by todo state', icon: 'board', keywords: 'board kanban columns trello open waiting done', run: board('state') });
       const boardGroups = index.tagGroups.groups.filter((g) => g.members.length);
@@ -194,12 +193,39 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       all.push({ id: 'lock-all', group: 'Spaces', label: 'Lock private spaces', icon: 'lock', keywords: 'close hide pin', run: () => locks.lockAll() });
     }
     return all;
-  })();
+  }, [enabled, index, vaults, locked, locks, viewOnly, sidebarHidden, boardsOn, planningOn, templatesOn, hasBoard, hasShortcuts, wide]);
+}
+
+/**
+ * Cmd+K (Ctrl+K): one box for doing anything. With nothing typed it lists every action; typing narrows them,
+ * offers to save the text to the journal (markers like `[]` and `#tag` work), and finds notes by their text.
+ */
+export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; onShortcuts: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose, true, { global: true });
+  useDialogFocus(dialogRef);
+  useEscapeToClose(onClose);
+  const { index, vaults } = useCards();
+  const vision = usePhotoVision();
+  const today = useToday();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const toast = useToast();
+  const { saveText } = useSaveEntries();
+  const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  // Built once something is typed that could find entries: opening the box for a command needn't wait for it.
+  const searching = !!query.trim() && !query.trimStart().startsWith('/');
+  const engine = useMemo(() => (searching ? buildSearch(index, vision) : null), [index, vision, searching]);
+
+  const go = (to: string) => () => void navigate(to);
+  const commands = usePaletteCommands({ onShortcuts });
 
   // A leading `/` asks for commands only: no notes, and nothing to save.
   const onlyCommands = query.trimStart().startsWith('/');
   const text = (onlyCommands ? query.trimStart().slice(1) : query).trim();
-  const words = text.toLowerCase().split(/\s+/).filter(Boolean);
   // Text with markers (`[]`, `#tag`, `@friday`) is clearly something to write, so saving it comes first.
   // Otherwise commands come first, then notes that match, and saving the text comes last.
   const writes: Command[] = [];
@@ -254,8 +280,7 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
     });
   }
   // Commands whose name has every word come before those that match only by group or keyword.
-  const inLabel = (c: Command) => words.every((w) => c.label.toLowerCase().includes(w));
-  const matched = words.length ? commands.filter((c) => matches(c, words)).sort((a, b) => Number(inLabel(b)) - Number(inLabel(a))) : commands;
+  const matched = matchCommands(commands, text);
   const items = writing ? [...writes, ...matched, ...found] : [...matched, ...found, ...writes];
 
   const pick = Math.min(active, Math.max(items.length - 1, 0));

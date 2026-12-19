@@ -284,7 +284,7 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
           <Icon name="right" size={14} />
           <span className={`board__dot${tint}`} />
           <span className="board__name">{title}</span>
-          <span className="board__count">{column.items.length}</span>
+          <span className="board__count">{column.items.length.toLocaleString()}</span>
         </button>
       </section>
     );
@@ -297,7 +297,7 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
     const moving = dragging?.id === item.card.id;
     const before = !moving && target === place ? [marker] : [];
     if (!moving) place++;
-    return [...before, <BoardCard key={item.card.id} card={item.card} at={item.at} moving={moving} onPointerDown={onPointerDown} onMoveKey={(e) => onMoveKey(e, item.card, at)} />];
+    return [...before, <BoardCard key={item.card.id} card={item.card} at={item.at} moving={moving} hideWaiting={column.key === 'waiting'} onPointerDown={onPointerDown} onMoveKey={(e) => onMoveKey(e, item.card, at)} />];
   });
   if (target !== null && target >= place) cards.push(marker);
 
@@ -307,7 +307,7 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
         <button type="button" className="board__fold" aria-expanded="true" title={`Fold ${title}`} onClick={onFold}>
           <span className={`board__dot${tint}`} />
           <span className="board__name">{title}</span>
-          <span className="board__count">{column.items.length}</span>
+          <span className="board__count">{column.items.length.toLocaleString()}</span>
         </button>
       </header>
       <div className="board__cards">
@@ -323,7 +323,7 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
   );
 }
 
-function BoardCard({ card, at, moving, onPointerDown, onMoveKey }: { card: Entry; at: number; moving: boolean; onPointerDown: ColumnProps['onPointerDown']; onMoveKey: (e: ReactKeyboardEvent) => void }) {
+function BoardCard({ card, at, moving, hideWaiting, onPointerDown, onMoveKey }: { card: Entry; at: number; moving: boolean; hideWaiting?: boolean; onPointerDown: ColumnProps['onPointerDown']; onMoveKey: (e: ReactKeyboardEvent) => void }) {
   const may = usePermissions();
   const selection = useSelection();
   const navigate = useNavigate();
@@ -354,7 +354,7 @@ function BoardCard({ card, at, moving, onPointerDown, onMoveKey }: { card: Entry
           <Icon name="grip" size={14} />
         </button>
       )}
-      <EntryBubble card={card} at={at} />
+      <EntryBubble card={card} at={at} hideWaiting={hideWaiting} />
     </div>
   );
 }

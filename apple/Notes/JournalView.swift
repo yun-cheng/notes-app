@@ -412,6 +412,15 @@ struct JournalView: View {
         #else
         let macCount: String? = nil
         #endif
+        let navSubtitle: String? = {
+            guard picked.isEmpty else { return nil }
+            #if os(iOS)
+            // On iOS, liveSharedVault renders its own tappable .principal header with the subtitle.
+            if liveSharedVault != nil && !searching { return nil }
+            #endif
+            return presenceSubtitle
+        }()
+        let spaceBackVaultId: String? = (picked.isEmpty && locked == nil && filter.archived && !filter.across) ? filter.vaultId : nil
         VStack(spacing: 0) {
             if locked == nil {
                 FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
@@ -447,6 +456,13 @@ struct JournalView: View {
                 UnlockView(vault: locked)
             } else if let board = filter.board {
                 BoardView(filter: filter, board: board)
+            } else if filter.template {
+                TemplateGalleryView(
+                    cards: all.map(\.card),
+                    filter: filter,
+                    searching: searching,
+                    onNewTemplate: createTemplate
+                )
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -758,9 +774,10 @@ struct JournalView: View {
         .toolbar { toolbar(all: pickableAllIds) }
         .macSerifTitle(
             picked.isEmpty ? title : "\(picked.count) selected",
-            subtitle: picked.isEmpty ? presenceSubtitle : nil,
+            subtitle: navSubtitle,
             count: macCount,
-            inlineOnIOS: true
+            inlineOnIOS: true,
+            backVaultId: spaceBackVaultId
         )
         // Pasting stops picking, so the box shows to take what's pasted, as the web's.
         .onChange(of: window.pastedToBox) { _, pasted in if pasted != nil { picked = [] } }
@@ -867,6 +884,7 @@ struct JournalView: View {
         }
         .onChange(of: filter) { _, f in
             shown = Self.pageSize
+            if f.template || f.board != nil { picked = [] }
             window.page = .journal(f)
         }
         .task(id: "\(liveSharedVault?.id ?? "")|\(liveSharedVault?.members ?? 0)|\(liveSharedVault?.name ?? "")") {
@@ -1363,6 +1381,26 @@ struct JournalView: View {
         pickedLast = id
     }
 
+    private func createTemplate() {
+        let canCreate = !model.viewOnly && (filter.vaultId.flatMap { model.vault($0)?.canPost } ?? true)
+        guard canCreate else { return }
+        let targetVaultId = filter.vaultId ?? model.quickNotesVault?.id
+        let tags = filter.tagId.map { [$0] } ?? []
+        let isTodo = filter.effectiveType == .todo
+        let targetWindow = window
+        model.perform { repo in
+            let card = try await repo.createEntry(
+                todo: isTodo,
+                title: "",
+                content: Doc.empty,
+                tags: tags,
+                vaultId: targetVaultId,
+                extra: ["template": true]
+            )
+            await MainActor.run { targetWindow.openEntry = card.id }
+        }
+    }
+
     @ToolbarContentBuilder
     private func toolbar(all: [String]) -> some ToolbarContent {
         if !picked.isEmpty {
@@ -1377,11 +1415,6 @@ struct JournalView: View {
                 SyncBadge()
             }
         } else {
-        #if os(macOS)
-        if filter.archived, let vaultId = filter.vaultId, !filter.across {
-            ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
-        }
-        #endif
         #if os(iOS)
         if let vault = liveSharedVault, !searching {
             ToolbarItem(placement: .principal) {
@@ -1870,5 +1903,197 @@ extension BottomPinMetrics {
             contentHeight: geometry.contentSize.height,
             visibleHeight: geometry.visibleRect.height
         )
+    }
+}
+
+/// Reusable templates laid out as a gallery of cards instead of dated chat bubbles.
+private struct TemplateGalleryView: View {
+    @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    let cards: [Card]
+    let filter: StreamFilter
+    let searching: Bool
+    let onNewTemplate: () -> Void
+
+    private var columns: [GridItem] {
+        #if os(iOS)
+        if sizeClass == .compact {
+            return [GridItem(.flexible(), spacing: 12, alignment: .top)]
+        }
+        #endif
+        return [
+            GridItem(.flexible(), spacing: 12, alignment: .top),
+            GridItem(.flexible(), spacing: 12, alignment: .top),
+        ]
+    }
+
+    var body: some View {
+        let narrowed = filter.with { $0.template = false }.isNarrowed
+        let canCreate = !model.viewOnly && (filter.vaultId.flatMap { model.vault($0)?.canPost } ?? true)
+        if cards.isEmpty && model.loaded {
+            ContentUnavailableView {
+                Label(
+                    searching ? "No templates found" : narrowed ? "No matching templates" : "No templates yet",
+                    systemImage: searching ? "magnifyingglass" : "doc.on.doc"
+                )
+            } description: {
+                Text(
+                    searching
+                        ? "Try other words."
+                        : narrowed
+                            ? "Take a filter off above, or pick another."
+                            : "Save reusable checklists, meeting notes, or daily plans as templates to start from in one tap."
+                )
+            } actions: {
+                if canCreate && !searching && !narrowed {
+                    Button(action: onNewTemplate) {
+                        Label("New template", systemImage: "plus")
+                    }
+                    .prominentOnAccent()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 10) {
+                        Text(cards.count == 1 ? "1 template" : "\(cards.count.formatted()) templates")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.muted)
+                        Spacer()
+                        if canCreate {
+                            Button(action: onNewTemplate) {
+                                Label("New template", systemImage: "plus")
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Theme.accentSoft))
+                                    .foregroundStyle(Theme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Create a new template")
+                        }
+                    }
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                        ForEach(cards) { card in
+                            TemplateCardView(card: card)
+                        }
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: 820, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+        }
+    }
+}
+
+/// One template card in the Templates gallery: title, body preview, tags, checklist count, space badge, and Use action.
+private struct TemplateCardView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(WindowState.self) private var window
+    let card: Card
+
+    private var previewText: String {
+        let lines = Doc.previewLines(card.content, titleOf: model.index.titleOf, hidden: .mask)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let bodyLines: ArraySlice<String> = card.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? lines.dropFirst()
+            : lines[...]
+        return bodyLines.prefix(5).joined(separator: "\n")
+    }
+
+    var body: some View {
+        let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
+        let checklist = Doc.checklistProgress(card.content)
+        let canUse = !model.viewOnly && !card.deleted && (model.vault(card.vaultId)?.canPost ?? true)
+        let fill: Color = card.color.map { Theme.tint($0).opacity(0.12) } ?? Theme.surface
+        let stroke: Color = card.color.map { Theme.tint($0).opacity(0.45) } ?? Theme.line
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    if card.type == .todo {
+                        Image(systemName: "checkmark.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.accent)
+                            .padding(.top, 2)
+                    }
+                    Text(card.displayTitle)
+                        .font(.headline)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                if !previewText.isEmpty {
+                    Text(previewText)
+                        .font(.callout)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(5)
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            Spacer(minLength: 0)
+            if !tags.isEmpty {
+                FlowLayout(spacing: 5) {
+                    ForEach(tags) { tag in TagChip(tag: tag) }
+                }
+            }
+            HStack(spacing: 8) {
+                if let progress = checklist {
+                    Label("\(progress.done)/\(progress.total)", systemImage: "checklist")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.muted)
+                }
+                VaultLabel(card: card)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 4)
+                if canUse {
+                    Button {
+                        model.startFrom(card, window: window)
+                    } label: {
+                        Label("Use", systemImage: "doc.on.doc")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Theme.accentSoft))
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Start a new entry from this template")
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(fill))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(stroke, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 14))
+        .onTapGesture { window.openEntry = card.id }
+        .contextMenu {
+            if canUse {
+                Button { model.startFrom(card, window: window) } label: {
+                    Label("Use this template", systemImage: "doc.on.doc")
+                }
+            }
+            Button { window.openEntry = card.id } label: {
+                Label(model.canEdit(card) ? "Edit" : "Open", systemImage: model.canEdit(card) ? "pencil" : "arrow.up.forward.square")
+            }
+            if !model.viewOnly && model.canWrite(card) {
+                Button { model.saveAsTemplate(card) } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
+                }
+            }
+            if model.canManage(card) {
+                Divider()
+                Button(role: .destructive) { model.trash([card.id]) } label: {
+                    Label("Move to Trash", systemImage: "trash")
+                }
+            }
+        }
     }
 }

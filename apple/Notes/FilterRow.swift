@@ -1474,6 +1474,7 @@ struct SpaceBackButton: View {
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
     let vaultId: String
+    var iconOnly = false
 
     var body: some View {
         #if os(macOS)
@@ -1485,7 +1486,16 @@ struct SpaceBackButton: View {
                 window.page = .journal(StreamFilter(vaultId: vaultId))
             }
         } label: {
-            Label("Back to \(name)", systemImage: "chevron.left")
+            if iconOnly {
+                Label("Back to \(name)", systemImage: "chevron.left")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            } else {
+                Label("Back to \(name)", systemImage: "chevron.left")
+            }
         }
         .help("Back to \(name)")
         #endif

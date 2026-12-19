@@ -126,7 +126,7 @@ private struct SpacesTabSection: View {
         }
         let first = v.isWithheld
             ? (v.isEncrypted && v.isMemberCopy ? "Waiting to be let in" : "Needs your PIN")
-            : count == 1 ? "1 card" : "\(count) cards"
+            : count == 1 ? "1 card" : "\(count.formatted()) cards"
         var parts = [first]
         if v.isEncrypted { parts.append("Encrypted") }
         if let w = v.waiting, w > 0 { parts.append("\(w) waiting to be let in") }
@@ -1143,22 +1143,14 @@ struct RecoveryKeySheet: View {
     }
 }
 
-/// Attaches the optional macOS space-back toolbar item ahead of `.macSerifTitle` so both locked and unlocked views keep it.
+/// Places the optional macOS space-back button to the left of `.macSerifTitle` so both locked and unlocked views keep it.
 private struct VaultDetailHeader: ViewModifier {
     let vaultId: String
     let title: String
     let showSpaceBack: Bool
 
     func body(content: Content) -> some View {
-        content
-            #if os(macOS)
-            .toolbar {
-                if showSpaceBack {
-                    ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
-                }
-            }
-            #endif
-            .macSerifTitle(title)
+        content.macSerifTitle(title, backVaultId: showSpaceBack ? vaultId : nil)
     }
 }
 

@@ -81,6 +81,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import dev.notesapp.core.Card
@@ -374,7 +375,7 @@ object VoicePlayback {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
+fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null, fullWidth: Boolean = false) {
     val model = LocalModel.current
     val playback = VoicePlayback
     val isCurrent = playback.isCurrent(file.id)
@@ -397,8 +398,9 @@ fun VoicePlayer(file: Doc.FileInfo, vaultId: String, card: Card? = null) {
     }
     var menuOpen by remember(file.id) { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
-    Box {
-        Column(Modifier.widthIn(max = 420.dp).clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    val outerMod = if (fullWidth) Modifier.fillMaxWidth().testTag("voice-player-full") else Modifier.widthIn(max = 420.dp)
+    Box(if (fullWidth) Modifier.fillMaxWidth() else Modifier) {
+        Column(outerMod.clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(34.dp).clip(CircleShape).background(Theme.accent).clickable { if (isCurrent) playback.toggle() else play() }, contentAlignment = Alignment.Center) {
                     Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Play", tint = Theme.onAccent)

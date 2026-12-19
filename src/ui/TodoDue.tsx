@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { tagsForStatus } from '../domain/board';
 import { displayTitle } from '../domain/content';
 import { addDays, formatTime, relativeDay, relativeDayInSentence } from '../domain/dates';
@@ -7,8 +9,13 @@ import type { Repeat, TodoCard } from '../domain/types';
 import type { CardPatch } from '../storage/journal';
 import { useServices, useToday } from '../state/CardsContext';
 import { trackEvent } from '../state/telemetry';
+import { useBackToClose } from './backStack';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
+import { PHONE_QUERY, useMediaQuery } from './useMediaQuery';
 import { useUndo } from './useUndo';
 import { usePopover } from './usePopover';
 
@@ -146,20 +153,40 @@ function useDueEdits(card: TodoCard) {
  */
 export function DueMenu({ card, look = 'bar' }: { card: TodoCard; look?: 'bar' | 'label' }) {
   const { open, root, toggle, fixedStyle, close } = usePopover();
+  const phone = useMediaQuery(PHONE_QUERY);
+  const [sheet, setSheet] = useState(false);
   const today = useToday();
+  const shown = !!open || sheet;
   const overdue = isOverdue(card, today) ? ' is-alert' : '';
-  const looks = { bar: `due-menu__btn${open ? ' is-active' : ''}${overdue}`, label: `due-menu__label bubble__due${overdue}` };
+  const looks = { bar: `due-menu__btn${shown ? ' is-active' : ''}${overdue}`, label: `due-menu__label bubble__due${overdue}` };
+  const handleToggle = (e: MouseEvent<HTMLButtonElement>) => {
+    if (phone) {
+      close();
+      setSheet((v) => !v);
+    } else {
+      setSheet(false);
+      toggle(e);
+    }
+  };
+  useEffect(() => {
+    if (phone && open) {
+      close();
+      setSheet(true);
+    } else if (!phone && sheet) {
+      setSheet(false);
+    }
+  }, [phone, open, sheet, close]);
   return (
     // Clicks in the menu stay out of a bubble's own click handling (picking, opening).
-    <div ref={root} className={`due-menu${open ? ' is-open' : ''}`} onClick={(e) => e.stopPropagation()}>
+    <div ref={root} className={`due-menu${shown ? ' is-open' : ''}`} onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
         className={looks[look]}
         aria-haspopup="dialog"
-        aria-expanded={!!open}
+        aria-expanded={shown}
         aria-label={card.due || card.start ? `${dueText(card, today)}${card.repeat ? `, ${repeatLabel(card.repeat).toLowerCase()}` : ''}` : 'Set a due date'}
         title="Due date, start date, time, repeat and waiting"
-        onClick={toggle}
+        onClick={handleToggle}
       >
         {look === 'label' ? (
           <>
@@ -179,12 +206,48 @@ export function DueMenu({ card, look = 'bar' }: { card: TodoCard; look?: 'bar' |
           </>
         )}
       </button>
-      {open && (
-        <div className={`style-menu due-menu__panel${open === 'up' ? ' style-menu--up' : ''}`} style={fixedStyle(260)} role="dialog" aria-label="Due date">
+      {open && !phone && (
+        <div className={`style-menu due-menu__panel${open === 'up' ? ' style-menu--up' : ''}`} style={fixedStyle(280)} role="dialog" aria-label="Due date">
           <DuePanel card={card} onDone={close} />
         </div>
       )}
+      {sheet && phone && <DueSheet card={card} onClose={() => setSheet(false)} />}
     </div>
+  );
+}
+
+/** Mobile bottom sheet wrapper for `DuePanel`, avoiding clipped popovers and Safari input zoom. */
+export function DueSheet({ card, onClose }: { card: TodoCard; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdropClose(onClose);
+  useBackToClose(onClose);
+  useDialogFocus(dialogRef);
+  useEscapeToClose(onClose);
+  return createPortal(
+    <div
+      className="dialog-backdrop"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        backdrop.onPointerDown(e);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        backdrop.onClick(e);
+      }}
+    >
+      <div ref={dialogRef} tabIndex={-1} className="dialog pick-sheet due-sheet" role="dialog" aria-modal="true" aria-label="Due date">
+        <div className="pick-sheet__top">
+          <h2 className="pick-sheet__title">Due date</h2>
+          <button type="button" className="btn btn--quiet due-sheet__done" onClick={onClose}>
+            Done
+          </button>
+        </div>
+        <div className="due-sheet__body">
+          <DuePanel card={card} onDone={onClose} />
+        </div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -196,7 +259,7 @@ export function DuePanel({ card, onDone }: { card: TodoCard; onDone: () => void 
   const quick = [
     ['Today', today],
     ['Tomorrow', addDays(today, 1)],
-    ['In a week', addDays(today, 7)],
+    ['Next week', addDays(today, 7)],
   ] as const;
   return (
     <>

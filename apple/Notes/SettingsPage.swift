@@ -788,7 +788,7 @@ private struct SettingsPrivacyPage: View {
                 Text("When off, others won't see when you've read their messages, and you won't see theirs.")
                     .font(.caption).foregroundStyle(Theme.muted)
             } header: {
-                Text("Chat presence and receipts")
+                Text("Shared spaces activity")
             }
             Section {
                 Toggle("Share anonymous diagnostics", isOn: Binding(

@@ -172,6 +172,7 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
               spellCheck={false}
               data-1p-ignore
               data-lpignore="true"
+              placeholder="Recovery key"
               aria-label="Recovery key"
               enterKeyHint="next"
               onChange={(e) => setValue(e.target.value)}
@@ -183,6 +184,7 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
               className="composer__pin"
               value={value}
               autoFocus
+              placeholder={step === 'pin' ? 'PIN' : 'New PIN'}
               aria-label={step === 'pin' ? 'PIN' : 'New PIN'}
               enterKeyHint="done"
               onChange={(e) => setValue(e.target.value)}

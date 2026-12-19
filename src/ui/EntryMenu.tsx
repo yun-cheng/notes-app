@@ -15,7 +15,8 @@ import { Icon, type IconName } from './Icon';
 import { useSelection } from './selection';
 import { ShareDialog } from './ShareDialog';
 import { PlacePicker } from './PlacePicker';
-import { DuePanel } from './TodoDue';
+import { DuePanel, DueSheet } from './TodoDue';
+import { PHONE_QUERY, useMediaQuery } from './useMediaQuery';
 import { ReminderDialog } from './ReminderPicker';
 import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { canRemindEveryone as vaultAllowsRemindEveryone, formatReminderTime } from '../domain/entryReminders';
@@ -482,6 +483,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const author = useAuthor();
   const toast = useToast();
   const [panel, setPanel] = useState<'tags' | 'due' | 'remind' | 'schedule' | 'vaults' | 'stack' | 'forward' | 'stickerCollections' | 'more' | null>(null);
+  const phone = useMediaQuery(PHONE_QUERY);
   const scheduleExisting = useScheduleExistingEntry();
   const cardReminders = useCardReminders(card.id);
   const activeReminder = cardReminders.find((r) => r.userId === accountId && r.scope === 'me') ?? cardReminders[0] ?? null;
@@ -818,6 +820,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     );
   }
   if (panel === 'due' && card.type === 'todo') {
+    if (phone) return <DueSheet card={card} onClose={onClose} />;
     return (
       <ContextMenu at={at} label="Due date" onClose={onClose} wide layout={panel}>
         <PanelHeader title="Due date" onBack={() => setPanel(null)} />

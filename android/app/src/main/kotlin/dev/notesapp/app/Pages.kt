@@ -49,6 +49,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -212,6 +215,11 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
         else taggedHits.mapNotNull { (hit, mask) -> if (matchesSearchKind(hit.card, mask, kind)) hit else null }
     }
     val locked = model.lockedVaults
+    val queryTerms = remember(trimmed) {
+        val tokens = CardSearch.tokenize(trimmed, lowercase = true).filter { it.isNotEmpty() }.distinct()
+        if (tokens.isNotEmpty()) tokens else listOfNotNull(trimmed.takeIf { it.isNotEmpty() })
+    }
+    val highlightBg = Theme.accentSoft
     val matchedSpaces = remember(trimmed, scopedVaults, locked) {
         if (trimmed.isEmpty()) emptyList()
         else scopedVaults.filter { v ->
@@ -297,8 +305,15 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                     }
                     Icon(icon, null, Modifier.size(20.dp), tint = Theme.muted)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(hit.card.displayTitle, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (hit.snippet.isNotEmpty()) Text(hit.snippet, fontSize = 13.sp, color = Theme.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        val title = hit.card.displayTitle
+                        val titleText = remember(title, queryTerms, highlightBg) {
+                            highlightSearchMatches(title, queryTerms, highlightBg, highlightWeight = FontWeight.SemiBold)
+                        }
+                        val snippetText = remember(hit.snippet, queryTerms, highlightBg) {
+                            highlightSearchMatches(hit.snippet, queryTerms, highlightBg, highlightWeight = FontWeight.Medium)
+                        }
+                        Text(titleText, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (hit.snippet.isNotEmpty()) Text(snippetText, fontSize = 13.sp, color = Theme.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (meta.isNotEmpty()) Text(meta, fontSize = 11.5.sp, color = Theme.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -312,6 +327,45 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
                     textAlign = TextAlign.Center,
                 )
             }
+        }
+    }
+}
+
+/** Highlights case-insensitive occurrences of matched query terms with a soft accent tint. */
+internal fun highlightSearchMatches(
+    text: String,
+    terms: List<String>,
+    highlightBg: Color,
+    highlightWeight: FontWeight? = null,
+): AnnotatedString {
+    if (text.isEmpty() || terms.isEmpty()) return AnnotatedString(text)
+    val ranges = ArrayList<IntRange>()
+    for (term in terms) {
+        if (term.isEmpty()) continue
+        var pos = 0
+        while (pos <= text.length - term.length) {
+            val found = text.indexOf(term, startIndex = pos, ignoreCase = true)
+            if (found < 0) break
+            ranges.add(found until (found + term.length))
+            pos = found + term.length
+        }
+    }
+    if (ranges.isEmpty()) return AnnotatedString(text)
+    ranges.sortWith(compareBy<IntRange> { it.first }.thenByDescending { it.last })
+    val merged = ArrayList<IntRange>(ranges.size)
+    for (r in ranges) {
+        val prev = merged.lastOrNull()
+        if (prev != null && r.first <= prev.last + 1) {
+            if (r.last > prev.last) merged[merged.lastIndex] = prev.first..r.last
+        } else {
+            merged.add(r)
+        }
+    }
+    val style = SpanStyle(background = highlightBg, fontWeight = highlightWeight)
+    return buildAnnotatedString {
+        append(text)
+        for (r in merged) {
+            addStyle(style, r.first, r.last + 1)
         }
     }
 }

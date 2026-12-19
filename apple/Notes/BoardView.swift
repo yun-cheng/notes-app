@@ -68,14 +68,14 @@ struct BoardColumnView: View {
                     .frame(width: 10, height: 10)
                 Text(column.title).font(.headline)
                 Spacer()
-                Text("\(column.items.count)").font(.subheadline).foregroundStyle(Theme.muted)
+                Text(column.items.count.formatted()).font(.subheadline).foregroundStyle(Theme.muted)
             }
             .padding(.horizontal, 4)
             ScrollView {
                 let shown = column.items.prefix(shownLimit)
                 LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { i, item in
-                        BubbleView(card: item.card, fullWidth: true, compact: true)
+                        BubbleView(card: item.card, fullWidth: true, compact: true, hideWaiting: column.key == "waiting")
                             .draggable(item.card.id)
                             .dropDestination(for: String.self) { ids, _ in
                                 guard let id = ids.first else { return false }

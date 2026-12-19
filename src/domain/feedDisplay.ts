@@ -1,3 +1,4 @@
+import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { feedPlatformLabel, isFeedPlatform } from './feedParser';
 import { extractPttAuthorId } from './pttParser';
 import type { CardFeedSource } from './types';
@@ -53,6 +54,14 @@ export function formatFeedSourceLabel(feed: CardFeedSource): string {
     if (cleaned) return cleaned;
     return 'PTT';
   }
+  if (platform === 'dcard') {
+    const forum = feed.dcardForum?.trim() || parseDcardPostUrl(feed.url)?.forum;
+    const forumLabel = dcardForumDisplayName(forum, feed.dcardForumName);
+    if (forumLabel) return `Dcard ${forumLabel}`;
+    const raw = (feed.source ?? '').replace(/\s+/g, ' ').trim();
+    if (raw && !/(?:push|browser) bridge$/i.test(raw)) return raw;
+    return 'Dcard';
+  }
   const rawSource = (feed.source ?? '').replace(/\s+/g, ' ').trim();
   if (platform === 'reddit') {
     if (rawSource) return rawSource;
@@ -100,6 +109,21 @@ export function isFeedSourceRedundant(feed: CardFeedSource, currentSpaceName?: s
         (!isCompositeSpace && spaceKey.endsWith(` ${boardKey}`)))
     ) {
       return true;
+    }
+  }
+  if (feed.platform === 'dcard') {
+    const forumAlias = feed.dcardForum?.trim() || parseDcardPostUrl(feed.url)?.forum;
+    const forumLabel = dcardForumDisplayName(forumAlias, feed.dcardForumName);
+    for (const candidate of [forumAlias, forumLabel]) {
+      const k = normalizeMatchKey(candidate);
+      if (
+        k &&
+        (spaceKey === k ||
+          spaceKey === `dcard ${k}` ||
+          (!isCompositeSpace && spaceKey.endsWith(` ${k}`)))
+      ) {
+        return true;
+      }
     }
   }
   const platKey = normalizeMatchKey(feedPlatformLabel(isFeedPlatform(feed.platform) ? feed.platform : 'web'));

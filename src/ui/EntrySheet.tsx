@@ -34,6 +34,7 @@ import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { AddToStack, FeedMedia, FeedSourceHead } from './bubbles';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
+import { DcardComments, isDcardArticleCard } from './DcardComments';
 import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
@@ -378,6 +379,9 @@ function EntryDetail({
           <PttSeriesNav card={card} />
           <PttComments card={card} defaultCollapsed={comments && !feedComments} scrollIntoView={feedComments} />
         </>
+      )}
+      {isDcardArticleCard(card) && !onLaterPage && !card.deleted && card.seq > 0 && (
+        <DcardComments card={card} scrollIntoView={feedComments} />
       )}
       {!isFeedReader && <Comments card={card} focus={comments} />}
       {!isFeedReader && <Backlinks cardId={card.id} />}

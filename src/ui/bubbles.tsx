@@ -26,6 +26,7 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
+import { formatDcardLikeLabel } from '../domain/dcardParser';
 import { formatFeedHeader } from '../domain/feedDisplay';
 import { formatPttPushLabel } from '../domain/pttParser';
 import { isPttArticleCard, pttPushTone } from './PttComments';
@@ -800,12 +801,34 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const feed = card.feed;
   if (!feed || trashed || card.deleted || card.seq <= 0) return null;
 
-  const hasSourceComments = isPttArticleCard(card);
-  const count = typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0 ? feed.pttCommentCount : null;
-  const heatText =
-    (feed.pttPushLabel ?? '').trim() ||
-    (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
-  const heatTone = heatText ? pttPushTone(heatText, feed.pttPushScore) : 'neutral';
+  const isPtt = isPttArticleCard(card);
+  const isDcard = feed.platform === 'dcard';
+  const dcardCommentsLen = feed.dcardComments?.length ?? 0;
+  const dcardCount = Math.max(typeof feed.dcardCommentCount === 'number' ? feed.dcardCommentCount : 0, dcardCommentsLen);
+  const hasSourceComments = isPtt || (isDcard && dcardCount > 0);
+  const count = isPtt
+    ? typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0
+      ? feed.pttCommentCount
+      : null
+    : isDcard && dcardCount > 0
+      ? dcardCount
+      : null;
+  const dcardLikeLabel = isDcard ? formatDcardLikeLabel(feed.dcardLikeCount) : '';
+  const heatText = isDcard
+    ? dcardLikeLabel
+      ? `♥ ${dcardLikeLabel}`
+      : ''
+    : (feed.pttPushLabel ?? '').trim() ||
+      (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
+  const heatTone = isDcard
+    ? (feed.dcardLikeCount ?? 0) >= 500
+      ? 'boom'
+      : (feed.dcardLikeCount ?? 0) >= 100
+        ? 'hot'
+        : 'warm'
+    : heatText
+      ? pttPushTone(heatText, feed.pttPushScore)
+      : 'neutral';
   if (!hasSourceComments && !heatText) return null;
 
   return (

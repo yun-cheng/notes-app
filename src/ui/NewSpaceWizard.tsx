@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { createVaultKey } from '../crypto/vaultKeys';
+import { DCARD_FORUM_PRESETS, dcardForumDisplayName, dcardForumUrl } from '../domain/dcardParser';
 import {
   buildFeedSpacePayload,
   DEFAULT_FEED_SPACE_RETENTION_DAYS,
   FEED_SOURCE_CATALOG,
   getFeedSourcePreset,
+  resolveDcardForumSelection,
   suggestFeedSpaceName,
   type FeedSourcePresetId,
 } from '../domain/feedSourcesCatalog';
@@ -66,6 +68,9 @@ export function NewSpaceWizard() {
   const [feedNameTouched, setFeedNameTouched] = useState(false);
   const [pttBoards, setPttBoards] = useState<string[]>([]);
   const [pttBoard, setPttBoard] = useState('');
+  const [dcardForums, setDcardForums] = useState<string[]>([]);
+  const [dcardForum, setDcardForum] = useState('');
+  const [dcardRsshubUrl, setDcardRsshubUrl] = useState('');
   const [feedUrl, setFeedUrl] = useState('');
   const [subreddit, setSubreddit] = useState('');
 
@@ -78,6 +83,7 @@ export function NewSpaceWizard() {
     presetId: FeedSourcePresetId;
     token: string;
     pushUrl: string;
+    dcardForums?: string[];
   } | null>(null);
 
   const preset = getFeedSourcePreset(presetId);
@@ -86,7 +92,14 @@ export function NewSpaceWizard() {
 
   const updateSuggestedName = (
     nextPreset: FeedSourcePresetId,
-    nextOpts: { pttBoard?: string; pttBoards?: readonly string[]; url?: string; subreddit?: string },
+    nextOpts: {
+      pttBoard?: string;
+      pttBoards?: readonly string[];
+      dcardForum?: string;
+      dcardForums?: readonly string[];
+      url?: string;
+      subreddit?: string;
+    },
     forceReset = false,
   ) => {
     if (feedNameTouched && !forceReset) return;
@@ -96,7 +109,17 @@ export function NewSpaceWizard() {
   const selectPreset = (nextId: FeedSourcePresetId) => {
     setPresetId(nextId);
     setError(null);
-    updateSuggestedName(nextId, { pttBoard, pttBoards, url: feedUrl, subreddit });
+    updateSuggestedName(nextId, { pttBoard, pttBoards, dcardForum, dcardForums, url: feedUrl, subreddit });
+  };
+
+  const toggleDcardForum = (alias: string) => {
+    const low = alias.toLowerCase();
+    const next = dcardForums.some((f) => f.toLowerCase() === low)
+      ? dcardForums.filter((f) => f.toLowerCase() !== low)
+      : [...dcardForums, alias];
+    setDcardForums(next);
+    setError(null);
+    updateSuggestedName('dcard', { dcardForum, dcardForums: next });
   };
 
   const togglePttBoard = (board: string) => {
@@ -175,7 +198,9 @@ export function NewSpaceWizard() {
       presetId,
       pttBoard,
       pttBoards,
-      url: feedUrl,
+      dcardForum,
+      dcardForums,
+      url: preset.mode === 'dcard' ? dcardRsshubUrl : feedUrl,
       subreddit,
       spaceName: feedSpaceName,
     });
@@ -235,6 +260,7 @@ export function NewSpaceWizard() {
           presetId,
           token: bridgeToken,
           pushUrl: bridgePushUrl,
+          ...(presetId === 'dcard' ? { dcardForums: resolveDcardForumSelection(dcardForums, dcardForum) } : {}),
         });
         toast(`Created “${created.name}” — copy your bridge token`);
         return;
@@ -293,6 +319,27 @@ export function NewSpaceWizard() {
               Copy URL
             </button>
           </div>
+          {createdBridge.presetId === 'dcard' && (
+            <div className="dcard-quick-links">
+              <p className="prose-note">
+                Paste the token into the <strong>Dcard</strong> field of our Chrome extension (<code>extension/</code>),
+                then open any Dcard board below and click <strong>Sync visible posts</strong> (or enable auto-capture):
+              </p>
+              <div className="dcard-quick-links__row">
+                {(createdBridge.dcardForums?.length ? createdBridge.dcardForums : ['trending', 'tech_job', 'stock']).map((alias) => (
+                  <a
+                    key={alias}
+                    className="btn dcard-quick-links__btn"
+                    href={dcardForumUrl(alias)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Dcard {dcardForumDisplayName(alias)} ↗
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
           <details className="feed-cfg__curl" open={createdBridge.presetId === 'ptt-live'}>
             <summary>
               {createdBridge.presetId === 'ptt-live' ? 'Real-time PyPtt BBS bridge command' : 'Example push request'}
@@ -507,6 +554,60 @@ export function NewSpaceWizard() {
               </div>
             )}
 
+            {preset.mode === 'dcard' && (
+              <div className="feed-cfg__ptt">
+                <p className="prose-note">
+                  Pick the Dcard forums you plan to follow{dcardForums.length > 0 ? ` (${dcardForums.length} selected)` : ''}:
+                </p>
+                <div className="feed-cfg__ptt-presets" role="group" aria-label="Popular Dcard forums">
+                  {DCARD_FORUM_PRESETS.map((f) => {
+                    const selected = dcardForums.some((x) => x.toLowerCase() === f.alias.toLowerCase());
+                    return (
+                      <button
+                        key={f.alias}
+                        type="button"
+                        aria-pressed={selected}
+                        className={`feed-cfg__ptt-chip${selected ? ' is-active' : ''}`}
+                        disabled={submitting}
+                        onClick={() => toggleDcardForum(f.alias)}
+                      >
+                        <strong>{f.label}</strong>
+                        <span>{f.alias}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  className="text-input"
+                  aria-label="Dcard forum alias"
+                  placeholder="Other Dcard forum alias or URL (optional, e.g. tech_job)"
+                  value={dcardForum}
+                  maxLength={120}
+                  disabled={submitting}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDcardForum(next);
+                    updateSuggestedName('dcard', { dcardForum: next, dcardForums });
+                  }}
+                />
+                <p className="prose-note">
+                  Dcard blocks direct server scrapers via Cloudflare, so this creates a scoped Push Bridge token for our Chrome
+                  extension (works directly inside your browser tabs — syncing posts, ❤️ likes, and B1/B2 comments).
+                </p>
+                <input
+                  type="text"
+                  inputMode="url"
+                  className="text-input"
+                  aria-label="Optional self-hosted RSSHub Dcard URL"
+                  placeholder="Optional: paste a self-hosted RSSHub Dcard URL instead"
+                  value={dcardRsshubUrl}
+                  disabled={submitting}
+                  onChange={(e) => setDcardRsshubUrl(e.target.value)}
+                />
+              </div>
+            )}
+
             {preset.mode === 'reddit' && (
               <input
                 type="text"
@@ -571,10 +672,10 @@ export function NewSpaceWizard() {
 
           <button type="submit" className="btn btn--primary" disabled={submitting}>
             {submitting
-              ? preset.mode === 'push'
+              ? preset.mode === 'push' || (preset.mode === 'dcard' && !feedUrl.trim())
                 ? 'Creating space & token…'
                 : 'Creating & syncing…'
-              : preset.mode === 'push'
+              : preset.mode === 'push' || (preset.mode === 'dcard' && !feedUrl.trim())
                 ? 'Create space & get token'
                 : 'Create space & sync'}
           </button>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
+import { dcardForumDisplayName } from '../domain/dcardParser';
 import {
   computeAdaptiveReadingPace,
   decayedSourceStat,
@@ -32,6 +33,7 @@ import {
   type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
+import { formatDcardLikeLabel } from '../domain/dcardParser';
 import { formatFeedHeader } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
@@ -51,6 +53,7 @@ import {
 import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
+import { DcardComments, isDcardArticleCard } from './DcardComments';
 import { isPttArticleCard, PttComments, PttPushBadge, PttSeriesNav } from './PttComments';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
@@ -1154,6 +1157,30 @@ export default function FeedNewsroom({
             </span>
           </button>
         )}
+        {isDcardArticleCard(card) &&
+          ((card.feed?.dcardComments?.length ?? 0) > 0 || (card.feed?.dcardCommentCount ?? 0) > 0) && (
+            <button
+              type="button"
+              className={`newsroom-act${expandedPttComments.has(card.id) ? ' is-on' : ''}`}
+              aria-expanded={expandedPttComments.has(card.id)}
+              onClick={() => {
+                markFeedCardEngaged(card.id);
+                toggleSet(setExpandedPttComments, card.id);
+              }}
+            >
+              <Icon name="comment" size={13} />
+              <span>
+                {expandedPttComments.has(card.id)
+                  ? 'Hide comments'
+                  : `${Math.max(card.feed?.dcardCommentCount ?? 0, card.feed?.dcardComments?.length ?? 0)}`}
+              </span>
+            </button>
+          )}
+        {isDcardArticleCard(card) && formatDcardLikeLabel(card.feed?.dcardLikeCount) && (
+          <span className="dcard-heat-pill" title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}>
+            ♥ {formatDcardLikeLabel(card.feed?.dcardLikeCount)}
+          </span>
+        )}
         <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
           Read
         </button>
@@ -1310,6 +1337,9 @@ export default function FeedNewsroom({
         {isPttArticleCard(card) && <PttSeriesNav card={card} compact />}
         {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
           <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
+        )}
+        {isDcardArticleCard(card) && expandedPttComments.has(card.id) && (
+          <DcardComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
         )}
       </div>
     );
@@ -2057,6 +2087,9 @@ export default function FeedNewsroom({
                             <span className={`bubble__feed-badge bubble__feed-badge--${platform}`}>{feedPlatformLabel(platform)}</span>
                             {platform === 'ptt' && card.feed?.pttBoard && <span className="ptt-board-pill">{card.feed.pttBoard}</span>}
                             {platform === 'ptt' && <PttPushBadge label={card.feed?.pttPushLabel} score={card.feed?.pttPushScore} />}
+                            {platform === 'dcard' && (card.feed?.dcardForum || card.feed?.dcardForumName) && (
+                              <span className="ptt-board-pill">{dcardForumDisplayName(card.feed.dcardForum, card.feed.dcardForumName)}</span>
+                            )}
                             {author && <span className="newsroom-card__author">{author}</span>}
                             <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
                           </div>
@@ -2084,6 +2117,9 @@ export default function FeedNewsroom({
                           {renderCardActions(item)}
                           {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
                             <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
+                          )}
+                          {isDcardArticleCard(card) && expandedPttComments.has(card.id) && (
+                            <DcardComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
                           )}
                         </div>
                       </article>

@@ -523,6 +523,8 @@ function JournalStream() {
         let label = formatFeedSourceKeyLabel(key) || key;
         if (label.toLowerCase().startsWith('ptt ') && vaultNameLow.startsWith('ptt')) {
           label = label.slice(4);
+        } else if (label.toLowerCase().startsWith('dcard ') && vaultNameLow.startsWith('dcard')) {
+          label = label.slice(6);
         }
         return { key, label, count };
       });

@@ -1,7 +1,7 @@
 const extractors = globalThis.NotesFeedExtractors || {};
 const DEFAULT_PUSH_URL = extractors.DEFAULT_PUSH_URL || 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push';
-const PLATFORMS = ['instagram', 'threads', 'x', 'facebook'];
-const LABELS = { instagram: 'Instagram', threads: 'Threads', x: 'X', facebook: 'Facebook' };
+const PLATFORMS = ['instagram', 'threads', 'x', 'facebook', 'dcard'];
+const LABELS = { instagram: 'Instagram', threads: 'Threads', x: 'X', facebook: 'Facebook', dcard: 'Dcard' };
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,7 +47,7 @@ function refreshTabUI(tokens, autoCapture, stats, openSettingsIfMissing = false)
     badge.classList.remove('is-live');
     syncBtn.disabled = true;
     autoWrap.hidden = true;
-    status.textContent = 'Open Instagram, Threads, X, or Facebook in this tab to sync posts, or right-click any page to Save to Notes.';
+    status.textContent = 'Open Instagram, Threads, X, Facebook, or Dcard in this tab to sync posts, or right-click any page to Save to Notes.';
     renderStats(stats);
     return;
   }
@@ -141,7 +141,10 @@ async function init() {
         showStatus($('resultMsg'), 'No visible posts found on screen yet — scroll slightly and try again.');
         return;
       }
-      showStatus($('resultMsg'), `Imported ${res.imported || 0} new · ${res.skipped || 0} already synced.`);
+      const parts = [`Imported ${res.imported || 0} new`];
+      if (res.updated > 0) parts.push(`${res.updated} updated`);
+      parts.push(`${res.skipped || 0} already synced`);
+      showStatus($('resultMsg'), `${parts.join(' · ')}.`);
     });
   });
 

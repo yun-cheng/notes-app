@@ -6790,6 +6790,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .bubble__feed-badge--mastodon { background: color-mix(in srgb, #6364ff 14%, var(--surface)); color: light-dark(#4d4ee0, #9c9dff); border-color: color-mix(in srgb, #6364ff 28%, var(--line)); }
 .bubble__feed-badge--rss { background: color-mix(in srgb, #f26522 14%, var(--surface)); color: light-dark(#c44f15, #ff9c66); border-color: color-mix(in srgb, #f26522 28%, var(--line)); }
 .bubble__feed-badge--ptt { background: color-mix(in srgb, #1b3b6f 18%, var(--surface)); color: light-dark(#153b73, #79c0ff); border-color: color-mix(in srgb, #388bfd 36%, var(--line)); }
+.bubble__feed-badge--dcard { background: color-mix(in srgb, #006aa6 16%, var(--surface)); color: light-dark(#005a8d, #6cc6ff); border-color: color-mix(in srgb, #006aa6 34%, var(--line)); }
 .bubble__feed-author {
   font-weight: 600;
   color: var(--text);
@@ -7264,6 +7265,65 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.dcard-heat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--alert);
+  background: color-mix(in srgb, var(--alert) 12%, transparent);
+  white-space: nowrap;
+}
+.dcard-comment {
+  align-items: flex-start;
+}
+.dcard-comment__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.dcard-comment__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.dcard-host-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.dcard-comment__likes {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.dcard-quick-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.dcard-quick-links__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.dcard-quick-links__btn {
+  text-decoration: none;
+  font-size: 13px;
+  padding: 5px 10px;
 }
 @media (max-width: 600px) {
   .feed-space-bar {

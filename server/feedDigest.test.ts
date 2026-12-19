@@ -736,6 +736,180 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(fbAfterReset?.signals).toBe('[]');
   });
 
+  it('ingests Dcard Push posts, refreshes likes/comments in place on re-push, and summarizes B1/B2 comments with auth checks', async () => {
+    let aiCommentCalls = 0;
+    const ai: AiBinding = {
+      async run(_model: string, input: Record<string, unknown>) {
+        aiCommentCalls++;
+        const prompt = JSON.stringify(input.messages ?? '');
+        if (prompt.includes('Dcard')) {
+          return {
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    summary: '多數網友肯定外商面試經驗分享很實用，也有人提醒注意工時。',
+                    highlights: ['B1 大讚面試準備清單清楚', '原PO B2 補充系統設計題型'],
+                    contrarian: 'B3 認為今年薪資漲幅不如前年。',
+                  }),
+                },
+              },
+            ],
+          };
+        }
+        return { choices: [{ message: { content: '{}' } }] };
+      },
+    };
+    const { db, call, signIn } = setup({ ai, startAt: 1_766_100_000_000 });
+    const ann = await signIn('ann-dcard');
+    const bob = await signIn('bob-dcard');
+    const vault = (await (
+      await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name: 'Dcard', chat: { feed: { enabled: true, retentionDays: 14 } } }) },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+
+    const bridge = (await (
+      await call(
+        `/api/vaults/${vault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Browser Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+
+    // 0. Direct www.dcard.tw RSS feed URL is rejected with HTTP 400 (Cloudflare WAF guard).
+    const directReject = await call(
+      `/api/vaults/${vault.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://www.dcard.tw/f/tech_job' }) },
+      ann.cookie,
+    );
+    expect(directReject.status).toBe(400);
+
+    // 1. Initial trending-list push with bare /p/<id> URL + short excerpt (no forum or comments yet).
+    const push1 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256789012',
+              platform: 'dcard',
+              author: '國立臺灣大學',
+              title: '2026 外商軟體工程師面試心得',
+              text: '整理最近幾家面試流程。',
+              url: 'https://www.dcard.tw/p/256789012?cid=ignored',
+              publishedAt: 1_766_099_000_000,
+              dcardLikeCount: 45,
+              dcardCommentCount: 12,
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number; cardIds: string[] };
+    expect(push1.imported).toBe(1);
+    expect(push1.updated).toBe(0);
+    const cardId = push1.cardIds[0];
+
+    // 1b. Zero-comment summary short-circuits cleanly without calling Workers AI!
+    const zeroSum = (await (
+      await call('/api/feeds/dcard/comments/summarize', { method: 'POST', body: JSON.stringify({ cardId }) }, ann.cookie)
+    ).json()) as { commentCount: number };
+    expect(zeroSum.commentCount).toBe(0);
+    expect(aiCommentCalls).toBe(0);
+
+    // 2. Re-push from /f/tech_job/p/256789012 with full body + B1/B2/B3 comments -> deduplicates by postId,
+    //    upgrades bare URL + forum + excerpt to full article body in place (0 duplicates!).
+    const fullArticleText =
+      '整理最近幾家外商 Senior SWE 面試流程與準備重點：第一關考演算法與資料結構，第二關考多租戶 Rate Limiter 系統設計，第三關著重跨團隊協作經驗分享。';
+    const push2 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:tech_job:256789012',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: '國立臺灣大學',
+              title: '2026 外商軟體工程師面試心得',
+              text: fullArticleText,
+              url: 'https://www.dcard.tw/f/tech_job/p/256789012',
+              publishedAt: 1_766_099_000_000,
+              dcardLikeCount: 128,
+              dcardCommentCount: 34,
+              dcardComments: [
+                { floor: 1, author: '國立清華大學', content: '超實用感謝分享！', likeCount: 25 },
+                { floor: 2, author: '國立臺灣大學', content: '補充一下系統設計考了 rate limiter', isHost: true, likeCount: 14 },
+                { floor: 3, author: '匿名', content: '今年包好像比前年保守一點', likeCount: 6 },
+              ],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number };
+    expect(push2.imported).toBe(0);
+    expect(push2.updated).toBe(1);
+
+    // 2b. Re-push virtualized scrolled viewport containing only B4 -> merges by floor WITHOUT wiping B1..B3!
+    const push3 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256789012',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              url: 'https://www.dcard.tw/f/tech_job/p/256789012',
+              dcardComments: [{ floor: 4, author: '成功大學', content: '請問有刷 LeetCode 嗎？', likeCount: 9 }],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number };
+    expect(push3.imported).toBe(0);
+    expect(push3.updated).toBe(1);
+
+    const stored = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(cardId).first<{ payload: string }>();
+    const parsed = JSON.parse(stored!.payload) as {
+      content: unknown;
+      feed: { dcardLikeCount: number; dcardCommentCount: number; dcardComments: { floor: number }[]; dcardForumName: string; url: string };
+    };
+    expect(parsed.feed.url).toBe('https://www.dcard.tw/f/tech_job/p/256789012');
+    expect(parsed.feed.dcardForumName).toBe('科技業');
+    expect(parsed.feed.dcardLikeCount).toBe(128);
+    expect(parsed.feed.dcardCommentCount).toBe(34);
+    expect(parsed.feed.dcardComments.map((c) => c.floor)).toEqual([1, 2, 3, 4]);
+    expect(JSON.stringify(parsed.content)).toContain('Rate Limiter');
+
+    // Push-bridge Dcard items must NEVER enter the global shared feed_url_embeddings table!
+    const embRow = await db.prepare(`SELECT url FROM feed_url_embeddings WHERE url LIKE '%256789012%'`).first();
+    expect(embRow).toBeNull();
+
+    // 3. Authz & privacy boundaries: non-member Bob gets 404; cloud_translate=0 gets 403; owner Ann summarizes via Gemma 4.
+    const bobSum = await call('/api/feeds/dcard/comments/summarize', { method: 'POST', body: JSON.stringify({ cardId }) }, bob.cookie);
+    expect(bobSum.status).toBe(404);
+
+    await db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(vault.id).run();
+    const disabledAi = await call('/api/feeds/dcard/comments/summarize', { method: 'POST', body: JSON.stringify({ cardId }) }, ann.cookie);
+    expect(disabledAi.status).toBe(403);
+    await db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(vault.id).run();
+
+    const annSum = (await (
+      await call('/api/feeds/dcard/comments/summarize', { method: 'POST', body: JSON.stringify({ cardId }) }, ann.cookie)
+    ).json()) as { summary: string; highlights: string[]; contrarian: string; commentCount: number };
+    expect(aiCommentCalls).toBe(1);
+    expect(annSum.summary).toContain('面試');
+    expect(annSum.highlights).toHaveLength(2);
+    expect(annSum.contrarian).toContain('B3');
+    expect(annSum.commentCount).toBe(4);
+  });
+
   it('blocks RSS-origin PTT poisoning, forged/edited embedding writes, space-PIN member leaks, vote-flip pumping, stale taste clobber, and MCP non-admin URL exfiltration', async () => {
     let embedCalls = 0;
     const ai: AiBinding = {

@@ -993,7 +993,8 @@ final class WebRtcCallEngine {
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
-        try? rtcSession.setActive(false, with: .notifyOthersOnDeactivation)
+        try? rtcSession.setActive(false)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 

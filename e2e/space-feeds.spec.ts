@@ -80,6 +80,7 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.getByLabel('Calm mode').check();
     await page.getByLabel('Muted keywords').fill('spoilers');
     await page.getByRole('button', { name: 'Save mufflers' }).click();
+    await expect(page.getByText('Soft-mute mufflers updated')).toBeVisible({ timeout: 10_000 });
 
     // 2. Push 4 Instagram posts (text, image-only, emoji-only, and muted spoiler post) + verify dedup.
     const postCaption = `Sunset over Reykjavik ${stamp}`;
@@ -291,9 +292,14 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(page.getByRole('region', { name: 'Morning briefing ready' })).toBeVisible({ timeout: 10_000 });
     const callsBeforeMorningOpen = briefingCalls;
     await page.getByRole('button', { name: 'Read briefing →' }).click();
+    await expect(page).toHaveURL(/mode=briefing/, { timeout: 10_000 });
     await expect(page.getByRole('heading', { name: 'Morning Pulse: Reykjavik photography leads today' })).toBeVisible();
     expect(briefingCalls).toBe(callsBeforeMorningOpen);
-    await page.getByRole('tab', { name: 'For You' }).click();
+    await expect(async () => {
+      await page.getByRole('tab', { name: 'For You' }).click();
+      await expect(page).not.toHaveURL(/mode=/);
+      await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true');
+    }).toPass({ timeout: 10_000 });
 
     // Tapestry soft-mute muffler is respected inside Newsroom too (spoiler post stays collapsed!).
     await expect(page.locator('.newsroom-card', { hasText: spoilerCaption })).toHaveCount(0);
@@ -391,6 +397,7 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
           labelWeights: {},
           authorWeights: {},
           kindWeights: {},
+          sourceWeights: {},
           resetLearned: true,
           autoDigest: false,
           morningBriefingHour: null,
@@ -1015,8 +1022,12 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
     await batchReqPromise;
 
     // Also record a positive vote so learned keywords & board bandit exceed discovery threshold cleanly.
+    const voteRespPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/feeds/feedback') && !res.url().includes('/batch') && res.status() === 200,
+    );
     await cards.nth(0).getByRole('button', { name: /👍 More/ }).click();
     await expect(cards.nth(0).getByRole('button', { name: /👍 More/ })).toHaveAttribute('aria-pressed', 'true');
+    await voteRespPromise;
 
     // 3. Reload For You -> verify unfollowed-board Discovery recommends PTT Stock + Taste Controls shows Boards & sources and Adaptive pace.
     await page.reload();
@@ -1181,6 +1192,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('button', { name: 'Sync feeds' })).toBeVisible();
 
     // Multi-source filter strip filters cleanly to Stock only and back to All.
+    await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 25_000 });
     const sourceGroup = page.getByRole('group', { name: 'Filter by source' });
     await expect(sourceGroup).toBeVisible({ timeout: 10_000 });
     await sourceGroup.getByRole('button', { name: 'Stock' }).click();
@@ -1281,6 +1293,214 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
         .evaluate(async (vid) => {
           await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
         }, id)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500 + Retry, keyboard tablist/Escape, and Dark mobile/tablet invariants', async ({
+  page,
+}) => {
+  const allowExpectedErrors = (url: string, status: number) =>
+    status === 500 && (url.includes('/api/feeds/digest') || url.includes('/api/feeds/ptt/comments'));
+  const guard = watchPageErrors(page, {
+    allowHttp: allowExpectedErrors,
+    allowConsole: (text) => text.includes('status of 500'),
+  });
+  const stamp = Date.now().toString(36).slice(-5);
+  const spaceName = `PTT Hardening ${stamp}`;
+  let vaultId = '';
+
+  try {
+    await signInDemo(page);
+
+    // 1. Create a Dedicated Feed Space with cloud_translate: false and push one PTT post.
+    vaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, cloud_translate: false, chat: { feed: { enabled: true, retentionDays: 14 } } }),
+      });
+      if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+      return ((await res.json()) as { id: string }).id;
+    }, spaceName);
+
+    const postTitle = `[心得] 隱私與錯誤復原測試 ${stamp}`;
+    await page.evaluate(
+      async ({ vid, title, s }) => {
+        const bRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Hardening Push' }),
+        });
+        if (!bRes.ok) throw new Error(`push bridge create failed: ${bRes.status}`);
+        const { token } = (await bRes.json()) as { token: string };
+        const pRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `ptt:Soft_Job:M.1766002222.A.${s}`,
+                platform: 'ptt',
+                pttBoard: 'Soft_Job',
+                author: 'harddev',
+                title,
+                text: '測試關閉雲端 AI 時不送出任何無效請求，且錯誤狀態可正常重試。',
+                url: `https://www.ptt.cc/bbs/Soft_Job/M.1766002222.A.${s}.html`,
+                publishedAt: Date.now() - 120_000,
+                pttPushLabel: '35',
+                pttPushScore: 35,
+                pttCommentCount: 3,
+              },
+            ],
+          }),
+        });
+        if (!pRes.ok) throw new Error(`push failed: ${pRes.status}`);
+      },
+      { vid: vaultId, title: postTitle, s: stamp },
+    );
+
+    // Track any illegal POST to /api/feeds/briefing or /api/feeds/feedback while cloud_translate=false.
+    const blockedAiCalls: string[] = [];
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && (req.url().includes('/api/feeds/briefing') || req.url().includes('/api/feeds/feedback'))) {
+        blockedAiCalls.push(`${req.method()} ${req.url()}`);
+      }
+    });
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const card = page.locator('.newsroom-card', { hasText: postTitle });
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: /AI Digest/ })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: /👍 More/ })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: /👎 Less/ })).toHaveCount(0);
+
+    // Switching to Briefing & Trends shows the privacy note with ZERO POST /api/feeds/briefing requests.
+    await page.getByRole('tab', { name: 'Briefing & Trends' }).click();
+    await expect(page.getByText(/Cloud AI is turned off for this space/i)).toBeVisible();
+    expect(blockedAiCalls).toEqual([]);
+
+    // Keyboard tablist roving focus: Home -> For You, ArrowRight -> Briefing & Trends, End -> Latest, Home -> For You.
+    const briefingTab = page.getByRole('tab', { name: 'Briefing & Trends' });
+    await expect(page).toHaveURL(/mode=briefing/, { timeout: 10_000 });
+    await expect(async () => {
+      await briefingTab.focus();
+      await page.keyboard.press('Home');
+      await expect(page).not.toHaveURL(/mode=/);
+      await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true');
+    }).toPass({ timeout: 10_000 });
+    await page.keyboard.press('ArrowRight');
+    await expect(briefingTab).toHaveAttribute('aria-selected', 'true');
+    await expect(page).toHaveURL(/mode=briefing/, { timeout: 10_000 });
+    await page.keyboard.press('End');
+    await expect(page.getByRole('tab', { name: 'Latest' })).toHaveAttribute('aria-selected', 'true');
+    await expect(page).toHaveURL(/mode=stream/, { timeout: 10_000 });
+    await expect(async () => {
+      await page.getByRole('tab', { name: 'Latest' }).focus();
+      await page.keyboard.press('Home');
+      await expect(page).not.toHaveURL(/mode=/);
+      await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true');
+    }).toPass({ timeout: 10_000 });
+
+    // 2. Enable cloud_translate, fail the first GET /api/feeds/digest with 500 -> verify Retry + disabled taste writes + Escape closes Tune Algo.
+    await page.evaluate(async (id) => {
+      const res = await fetch(`/api/vaults/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cloud_translate: true }),
+      });
+      if (!res.ok) throw new Error(`enable cloud_translate failed: ${res.status}`);
+    }, vaultId);
+
+    let failDigest = true;
+    await page.route(/\/api\/feeds\/digest(?:\?.*)?$/, async (route) => {
+      if (failDigest) {
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Simulated digest outage' }) });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.reload();
+    const errorAlert = page.locator('.newsroom-body [role="alert"]', { hasText: /Simulated digest outage|Could not load|500/i });
+    await expect(errorAlert).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Reset learned signals' })).toBeDisabled();
+    // Escape closes Tune Algo cleanly.
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: 'Algorithm and taste preferences' })).toHaveCount(0);
+
+    // Click Retry -> error clears and Save becomes enabled!
+    failDigest = false;
+    await errorAlert.getByRole('button', { name: 'Retry' }).click();
+    await expect(errorAlert).toHaveCount(0, { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeEnabled();
+
+    // 3. Open inline PTT comments with first call failing 500 -> shows error (not false empty) and Retry recovers cleanly.
+    let failComments = true;
+    await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
+      if (failComments) {
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'PTT upstream timeout' }) });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          board: 'Soft_Job',
+          articleId: `M.1766002222.A.${stamp}`,
+          url: `https://www.ptt.cc/bbs/Soft_Job/M.1766002222.A.${stamp}.html`,
+          author: 'harddev',
+          authorId: 'harddev',
+          title: postTitle,
+          publishedAt: Date.now() - 120_000,
+          pushCount: 2,
+          booCount: 0,
+          arrowCount: 1,
+          netScore: 2,
+          pushLabel: '35',
+          comments: [
+            { tag: '推', userId: 'alice', content: '重試成功！', time: '12/18 10:01' },
+            { tag: '推', userId: 'bob', content: '測試深色模式與行動版排版', time: '12/18 10:02' },
+            { tag: '→', userId: 'harddev', content: '感謝回饋', time: '12/18 10:03' },
+          ],
+          fetchedAt: Date.now(),
+          cached: false,
+        }),
+      });
+    });
+
+    await card.getByRole('button', { name: '3', exact: true }).click();
+    const commentsBox = card.getByRole('region', { name: 'PTT comments' });
+    await expect(commentsBox.locator('[role="alert"]')).toBeVisible({ timeout: 10_000 });
+    await expect(commentsBox).not.toContainText('目前尚無推文');
+    failComments = false;
+    await commentsBox.getByRole('button', { name: 'Retry' }).click();
+    await expect(commentsBox).toContainText('重試成功！', { timeout: 10_000 });
+    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(3);
+
+    // 4. Layout invariants in Dark mode at 768px and 390px with populated Tune Algo + PttComments open, plus FeedSourcesSection.
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Hardened Newsroom + Tune Algo + PttComments 768px Dark');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'Hardened Newsroom + Tune Algo + PttComments 390px Dark');
+
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'FeedSourcesSection 390px Dark');
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vaultId)
         .catch(() => undefined);
     }
   }

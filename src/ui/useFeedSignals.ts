@@ -28,7 +28,7 @@ const engagedCards = new Set<string>();
 const pendingQueue: QueuedEvent[] = [];
 const profileListeners = new Set<(profile: FeedTasteProfile) => void>();
 let flushTimer: number | null = null;
-let flushing = false;
+let flushingGen: number | null = null;
 let lifecycleHooked = false;
 
 function clearPendingTimer(): void {
@@ -43,14 +43,17 @@ export function setFeedSignalsAccount(accountId: string | null): void {
   if (accountId === activeAccountId) return;
   activeAccountId = accountId;
   accountGeneration++;
+  flushingGen = null;
   clearPendingTimer();
   pendingQueue.length = 0;
   sentSignals.clear();
   engagedCards.clear();
 }
 
-/** Clears session dedupe sets after the user resets learned taste signals so re-reading cards can re-train. */
+/** Clears session dedupe sets and invalidates any in-flight flush after the user resets learned taste signals. */
 export function resetFeedSignalsSession(): void {
+  accountGeneration++;
+  flushingGen = null;
   clearPendingTimer();
   pendingQueue.length = 0;
   sentSignals.clear();
@@ -70,10 +73,27 @@ function scheduleFlush(): void {
 }
 
 export async function flushFeedSignals(opts: { keepalive?: boolean } = {}): Promise<void> {
-  if (flushing || !pendingQueue.length || !activeAccountId) return;
-  clearPendingTimer();
-  flushing = true;
+  if (!pendingQueue.length || !activeAccountId) return;
   const gen = accountGeneration;
+  if (opts.keepalive) {
+    // On pagehide / visibilitychange, bypass any in-flight non-keepalive flush with a single bounded keepalive batch
+    // (avoids concurrent server CAS races while staying well inside the 64KB keepalive budget).
+    clearPendingTimer();
+    const batch = pendingQueue.splice(0, 20);
+    try {
+      const res = await sendFeedFeedbackBatch(batch, opts);
+      if (gen === accountGeneration && res?.profile) {
+        for (const listener of profileListeners) listener(res.profile);
+      }
+    } catch {
+      // Best-effort during unload.
+    }
+    if (pendingQueue.length > 0 && activeAccountId) scheduleFlush();
+    return;
+  }
+  if (flushingGen === gen) return;
+  clearPendingTimer();
+  flushingGen = gen;
   const batch = pendingQueue.splice(0, 20);
   try {
     const res = await sendFeedFeedbackBatch(batch, opts);
@@ -83,8 +103,8 @@ export async function flushFeedSignals(opts: { keepalive?: boolean } = {}): Prom
   } catch {
     // Implicit signals are best-effort; drop silently on offline / transient errors so we never spam retries.
   } finally {
-    flushing = false;
-    if (gen === accountGeneration && pendingQueue.length > 0 && activeAccountId) scheduleFlush();
+    if (flushingGen === gen) flushingGen = null;
+    if (pendingQueue.length > 0 && activeAccountId) scheduleFlush();
   }
 }
 

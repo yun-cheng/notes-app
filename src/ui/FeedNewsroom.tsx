@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
@@ -33,7 +33,7 @@ import {
   type RankedFeedItem,
 } from '../domain/feedDigest';
 import { formatFeedHeader } from '../domain/feedDisplay';
-import { feedPlatformLabel, isFeedPlatform } from '../domain/feedParser';
+import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { extractPttTitleTag } from '../domain/pttParser';
@@ -92,8 +92,6 @@ const WINDOW_MS: Record<FeedBriefingWindow, number> = {
   '30d': 30 * 86_400_000,
 };
 
-const SAFE_HTTP_URL = /^https?:\/\//i;
-
 function formatAge(at: number, now: number): string {
   const diff = Math.max(0, now - at);
   const mins = Math.floor(diff / 60_000);
@@ -118,6 +116,7 @@ function WeightChipGroup({
   explicit,
   learned,
   prefix = '',
+  disabled = false,
   onCycle,
 }: {
   title: string;
@@ -125,6 +124,7 @@ function WeightChipGroup({
   explicit: Record<string, number>;
   learned: Record<string, number>;
   prefix?: string;
+  disabled?: boolean;
   onCycle: (key: string, label: string, nextVal: number) => void;
 }) {
   if (!items.length) return null;
@@ -136,10 +136,14 @@ function WeightChipGroup({
           const exp = explicit[key] ?? 0;
           const lrn = learned[key] ?? 0;
           const nextVal = exp > 0 ? -2 : exp < 0 ? 0 : 2;
+          const stateLabel = exp > 0 ? 'boosted' : exp < 0 ? 'dialed down' : 'normal';
+          const nextAction = nextVal > 0 ? 'boost' : nextVal < 0 ? 'dial down' : 'reset';
           return (
             <button
               key={key}
               type="button"
+              disabled={disabled}
+              aria-label={`${prefix}${label}: ${stateLabel}, click to ${nextAction}`}
               className={`newsroom-weight-chip${exp > 0 ? ' is-boost' : exp < 0 ? ' is-less' : ''}`}
               onClick={() => onCycle(key, label, nextVal)}
             >
@@ -193,6 +197,9 @@ export default function FeedNewsroom({
   const askReqRef = useRef(0);
   const profileSeqRef = useRef(0);
   const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
+  const loadedVaultKeyRef = useRef<string | null>(null);
+  const modeTabRefs = useRef<Partial<Record<NewsroomMode, HTMLButtonElement | null>>>({});
+  const tuneBtnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -206,14 +213,9 @@ export default function FeedNewsroom({
   const [pttSortHot, setPttSortHot] = useState(false);
   const [tasteOpen, setTasteOpen] = useState(false);
 
-  useEffect(() => {
-    setSelectedPttTag('');
-    setPttMinPushFilter(0);
-    setPttSortHot(false);
-  }, [vaultId]);
-
   // Server digest state
   const [loading, setLoading] = useState(true);
+  const [profileLoaded, setProfileLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [aiAvailable, setAiAvailable] = useState(true);
   const [usage, setUsage] = useState<FeedAiUsage | null>(null);
@@ -228,6 +230,23 @@ export default function FeedNewsroom({
   const [latestMorningBriefing, setLatestMorningBriefing] = useState<FeedBriefing | null>(null);
   const [morningBannerDismissed, setMorningBannerDismissed] = useState(false);
   const storyListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (viewOnly) setTasteOpen(false);
+  }, [viewOnly]);
+
+  useEffect(() => {
+    if (!tasteOpen) return;
+    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], .dialog-backdrop')) return;
+      ev.preventDefault();
+      setTasteOpen(false);
+      tuneBtnRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [tasteOpen]);
 
   // Taste form local state
   const [promptDraft, setPromptDraft] = useState('');
@@ -267,7 +286,50 @@ export default function FeedNewsroom({
     return () => window.clearInterval(id);
   }, []);
 
+  const prevCardCountRef = useRef(cards.length);
+  useEffect(() => {
+    if (cards.length > prevCardCountRef.current) setNowTick(Date.now());
+    prevCardCountRef.current = cards.length;
+  }, [cards.length]);
+
+  useEffect(() => {
+    setSelectedLabel('');
+    setSelectedPttTag('');
+    setPttMinPushFilter(0);
+    setPttSortHot(false);
+    briefingReqRef.current++;
+    setBriefing(null);
+    setBriefingError(null);
+    setDiscoveries([]);
+    setLatestMorningBriefing(null);
+    setMorningBannerDismissed(false);
+  }, [vaultId]);
+
   const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
+  const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
+  const currentSpaceName = currentVault?.name;
+  const canManageCurrentFeedSpace = !!vaultId && isVaultAdmin(currentVault?.role);
+  const cloudAiAllowed =
+    aiAvailable && (!currentVault || (!currentVault.encryption && vaultAllowsCloudTranslate(currentVault)));
+  const canMutateTaste = !viewOnly && profileLoaded && !loadError && !loading;
+
+  const canTrackCardSignals = useCallback(
+    (card: NoteCard | TodoCard) => {
+      if (viewOnly || !card.feed || card.deleted || card.archived || card.template || card.seq <= 0) return false;
+      const v = vaultById.get(card.vaultId);
+      return (
+        !!v &&
+        !v.encryption &&
+        v.lock !== 'pin' &&
+        !v.pin &&
+        !v.hidden &&
+        !v.members_need_pin &&
+        !v.withheld &&
+        vaultAllowsCloudTranslate(v)
+      );
+    },
+    [viewOnly, vaultById],
+  );
 
   const cardById = useMemo(() => {
     const map = new Map<string, NoteCard | TodoCard>();
@@ -378,6 +440,7 @@ export default function FeedNewsroom({
   const loadState = useCallback(async () => {
     const reqId = ++stateReqRef.current;
     const profSeq = ++profileSeqRef.current;
+    const targetKey = vaultId ?? '__all__';
     setLoading(true);
     setLoadError(null);
     try {
@@ -391,6 +454,8 @@ export default function FeedNewsroom({
       setRawEmbeddings(res.embeddings ?? {});
       setDiscoveries(res.discoveries ?? []);
       if (profSeq === profileSeqRef.current) syncDraftsFromProfile(res.profile);
+      setProfileLoaded(true);
+      loadedVaultKeyRef.current = targetKey;
       setVotes(voteMap);
       setUsage(res.usage);
       setAiAvailable(res.aiAvailable);
@@ -408,13 +473,26 @@ export default function FeedNewsroom({
     void loadState();
   }, [loadState]);
 
+  // Background implicit signal batches only update learned state — never overwrite explicit prefs or race profileSeqRef.
   useFeedSignalProfileUpdates((updatedProfile) => {
-    const seq = ++profileSeqRef.current;
-    applyServerProfile(updatedProfile, seq);
+    if (!mountedRef.current) return;
+    const merged: FeedTasteProfile = {
+      ...profileRef.current,
+      learnedLabels: updatedProfile.learnedLabels,
+      learnedAuthors: updatedProfile.learnedAuthors,
+      learnedKinds: updatedProfile.learnedKinds,
+      learnedKeywords: updatedProfile.learnedKeywords,
+      sourceStats: updatedProfile.sourceStats,
+      posVec: updatedProfile.posVec,
+      negVec: updatedProfile.negVec,
+      readingBudget: updatedProfile.readingBudget,
+    };
+    profileRef.current = merged;
+    setProfile(merged);
   });
 
   const handleEnrich = useCallback(async () => {
-    if (enriching) return;
+    if (viewOnly || !cloudAiAllowed || enriching) return;
     const targetIds = visibleUnenrichedIds.slice(0, 10);
     setEnriching(true);
     try {
@@ -431,6 +509,7 @@ export default function FeedNewsroom({
           for (const e of res.enriched) next.set(e.cardId, e);
           return next;
         });
+        setNowTick(Date.now());
       }
       if (res.embeddings && Object.keys(res.embeddings).length > 0) {
         setRawEmbeddings((cur) => ({ ...cur, ...res.embeddings }));
@@ -447,10 +526,11 @@ export default function FeedNewsroom({
     } finally {
       if (mountedRef.current) setEnriching(false);
     }
-  }, [enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast]);
+  }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast]);
 
   const loadBriefing = useCallback(
     async (opts: { windowKey?: FeedBriefingWindow; label?: string; force?: boolean } = {}) => {
+      if (viewOnly || !cloudAiAllowed) return;
       const win = opts.windowKey ?? briefingWindow;
       const lbl = opts.label !== undefined ? opts.label : selectedLabel;
       const reqId = ++briefingReqRef.current;
@@ -479,13 +559,14 @@ export default function FeedNewsroom({
         if (mountedRef.current && reqId === briefingReqRef.current) setBriefingLoading(false);
       }
     },
-    [briefingWindow, selectedLabel, vaultId, effectiveLang],
+    [viewOnly, cloudAiAllowed, briefingWindow, selectedLabel, vaultId, effectiveLang],
   );
 
   const hasCards = unmutedCards.length > 0;
+  const currentVaultKey = vaultId ?? '__all__';
   useEffect(() => {
-    if (mode !== 'briefing' || loading) return;
-    if (!hasCards || !aiAvailable) {
+    if (mode !== 'briefing' || loading || loadError || loadedVaultKeyRef.current !== currentVaultKey) return;
+    if (!hasCards || !cloudAiAllowed) {
       briefingReqRef.current++;
       setBriefing(null);
       setBriefingError(null);
@@ -506,8 +587,29 @@ export default function FeedNewsroom({
       setBriefingLoading(false);
       return;
     }
+    if (viewOnly) {
+      briefingReqRef.current++;
+      setBriefing(null);
+      setBriefingError(null);
+      setBriefingLoading(false);
+      return;
+    }
     void loadBriefing({ windowKey: briefingWindow, label: selectedLabel });
-  }, [mode, briefingWindow, selectedLabel, loading, hasCards, aiAvailable, vaultId, latestMorningBriefing, effectiveLang, loadBriefing]);
+  }, [
+    mode,
+    briefingWindow,
+    selectedLabel,
+    loading,
+    loadError,
+    currentVaultKey,
+    hasCards,
+    cloudAiAllowed,
+    viewOnly,
+    vaultId,
+    latestMorningBriefing,
+    effectiveLang,
+    loadBriefing,
+  ]);
 
   // Clear Ask My Feed answers when scope changes so stale Q&A never displays under a different label/window.
   useEffect(() => {
@@ -518,7 +620,7 @@ export default function FeedNewsroom({
 
   const handleSaveTaste = async (e: FormEvent) => {
     e.preventDefault();
-    if (savingTaste || loading) return;
+    if (savingTaste || !canMutateTaste) return;
     const seq = ++profileSeqRef.current;
     setSavingTaste(true);
     try {
@@ -556,7 +658,7 @@ export default function FeedNewsroom({
   };
 
   const handleApplyCheckIn = async (items: readonly FeedTasteSuggestion[], dismissAfter: boolean) => {
-    if (savingCheckIn || loading || !items.length) return;
+    if (savingCheckIn || !canMutateTaste || !items.length) return;
     const seq = ++profileSeqRef.current;
     setSavingCheckIn(true);
     try {
@@ -607,7 +709,7 @@ export default function FeedNewsroom({
   };
 
   const handleDismissCheckIn = async () => {
-    if (savingCheckIn || loading) return;
+    if (savingCheckIn || !canMutateTaste) return;
     const seq = ++profileSeqRef.current;
     setSavingCheckIn(true);
     try {
@@ -636,6 +738,7 @@ export default function FeedNewsroom({
     nextVal: number,
     toastLabel: string,
   ) => {
+    if (!canMutateTaste) return;
     const key =
       bucket === 'authorWeights'
         ? feedAuthorKey(rawKey)
@@ -678,7 +781,7 @@ export default function FeedNewsroom({
   };
 
   const handleResetLearned = async () => {
-    if (loading || savingTaste) return;
+    if (!canMutateTaste || savingTaste) return;
     const seq = ++profileSeqRef.current;
     try {
       const res = await saveFeedTasteProfile({ resetLearned: true });
@@ -694,6 +797,7 @@ export default function FeedNewsroom({
   };
 
   const handleSignal = async (card: NoteCard | TodoCard, signal: FeedFeedbackSignal) => {
+    if (!canTrackCardSignals(card)) return;
     if (signal !== 'skip' && signal !== 'dismiss' && signal !== 'vote_down') {
       markFeedCardEngaged(card.id);
     }
@@ -742,22 +846,26 @@ export default function FeedNewsroom({
     void navigate(cardPath(card), { state: sheetState(location, card) });
   };
 
-  const handleFollowDiscovery = async (disc: FeedBoardDiscovery) => {
-    if (followingBoard || viewOnly) return;
+  const followTargetVault = useMemo(() => {
     const isWritableOpen = (v: typeof vaults[number] | undefined) =>
-      !!v && !v.encryption && (v.role === 'owner' || v.role === 'admin');
-    const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
+      !!v && !v.encryption && !v.withheld && isVaultAdmin(v.role);
     const currentIsPtt =
       !!currentVault &&
       (/^ptt\b/i.test(currentVault.name.trim()) ||
         cards.some((c) => c.vaultId === currentVault.id && c.feed?.platform === 'ptt'));
-    const targetVault =
+    return (
       (currentIsPtt && isWritableOpen(currentVault) ? currentVault : undefined) ??
       vaults.find((v) => isWritableOpen(v) && /^ptt\b/i.test(v.name.trim())) ??
       (() => {
         const pttCard = cards.find((c) => c.feed?.platform === 'ptt' && isWritableOpen(vaultById.get(c.vaultId)));
         return pttCard ? vaultById.get(pttCard.vaultId) : undefined;
-      })();
+      })()
+    );
+  }, [vaults, currentVault, cards, vaultById]);
+
+  const handleFollowDiscovery = async (disc: FeedBoardDiscovery) => {
+    if (followingBoard || viewOnly) return;
+    const targetVault = followTargetVault;
     if (!targetVault) {
       toast('Open or create a PTT Space first to follow this board.');
       return;
@@ -802,7 +910,7 @@ export default function FeedNewsroom({
   const handleAsk = async (e: FormEvent) => {
     e.preventDefault();
     const q = askQuestion.trim();
-    if (q.length < 2 || askLoading) return;
+    if (viewOnly || !cloudAiAllowed || q.length < 2 || askLoading) return;
     const reqId = ++askReqRef.current;
     setAskLoading(true);
     setAskError(null);
@@ -873,9 +981,18 @@ export default function FeedNewsroom({
   }, [needsClusters, newsroomSourceCards, enrichments, profile, votes, nowTick, selectedLabel, highSignalOnly, exploreMode, pttSortHot, embeddingsByCard]);
 
   const skipTrackKey = useMemo(() => clusters.map((c) => c.primary.card.id).join(','), [clusters]);
+  const currentVaultTrackable =
+    !currentVault ||
+    (!currentVault.encryption &&
+      currentVault.lock !== 'pin' &&
+      !currentVault.pin &&
+      !currentVault.hidden &&
+      !currentVault.members_need_pin &&
+      !currentVault.withheld &&
+      vaultAllowsCloudTranslate(currentVault));
   useFeedScrollSkipObserver(
     storyListRef,
-    !viewOnly && (mode === 'for-you' || mode === 'high-signal' || mode === 'explore'),
+    !viewOnly && currentVaultTrackable && (mode === 'for-you' || mode === 'high-signal' || mode === 'explore'),
     `${mode}:${skipTrackKey}`,
   );
 
@@ -979,29 +1096,34 @@ export default function FeedNewsroom({
 
   const renderCardActions = (item: RankedFeedItem) => {
     const { card, vote } = item;
-    const safeUrl = card.feed?.url && SAFE_HTTP_URL.test(card.feed.url) ? card.feed.url : undefined;
+    const safeUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
     const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
     const canPin = !viewOnly && may(card).pin && !card.archived && !card.template;
+    const trackable = canTrackCardSignals(card);
     return (
       <div className="newsroom-card__actions">
-        <button
-          type="button"
-          className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
-          aria-pressed={vote === 1}
-          title="More like this"
-          onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
-        >
-          👍 More
-        </button>
-        <button
-          type="button"
-          className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
-          aria-pressed={vote === -1}
-          title="Less like this"
-          onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
-        >
-          👎 Less
-        </button>
+        {trackable && (
+          <>
+            <button
+              type="button"
+              className={`newsroom-act${vote === 1 ? ' is-on' : ''}`}
+              aria-pressed={vote === 1}
+              title="More like this"
+              onClick={() => void handleSignal(card, vote === 1 ? 'vote_clear' : 'vote_up')}
+            >
+              👍 More
+            </button>
+            <button
+              type="button"
+              className={`newsroom-act${vote === -1 ? ' is-on is-neg' : ''}`}
+              aria-pressed={vote === -1}
+              title="Less like this"
+              onClick={() => void handleSignal(card, vote === -1 ? 'vote_clear' : 'vote_down')}
+            >
+              👎 Less
+            </button>
+          </>
+        )}
         {canPin && (
           <button
             type="button"
@@ -1041,7 +1163,9 @@ export default function FeedNewsroom({
             href={safeUrl}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={() => void handleSignal(card, 'open')}
+            onClick={() => {
+              if (trackable) void handleSignal(card, 'open');
+            }}
           >
             Original ↗
           </a>
@@ -1049,10 +1173,6 @@ export default function FeedNewsroom({
       </div>
     );
   };
-
-  const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
-  const currentSpaceName = currentVault?.name;
-  const canManageCurrentFeedSpace = !!vaultId && isVaultAdmin(currentVault?.role);
 
   const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
     const { card, ai } = item;
@@ -1152,42 +1272,44 @@ export default function FeedNewsroom({
                 <span>Baseline chronological & quality score</span>
               )}
             </div>
-            <div className="newsroom-why__quick">
-              {ai?.labels[0] && (
-                <>
+            {canMutateTaste && (
+              <div className="newsroom-why__quick">
+                {ai?.labels[0] && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      onClick={() => void adjustWeight('labelWeights', ai.labels[0], 2, `Boosted #${ai.labels[0]}`)}
+                    >
+                      Boost #{ai.labels[0]}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      onClick={() => void adjustWeight('labelWeights', ai.labels[0], -2, `Dialed down #${ai.labels[0]}`)}
+                    >
+                      Less #{ai.labels[0]}
+                    </button>
+                  </>
+                )}
+                {author && (
                   <button
                     type="button"
                     className="btn btn--quiet"
-                    onClick={() => void adjustWeight('labelWeights', ai.labels[0], 2, `Boosted #${ai.labels[0]}`)}
+                    onClick={() => void adjustWeight('authorWeights', author, 2, `Boosted ${author}`)}
                   >
-                    Boost #{ai.labels[0]}
+                    Boost {author}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn--quiet"
-                    onClick={() => void adjustWeight('labelWeights', ai.labels[0], -2, `Dialed down #${ai.labels[0]}`)}
-                  >
-                    Less #{ai.labels[0]}
-                  </button>
-                </>
-              )}
-              {author && (
-                <button
-                  type="button"
-                  className="btn btn--quiet"
-                  onClick={() => void adjustWeight('authorWeights', author, 2, `Boosted ${author}`)}
-                >
-                  Boost {author}
-                </button>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {renderCardActions(item)}
         {isPttArticleCard(card) && <PttSeriesNav card={card} compact />}
         {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
-          <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+          <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
         )}
       </div>
     );
@@ -1198,7 +1320,7 @@ export default function FeedNewsroom({
   const hasPttFilter = !!selectedPttTag || pttMinPushFilter > 0;
   const showMutedStubs = mode === 'for-you' && !selectedLabel && !hasPttFilter && mutedCards.length > 0;
   const unenrichedBanner =
-    visibleUnenrichedCount > 0 && aiAvailable ? (
+    !viewOnly && visibleUnenrichedCount > 0 && cloudAiAllowed ? (
       <div className="newsroom-banner">
         <span>
           {visibleUnenrichedCount} {visibleUnenrichedCount === 1 ? 'post hasn’t' : 'posts haven’t'} been AI-labeled or grouped yet.
@@ -1209,27 +1331,46 @@ export default function FeedNewsroom({
       </div>
     ) : null;
 
+  const modeTabs = [
+    ['for-you', 'For You'],
+    ['briefing', 'Briefing & Trends'],
+    ['high-signal', 'High Signal'],
+    ['visual', 'Visual Wall'],
+    ['explore', 'Explore'],
+    ['stream', 'Latest'],
+  ] as const;
+
+  const handleModeTabKeyDown = (ev: KeyboardEvent<HTMLDivElement>) => {
+    const idx = modeTabs.findIndex(([id]) => id === mode);
+    let nextIdx = -1;
+    if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % modeTabs.length;
+    else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + modeTabs.length) % modeTabs.length;
+    else if (ev.key === 'Home') nextIdx = 0;
+    else if (ev.key === 'End') nextIdx = modeTabs.length - 1;
+    if (nextIdx >= 0) {
+      ev.preventDefault();
+      const next = modeTabs[nextIdx][0];
+      onModeChange(next);
+      modeTabRefs.current[next]?.focus();
+    }
+  };
+
   return (
     <div className="newsroom">
       <div className="newsroom-bar">
-        <div className="newsroom-modes" role="tablist" aria-label="Feed view mode">
-          {(
-            [
-              ['for-you', 'For You'],
-              ['briefing', 'Briefing & Trends'],
-              ['high-signal', 'High Signal'],
-              ['visual', 'Visual Wall'],
-              ['explore', 'Explore'],
-              ['stream', 'Latest'],
-            ] as const
-          ).map(([id, label]) => (
+        <div className="newsroom-modes" role="tablist" aria-label="Feed view mode" onKeyDown={handleModeTabKeyDown}>
+          {modeTabs.map(([id, label]) => (
             <button
               key={id}
+              ref={(el) => {
+                modeTabRefs.current[id] = el;
+              }}
               id={`newsroom-tab-${id}`}
               type="button"
               role="tab"
               aria-selected={mode === id}
               aria-controls="newsroom-panel"
+              tabIndex={mode === id ? 0 : -1}
               className={`newsroom-mode${mode === id ? ' is-active' : ''}`}
               onClick={() => onModeChange(id)}
             >
@@ -1239,12 +1380,12 @@ export default function FeedNewsroom({
         </div>
 
         <div className="newsroom-bar__right">
-          {aiAvailable && profile.autoDigest && (
+          {cloudAiAllowed && profile.autoDigest && (
             <span className="newsroom-auto-pill" title="New feed posts are automatically labeled and grouped in the background">
               Auto-digest on
             </span>
           )}
-          {aiAvailable && (
+          {!viewOnly && cloudAiAllowed && (
             <button
               type="button"
               className="btn btn--quiet newsroom-digest-btn"
@@ -1262,18 +1403,21 @@ export default function FeedNewsroom({
               </span>
             </button>
           )}
-          <button
-            type="button"
-            className={`btn btn--quiet${tasteOpen ? ' is-active' : ''}`}
-            aria-expanded={tasteOpen}
-            onClick={() => setTasteOpen((v) => !v)}
-          >
-            Tune Algo
-          </button>
+          {!viewOnly && (
+            <button
+              ref={tuneBtnRef}
+              type="button"
+              className={`btn btn--quiet${tasteOpen ? ' is-active' : ''}`}
+              aria-expanded={tasteOpen}
+              onClick={() => setTasteOpen((v) => !v)}
+            >
+              Tune Algo
+            </button>
+          )}
         </div>
       </div>
 
-      {tasteOpen && (
+      {!viewOnly && tasteOpen && (
         <section className="newsroom-taste" aria-label="Algorithm and taste preferences">
           <div className="newsroom-taste__head">
             <div>
@@ -1379,13 +1523,13 @@ export default function FeedNewsroom({
             )}
 
             <div className="newsroom-taste__actions">
-              <button type="submit" className="btn btn--primary" disabled={loading || savingTaste || savingCheckIn}>
+              <button type="submit" className="btn btn--primary" disabled={!canMutateTaste || savingTaste || savingCheckIn}>
                 {savingTaste ? 'Saving…' : 'Save algorithm preferences'}
               </button>
               <button
                 type="button"
                 className="btn btn--quiet"
-                disabled={loading || savingTaste || savingCheckIn}
+                disabled={!canMutateTaste || savingTaste || savingCheckIn}
                 onClick={() => void handleResetLearned()}
               >
                 Reset learned signals
@@ -1407,6 +1551,7 @@ export default function FeedNewsroom({
             items={knownSources}
             explicit={profile.sourceWeights ?? {}}
             learned={learnedSourceScores}
+            disabled={!canMutateTaste}
             onCycle={(key, label, nextVal) =>
               void adjustWeight(
                 'sourceWeights',
@@ -1421,6 +1566,7 @@ export default function FeedNewsroom({
             items={kindItems}
             explicit={profile.kindWeights}
             learned={profile.learnedKinds}
+            disabled={!canMutateTaste}
             onCycle={(key, label, nextVal) =>
               void adjustWeight(
                 'kindWeights',
@@ -1436,6 +1582,7 @@ export default function FeedNewsroom({
             explicit={profile.labelWeights}
             learned={profile.learnedLabels}
             prefix="#"
+            disabled={!canMutateTaste}
             onCycle={(_key, label, nextVal) =>
               void adjustWeight(
                 'labelWeights',
@@ -1451,6 +1598,7 @@ export default function FeedNewsroom({
             explicit={profile.authorWeights}
             learned={profile.learnedAuthors}
             prefix="@"
+            disabled={!canMutateTaste}
             onCycle={(key, _label, nextVal) =>
               void adjustWeight(
                 'authorWeights',
@@ -1469,12 +1617,20 @@ export default function FeedNewsroom({
         </div>
       ) : (
         <div id="newsroom-panel" className="newsroom-body" role="tabpanel" aria-labelledby={`newsroom-tab-${mode}`}>
-          {loadError && <p className="field-error">{loadError}</p>}
+          {loadError && (
+            <div className="newsroom-banner" role="alert">
+              <span className="field-error">{loadError}</span>
+              <button type="button" className="btn btn--quiet" onClick={() => void loadState()}>
+                Retry
+              </button>
+            </div>
+          )}
 
           {showLabelStrip && (
             <div className="newsroom-labels-strip" role="group" aria-label="Filter by AI topic label">
               <button
                 type="button"
+                aria-pressed={!selectedLabel}
                 className={`chip filter-chip${!selectedLabel ? ' is-set' : ''}`}
                 onClick={() => setSelectedLabel('')}
               >
@@ -1486,6 +1642,7 @@ export default function FeedNewsroom({
                   <button
                     key={t.key}
                     type="button"
+                    aria-pressed={active}
                     className={`chip filter-chip newsroom-trend-chip newsroom-trend-chip--${t.status}${active ? ' is-set' : ''}`}
                     onClick={() => setSelectedLabel(active ? '' : t.label)}
                   >
@@ -1584,6 +1741,7 @@ export default function FeedNewsroom({
                     <button
                       key={w.key}
                       type="button"
+                      aria-pressed={briefingWindow === w.key}
                       className={`chip filter-chip${briefingWindow === w.key ? ' is-set' : ''}`}
                       onClick={() => setBriefingWindow(w.key)}
                     >
@@ -1598,14 +1756,16 @@ export default function FeedNewsroom({
                 </div>
                 <div className="newsroom-bar__right">
                   {!vaultId && filtered && <span className="prose-note">Across all unencrypted feeds</span>}
-                  <button
-                    type="button"
-                    className="btn btn--quiet"
-                    disabled={briefingLoading || !aiAvailable || !hasCards}
-                    onClick={() => void loadBriefing({ force: true })}
-                  >
-                    {briefingLoading ? 'Summarizing…' : 'Refresh summary'}
-                  </button>
+                  {!viewOnly && (
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      disabled={briefingLoading || !cloudAiAllowed || !hasCards || !!loadError}
+                      onClick={() => void loadBriefing({ force: true })}
+                    >
+                      {briefingLoading ? 'Summarizing…' : 'Refresh summary'}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1654,7 +1814,7 @@ export default function FeedNewsroom({
                             )}
                           </div>
                           {openComments && isPttArticleCard(card) && (
-                            <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+                            <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
                           )}
                         </article>
                       );
@@ -1676,6 +1836,7 @@ export default function FeedNewsroom({
                         <button
                           key={t.key}
                           type="button"
+                          aria-pressed={active}
                           className={`newsroom-radar__card newsroom-radar__card--${t.status}${active ? ' is-active' : ''}`}
                           onClick={() => setSelectedLabel(active ? '' : t.label)}
                         >
@@ -1700,10 +1861,16 @@ export default function FeedNewsroom({
                   <p className="prose-note">
                     AI trend briefings require Cloudflare Workers AI, which isn’t configured on this server. You can still browse and rank posts in For You or Latest view.
                   </p>
+                ) : !cloudAiAllowed ? (
+                  <p className="prose-note">
+                    Cloud AI is turned off for this space. Enable cloud AI in space settings to generate briefings and Q&amp;A.
+                  </p>
                 ) : briefingLoading ? (
                   <p className="prose-note">Synthesizing your personalized briefing with Gemma 4…</p>
                 ) : briefingError ? (
-                  <p className="field-error">{briefingError}</p>
+                  <p className="field-error" role="alert">
+                    {briefingError}
+                  </p>
                 ) : briefing ? (
                   <>
                     <div className="newsroom-briefing__head">
@@ -1765,6 +1932,8 @@ export default function FeedNewsroom({
                       </div>
                     )}
                   </>
+                ) : viewOnly ? (
+                  <p className="prose-note">Read-only mode — AI briefing generation is paused.</p>
                 ) : (
                   <p className="prose-note">No posts to summarize in this window yet.</p>
                 )}
@@ -1773,6 +1942,10 @@ export default function FeedNewsroom({
               <section className="newsroom-ask" aria-label="Ask My Feed">
                 {!aiAvailable ? (
                   <p className="prose-note">Ask My Feed Q&A becomes available once Cloudflare Workers AI is configured.</p>
+                ) : !cloudAiAllowed ? (
+                  <p className="prose-note">Ask My Feed Q&A is paused because cloud AI is disabled for this space.</p>
+                ) : viewOnly ? (
+                  <p className="prose-note">Read-only mode — Ask My Feed Q&amp;A is disabled.</p>
                 ) : (
                   <>
                     <form className="newsroom-ask__form" onSubmit={(e) => void handleAsk(e)}>
@@ -1797,7 +1970,11 @@ export default function FeedNewsroom({
                         {askLoading ? 'Thinking…' : 'Ask'}
                       </button>
                     </form>
-                    {askError && <p className="field-error">{askError}</p>}
+                    {askError && (
+                      <p className="field-error" role="alert">
+                        {askError}
+                      </p>
+                    )}
                     {askResult && (
                       <div className="newsroom-ask__answer">
                         <p>{askResult.answer}</p>
@@ -1906,7 +2083,7 @@ export default function FeedNewsroom({
                           )}
                           {renderCardActions(item)}
                           {isPttArticleCard(card) && expandedPttComments.has(card.id) && (
-                            <PttComments card={card} compact aiAvailable={aiAvailable} onUsage={setUsage} />
+                            <PttComments card={card} compact aiAvailable={cloudAiAllowed} onUsage={setUsage} />
                           )}
                         </div>
                       </article>
@@ -1939,7 +2116,7 @@ export default function FeedNewsroom({
                 </section>
               )}
 
-              {mode === 'for-you' && checkInSuggestions.length > 0 && (
+              {!viewOnly && mode === 'for-you' && checkInSuggestions.length > 0 && (
                 <section className="newsroom-checkin" aria-label="Taste check-in suggestions">
                   <div className="newsroom-checkin__head">
                     <div>
@@ -1952,7 +2129,7 @@ export default function FeedNewsroom({
                       <button
                         type="button"
                         className="btn btn--primary"
-                        disabled={savingCheckIn}
+                        disabled={!canMutateTaste || savingCheckIn}
                         onClick={() => void handleApplyCheckIn(checkInSuggestions, true)}
                       >
                         Apply all
@@ -1960,7 +2137,7 @@ export default function FeedNewsroom({
                       <button
                         type="button"
                         className="btn btn--quiet"
-                        disabled={savingCheckIn}
+                        disabled={!canMutateTaste || savingCheckIn}
                         onClick={() => void handleDismissCheckIn()}
                       >
                         Not now
@@ -1973,7 +2150,7 @@ export default function FeedNewsroom({
                         key={`${s.bucket}:${s.key}`}
                         type="button"
                         className={`newsroom-checkin__chip${s.suggestedWeight > 0 ? ' is-boost' : ' is-less'}`}
-                        disabled={savingCheckIn}
+                        disabled={!canMutateTaste || savingCheckIn}
                         title={s.reason}
                         onClick={() => void handleApplyCheckIn([s], checkInSuggestions.length === 1)}
                       >
@@ -2008,7 +2185,8 @@ export default function FeedNewsroom({
                       <button
                         type="button"
                         className="btn btn--primary"
-                        disabled={followingBoard === visibleDiscoveries[0].board}
+                        disabled={!followTargetVault || followingBoard === visibleDiscoveries[0].board}
+                        title={!followTargetVault ? 'Create or open an unencrypted PTT Space to follow this board.' : undefined}
                         onClick={() => void handleFollowDiscovery(visibleDiscoveries[0])}
                       >
                         {followingBoard === visibleDiscoveries[0].board
@@ -2032,14 +2210,24 @@ export default function FeedNewsroom({
                   </div>
                   {visibleDiscoveries[0].samplePosts.length > 0 && (
                     <ul className="newsroom-discover__samples">
-                      {visibleDiscoveries[0].samplePosts.map((sp) => (
-                        <li key={sp.url}>
-                          <a href={sp.url} target="_blank" rel="noopener noreferrer">
-                            {sp.pushLabel && <span className="newsroom-discover__heat">{sp.pushLabel}</span>}
-                            <span>{sp.title}</span>
-                          </a>
-                        </li>
-                      ))}
+                      {visibleDiscoveries[0].samplePosts.map((sp) => {
+                        const safeSampleUrl = safeHttpHref(sp.url);
+                        return (
+                          <li key={sp.url}>
+                            {safeSampleUrl ? (
+                              <a href={safeSampleUrl} target="_blank" rel="noopener noreferrer">
+                                {sp.pushLabel && <span className="newsroom-discover__heat">{sp.pushLabel}</span>}
+                                <span>{sp.title}</span>
+                              </a>
+                            ) : (
+                              <span>
+                                {sp.pushLabel && <span className="newsroom-discover__heat">{sp.pushLabel}</span>}
+                                <span>{sp.title}</span>
+                              </span>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   )}
                 </section>
@@ -2097,7 +2285,7 @@ export default function FeedNewsroom({
                     return (
                       <article
                         key={cluster.id}
-                        data-feed-card-id={cluster.primary.card.id}
+                        data-feed-card-id={canTrackCardSignals(cluster.primary.card) ? cluster.primary.card.id : undefined}
                         className={`newsroom-card${cluster.exploratory ? ' newsroom-card--explore' : ''}`}
                       >
                         {(cluster.related.length > 0 || cluster.exploratory) && (

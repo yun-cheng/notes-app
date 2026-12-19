@@ -34,6 +34,12 @@ async function resolveDemoVaults(page: Page): Promise<DemoVaults> {
 }
 
 async function visitRoute(page: Page, path: string) {
+  // Wait for any overlay sheet/menu BackStack `history.back()` unwind before starting a full navigation.
+  await page
+    .waitForFunction(() => !(window.history.state as { usr?: { overlay?: unknown } } | null)?.usr?.overlay, null, {
+      timeout: 2_000,
+    })
+    .catch(() => {});
   await page.goto(path);
   await expect(page.locator('.boot')).toHaveCount(0);
   await expect(page.locator('.page__head h1').first()).toBeVisible({ timeout: 15_000 });

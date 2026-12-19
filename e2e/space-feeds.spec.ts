@@ -1296,6 +1296,11 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
   try {
     // 1. Verify Chrome Extension Dcard DOM extractor on both forum list page (skipping ads) and real-world SPA modal article page
     //    (bare 原PO text without data-host, aria-label="心情" with numeric textContent, comment quoting B5, nested divs).
+    //    Stub the Dcard CDN image with a 600x400 SVG so Playwright never makes a live network request under watchPageErrors.
+    const COVER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#006aa6"/></svg>';
+    await page.route('https://megapx-assets.dcard.tw/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVER_SVG });
+    });
     await page.setContent(`
       <main>
         <article data-key="post-256789001">

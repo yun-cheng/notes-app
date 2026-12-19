@@ -55,6 +55,8 @@ export interface CallEngineHooks {
   refreshIceServers?: () => Promise<IceServerEntry[]>;
   /** Optional hook notified when a browser network switch triggers ICE handoff (e.g. to cycle SSE immediately). */
   onNetworkHandoff?: () => void;
+  /** Optional hook notified when local media flags change asynchronously (e.g. browser "Stop sharing" or unplugged mic/camera). */
+  onMediaStateChange?: (state: { muted: boolean; video: boolean; screen: boolean }) => void;
 }
 
 interface PeerSlot {
@@ -63,12 +65,15 @@ interface PeerSlot {
   polite: boolean;
   makingOffer: boolean;
   ignoreOffer: boolean;
+  isSettingRemoteAnswerPending: boolean;
+  signalChain: Promise<void>;
   pendingIce: RTCIceCandidateInit[];
   remoteStream: MediaStream;
   audioSender: RTCRtpSender | null;
   videoSender: RTCRtpSender | null;
   captionChannel: RTCDataChannel | null;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  politeRecoveryTimer: ReturnType<typeof setTimeout> | null;
   prevLost: number;
   prevRecv: number;
 }
@@ -148,6 +153,10 @@ export class CallEngine {
   private handoffTimer: ReturnType<typeof setTimeout> | null = null;
   private lastIceRestartAt = 0;
   private handoffActive = false;
+  private micOpGen = 0;
+  private videoOpGen = 0;
+  private screenOpGen = 0;
+  private screenRequestInFlight = false;
   private speakingPeers = new Set<string>();
   private speakUntilMs = new Map<string, number>();
   private localAudioLevel = 0;
@@ -321,15 +330,59 @@ export class CallEngine {
 
     this.micTrack = stream?.getAudioTracks()[0] ?? null;
     this.cameraTrack = stream?.getVideoTracks()[0] ?? null;
+    if (this.micTrack) this.bindMicTrackEnded(this.micTrack);
+    if (this.cameraTrack) this.bindCameraTrackEnded(this.cameraTrack);
     this.muted = !this.micTrack || Boolean(opts.startMuted);
     if (this.micTrack) this.micTrack.enabled = !this.muted;
     this.video = !!this.cameraTrack;
     this.rebuildLocalStream();
     await this.refreshDevices();
+    if (this.destroyed) return { muted: true, video: false };
+    // If any peer connected while getUserMedia was still awaiting (e.g. fast guest join/admission),
+    // attach the newly acquired mic/camera tracks so outbound media is never stuck recvonly.
+    if (this.peers.size > 0) {
+      if (this.micTrack) await this.replaceAudioTrack(this.micTrack);
+      if (this.cameraTrack && !this.screenTrack) await this.replaceVideoTrack(this.cameraTrack);
+      if (this.destroyed) return { muted: true, video: false };
+    }
     this.startSpeakingMonitor();
     this.startQualityMonitor();
     this.emit();
     return { muted: this.muted, video: this.video };
+  }
+
+  private bindMicTrackEnded(track: MediaStreamTrack): void {
+    track.onended = () => {
+      if (this.destroyed || this.micTrack !== track) return;
+      this.micTrack = null;
+      this.muted = true;
+      this.localAudioLevel = 0;
+      this.speakUntilMs.delete('local');
+      this.speakingPeers.delete('local');
+      this.notice = 'Microphone disconnected.';
+      this.rebuildLocalStream();
+      void this.replaceAudioTrack(this.screenAudioTrack && this.screenAudioTrack.readyState === 'live' ? this.screenAudioTrack : null);
+      this.emit();
+      this.notifyMediaStateChange();
+    };
+  }
+
+  private bindCameraTrackEnded(track: MediaStreamTrack): void {
+    track.onended = () => {
+      if (this.destroyed || this.cameraTrack !== track) return;
+      this.cameraTrack = null;
+      this.video = false;
+      this.rebuildLocalStream();
+      if (!this.screenTrack) void this.replaceVideoTrack(null);
+      this.emit();
+      this.notifyMediaStateChange();
+    };
+  }
+
+  private notifyMediaStateChange(): void {
+    if (!this.destroyed) {
+      this.hooks.onMediaStateChange?.({ muted: this.muted, video: this.video, screen: this.screen });
+    }
   }
 
   private rebuildLocalStream(): void {
@@ -391,12 +444,15 @@ export class CallEngine {
       polite: this.myPeerId < remotePeerId,
       makingOffer: false,
       ignoreOffer: false,
+      isSettingRemoteAnswerPending: false,
+      signalChain: Promise.resolve(),
       pendingIce: [],
       remoteStream,
       audioSender: null,
       videoSender: null,
       captionChannel: null,
       disconnectTimer: null,
+      politeRecoveryTimer: null,
       prevLost: 0,
       prevRecv: 0,
     };
@@ -452,21 +508,48 @@ export class CallEngine {
     };
 
     pc.onnegotiationneeded = async () => {
-      if (this.destroyed) return;
+      if (this.destroyed || slot.makingOffer) return;
       // Only the impolite peer initiates the very first offer so both peers don't collide on startup;
       // subsequent renegotiations (camera on, screen share) can be triggered by either side safely.
       if (slot.polite && !pc.currentLocalDescription && !pc.currentRemoteDescription) return;
-      try {
-        slot.makingOffer = true;
-        await pc.setLocalDescription();
-      } catch (err) {
-        console.error('Negotiation failed', err);
-        return;
-      } finally {
-        slot.makingOffer = false;
+      if (pc.signalingState !== 'stable') return;
+      await this.renegotiate(slot);
+    };
+
+    // If a polite peer (e.g. guest joining/admitted) missed the impolite peer's initial offer while initializing,
+    // initiate a recovery offer after 2.5s so the connection never deadlocks in 'new'.
+    if (slot.polite) {
+      slot.politeRecoveryTimer = setTimeout(() => {
+        slot.politeRecoveryTimer = null;
+        if (
+          !this.destroyed &&
+          this.peers.get(remotePeerId) === slot &&
+          !pc.currentLocalDescription &&
+          !pc.currentRemoteDescription &&
+          pc.signalingState === 'stable'
+        ) {
+          void this.renegotiate(slot);
+        }
+      }, 2500);
+    }
+
+    const maybeClearHandoff = () => {
+      const anyDown = [...this.peers.values()].some(
+        (p) => p.pc.connectionState === 'disconnected' || p.pc.connectionState === 'failed',
+      );
+      if (!anyDown) {
+        this.handoffActive = false;
+        if (this.notice?.startsWith('Network changed') || this.notice?.startsWith('Network restored') || this.notice?.startsWith('Reconnecting')) {
+          this.notice = null;
+        }
       }
-      if (pc.localDescription) {
-        await this.sendSignal(remotePeerId, 'offer', pc.localDescription.toJSON()).catch(() => undefined);
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (this.destroyed) return;
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        maybeClearHandoff();
+        this.emit();
       }
     };
 
@@ -477,24 +560,16 @@ export class CallEngine {
         slot.disconnectTimer = null;
       }
       if (pc.connectionState === 'connected') {
-        const anyDown = [...this.peers.values()].some(
-          (p) => p.pc.connectionState === 'disconnected' || p.pc.connectionState === 'failed',
-        );
-        if (!anyDown) {
-          this.handoffActive = false;
-          if (this.notice?.startsWith('Network changed') || this.notice?.startsWith('Reconnecting')) {
-            this.notice = null;
-          }
-        }
+        maybeClearHandoff();
       } else if (pc.connectionState === 'failed') {
-        void this.restartPeerIce(slot);
+        void this.recoverPeerConnection(slot);
       } else if (pc.connectionState === 'disconnected') {
         // Impolite peer recovers slightly sooner (2.5s); polite peer also recovers (3.2s) in case impolite lost network.
         const graceMs = slot.polite ? 3200 : 2500;
         slot.disconnectTimer = setTimeout(() => {
           slot.disconnectTimer = null;
           if (!this.destroyed && this.peers.get(remotePeerId) === slot && slot.pc.connectionState === 'disconnected') {
-            void this.restartPeerIce(slot);
+            void this.recoverPeerConnection(slot);
           }
         }, graceMs);
       }
@@ -517,6 +592,10 @@ export class CallEngine {
       clearTimeout(slot.disconnectTimer);
       slot.disconnectTimer = null;
     }
+    if (slot.politeRecoveryTimer) {
+      clearTimeout(slot.politeRecoveryTimer);
+      slot.politeRecoveryTimer = null;
+    }
     this.peers.delete(remotePeerId);
     this.detachAnalyser(remotePeerId);
     this.speakingPeers.delete(remotePeerId);
@@ -532,48 +611,83 @@ export class CallEngine {
       slot.pc.ontrack = null;
       slot.pc.ondatachannel = null;
       slot.pc.onnegotiationneeded = null;
+      slot.pc.oniceconnectionstatechange = null;
       slot.pc.onconnectionstatechange = null;
+      slot.pc.onsignalingstatechange = null;
       slot.pc.close();
     } catch {
       // Ignore close errors.
     }
+    const anyDown = [...this.peers.values()].some(
+      (p) => p.pc.connectionState === 'disconnected' || p.pc.connectionState === 'failed',
+    );
+    if (!anyDown) {
+      this.handoffActive = false;
+      if (this.notice?.startsWith('Network changed') || this.notice?.startsWith('Network restored') || this.notice?.startsWith('Reconnecting')) {
+        this.notice = null;
+      }
+    }
   }
 
-  async handleSignal(sig: CallSignalEvent): Promise<void> {
-    if (this.destroyed || sig.fromPeer === this.myPeerId) return;
+  handleSignal(sig: CallSignalEvent): Promise<void> {
+    if (this.destroyed || sig.fromPeer === this.myPeerId) return Promise.resolve();
     if (sig.kind === 'bye') {
       this.removePeer(sig.fromPeer);
       void this.updateSafetyEmojis();
       this.emit();
-      return;
+      return Promise.resolve();
     }
 
     let slot = this.peers.get(sig.fromPeer);
     if (!slot) slot = this.createPeer(sig.fromPeer);
+    const activeSlot = slot;
+    // Serialize all SDP/ICE operations per peer so ICE-restart candidates wait for setRemoteDescription.
+    const next = activeSlot.signalChain
+      .then(() => this.processSignal(activeSlot, sig))
+      .catch(() => undefined);
+    activeSlot.signalChain = next;
+    return next;
+  }
+
+  private async processSignal(slot: PeerSlot, sig: CallSignalEvent): Promise<void> {
+    if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
     const { pc } = slot;
+    if (pc.signalingState === 'closed') return;
 
     try {
       if (sig.kind === 'offer' || sig.kind === 'answer') {
+        if (slot.politeRecoveryTimer) {
+          clearTimeout(slot.politeRecoveryTimer);
+          slot.politeRecoveryTimer = null;
+        }
         const desc = sig.payload as RTCSessionDescriptionInit;
-        const readyForOffer = !slot.makingOffer && (pc.signalingState === 'stable' || slot.ignoreOffer);
+        const readyForOffer = !slot.makingOffer && (pc.signalingState === 'stable' || slot.isSettingRemoteAnswerPending);
         const offerCollision = desc.type === 'offer' && !readyForOffer;
         slot.ignoreOffer = !slot.polite && offerCollision;
         if (slot.ignoreOffer) return;
 
-        await pc.setRemoteDescription(desc);
+        slot.isSettingRemoteAnswerPending = desc.type === 'answer';
+        try {
+          await pc.setRemoteDescription(desc);
+        } finally {
+          slot.isSettingRemoteAnswerPending = false;
+        }
+        if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
         if (desc.type === 'offer') {
           await pc.setLocalDescription();
-          if (pc.localDescription) {
+          if (pc.localDescription && !this.destroyed) {
             await this.sendSignal(sig.fromPeer, 'answer', pc.localDescription.toJSON());
           }
         }
         // Flush any ICE candidates that arrived before remoteDescription was applied.
         for (const cand of slot.pendingIce.splice(0)) {
+          if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
           await pc.addIceCandidate(cand).catch(() => undefined);
         }
         void this.updateSafetyEmojis();
         this.emit();
       } else if (sig.kind === 'ice') {
+        if (slot.ignoreOffer) return;
         const cand = sig.payload as RTCIceCandidateInit;
         if (!pc.remoteDescription) {
           slot.pendingIce.push(cand);
@@ -610,24 +724,34 @@ export class CallEngine {
   }
 
   async setMuted(next: boolean): Promise<boolean> {
+    if (this.destroyed) return true;
+    const opGen = ++this.micOpGen;
     if (!this.micTrack && !next && navigator.mediaDevices?.getUserMedia) {
       try {
         const s = await navigator.mediaDevices.getUserMedia({ audio: this.selectedAudioIn ? { deviceId: { exact: this.selectedAudioIn } } : true, video: false });
+        if (this.destroyed || opGen !== this.micOpGen) {
+          s.getTracks().forEach((t) => t.stop());
+          return this.muted;
+        }
         this.micTrack = s.getAudioTracks()[0] ?? null;
         if (this.micTrack) {
+          this.bindMicTrackEnded(this.micTrack);
           this.rebuildLocalStream();
           if (this.screenAudioTrack && this.screenAudioTrack.readyState === 'live') {
             await this.attachScreenAudio(this.screenAudioTrack);
           } else {
             await this.replaceAudioTrack(this.micTrack);
           }
+          if (this.destroyed || opGen !== this.micOpGen) return this.muted;
         }
       } catch {
+        if (this.destroyed) return true;
         this.notice = 'Could not access microphone.';
         this.emit();
         return true;
       }
     }
+    if (this.destroyed) return true;
     if (this.micTrack) {
       this.micTrack.enabled = !next;
       this.muted = next;
@@ -645,6 +769,8 @@ export class CallEngine {
   }
 
   async setVideo(next: boolean): Promise<boolean> {
+    if (this.destroyed) return false;
+    const opGen = ++this.videoOpGen;
     if (next) {
       if (this.cameraTrack && this.cameraTrack.readyState === 'live') {
         this.cameraTrack.enabled = true;
@@ -658,18 +784,26 @@ export class CallEngine {
               : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
             audio: false,
           });
+          if (this.destroyed || opGen !== this.videoOpGen) {
+            s.getTracks().forEach((t) => t.stop());
+            return this.video;
+          }
           this.cameraTrack = s.getVideoTracks()[0] ?? null;
+          if (this.cameraTrack) this.bindCameraTrackEnded(this.cameraTrack);
           this.video = !!this.cameraTrack;
           this.rebuildLocalStream();
           if (this.cameraTrack && !this.screenTrack) await this.replaceVideoTrack(this.cameraTrack);
+          if (this.destroyed || opGen !== this.videoOpGen) return this.video;
           await this.refreshDevices();
         } catch {
+          if (this.destroyed) return false;
           this.notice = 'Could not access camera.';
           this.video = false;
         }
       }
     } else {
       if (this.cameraTrack) {
+        this.cameraTrack.onended = null;
         this.cameraTrack.stop();
         this.cameraTrack = null;
       }
@@ -677,22 +811,38 @@ export class CallEngine {
       this.rebuildLocalStream();
       if (!this.screenTrack) await this.replaceVideoTrack(null);
     }
+    if (this.destroyed) return false;
     this.emit();
     return this.video;
   }
 
   async toggleScreenShare(): Promise<boolean> {
+    if (this.destroyed) return false;
     if (this.screenTrack) {
-      this.stopScreenShare();
+      this.screenOpGen += 1;
+      this.stopScreenShare(false);
       return false;
     }
+    if (this.screenRequestInFlight) return this.screen;
     if (!navigator.mediaDevices?.getDisplayMedia) {
       this.notice = 'Screen sharing is not supported in this browser.';
       this.emit();
       return false;
     }
+    const opGen = ++this.screenOpGen;
+    this.screenRequestInFlight = true;
     try {
       const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+      if (this.destroyed || opGen !== this.screenOpGen) {
+        for (const t of display.getTracks()) {
+          try {
+            t.stop();
+          } catch {
+            // Ignore.
+          }
+        }
+        return false;
+      }
       const track = display.getVideoTracks()[0];
       if (!track) {
         for (const t of display.getTracks()) {
@@ -710,22 +860,29 @@ export class CallEngine {
       if (tabAudio) {
         this.screenAudioTrack = tabAudio;
         tabAudio.onended = () => {
-          if (this.screenAudioTrack === tabAudio) {
+          if (!this.destroyed && this.screenAudioTrack === tabAudio) {
             this.teardownScreenAudioMix(true);
             void this.replaceAudioTrack(this.micTrack && this.micTrack.readyState === 'live' ? this.micTrack : null);
           }
         };
         await this.attachScreenAudio(tabAudio);
+        if (this.destroyed || opGen !== this.screenOpGen) {
+          this.stopScreenShare(false);
+          return false;
+        }
       }
       track.onended = () => {
-        if (this.screenTrack === track) this.stopScreenShare();
+        if (!this.destroyed && this.screenTrack === track) this.stopScreenShare(true);
       };
       this.rebuildLocalStream();
       await this.replaceVideoTrack(track);
+      if (this.destroyed) return false;
       this.emit();
       return true;
     } catch {
       return false;
+    } finally {
+      this.screenRequestInFlight = false;
     }
   }
 
@@ -800,11 +957,12 @@ export class CallEngine {
     }
   }
 
-  private stopScreenShare(): void {
+  private stopScreenShare(fromExternalEnd = false): void {
     if (!this.screenTrack) return;
     const t = this.screenTrack;
     this.screenTrack = null;
     this.screen = false;
+    t.onended = null;
     try {
       t.stop();
     } catch {
@@ -817,6 +975,7 @@ export class CallEngine {
     this.rebuildLocalStream();
     void this.replaceVideoTrack(this.cameraTrack && this.cameraTrack.readyState === 'live' ? this.cameraTrack : null);
     this.emit();
+    if (fromExternalEnd) this.notifyMediaStateChange();
   }
 
   async switchCamera(): Promise<void> {
@@ -829,65 +988,93 @@ export class CallEngine {
   }
 
   async selectDevice(kind: 'audioinput' | 'videoinput' | 'audiooutput', deviceId: string): Promise<void> {
+    if (this.destroyed) return;
     if (kind === 'audiooutput') {
       this.selectedAudioOut = deviceId;
       this.emit();
       return;
     }
-    if (kind === 'audioinput' && navigator.mediaDevices?.getUserMedia) {
+    if (kind === 'audioinput') {
+      this.selectedAudioIn = deviceId;
+      if (!navigator.mediaDevices?.getUserMedia || !this.micTrack) {
+        this.emit();
+        return;
+      }
+      const opGen = ++this.micOpGen;
       try {
         const s = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
+        if (this.destroyed || opGen !== this.micOpGen) {
+          s.getTracks().forEach((t) => t.stop());
+          return;
+        }
         const track = s.getAudioTracks()[0];
         if (!track) return;
+        if (this.micTrack) this.micTrack.onended = null;
         this.micTrack?.stop();
         track.enabled = !this.muted;
         this.micTrack = track;
-        this.selectedAudioIn = deviceId;
+        this.bindMicTrackEnded(track);
         this.rebuildLocalStream();
         if (this.screenAudioTrack && this.screenAudioTrack.readyState === 'live') {
           await this.attachScreenAudio(this.screenAudioTrack);
         } else {
           await this.replaceAudioTrack(track);
         }
-        this.emit();
+        if (!this.destroyed) this.emit();
       } catch {
-        this.notice = 'Could not switch microphone.';
-        this.emit();
+        if (!this.destroyed) {
+          this.notice = 'Could not switch microphone.';
+          this.emit();
+        }
       }
       return;
     }
-    if (kind === 'videoinput' && navigator.mediaDevices?.getUserMedia) {
+    if (kind === 'videoinput') {
+      this.selectedVideoIn = deviceId;
+      // Do not unexpectedly activate the webcam when picking a camera device while video is currently off.
+      if (!this.video || !navigator.mediaDevices?.getUserMedia) {
+        this.emit();
+        return;
+      }
+      const opGen = ++this.videoOpGen;
       try {
         const s = await navigator.mediaDevices.getUserMedia({
           video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         });
+        if (this.destroyed || opGen !== this.videoOpGen || !this.video) {
+          s.getTracks().forEach((t) => t.stop());
+          return;
+        }
         const track = s.getVideoTracks()[0];
         if (!track) return;
+        if (this.cameraTrack) this.cameraTrack.onended = null;
         this.cameraTrack?.stop();
         this.cameraTrack = track;
-        this.selectedVideoIn = deviceId;
-        this.video = true;
+        this.bindCameraTrackEnded(track);
         this.rebuildLocalStream();
         if (!this.screenTrack) await this.replaceVideoTrack(track);
-        this.emit();
+        if (!this.destroyed) this.emit();
       } catch {
-        this.notice = 'Could not switch camera.';
-        this.emit();
+        if (!this.destroyed) {
+          this.notice = 'Could not switch camera.';
+          this.emit();
+        }
       }
     }
   }
 
   private async replaceAudioTrack(track: MediaStreamTrack | null): Promise<void> {
     for (const slot of this.peers.values()) {
+      if (this.destroyed) return;
       if (slot.audioSender) {
         await slot.audioSender.replaceTrack(track).catch(() => undefined);
       } else if (track) {
         const transceiver = slot.pc.getTransceivers().find((t) => t.receiver.track.kind === 'audio');
         if (transceiver) {
-          transceiver.direction = 'sendrecv';
           slot.audioSender = transceiver.sender;
           await transceiver.sender.replaceTrack(track).catch(() => undefined);
+          transceiver.direction = 'sendrecv';
         } else {
           slot.audioSender = slot.pc.addTrack(track, this.localStream ?? new MediaStream([track]));
         }
@@ -898,14 +1085,15 @@ export class CallEngine {
 
   private async replaceVideoTrack(track: MediaStreamTrack | null): Promise<void> {
     for (const slot of this.peers.values()) {
+      if (this.destroyed) return;
       if (slot.videoSender) {
         await slot.videoSender.replaceTrack(track).catch(() => undefined);
       } else if (track) {
         const transceiver = slot.pc.getTransceivers().find((t) => t.receiver.track.kind === 'video');
         if (transceiver) {
-          transceiver.direction = 'sendrecv';
           slot.videoSender = transceiver.sender;
           await transceiver.sender.replaceTrack(track).catch(() => undefined);
+          transceiver.direction = 'sendrecv';
         } else {
           slot.videoSender = slot.pc.addTrack(track, this.localStream ?? new MediaStream([track]));
         }
@@ -915,12 +1103,13 @@ export class CallEngine {
   }
 
   private async renegotiate(slot: PeerSlot): Promise<void> {
-    if (this.destroyed || slot.pc.signalingState !== 'stable') return;
+    if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
+    if (slot.makingOffer || slot.pc.signalingState !== 'stable') return;
     try {
       slot.makingOffer = true;
       await slot.pc.setLocalDescription();
-      if (slot.pc.localDescription) {
-        await this.sendSignal(slot.peerId, 'offer', slot.pc.localDescription.toJSON());
+      if (!this.destroyed && slot.pc.localDescription) {
+        await this.sendSignal(slot.peerId, 'offer', slot.pc.localDescription.toJSON()).catch(() => undefined);
       }
     } catch {
       // Perfect negotiation will recover on next signal if a glare occurs.
@@ -1031,26 +1220,49 @@ export class CallEngine {
     }, 650);
   }
 
+  private async recoverPeerConnection(slot: PeerSlot): Promise<void> {
+    if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
+    const now = Date.now();
+    // Refresh TURN credentials & SSE socket on silent drops (Safari/Firefox/VPN) at most once per 4s.
+    if (now - this.lastIceRestartAt >= 4000) {
+      this.lastIceRestartAt = now;
+      this.hooks.onNetworkHandoff?.();
+      if (this.hooks.refreshIceServers) {
+        const fresh = await this.hooks.refreshIceServers().catch(() => null);
+        if (!this.destroyed && fresh && fresh.length > 0) {
+          this.iceServers = fresh;
+          try {
+            slot.pc.setConfiguration({ iceServers: fresh });
+          } catch {
+            // Proceed with current ICE servers if setConfiguration is rejected mid-negotiation.
+          }
+        }
+      }
+    }
+    await this.restartPeerIce(slot);
+  }
+
   private async restartPeerIce(slot: PeerSlot): Promise<void> {
     if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
     const { pc } = slot;
     if (pc.connectionState === 'closed' || pc.signalingState === 'closed') return;
     try {
-      if (typeof pc.restartIce === 'function') pc.restartIce();
-      // Explicitly send an iceRestart offer when stable so both polite and impolite peers recover immediately
-      // even in browsers that defer onnegotiationneeded.
+      // Send a single explicit iceRestart offer when stable (avoid calling pc.restartIce() simultaneously,
+      // which queues a competing onnegotiationneeded offer and causes self-glare).
       if (pc.signalingState === 'stable' && !slot.makingOffer) {
         slot.makingOffer = true;
         try {
           const offer = await pc.createOffer({ iceRestart: true });
-          if (this.destroyed || pc.signalingState !== 'stable') return;
+          if (this.destroyed || this.peers.get(slot.peerId) !== slot || pc.signalingState !== 'stable') return;
           await pc.setLocalDescription(offer);
-          if (pc.localDescription) {
+          if (!this.destroyed && pc.localDescription) {
             await this.sendSignal(slot.peerId, 'offer', pc.localDescription.toJSON()).catch(() => undefined);
           }
         } finally {
           slot.makingOffer = false;
         }
+      } else if (typeof pc.restartIce === 'function') {
+        pc.restartIce();
       }
     } catch {
       // Perfect negotiation will recover if glare occurred concurrently.
@@ -1087,6 +1299,16 @@ export class CallEngine {
     }
     if (this.destroyed) return;
     await Promise.all([...this.peers.values()].map((slot) => this.restartPeerIce(slot)));
+    if (this.destroyed) return;
+    // If all peers stayed 'connected' across an in-place ICE restart, clear the handoff banner instead of leaving it stuck.
+    const anyDown = [...this.peers.values()].some(
+      (p) => p.pc.connectionState !== 'connected',
+    );
+    if (!anyDown) {
+      this.handoffActive = false;
+      if (this.notice === reason) this.notice = null;
+      this.emit();
+    }
   }
 
   private async pollQuality(): Promise<void> {

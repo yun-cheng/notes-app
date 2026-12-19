@@ -138,7 +138,7 @@ function RemoteAudio({
     };
   }, [stream]);
 
-  return <audio ref={ref} autoPlay playsInline />;
+  return <audio ref={ref} autoPlay playsInline muted={deafened || needsBoost} />;
 }
 
 function AvatarCircle({ name, picture, size = 72 }: { name: string; picture?: string; size?: number }) {
@@ -619,12 +619,17 @@ export default function CallOverlay() {
   if (greenRoom && !currentCall) {
     const rawGreenRoomName = greenRoom.mode === 'start' ? greenRoom.vaultName : greenRoom.call.vaultName;
     const greenRoomVaultName = callVault ? (resolveLockedDisplay(callVault, callVaultLocked).name || callVault.name) : rawGreenRoomName;
+    const safeRoomName = callVaultLocked
+      ? 'Voice Room'
+      : greenRoom.mode === 'start'
+        ? (greenRoom.roomName ?? 'Voice Room')
+        : (greenRoom.call.roomName ?? 'Voice Room');
     const title =
       greenRoom.mode === 'start'
         ? greenRoom.dropIn
-          ? `Ready to join ${greenRoom.roomName ?? 'Voice Room'}?`
+          ? `Ready to join ${safeRoomName}?`
           : `Ready to start call in ${greenRoomVaultName}?`
-        : `Ready to join ${greenRoom.call.dropIn ? (greenRoom.call.roomName ?? 'Voice Room') : greenRoomVaultName}?`;
+        : `Ready to join ${greenRoom.call.dropIn ? safeRoomName : greenRoomVaultName}?`;
     const initialVideo = greenRoom.mode === 'start' ? greenRoom.kind === 'video' : greenRoom.initialVideo;
     const isLocked = greenRoom.mode === 'join' && Boolean(greenRoom.call.locked);
     const submitLabel =
@@ -651,7 +656,7 @@ export default function CallOverlay() {
           </header>
           <CallGreenRoomPreview
             initialVideo={initialVideo}
-            displayName={callVault?.name ?? 'You'}
+            displayName={greenRoomVaultName || 'You'}
             showWaitingRoomToggle={greenRoom.mode === 'start' && !greenRoom.dropIn}
             initialWaitingRoom={false}
             locked={isLocked}
@@ -940,8 +945,9 @@ export default function CallOverlay() {
     );
   };
   const groupTileIds = [...remotePeers.map((p) => p.peerId), 'local'];
+  const visibleRoomName = activeLocked ? 'Voice Room' : (currentCall.roomName ?? 'Voice Room');
   const headingTitle = currentCall.dropIn
-    ? `${currentCall.roomName ?? 'Voice Room'} · ${activeVaultName}`
+    ? `${visibleRoomName} · ${activeVaultName}`
     : activeVaultName;
 
   return (
@@ -951,7 +957,7 @@ export default function CallOverlay() {
         className={`call-overlay${docked ? ' call-overlay--docked' : ''}`}
         role="dialog"
         aria-modal={!docked}
-        aria-label={currentCall.dropIn ? `Voice room ${currentCall.roomName ?? 'Voice Room'} in ${activeVaultName}` : `Call in ${activeVaultName}`}
+        aria-label={currentCall.dropIn ? `Voice room ${visibleRoomName} in ${activeVaultName}` : `Call in ${activeVaultName}`}
       >
         <header className="call-overlay__top">
           <div className="call-overlay__heading">

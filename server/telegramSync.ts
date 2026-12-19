@@ -163,7 +163,8 @@ export function telegramSyncSessionRoutes(app: Hono<AppEnv>, now: () => number) 
     const body = await c.req
       .json<{ peerId?: unknown; vaultId?: unknown; name?: unknown; mode?: unknown; since?: unknown }>()
       .catch(() => null);
-    const peerId = typeof body?.peerId === 'number' && Number.isSafeInteger(body.peerId) ? body.peerId : null;
+    const peerId =
+      typeof body?.peerId === 'number' && Number.isSafeInteger(body.peerId) && body.peerId !== 0 ? body.peerId : null;
     const vaultId = typeof body?.vaultId === 'string' ? body.vaultId.trim() : '';
     const name = typeof body?.name === 'string' ? body.name.trim().slice(0, 120) : '';
     const mode = body?.mode === 'scroll' ? 'scroll' : 'all';

@@ -152,6 +152,30 @@ test('Connect & Import hub: WhatsApp ZIP (with dedup), Google Keep, Notion ZIP +
     await expect(gpDialog.getByText(/Google Photos/i).first()).toBeVisible();
     await gpDialog.getByRole('button', { name: 'Close' }).click();
 
+    // 6. Malformed ZIP archives recover cleanly without deadlocking the importer modal or throwing unhandled rejections.
+    const badZip = Buffer.from('not-a-valid-zip-archive-bytes');
+    await page.getByRole('button', { name: /WhatsApp chat/i }).click();
+    const badWaDialog = page.getByRole('dialog', { name: /Import from WhatsApp/i });
+    await badWaDialog.locator('input[type="file"][accept*=".zip"]').setInputFiles({
+      name: 'corrupt.zip',
+      mimeType: 'application/zip',
+      buffer: badZip,
+    });
+    await expect(badWaDialog.getByRole('button', { name: /Choose .zip or .txt/i })).toBeEnabled({ timeout: 10_000 });
+    await badWaDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(badWaDialog).toBeHidden();
+
+    await page.getByRole('button', { name: /Notes & journals/i }).click();
+    const badNotesDialog = page.getByRole('dialog', { name: /Import notes & journals/i });
+    await badNotesDialog.locator('input[type="file"][accept*=".zip"]').setInputFiles({
+      name: 'corrupt-notes.zip',
+      mimeType: 'application/zip',
+      buffer: badZip,
+    });
+    await expect(badNotesDialog.getByRole('button', { name: /Choose export/i })).toBeEnabled({ timeout: 10_000 });
+    await badNotesDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(badNotesDialog).toBeHidden();
+
     expect(pageErrors).toEqual([]);
   } finally {
     // Clean up test spaces (and their imported cards/attachments) from the server so demo stays tidy.

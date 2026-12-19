@@ -229,6 +229,10 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<{ ok: t
   return { ok: true, text: new TextDecoder('utf-8').decode(out) };
 }
 
+type TokenResult =
+  | { ok: true; token: string }
+  | { ok: false; status: 409 | 429 | 502; error: string };
+
 async function getValidAccessToken(
   db: Database,
   fetcher: GoogleFetch,
@@ -236,18 +240,25 @@ async function getValidAccessToken(
   clientSecret: string,
   userId: string,
   now: number,
-): Promise<string | null> {
+  failedToken?: string,
+): Promise<TokenResult> {
   const row = await db
     .prepare(
       `SELECT access_token, refresh_token, access_expires_at FROM user_integrations WHERE user_id = ? AND provider = ?`,
     )
     .bind(userId, PROVIDER)
     .first<{ access_token: string; refresh_token: string | null; access_expires_at: number | null }>();
-  if (!row) return null;
-  if (row.access_expires_at && row.access_expires_at > now + EARLY_REFRESH_MS) {
-    return row.access_token;
+  if (!row) return { ok: false, status: 409, error: 'Google Calendar is not connected' };
+  if (row.access_token !== failedToken && row.access_expires_at && row.access_expires_at > now + EARLY_REFRESH_MS) {
+    return { ok: true, token: row.access_token };
   }
-  if (!row.refresh_token) return null;
+  if (!row.refresh_token) {
+    await db
+      .prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ? AND access_token = ?`)
+      .bind(userId, PROVIDER, row.access_token)
+      .run();
+    return { ok: false, status: 409, error: 'Google Calendar authorization expired. Reconnect Google Calendar.' };
+  }
 
   const res = await fetchWithTimeout(fetcher, TOKEN_URL, {
     method: 'POST',
@@ -259,7 +270,7 @@ async function getValidAccessToken(
       grant_type: 'refresh_token',
     }),
   }).catch(() => null);
-  if (!res) return null;
+  if (!res) return { ok: false, status: 502, error: 'Could not reach Google to refresh authorization' };
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (!res.ok || !data.access_token) {
     if (data.error === 'invalid_grant') {
@@ -267,8 +278,10 @@ async function getValidAccessToken(
         .prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ? AND refresh_token = ?`)
         .bind(userId, PROVIDER, row.refresh_token)
         .run();
+      return { ok: false, status: 409, error: 'Google Calendar access was revoked. Reconnect Google Calendar.' };
     }
-    return null;
+    if (res.status === 429) return { ok: false, status: 429, error: 'Google rate limit reached. Try again in a moment.' };
+    return { ok: false, status: 502, error: 'Refreshing Google Calendar authorization failed' };
   }
   const expiresAt = now + (data.expires_in ?? 3600) * 1000;
   await db
@@ -277,7 +290,34 @@ async function getValidAccessToken(
     )
     .bind(data.access_token, expiresAt, userId, PROVIDER, row.refresh_token)
     .run();
-  return data.access_token;
+  return { ok: true, token: data.access_token };
+}
+
+async function fetchCalendarWithRetry(
+  db: Database,
+  fetcher: GoogleFetch,
+  clientId: string,
+  clientSecret: string,
+  userId: string,
+  now: number,
+  url: string,
+): Promise<{ ok: true; res: Response } | { ok: false; status: 409 | 429 | 502; error: string }> {
+  const first = await getValidAccessToken(db, fetcher, clientId, clientSecret, userId, now);
+  if (!first.ok) return first;
+  let res = await fetchWithTimeout(fetcher, url, {
+    headers: { Authorization: `Bearer ${first.token}` },
+  }).catch(() => null);
+  if (!res) return { ok: false, status: 502, error: 'Could not reach Google Calendar' };
+  if (res.status === 401) {
+    await res.body?.cancel().catch(() => undefined);
+    const refreshed = await getValidAccessToken(db, fetcher, clientId, clientSecret, userId, now, first.token);
+    if (!refreshed.ok) return refreshed;
+    res = await fetchWithTimeout(fetcher, url, {
+      headers: { Authorization: `Bearer ${refreshed.token}` },
+    }).catch(() => null);
+    if (!res) return { ok: false, status: 502, error: 'Could not reach Google Calendar' };
+  }
+  return { ok: true, res };
 }
 
 /** Public Google Calendar OAuth callback route (mounted before session auth). */
@@ -298,9 +338,10 @@ export function googleCalendarPublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFet
         )
           .bind(stateHash, PROVIDER)
           .first<{ user_id: string; expires_at: number }>();
-      } else {
-        // Native Bearer-initiated OAuth: require the callback browser to ALSO hold a valid Notes session for the
-        // exact same user_id, preventing cross-account OAuth consent phishing.
+      }
+      if (!row) {
+        // Native Bearer-initiated OAuth: fall through even if a stale web binding cookie exists in Custom Tabs,
+        // while requiring the callback browser to ALSO hold a valid Notes session for the exact same user_id.
         const rawTokens = [...new Set((getCookie(c, 'session') ?? '').split('.').filter(Boolean))].slice(0, 5);
         const sessions = rawTokens.length ? await resolveSessions(c.env.DB, rawTokens, now()) : [];
         if (sessions.length > 0) {
@@ -444,9 +485,13 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
       .bind(userId, PROVIDER)
       .first<{ refresh_token: string | null }>();
     if (row?.refresh_token) {
-      await fetchWithTimeout(fetcher, `${REVOKE_URL}?token=${encodeURIComponent(row.refresh_token)}`, {
-        method: 'POST',
-      }).catch(() => undefined);
+      const revokeRes = await fetchWithTimeout(
+        fetcher,
+        `${REVOKE_URL}?token=${encodeURIComponent(row.refresh_token)}`,
+        { method: 'POST' },
+        5_000,
+      ).catch(() => null);
+      await revokeRes?.body?.cancel().catch(() => undefined);
     }
     return c.json({ ok: true });
   });
@@ -455,13 +500,17 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     const clientId = c.env.GOOGLE_CLIENT_ID;
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Calendar is not configured' }, 501);
-    const token = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
-    if (!token) return c.json({ error: 'Google Calendar is not connected' }, 409);
-
-    const res = await fetchWithTimeout(fetcher, `${CALENDAR_API}/users/me/calendarList?maxResults=100`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }).catch(() => null);
-    if (!res) return c.json({ error: 'Could not reach Google Calendar' }, 502);
+    const fetched = await fetchCalendarWithRetry(
+      c.env.DB,
+      fetcher,
+      clientId,
+      clientSecret,
+      c.get('user').id,
+      now(),
+      `${CALENDAR_API}/users/me/calendarList?maxResults=100`,
+    );
+    if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
+    const res = fetched.res;
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
       return c.json({ error: 'Google Calendar rejected the request' }, mapGoogleStatus(res.status));
@@ -492,8 +541,7 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     const clientId = c.env.GOOGLE_CLIENT_ID;
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Calendar is not configured' }, 501);
-    const token = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
-    if (!token) return c.json({ error: 'Google Calendar is not connected' }, 409);
+    const userId = c.get('user').id;
 
     const body = await c.req
       .json<{ calendarId?: unknown; daysBack?: unknown; daysAhead?: unknown; timeZone?: unknown }>()
@@ -531,10 +579,9 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
       if (pageToken) qs.set('pageToken', pageToken);
 
       const url = `${CALENDAR_API}/calendars/${encodeURIComponent(calendarId)}/events?${qs.toString()}`;
-      const res = await fetchWithTimeout(fetcher, url, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => null);
-      if (!res) return c.json({ error: 'Could not reach Google Calendar' }, 502);
+      const fetched = await fetchCalendarWithRetry(c.env.DB, fetcher, clientId, clientSecret, userId, now(), url);
+      if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
+      const res = fetched.res;
       if (!res.ok) {
         await res.body?.cancel().catch(() => undefined);
         return c.json({ error: 'Could not pull events from Google Calendar' }, mapGoogleStatus(res.status));

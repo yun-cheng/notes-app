@@ -231,4 +231,78 @@ describe('server Notion API integration', () => {
     const s1 = (await (await t.call('/api/integrations/notion/status', {}, ann.cookie)).json()) as { connected: boolean };
     expect(s1.connected).toBe(false);
   });
+
+  it('skips inaccessible nested child blocks on 403/404, forwards Retry-After on 429, and clears revoked tokens on 401', async () => {
+    let revokeToken = false;
+    let rateLimitSearch = false;
+    const t = setup({
+      googleFetch: async (input) => {
+        const url = String(input);
+        if (url === 'https://api.notion.com/v1/users/me') {
+          return new Response(JSON.stringify({ name: 'Bot', bot: { workspace_name: 'Team' } }), { status: 200 });
+        }
+        if (url === 'https://api.notion.com/v1/search') {
+          if (revokeToken) return new Response('{}', { status: 401 });
+          if (rateLimitSearch) return new Response('{}', { status: 429, headers: { 'retry-after': '17' } });
+          return new Response(JSON.stringify({ results: [] }), { status: 200 });
+        }
+        if (url.includes('/v1/pages/11111111-2222-3333-4444-555555555555')) {
+          return new Response(
+            JSON.stringify({
+              object: 'page',
+              id: '11111111-2222-3333-4444-555555555555',
+              created_time: '2026-12-09T10:00:00.000Z',
+              last_edited_time: '2026-12-10T10:00:00.000Z',
+              properties: { title: { type: 'title', title: [{ plain_text: 'Synced Doc' }] } },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/blocks/11111111-2222-3333-4444-555555555555/children')) {
+          return new Response(
+            JSON.stringify({
+              results: [
+                { id: 'b-keep', type: 'paragraph', has_children: false, paragraph: { rich_text: [{ plain_text: 'Visible' }] } },
+                { id: 'b-nested-403', type: 'synced_block', has_children: true, synced_block: { synced_from: { block_id: 'other' } } },
+              ],
+              has_more: false,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/v1/blocks/b-nested-403/children')) {
+          return new Response(JSON.stringify({ code: 'restricted_resource' }), { status: 403 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const ann = await t.signIn('ann');
+    expect(
+      (await t.call('/api/integrations/notion/connect', { method: 'POST', body: JSON.stringify({ token: 'ntn_valid_token_99999' }) }, ann.cookie)).status,
+    ).toBe(200);
+
+    // Nested child 403 is skipped cleanly rather than aborting the whole page pull.
+    const pullRes = await t.call(
+      '/api/integrations/notion/pull',
+      { method: 'POST', body: JSON.stringify({ targetId: '11111111-2222-3333-4444-555555555555', targetType: 'page' }) },
+      ann.cookie,
+    );
+    expect(pullRes.status).toBe(200);
+    const pullData = (await pullRes.json()) as { pages: { blocks: { id: string }[] }[] };
+    expect(pullData.pages).toHaveLength(1);
+    expect(pullData.pages[0].blocks.map((b) => b.id)).toEqual(['b-keep', 'b-nested-403']);
+
+    // 429 forwards Retry-After header.
+    rateLimitSearch = true;
+    const rlRes = await t.call('/api/integrations/notion/search', {}, ann.cookie);
+    expect(rlRes.status).toBe(429);
+    expect(rlRes.headers.get('retry-after')).toBe('17');
+    rateLimitSearch = false;
+
+    // 401 from Notion revokes stored token and returns 409 so client prompts reconnect cleanly.
+    revokeToken = true;
+    expect((await t.call('/api/integrations/notion/search', {}, ann.cookie)).status).toBe(409);
+    expect(((await (await t.call('/api/integrations/notion/status', {}, ann.cookie)).json()) as { connected: boolean }).connected).toBe(false);
+  });
 });

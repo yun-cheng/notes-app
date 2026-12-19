@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { CardRepository } from '../storage/repository';
 import { LINKED_KEY } from './deleting';
-import { askLink, onLinkAsked, unlinkHere, type LinkAnswer } from './spaceLink';
+import { askLink, linksChanged, onLinkAsked, onLinksChanged, unlinkHere, type LinkAnswer } from './spaceLink';
+import { matchDeleteTargetPeer } from './telegramLive';
 
 const fakeRepo = (meta: Record<string, unknown>) => ({ getMeta: async (k: string) => meta[k], setMeta: async (k: string, v: unknown) => void (meta[k] = v) }) as unknown as CardRepository;
 
@@ -37,5 +38,20 @@ describe('a space’s link to its Telegram chat', () => {
       { type: 'working', chat: '42' },
       { type: 'linked', chat: '42', saved: 3 },
     ]);
+  });
+
+  it('delivers same-tab linksChanged only once and normalizes mtcute channelId for supergroup deletions', async () => {
+    const spy = vi.fn();
+    const unsub = onLinksChanged(spy);
+    linksChanged();
+    await new Promise((r) => setTimeout(r, 20));
+    unsub();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // mtcute DeleteMessageUpdate.channelId is already marked negative (-1e12 - bareId); positive bare IDs still normalize.
+    expect(matchDeleteTargetPeer(-1_001_234_567_890)).toBe(-1_001_234_567_890);
+    expect(matchDeleteTargetPeer(1_234_567_890)).toBe(-1_001_234_567_890);
+    expect(matchDeleteTargetPeer(null)).toBeNull();
+    expect(matchDeleteTargetPeer(undefined)).toBeNull();
   });
 });

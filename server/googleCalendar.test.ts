@@ -332,4 +332,71 @@ describe('server Google Calendar & ICS integration', () => {
     expect(delRes.status).toBe(200);
     expect(revokedToken).toBe('gcal-refresh-1');
   });
+
+  it('retries 401 with forced token refresh, preserves connection on transient 5xx refresh, and handles stale web cookie in native callback', async () => {
+    let refreshMode: 'ok' | '500' = 'ok';
+    let refreshCount = 0;
+    let listCalls = 0;
+
+    const t = setup({
+      clientSecret: 'test-google-secret',
+      googleFetch: async (input, init) => {
+        const url = String(input);
+        if (url === 'https://oauth2.googleapis.com/token') {
+          const body = String(init?.body ?? '');
+          if (body.includes('grant_type=refresh_token')) {
+            refreshCount++;
+            if (refreshMode === '500') return new Response('upstream error', { status: 500 });
+            return new Response(JSON.stringify({ access_token: `gcal-refreshed-${refreshCount}`, expires_in: 3600 }), { status: 200 });
+          }
+          return new Response(
+            JSON.stringify({
+              access_token: 'gcal-stale-initial',
+              refresh_token: 'gcal-refresh-keep',
+              expires_in: 3600,
+              scope: `${CALENDAR_READONLY_SCOPE} openid email`,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/calendar/v3/users/me/calendarList')) {
+          listCalls++;
+          const auth = (init?.headers as Record<string, string>)?.Authorization;
+          if (auth === 'Bearer gcal-stale-initial') return new Response('unauthorized', { status: 401 });
+          return new Response(JSON.stringify({ items: [{ id: 'primary', summary: 'Primary', primary: true }] }), { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const ann = await t.signIn('ann');
+    const annBearer = ann.cookie.replace(/^session=/, '');
+    const nativeStart = await t.call('/api/integrations/google-calendar/connect', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${annBearer}` },
+    });
+    const { url: nativeUrl } = (await nativeStart.json()) as { url: string };
+    const nativeState = new URL(nativeUrl).searchParams.get('state')!;
+    // Stale browser binding cookie present alongside valid session cookie must fall through to native session check.
+    const cbRes = await t.call(
+      `/api/integrations/google-calendar/callback?code=ok&state=${nativeState}`,
+      {},
+      `${ann.cookie}; notes_oauth_google_calendar=stale-hash`,
+    );
+    expect(cbRes.headers.get('location')).toBe('/settings/data?gcal=connected');
+
+    // First calendarList gets 401 -> forces token refresh and retries seamlessly.
+    const listRes = await t.call('/api/integrations/google-calendar/calendars', {}, ann.cookie);
+    expect(listRes.status).toBe(200);
+    expect(listCalls).toBe(2);
+    expect(refreshCount).toBe(1);
+
+    // Transient 5xx during token refresh returns 502 (NOT 409) and leaves connection intact.
+    t.advance(3600 * 1000);
+    refreshMode = '500';
+    const transientRes = await t.call('/api/integrations/google-calendar/calendars', {}, ann.cookie);
+    expect(transientRes.status).toBe(502);
+    const st = (await (await t.call('/api/integrations/google-calendar/status', {}, ann.cookie)).json()) as { connected: boolean };
+    expect(st.connected).toBe(true);
+  });
 });

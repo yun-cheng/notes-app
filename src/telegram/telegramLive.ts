@@ -9,14 +9,15 @@ import {
   type UserStatusUpdate,
   type UserTypingUpdate,
 } from '@mtcute/web';
+import { VaultSealed } from '../crypto/keyring';
 import { plainText } from '../domain/content';
 import { canBringIn, telegramCardId, telegramMessages, type TelegramChat, type TelegramMessage } from '../domain/telegramImport';
 import type { Card, CardAuthor, JSONNode, Vault } from '../domain/types';
-import type { PhotoService } from '../photos/service';
-import type { CardRepository } from '../storage/repository';
+import { VaultClosed, type PhotoService } from '../photos/service';
+import { isSealed, type CardRepository } from '../storage/repository';
 import { deleteTelegramSyncedLink, fetchTelegramSyncedLinks, upsertTelegramSyncedLink } from '../sync/http';
 import { reconcileSyncedLinks, startTelegramCoordinator } from './coordinator';
-import { LINKED_KEY } from './deleting';
+import { DELETING_KEY, LINKED_KEY } from './deleting';
 import { exportChat, exportChatId, exportMessage, exportPeerId, type LiveFile } from './fromLive';
 import { telegramKeys } from './keys';
 import { registerTelegramClientReset, registerTelegramFlusher } from './status';
@@ -33,7 +34,18 @@ import { linksChanged, onLinkAsked, onLinksChanged, type LinkAnswer } from './sp
 import { DOWNLOADS_AT_ONCE, fileKey, nextFiles } from './fileOrder';
 import { onEarlierAsked, onFilesWanted, publishScroll, SCROLL_PAGE, type LinkMode, type ScrollState } from './scroll';
 import { STAND_IN } from './toTelegram';
-import { cardFor, startWriteBack, type WriteBack, type WriteLink } from './writeBack';
+import {
+  cardFor,
+  floodWaitMs,
+  isAuthRevoked,
+  KNOWN_KEY,
+  startWriteBack,
+  UNSENT_KEY,
+  type WriteBack,
+  type WriteLink,
+} from './writeBack';
+
+export { isAuthRevoked } from './writeBack';
 
 /**
  * Telegram live (since 2026-12-10): this device signed in to the person's own Telegram account, as Telegram's own
@@ -64,6 +76,8 @@ export interface LiveDeps {
   tell: (text: string) => void;
   /** Called right after a fresh incoming (non-outgoing) message is saved from Telegram live updates. */
   onIncomingCard?: (card: Card, vault: Vault) => void;
+  /** Returns true while an encrypted space is sealed (locked) so live sync defers writes instead of advancing `last`. */
+  isVaultSealed?: (vaultId: string) => boolean;
 }
 
 /** What linking a chat needs: none of what writing back does. */
@@ -83,6 +97,8 @@ export interface LinkedChat {
   /** As it's scrolled to: the earliest message brought in, to go on back from, and whether that's its first. */
   oldest?: number;
   complete?: boolean;
+  /** Timestamp of the latest local link/mode mutation (guards cross-device reconciliation against stale tombstones). */
+  updatedAt?: number;
 }
 
 /** The chats linked on this device, by their ID as the export writes it (`exportChatId`). */
@@ -94,12 +110,20 @@ export async function linkedChats(repo: CardRepository): Promise<Linked> {
   return kept && typeof kept === 'object' ? (kept as Linked) : {};
 }
 
-async function setLinked(repo: CardRepository, change: (linked: Linked) => void): Promise<Linked> {
-  const linked = { ...(await linkedChats(repo)) };
-  change(linked);
-  await repo.setMeta(LINKED_KEY, linked);
-  linksChanged();
-  return linked;
+/** Serializes read-modify-write mutations to `telegram:linked` so concurrent updates never clobber each other. */
+let linkedChanges: Promise<unknown> = Promise.resolve();
+
+function setLinked(repo: CardRepository, change: (linked: Linked) => void, opts: { notify?: boolean } = {}): Promise<Linked> {
+  const { notify = true } = opts;
+  const next = linkedChanges.then(async () => {
+    const linked = { ...(await linkedChats(repo)) };
+    change(linked);
+    await repo.setMeta(LINKED_KEY, linked);
+    if (notify) linksChanged();
+    return linked;
+  });
+  linkedChanges = next.catch(() => undefined);
+  return next;
 }
 
 /**
@@ -133,8 +157,10 @@ function setComing(repo: CardRepository, change: (coming: ComingFiles) => void):
 const wakers = new Set<() => void>();
 const wakeFiles = () => wakers.forEach((wake) => wake());
 
-/** What sends to Telegram what the person does in the linked chats, while `follow` runs. */
-let writing: WriteBack | null = null;
+/** What sends to Telegram what the person does in the linked chats, scoped per account while `follow` runs. */
+const writings = new Map<string, WriteBack>();
+/** Active `follow()` stoppers per account so `signOut` halts background writes before clearing metadata. */
+const activeUnfollows = new Map<string, () => void>();
 
 const clients = new Map<string, TelegramClient>();
 const clientStorages = new WeakMap<TelegramClient, IdbStorage>();
@@ -221,14 +247,27 @@ export async function signedInAs(client: TelegramClient): Promise<User | null> {
 
 /** Ends this device's sign-in to Telegram: its session is let go on Telegram's side and forgotten here. */
 export async function signOut(client: TelegramClient, accountId: string, repo: CardRepository): Promise<void> {
+  const activeWriting = writings.get(accountId);
+  activeUnfollows.get(accountId)?.();
   await client.logOut().catch(() => undefined);
   await client.destroy().catch(() => undefined);
   clients.delete(accountId);
+  // Wait for any in-flight write-back pass to finish flushing before clearing local metadata.
+  await activeWriting?.settled().catch(() => undefined);
   // The spaces stay, with all that came in; they're no longer kept up to date.
-  await repo.setMeta(LINKED_KEY, {});
+  await setLinked(repo, (l) => {
+    for (const k of Object.keys(l)) delete l[k];
+  }, { notify: false });
   // Those still to come can't be had without a sign-in: their entries keep saying they're in Telegram.
-  await repo.setMeta(COMING_KEY, {});
+  await setComing(repo, (c) => {
+    for (const k of Object.keys(c)) delete c[k];
+  });
   await repo.setMeta(AVATARS_KEY, {});
+  await repo.setMeta(KNOWN_KEY, {});
+  await repo.setMeta(DELETING_KEY, {});
+  await repo.setMeta(UNSENT_KEY, {});
+  publishScroll(accountId, {});
+  linksChanged();
   clearTelegramPresence(accountId, false);
   void import('./stickers').then((m) => m.clearTelegramStickerCache(accountId)).catch(() => undefined);
 }
@@ -325,7 +364,8 @@ export async function linkChat(
   // already let be. Otherwise: what's newer than the newest brought in (all of it, the first time).
   const firstPage = mode === 'scroll' && !prev;
   const rest = mode === 'all' && prev?.mode === 'scroll' && !prev.complete;
-  await setLinked(deps.repo, (l) => (l[chat.id] = { ...prev, peer, name: chat.name, vault: vault.id, last: after, since, mode }));
+  const updatedAt = Date.now();
+  await setLinked(deps.repo, (l) => (l[chat.id] = { ...prev, peer, name: chat.name, vault: vault.id, last: after, since, mode, updatedAt }));
   void upsertTelegramSyncedLink(chat.id, { peerId: peer, vaultId: vault.id, name: chat.name, mode, since });
 
   const messages: Message[] = [];
@@ -336,12 +376,17 @@ export async function linkChat(
       messages.push(m);
       if (messages.length % 100 === 0) onProgress?.({ stage: 'fetching', done: messages.length, total: 0 });
     }
-  if (firstPage) {
-    const oldest = messages.reduce((min, m) => Math.min(min, m.id), Infinity);
-    await setLinked(deps.repo, (l) => l[chat.id] && Object.assign(l[chat.id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: messages.length < SCROLL_PAGE }));
-  } else if (mode === 'all' && !signal?.aborted) await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].complete = true));
   // The words first, so the whole chat is there in moments; its photos and files come after, newest first.
-  const saved = await saveLive(client, me, chat, vault, messages, deps, { onProgress, signal, action: action ?? { current: '' }, later: { peer } });
+  const { saved, halted } = await saveLive(client, me, chat, vault, messages, deps, { onProgress, signal, action: action ?? { current: '' }, later: { peer } });
+  // Only advance scroll/completeness cursors once `saveLive` finished cleanly without aborting or sealing.
+  if (!halted && !signal?.aborted && !deps.isVaultSealed?.(vault.id)) {
+    if (firstPage) {
+      const oldest = messages.reduce((min, m) => Math.min(min, m.id), Infinity);
+      await setLinked(deps.repo, (l) => l[chat.id] && Object.assign(l[chat.id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: messages.length < SCROLL_PAGE }));
+    } else if (mode === 'all') {
+      await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].complete = true));
+    }
+  }
   return { vault, saved };
 }
 
@@ -360,8 +405,10 @@ async function saveLive(
     auto,
     later,
   }: { onProgress?: (p: LinkProgress) => void; signal?: AbortSignal; action: { current: string }; auto?: boolean; later?: { peer: number } },
-): Promise<number> {
+): Promise<{ saved: number; halted: boolean }> {
+  if (deps.isVaultSealed?.(vault.id)) return { saved: 0, halted: true };
   const { read, files, batchOf } = readLive(client, chat, messages, me, deps.account);
+  const activeWriting = writings.get(deps.accountId) ?? null;
   const saving: Saving = {
     repo: deps.repo,
     photos: deps.photos,
@@ -373,23 +420,28 @@ async function saveLive(
     auto,
     later: !!later,
     missingNote: 'over 100 MB, in Telegram',
-    sentCard: (id) => writing?.sentCard(vault.id, chat.id, id),
+    sentCard: (id) => activeWriting?.sentCard(vault.id, chat.id, id),
     claimLocal: (m) =>
-      writing
-        ? writing.claimUnsentCard(vault.id, chat.id, {
+      activeWriting
+        ? activeWriting.claimUnsentCard(vault.id, chat.id, {
             id: m.id,
             at: m.at,
             authorId: m.author.id,
             text: plainText({ type: 'doc', content: m.content }),
+            hasMedia: !!m.media,
           })
         : Promise.resolve(undefined),
   };
   let saved = 0;
   let done = 0;
   let newest = 0;
+  let halted = false;
   const coming: number[] = [];
   for (const m of read) {
-    if (signal?.aborted) break;
+    if (signal?.aborted || deps.isVaultSealed?.(vault.id)) {
+      halted = true;
+      break;
+    }
     if (++done % 10 === 0) onProgress?.({ stage: 'saving', done, total: read.length });
     try {
       const outcome = await saveMessage(saving, m, batchOf);
@@ -397,13 +449,18 @@ async function saveLive(
       if (outcome === 'saved-later') coming.push(m.id);
       if (m.pins !== undefined && outcome !== 'had') await savePin(saving, m.pins, m.at);
       if (outcome === 'saved-file' && saved % 10 === 0) await deps.photos.upload();
-    } catch {
+      // Advance `newest` ONLY after saving succeeds so failed/sealed writes are retried next time.
+      newest = Math.max(newest, m.id);
+    } catch (err) {
+      if (err instanceof VaultSealed || err instanceof VaultClosed) {
+        halted = true;
+        break;
+      }
       // One that can't be saved (its file gone from Telegram) is let go; the rest still come in.
     }
-    newest = Math.max(newest, m.id);
   }
-  // Only as far as it got: stopped partway, the next link goes on from there.
-  if (newest) await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].last = Math.max(l[chat.id].last, newest)));
+  // Only as far as it got: stopped partway, the next link goes on from there. Do not broadcast `linksChanged` on cursor ticks.
+  if (newest) await setLinked(deps.repo, (l) => l[chat.id] && (l[chat.id].last = Math.max(l[chat.id].last, newest)), { notify: false });
   if (later && coming.length) {
     await setComing(deps.repo, (c) => {
       const ids = new Set([...(c[chat.id]?.ids ?? []), ...coming]);
@@ -415,7 +472,7 @@ async function saveLive(
     void deps.photos.upload();
     deps.sync();
   }
-  return saved;
+  return { saved, halted };
 }
 
 /**
@@ -426,7 +483,7 @@ export async function setLinkMode(client: TelegramClient, me: User, chatId: stri
   const link = (await linkedChats(deps.repo))[chatId];
   if (!link || (link.mode ?? 'all') === mode) return 0;
   if (mode === 'scroll') {
-    await setLinked(deps.repo, (l) => l[chatId] && Object.assign(l[chatId], { mode, complete: l[chatId].complete ?? true }));
+    await setLinked(deps.repo, (l) => l[chatId] && Object.assign(l[chatId], { mode, complete: l[chatId].complete ?? true, updatedAt: Date.now() }));
     void upsertTelegramSyncedLink(chatId, { peerId: link.peer, vaultId: link.vault, name: link.name, mode, since: link.since ?? Date.now() });
     return 0;
   }
@@ -441,8 +498,21 @@ export async function unlinkChat(repo: CardRepository, chatId: string): Promise<
   void deleteTelegramSyncedLink(chatId);
 }
 
-/** The messages on screen and near it, nearest the middle first, whose files come before the rest (`wantFiles`). */
-let wanted: { chat: string; ids: number[]; at: number } | null = null;
+/** Normalizes `@mtcute` `DeleteMessageUpdate.channelId` (which is already negative in mtcute) to a marked peer ID. */
+export function matchDeleteTargetPeer(channelId: number | null | undefined): number | null {
+  if (!channelId) return null;
+  return channelId > 0 ? -1_000_000_000_000 - channelId : channelId;
+}
+
+/** Extracts the marked Telegram peer ID from a raw TL `Peer` object (`peerUser` / `peerChat` / `peerChannel`). */
+function rawPeerMarkedId(peer: unknown): number | null {
+  if (!peer || typeof peer !== 'object' || !('_' in peer)) return null;
+  const p = peer as { _: string; userId?: number; chatId?: number; channelId?: number };
+  if (p._ === 'peerUser' && typeof p.userId === 'number') return p.userId;
+  if (p._ === 'peerChat' && typeof p.chatId === 'number') return -p.chatId;
+  if (p._ === 'peerChannel' && typeof p.channelId === 'number') return -1_000_000_000_000 - p.channelId;
+  return null;
+}
 
 /**
  * Brings in the photos and files left to come after the words, a few at once (`DOWNLOADS_AT_ONCE`), each download
@@ -456,11 +526,14 @@ async function fillFiles(
   deps: LiveDeps,
   signal: AbortSignal,
   canUploadMedia: () => boolean,
+  getWanted: () => { chat: string; ids: number[]; at: number } | null,
   onError?: (err: unknown) => void,
 ): Promise<void> {
   const busy = new Set<string>();
   // Messages asked of Telegram along with one wanted then, for when theirs come next; null for one it no longer has.
   const asked = new Map<string, Message | null>();
+  // Shared flood-wait deadline across all concurrent download workers.
+  let floodUntil = 0;
   const wait = (ms: number) =>
     new Promise<void>((wake) => {
       if (signal.aborted) return wake();
@@ -474,15 +547,35 @@ async function fillFiles(
       wakers.add(done);
       signal.addEventListener('abort', done);
     });
+  const sleep = (ms: number) =>
+    new Promise<void>((wake) => {
+      if (signal.aborted) return wake();
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        wake();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener('abort', done);
+    });
   const download = async () => {
     while (!signal.aborted) {
+      if (floodUntil > Date.now()) {
+        await sleep(floodUntil - Date.now());
+        continue;
+      }
       // While a higher-priority desktop holds the upload lease, defer Telegram media downloads on this device.
       if (!canUploadMedia()) {
         await wait(15_000);
         continue;
       }
-      const coming = await comingFiles(deps.repo);
-      const next = nextFiles(coming, wanted, Date.now(), busy);
+      const rawComing = await comingFiles(deps.repo);
+      // Exclude sealed encrypted vaults so workers defer them cleanly without dropping `coming` entries or spinning.
+      const coming: ComingFiles = {};
+      for (const [cid, entry] of Object.entries(rawComing)) {
+        if (!deps.isVaultSealed?.(entry.vault)) coming[cid] = entry;
+      }
+      const next = nextFiles(coming, getWanted(), Date.now(), busy);
       if (!next) {
         await wait(60_000);
         continue;
@@ -492,11 +585,19 @@ async function fillFiles(
       busy.add(key);
       try {
         const { peer, name, vault: vaultId } = coming[chatId];
+        if (deps.isVaultSealed?.(vaultId)) {
+          await sleep(5_000);
+          continue;
+        }
         const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
         if (vault) {
           // Skip downloading if another device (e.g. desktop) already uploaded and synced this card's media.
           const cardId = await telegramCardId(vault.id, chatId, ids[0]);
           const existingCard = deps.cards().get(cardId);
+          if (existingCard && isSealed(existingCard)) {
+            await sleep(5_000);
+            continue;
+          }
           const alreadyFilled = existingCard && !existingCard.deleted && existingCard.type === 'note' && !existingCard.telegram?.coming && !!existingCard.media;
           if (!alreadyFilled) {
             if (!asked.has(key)) {
@@ -513,7 +614,7 @@ async function fillFiles(
               const { read, files, batchOf } = readLive(client, chat, [message], me, deps.account);
               const saving: Saving = { repo: deps.repo, photos: deps.photos, vaultId: vault.id, chatId, files, known: new Map(), action: { current: '' }, auto: true };
               // Sent up to Drive as each comes (one upload runs at a time, taking whatever's waiting).
-              for (const m of read) if (await fillFile(saving, m, batchOf).catch(() => false)) void deps.photos.upload();
+              for (const m of read) if (await fillFile(saving, m, batchOf)) void deps.photos.upload();
             }
           }
         }
@@ -521,18 +622,23 @@ async function fillFiles(
         await setComing(deps.repo, (c) => c[chatId] && (c[chatId].ids = c[chatId].ids.filter((id) => id !== ids[0])));
         deps.sync();
       } catch (err) {
+        if (err instanceof VaultClosed || err instanceof VaultSealed) {
+          await sleep(10_000);
+          continue;
+        }
+        if (isAuthRevoked(err)) {
+          onError?.(err);
+          return;
+        }
+        const waitMs = floodWaitMs(err);
+        if (waitMs !== null) {
+          floodUntil = Math.max(floodUntil, Date.now() + waitMs);
+          await sleep(waitMs);
+          continue;
+        }
         onError?.(err);
         // Offline, or Telegram asks to wait: try again in a while rather than drop it.
-        await new Promise<void>((wake) => {
-          if (signal.aborted) return wake();
-          const done = () => {
-            clearTimeout(timer);
-            signal.removeEventListener('abort', done);
-            wake();
-          };
-          const timer = setTimeout(done, 30_000);
-          signal.addEventListener('abort', done);
-        });
+        await sleep(30_000);
       } finally {
         busy.delete(key);
       }
@@ -547,6 +653,7 @@ async function fillFiles(
  */
 export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError?: (err: unknown) => void): () => void {
   let stopped = false;
+  let wanted: { chat: string; ids: number[]; at: number } | null = null;
   const coordinator = startTelegramCoordinator((isLeader) => {
     if (isLeader) wakeFiles();
   });
@@ -559,10 +666,14 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     const remote = await fetchTelegramSyncedLinks();
     if (!remote || stopped) return;
     const local = await linkedChats(deps.repo);
-    const { next, changed, adopted, pushToServer } = reconcileSyncedLinks(local, remote, deps.vaults(), deps.cards());
+    const { next, changed, adopted, pushToServer } = reconcileSyncedLinks(local, remote, deps.vaults(), deps.cards(), {
+      isVaultSealed: deps.isVaultSealed,
+    });
     if (changed) {
-      await deps.repo.setMeta(LINKED_KEY, next);
-      linksChanged();
+      await setLinked(deps.repo, (l) => {
+        for (const k of Object.keys(l)) delete l[k];
+        Object.assign(l, next);
+      });
     }
     if (adopted.length) {
       // Warm mtcute's local peer/accessHash cache on a newly signed-in device before calling `iterHistory`.
@@ -596,24 +707,26 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   const onNew = (m: Message) =>
     later(async () => {
       // Wait for any in-flight write-back send (including channel posts where `isOutgoing` can be false).
-      await writing?.settled();
+      await myWriting.settled();
       const found = await linkedFor(m.chat.id);
       if (found) {
+        if (deps.isVaultSealed?.(found.vault.id)) return;
         // When desktop holds the upload lease, save words + thumbnail immediately and let desktop upload full media.
-        const saved = await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, {
+        const { saved } = await saveLive(client, me, chatOf(found.id, found.link), found.vault, [m], deps, {
           action: { current: '' },
           auto: true,
           later: coordinator.canUploadMedia() ? undefined : { peer: found.link.peer },
         });
         if (saved > 0 && !m.isOutgoing && deps.onIncomingCard) {
-          const cardId = await cardFor(writing, found.vault.id, found.id, m.id);
+          const cardId = await cardFor(myWriting, found.vault.id, found.id, m.id);
           const card = deps.cards().get(cardId) ?? (await deps.repo.getCard(cardId));
-          if (card && !card.deleted) deps.onIncomingCard(card, found.vault);
+          if (card && !card.deleted && !isSealed(card)) deps.onIncomingCard(card, found.vault);
         }
         if (m.sender?.type === 'user' && !m.sender.isSelf && m.sender.photo?.small) {
+          const persist = !found.vault.hidden && !found.vault.encryption;
           void ensureAvatar(`sender:${exportPeerId(m.sender)}`, m.sender.photo.small, (url) => {
             setTelegramSenderAvatar(deps.accountId, exportPeerId(m.sender), url);
-          });
+          }, persist);
         }
       }
     });
@@ -621,53 +734,70 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   /** Takes a message as Telegram has it now into its entry: its words, reactions and when it was edited. */
   const applyEdit = async (m: Message) => {
     const found = await linkedFor(m.chat.id);
-    if (!found) return;
+    if (!found || deps.isVaultSealed?.(found.vault.id)) return;
     const { read } = readLive(client, chatOf(found.id, found.link), [m], me, deps.account);
     const edited = read[0];
     if (!edited) return;
-    const id = await cardFor(writing, found.vault.id, found.id, m.id);
+    const id = await cardFor(myWriting, found.vault.id, found.id, m.id);
+    const existing = deps.cards().get(id);
+    if (existing && isSealed(existing)) return;
     // Its words, reactions and when it was edited change; its photo or file stays the one brought in. Telegram's
     // reactions name this account as `user<id>`; here it's the account, as its own reactions are written.
     const card = await deps.repo.rewrite(id, (card) => {
-      if (card.type !== 'note') return null;
-      const existing = card.content.content ?? [];
-      const mediaNodes = existing.filter((n) => n.type === 'photo' || n.type === 'file');
+      if (card.type !== 'note' || isSealed(card)) return null;
+      const existingNodes = card.content.content ?? [];
+      const mediaNodes = existingNodes.filter((n) => n.type === 'photo' || n.type === 'file');
       let nextContent: JSONNode[];
       if (mediaNodes.length) {
         nextContent = [...mediaNodes, ...edited.content];
       } else {
-        const standIns = existing.filter((n) => n.type === 'paragraph' && STAND_IN.test((n.content ?? []).map((t) => t.text ?? '').join('')));
+        const standIns = existingNodes.filter((n) => n.type === 'paragraph' && STAND_IN.test((n.content ?? []).map((t) => t.text ?? '').join('')));
         if (standIns.length) nextContent = [...edited.content, ...standIns];
         else if (edited.content.length) nextContent = edited.content;
-        else nextContent = existing.length ? existing : [{ type: 'paragraph' }];
+        else nextContent = existingNodes.length ? existingNodes : [{ type: 'paragraph' }];
       }
       return { content: { type: 'doc', content: nextContent }, editedAt: edited.editedAt ?? null, reactions: edited.reactions ?? {} };
     });
     // What Telegram has now, so it isn't taken for a change to send back.
-    await writing?.heard(card);
+    await myWriting.heard(card);
   };
   const onEdit = (m: Message) => later(() => applyEdit(m));
 
   const onDelete = (u: DeleteMessageUpdate) =>
     later(async () => {
       const linked = await linkedChats(deps.repo);
-      // A group's or channel's deletion says which it is; a chat's or a small group's doesn't, but its IDs are this
-      // account's own, so whichever linked chat has it.
-      const chats = Object.entries(linked).filter(([, l]) => (u.channelId ? l.peer === -1_000_000_000_000 - u.channelId : l.peer > -1_000_000_000_000));
-      for (const [id, link] of chats)
+      // A supergroup's or channel's deletion carries a marked (negative) `channelId` in `@mtcute`; a DM or basic group doesn't.
+      const targetPeer = matchDeleteTargetPeer(u.channelId);
+      const chats = Object.entries(linked).filter(([, l]) => (targetPeer !== null ? l.peer === targetPeer : l.peer > -1_000_000_000_000));
+      for (const [id, link] of chats) {
+        if (deps.isVaultSealed?.(link.vault)) continue;
         for (const messageId of u.messageIds) {
-          const card = await cardFor(writing, link.vault, id, messageId);
-          if (!(await deps.repo.isKept(card))) continue;
-          deps.repo.action({ auto: true });
-          await deps.repo.setDeleted(card, true);
+          try {
+            const card = await cardFor(myWriting, link.vault, id, messageId);
+            if (!(await deps.repo.isKept(card))) continue;
+            deps.repo.action({ auto: true });
+            await deps.repo.setDeleted(card, true);
+          } catch {
+            // Skip sealed/unavailable cards without aborting deletion of the remaining messages.
+          }
         }
+      }
     });
 
   // Telegram sends a changed reaction as its own update, which the library leaves raw: the message is fetched again.
   const onRaw = ({ update }: { update: { _: string; peer?: unknown; msgId?: number } }) => {
-    if (update._ !== 'updateMessageReactions' || !update.msgId || !update.peer) return;
+    if (stopped || update._ !== 'updateMessageReactions' || !update.msgId || !update.peer) return;
+    const markedId = rawPeerMarkedId(update.peer);
+    if (markedId === null) return;
+    const chatId = exportChatId(markedId);
+    const msgId = update.msgId;
     const peer = update.peer as Parameters<typeof client.getMessages>[0];
-    void client.getMessages(peer, update.msgId).then(([m]) => m && onEdit(m), onError);
+    void linkedChats(deps.repo)
+      .then((linked) => {
+        if (stopped || !linked[chatId] || deps.isVaultSealed?.(linked[chatId].vault)) return;
+        return client.getMessages(peer, msgId).then(([m]) => m && onEdit(m));
+      })
+      .catch(onError);
   };
 
   // Live Telegram read receipts (`readOutboxMaxId`), online/last-seen status, typing indicators, and cached chat/user photos.
@@ -682,7 +812,7 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     void deps.repo.setMeta(AVATARS_KEY, avatarCache).catch(() => undefined);
   };
 
-  const ensureAvatar = async (cacheKey: string, size: ChatPhotoSize, apply: (url: string) => void) => {
+  const ensureAvatar = async (cacheKey: string, size: ChatPhotoSize, apply: (url: string) => void, persist = true) => {
     const fileId = size.uniqueFileId;
     const hit = avatarCache[cacheKey];
     if (hit && hit.fileId === fileId) {
@@ -695,9 +825,11 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
       const buf = await client.downloadAsBuffer(size);
       if (stopped || !buf.length) return;
       const url = bytesToJpegDataUrl(buf);
-      avatarCache[cacheKey] = { fileId, url };
       apply(url);
-      persistAvatars();
+      if (persist) {
+        avatarCache[cacheKey] = { fileId, url };
+        persistAvatars();
+      }
     } catch {
       // Profile photo unavailable or offline; keep fallback initial/icon.
     } finally {
@@ -708,7 +840,8 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   const syncDialogsPresence = async (onlyVaultId?: string) => {
     if (stopped) return;
     const linked = await linkedChats(deps.repo);
-    const targets = Object.entries(linked).filter(([, l]) => (!onlyVaultId || l.vault === onlyVaultId) && l.peer !== me.id);
+    const vaultById = new Map(deps.vaults().filter((v) => !v.withheld).map((v) => [v.id, v]));
+    const targets = Object.entries(linked).filter(([, l]) => (!onlyVaultId || l.vault === onlyVaultId) && l.peer !== me.id && vaultById.has(l.vault));
     if (!targets.length) return;
     for (let i = 0; i < targets.length; i += 50) {
       if (stopped) return;
@@ -718,7 +851,8 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
         for (let j = 0; j < chunk.length; j++) {
           const dialog = dialogs[j];
           const [, link] = chunk[j];
-          if (!dialog) continue;
+          const vault = vaultById.get(link.vault);
+          if (!dialog || !vault) continue;
           const peer = dialog.peer;
           const userPatch =
             peer.type === 'user' && !peer.isSelf
@@ -735,12 +869,17 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
           });
           if (peer.type === 'user' && peer.displayName) userNames.set(peer.id, peer.displayName);
           if (peer.photo?.small) {
+            const persist = !vault.hidden && !vault.encryption;
             void ensureAvatar(`vault:${link.vault}`, peer.photo.small, (url) => {
               setTelegramChatPresence(deps.accountId, link.vault, { avatarUrl: url });
-            });
+            }, persist);
           }
         }
-      } catch {
+      } catch (err) {
+        if (isAuthRevoked(err)) {
+          onError?.(err);
+          return;
+        }
         // Ignore transient Telegram RPC errors; next open/event will refresh.
       }
     }
@@ -775,8 +914,9 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     if (stopped) return;
     void linkedChats(deps.repo).then((linked) => {
       if (stopped) return;
+      const visibleVaultIds = new Set(deps.vaults().filter((v) => !v.withheld).map((v) => v.id));
       for (const link of Object.values(linked)) {
-        if (link.peer === upd.userId) {
+        if (link.peer === upd.userId && visibleVaultIds.has(link.vault)) {
           setTelegramChatPresence(deps.accountId, link.vault, {
             peer: link.peer,
             status: upd.status,
@@ -848,18 +988,38 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
   // Reconcile cross-device linked chats first, then catch up what came while closed, then live.
   later(async () => {
     await syncRemoteLinks();
-    await writing?.settled();
+    await myWriting.settled();
     const linked = await linkedChats(deps.repo);
     for (const [id, link] of Object.entries(linked)) {
       if (stopped) return;
       const vault = deps.vaults().find((v) => v.id === link.vault && !v.withheld);
-      if (!vault) continue;
-      const messages: Message[] = [];
-      for await (const m of client.iterHistory(link.peer, { minId: link.last })) {
-        if (stopped) return;
-        messages.push(m);
+      if (!vault || deps.isVaultSealed?.(vault.id)) continue;
+      try {
+        const messages: Message[] = [];
+        const isFirstScrollPage = link.mode === 'scroll' && link.last === 0;
+        if (isFirstScrollPage) {
+          messages.push(...(await client.getHistory(link.peer, { limit: SCROLL_PAGE })));
+          if (stopped) return;
+        } else {
+          for await (const m of client.iterHistory(link.peer, { minId: link.last })) {
+            if (stopped) return;
+            messages.push(m);
+          }
+        }
+        const { halted } = await saveLive(client, me, chatOf(id, link), vault, messages, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
+        if (isFirstScrollPage && !halted && !stopped && !deps.isVaultSealed?.(vault.id)) {
+          const oldest = messages.reduce((min, m) => Math.min(min, m.id), Infinity);
+          await setLinked(
+            deps.repo,
+            (l) => l[id] && Object.assign(l[id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: messages.length < SCROLL_PAGE }),
+            { notify: false },
+          );
+        }
+      } catch (err) {
+        onError?.(err);
+        if (isAuthRevoked(err)) return;
+        // One inaccessible/kicked chat shouldn't prevent catching up the remaining linked chats.
       }
-      await saveLive(client, me, chatOf(id, link), vault, messages, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
     }
   });
   void client.startUpdatesLoop().catch(onError);
@@ -870,11 +1030,22 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     let linked = await linkedChats(deps.repo);
     if (Object.values(linked).some((l) => l.since === undefined)) {
       const now = Date.now();
-      linked = await setLinked(deps.repo, (l) => Object.values(l).forEach((c) => (c.since ??= now)));
+      linked = await setLinked(deps.repo, (l) => Object.values(l).forEach((c) => (c.since ??= now)), { notify: false });
     }
-    return Object.fromEntries(Object.entries(linked).map(([id, l]) => [id, { peer: l.peer, vault: l.vault, since: l.since! }]));
+    const visibleVaults = new Set(deps.vaults().filter((v) => !v.withheld).map((v) => v.id));
+    return Object.fromEntries(
+      Object.entries(linked)
+        .filter(([, l]) => visibleVaults.has(l.vault))
+        .map(([id, l]) => [id, { peer: l.peer, vault: l.vault, since: l.since! }]),
+    );
   };
-  writing = startWriteBack(client, deps, links, (_chat, m) => applyEdit(m));
+  const myWriting = startWriteBack(
+    client,
+    { ...deps, canWrite: coordinator.canUploadMedia, onError },
+    links,
+    (_chat, m) => applyEdit(m),
+  );
+  writings.set(deps.accountId, myWriting);
 
   // Chats linked as they're scrolled to: each space says whether there's more, and asks for a page as it's reached.
   const loading = new Set<string>();
@@ -888,16 +1059,18 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     const linked = await linkedChats(deps.repo);
     const found = Object.entries(linked).find(([, l]) => l.vault === vaultId && l.mode === 'scroll' && !l.complete);
     const vault = deps.vaults().find((v) => v.id === vaultId && !v.withheld);
-    if (!found || !vault || loading.has(vaultId)) return;
+    if (!found || !vault || deps.isVaultSealed?.(vault.id) || loading.has(vaultId)) return;
     const [id, link] = found;
     loading.add(vaultId);
     void publish();
     later(async () => {
       try {
         const page = [...(await client.getHistory(link.peer, { limit: SCROLL_PAGE, ...(link.oldest ? { offset: { id: link.oldest, date: 0 } } : {}) }))];
-        await saveLive(client, me, chatOf(id, link), vault, page, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
-        const oldest = page.reduce((min, m) => Math.min(min, m.id), link.oldest ?? Infinity);
-        await setLinked(deps.repo, (l) => l[id] && Object.assign(l[id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: page.length < SCROLL_PAGE }));
+        const { halted } = await saveLive(client, me, chatOf(id, link), vault, page, deps, { action: { current: '' }, auto: true, later: { peer: link.peer } });
+        if (!halted && !stopped && !deps.isVaultSealed?.(vault.id)) {
+          const oldest = page.reduce((min, m) => Math.min(min, m.id), link.oldest ?? Infinity);
+          await setLinked(deps.repo, (l) => l[id] && Object.assign(l[id], { oldest: Number.isFinite(oldest) ? oldest : undefined, complete: page.length < SCROLL_PAGE }), { notify: false });
+        }
       } catch (err) {
         onError?.(err);
       } finally {
@@ -942,22 +1115,29 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
 
   void publish();
   const filling = new AbortController();
-  void fillFiles(client, me, deps, filling.signal, coordinator.canUploadMedia, onError);
+  void fillFiles(client, me, deps, filling.signal, coordinator.canUploadMedia, () => wanted, onError);
 
-  return () => {
+  const stop = () => {
+    if (stopped) return;
     stopped = true;
+    wanted = null;
+    if (activeUnfollows.get(deps.accountId) === stop) activeUnfollows.delete(deps.accountId);
     coordinator.stop();
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibleLinks);
     filling.abort();
-    writing?.stop();
-    writing = null;
+    myWriting.stop();
+    if (writings.get(deps.accountId) === myWriting) writings.delete(deps.accountId);
     unregisterPresenceActions();
     clearTelegramPresence(deps.accountId, true);
     unhearEarlier();
     unhearWanted();
     unhearLinks();
     unhearChanges();
-    publishScroll(deps.accountId, {});
+    try {
+      publishScroll(deps.accountId, {});
+    } catch {
+      // Ignore storage errors during teardown.
+    }
     client.onNewMessage.remove(onNew);
     client.onEditMessage.remove(onEdit);
     client.onDeleteMessage.remove(onDelete);
@@ -967,4 +1147,6 @@ export function follow(client: TelegramClient, me: User, deps: LiveDeps, onError
     client.onRawUpdate.remove(onRaw as never);
     void client.stopUpdatesLoop().catch(() => undefined);
   };
+  activeUnfollows.set(deps.accountId, stop);
+  return stop;
 }

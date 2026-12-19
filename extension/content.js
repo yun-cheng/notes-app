@@ -1,10 +1,11 @@
-// Content script for Instagram, Threads, X, and Facebook tabs.
+// Content script for Instagram, Threads, X, Facebook, and Dcard tabs.
 // Supports both 1-click "Sync current tab" from the popup and optional passive auto-capture while scrolling.
 (() => {
   const api = globalThis.NotesFeedExtractors;
   if (!api) return;
 
   const sentIds = new Set();
+  const sentDcardMeta = new Map();
   const MAX_SENT_CACHE = 1000;
   const BASE_FLUSH_MS = 2500;
   const MAX_BACKOFF_MS = 60_000;
@@ -19,9 +20,28 @@
   function remember(id) {
     if (sentIds.size >= MAX_SENT_CACHE) {
       const oldest = sentIds.values().next().value;
-      if (oldest) sentIds.delete(oldest);
+      if (oldest) {
+        sentIds.delete(oldest);
+        sentDcardMeta.delete(oldest);
+      }
     }
     sentIds.add(id);
+  }
+
+  function dcardMetaSignature(it) {
+    const floors = Array.isArray(it.dcardComments) ? it.dcardComments.map((c) => c.floor).join(',') : '';
+    const textLen = typeof it.text === 'string' ? it.text.length : 0;
+    return `${textLen}:${floors}`;
+  }
+
+  function shouldSendItem(it) {
+    if (!sentIds.has(it.externalId)) return true;
+    if (it.platform !== 'dcard') return false;
+    const hasComments = Array.isArray(it.dcardComments) && it.dcardComments.length > 0;
+    const prev = sentDcardMeta.get(it.externalId);
+    const nextSig = dcardMetaSignature(it);
+    if (!hasComments && prev) return false;
+    return nextSig !== prev;
   }
 
   function scanAndSend(forceAll) {
@@ -31,9 +51,9 @@
     }
     const skipIds = forceAll ? null : sentIds;
     const { platform, items } = api.extractPostsForDocument(document, location.href, skipIds);
-    if (!platform || !items.length) return Promise.resolve({ platform, found: 0, imported: 0, skipped: 0 });
-    const batch = forceAll ? items : items.filter((it) => !sentIds.has(it.externalId));
-    if (!batch.length) return Promise.resolve({ platform, found: items.length, imported: 0, skipped: items.length });
+    if (!platform || !items.length) return Promise.resolve({ platform, found: 0, imported: 0, updated: 0, skipped: 0 });
+    const batch = forceAll ? items : items.filter(shouldSendItem);
+    if (!batch.length) return Promise.resolve({ platform, found: items.length, imported: 0, updated: 0, skipped: items.length });
 
     inFlight = true;
     return new Promise((resolve) => {
@@ -49,7 +69,12 @@
           autoPausedOnFatal = false;
           const rejected = new Set(Array.isArray(res.rejectedExternalIds) ? res.rejectedExternalIds : []);
           for (const it of batch) {
-            if (!rejected.has(it.externalId)) remember(it.externalId);
+            if (!rejected.has(it.externalId)) {
+              remember(it.externalId);
+              if (it.platform === 'dcard') {
+                sentDcardMeta.set(it.externalId, dcardMetaSignature(it));
+              }
+            }
           }
         } else {
           errorStreak = Math.min(errorStreak + 1, 6);

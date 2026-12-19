@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Notes Social Feed Bridge",
   "version": "0.1.0",
-  "description": "Sync posts from your logged-in Instagram, Threads, X, and Facebook tabs straight into your Notes Feed-Linked Spaces.",
+  "description": "Sync posts from your logged-in Instagram, Threads, X, Facebook, and Dcard tabs straight into your Notes Feed Spaces.",
   "icons": {
     "64": "icons/icon-64.png",
     "128": "icons/icon-192.png"
@@ -42,7 +42,10 @@
         "https://mobile.twitter.com/*",
         "https://www.facebook.com/*",
         "https://m.facebook.com/*",
-        "https://web.facebook.com/*"
+        "https://web.facebook.com/*",
+        "https://dcard.tw/*",
+        "https://www.dcard.tw/*",
+        "https://m.dcard.tw/*"
       ],
       "js": ["extractors.js", "content.js"],
       "run_at": "document_idle"

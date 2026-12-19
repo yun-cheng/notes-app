@@ -1,11 +1,7 @@
 import { plainText } from '../src/domain/content';
-import {
-  computeRawEngagement,
-  feedSourceKey,
-  type FeedPublicPreviewItem,
-} from '../src/domain/feedAdaptive';
+import type { FeedPublicPreviewItem } from '../src/domain/feedAdaptive';
 import { quantizeEmbedding } from '../src/domain/photoVision';
-import { parsePttArticleUrl } from '../src/domain/pttParser';
+import { parsePttArticleUrl, parsePttBoardUrl } from '../src/domain/pttParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
 import type { Database } from './db';
 import { EMBED_MODEL } from './photoVision';
@@ -95,6 +91,8 @@ export interface PublicFeedMetaRecord {
   pushScore?: number | null;
   commentCount?: number | null;
   publishedAt: number;
+  /** Hash of the server-ingested embedding text so later user body edits cannot poison the shared embedding cache. */
+  sourceHash?: string;
 }
 
 /**
@@ -119,31 +117,48 @@ export async function upsertPublicFeedMetadata(
   const stmts = [...deduped.values()].slice(0, 40).map((r) => {
     const pttParsed = r.platform === 'ptt' ? parsePttArticleUrl(r.url) : null;
     const safeSourceKey = pttParsed ? `ptt:${pttParsed.board.toLowerCase()}` : r.sourceKey.slice(0, 64);
-    return db
-      .prepare(
-        `INSERT INTO feed_url_embeddings
-         (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    const title = r.title.trim().slice(0, 180);
+    const author = r.author.trim().slice(0, 80);
+    const pushLabel = (r.pushLabel ?? '').trim().slice(0, 12);
+    const pushScore = clampPushScore(r.pushScore);
+    const commentCount =
+      typeof r.commentCount === 'number' && Number.isFinite(r.commentCount)
+        ? Math.max(0, Math.min(50_000, Math.round(r.commentCount)))
+        : null;
+    const publishedAt = Number.isFinite(r.publishedAt) ? Math.floor(r.publishedAt) : now;
+    const sourceHash = (r.sourceHash ?? '').trim().slice(0, 64);
+    // Only trusted native `www.ptt.cc` board polls may refresh mutable push/comment counts on conflict;
+    // non-PTT RSS origins use DO NOTHING on conflict so an attacker-controlled feed can never overwrite another site's metadata.
+    const sql = pttParsed
+      ? `INSERT INTO feed_url_embeddings
+         (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, source_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (url_hash) DO UPDATE SET
-           title = CASE WHEN length(excluded.title) > 0 THEN excluded.title ELSE feed_url_embeddings.title END,
-           author = CASE WHEN length(excluded.author) > 0 THEN excluded.author ELSE feed_url_embeddings.author END,
            push_label = CASE WHEN length(excluded.push_label) > 0 THEN excluded.push_label ELSE feed_url_embeddings.push_label END,
            push_score = COALESCE(excluded.push_score, feed_url_embeddings.push_score),
            comment_count = COALESCE(excluded.comment_count, feed_url_embeddings.comment_count),
            published_at = MAX(feed_url_embeddings.published_at, excluded.published_at),
-           updated_at = excluded.updated_at`,
-      )
+           source_hash = CASE WHEN length(feed_url_embeddings.source_hash) = 0 THEN excluded.source_hash ELSE feed_url_embeddings.source_hash END,
+           updated_at = excluded.updated_at
+         WHERE feed_url_embeddings.platform = 'ptt'`
+      : `INSERT INTO feed_url_embeddings
+         (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, source_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (url_hash) DO NOTHING`;
+    return db
+      .prepare(sql)
       .bind(
         r.urlHash,
         r.platform.slice(0, 24),
         safeSourceKey,
-        r.title.trim().slice(0, 180),
+        title,
         r.url,
-        r.author.trim().slice(0, 80),
-        (r.pushLabel ?? '').trim().slice(0, 12),
-        clampPushScore(r.pushScore),
-        typeof r.commentCount === 'number' && Number.isFinite(r.commentCount) ? Math.max(0, Math.min(50_000, Math.round(r.commentCount))) : null,
-        Number.isFinite(r.publishedAt) ? Math.floor(r.publishedAt) : now,
+        author,
+        pushLabel,
+        pushScore,
+        commentCount,
+        publishedAt,
+        sourceHash,
         now,
       );
   });
@@ -187,46 +202,78 @@ export async function loadEmbeddingsForCards(
 
 /**
  * Verifies which supplied cards originated from server-polled `kind = 'rss'` feeds inside open, unlocked,
- * visible, non-encrypted Spaces with `cloud_translate = 1` (defeats TOCTOU & blocks Push-bridge / private leaks).
+ * visible, non-encrypted Spaces with `cloud_translate = 1`, returning each eligible card's verified `space_feeds.url`
+ * so PTT cards can be checked against genuine `www.ptt.cc` origins (defeats TOCTOU & blocks Push-bridge / forged-origin leaks).
  */
-async function filterEligiblePublicRssCardIds(db: Database, cardIds: readonly string[]): Promise<Set<string>> {
-  const allowed = new Set<string>();
+async function filterEligiblePublicRssCardOrigins(db: Database, cardIds: readonly string[]): Promise<Map<string, string>> {
+  const allowed = new Map<string, string>();
   const CHUNK = 80;
   for (let i = 0; i < cardIds.length; i += CHUNK) {
     const slice = cardIds.slice(i, i + CHUNK);
-    const placeholders = slice.map(() => '?').join(',');
     const { results } = await db
       .prepare(
-        `SELECT DISTINCT sfi.card_id
+        `SELECT DISTINCT sfi.card_id, sf.url AS feed_url
          FROM space_feed_items sfi
          JOIN space_feeds sf ON sf.id = sfi.feed_id
          JOIN cards c ON c.id = sfi.card_id AND c.vault_id = sfi.vault_id
          JOIN vaults v ON v.id = c.vault_id
-         WHERE sfi.card_id IN (${placeholders})
+         WHERE sfi.card_id IN (SELECT value FROM json_each(?))
            AND sf.kind = 'rss'
+           AND sf.url IS NOT NULL
            AND c.deleted = 0
            AND v.encryption IS NULL
            AND v.cloud_translate = 1
            AND v.lock = 'none'
            AND v.hidden = 0`,
       )
-      .bind(...slice)
-      .all<{ card_id: string }>();
-    for (const r of results) allowed.add(r.card_id);
+      .bind(JSON.stringify(slice))
+      .all<{ card_id: string; feed_url: string }>();
+    for (const r of results) allowed.set(r.card_id, r.feed_url);
   }
   return allowed;
 }
 
-function embeddingTextForCard(card: NoteCard | TodoCard): string {
+/** Loads trusted server-ingested titles & body hashes for candidate `url_hash` values so `ensureFeedEmbeddings` never embeds forged or user-edited cards. */
+async function loadTrustedMetadataByHash(
+  db: Database,
+  urlHashes: readonly string[],
+): Promise<Map<string, { title: string; platform: string; sourceHash: string }>> {
+  const out = new Map<string, { title: string; platform: string; sourceHash: string }>();
+  if (!urlHashes.length) return out;
+  const CHUNK = 80;
+  for (let i = 0; i < urlHashes.length; i += CHUNK) {
+    const slice = urlHashes.slice(i, i + CHUNK);
+    const { results } = await db
+      .prepare(
+        `SELECT url_hash, title, platform, source_hash
+         FROM feed_url_embeddings
+         WHERE url_hash IN (SELECT value FROM json_each(?)) AND length(embedding) = 0`,
+      )
+      .bind(JSON.stringify(slice))
+      .all<{ url_hash: string; title: string; platform: string; source_hash: string | null }>();
+    for (const r of results) {
+      out.set(r.url_hash, { title: r.title, platform: r.platform, sourceHash: r.source_hash ?? '' });
+    }
+  }
+  return out;
+}
+
+function embeddingTextForCard(card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>): string {
   const body = plainText(card.content).replace(/\s+/g, ' ').trim().slice(0, 650);
   const board = card.feed?.pttBoard ? `PTT ${card.feed.pttBoard}` : card.feed?.source ?? '';
   return [board, card.title.trim(), body].filter(Boolean).join('\n').slice(0, 900);
 }
 
+/** Deterministic 64-bit hash of the server-ingested embedding text for a public feed card. */
+export function feedEmbeddingTextHash(card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>): string {
+  const text = embeddingTextForCard(card);
+  return text ? hash64(text) : '';
+}
+
 /**
  * Ensures up to `maxNew` uncached public server-polled RSS/PTT cards have compact Int8 BGE-M3 embeddings in the shared cache.
- * Private Push-bridge cards and PIN-locked/hidden/encrypted Space cards are NEVER written to the shared table
- * (though they still benefit from read-only cache hits on matching public URLs).
+ * Strictly attaches embeddings ONLY to pre-existing server-ingested rows in `feed_url_embeddings` whose title still
+ * matches the card (never inserting forged/user-edited rows or trusting non-`www.ptt.cc` PTT origins).
  */
 export async function ensureFeedEmbeddings(
   db: Database,
@@ -241,11 +288,34 @@ export async function ensureFeedEmbeddings(
   const candidateCards = cards.filter((c) => !cached.has(c.id) && !!c.feed?.url);
   if (!candidateCards.length) return cached;
 
-  const eligibleIds = await filterEligiblePublicRssCardIds(
+  const eligibleOrigins = await filterEligiblePublicRssCardOrigins(
     db,
     candidateCards.map((c) => c.id),
   );
-  if (!eligibleIds.size) return cached;
+  if (!eligibleOrigins.size) return cached;
+
+  const preCandidates: { card: NoteCard | TodoCard; url: string; urlHash: string; platform: string }[] = [];
+  const seenHashes = new Set<string>();
+  for (const card of candidateCards) {
+    const feedOrigin = eligibleOrigins.get(card.id);
+    if (!feedOrigin) continue;
+    const canon = canonicalPublicFeedUrl(card.feed?.url);
+    if (!canon || seenHashes.has(canon.urlHash)) continue;
+    const platform = (card.feed?.platform ?? 'web').slice(0, 24);
+    if (!isTrustedPublicRecord(platform, canon.url)) continue;
+    // PTT items may only be embedded from genuine www.ptt.cc board subscriptions, never attacker-controlled RSS feeds.
+    if (platform === 'ptt' && !parsePttBoardUrl(feedOrigin)) continue;
+    seenHashes.add(canon.urlHash);
+    preCandidates.push({ card, url: canon.url, urlHash: canon.urlHash, platform });
+  }
+  if (!preCandidates.length) return cached;
+
+  // Verify each target already exists as a trusted server-ingested metadata row and its title was not altered by a user edit.
+  const trustedMeta = await loadTrustedMetadataByHash(
+    db,
+    preCandidates.map((p) => p.urlHash),
+  );
+  if (!trustedMeta.size) return cached;
 
   const toEmbed: {
     card: NoteCard | TodoCard;
@@ -254,17 +324,16 @@ export async function ensureFeedEmbeddings(
     text: string;
     textHash: string;
   }[] = [];
-  const seenHashes = new Set<string>();
-  for (const card of candidateCards) {
-    if (!eligibleIds.has(card.id)) continue;
-    const canon = canonicalPublicFeedUrl(card.feed?.url);
-    if (!canon || seenHashes.has(canon.urlHash)) continue;
-    const platform = (card.feed?.platform ?? 'web').slice(0, 24);
-    if (!isTrustedPublicRecord(platform, canon.url)) continue;
-    const text = embeddingTextForCard(card);
+  for (const cand of preCandidates) {
+    const meta = trustedMeta.get(cand.urlHash);
+    if (!meta || meta.platform !== cand.platform) continue;
+    if (cand.card.title.trim().slice(0, 180) !== meta.title) continue;
+    const text = embeddingTextForCard(cand.card);
     if (!text) continue;
-    seenHashes.add(canon.urlHash);
-    toEmbed.push({ card, url: canon.url, urlHash: canon.urlHash, text, textHash: hash64(text) });
+    const textHash = hash64(text);
+    // Reject cards whose body was edited after server ingest so user notes never poison the shared embedding cache.
+    if (meta.sourceHash && meta.sourceHash !== textHash) continue;
+    toEmbed.push({ card: cand.card, url: cand.url, urlHash: cand.urlHash, text, textHash });
     if (toEmbed.length >= maxNew) break;
   }
   if (!toEmbed.length) return cached;
@@ -288,40 +357,15 @@ export async function ensureFeedEmbeddings(
     const b64 = vec ? quantizeEmbedding(vec) : null;
     if (!b64) continue;
     hashToEmb.set(item.urlHash, b64);
-    const feed = item.card.feed;
-    const platform = (feed?.platform ?? 'web').slice(0, 24);
-    const pttParsed = platform === 'ptt' ? parsePttArticleUrl(item.url) : null;
-    const safeSourceKey = pttParsed ? `ptt:${pttParsed.board.toLowerCase()}` : feedSourceKey(feed).slice(0, 64);
-    const eng = computeRawEngagement(feed);
-    // On conflict, NEVER overwrite already-ingested public title/author/push metadata with a user's card text — only fill embedding/source_hash!
+    // UPDATE-only: never inserts new rows from user-editable card payloads and never overwrites already-cached embeddings.
     stmts.push(
       db
         .prepare(
-          `INSERT INTO feed_url_embeddings
-           (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, source_hash, embedding, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (url_hash) DO UPDATE SET
-             source_hash = CASE WHEN length(feed_url_embeddings.embedding) = 0 THEN excluded.source_hash ELSE feed_url_embeddings.source_hash END,
-             embedding = CASE WHEN length(feed_url_embeddings.embedding) = 0 THEN excluded.embedding ELSE feed_url_embeddings.embedding END,
-             updated_at = excluded.updated_at`,
+          `UPDATE feed_url_embeddings
+           SET source_hash = ?, embedding = ?, updated_at = ?
+           WHERE url_hash = ? AND length(embedding) = 0`,
         )
-        .bind(
-          item.urlHash,
-          platform,
-          safeSourceKey,
-          item.card.title.trim().slice(0, 180),
-          item.url,
-          (feed?.author ?? '').trim().slice(0, 80),
-          (feed?.pttPushLabel ?? '').trim().slice(0, 12),
-          clampPushScore(typeof feed?.pttPushScore === 'number' ? feed.pttPushScore : eng),
-          typeof feed?.pttCommentCount === 'number' && Number.isFinite(feed.pttCommentCount)
-            ? Math.max(0, Math.min(50_000, Math.round(feed.pttCommentCount)))
-            : null,
-          Number.isFinite(item.card.createdAt) ? Math.floor(item.card.createdAt) : now,
-          item.textHash,
-          b64,
-          now,
-        ),
+        .bind(item.textHash, b64, now, item.urlHash),
     );
   }
   if (stmts.length) {

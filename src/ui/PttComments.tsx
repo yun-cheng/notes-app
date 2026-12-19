@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
@@ -20,6 +21,9 @@ import {
   type PttCommentsSummaryResponse,
 } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
+import { useVaultSaver } from './AiAccessField';
+import { setLiveFeedCommentCount } from './feedCommentCounts';
+import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
@@ -56,6 +60,7 @@ function CommentBodyText({ text }: { text: string }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const media = useMemo(() => extractPttCommentMedia(text), [text]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  const [viewingUrl, setViewingUrl] = useState<string | null>(null);
 
   const visibleImages = media.images.filter((src) => !broken.has(src));
   const renderedImageSet = new Set(visibleImages);
@@ -94,13 +99,15 @@ function CommentBodyText({ text }: { text: string }) {
       {visibleImages.length > 0 && (
         <div className="feed-comment__media">
           {visibleImages.map((src) => (
-            <a
+            <button
               key={src}
-              href={src}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="feed-comment__thumb-link"
-              onClick={(e) => e.stopPropagation()}
+              type="button"
+              className="feed-comment__thumb-link feed-comment__thumb-btn"
+              aria-label="View comment photo"
+              onClick={(e) => {
+                e.stopPropagation();
+                setViewingUrl(src);
+              }}
             >
               <img
                 src={src}
@@ -117,9 +124,12 @@ function CommentBodyText({ text }: { text: string }) {
                   })
                 }
               />
-            </a>
+            </button>
           ))}
         </div>
+      )}
+      {viewingUrl && (
+        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />
       )}
     </>
   );
@@ -231,6 +241,9 @@ const FILTER_LABELS: Record<CommentFilter, string> = {
   op: 'OP only',
 };
 
+const pttResponseTotalComments = (res: PttCommentsResponse): number =>
+  Math.max(res.comments.length, res.pushCount + res.booCount + res.arrowCount);
+
 export function PttComments({
   card,
   aiAvailable = true,
@@ -247,6 +260,8 @@ export function PttComments({
 }) {
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const viewOnly = useViewOnly();
+  const saveVault = useVaultSaver();
+  const [showMutedComments, setShowMutedComments] = useState(false);
   const sectionRef = useRef<HTMLElement | null>(null);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [data, setData] = useState<PttCommentsResponse | null>(null);
@@ -292,6 +307,7 @@ export function PttComments({
         const res = await fetchPttComments(card.id, refresh);
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
         setData(res);
+        setLiveFeedCommentCount(card.id, pttResponseTotalComments(res));
       } catch (err) {
         if (!mountedRef.current || seq !== reqSeqRef.current) return;
         setError(err instanceof Error ? err.message : 'Could not load comments.');
@@ -322,6 +338,7 @@ export function PttComments({
     setSearchQuery('');
     setFocusUser(null);
     setShowAll(false);
+    setShowMutedComments(false);
     if (!defaultCollapsed) void load(false);
   }, [card.id, defaultCollapsed, load]);
 
@@ -351,8 +368,38 @@ export function PttComments({
     [indexedComments, authorId],
   );
 
-  const filtered = useMemo(() => {
+  const mutedAuthorKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of vault?.chat?.feed?.mutedAuthors ?? []) {
+      const k = normalizeFeedAuthorMatchKey(a);
+      if (k) set.add(k);
+    }
+    return set;
+  }, [vault?.chat?.feed?.mutedAuthors]);
+
+  const canMuteCommenter = !viewOnly && !!vault && isFeedSpace(vault) && isVaultAdmin(vault.role);
+  const muteCommenter = (userId: string) => {
+    const clean = userId.trim();
+    if (!vault || !clean || !canMuteCommenter) return;
+    const prev = vault.chat?.feed ?? {};
+    const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), clean], { stripLeadingAt: true });
+    const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
+    if (nextChat === undefined) return;
+    if (focusUser?.toLowerCase() === clean.toLowerCase()) setFocusUser(null);
+    void saveVault(vault.id, { chat: nextChat }, `Hid comments & posts from ${clean}`);
+  };
+
+  const { filtered, mutedHiddenCount } = useMemo(() => {
     let list = indexedComments;
+    let hidden = 0;
+    if (mutedAuthorKeys.size > 0 && !showMutedComments) {
+      const kept: typeof list = [];
+      for (const c of list) {
+        if (mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId))) hidden++;
+        else kept.push(c);
+      }
+      list = kept;
+    }
     if (filter === 'up') list = list.filter((c) => c.tag === '推');
     else if (filter === 'down') list = list.filter((c) => c.tag === '噓');
     else if (filter === 'op') list = authorId ? list.filter((c) => c.userId.toLowerCase() === authorId) : [];
@@ -378,8 +425,8 @@ export function PttComments({
         );
       }
     }
-    return list;
-  }, [indexedComments, filter, authorId, focusUser, searchQuery]);
+    return { filtered: list, mutedHiddenCount: hidden };
+  }, [indexedComments, mutedAuthorKeys, showMutedComments, filter, authorId, focusUser, searchQuery]);
 
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
@@ -409,7 +456,7 @@ export function PttComments({
   };
 
   const filterItems = (): PickItem[] => {
-    const total = data?.comments.length ?? 0;
+    const total = data ? pttResponseTotalComments(data) : 0;
     const out: PickItem[] = [
       { key: 'all', label: 'All comments', hint: String(total), checked: filter === 'all', onPick: () => setFilter('all') },
       { key: 'up', label: 'Upvoted (↑)', hint: String(data?.pushCount ?? 0), checked: filter === 'up', onPick: () => setFilter('up') },
@@ -444,7 +491,7 @@ export function PttComments({
   }
 
   const showControls = (data?.comments.length ?? 0) >= FILTER_SHOW_MIN || filter !== 'all' || searchOpen;
-  const displayCount = data ? data.comments.length : (card.feed?.pttCommentCount ?? 0);
+  const displayCount = data ? pttResponseTotalComments(data) : (card.feed?.pttCommentCount ?? 0);
 
   return (
     <section
@@ -574,7 +621,7 @@ export function PttComments({
         </div>
       ) : !data || data.comments.length === 0 ? (
         <p className="prose-note">No comments yet.</p>
-      ) : filtered.length === 0 ? (
+      ) : filtered.length === 0 && mutedHiddenCount === 0 ? (
         <p className="prose-note">No matching comments.</p>
       ) : (
         <>
@@ -596,7 +643,7 @@ export function PttComments({
                           setFocusUser((cur) => (cur?.toLowerCase() === c.userId.toLowerCase() ? null : c.userId))
                         }
                       >
-                        <strong>{c.userId}</strong>
+                        {c.userId}
                       </button>
                       {isOp && <span className="feed-comment__op">OP</span>}
                       {c.tag === '推' && (
@@ -610,7 +657,20 @@ export function PttComments({
                         </span>
                       )}
                     </span>
-                    {displayTime && <span className="muted feed-comment__time">{displayTime}</span>}
+                    <span className="feed-comment__right">
+                      {displayTime && <span className="muted feed-comment__time">{displayTime}</span>}
+                      {canMuteCommenter && !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId)) && (
+                        <button
+                          type="button"
+                          className="feed-comment__hide"
+                          aria-label={`Hide ${c.userId}`}
+                          title={`Hide comments & posts from ${c.userId}`}
+                          onClick={() => muteCommenter(c.userId)}
+                        >
+                          <Icon name="hide" size={12} />
+                        </button>
+                      )}
+                    </span>
                   </header>
                   <CommentBodyText text={c.content} />
                 </article>
@@ -622,6 +682,14 @@ export function PttComments({
             <button type="button" className="btn btn--quiet feed-comments__more" onClick={() => setShowAll(true)}>
               Show all {filtered.length} comments ({hiddenCount} more)
             </button>
+          )}
+          {mutedHiddenCount > 0 && (
+            <p className="prose-note feed-comments__muted-note">
+              {mutedHiddenCount} {mutedHiddenCount === 1 ? 'comment' : 'comments'} hidden from muted authors ·{' '}
+              <button type="button" className="feed-comments__muted-btn" onClick={() => setShowMutedComments(true)}>
+                Show
+              </button>
+            </p>
           )}
         </>
       )}

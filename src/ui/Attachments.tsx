@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { safeHttpHref } from '../domain/feedParser';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
 import { isHeicMimeOrName, renderHeicToJpeg } from '../photos/heic';
@@ -267,6 +268,10 @@ export function PhotoViewer({
   ids,
   videos,
   facts,
+  externalUrls,
+  replaceIds,
+  onSaveExternal,
+  savingExternal,
   start,
   onClose,
   caption,
@@ -281,6 +286,13 @@ export function PhotoViewer({
   videos?: ReadonlyMap<string, FileInfo>;
   /** What each photo says of itself, for its details (Info, or I) and to zoom into its original. */
   facts?: ReadonlyMap<string, PhotoFacts>;
+  /** Optional external HTTPS image URLs keyed by id (e.g. feed entry photos not yet archived to Drive). */
+  externalUrls?: ReadonlyMap<string, string>;
+  /** Optional mapping from an old item ID to its replacement ID (e.g. external URL archived into a Drive photo ID) so the viewer stays on the same photo. */
+  replaceIds?: ReadonlyMap<string, string>;
+  /** Optional handler to archive the currently shown external feed photo into Google Drive. */
+  onSaveExternal?: (url: string) => void;
+  savingExternal?: boolean;
   start: number;
   onClose: () => void;
   caption?: (at: number) => ReactNode;
@@ -307,29 +319,34 @@ export function PhotoViewer({
       onClose();
       return;
     }
-    // If `ids` shrank or reordered (e.g. "Keep this only" inside a Photo Stack), stay on the same photo when still present.
+    // If `ids` shrank or reordered (e.g. "Keep this only" inside a Photo Stack, or an external photo archived to Drive), stay on the same photo when still present.
     if (shownIdRef.current && ids[at] !== shownIdRef.current) {
-      const moved = ids.indexOf(shownIdRef.current);
+      const targetId = replaceIds?.get(shownIdRef.current) ?? shownIdRef.current;
+      const moved = ids.indexOf(targetId);
       if (moved >= 0) {
+        shownIdRef.current = targetId;
         setAt(moved);
         return;
       }
     }
     shownIdRef.current = ids[at] ?? '';
-  }, [ids, at, onClose]);
+  }, [ids, at, onClose, replaceIds]);
   const pickAt = (next: number) => {
     const clamped = ids.length ? Math.max(0, Math.min(next, ids.length - 1)) : 0;
     shownIdRef.current = ids[clamped] ?? '';
     setAt(clamped);
   };
   const currentId = ids[at] ?? '';
-  const currentCard = ids.length ? cardFor?.(at) : undefined;
+  const rawExternalUrl = externalUrls?.get(currentId);
+  const externalUrl = rawExternalUrl ? (safeHttpHref(rawExternalUrl) ?? undefined) : undefined;
+  const currentCard = ids.length && !externalUrl ? cardFor?.(at) : undefined;
   const canEdit = !!currentCard && !currentCard.deleted && may(currentCard).edit;
-  const video = videos?.get(currentId);
-  const shown = facts?.get(currentId);
-  const displayId = displayPhotoId(currentId, shown);
-  // A video isn't fetched whole: it plays a range at a time.
-  const { url, state } = usePhotoUrl(video || !displayId ? '' : displayId);
+  const video = externalUrl ? undefined : videos?.get(currentId);
+  const shown = externalUrl ? undefined : facts?.get(currentId);
+  const displayId = externalUrl ? currentId : displayPhotoId(currentId, shown);
+  // A video or external feed photo isn't fetched through the Drive attachment pipeline.
+  const { url: storedUrl, state } = usePhotoUrl(video || !displayId || externalUrl ? '' : displayId);
+  const url = externalUrl ?? storedUrl;
   const step = (d: number) => {
     if (!ids.length) return;
     pickAt((Math.min(rawAt, ids.length - 1) + d + ids.length) % ids.length);
@@ -348,7 +365,7 @@ export function PhotoViewer({
   const motion = video ? undefined : liveMotion(shown);
   const toggleInfo = () => setInfo((open) => (rememberInfo(!open), !open));
   // Only swap in the untouched original on zoom when the photo hasn't been edited (an edited render is already up to 2400px).
-  const full = useOriginalWhenZoomed(currentId, video || shown?.edit ? undefined : shown?.original, zoom.zoom.scale > 1);
+  const full = useOriginalWhenZoomed(currentId, video || externalUrl || shown?.edit ? undefined : shown?.original, zoom.zoom.scale > 1);
   const copyPhoto = useCopyPhoto();
   const [menu, setMenu] = useState<Point | null>(null);
   const trashable = !!ids.length && !!onTrash && !!canTrash?.(at);
@@ -420,7 +437,7 @@ export function PhotoViewer({
         onClose();
       } else if (e.key === 'ArrowRight') step(1);
       else if (e.key === 'ArrowLeft') step(-1);
-      else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleInfo();
+      else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey && !externalUrl) toggleInfo();
       else if (e.key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit) {
         e.preventDefault();
         toggleFavorite();
@@ -434,7 +451,7 @@ export function PhotoViewer({
       else if (e.key === '+' || e.key === '=') zoom.zoomIn();
       else if (e.key === '-') zoom.zoomOut();
       else if (e.key === '0') zoom.fit();
-      else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !window.getSelection()?.toString()) {
+      else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !externalUrl && !window.getSelection()?.toString()) {
         // The photo alone: not the entries picked under the viewer too.
         e.preventDefault();
         e.stopPropagation();
@@ -503,11 +520,12 @@ export function PhotoViewer({
           className="viewer__img"
           src={full ?? url}
           alt={`Photo ${at + 1} of ${ids.length}`}
+          referrerPolicy={externalUrl ? 'no-referrer' : undefined}
           {...zoom.image}
           style={zoom.zoom.scale === 1 && swipe.style ? { ...zoom.image.style, ...swipe.style } : zoom.image.style}
           onContextMenu={(e) => {
-            // Shift keeps the browser's menu, to save the photo, say.
-            if (e.shiftKey) return;
+            // Shift or external feed photos keep the browser's native image menu.
+            if (e.shiftKey || externalUrl) return;
             e.preventDefault();
             // Not the entry's menu, for the bubble the viewer opened from.
             e.stopPropagation();
@@ -539,16 +557,21 @@ export function PhotoViewer({
             {at + 1} / {ids.length}
           </span>
           <div className="viewer__strip" role="group" aria-label="All of them">
-            {ids.map((id, i) => (
-              <StripThumb
-                key={id}
-                id={displayPhotoId(id, facts?.get(id))}
-                video={videos?.get(id)}
-                label={`${videos?.has(id) ? 'Video' : 'Photo'} ${i + 1} of ${ids.length}`}
-                current={i === at}
-                onPick={() => pickAt(i)}
-              />
-            ))}
+            {ids.map((id, i) => {
+              const rawExt = externalUrls?.get(id);
+              const ext = rawExt ? (safeHttpHref(rawExt) ?? undefined) : undefined;
+              return (
+                <StripThumb
+                  key={id}
+                  id={ext ? id : displayPhotoId(id, facts?.get(id))}
+                  externalUrl={ext}
+                  video={ext ? undefined : videos?.get(id)}
+                  label={`${!ext && videos?.has(id) ? 'Video' : 'Photo'} ${i + 1} of ${ids.length}`}
+                  current={i === at}
+                  onPick={() => pickAt(i)}
+                />
+              );
+            })}
           </div>
         </>
       )}
@@ -594,14 +617,40 @@ export function PhotoViewer({
             <Icon name="trash" />
           </button>
         )}
-        <button type="button" className={`viewer__btn viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
-          <Icon name="info" />
-        </button>
+        {externalUrl && onSaveExternal && (
+          <button
+            type="button"
+            className="viewer__btn"
+            disabled={!!savingExternal}
+            aria-label="Save photo to Drive"
+            title="Save photo to Drive"
+            onClick={() => onSaveExternal(externalUrl)}
+          >
+            <Icon name="download" />
+          </button>
+        )}
+        {externalUrl && (
+          <a
+            className="viewer__btn"
+            href={externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open original image"
+            title="Open original image"
+          >
+            <Icon name="open" />
+          </a>
+        )}
+        {!externalUrl && (
+          <button type="button" className={`viewer__btn viewer__info-btn${info ? ' is-on' : ''}`} aria-label="Details" aria-pressed={info} title="Details (I)" onClick={toggleInfo}>
+            <Icon name="info" />
+          </button>
+        )}
         <button type="button" className="viewer__btn viewer__close" aria-label="Close" onClick={onClose}>
           ×
         </button>
       </div>
-      {info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} onCloseViewer={onClose} />}
+      {!externalUrl && info && currentId && <PhotoInfo id={currentId} facts={shown} video={video} card={currentCard} canEdit={canEdit} onClose={toggleInfo} onCloseViewer={onClose} />}
       {editing && currentId && currentCard && !video && <PhotoEditor id={currentId} facts={shown} card={currentCard} onClose={() => setEditing(false)} />}
       {menu && currentId && (
         <PhotoMenu
@@ -711,7 +760,21 @@ function PhotoMenu({
  * One photo in the viewer's bottom row, whole, at the row's height; the one shown scrolls into the middle of the row.
  * It loads once it's near sight in the row, which can hold every photo there is.
  */
-function StripThumb({ id, video, label, current, onPick }: { id: string; video?: FileInfo; label: string; current: boolean; onPick: () => void }) {
+function StripThumb({
+  id,
+  externalUrl,
+  video,
+  label,
+  current,
+  onPick,
+}: {
+  id: string;
+  externalUrl?: string;
+  video?: FileInfo;
+  label: string;
+  current: boolean;
+  onPick: () => void;
+}) {
   const ref = useRef<HTMLButtonElement>(null);
   const seen = useInView(ref, '0px 400px', true);
   useEffect(() => {
@@ -724,7 +787,17 @@ function StripThumb({ id, video, label, current, onPick }: { id: string; video?:
   }, [current]);
   return (
     <button ref={ref} type="button" className={`viewer__thumb${current ? ' is-current' : ''}`} aria-label={label} aria-current={current || undefined} onClick={onPick}>
-      {seen || current ? video ? <VideoStill file={video} /> : <StripImage id={id} /> : <Icon name={video ? 'video' : 'image'} size={16} />}
+      {seen || current ? (
+        externalUrl ? (
+          <img src={externalUrl} alt="" referrerPolicy="no-referrer" draggable={false} />
+        ) : video ? (
+          <VideoStill file={video} />
+        ) : (
+          <StripImage id={id} />
+        )
+      ) : (
+        <Icon name={video ? 'video' : 'image'} size={16} />
+      )}
       {video && <VideoMark duration={video.duration} />}
     </button>
   );

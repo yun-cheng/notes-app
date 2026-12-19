@@ -68,4 +68,20 @@ final class CallsIntegrationTests: XCTestCase {
         XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: true, inThisRoom: false))
         XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: false, inThisRoom: true))
     }
+
+    func testLockedVaultBlocksCallStartAndGreenRoom() async throws {
+        let vault = try XCTUnwrap(model.quickNotesVault ?? model.vaults.first)
+        model.calls.setAppActive(true, model: model)
+        model.lockedVaults.insert(vault.id)
+        defer { model.lockedVaults.remove(vault.id) }
+
+        model.calls.openGreenRoom(.start(vault: vault, initialKind: .voice))
+        XCTAssertNil(model.calls.greenRoom)
+
+        await model.calls.startCall(in: vault, kind: .voice, model: model)
+        XCTAssertNil(model.calls.currentCall)
+
+        await model.calls.startVoiceRoom(in: vault, model: model)
+        XCTAssertNil(model.calls.currentCall)
+    }
 }

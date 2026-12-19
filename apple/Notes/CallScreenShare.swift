@@ -9,40 +9,61 @@ import ReplayKit
 final class CallScreenCapturer: NSObject, @unchecked Sendable {
     private let videoSource: RTCVideoSource
     private let dummyCapturer = RTCVideoCapturer()
+    private let lock = NSLock()
     private var running = false
+    private var stopRequested = false
 
     init(videoSource: RTCVideoSource) {
         self.videoSource = videoSource
         super.init()
     }
 
+    private func isRunning() -> Bool {
+        lock.withLock { running && !stopRequested }
+    }
+
     func start() async -> Bool {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return false }
         let recorder = RPScreenRecorder.shared()
         guard recorder.isAvailable else { return false }
-        running = true
-        return await withCheckedContinuation { cont in
+        lock.withLock {
+            running = true
+            stopRequested = false
+        }
+        let started: Bool = await withCheckedContinuation { cont in
             recorder.startCapture { [weak self] sampleBuffer, bufferType, _ in
-                guard let self, self.running, bufferType == .video else { return }
+                guard let self, self.isRunning(), bufferType == .video else { return }
                 self.push(sampleBuffer)
             } completionHandler: { [weak self] error in
                 if error != nil {
-                    self?.running = false
+                    self?.lock.withLock { self?.running = false }
                     cont.resume(returning: false)
                 } else {
                     cont.resume(returning: true)
                 }
             }
         }
+        let cancelledDuringStart = lock.withLock { stopRequested }
+        if started && cancelledDuringStart {
+            await stop()
+            return false
+        }
+        return started
     }
 
     func stop() async {
-        guard running else { return }
-        running = false
+        let shouldStop = lock.withLock { () -> Bool in
+            let was = running
+            running = false
+            stopRequested = true
+            return was
+        }
         let recorder = RPScreenRecorder.shared()
-        if recorder.isRecording {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                recorder.stopCapture { _ in cont.resume() }
+        if shouldStop || recorder.isRecording {
+            if recorder.isRecording {
+                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                    recorder.stopCapture { _ in cont.resume() }
+                }
             }
         }
     }
@@ -65,7 +86,9 @@ final class CallScreenCapturer: NSObject, SCStreamOutput, @unchecked Sendable {
     private let videoSource: RTCVideoSource
     private let dummyCapturer = RTCVideoCapturer()
     private let queue = DispatchQueue(label: "dev.notesapp.screen-capture")
+    private let lock = NSLock()
     private var stream: SCStream?
+    private var stopRequested = false
 
     init(videoSource: RTCVideoSource) {
         self.videoSource = videoSource
@@ -74,9 +97,10 @@ final class CallScreenCapturer: NSObject, SCStreamOutput, @unchecked Sendable {
 
     func start() async -> Bool {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return false }
+        lock.withLock { stopRequested = false }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first else { return false }
+            guard !lock.withLock({ stopRequested }), let display = content.displays.first else { return false }
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let config = SCStreamConfiguration()
             config.width = min(display.width, 1920)
@@ -88,18 +112,31 @@ final class CallScreenCapturer: NSObject, SCStreamOutput, @unchecked Sendable {
             let s = SCStream(filter: filter, configuration: config, delegate: nil)
             try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
             try await s.startCapture()
-            self.stream = s
+            let stoppedEarly = lock.withLock { () -> Bool in
+                if stopRequested { return true }
+                self.stream = s
+                return false
+            }
+            if stoppedEarly {
+                try? await s.stopCapture()
+                return false
+            }
             return true
         } catch {
-            self.stream = nil
+            lock.withLock { self.stream = nil }
             return false
         }
     }
 
     func stop() async {
-        guard let s = stream else { return }
-        stream = nil
-        try? await s.stopCapture()
+        let activeStream = lock.withLock { () -> SCStream? in
+            stopRequested = true
+            let s = stream
+            stream = nil
+            return s
+        }
+        guard let activeStream else { return }
+        try? await activeStream.stopCapture()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {

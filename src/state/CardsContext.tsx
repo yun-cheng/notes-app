@@ -2,7 +2,7 @@ import Dexie from 'dexie';
 import { getDisplayPrefs, lockAfterMs, locksOnSpaceLeave, subscribeDisplayPrefs } from '../ui/displayPrefs';
 import { canMaintainVault } from '../domain/access';
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { buildIndex, updateIndex, type CardIndex } from '../domain/cardIndex';
+import { buildIndex, getIndexDelta, updateIndex, type CardIndex } from '../domain/cardIndex';
 import { recentSearchesKey } from '../domain/search';
 import type { ChatFolder } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
@@ -376,6 +376,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   }, [engine, drafts]);
 
   const prevLockedRef = useRef<Set<string>>(new Set());
+  const prevNoCloudTranslateKeyRef = useRef<string>('');
 
   // An entry in a space with Cloud translation off (or encrypted) keeps no saved translation here. A Screen-Locked space's
   // stay while it's open (the server keeps them too) and go when it locks, below.
@@ -383,11 +384,23 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
   useEffect(() => {
     if (!index || !vaults) return;
     const noCloudTranslateIds = new Set(vaults.filter((v) => !vaultAllowsCloudTranslate(v)).map((v) => v.id));
+    const noCloudKey = noCloudTranslateIds.size ? [...noCloudTranslateIds].sort().join(',') : '';
+    const noCloudChanged = noCloudKey !== prevNoCloudTranslateKeyRef.current;
+    prevNoCloudTranslateKeyRef.current = noCloudKey;
     if (noCloudTranslateIds.size) {
-      forgetTranslations((id) => {
-        const vid = index.byId.get(id)?.vaultId ?? index.lockedCards.get(id) ?? '';
-        return noCloudTranslateIds.has(vid);
-      });
+      const delta = getIndexDelta(index);
+      const needsForget =
+        noCloudChanged ||
+        !delta ||
+        delta.changed.some(
+          ({ old, next }) => (old && noCloudTranslateIds.has(old.vaultId)) || (next && noCloudTranslateIds.has(next.vaultId)),
+        );
+      if (needsForget) {
+        forgetTranslations((id) => {
+          const vid = index.byId.get(id)?.vaultId ?? index.lockedCards.get(id) ?? '';
+          return noCloudTranslateIds.has(vid);
+        });
+      }
     }
     const prevLocked = prevLockedRef.current;
     const newlyLocked = new Set<string>();
@@ -446,10 +459,23 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     if (!open.size) return;
     const due = new Set([...open].filter((id) => !commentsSealed.current.has(id)));
     const homes = commentHomes.current;
-    for (const [id, card] of index.byId) {
-      const was = homes.get(id);
-      if (was !== undefined && was !== card.vaultId && open.has(card.vaultId)) due.add(card.vaultId);
-      homes.set(id, card.vaultId);
+    const delta = homes.size > 0 ? getIndexDelta(index) : undefined;
+    if (delta) {
+      for (const { old, next } of delta.openChanged) {
+        if (next) {
+          const was = homes.get(next.id);
+          if (was !== undefined && was !== next.vaultId && open.has(next.vaultId)) due.add(next.vaultId);
+          homes.set(next.id, next.vaultId);
+        } else if (old) {
+          homes.delete(old.id);
+        }
+      }
+    } else {
+      for (const [id, card] of index.byId) {
+        const was = homes.get(id);
+        if (was !== undefined && was !== card.vaultId && open.has(card.vaultId)) due.add(card.vaultId);
+        homes.set(id, card.vaultId);
+      }
     }
     if (!due.size) return;
     due.forEach((id) => commentsSealed.current.add(id));
@@ -494,17 +520,26 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     const vaultById = new Map(vaults.map((v) => [v.id, v]));
     const enc = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
     const homes = resealHomes.current;
+    const delta = homes.size > 0 ? getIndexDelta(index) : undefined;
     let moved = false;
-    for (const [id, card] of index.byId) {
+    const visit = (id: string, vaultId: string) => {
       const was = homes.get(id);
-      if (was !== undefined && was !== card.vaultId && (enc.has(was) || enc.has(card.vaultId))) {
-        const dest = vaultById.get(card.vaultId);
+      if (was !== undefined && was !== vaultId && (enc.has(was) || enc.has(vaultId))) {
+        const dest = vaultById.get(vaultId);
         if (dest) {
           resealed.current.delete(`${dest.id}:${!!dest.encryption}`);
           if (canMaintainVault(dest, locked)) moved = true;
         }
       }
-      homes.set(id, card.vaultId);
+      homes.set(id, vaultId);
+    };
+    if (delta) {
+      for (const { old, next } of delta.openChanged) {
+        if (next) visit(next.id, next.vaultId);
+        else if (old) homes.delete(old.id);
+      }
+    } else {
+      for (const [id, card] of index.byId) visit(id, card.vaultId);
     }
     if (moved) setResealTick((n) => n + 1);
   }, [index, vaults, locked]);
@@ -533,15 +568,16 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
 
   // Reminders for todos in encrypted vaults open here, sealed for each of this account's browsers: a moment after their
   // cards change, and every half hour, as browsers turn reminders on elsewhere and reminders pass.
-  // Only what reminds counts, so edits elsewhere don't start it.
+  // Only what reminds counts, so edits elsewhere don't start it (`index.todos` keeps identity across note edits).
+  const activeTodos = index?.todos;
   const sealing = useMemo(() => {
     const open = (vaults ?? []).filter((v) => v.encryption && canMaintainVault(v, locked));
     if (!open.length) return { open, todos: [] as Card[], key: '' };
     const ids = new Set(open.map((v) => v.id));
-    const todos = (index?.live ?? []).filter((c) => c.type === 'todo' && ids.has(c.vaultId));
+    const todos = (activeTodos ?? []).filter((c) => ids.has(c.vaultId));
     const key = JSON.stringify([open.map((v) => v.id), todos.map((c) => [c.id, c.vaultId, reminderOf(c)])]);
     return { open, todos, key };
-  }, [index, vaults, locked]);
+  }, [activeTodos, vaults, locked]);
   const sealingRef = useRef(sealing);
   sealingRef.current = sealing;
   useEffect(() => {

@@ -37,12 +37,43 @@ function placeOf(records: readonly CardRecord[], id: string): { at: number; foun
 
 /** Records in ID order with these written and those removed, as a new list. */
 function withWrite(records: readonly CardRecord[], put: readonly CardRecord[], removed: readonly string[]): CardRecord[] {
-  // Large batches (initial pull, imports) merge in one pass rather than splicing repeatedly into a large array.
+  // Large batches (initial pull, imports) merge in O(N + M log M) using the fact that `records` is already ID-sorted,
+  // avoiding an O(N log N) full re-sort and full-vault Map allocation.
   if (put.length + removed.length > 16) {
-    const byId = new Map(records.map((r) => [r.id, r]));
-    for (const record of put) byId.set(record.id, record);
-    for (const id of removed) byId.delete(id);
-    return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const removedSet = removed.length ? new Set(removed) : null;
+    const putMap = new Map<string, CardRecord>();
+    for (const record of put) {
+      if (!removedSet?.has(record.id)) putMap.set(record.id, record);
+    }
+    const sortedPut = [...putMap.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const merged: CardRecord[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < records.length && j < sortedPut.length) {
+      const existing = records[i];
+      if (removedSet?.has(existing.id)) {
+        i++;
+        continue;
+      }
+      const incoming = sortedPut[j];
+      if (existing.id < incoming.id) {
+        merged.push(existing);
+        i++;
+      } else if (existing.id === incoming.id) {
+        merged.push(incoming);
+        i++;
+        j++;
+      } else {
+        merged.push(incoming);
+        j++;
+      }
+    }
+    while (i < records.length) {
+      const existing = records[i++];
+      if (!removedSet?.has(existing.id)) merged.push(existing);
+    }
+    while (j < sortedPut.length) merged.push(sortedPut[j++]);
+    return merged;
   }
   const next = records.slice();
   for (const record of put) {
@@ -124,6 +155,7 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
   }
 
   listCards() {
+    if (this.mirror && !this.during) return Promise.resolve(this.mirror.slice());
     return this.db.cards.toArray();
   }
 
@@ -169,6 +201,7 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     return records.filter((r): r is CardRecord => !!r);
   }
   async applyRemote(records: CardRecord[]) {
+    if (!records.length) return;
     const { cards, dirty } = this.db;
     const changed = await this.db.transaction('rw', cards, dirty, async () => {
       const ids = records.map((r) => r.id);
@@ -211,6 +244,7 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     await this.db.translations.put(translation);
   }
   async deleteTranslations(cardIds: string[]) {
+    if (!cardIds.length) return;
     await this.db.translations.bulkDelete(cardIds);
   }
   async getMeta(key: string) {
@@ -234,6 +268,7 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     });
   }
   async deleteCards(ids: string[]) {
+    if (!ids.length) return;
     const { cards, dirty } = this.db;
     await this.db.transaction('rw', cards, dirty, async () => {
       await cards.bulkDelete(ids);
@@ -303,9 +338,11 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     return this.db.changes.orderBy(':id').last();
   }
   async putChanges(entries: ChangeEntry[]) {
+    if (!entries.length) return;
     await this.db.changes.bulkPut(entries);
   }
   async deleteChanges(ns: number[]) {
+    if (!ns.length) return;
     await this.db.changes.bulkDelete(ns);
   }
   async trimChanges(keep: number) {

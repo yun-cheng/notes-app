@@ -43,6 +43,20 @@ const isActiveTodo = (c: Card): c is TodoCard => !c.deleted && !blank(c) && c.ty
 // not every one.
 const blankOf = new WeakMap<Card, boolean>();
 const linksOf = new WeakMap<Card, string[]>();
+const plainFrontOf = new WeakMap<Card, string>();
+const plainPagesOf = new WeakMap<Card, string>();
+
+export interface IndexDelta {
+  changed: readonly { old?: Card; next?: Card }[];
+  openChanged: readonly { old?: Card; next?: Card }[];
+}
+
+const deltaOf = new WeakMap<CardIndex, IndexDelta>();
+
+/** Small card-level diff attached by `updateIndex` when the index updated incrementally (undefined on full rebuilds). */
+export function getIndexDelta(index: CardIndex): IndexDelta | undefined {
+  return deltaOf.get(index);
+}
 
 function blank(card: Card): boolean {
   let known = blankOf.get(card);
@@ -59,7 +73,6 @@ function links(card: Card): string[] {
 
 /** Cards in `locked` vaults go no further than this function, so no list, search or backlink can show them. */
 export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string> = new Set()): CardIndex {
-  const cards: Card[] = [];
   const lockedCards = new Map<string, string>();
   const lockedLastAt = new Map<string, number>();
   const lockedActivity = new Map<string, { at: number; authorId?: string }[]>();
@@ -89,7 +102,6 @@ export function buildIndex(allCards: readonly Card[], locked: ReadonlySet<string
         }
       }
     } else {
-      cards.push(card);
       byId.set(card.id, card);
       if (!blank(card)) {
         if (card.deleted) trash.push(card);
@@ -162,6 +174,36 @@ export function authorNames(index: CardIndex): Map<string, string> {
   return names;
 }
 
+/** Finds a card in an array sorted descending by `updatedAt` in O(log N) instead of a linear scan. */
+function findByUpdatedDesc<T extends Card>(list: readonly T[], id: string, updatedAt: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].updatedAt > updatedAt) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo; i < list.length && list[i].updatedAt === updatedAt; i++) {
+    if (list[i].id === id) return i;
+  }
+  return list.findIndex((c) => c.id === id);
+}
+
+/** Finds a card in an array sorted ascending by `createdAt` in O(log N) instead of a linear scan. */
+function findByCreatedAsc<T extends NoteCard | TodoCard>(list: readonly T[], id: string, createdAt: number): number {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].createdAt < createdAt) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo; i < list.length && list[i].createdAt === createdAt; i++) {
+    if (list[i].id === id) return i;
+  }
+  return list.findIndex((c) => c.id === id);
+}
+
 /** Inserts `card` into an array sorted descending by `updatedAt`, checking the front first (the common case for edits). */
 function insertUpdatedDesc<T extends Card>(list: T[], card: T): void {
   if (list.length === 0 || card.updatedAt >= list[0].updatedAt) {
@@ -232,22 +274,68 @@ export function updateIndex(prev: CardIndex, prevCards: readonly Card[], nextCar
   }
   if (!changed.length) return prev;
 
-  // If any card crossed into or out of a locked vault, backlink visibility to that card changes: rebuild cleanly.
+  // Newly arrived cards in an already-locked vault can update locked metadata incrementally unless an existing live
+  // card already had a backlink pointing at that ID. Any card crossing a lock boundary or modifying/deleting an
+  // existing locked card falls back to `buildIndex` so backlink visibility and lockedActivity stay exact.
+  let lockedCards: Map<string, string> | null = null;
+  let lockedLastAt: Map<string, number> | null = null;
+  let lockedActivity: Map<string, { at: number; authorId?: string }[]> | null = null;
+  const openChanged: { old?: Card; next?: Card }[] = [];
   for (const d of changed) {
     const wasLocked = !!d.old && locked.has(d.old.vaultId);
     const nowLocked = !!d.next && locked.has(d.next.vaultId);
-    if (wasLocked || nowLocked) return buildIndex(nextCards, locked);
+    if (!wasLocked && !nowLocked) {
+      openChanged.push(d);
+      continue;
+    }
+    if (!d.old && nowLocked && d.next && !prev.backlinks.has(d.next.id)) {
+      const card = d.next;
+      lockedCards ??= new Map(prev.lockedCards);
+      lockedCards.set(card.id, card.vaultId);
+      if (!card.deleted) {
+        if (card.createdAt === 0) {
+          const at = card.updatedAt;
+          if (at > 0) {
+            if (at > ((lockedLastAt ?? prev.lockedLastAt).get(card.vaultId) ?? 0)) {
+              lockedLastAt ??= new Map(prev.lockedLastAt);
+              lockedLastAt.set(card.vaultId, at);
+            }
+            lockedActivity ??= new Map(prev.lockedActivity);
+            const existing = lockedActivity.get(card.vaultId);
+            lockedActivity.set(card.vaultId, existing ? [...existing, { at }] : [{ at }]);
+          }
+        } else if (!blank(card) && card.type !== 'tag' && !card.archived && !card.template) {
+          const at = card.createdAt;
+          if (at > ((lockedLastAt ?? prev.lockedLastAt).get(card.vaultId) ?? 0)) {
+            lockedLastAt ??= new Map(prev.lockedLastAt);
+            lockedLastAt.set(card.vaultId, at);
+          }
+          lockedActivity ??= new Map(prev.lockedActivity);
+          const item = { at, authorId: card.author?.id };
+          const existing = lockedActivity.get(card.vaultId);
+          lockedActivity.set(card.vaultId, existing ? [...existing, item] : [item]);
+        }
+      }
+      continue;
+    }
+    return buildIndex(nextCards, locked);
   }
 
-  const byId = new Map(prev.byId);
-  const live = prev.live.slice();
-  const entriesByCreated = prev.entriesByCreated.slice();
-  const todos = prev.todos.slice();
-  const trash = prev.trash.slice();
+  let byId: Map<string, Card> | null = null;
+  const ensureById = () => (byId ??= new Map(prev.byId));
+  let live: Card[] | null = null;
+  const ensureLive = () => (live ??= prev.live.slice());
+  let entriesByCreated: (NoteCard | TodoCard)[] | null = null;
+  const ensureEntries = () => (entriesByCreated ??= prev.entriesByCreated.slice());
+  let todos: TodoCard[] | null = null;
+  const ensureTodos = () => (todos ??= prev.todos.slice());
+  let trash: Card[] | null = null;
+  const ensureTrash = () => (trash ??= prev.trash.slice());
   let backlinks: Map<string, Backlink[]> | null = null;
   const ensureBacklinks = () => (backlinks ??= new Map(prev.backlinks));
   let archivedCount = prev.archivedCount;
   let tagsChanged = false;
+  const activeLockedCards = lockedCards ?? prev.lockedCards;
 
   const removeBacklinksOf = (card: Card) => {
     const targets = new Set([...card.tags, ...links(card)]);
@@ -262,7 +350,7 @@ export function updateIndex(prev: CardIndex, prevCards: readonly Card[], nextCar
   };
   const addBacklinksOf = (card: Card) => {
     const addOne = (to: string, kind: 'tag' | 'link') => {
-      if (to === card.id || prev.lockedCards.has(to)) return;
+      if (to === card.id || activeLockedCards.has(to)) return;
       const map = ensureBacklinks();
       const existing = map.get(to);
       map.set(to, existing ? [...existing, { from: card, kind }] : [{ from: card, kind }]);
@@ -271,10 +359,11 @@ export function updateIndex(prev: CardIndex, prevCards: readonly Card[], nextCar
     for (const to of links(card)) addOne(to, 'link');
   };
 
-  for (const { old, next } of changed) {
+  for (const { old, next } of openChanged) {
     const id = (next ?? old)!.id;
-    if (next) byId.set(id, next);
-    else byId.delete(id);
+    const map = ensureById();
+    if (next) map.set(id, next);
+    else map.delete(id);
 
     const wasLive = !!old && !old.deleted && !blank(old);
     const nowLive = !!next && !next.deleted && !blank(next);
@@ -286,55 +375,67 @@ export function updateIndex(prev: CardIndex, prevCards: readonly Card[], nextCar
     if (next && isArchivedEntry(next)) archivedCount++;
 
     // Update live (updatedAt DESC)
-    if (wasLive && nowLive && old!.updatedAt === next!.updatedAt) {
-      const idx = live.findIndex((c) => c.id === id);
-      if (idx >= 0) live[idx] = next!;
-    } else {
-      if (wasLive) {
-        const idx = live.findIndex((c) => c.id === id);
-        if (idx >= 0) live.splice(idx, 1);
+    if (wasLive || nowLive) {
+      const list = ensureLive();
+      if (wasLive && nowLive && old!.updatedAt === next!.updatedAt) {
+        const idx = findByUpdatedDesc(list, id, old!.updatedAt);
+        if (idx >= 0) list[idx] = next!;
+      } else {
+        if (wasLive) {
+          const idx = findByUpdatedDesc(list, id, old!.updatedAt);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+        if (nowLive) insertUpdatedDesc(list, next!);
       }
-      if (nowLive) insertUpdatedDesc(live, next!);
     }
 
     // Update entriesByCreated (createdAt ASC) — in-place replace for the 99.9% case where createdAt didn't change!
     const wasEntry = wasLive && isEntry(old!);
     const nowEntry = nowLive && isEntry(next!);
-    if (wasEntry && nowEntry && old!.createdAt === next!.createdAt) {
-      const idx = entriesByCreated.findIndex((c) => c.id === id);
-      if (idx >= 0) entriesByCreated[idx] = next!;
-    } else {
-      if (wasEntry) {
-        const idx = entriesByCreated.findIndex((c) => c.id === id);
-        if (idx >= 0) entriesByCreated.splice(idx, 1);
+    if (wasEntry || nowEntry) {
+      const list = ensureEntries();
+      if (wasEntry && nowEntry && old!.createdAt === next!.createdAt) {
+        const idx = findByCreatedAsc(list, id, old!.createdAt);
+        if (idx >= 0) list[idx] = next!;
+      } else {
+        if (wasEntry) {
+          const idx = findByCreatedAsc(list, id, old!.createdAt);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+        if (nowEntry) insertCreatedAsc(list, next!);
       }
-      if (nowEntry) insertCreatedAsc(entriesByCreated, next!);
     }
 
     // Update todos (updatedAt DESC)
     const wasTodo = !!old && isActiveTodo(old);
     const nowTodo = !!next && isActiveTodo(next);
-    if (wasTodo && nowTodo && old!.updatedAt === next!.updatedAt) {
-      const idx = todos.findIndex((c) => c.id === id);
-      if (idx >= 0) todos[idx] = next!;
-    } else {
-      if (wasTodo) {
-        const idx = todos.findIndex((c) => c.id === id);
-        if (idx >= 0) todos.splice(idx, 1);
+    if (wasTodo || nowTodo) {
+      const list = ensureTodos();
+      if (wasTodo && nowTodo && old!.updatedAt === next!.updatedAt) {
+        const idx = findByUpdatedDesc(list, id, old!.updatedAt);
+        if (idx >= 0) list[idx] = next!;
+      } else {
+        if (wasTodo) {
+          const idx = findByUpdatedDesc(list, id, old!.updatedAt);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+        if (nowTodo) insertUpdatedDesc(list, next!);
       }
-      if (nowTodo) insertUpdatedDesc(todos, next!);
     }
 
     // Update trash (updatedAt DESC)
-    if (wasTrash && nowTrash && old!.updatedAt === next!.updatedAt) {
-      const idx = trash.findIndex((c) => c.id === id);
-      if (idx >= 0) trash[idx] = next!;
-    } else {
-      if (wasTrash) {
-        const idx = trash.findIndex((c) => c.id === id);
-        if (idx >= 0) trash.splice(idx, 1);
+    if (wasTrash || nowTrash) {
+      const list = ensureTrash();
+      if (wasTrash && nowTrash && old!.updatedAt === next!.updatedAt) {
+        const idx = findByUpdatedDesc(list, id, old!.updatedAt);
+        if (idx >= 0) list[idx] = next!;
+      } else {
+        if (wasTrash) {
+          const idx = findByUpdatedDesc(list, id, old!.updatedAt);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+        if (nowTrash) insertUpdatedDesc(list, next!);
       }
-      if (nowTrash) insertUpdatedDesc(trash, next!);
     }
 
     // Update backlinks only for the targets this card touched
@@ -346,27 +447,29 @@ export function updateIndex(prev: CardIndex, prevCards: readonly Card[], nextCar
   let tagGroups = prev.tagGroups;
   let pinnedTags = prev.pinnedTags;
   if (tagsChanged) {
-    const tagCards = live.filter((c): c is TagCard => c.type === 'tag').sort(byTitle);
+    const tagCards = (live ?? prev.live).filter((c): c is TagCard => c.type === 'tag').sort(byTitle);
     tagGroups = buildTagGroups(tagCards);
     tags = tagCards.filter((t) => !isTagGroup(t));
     pinnedTags = tags.filter((t) => t.pinned);
   }
 
-  return {
-    byId,
-    lockedCards: prev.lockedCards,
-    lockedLastAt: prev.lockedLastAt,
-    lockedActivity: prev.lockedActivity,
-    live,
-    entriesByCreated,
+  const nextIndex: CardIndex = {
+    byId: byId ?? prev.byId,
+    lockedCards: activeLockedCards,
+    lockedLastAt: lockedLastAt ?? prev.lockedLastAt,
+    lockedActivity: lockedActivity ?? prev.lockedActivity,
+    live: live ?? prev.live,
+    entriesByCreated: entriesByCreated ?? prev.entriesByCreated,
     archivedCount,
     tags,
     pinnedTags,
     tagGroups,
-    todos,
-    trash,
+    todos: todos ?? prev.todos,
+    trash: trash ?? prev.trash,
     backlinks: backlinks ?? prev.backlinks,
   };
+  deltaOf.set(nextIndex, { changed, openChanged });
+  return nextIndex;
 }
 
 /** The ID in `card.tags`, resolved to live tag cards only. */
@@ -389,12 +492,26 @@ export function linkTitle(index: CardIndex, id: string, fallback: string): strin
 
 /** A card's text with links shown under their target's current title. */
 export function cardText(index: CardIndex, card: Card): string {
+  // Link-free cards (the vast majority) do not depend on `index`, so cache extracted text per immutable card.
+  if (links(card).length === 0) {
+    let cached = plainFrontOf.get(card);
+    if (cached === undefined) plainFrontOf.set(card, (cached = plainText(card.content)));
+    return cached;
+  }
   return plainText(card.content, (id, label) => linkTitle(index, id, label));
 }
 
 /** The text on the pages behind a card's front, the same way, or '' when it has none. */
 export function pagesText(index: CardIndex, card: Card): string {
-  return cardPages(card)
-    .map((page) => plainText(page, (id, label) => linkTitle(index, id, label)))
-    .join(' ');
+  if (links(card).length === 0) {
+    let cached = plainPagesOf.get(card);
+    if (cached === undefined) {
+      const pages = cardPages(card);
+      cached = pages.length ? pages.map((page) => plainText(page)).join(' ') : '';
+      plainPagesOf.set(card, cached);
+    }
+    return cached;
+  }
+  const pages = cardPages(card);
+  return pages.length ? pages.map((page) => plainText(page, (id, label) => linkTitle(index, id, label))).join(' ') : '';
 }

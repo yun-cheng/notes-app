@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { encode } from 'uqr';
 import { chatKind, chatKindTabs, chatMatches, sortChats, type ChatKind, type ChatOrder } from '../domain/chatSearch';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { canBringIn } from '../domain/telegramImport';
 import { count as plural } from '../domain/plural';
 import type { Vault } from '../domain/types';
@@ -30,15 +31,21 @@ type Stage = 'checking' | 'qr' | 'phone' | 'code' | 'password' | 'chats' | 'link
 
 const rpcText = (err: unknown): string => (err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '');
 
-/** What Telegram's refusal means, said plainly, from its code (`PHONE_CODE_INVALID`, `FLOOD_WAIT_30`, …). */
+/** What Telegram's refusal means, said plainly, from its code (`PHONE_CODE_INVALID`, `FLOOD_WAIT_%d`, …). */
 function problemText(err: unknown): string {
   const text = rpcText(err);
-  const wait = /^FLOOD_WAIT_(\d+)$/.exec(text);
-  if (wait) {
-    const minutes = Math.ceil(Number(wait[1]) / 60);
+  if (text.startsWith('FLOOD_WAIT') || text.startsWith('SLOWMODE_WAIT') || text.startsWith('FLOOD_PREMIUM_WAIT')) {
+    const rawSecs = err && typeof err === 'object' && 'seconds' in err ? Number((err as { seconds: unknown }).seconds) : NaN;
+    const suffix = /_(\d+)$/.exec(text);
+    const secs = Number.isFinite(rawSecs) && rawSecs > 0 ? rawSecs : suffix ? Number(suffix[1]) : 60;
+    const minutes = Math.ceil(secs / 60);
     return `Telegram asks to wait ${minutes <= 1 ? 'a minute' : `${minutes} minutes`} before trying again.`;
   }
   switch (text) {
+    case 'AUTH_KEY_UNREGISTERED':
+    case 'SESSION_REVOKED':
+    case 'AUTH_KEY_DUPLICATED':
+      return 'Telegram ended this device’s sign-in. Sign in again to continue.';
     case 'PHONE_NUMBER_INVALID':
       return 'That isn’t a phone number Telegram knows. Put it with its country code, like +44 7700 900123.';
     case 'PHONE_NUMBER_BANNED':
@@ -86,7 +93,7 @@ const when = (at?: number) => {
  * into a space with its whole history and is kept up to date while the app is open (`useTelegramLive`).
  */
 export function TelegramConnect({ onClose }: { onClose: () => void }) {
-  const { repo, photos, engine, accountId, vaults } = useCards();
+  const { repo, photos, engine, accountId, vaults, locked, keyring } = useCards();
   const author = useAuthor();
   const navigate = useNavigate();
   const { said } = useUndo();
@@ -335,7 +342,9 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
 
   const spaceOf = (chatId: string): Vault | undefined => {
     const id = linked[chatId]?.vault;
-    return vaults.find((v) => (id ? v.id === id : v.chat?.telegram?.chat === chatId) && !v.withheld);
+    const found = vaults.find((v) => (id ? v.id === id : v.chat?.telegram?.chat === chatId) && !v.withheld);
+    if (found && found.hidden && locked.has(found.id)) return undefined;
+    return found;
   };
 
   const link = async () => {
@@ -347,7 +356,15 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     setStage('linking');
     setProblem('');
     const action = { current: '' };
-    const deps = { repo, photos, accountId, account: author ?? { id: accountId, name: 'You' }, vaults: () => vaults, sync: () => void engine.sync() };
+    const deps = {
+      repo,
+      photos,
+      accountId,
+      account: author ?? { id: accountId, name: 'You' },
+      vaults: () => vaults,
+      sync: () => void engine.sync(),
+      isVaultSealed: (vid: string) => keyring.isEncrypted(vid) && !keyring.key(vid),
+    };
     const got: Record<string, number> = {};
     let total = 0;
     for (const [i, c] of chosen.entries()) {
@@ -377,7 +394,15 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     if (!me) return;
     const abort = new AbortController();
     linking.current = abort;
-    const deps = { repo, photos, accountId, account: author ?? { id: accountId, name: 'You' }, vaults: () => vaults, sync: () => void engine.sync() };
+    const deps = {
+      repo,
+      photos,
+      accountId,
+      account: author ?? { id: accountId, name: 'You' },
+      vaults: () => vaults,
+      sync: () => void engine.sync(),
+      isVaultSealed: (vid: string) => keyring.isEncrypted(vid) && !keyring.key(vid),
+    };
     if (to === 'all') {
       setStage('linking');
       setProgress({ chat: c.chat.name, at: 1, of: 1 });
@@ -399,9 +424,13 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
 
   const signOutOfTelegram = async () => {
     setBusy(true);
-    await live.current!.signOut(client.current!, accountId, repo);
-    setTelegramOn(accountId, false);
-    setBusy(false);
+    try {
+      // Await `signOut` BEFORE `setTelegramOn(false)` because `setTelegramOn(false)` immediately destroys the cached client.
+      await live.current!.signOut(client.current!, accountId, repo);
+    } finally {
+      setTelegramOn(accountId, false);
+      if (mounted.current) setBusy(false);
+    }
     onClose();
   };
 
@@ -647,7 +676,9 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                     const isLinked = !!linked[c.chat.id];
                     const can = canBringIn(c.chat);
                     const space = spaceOf(c.chat.id);
-                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${space.name}”` : '', can ? '' : `${chatKind(c.chat.type) === 'bots' ? 'bots' : 'channels'} come later`].filter(Boolean).join(' · ');
+                    const spaceLocked = !!space && locked.has(space.id);
+                    const spaceName = space ? resolveLockedDisplay(space, spaceLocked).name : '';
+                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${spaceName}”` : '', can ? '' : `${chatKind(c.chat.type) === 'bots' ? 'bots' : 'channels'} come later`].filter(Boolean).join(' · ');
                     return (
                       <li key={c.chat.id} className={`telegram-import__chat${can ? '' : ' is-later'}`}>
                         {isLinked ? (
@@ -681,7 +712,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                               <option value="all">Everything</option>
                               <option value="scroll">As I scroll</option>
                             </select>
-                            {space && (
+                            {space && !spaceLocked && (
                               <button type="button" className="btn btn--quiet" onClick={() => open(space)}>
                                 Open
                               </button>

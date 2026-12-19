@@ -37,6 +37,7 @@ class NotionUpstreamError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfter: string | null = null,
   ) {
     super(message);
   }
@@ -69,12 +70,19 @@ async function readNotionToken(db: Database, userId: string): Promise<{ token: s
   return row ? { token: row.access_token, label: row.account_label } : null;
 }
 
+async function clearRevokedNotionToken(db: Database, userId: string, token: string): Promise<void> {
+  await db
+    .prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ? AND access_token = ?`)
+    .bind(userId, PROVIDER, token)
+    .run();
+}
+
 async function notionJson<T>(
   fetcher: GoogleFetch,
   token: string,
   path: string,
   init?: { method?: string; body?: unknown },
-): Promise<{ ok: boolean; status: number; data: T }> {
+): Promise<{ ok: boolean; status: number; data: T; retryAfter: string | null }> {
   let res: Response;
   try {
     res = await fetchWithTimeout(fetcher, `${NOTION_API}${path}`, {
@@ -87,10 +95,11 @@ async function notionJson<T>(
       ...(init?.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
   } catch {
-    return { ok: false, status: 502, data: {} as T };
+    return { ok: false, status: 502, data: {} as T, retryAfter: null };
   }
+  const retryAfter = res.headers.get('retry-after');
   const data = (await res.json().catch(() => ({}))) as T;
-  return { ok: res.ok, status: res.status, data };
+  return { ok: res.ok, status: res.status, data, retryAfter };
 }
 
 function mapUpstreamStatus(status: number): 404 | 409 | 429 | 502 {
@@ -136,6 +145,8 @@ async function fetchBlockChildren(
       `/blocks/${encodeURIComponent(blockId)}/children${qs}`,
     );
     if (!res.ok) {
+      // Nested child/synced blocks referencing unshared pages return 403/404; skip them instead of bricking the whole batch.
+      if (depth > 0 && (res.status === 403 || res.status === 404)) return out;
       throw new NotionUpstreamError(
         res.status,
         res.status === 401
@@ -143,6 +154,7 @@ async function fetchBlockChildren(
           : res.status === 429
             ? 'Notion rate limit reached. Wait a moment and try syncing again.'
             : 'Could not read page blocks from Notion.',
+        res.retryAfter,
       );
     }
     if (!Array.isArray(res.data.results)) break;
@@ -344,6 +356,8 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
       },
     });
     if (!res.ok) {
+      if (res.status === 401) await clearRevokedNotionToken(c.env.DB, c.get('user').id, conn.token);
+      if (res.status === 429 && res.retryAfter) c.header('Retry-After', res.retryAfter);
       return c.json(
         {
           error:
@@ -398,6 +412,8 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
     if (targetType === 'page') {
       const res = await notionJson<Record<string, unknown>>(fetcher, conn.token, `/pages/${encodeURIComponent(targetId)}`);
       if (!res.ok) {
+        if (res.status === 401) await clearRevokedNotionToken(c.env.DB, c.get('user').id, conn.token);
+        if (res.status === 429 && res.retryAfter) c.header('Retry-After', res.retryAfter);
         return c.json(
           {
             error:
@@ -427,6 +443,8 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
         { method: 'POST', body: queryBody },
       );
       if (!res.ok) {
+        if (res.status === 401) await clearRevokedNotionToken(c.env.DB, c.get('user').id, conn.token);
+        if (res.status === 429 && res.retryAfter) c.header('Retry-After', res.retryAfter);
         return c.json(
           {
             error:
@@ -480,6 +498,8 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
       }
     } catch (err) {
       if (err instanceof NotionUpstreamError) {
+        if (err.status === 401) await clearRevokedNotionToken(c.env.DB, c.get('user').id, conn.token);
+        if (err.status === 429 && err.retryAfter) c.header('Retry-After', err.retryAfter);
         return c.json({ error: err.message }, mapUpstreamStatus(err.status));
       }
       throw err;
@@ -498,7 +518,7 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
     let target = url;
     let res: Response | null = null;
     for (let hop = 0; hop < 4; hop++) {
-      const r = await fetchWithTimeout(fetcher, target, { redirect: 'manual' }).catch(() => null);
+      const r = await fetchWithTimeout(fetcher, target, { redirect: 'manual' }, 60_000).catch(() => null);
       if (!r) break;
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get('location');
@@ -514,8 +534,11 @@ export function notionSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now
     }
 
     if (!res?.ok) {
+      const status = res?.status ?? 502;
+      const retryAfter = res?.headers.get('retry-after') ?? null;
       await res?.body?.cancel().catch(() => undefined);
-      return c.json({ error: 'Could not download Notion media' }, 502);
+      if (status === 429 && retryAfter) c.header('Retry-After', retryAfter);
+      return c.json({ error: 'Could not download Notion media' }, status === 404 ? 404 : status === 429 ? 429 : 502);
     }
 
     return streamBoundedMedia(res, MAX_MEDIA_BYTES, 'application/octet-stream');

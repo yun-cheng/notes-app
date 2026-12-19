@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
+import { VaultSealed } from '../crypto/keyring';
 import { canPostWithRole, isFeedSpace, isVaultAdmin, slowSecondsFor } from '../domain/chatSettings';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { count as plural } from '../domain/plural';
 import {
   inferMimeType,
@@ -15,6 +17,7 @@ import {
 import type { JSONNode, Vault } from '../domain/types';
 import { readZip } from '../domain/unzip';
 import { probeAudio } from '../photos/audio';
+import { MAX_FILE_BYTES, MAX_VIDEO_BYTES, VaultClosed } from '../photos/service';
 import { useCards } from '../state/CardsContext';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
@@ -32,9 +35,13 @@ type Stage = 'pick' | 'review' | 'importing' | 'done';
 
 interface OpenedWhatsApp {
   chat: ParsedWhatsAppChat;
-  /** Lowercased basename -> lazy File reader for attached media inside the ZIP or folder. */
-  files: Map<string, () => Promise<File>>;
+  /** Lowercased basename -> lazy File reader (with optional declared size) for attached media inside the ZIP or folder. */
+  files: Map<string, { size?: number; open: () => Promise<File> }>;
 }
+
+const MAX_ZIP_ENTRIES = 50_000;
+const MAX_WHATSAPP_TXT_BYTES = 50 * 1024 * 1024;
+const isQuotaError = (err: unknown) => /quota/i.test(`${(err as { name?: unknown })?.name ?? ''} ${(err as { message?: unknown })?.message ?? ''}`);
 
 const norm = (path: string) => path.replace(/\\/g, '/').replace(/^\/+/, '');
 const baseOf = (path: string) => norm(path).split('/').pop() ?? path;
@@ -47,7 +54,7 @@ const dayLabel = (at?: number) => (at ? new Date(at).toLocaleDateString(undefine
  * and locations, and deduplicates safely on re-import.
  */
 export function WhatsAppImport({ onClose }: { onClose: () => void }) {
-  const { repo, photos, engine, accountId, vaults, locked } = useCards();
+  const { repo, photos, engine, accountId, vaults, locked, locks, keyring } = useCards();
   const author = useAuthor();
   const account = useMemo(() => author ?? { id: accountId, name: 'You' }, [author, accountId]);
   const viewOnly = useViewOnly();
@@ -64,15 +71,37 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [result, setResult] = useState<{ vault?: Vault; imported: number; had: number; failed: number; stopped: boolean } | null>(null);
 
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
   const cancelledRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const filesInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
 
   const writableVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
-    [vaults, locked],
+    () =>
+      vaults.filter(
+        (v) =>
+          !v.withheld &&
+          !locked.has(v.id) &&
+          (!v.encryption || !!keyring.key(v.id)) &&
+          !isFeedSpace(v) &&
+          canPostWithRole(v.role, v.chat) &&
+          !slowSecondsFor(v.role, v.chat),
+      ),
+    [vaults, locked, keyring],
   );
+
+  const isVaultClosedLive = (v: Vault) =>
+    (v.lock !== 'none' && !locks.getOpen().has(v.id)) || (!!v.encryption && !keyring.key(v.id));
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelledRef.current = true;
+    };
+  }, []);
 
   const closeSafe = () => {
     if (stage === 'importing') {
@@ -102,27 +131,33 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
     if (!chosen.length) return;
     setReading(true);
     try {
-      const filesByBase = new Map<string, () => Promise<File>>();
-      const txtCandidates: { name: string; priority: number; open: () => Promise<File> }[] = [];
+      const filesByBase = new Map<string, { size?: number; open: () => Promise<File> }>();
+      const txtCandidates: { name: string; priority: number; size?: number; open: () => Promise<File> }[] = [];
       let inferredName = 'WhatsApp Chat';
+      let totalEntries = 0;
 
-      const pushEntry = (name: string, open: () => Promise<File>) => {
+      const pushEntry = (name: string, open: () => Promise<File>, size?: number) => {
         if (/\.txt$/i.test(name)) {
           const priority = /^_chat\.txt$/i.test(name) ? 0 : /^whatsapp chat/i.test(name) ? 1 : 2;
-          txtCandidates.push({ name, priority, open });
+          txtCandidates.push({ name, priority, size, open });
         }
-        if (!filesByBase.has(name.toLowerCase())) filesByBase.set(name.toLowerCase(), open);
+        if (!filesByBase.has(name.toLowerCase())) filesByBase.set(name.toLowerCase(), { size, open });
       };
 
       for (const file of chosen) {
         if (/\.zip$/i.test(file.name) || file.type === 'application/zip' || file.type === 'application/x-zip-compressed') {
           inferredName = inferWhatsAppChatName(file.name);
-          for (const entry of await readZip(file)) {
+          const entries = await readZip(file);
+          totalEntries += entries.length;
+          if (totalEntries > MAX_ZIP_ENTRIES) {
+            throw new Error(`That ZIP has more than ${MAX_ZIP_ENTRIES.toLocaleString()} entries and can’t be imported in one archive.`);
+          }
+          for (const entry of entries) {
             const path = norm(entry.path);
             if (path.endsWith('/') || hasHiddenSegment(path)) continue;
             const name = baseOf(path);
             const mime = inferMimeType(name);
-            pushEntry(name, async () => new File([await entry.open()], name, mime ? { type: mime } : undefined));
+            pushEntry(name, async () => new File([await entry.open()], name, mime ? { type: mime } : undefined), entry.size);
           }
           continue;
         }
@@ -130,11 +165,11 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
         if (hasHiddenSegment(path)) continue;
         const name = baseOf(path);
         const mime = file.type || inferMimeType(name);
-        pushEntry(name, async () => (file.type ? file : new File([file], name, mime ? { type: mime } : undefined)));
+        pushEntry(name, async () => (file.type ? file : new File([file], name, mime ? { type: mime } : undefined)), file.size);
       }
 
       if (!txtCandidates.length) {
-        toast('No WhatsApp chat .txt file found there. Export a chat from WhatsApp first.');
+        if (mountedRef.current) toast('No WhatsApp chat .txt file found there. Export a chat from WhatsApp first.');
         return;
       }
 
@@ -143,7 +178,10 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
       let chat: ParsedWhatsAppChat | null = null;
       let chosenTxtName: string | null = null;
       for (const cand of txtCandidates) {
-        const text = await (await cand.open()).text();
+        if (cand.size !== undefined && cand.size > MAX_WHATSAPP_TXT_BYTES) continue;
+        const txtFile = await cand.open();
+        if (txtFile.size > MAX_WHATSAPP_TXT_BYTES) continue;
+        const text = await txtFile.text();
         const candidateName = inferredName !== 'WhatsApp Chat' ? inferredName : inferWhatsAppChatName(cand.name);
         const parsed = parseWhatsAppChat(text, candidateName);
         if (parsed.messages.length > 0) {
@@ -152,6 +190,7 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
           break;
         }
       }
+      if (!mountedRef.current) return;
       if (!chat) {
         toast('No WhatsApp messages could be read from that file.');
         return;
@@ -173,142 +212,175 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
       setTargetVaultId(existing?.id ?? '__new__');
       setStage('review');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not read that WhatsApp export.');
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not read that WhatsApp export.');
     } finally {
-      setReading(false);
+      if (mountedRef.current) setReading(false);
     }
   };
 
+  const lockedExistingSpace = useMemo(() => {
+    if (!opened) return undefined;
+    const anyMatch = vaults.find((v) => v.chat?.whatsapp?.chat === opened.chat.chatKey);
+    if (!anyMatch || writableVaults.some((v) => v.id === anyMatch.id)) return undefined;
+    return anyMatch;
+  }, [opened, vaults, writableVaults]);
+
   const runImport = async () => {
-    if (!opened) return;
+    if (!opened || inFlightRef.current) return;
     if (viewOnly) {
       toast(VIEW_ONLY_NOTE);
       return;
     }
+    inFlightRef.current = true;
     cancelledRef.current = false;
     setStage('importing');
     const { chat, files } = opened;
     const total = chat.messages.length;
     setProgress({ done: 0, total });
 
-    const safeMe = meSender.trim().slice(0, 120);
     let vault: Vault | undefined;
-    if (targetVaultId === '__new__') {
-      vault = await repo.createVaultLocal(accountId, {
-        name: spaceName.trim() || chat.name,
-        chat: { whatsapp: { chat: chat.chatKey, ...(safeMe ? { me: safeMe } : {}), personal: chat.personal } },
-      });
-    } else {
-      vault = writableVaults.find((v) => v.id === targetVaultId);
-      if (vault && isVaultAdmin(vault.role)) {
-        const curWa = vault.chat?.whatsapp;
-        if (!curWa || (safeMe && curWa.me !== safeMe)) {
-          const nextWa = {
-            chat: curWa?.chat ?? chat.chatKey,
-            ...(safeMe ? { me: safeMe } : curWa?.me ? { me: curWa.me } : {}),
-            personal: curWa?.personal ?? chat.personal,
-          };
-          await repo.updateVaultLocal(vault.id, { chat: { ...(vault.chat ?? {}), whatsapp: nextWa } });
-        }
-      }
-    }
-    if (!vault) {
-      toast('Choose an unlocked space to import into.');
-      setStage('review');
-      return;
-    }
-
-    const dedupChatKey = vault.chat?.whatsapp?.chat ?? chat.chatKey;
-    const myAuthor = authorForVault(account, vault) ?? account;
     let imported = 0;
     let had = 0;
     let failed = 0;
-    const actionId = repo.action();
-    const seenKeys = new Map<string, number>();
-
-    for (let i = 0; i < chat.messages.length; i++) {
-      if (cancelledRef.current) break;
-      const msg = chat.messages[i];
-      const dupKey = `${msg.at}\0${msg.sender ?? ''}\0${msg.text}\0${msg.attachment?.filename ?? ''}`;
-      const occ = seenKeys.get(dupKey) ?? 0;
-      seenKeys.set(dupKey, occ + 1);
-
-      try {
-        const id = await whatsappCardId(vault.id, dedupChatKey, msg, occ);
-        if (await repo.isKept(id)) {
-          had++;
-          if ((i + 1) % 5 === 0 || i === total - 1) setProgress({ done: i + 1, total });
-          continue;
-        }
-
-        let mediaNode: JSONNode | undefined;
-        let mediaFlag: 'photo' | 'video' | 'audio' | 'file' | undefined;
-        let text = msg.text;
-        if (msg.attachment) {
-          const openFile = files.get(msg.attachment.filename.toLowerCase());
-          if (openFile) {
-            const file = await openFile();
-            if (msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' || msg.attachment.kind === 'video') {
-              const kind = msg.attachment.kind === 'video' ? 'video' : 'photo';
-              const added = await photos.addBlock(kind, file, vault.id);
-              mediaNode =
-                msg.attachment.kind === 'sticker'
-                  ? { ...added.node, attrs: { ...added.node.attrs, look: 'sticker' } }
-                  : added.node;
-              mediaFlag = kind;
-            } else if (msg.attachment.kind === 'audio') {
-              const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
-              const attrs = await photos.addFile(file, vault.id, facts.duration ?? null);
-              mediaNode = { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
-              mediaFlag = 'audio';
-            } else {
-              const attrs = await photos.addFile(file, vault.id);
-              mediaNode = { type: 'file', attrs };
-              mediaFlag = 'file';
-            }
-          } else if (!text) {
-            text = `[Attachment: ${msg.attachment.filename}]`;
+    try {
+      const safeMe = meSender.trim().slice(0, 120);
+      if (targetVaultId === '__new__') {
+        vault = await repo.createVaultLocal(accountId, {
+          name: spaceName.trim() || chat.name,
+          chat: { whatsapp: { chat: chat.chatKey, ...(safeMe ? { me: safeMe } : {}), personal: chat.personal } },
+        });
+      } else {
+        vault = writableVaults.find((v) => v.id === targetVaultId);
+        if (vault && isVaultAdmin(vault.role)) {
+          const curWa = vault.chat?.whatsapp;
+          if (!curWa || (safeMe && curWa.me !== safeMe)) {
+            const nextWa = {
+              chat: curWa?.chat ?? chat.chatKey,
+              ...(safeMe ? { me: safeMe } : curWa?.me ? { me: curWa.me } : {}),
+              personal: curWa?.personal ?? chat.personal,
+            };
+            await repo.updateVaultLocal(vault.id, { chat: { ...(vault.chat ?? {}), whatsapp: nextWa } });
           }
         }
+      }
+      if (!vault || isVaultClosedLive(vault)) {
+        if (mountedRef.current) {
+          toast('Choose an unlocked space to import into.');
+          setStage('review');
+        }
+        return;
+      }
 
-        const doc = whatsappDoc(text, mediaNode);
-        repo.action({ more: actionId });
-        await repo.createNote({
-          id,
-          title: '',
-          content: doc,
-          tags: [],
-          vaultId: vault.id,
-          createdAt: msg.at,
-          ...(msg.sender ? { author: whatsappAuthor(msg.sender, meSender, myAuthor) } : {}),
-          ...(msg.service ? { service: true } : {}),
-          ...(msg.location ? { location: msg.location } : {}),
-          ...(msg.edited ? { editedAt: msg.at } : {}),
-          ...(mediaFlag ? { media: mediaFlag } : {}),
-        });
-        imported++;
-        if (mediaFlag && imported % 12 === 0) await photos.upload().catch(() => undefined);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'QuotaExceededError') {
-          toast('Device storage is full. Import stopped early so existing messages stay safe.');
+      const dedupChatKey = vault.chat?.whatsapp?.chat ?? chat.chatKey;
+      const myAuthor = authorForVault(account, vault) ?? account;
+      const actionId = repo.action();
+      const seenKeys = new Map<string, number>();
+
+      for (let i = 0; i < chat.messages.length; i++) {
+        if (cancelledRef.current || !mountedRef.current) break;
+        if (isVaultClosedLive(vault)) {
           cancelledRef.current = true;
+          toast(`“${vault.name}” was locked. Import stopped early.`);
           break;
         }
-        console.warn('WhatsApp message import skipped:', err);
-        failed++;
+        const msg = chat.messages[i];
+        const dupKey = `${msg.at}\0${msg.sender ?? ''}\0${msg.text}\0${msg.attachment?.filename ?? ''}`;
+        const occ = seenKeys.get(dupKey) ?? 0;
+        seenKeys.set(dupKey, occ + 1);
+
+        try {
+          const id = await whatsappCardId(vault.id, dedupChatKey, msg, occ);
+          if (await repo.isKept(id)) {
+            had++;
+            if (mountedRef.current && ((i + 1) % 5 === 0 || i === total - 1)) setProgress({ done: i + 1, total });
+            continue;
+          }
+
+          let mediaNode: JSONNode | undefined;
+          let mediaFlag: 'photo' | 'video' | 'audio' | 'file' | undefined;
+          let text = msg.text;
+          if (msg.attachment) {
+            const entry = files.get(msg.attachment.filename.toLowerCase());
+            const maxBytes = msg.attachment.kind === 'video' || msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
+            if (entry && (entry.size === undefined || entry.size <= maxBytes)) {
+              const file = await entry.open();
+              if (cancelledRef.current || !mountedRef.current) break;
+              if (msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' || msg.attachment.kind === 'video') {
+                const kind = msg.attachment.kind === 'video' ? 'video' : 'photo';
+                const added = await photos.addBlock(kind, file, vault.id);
+                mediaNode =
+                  msg.attachment.kind === 'sticker'
+                    ? { ...added.node, attrs: { ...added.node.attrs, look: 'sticker' } }
+                    : added.node;
+                mediaFlag = kind;
+              } else if (msg.attachment.kind === 'audio') {
+                const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
+                const attrs = await photos.addFile(file, vault.id, facts.duration ?? null);
+                mediaNode = { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
+                mediaFlag = 'audio';
+              } else {
+                const attrs = await photos.addFile(file, vault.id);
+                mediaNode = { type: 'file', attrs };
+                mediaFlag = 'file';
+              }
+            } else if (!text) {
+              text = `[Attachment: ${msg.attachment.filename}]`;
+            }
+          }
+
+          const doc = whatsappDoc(text, mediaNode);
+          repo.action({ more: actionId });
+          await repo.createNote({
+            id,
+            title: '',
+            content: doc,
+            tags: [],
+            vaultId: vault.id,
+            createdAt: msg.at,
+            ...(msg.sender ? { author: whatsappAuthor(msg.sender, meSender, myAuthor) } : {}),
+            ...(msg.service ? { service: true } : {}),
+            ...(msg.location ? { location: msg.location } : {}),
+            ...(msg.edited ? { editedAt: msg.at } : {}),
+            ...(mediaFlag ? { media: mediaFlag } : {}),
+          });
+          imported++;
+          if (mediaFlag && imported % 12 === 0) await photos.upload().catch(() => undefined);
+        } catch (err) {
+          if (err instanceof VaultSealed || err instanceof VaultClosed) {
+            cancelledRef.current = true;
+            toast(`“${vault.name}” was locked. Import stopped early.`);
+            break;
+          }
+          if (isQuotaError(err)) {
+            toast('Device storage is full. Import stopped early so existing messages stay safe.');
+            cancelledRef.current = true;
+            break;
+          }
+          console.warn('WhatsApp message import skipped:', err);
+          failed++;
+        }
+        if (mountedRef.current && ((i + 1) % 5 === 0 || i === total - 1)) setProgress({ done: i + 1, total });
       }
-      if ((i + 1) % 5 === 0 || i === total - 1) setProgress({ done: i + 1, total });
-    }
 
-    if (imported > 0) {
-      void photos.upload();
-      void engine.sync();
-      if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'WhatsApp message')}`, actionId);
-      else toast(`Imported ${plural(imported, 'WhatsApp message')}`);
-    }
+      if (imported > 0) {
+        void photos.upload();
+        void engine.sync();
+        if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'WhatsApp message')}`, actionId);
+        else toast(`Imported ${plural(imported, 'WhatsApp message')}`);
+      }
 
-    setResult({ vault, imported, had, failed, stopped: cancelledRef.current });
-    setStage('done');
+      if (mountedRef.current) {
+        setResult({ vault, imported, had, failed, stopped: cancelledRef.current });
+        setStage('done');
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'WhatsApp import failed.');
+        setStage('review');
+      }
+    } finally {
+      inFlightRef.current = false;
+    }
   };
 
   const pct = progress.total ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : 0;
@@ -356,6 +428,11 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
               {opened.chat.mediaCount ? ` and ${plural(opened.chat.mediaCount, 'attachment')}` : ''}
               {opened.chat.firstAt ? ` (${dayLabel(opened.chat.firstAt)} – ${dayLabel(opened.chat.lastAt)})` : ''}.
             </p>
+            {lockedExistingSpace && !lockedExistingSpace.hidden && (
+              <p className="prose-note">
+                An earlier space for this chat (“{resolveLockedDisplay(lockedExistingSpace, locked.has(lockedExistingSpace.id)).name}”) is locked or read-only. Unlock it first to merge new messages into it instead of creating a duplicate space.
+              </p>
+            )}
             <label className="field-row">
               <span className="field-row__label">Destination space</span>
               <select value={targetVaultId} onChange={(e) => setTargetVaultId(e.target.value)}>

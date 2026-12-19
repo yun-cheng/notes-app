@@ -3,7 +3,7 @@ import { STICKER_ANIMATION_MIME } from '../domain/content';
 import type { Card } from '../domain/types';
 import type { CardRepository } from '../storage/repository';
 import { DELETING_KEY } from './deleting';
-import { startWriteBack, type WriteBack } from './writeBack';
+import { floodWaitMs, isAuthRevoked, KNOWN_KEY, startWriteBack, UNSENT_KEY, type WriteBack, type WriteDeps } from './writeBack';
 
 const ME = 'u-me';
 const VAULT = 'v-chat';
@@ -28,7 +28,7 @@ const note = (id: string, words: string, extra: Partial<Card> = {}): Card =>
   }) as Card;
 
 /** Cards, meta, media blobs, and a Telegram that answers as Telegram does, kept in memory. */
-function setUp(cards: Card[], blobs: Record<string, Blob> = {}) {
+function setUp(cards: Card[], blobs: Record<string, Blob> = {}, extraDeps: Partial<WriteDeps> = {}) {
   const byId = new Map(cards.map((c) => [c.id, c]));
   const meta = new Map<string, unknown>();
   const mediaBlobs = new Map(Object.entries(blobs));
@@ -67,7 +67,7 @@ function setUp(cards: Card[], blobs: Record<string, Blob> = {}) {
   const told: string[] = [];
   const w = startWriteBack(
     client as never,
-    { repo, photos, accountId: ME, cards: () => byId, onCards: () => () => undefined, tell: (t) => told.push(t) },
+    { repo, photos, accountId: ME, cards: () => byId, onCards: () => () => undefined, tell: (t) => told.push(t), ...extraDeps },
     async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
     async () => undefined,
   );
@@ -406,5 +406,144 @@ describe('writing back to Telegram', () => {
     await pass2();
     expect(byId2.get('local-2')!.telegram).toEqual({ chat: CHAT, id: 101 });
     expect(byId2.get(dupId)!.deleted).toBe(true);
+  });
+
+  it('skips viewOnce/expired cards, preserves DELETING_KEY on sealed vaults, and aborts cleanly on AUTH_KEY_UNREGISTERED', async () => {
+    const errors: unknown[] = [];
+    const { meta, client, pass } = setUp(
+      [
+        note('ephemeral', 'Secret once', { viewOnce: true } as Partial<Card>),
+        note('expired', 'Already expired', { expiresAt: Date.now() - 1000 } as Partial<Card>),
+        note('normal', 'Send me'),
+      ],
+      {},
+      { onError: (e) => errors.push(e) },
+    );
+
+    client.sendText.mockRejectedValueOnce({ text: 'AUTH_KEY_UNREGISTERED' });
+    await pass();
+    // Ephemeral & expired cards are never sent; AUTH_KEY_UNREGISTERED aborts without marking normal as UNSENT.
+    expect(client.sendText).toHaveBeenCalledTimes(1);
+    expect(meta.get(UNSENT_KEY)).toBeUndefined();
+    expect(errors).toEqual([{ text: 'AUTH_KEY_UNREGISTERED' }]);
+    expect(isAuthRevoked({ text: 'AUTH_KEY_UNREGISTERED' })).toBe(true);
+    expect(isAuthRevoked({ text: 'CHAT_WRITE_FORBIDDEN' })).toBe(false);
+    expect(floodWaitMs({ text: 'FLOOD_WAIT_%d', seconds: 45 })).toBe(46_000);
+    expect(floodWaitMs({ text: 'FLOOD_WAIT_12' })).toBe(13_000);
+
+    // Sealed vaults never clear queued deletes in DELETING_KEY.
+    const sealed = setUp(
+      [note('sealed-del', 'Locked', { telegram: { chat: CHAT, id: 99 }, deleted: true })],
+      {},
+      { isVaultSealed: (vid) => vid === VAULT },
+    );
+    const past = Date.now() - 10_000;
+    sealed.meta.set(DELETING_KEY, { 'sealed-del': past });
+    await sealed.pass();
+    expect(sealed.client.deleteMessagesById).not.toHaveBeenCalled();
+    expect(sealed.meta.get(DELETING_KEY)).toEqual({ 'sealed-del': past });
+  });
+
+  it('cancels irreversible Telegram delete if Undo removes the entry from DELETING_KEY right before the RPC', async () => {
+    const past = Date.now() - 10_000;
+    const customById = new Map<string, Card>([
+      ['undo-me', note('undo-me', 'Keep me', { telegram: { chat: CHAT, id: 88 }, deleted: true })],
+    ]);
+    const customMeta = new Map<string, unknown>([[DELETING_KEY, { 'undo-me': past }]]);
+    const client = {
+      sendText: vi.fn(),
+      sendMedia: vi.fn(),
+      sendMediaGroup: vi.fn(),
+      editMessage: vi.fn(),
+      sendReaction: vi.fn(),
+      deleteMessagesById: vi.fn(async () => undefined),
+      getMessages: vi.fn(async () => [null]),
+    };
+    let reads = 0;
+    const customRepo = {
+      getMeta: async (k: string) => {
+        if (k === DELETING_KEY) {
+          reads++;
+          // On the fresh re-read right before `deleteMessagesById`, simulate Undo restoring the card and clearing DELETING_KEY.
+          if (reads === 2) {
+            customMeta.set(DELETING_KEY, {});
+            customById.set('undo-me', { ...customById.get('undo-me')!, deleted: false } as Card);
+          }
+        }
+        return customMeta.get(k);
+      },
+      setMeta: async (k: string, v: unknown) => void customMeta.set(k, v),
+      isKept: async () => true,
+      action: () => 'a',
+      setDeleted: async () => undefined,
+      rewrite: async () => undefined,
+    } as unknown as CardRepository;
+    const w2 = startWriteBack(
+      client as never,
+      { repo: customRepo, accountId: ME, cards: () => customById, onCards: () => () => undefined, tell: () => undefined },
+      async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
+      async () => undefined,
+    );
+    running.push(w2);
+    await w2.settled();
+    expect(reads).toBeGreaterThanOrEqual(2);
+    expect(client.deleteMessagesById).not.toHaveBeenCalled();
+  });
+
+  it('persists overflow-caption secondary IDs across reload and claims unambiguous media-only echoes', async () => {
+    const jpg = new Blob([new Uint8Array([1, 2])], { type: 'image/jpeg' });
+    const longCaption = 'b'.repeat(1100);
+    const { meta, byId, client, pass } = setUp(
+      [
+        note('overflow', '', {
+          content: {
+            type: 'doc',
+            content: [
+              { type: 'photo', attrs: { id: 'p-ov' } },
+              { type: 'paragraph', content: [{ type: 'text', text: longCaption }] },
+            ],
+          },
+        }),
+      ],
+      { 'p-ov': jpg },
+    );
+    await pass();
+    const known = meta.get(KNOWN_KEY) as Record<string, { extraIds?: { ids: number[] } }>;
+    expect(known.overflow?.extraIds?.ids).toEqual([102]);
+
+    // Fresh WriteBack instance after reload hydrates extraIds from KNOWN_KEY.
+    const reloadRepo = {
+      getMeta: async (k: string) => meta.get(k),
+      setMeta: async (k: string, v: unknown) => void meta.set(k, v),
+      isKept: async () => true,
+      action: () => 'a',
+      setDeleted: async () => undefined,
+      rewrite: async (id: string, change: (c: Card) => Partial<Card> | null) => {
+        const c = byId.get(id);
+        const patch = c && change(c);
+        if (c && patch) byId.set(id, { ...c, ...patch } as Card);
+        return byId.get(id);
+      },
+    } as unknown as CardRepository;
+    const reloaded = startWriteBack(
+      client as never,
+      { repo: reloadRepo, accountId: ME, cards: () => byId, onCards: () => () => undefined, tell: () => undefined },
+      async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
+      async () => undefined,
+    );
+    running.push(reloaded);
+    await reloaded.settled();
+    expect(reloaded.sentCard(VAULT, CHAT, 102)).toBe('overflow');
+
+    // Unambiguous media-only echo claims the matching unsent local photo card.
+    const createdAt = Date.now() - 5000;
+    const mediaOnly = note('local-pic', '', {
+      createdAt,
+      media: 'photo',
+      content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'p-only' } }] },
+    } as Partial<Card>);
+    byId.set('local-pic', mediaOnly);
+    const claimed = await reloaded.claimUnsentCard(VAULT, CHAT, { id: 901, at: createdAt + 500, authorId: ME, text: '', hasMedia: true });
+    expect(claimed).toBe('local-pic');
   });
 });

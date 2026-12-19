@@ -79,5 +79,31 @@ describe('server generalized integration sync coordinator', () => {
     const annAfter = (await (await t.call('/api/integrations/notion/links', {}, ann.cookie)).json()) as { links: SyncedIntegrationLink[] };
     expect(annAfter.links).toHaveLength(1);
     expect(annAfter.links[0]).toMatchObject({ sourceId: '11111111-2222-3333-4444-555555555555', deleted: true });
+
+    // Re-linking a tombstoned source resets lastSyncedAt instead of keeping the old high watermark.
+    const relink = (await (
+      await t.call(
+        '/api/integrations/notion/links/11111111-2222-3333-4444-555555555555',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: 'v-roadmap', lastSyncedAt: 100 }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { link: SyncedIntegrationLink };
+    expect(relink.link).toMatchObject({ deleted: false, lastSyncedAt: 100, vaultId: 'v-roadmap' });
+
+    // Moving an active source to a different space also resets lastSyncedAt so the new space gets a full sync.
+    const moved = (await (
+      await t.call(
+        '/api/integrations/notion/links/11111111-2222-3333-4444-555555555555',
+        {
+          method: 'PUT',
+          body: JSON.stringify({ sourceType: 'database', title: 'Product Roadmap', vaultId: 'v-new-space', lastSyncedAt: 50 }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { link: SyncedIntegrationLink };
+    expect(moved.link).toMatchObject({ deleted: false, lastSyncedAt: 50, vaultId: 'v-new-space' });
   });
 });

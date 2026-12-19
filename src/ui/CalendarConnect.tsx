@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { createPortal } from 'react-dom';
 import { calendarSourceId, parseIcsCalendar, type LinkedCalendarSource } from '../domain/calendarImport';
 import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import {
   applyCalendarEvents,
   isCalendarAutoSyncEnabled,
@@ -13,6 +14,7 @@ import {
   unlinkSyncedCalendarLink,
 } from '../integrations/calendarSync';
 import { useCards } from '../state/CardsContext';
+import { SyncHttpError } from '../sync/engine';
 import {
   disconnectGoogleCalendar,
   fetchGoogleCalendarStatus,
@@ -30,7 +32,7 @@ import { useAuthor } from './useSaveEntry';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
 export function CalendarConnect({ onClose }: { onClose: () => void }) {
-  const { index, repo, engine, accountId, vaults, locked, sharedInto } = useCards();
+  const { index, repo, engine, accountId, vaults, locked, keyring, sharedInto } = useCards();
   const toast = useToast();
   const author = useAuthor();
   const viewOnly = useViewOnly();
@@ -39,9 +41,15 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const writableVaults = useMemo(
     () =>
       vaults.filter(
-        (v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat),
+        (v) =>
+          !v.withheld &&
+          !locked.has(v.id) &&
+          (!v.encryption || !!keyring.key(v.id)) &&
+          !isFeedSpace(v) &&
+          canPostWithRole(v.role, v.chat) &&
+          !slowSecondsFor(v.role, v.chat),
       ),
-    [vaults, locked],
+    [vaults, locked, keyring],
   );
 
   const [tab, setTab] = useState<'gcal' | 'ics'>('gcal');
@@ -56,35 +64,66 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const loadGenRef = useRef(0);
+  const busyRef = useRef(false);
+  const linksRef = useRef(links);
+  linksRef.current = links;
   const closeSafe = useCallback(() => {
-    if (!busyKey) onClose();
-  }, [busyKey, onClose]);
+    if (!busyRef.current) onClose();
+  }, [onClose]);
   useBackToClose(closeSafe);
   useDialogFocus(dialogRef);
   const backdrop = useBackdropClose(closeSafe);
 
   useEffect(() => {
-    if (!destVaultId && writableVaults[0]) setDestVaultId(writableVaults[0].id);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!writableVaults.length) {
+      if (destVaultId) setDestVaultId('');
+      return;
+    }
+    if (!writableVaults.some((v) => v.id === destVaultId)) setDestVaultId(writableVaults[0].id);
   }, [destVaultId, writableVaults]);
 
   const load = useCallback(async () => {
+    const gen = ++loadGenRef.current;
     setLoading(true);
     setError(null);
     try {
       const syncedLinks = await loadSyncedCalendarLinks(repo).catch(() => []);
+      if (!mountedRef.current || loadGenRef.current !== gen) return;
       setLinks(syncedLinks);
       const st = await fetchGoogleCalendarStatus();
+      if (!mountedRef.current || loadGenRef.current !== gen) return;
       setStatus(st);
       if (st.connected) {
-        const cals = await listGoogleCalendars().catch(() => []);
-        setCalendars(cals);
+        try {
+          const cals = await listGoogleCalendars();
+          if (!mountedRef.current || loadGenRef.current !== gen) return;
+          setCalendars(cals);
+        } catch (err) {
+          if (!mountedRef.current || loadGenRef.current !== gen) return;
+          setCalendars([]);
+          if (err instanceof SyncHttpError && err.status === 409) {
+            setStatus((prev) => (prev ? { ...prev, connected: false, email: null } : prev));
+          }
+          setError(err instanceof Error ? err.message : 'Could not list Google Calendars.');
+        }
       } else {
         setCalendars([]);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load calendar settings.');
+      if (mountedRef.current && loadGenRef.current === gen) {
+        setError(err instanceof Error ? err.message : 'Could not load calendar settings.');
+      }
     } finally {
-      setLoading(false);
+      if (mountedRef.current && loadGenRef.current === gen) setLoading(false);
     }
   }, [repo]);
 
@@ -105,6 +144,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   );
 
   const runSync = async (source: LinkedCalendarSource, key: string): Promise<boolean> => {
+    if (busyRef.current) return false;
     if (viewOnly) {
       setError(VIEW_ONLY_NOTE);
       return false;
@@ -114,13 +154,14 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       setError('Unlock the destination space first.');
       return false;
     }
+    busyRef.current = true;
     setBusyKey(key);
     setError(null);
     try {
       const res = await syncCalendarSource(deps, vault, source, { tagWithCalendarName: true, auto: false });
       if (res.nextLink) {
-        const nextLinks = await saveSyncedCalendarLink(repo, links, res.nextLink);
-        setLinks(nextLinks);
+        const nextLinks = await saveSyncedCalendarLink(repo, linksRef.current, res.nextLink);
+        if (mountedRef.current) setLinks(nextLinks);
       }
       const parts: string[] = [];
       if (res.addedCount) parts.push(`${res.addedCount} added`);
@@ -129,10 +170,31 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       toast(parts.length ? `${source.title}: ${parts.join(', ')}` : `${source.title} is up to date`);
       return true;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Calendar sync failed.');
+      if (err instanceof SyncHttpError && err.status === 409 && mountedRef.current) {
+        setStatus((prev) => (prev ? { ...prev, connected: false, email: null } : prev));
+        setCalendars([]);
+      }
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Calendar sync failed.');
       return false;
     } finally {
-      setBusyKey(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
+    }
+  };
+
+  const handleUnlink = async (link: LinkedCalendarSource) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyKey(`unlink:${link.id}`);
+    setError(null);
+    try {
+      const next = await unlinkSyncedCalendarLink(repo, linksRef.current, link);
+      if (mountedRef.current) setLinks(next);
+    } catch (err) {
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not unlink calendar.');
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
     }
   };
 
@@ -142,11 +204,13 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       const url = await startGoogleCalendarConnect();
       window.location.href = url;
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not start Google Calendar sign-in.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not start Google Calendar sign-in.');
     }
   };
 
   const handleDisconnectGoogle = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusyKey('disconnect');
     setError(null);
     try {
@@ -154,13 +218,15 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       toast('Google Calendar disconnected');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not disconnect Google Calendar.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not disconnect Google Calendar.');
     } finally {
-      setBusyKey(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
     }
   };
 
   const handleSubscribeIcs = async () => {
+    if (busyRef.current) return;
     const raw = icsUrl.trim();
     if (!raw || !destVaultId) return;
     const rawHttps = raw.replace(/^webcals?:\/\//i, 'https://');
@@ -176,7 +242,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     const title = icsName.trim() || fallbackHost;
     const src = await makeLinkedCalendarSource('ics', normalizedUrl, title, destVaultId);
     const ok = await runSync(src, 'ics:subscribe');
-    if (ok) {
+    if (ok && mountedRef.current) {
       setIcsUrl('');
       setIcsName('');
     }
@@ -185,18 +251,23 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const handleImportIcsFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !destVaultId) return;
+    if (!file || !destVaultId || busyRef.current) return;
+    if (viewOnly) {
+      setError(VIEW_ONLY_NOTE);
+      return;
+    }
     const vault = writableVaults.find((v) => v.id === destVaultId);
     if (!vault) {
       setError('Unlock the destination space first.');
       return;
     }
+    busyRef.current = true;
     setBusyKey('ics-file');
     setError(null);
     try {
       const parsed = parseIcsCalendar(await file.text(), file.name);
       if (!parsed.events.length) {
-        setError('No calendar events were found in that .ics file.');
+        if (mountedRef.current) setError('No calendar events were found in that .ics file.');
         return;
       }
       const sid = await calendarSourceId('ics', `file:${file.name}`);
@@ -206,9 +277,10 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       });
       toast(`Imported ${res.addedCount} added, ${res.updatedCount} updated from ${parsed.name}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not read that .ics file.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not read that .ics file.');
     } finally {
-      setBusyKey(null);
+      busyRef.current = false;
+      if (mountedRef.current) setBusyKey(null);
     }
   };
 
@@ -265,7 +337,13 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
               </label>
             </div>
             {links.map((link) => {
-              const space = vaults.find((v) => v.id === link.vaultId)?.name ?? 'Space';
+              const foundSpace = vaults.find((v) => v.id === link.vaultId);
+              const spaceLocked = !!foundSpace && locked.has(foundSpace.id);
+              const space = foundSpace
+                ? foundSpace.hidden && spaceLocked
+                  ? 'Private space'
+                  : resolveLockedDisplay(foundSpace, spaceLocked).name
+                : 'Space';
               return (
                 <div key={link.id} className="row-between" style={{ padding: '0.5rem 0.75rem', borderRadius: 10, background: 'var(--sunken)' }}>
                   <div>
@@ -282,7 +360,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
                       type="button"
                       className="btn"
                       disabled={busyKey !== null}
-                      onClick={() => void unlinkSyncedCalendarLink(repo, links, link).then(setLinks)}
+                      onClick={() => void handleUnlink(link)}
                     >
                       Unlink
                     </button>

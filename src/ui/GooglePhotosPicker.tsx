@@ -8,6 +8,7 @@ import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { trackEvent } from '../state/telemetry';
 import { LOG_LIMIT } from '../storage/repository';
+import { SyncAuthExpired, SyncHttpError, SyncOffline } from '../sync/engine';
 import {
   closeGooglePhotosSession,
   createGooglePhotosSession,
@@ -56,7 +57,7 @@ async function googlePhotoAttachmentId(vaultId: string, itemId: string): Promise
  * intact, and stores them directly in the chosen space (including encrypted spaces).
  */
 export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
-  const { repo, photos, engine, accountId, vaults, locked } = useCards();
+  const { repo, photos, engine, accountId, vaults, locked, keyring } = useCards();
   const author = useAuthor();
   const viewOnly = useViewOnly();
   const navigate = useNavigate();
@@ -79,9 +80,21 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
   const cancelledRef = useRef(false);
 
   const writableVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
-    [vaults, locked],
+    () =>
+      vaults.filter(
+        (v) =>
+          !v.withheld &&
+          !locked.has(v.id) &&
+          (!v.encryption || !!keyring.key(v.id)) &&
+          !isFeedSpace(v) &&
+          canPostWithRole(v.role, v.chat) &&
+          !slowSecondsFor(v.role, v.chat),
+      ),
+    [vaults, locked, keyring],
   );
+
+  const latestRef = useRef({ writableVaults, targetVaultId, repo, photos, engine, author, accountId, viewOnly, keyring });
+  latestRef.current = { writableVaults, targetVaultId, repo, photos, engine, author, accountId, viewOnly, keyring };
 
   // Keep targetVaultId pointing at an actually writable vault (resets if a space is locked/removed).
   useEffect(() => {
@@ -146,6 +159,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let alive = true;
+    setStatus(null);
     fetchGooglePhotosStatus()
       .then((s) => {
         if (alive) setStatus(s);
@@ -156,7 +170,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [accountId]);
 
   const connect = async () => {
     try {
@@ -179,9 +193,17 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const importPickedItems = async (items: GooglePickedMediaItem[], sid: string) => {
+  const importPickedItems = async (items: GooglePickedMediaItem[], sid: string, startedAccount: string, chosenVaultId: string) => {
     try {
-      const vault = writableVaults.find((v) => v.id === targetVaultId);
+      const init = latestRef.current;
+      if (init.viewOnly || init.accountId !== startedAccount) {
+        if (mountedRef.current) {
+          if (init.viewOnly) toast(VIEW_ONLY_NOTE);
+          setStage('ready');
+        }
+        return;
+      }
+      const vault = init.writableVaults.find((v) => v.id === chosenVaultId);
       if (!vault) {
         if (mountedRef.current) {
           toast('Choose an unlocked space first.');
@@ -194,37 +216,50 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
       setProgress({ done: 0, total: items.length });
       cancelledRef.current = false;
 
-      const vaultAuthor = authorForVault(author, vault);
+      const vaultAuthor = authorForVault(init.author, vault);
       let imported = 0;
       let had = 0;
       let failed = 0;
-      const actionId = repo.action();
+      const actionId = init.repo.action();
       const batch = items.length > 1 ? crypto.randomUUID() : undefined;
 
       for (let i = 0; i < items.length; i++) {
         if (cancelledRef.current || !mountedRef.current) break;
+        const live = latestRef.current;
+        if (live.viewOnly || live.accountId !== startedAccount || !live.writableVaults.some((v) => v.id === vault.id) || (vault.encryption && !live.keyring.key(vault.id))) {
+          cancelledRef.current = true;
+          if (mountedRef.current) toast(`“${vault.name}” was locked or became unavailable. Import stopped.`);
+          break;
+        }
         const item = items[i];
         try {
           const cardId = await googlePhotoCardId(vault.id, item.id);
-          if (await repo.isKept(cardId)) {
+          if (await live.repo.isKept(cardId)) {
             had++;
-            setProgress({ done: i + 1, total: items.length });
+            if (mountedRef.current) setProgress({ done: i + 1, total: items.length });
             continue;
           }
           const blob = await downloadGooglePickedBlob(item.baseUrl, item.type);
+          if (cancelledRef.current || !mountedRef.current) break;
+          const post = latestRef.current;
+          if (post.viewOnly || post.accountId !== startedAccount || !post.writableVaults.some((v) => v.id === vault.id) || (vault.encryption && !post.keyring.key(vault.id))) {
+            cancelledRef.current = true;
+            if (mountedRef.current) toast(`“${vault.name}” was locked or became unavailable. Import stopped.`);
+            break;
+          }
           if (!blob) {
             failed++;
-            setProgress({ done: i + 1, total: items.length });
+            if (mountedRef.current) setProgress({ done: i + 1, total: items.length });
             continue;
           }
           const file = new File([blob], item.filename, { type: item.mimeType || blob.type });
           const kind = item.type === 'VIDEO' ? 'video' : 'photo';
           const attId = await googlePhotoAttachmentId(vault.id, item.id);
-          const { node } = await photos.addBlock(kind, file, vault.id, { id: attId });
+          const { node } = await post.photos.addBlock(kind, file, vault.id, { id: attId });
           const createdAt = item.createTime ? Date.parse(item.createTime) || Date.now() : Date.now();
 
-          repo.action({ more: actionId });
-          await repo.createNote({
+          post.repo.action({ more: actionId });
+          await post.repo.createNote({
             id: cardId,
             title: '',
             content: { type: 'doc', content: [node] },
@@ -236,9 +271,9 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
             ...(vaultAuthor ? { author: vaultAuthor } : {}),
           });
           imported++;
-          if (imported % 8 === 0) await photos.upload().catch(() => undefined);
+          if (imported % 8 === 0) await post.photos.upload().catch(() => undefined);
         } catch (err) {
-          if (err instanceof DOMException && err.name === 'QuotaExceededError') {
+          if (/quota/i.test(`${(err as Error)?.name} ${(err as Error)?.message}`)) {
             toast('Device storage is full. Import stopped early.');
             cancelledRef.current = true;
             break;
@@ -248,15 +283,21 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
         if (mountedRef.current) setProgress({ done: i + 1, total: items.length });
       }
 
-      if (imported > 0) {
-        void photos.upload();
-        void engine.sync();
+      const end = latestRef.current;
+      if (imported > 0 && end.accountId === startedAccount) {
+        void end.photos.upload();
+        void end.engine.sync();
         if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'item')} from Google Photos`, actionId);
         else toast(`Imported ${plural(imported, 'item')} from Google Photos`);
       }
       if (mountedRef.current) {
         setResult({ vault, imported, had, failed, stopped: cancelledRef.current });
         setStage('done');
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'Google Photos import failed.');
+        setStage('ready');
       }
     } finally {
       if (sessionIdRef.current === sid) sessionIdRef.current = null;
@@ -270,10 +311,12 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
       toast(VIEW_ONLY_NOTE);
       return;
     }
+    const startedAccount = accountId;
+    const chosenVaultId = targetVaultId;
     setOpening(true);
     try {
       const session = await createGooglePhotosSession();
-      if (!mountedRef.current) {
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) {
         void closeGooglePhotosSession(session.id).catch(() => undefined);
         return;
       }
@@ -283,44 +326,61 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
       const win = window.open(session.pickerUri, '_blank', 'noopener,noreferrer');
       setPopupBlocked(!win);
 
+      let transientErrors = 0;
       const poll = async () => {
-        if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+        if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
+        let nextDelay = session.pollingIntervalMs;
         try {
           const res = await pollGooglePhotosSession(session.id);
-          if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+          transientErrors = 0;
+          if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
           if (res.ready) {
             const allItems = [...res.items];
             let nextToken = res.nextPageToken;
             // Fetch any remaining pages for large selections (>500 items).
             for (let extra = 0; extra < 4 && nextToken; extra++) {
-              if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+              if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
               const more = await pollGooglePhotosSession(session.id, nextToken);
               allItems.push(...more.items);
               nextToken = more.nextPageToken;
             }
-            if (!mountedRef.current || sessionIdRef.current !== session.id) return;
+            if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
             if (!allItems.length) {
               toast('No photos were selected.');
               stopPolling();
               setStage('ready');
               return;
             }
-            await importPickedItems(allItems, session.id);
+            await importPickedItems(allItems, session.id, startedAccount, chosenVaultId);
             return;
           }
         } catch (err) {
           if (!mountedRef.current || sessionIdRef.current !== session.id) return;
-          toast(err instanceof Error ? err.message : 'Google Photos picker session ended.');
-          stopPolling();
-          setStage('ready');
-          return;
+          const isPermanent =
+            err instanceof SyncAuthExpired ||
+            (err instanceof SyncHttpError && (err.status === 400 || err.status === 404 || err.status === 409));
+          if (err instanceof SyncHttpError && err.status === 409) {
+            setStatus((prev) => ({ connected: false, email: null, configured: prev?.configured ?? true }));
+          }
+          const isTransient = !isPermanent && (err instanceof SyncOffline || (err instanceof SyncHttpError && (err.status === 429 || err.status >= 500)));
+          if (isTransient && ++transientErrors <= 5) {
+            nextDelay = Math.min(session.pollingIntervalMs * Math.pow(2, transientErrors), 30_000);
+          } else {
+            toast(err instanceof Error ? err.message : 'Google Photos picker session ended.');
+            stopPolling();
+            setStage('ready');
+            return;
+          }
         }
         if (mountedRef.current && sessionIdRef.current === session.id) {
-          pollTimerRef.current = window.setTimeout(() => void poll(), session.pollingIntervalMs);
+          pollTimerRef.current = window.setTimeout(() => void poll(), nextDelay);
         }
       };
       pollTimerRef.current = window.setTimeout(() => void poll(), session.pollingIntervalMs);
     } catch (err) {
+      if (err instanceof SyncHttpError && err.status === 409 && mountedRef.current) {
+        setStatus((prev) => ({ connected: false, email: null, configured: prev?.configured ?? true }));
+      }
       if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not open Google Photos picker.');
     } finally {
       if (mountedRef.current) setOpening(false);
@@ -366,7 +426,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
               <span className="prose-note" style={{ margin: 0 }}>
                 Connected{status.email ? ` as ${status.email}` : ''}
               </span>
-              <button type="button" className="btn btn--quiet" onClick={() => void disconnect()}>
+              <button type="button" className="btn btn--quiet" disabled={opening} onClick={() => void disconnect()}>
                 Disconnect
               </button>
             </div>

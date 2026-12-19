@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CardRepository } from '../storage/repository';
+import { deleteTelegramSyncedLink } from '../sync/http';
 import { LINKED_KEY } from './deleting';
 import type { LinkMode } from './scroll';
 
@@ -22,49 +23,91 @@ export type LinkAnswer = { type: 'working'; chat: string } | { type: 'linked'; c
 
 const asks = (accountId: string) => `telegram:links:${accountId}`;
 const CHANGED = 'telegram:links-changed';
+const TAB_ID = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function' ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 
 /** Says the chats linked on this device changed, to every space showing one, in this tab and the others. */
 export function linksChanged(): void {
-  const channel = new BroadcastChannel(CHANGED);
-  channel.postMessage('changed');
-  channel.close();
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const channel = new BroadcastChannel(CHANGED);
+      channel.postMessage({ from: TAB_ID });
+      channel.close();
+    } catch {
+      // Ignore restricted-context channel errors.
+    }
+  }
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CHANGED));
 }
 
 /** Hears that the chats linked on this device changed, here or in another tab. */
 export function onLinksChanged(handler: () => void): () => void {
-  const channel = new BroadcastChannel(CHANGED);
-  channel.onmessage = handler;
-  window.addEventListener(CHANGED, handler);
+  let channel: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      channel = new BroadcastChannel(CHANGED);
+      channel.onmessage = (e: MessageEvent<{ from?: string } | string>) => {
+        // In browsers, same-tab subscribers are already notified via `window.dispatchEvent(CHANGED)` to avoid double firing.
+        if (typeof window !== 'undefined' && typeof e.data === 'object' && e.data?.from === TAB_ID) return;
+        handler();
+      };
+    } catch {
+      channel = null;
+    }
+  }
+  if (typeof window !== 'undefined') window.addEventListener(CHANGED, handler);
   return () => {
-    channel.close();
-    window.removeEventListener(CHANGED, handler);
+    try {
+      channel?.close();
+    } catch {
+      // Ignore close errors.
+    }
+    if (typeof window !== 'undefined') window.removeEventListener(CHANGED, handler);
   };
 }
 
 /** Asks the tab keeping the chats up to date to link a chat again, or to bring it in another way. */
 export function askLink(accountId: string, ask: LinkAsk): void {
-  const channel = new BroadcastChannel(asks(accountId));
-  channel.postMessage(ask);
-  channel.close();
+  if (typeof BroadcastChannel === 'undefined') return;
+  try {
+    const channel = new BroadcastChannel(asks(accountId));
+    channel.postMessage(ask);
+    channel.close();
+  } catch {
+    // Ignore restricted-context channel errors.
+  }
 }
 
 /** Hears what's asked (in the tab keeping the chats up to date), and answers how it went. */
 export function onLinkAsked(accountId: string, handle: (ask: LinkAsk) => Promise<LinkAnswer>): () => void {
-  const channel = new BroadcastChannel(asks(accountId));
-  channel.onmessage = (e: MessageEvent<LinkAsk | LinkAnswer>) => {
-    const ask = e.data;
-    if (ask?.type !== 'link' && ask?.type !== 'mode') return;
-    // Answered on a channel of its own: one doesn't hear what it sent itself.
-    const say = (answer: LinkAnswer) => {
-      const reply = new BroadcastChannel(asks(accountId));
-      reply.postMessage(answer);
-      reply.close();
+  if (typeof BroadcastChannel === 'undefined') return () => undefined;
+  try {
+    const channel = new BroadcastChannel(asks(accountId));
+    channel.onmessage = (e: MessageEvent<LinkAsk | LinkAnswer>) => {
+      const ask = e.data;
+      if (ask?.type !== 'link' && ask?.type !== 'mode') return;
+      // Answered on a channel of its own: one doesn't hear what it sent itself.
+      const say = (answer: LinkAnswer) => {
+        try {
+          const reply = new BroadcastChannel(asks(accountId));
+          reply.postMessage(answer);
+          reply.close();
+        } catch {
+          // Ignore reply channel errors.
+        }
+      };
+      say({ type: 'working', chat: ask.chat });
+      void handle(ask).then(say);
     };
-    say({ type: 'working', chat: ask.chat });
-    void handle(ask).then(say);
-  };
-  return () => channel.close();
+    return () => {
+      try {
+        channel.close();
+      } catch {
+        // Ignore close errors.
+      }
+    };
+  } catch {
+    return () => undefined;
+  }
 }
 
 /** Takes a chat off this device's links: nothing more comes in or goes out; what's in the space stays. */
@@ -74,6 +117,7 @@ export async function unlinkHere(repo: CardRepository, chatId: string): Promise<
   const { [chatId]: _, ...rest } = kept;
   await repo.setMeta(LINKED_KEY, rest);
   linksChanged();
+  void deleteTelegramSyncedLink(chatId);
 }
 
 /**
@@ -91,17 +135,28 @@ export function useTelegramLink(repo: CardRepository, accountId: string, chatId:
     };
     void read();
     const unhear = onLinksChanged(() => void read());
-    const answers = new BroadcastChannel(asks(accountId));
-    answers.onmessage = (e: MessageEvent<LinkAsk | LinkAnswer>) => {
-      if ((e.data?.type === 'working' || e.data?.type === 'linked' || e.data?.type === 'failed') && e.data.chat === chatId) {
-        setAnswer(e.data);
-        void read();
+    let answers: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        answers = new BroadcastChannel(asks(accountId));
+        answers.onmessage = (e: MessageEvent<LinkAsk | LinkAnswer>) => {
+          if ((e.data?.type === 'working' || e.data?.type === 'linked' || e.data?.type === 'failed') && e.data.chat === chatId) {
+            setAnswer(e.data);
+            void read();
+          }
+        };
+      } catch {
+        answers = null;
       }
-    };
+    }
     return () => {
       live = false;
       unhear();
-      answers.close();
+      try {
+        answers?.close();
+      } catch {
+        // Ignore close errors.
+      }
     };
   }, [repo, accountId, chatId]);
   return { link, answer, setAnswer };

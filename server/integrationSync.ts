@@ -207,7 +207,11 @@ export function integrationSyncSessionRoutes(app: Hono<AppEnv>, now: () => numbe
          source_type = excluded.source_type,
          title = excluded.title,
          vault_id = excluded.vault_id,
-         last_synced_at = MAX(integration_synced_links.last_synced_at, excluded.last_synced_at),
+         last_synced_at = CASE
+           WHEN integration_synced_links.deleted = 1 OR integration_synced_links.vault_id != excluded.vault_id
+             THEN excluded.last_synced_at
+           ELSE MAX(integration_synced_links.last_synced_at, excluded.last_synced_at)
+         END,
          meta = COALESCE(excluded.meta, integration_synced_links.meta),
          deleted = 0,
          updated_at = excluded.updated_at`,

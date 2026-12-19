@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import type { Vault } from '../domain/types';
 import {
   isNotionAutoSyncEnabled,
@@ -14,6 +15,7 @@ import {
 import { useCards } from '../state/CardsContext';
 import { trackEvent } from '../state/telemetry';
 import { LOG_LIMIT } from '../storage/repository';
+import { SyncHttpError } from '../sync/engine';
 import {
   connectNotionToken,
   disconnectNotion,
@@ -38,7 +40,7 @@ import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
  * attachments into any space, and re-sync incrementally across devices whenever Notion updates.
  */
 export function NotionConnect({ onClose }: { onClose: () => void }) {
-  const { index, repo, photos, engine, accountId, vaults, locked, sharedInto } = useCards();
+  const { index, repo, photos, engine, accountId, vaults, locked, keyring, sharedInto } = useCards();
   const author = useAuthor();
   const viewOnly = useViewOnly();
   const navigate = useNavigate();
@@ -58,14 +60,31 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
+  const searchGenRef = useRef(0);
+  const busyRef = useRef(false);
 
   const writableVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
-    [vaults, locked],
+    () =>
+      vaults.filter(
+        (v) =>
+          !v.withheld &&
+          !locked.has(v.id) &&
+          (!v.encryption || !!keyring.key(v.id)) &&
+          !isFeedSpace(v) &&
+          canPostWithRole(v.role, v.chat) &&
+          !slowSecondsFor(v.role, v.chat),
+      ),
+    [vaults, locked, keyring],
   );
 
+  useEffect(() => {
+    if (destVaultId !== '__new__' && !writableVaults.some((v) => v.id === destVaultId)) {
+      setDestVaultId('__new__');
+    }
+  }, [destVaultId, writableVaults]);
+
   const closeSafe = () => {
-    if (syncingId) {
+    if (busyRef.current || syncingId) {
       toast('Wait for the current Notion sync to finish.');
       return;
     }
@@ -79,51 +98,72 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (syncingId) toast('Wait for the current Notion sync to finish.');
+      if (busyRef.current || syncingId) toast('Wait for the current Notion sync to finish.');
       else onClose();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [syncingId, onClose, toast]);
 
+  const handleRevokedIf409 = (err: unknown) => {
+    if (err instanceof SyncHttpError && err.status === 409 && mountedRef.current) {
+      setStatus((prev) => ({ connected: false, workspaceName: null, oauthEnabled: prev?.oauthEnabled ?? false }));
+      setItems([]);
+    }
+  };
+
   const loadSearch = async (q = '') => {
+    const gen = ++searchGenRef.current;
     setSearching(true);
     try {
       const results = await searchNotion(q);
-      if (mountedRef.current) setItems(results);
+      if (mountedRef.current && searchGenRef.current === gen) setItems(results);
     } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not search Notion.');
+      handleRevokedIf409(err);
+      if (mountedRef.current && searchGenRef.current === gen) toast(err instanceof Error ? err.message : 'Could not search Notion.');
     } finally {
-      if (mountedRef.current) setSearching(false);
+      if (mountedRef.current && searchGenRef.current === gen) setSearching(false);
     }
   };
 
   useEffect(() => {
     mountedRef.current = true;
-    void loadSyncedNotionLinks(repo).then((list) => {
-      if (mountedRef.current) setLinks(list);
-    });
+    let alive = true;
+    void loadSyncedNotionLinks(repo)
+      .then((list) => {
+        if (alive) setLinks(list);
+      })
+      .catch(() => {
+        if (alive) setLinks([]);
+      });
     fetchNotionStatus()
       .then((s) => {
-        if (!mountedRef.current) return;
+        if (!alive) return;
         setStatus(s);
         if (!s.connected) return;
+        const gen = ++searchGenRef.current;
         setSearching(true);
         void searchNotion('')
           .then((results) => {
-            if (mountedRef.current) setItems(results);
+            if (alive && searchGenRef.current === gen) setItems(results);
           })
           .catch((err) => {
-            if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not search Notion.');
+            if (!alive || searchGenRef.current !== gen) return;
+            if (err instanceof SyncHttpError && err.status === 409) {
+              setStatus((prev) => ({ connected: false, workspaceName: null, oauthEnabled: prev?.oauthEnabled ?? false }));
+              setItems([]);
+            }
+            toast(err instanceof Error ? err.message : 'Could not search Notion.');
           })
           .finally(() => {
-            if (mountedRef.current) setSearching(false);
+            if (alive && searchGenRef.current === gen) setSearching(false);
           });
       })
       .catch(() => {
-        if (mountedRef.current) setStatus({ connected: false, workspaceName: null, oauthEnabled: false });
+        if (alive) setStatus({ connected: false, workspaceName: null, oauthEnabled: false });
       });
     return () => {
+      alive = false;
       mountedRef.current = false;
     };
   }, [repo, toast]);
@@ -161,6 +201,9 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   };
 
   const disconnect = async () => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setSyncingId('disconnect');
     try {
       await disconnectNotion();
       if (!mountedRef.current) return;
@@ -169,24 +212,32 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
       toast('Disconnected Notion');
     } catch {
       if (mountedRef.current) toast('Could not disconnect Notion.');
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setSyncingId(null);
     }
   };
 
   const syncSource = async (item: { id: string; type: 'page' | 'database'; title: string }, existingLink?: LinkedNotionSource) => {
-    if (syncingId) return;
+    if (busyRef.current || syncingId) return;
     if (viewOnly) {
       toast(VIEW_ONLY_NOTE);
       return;
     }
 
+    // Always match an existing link by ID so clicking "Sync" on an already-linked search row respects locked spaces.
+    const linked = existingLink ?? links.find((l) => l.id === item.id);
+
     // Never silently bypass a locked/encrypted/read-only linked space into a new unencrypted space.
     let targetVault: Vault | undefined;
-    if (existingLink) {
-      targetVault = writableVaults.find((v) => v.id === existingLink.vaultId);
+    if (linked) {
+      targetVault = writableVaults.find((v) => v.id === linked.vaultId);
       if (!targetVault) {
-        const known = vaults.find((v) => v.id === existingLink.vaultId);
+        const known = vaults.find((v) => v.id === linked.vaultId);
         if (known) {
-          toast(`Unlock “${known.name}” (or make it writable) before syncing Notion updates into it.`);
+          const isLocked = locked.has(known.id);
+          const label = known.hidden && isLocked ? 'that private space' : `“${resolveLockedDisplay(known, isLocked).name}”`;
+          toast(`Unlock ${label} (or make it writable) before syncing Notion updates into it.`);
           return;
         }
       }
@@ -198,13 +249,14 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
       }
     }
 
+    busyRef.current = true;
     setSyncingId(item.id);
     try {
       const outcome = await syncNotionSource(
         { index, repo, photos, sync: () => void engine.sync(), accountId, author, sharedInto },
         item,
         targetVault,
-        existingLink,
+        linked,
       );
       if (!outcome) {
         toast(`“${item.title}” is already up to date`);
@@ -227,17 +279,28 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
       if (totalTouched > 0 && totalTouched <= LOG_LIMIT) said(msg, outcome.actionId);
       else toast(msg);
     } catch (err) {
+      handleRevokedIf409(err);
       toast(err instanceof Error ? err.message : 'Notion sync failed.');
     } finally {
+      busyRef.current = false;
       if (mountedRef.current) setSyncingId(null);
     }
   };
 
   const unlinkSource = async (id: string) => {
-    if (syncingId) return;
-    const next = await removeSyncedNotionLink(repo, id);
-    if (mountedRef.current) setLinks(next);
-    toast('Unlinked Notion source across devices (imported notes stay in your space)');
+    if (busyRef.current || syncingId) return;
+    busyRef.current = true;
+    setSyncingId(`unlink:${id}`);
+    try {
+      const next = await removeSyncedNotionLink(repo, id);
+      if (mountedRef.current) setLinks(next);
+      toast('Unlinked Notion source across devices (imported notes stay in your space)');
+    } catch (err) {
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not unlink Notion source.');
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setSyncingId(null);
+    }
   };
 
   return createPortal(
@@ -317,12 +380,18 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
                 <div className="list">
                   {links.map((l) => {
                     const targetSpace = vaults.find((v) => v.id === l.vaultId);
+                    const spaceLocked = !!targetSpace && locked.has(targetSpace.id);
+                    const spaceLabel = targetSpace
+                      ? targetSpace.hidden && spaceLocked
+                        ? 'Private space'
+                        : resolveLockedDisplay(targetSpace, spaceLocked).name
+                      : '';
                     return (
                       <div key={l.id} className="row">
                         <span className="row__body">
                           <span className="row__title">{l.title}</span>
                           <span className="row__preview">
-                            {targetSpace ? `In ${targetSpace.name}` : 'Space removed'}
+                            {targetSpace ? `In ${spaceLabel}` : 'Space removed'}
                             {l.lastSyncedAt ? ` · Last synced ${new Date(l.lastSyncedAt).toLocaleDateString()}` : ''}
                           </span>
                         </span>
@@ -335,7 +404,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
                           >
                             {syncingId === l.id ? 'Syncing…' : 'Sync now'}
                           </button>
-                          {targetSpace && (
+                          {targetSpace && !spaceLocked && (
                             <button
                               type="button"
                               className="btn btn--quiet"

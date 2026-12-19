@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TelegramMessage } from '../domain/telegramImport';
 import type { Card, JSONNode } from '../domain/types';
-import type { PhotoService } from '../photos/service';
+import { VaultClosed, type PhotoService } from '../photos/service';
 import { comingMedia } from '../domain/mediaEntry';
 import type { CardRepository } from '../storage/repository';
 import { fillFile, saveMessage, standIn, type Saving } from './saveMessages';
@@ -79,5 +79,21 @@ describe('words first, files after', () => {
     expect(cards.get(id)).toMatchObject({ content: { content: [words('🐱')] } });
     cards.delete(id);
     expect(await fillFile(saving, sticker, noBatch)).toBe(false);
+  });
+
+  it('rethrows VaultClosed in fillFile without stripping telegram.coming from the sealed card', async () => {
+    const sized = { ...photo, id: 19, media: { ...photo.media!, path: 'tg/19/photo.jpg', width: 800, height: 600 } };
+    const { cards, saving } = setUp();
+    saving.files = new Map([['tg/19/photo.jpg', async () => new Blob(['x'], { type: 'image/jpeg' })]]);
+    await saveMessage(saving, sized, noBatch);
+    const [id] = cards.keys();
+    saving.photos = {
+      addBlock: async () => {
+        throw new VaultClosed('Open the space first.');
+      },
+    } as unknown as PhotoService;
+
+    await expect(fillFile(saving, sized, noBatch)).rejects.toBeInstanceOf(VaultClosed);
+    expect(cards.get(id)?.telegram?.coming).toBeDefined();
   });
 });

@@ -1,3 +1,4 @@
+import { VaultSealed } from '../crypto/keyring';
 import { withTelegramFolder, type ChatFolder } from '../domain/chatFolders';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
@@ -6,7 +7,7 @@ import type { CardReply, JSONNode, MediaKind, TelegramComing, Vault } from '../d
 import { voiceName } from '../domain/voice';
 import { COMING_NOTE } from '../domain/mediaEntry';
 import { probeAudio } from '../photos/audio';
-import type { PhotoService } from '../photos/service';
+import { VaultClosed, type PhotoService } from '../photos/service';
 import type { CardRepository } from '../storage/repository';
 import { CHAT_FOLDERS_KEY } from '../storage/vaultOps';
 
@@ -188,7 +189,10 @@ export async function saveMessage(s: Saving, m: TelegramMessage, batchOf: (m: Te
 export async function fillFile(s: Saving, m: TelegramMessage, batchOf: (m: TelegramMessage) => string | undefined): Promise<boolean> {
   const id = await telegramCardId(s.vaultId, s.chatId, m.id);
   if (!m.media || !(await s.repo.isKept(id))) return false;
-  const saved = await saveMedia(s, m).catch(() => null);
+  const saved = await saveMedia(s, m).catch((err) => {
+    if (err instanceof VaultClosed || err instanceof VaultSealed) throw err;
+    return null;
+  });
   const source = { chat: s.chatId, id: m.id };
   if (!saved) {
     // Not to be had: it says it's in Telegram, rather than standing in as if it were coming.

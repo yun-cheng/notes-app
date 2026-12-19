@@ -10,6 +10,8 @@ let historyIdx = 0;
 let nextKey = 1;
 let popListeners = new Set<() => void>();
 let navigateCalls: Array<number | { to: string; opts?: { replace?: boolean; state?: unknown } }> = [];
+let backStackLastRef: { current: unknown } | null = null;
+let renderingBackStack = false;
 
 function syncWindowHistory() {
   const entry = historyEntries[historyIdx];
@@ -21,7 +23,7 @@ function syncWindowHistory() {
     hash: url.hash,
   };
   (window as unknown as { history: { state: unknown } }).history = {
-    state: { usr: entry.state, idx: historyIdx },
+    state: { usr: entry.state, key: entry.key, idx: historyIdx },
   };
 }
 
@@ -51,9 +53,21 @@ function mockNavigate(to: string | number, opts?: { replace?: boolean; state?: u
   syncWindowHistory();
 }
 
+let backStackMounted = false;
 vi.mock('react', () => ({
-  useRef: <T,>(initial: T) => ({ current: initial }),
-  useEffect: (fn: () => EffectCleanup) => {
+  useRef: <T,>(initial: T) => {
+    if (renderingBackStack) {
+      if (!backStackLastRef) backStackLastRef = { current: initial };
+      return backStackLastRef as { current: T };
+    }
+    return { current: initial };
+  },
+  useEffect: (fn: () => EffectCleanup, deps?: unknown[]) => {
+    // Only run empty-deps mount effects once per BackStack mount, matching React semantics.
+    if (renderingBackStack && Array.isArray(deps) && deps.length === 0) {
+      if (backStackMounted) return;
+      backStackMounted = true;
+    }
     lastEffectCleanup = fn();
   },
 }));
@@ -75,6 +89,9 @@ beforeEach(async () => {
   navigateCalls = [];
   popListeners = new Set();
   lastEffectCleanup = undefined;
+  backStackLastRef = null;
+  renderingBackStack = false;
+  backStackMounted = false;
 
   vi.stubGlobal('window', {
     location: { pathname: '/journal', search: '', hash: '' },
@@ -91,8 +108,17 @@ beforeEach(async () => {
 
   mod = await import('./backStack');
   // Mount BackStack once so navigateTo is bound.
-  mod.BackStack();
+  renderBackStack();
 });
+
+function renderBackStack() {
+  renderingBackStack = true;
+  try {
+    mod.BackStack();
+  } finally {
+    renderingBackStack = false;
+  }
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -134,7 +160,8 @@ describe('backStack', () => {
     expect(ran).toEqual([]);
     vi.advanceTimersByTime(0);
     expect(ran).toEqual(['marked=false']);
-    expect(popListeners.size).toBe(0);
+    // Only BackStack's own mount-level popstate listener remains (afterClosing detached cleanly).
+    expect(popListeners.size).toBe(1);
   });
 
   it('unwinds an EntrySheet overlay independently of a background route overlay and dismisses only current/global overlays', async () => {
@@ -177,13 +204,14 @@ describe('backStack', () => {
   });
 
   it('cancels queued afterClosing callbacks and detaches the popstate listener on unmount', async () => {
+    const baseListeners = popListeners.size;
     const unmount = mountOverlay(() => {});
     const staleClose = vi.fn();
     const cancel = mod.afterClosing(staleClose);
-    expect(popListeners.size).toBe(1);
+    expect(popListeners.size).toBe(baseListeners + 1);
 
     cancel();
-    expect(popListeners.size).toBe(0);
+    expect(popListeners.size).toBe(baseListeners);
 
     unmount();
     vi.advanceTimersByTime(0);
@@ -226,5 +254,123 @@ describe('backStack', () => {
     expect(currentLocation.pathname).toBe('/journal/new-entry');
     expect(historyEntries.map((e) => e.path)).toEqual(['/journal', '/journal/new-entry']);
     expect((historyEntries[0].state as { overlay?: boolean } | null)?.overlay).toBeFalsy();
+  });
+
+  it('closes the top overlay on fast browser Back even when Router coalesces PUSH+POP without re-rendering BackStack', () => {
+    const closeMenu = vi.fn();
+    mountOverlay(closeMenu);
+    expect((window.history.state as { usr?: { overlay?: boolean } }).usr?.overlay).toBe(true);
+
+    // Simulate browser Back firing popstate back to `k0` while Router's startTransition coalesces PUSH+POP
+    // and never triggers a BackStack re-render.
+    historyIdx = 0;
+    currentNavType = 'POP';
+    syncWindowHistory();
+    expect(currentLocation.key).toBe('k0');
+    for (const fn of [...popListeners]) fn();
+
+    expect(closeMenu).toHaveBeenCalledTimes(1);
+    // A subsequent re-render with the same key must NOT double-close anything.
+    renderBackStack();
+    expect(closeMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not double-close nested overlays [A, B] when fast Back triggers both onPop and a BackStack PUSH->POP re-render', () => {
+    // Land on `k1` via PUSH so navigationType changes PUSH -> POP on Back.
+    mockNavigate('/journal?vault=v1');
+    renderBackStack();
+    const baseIdx = historyIdx;
+    const baseKey = currentLocation.key;
+
+    const closeA = vi.fn();
+    const closeB = vi.fn();
+    mountOverlay(closeA);
+    mountOverlay(closeB);
+    expect((window.history.state as { usr?: { overlay?: boolean } }).usr?.overlay).toBe(true);
+
+    // Fast Back lands on baseKey before BackStack rendered the overlay PUSH.
+    historyIdx = baseIdx;
+    currentNavType = 'POP';
+    syncWindowHistory();
+    for (const fn of [...popListeners]) fn();
+
+    // Only B closes; A stays open and gets re-marked with a new key.
+    expect(closeB).toHaveBeenCalledTimes(1);
+    expect(closeA).not.toHaveBeenCalled();
+    expect((window.history.state as { usr?: { overlay?: boolean } }).usr?.overlay).toBe(true);
+    const remarkKey = (window.history.state as { key?: string }).key;
+
+    // Now React Router commits the POP location render (baseKey, POP) -> must NOT double-close A.
+    const savedLoc = currentLocation;
+    const savedType = currentNavType;
+    currentLocation = { pathname: '/journal', search: '?vault=v1', hash: '', state: null, key: baseKey };
+    currentNavType = 'POP';
+    renderBackStack();
+    expect(closeA).not.toHaveBeenCalled();
+
+    // Restore to the re-marked entry and verify a second Back closes A cleanly.
+    currentLocation = savedLoc;
+    currentNavType = savedType;
+    expect(currentLocation.key).toBe(remarkKey);
+    renderBackStack(); // commits remarkKey (PUSH)
+
+    historyIdx = baseIdx;
+    currentNavType = 'POP';
+    syncWindowHistory();
+    for (const fn of [...popListeners]) fn();
+    renderBackStack();
+    expect(closeA).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not double-close when a late passive effect for the popped mark flushes before the landed POP effect', () => {
+    const closeA = vi.fn();
+    const closeB = vi.fn();
+    mountOverlay(closeA);
+    mountOverlay(closeB);
+    const poppedMarkLoc = { ...currentLocation };
+
+    // Fast Back fires popstate before BackStack's passive effect ran for poppedMarkLoc.
+    historyIdx = 0;
+    currentNavType = 'POP';
+    syncWindowHistory();
+    const landedPopLoc = { ...currentLocation };
+    for (const fn of [...popListeners]) fn();
+
+    expect(closeB).toHaveBeenCalledTimes(1);
+    expect(closeA).not.toHaveBeenCalled();
+
+    // Late passive effect for poppedMarkLoc (PUSH, overlay: true) runs, followed by landedPopLoc (POP).
+    currentLocation = poppedMarkLoc;
+    currentNavType = 'PUSH';
+    renderBackStack();
+    currentLocation = landedPopLoc;
+    currentNavType = 'POP';
+    renderBackStack();
+
+    expect(closeA).not.toHaveBeenCalled();
+    expect(closeB).toHaveBeenCalledTimes(1);
+  });
+
+  it('still closes a later overlay on slow Back after an earlier Router-coalesced fast Back to the same key', () => {
+    const closeA = vi.fn();
+    mountOverlay(closeA);
+    // Coalesced fast Back to k0 (BackStack never renders k0).
+    historyIdx = 0;
+    currentNavType = 'POP';
+    syncWindowHistory();
+    for (const fn of [...popListeners]) fn();
+    expect(closeA).toHaveBeenCalledTimes(1);
+
+    // Later, overlay B opens, commits normally (slow Back), and pops back to k0.
+    const closeB = vi.fn();
+    mountOverlay(closeB);
+    renderBackStack(); // commits B's mark (PUSH) -> clears stale handledPop
+
+    historyIdx = 0;
+    currentNavType = 'POP';
+    syncWindowHistory();
+    for (const fn of [...popListeners]) fn();
+    renderBackStack();
+    expect(closeB).toHaveBeenCalledTimes(1);
   });
 });

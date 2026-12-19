@@ -329,6 +329,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       try {
         const parsed = new URL(cleanUrl);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error();
+        const host = parsed.hostname.toLowerCase();
+        if (host === 'dcard.tw' || host.endsWith('.dcard.tw')) {
+          setError(
+            'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Create a Dcard Push Bridge token (in Browser Extension mode) or paste your self-hosted RSSHub Dcard URL instead.',
+          );
+          return;
+        }
       } catch {
         setError('Enter a valid public http(s) URL.');
         return;

@@ -511,6 +511,10 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const [newStickerCol, setNewStickerCol] = useState('');
   const [newStickerColOpen, setNewStickerColOpen] = useState(false);
   const forwardTo = useForwardEntries();
+  const presence = useSpacePresenceContext();
+  const saveVault = useVaultSaver();
+  const isFeedEntry = !!card.feed;
+  const isFeedRead = useIsFeedCardRead(card.id, isFeedEntry);
   const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
   const line = card.type === 'note' && !!card.service;
@@ -922,7 +926,6 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const to = card.type === 'note' ? 'todo' : 'note';
   const useIt = !viewOnly && !!card.template;
   const saveIt = can.edit && !card.template && !isStack(card);
-  const presence = useSpacePresenceContext();
   const homeVaultForRead = vaults.find((v) => v.id === card.vaultId);
   const seenReaders =
     presence && presence.shareRead && !card.service && isOwnAuthor(card.author?.id, accountId, homeVaultForRead)
@@ -934,9 +937,6 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
     toast(shared ? 'Copied link · Only people in this space can open it' : 'Copied link · Only you can open it');
   };
-  const saveVault = useVaultSaver();
-  const isFeedEntry = !!card.feed;
-  const isFeedRead = useIsFeedCardRead(card.id, isFeedEntry);
   const safeFeedUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
   const feedAuthor = card.feed ? formatFeedAuthor(card.feed).label : '';
   const homeVault = vaults.find((v) => v.id === card.vaultId);

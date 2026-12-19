@@ -852,4 +852,303 @@ describe('calls signaling & lifecycle API', () => {
     expect(((await demoteRes.json()) as { call: CallSession }).call.coHosts).toBeUndefined();
     expect((await send(ben.cookie, 'PATCH', `/api/calls/${call.id}/settings`, { locked: true })).status).toBe(403);
   });
+
+  it('hardens guest peer impersonation, invite revocation/rotation, waiting caption isolation, and SSE auth', async () => {
+    const { ann, ben, send, call, json, advance } = await people();
+    const { id: vaultId } = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Team Room' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${vaultId}/members`, { email: ben.user.email, role: 'editor' });
+
+    const started = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', '/api/calls', {
+        vault_id: vaultId,
+        kind: 'voice',
+        peer_id: 'p-ann',
+        invite: true,
+        waiting_room: true,
+      }),
+    );
+    const callId = started.call.id;
+    const token1 = started.call.inviteToken!;
+
+    // Pre-join lobby redacts participant roster (no peerId scraping) while returning joinedCount.
+    const lobby = await json<{ call: PublicCallSession }>(call(`/api/public/calls/${token1}`));
+    expect(lobby.call.joinedCount).toBe(1);
+    expect(lobby.call.participants).toEqual([]);
+
+    // Non-joined member Ben cannot open member SSE (or spoof host peerId).
+    expect((await call(`/api/calls/${callId}/events?peer=p-ann&after=0&timeout=200`, {}, ben.cookie)).status).toBe(403);
+    expect((await call(`/api/calls/${callId}/events?peer=p-ben&after=0&timeout=200`, {}, ben.cookie)).status).toBe(403);
+
+    // Public guest SSE rejects spoofing host peerId with 403.
+    expect((await call(`/api/public/calls/${token1}/events?peer=p-ann&after=0&timeout=200`)).status).toBe(403);
+
+    // Guest 1 ("G1") knocks (waiting). Host posts a private broadcast caption BEFORE admitting G1.
+    const g1Join = await json<{ call: PublicCallSession }>(
+      call(`/api/public/calls/${token1}/join`, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Guest One', peer_id: 'g-one', video: false }),
+      }),
+    );
+    expect(g1Join.call.participants).toHaveLength(1);
+    expect(g1Join.call.participants[0].state).toBe('waiting');
+
+    await send(ann.cookie, 'POST', `/api/calls/${callId}/signal`, {
+      from_peer: 'p-ann',
+      kind: 'caption',
+      payload: { text: 'SECRET_BEFORE_ADMIT', final: true },
+    });
+    advance(500);
+
+    // Host admits G1 -> G1 opens SSE from after=0 and must NOT receive SECRET_BEFORE_ADMIT, only post-admission captions.
+    expect((await send(ann.cookie, 'POST', `/api/calls/${callId}/admit`, { peer_id: 'g-one' })).status).toBe(200);
+    const g1SsePromise = Promise.resolve(call(`/api/public/calls/${token1}/events?peer=g-one&after=0&timeout=300`)).then(readStreamText);
+    await new Promise((r) => setTimeout(r, 20));
+    await send(ann.cookie, 'POST', `/api/calls/${callId}/signal`, {
+      from_peer: 'p-ann',
+      kind: 'caption',
+      payload: { text: 'PUBLIC_AFTER_ADMIT', final: true },
+    });
+    const g1SseText = await g1SsePromise;
+    expect(g1SseText).not.toContain('SECRET_BEFORE_ADMIT');
+    expect(g1SseText).toContain('PUBLIC_AFTER_ADMIT');
+
+    // Attacker trying to hijack g-one's peer_id (or bypass room lock / waiting room) is rejected with 409.
+    await send(ann.cookie, 'PATCH', `/api/calls/${callId}/settings`, { locked: true });
+    const hijack = await call(`/api/public/calls/${token1}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Attacker', peer_id: 'g-one', video: false }),
+    });
+    expect(hijack.status).toBe(409);
+
+    // Host revokes invite link -> new guests get 404, while already-joined G1 stays connected (/state, /signal, /events).
+    const revoked = await json<{ call: CallSession }>(send(ann.cookie, 'DELETE', `/api/calls/${callId}/invite`));
+    expect(revoked.call.inviteToken).toBeUndefined();
+    expect((await call(`/api/public/calls/${token1}`)).status).toBe(404);
+    expect(
+      (
+        await call(`/api/public/calls/${token1}/join`, {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Blocked New Guest', peer_id: 'g-new' }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await call(`/api/public/calls/${token1}/state`, {
+          method: 'POST',
+          body: JSON.stringify({ peer_id: 'g-one', muted: true }),
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call(`/api/public/calls/${token1}/signal`, {
+          method: 'POST',
+          body: JSON.stringify({ from_peer: 'g-one', to_peer: 'p-ann', kind: 'ice', payload: { candidate: 'c1' } }),
+        })
+      ).status,
+    ).toBe(201);
+
+    // Host rotates link (creates token2) -> token1 still works for existing G1, token2 works for new guests.
+    await send(ann.cookie, 'PATCH', `/api/calls/${callId}/settings`, { locked: false, waiting_room: false });
+    const rotated = await json<{ inviteToken: string }>(send(ann.cookie, 'POST', `/api/calls/${callId}/invite`));
+    expect(rotated.inviteToken).toBeTruthy();
+    expect(rotated.inviteToken).not.toBe(token1);
+    expect(
+      (
+        await call(`/api/public/calls/${token1}/state`, {
+          method: 'POST',
+          body: JSON.stringify({ peer_id: 'g-one', muted: false }),
+        })
+      ).status,
+    ).toBe(200);
+    expect((await call(`/api/public/calls/${rotated.inviteToken}`)).status).toBe(200);
+    expect((await call(`/api/public/calls/${token1}`)).status).toBe(404);
+  });
+
+  it('enforces kicked co-host revocation, host-leave co-host handoff, orphaned guest-only call cleanup, and atomic concurrent starts', async () => {
+    const { ann, ben, send, call, json, signIn, advance } = await people();
+    const cara = await signIn('cara');
+    const { id: vaultId } = await json<{ id: string }>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Mod Room' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${vaultId}/members`, { email: ben.user.email, role: 'editor' });
+    await send(ann.cookie, 'POST', `/api/vaults/${vaultId}/members`, { email: cara.user.email, role: 'editor' });
+
+    // Atomic concurrent POST /calls resolves to a single call ID (no duplicate active calls).
+    const [r1, r2] = await Promise.all([
+      send(ann.cookie, 'POST', '/api/calls', { vault_id: vaultId, kind: 'voice', peer_id: 'p-ann', invite: true }),
+      send(ben.cookie, 'POST', '/api/calls', { vault_id: vaultId, kind: 'voice', peer_id: 'p-ben' }),
+    ]);
+    const c1 = (await r1.json()) as { call: CallSession };
+    const c2 = (await r2.json()) as { call: CallSession };
+    expect(c1.call.id).toBe(c2.call.id);
+    const callId = c1.call.id;
+    const host = c1.call.createdBy === ann.user.id ? ann : ben;
+    const other = host === ann ? ben : ann;
+    const hostPeer = host === ann ? 'p-ann' : 'p-ben';
+    const otherPeer = host === ann ? 'p-ben' : 'p-ann';
+    const inv = await json<{ inviteToken: string }>(send(host.cookie, 'POST', `/api/calls/${callId}/invite`));
+    await send(cara.cookie, 'POST', `/api/calls/${callId}/join`, { peer_id: 'p-cara' });
+
+    // Promote other to co-host, then kick other and lock room -> kicked co-host loses co-host & is blocked 423.
+    expect((await send(host.cookie, 'POST', `/api/calls/${callId}/cohost`, { user_id: other.user.id, co_host: true })).status).toBe(200);
+    const afterKick = await json<{ call: CallSession }>(send(host.cookie, 'POST', `/api/calls/${callId}/kick`, { peer_id: otherPeer }));
+    expect(afterKick.call.coHosts).toBeUndefined();
+    await send(host.cookie, 'PATCH', `/api/calls/${callId}/settings`, { locked: true });
+    expect((await send(other.cookie, 'POST', `/api/calls/${callId}/join`, { peer_id: 'p-other-2' })).status).toBe(423);
+    expect((await send(other.cookie, 'PATCH', `/api/calls/${callId}/settings`, { locked: false })).status).toBe(403);
+
+    // Unlock and let a guest join, then host leaves -> Cara auto-promoted to co-host so room stays moderatable.
+    await send(host.cookie, 'PATCH', `/api/calls/${callId}/settings`, { locked: false });
+    expect(
+      (
+        await call(`/api/public/calls/${inv.inviteToken}/join`, {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Solo Guest', peer_id: 'g-solo' }),
+        })
+      ).status,
+    ).toBe(200);
+    const afterHostLeft = await json<{ call: CallSession }>(send(host.cookie, 'POST', `/api/calls/${callId}/leave`, { peer_id: hostPeer }));
+    expect(afterHostLeft.call.state).toBe('active');
+    expect(afterHostLeft.call.coHosts).toContain(cara.user.id);
+    expect((await send(cara.cookie, 'PATCH', `/api/calls/${callId}/settings`, { locked: true })).status).toBe(200);
+
+    // Last space member (Cara) leaves -> call ends immediately (no orphaned guest-only room) and ended decline returns 409.
+    const afterCaraLeft = await json<{ call: CallSession }>(send(cara.cookie, 'POST', `/api/calls/${callId}/leave`, { peer_id: 'p-cara' }));
+    expect(afterCaraLeft.call.state).toBe('ended');
+    expect(afterCaraLeft.call.participants.find((p) => p.peerId === 'g-solo')?.state).toBe('left');
+    expect((await send(other.cookie, 'POST', `/api/calls/${callId}/decline`, { peer_id: 'p-other-dec' })).status).toBe(409);
+
+    // Orphaned guest-only call also ends via pruneStaleCalls if last member drops silently while guest keeps heartbeating.
+    const started2 = await json<{ call: CallSession }>(
+      send(ann.cookie, 'POST', '/api/calls', { vault_id: vaultId, kind: 'voice', peer_id: 'p-ann-2', invite: true }),
+    );
+    const tok2 = started2.call.inviteToken!;
+    await call(`/api/public/calls/${tok2}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Heartbeating Guest', peer_id: 'g-hb' }),
+    });
+    advance(CALL_STALE_PEER_MS + 1000);
+    await call(`/api/public/calls/${tok2}/state`, {
+      method: 'POST',
+      body: JSON.stringify({ peer_id: 'g-hb', muted: false }),
+    });
+    const list = await json<{ calls: CallSession[] }>(send(ann.cookie, 'GET', '/api/calls/active'));
+    expect(list.calls.find((c) => c.id === started2.call.id)).toBeUndefined();
+  });
+
+  it('blocks private caption signals, member PIN / cloud_translate=0 AI, viewer summarize, and hidden/archived pushes', async () => {
+    const pushed: { endpoint: string; payload: unknown }[] = [];
+    const aiCalls: string[] = [];
+    const t = setup({
+      sendPush: async (sub, payload) => {
+        pushed.push({ endpoint: sub.endpoint, payload });
+        return 'sent';
+      },
+      ai: {
+        run: async (model) => {
+          aiCalls.push(model);
+          return {
+            choices: [{ message: { content: JSON.stringify({ summary: 'ok', keyPoints: [], actionItems: [] }) } }],
+            response: JSON.stringify({ from: 'en', translations: ['hola'] }),
+          };
+        },
+      },
+    });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const cara = await t.signIn('cara');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }, cookie);
+
+    // 1. Hidden & archived spaces must NOT receive incoming call pushes.
+    const hiddenVault = (await (
+      await send(ann.cookie, 'POST', '/api/vaults', {
+        name: 'Secret Club',
+        pin: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 },
+        hidden: true,
+      })
+    ).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${hiddenVault.id}/members`, { email: ben.user.email, role: 'editor' });
+    await t.db
+      .prepare(`UPDATE vault_members SET hidden = 1, pin_hash = 'hash' WHERE vault_id = ? AND user_id = ?`)
+      .bind(hiddenVault.id, ben.user.id)
+      .run();
+    await t.db
+      .prepare(`INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, time_zone, created_at) VALUES (?, ?, ?, 'k', 'a', 'UTC', 1)`)
+      .bind('sub-ben', ben.user.id, 'https://push.example/ben')
+      .run();
+
+    const privCall = (await (
+      await send(ann.cookie, 'POST', '/api/calls', { vault_id: hiddenVault.id, kind: 'voice', peer_id: 'p-ann-h' })
+    ).json()) as { call: CallSession };
+    expect(pushed).toHaveLength(0);
+
+    // Private/PIN space rejects plaintext caption signals over /signal (403).
+    const privCap = await send(ann.cookie, 'POST', `/api/calls/${privCall.call.id}/signal`, {
+      from_peer: 'p-ann-h',
+      kind: 'caption',
+      payload: { text: 'should not be stored in D1', final: true },
+    });
+    expect(privCap.status).toBe(403);
+
+    // 2. Normal space with cloud_translate = 0, personal member PIN, viewer role, and archived member push.
+    const normalVault = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Open Team' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${normalVault.id}/members`, { email: ben.user.email, role: 'editor' });
+    await send(ann.cookie, 'POST', `/api/vaults/${normalVault.id}/members`, { email: cara.user.email, role: 'viewer' });
+
+    // Archive Ben's space -> Ben must not receive call push.
+    await t.db
+      .prepare(`UPDATE vault_members SET archived_at = 1000 WHERE vault_id = ? AND user_id = ?`)
+      .bind(normalVault.id, ben.user.id)
+      .run();
+
+    const openCall = (await (
+      await send(ann.cookie, 'POST', '/api/calls', { vault_id: normalVault.id, kind: 'voice', peer_id: 'p-ann-o' })
+    ).json()) as { call: CallSession };
+    expect(pushed).toHaveLength(0);
+
+    // Viewer Cara joins, cannot summarize (403); non-participant Ben cannot summarize (403).
+    await send(cara.cookie, 'POST', `/api/calls/${openCall.call.id}/join`, { peer_id: 'p-cara-v' });
+    expect(
+      (
+        await send(cara.cookie, 'POST', `/api/calls/${openCall.call.id}/summarize`, {
+          lines: [{ speaker: 'Ann', text: 'Hello' }],
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send(ben.cookie, 'POST', `/api/calls/${openCall.call.id}/summarize`, {
+          lines: [{ speaker: 'Ann', text: 'Hello' }],
+        })
+      ).status,
+    ).toBe(403);
+
+    // Disabling cloud_translate blocks /translate and /summarize (403).
+    await t.db.prepare(`UPDATE vaults SET cloud_translate = 0 WHERE id = ?`).bind(normalVault.id).run();
+    expect(
+      (
+        await send(ann.cookie, 'POST', `/api/calls/${openCall.call.id}/translate`, {
+          text: 'Hello world',
+          to: 'es',
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send(ann.cookie, 'POST', `/api/calls/${openCall.call.id}/summarize`, {
+          lines: [{ speaker: 'Ann', text: 'Hello' }],
+        })
+      ).status,
+    ).toBe(403);
+    expect(aiCalls).toHaveLength(0);
+
+    // Member personal PIN (vault_members.pin_hash) blocks guest invite creation for that member.
+    await t.db.prepare(`UPDATE vaults SET cloud_translate = 1 WHERE id = ?`).bind(normalVault.id).run();
+    await t.db
+      .prepare(`UPDATE vault_members SET pin_hash = 'personal-pin' WHERE vault_id = ? AND user_id = ?`)
+      .bind(normalVault.id, ann.user.id)
+      .run();
+    expect((await send(ann.cookie, 'POST', `/api/calls/${openCall.call.id}/invite`)).status).toBe(403);
+  });
 });

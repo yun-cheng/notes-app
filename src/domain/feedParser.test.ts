@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { bigEmojiOf } from './bigEmoji';
 import { feedMuteReason, parseVaultChatSettings } from './chatSettings';
 import { displayTitle, isBlank } from './content';
-import { detectFeedPlatform, discoverFeedLinks, feedHtmlToMarkdown, parseFeedDocument } from './feedParser';
+import {
+  detectFeedPlatform,
+  discoverFeedLinks,
+  feedHtmlToMarkdown,
+  normalizeExternalId,
+  parseFeedDocument,
+  safeHttpHref,
+} from './feedParser';
 import { EMPTY_DOC, type NoteCard } from './types';
 
 describe('feedParser', () => {
@@ -203,5 +210,35 @@ describe('feedParser', () => {
     expect(feedMuteReason({ source: 'SpamNews' }, 'Daily roundup', chat?.feed)).toBe('SpamNews');
     expect(feedMuteReason({ author: '@friend' }, 'Huge SPOILERS for episode 5', chat?.feed)).toBe('Spoilers');
     expect(feedMuteReason({ author: '@friend' }, 'Lovely sunrise photo', chat?.feed)).toBeNull();
+  });
+
+  it('rejects HTML documents mentioning <item>/<feed>, hashes >240-char externalIds without collisions, and enforces safeHttpHref & strict IPv6 blocking', () => {
+    // HTML page containing literal <item> or <feed> in docs/code must return null so auto-discovery runs.
+    const htmlWithFeedTag = `<!DOCTYPE html><html><head><link rel="alternate" type="application/rss+xml" href="/rss.xml"></head><body><pre>&lt;rss&gt;<item><title>Doc</title></item></pre></body></html>`;
+    expect(parseFeedDocument(htmlWithFeedTag, 'https://docs.example.com/', 1_700_000_000_000)).toBeNull();
+
+    // Long Google News-style URLs sharing the first 250 chars must normalize to distinct <= 240-char externalIds.
+    const prefix = `https://news.google.com/rss/articles/${'A'.repeat(230)}`;
+    const id1 = normalizeExternalId(`${prefix}-article-1`);
+    const id2 = normalizeExternalId(`${prefix}-article-2`);
+    expect(id1.length).toBeLessThanOrEqual(240);
+    expect(id2.length).toBeLessThanOrEqual(240);
+    expect(id1).not.toBe(id2);
+    expect(normalizeExternalId('short-guid-123')).toBe('short-guid-123');
+
+    // safeHttpHref rejects javascript:, data:, credentials-in-URL, and malformed URLs.
+    expect(safeHttpHref('https://example.com/post?a=1')).toBe('https://example.com/post?a=1');
+    expect(safeHttpHref('javascript:alert(1)')).toBeNull();
+    expect(safeHttpHref('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeHttpHref('https://user:pass@example.com/secret')).toBeNull();
+    expect(safeHttpHref('https://')).toBeNull();
+
+    // IPv6 private/reserved site-local (fec0::) and unspecified-prefix (0::) images are blocked.
+    const xmlWithBadIpv6 = `<rss version="2.0"><channel><title>T</title><item>
+      <title>Test</title>
+      <description><![CDATA[<img src="https://[fec0::1]/a.jpg"><img src="https://[0::1]/b.jpg"><img src="https://cdn.example.com/ok.jpg">]]></description>
+    </item></channel></rss>`;
+    const parsed = parseFeedDocument(xmlWithBadIpv6, 'https://example.com/rss', 1_700_000_000_000)!;
+    expect(parsed.items[0].images).toEqual(['https://cdn.example.com/ok.jpg']);
   });
 });

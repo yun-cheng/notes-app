@@ -1,7 +1,7 @@
 import { Long, type InputMediaLike, type Message, type TelegramClient } from '@mtcute/web';
 import { telegramCardId } from '../domain/telegramImport';
 import type { Card, NoteCard, TodoCard } from '../domain/types';
-import type { CardRepository } from '../storage/repository';
+import { isSealed, type CardRepository } from '../storage/repository';
 import { DELETE_GRACE, DELETING_KEY, onTelegramDeleteAsked } from './deleting';
 import {
   buildInputMedia,
@@ -42,6 +42,12 @@ export interface WriteDeps {
   tell: (text: string) => void;
   /** Optional sync nudge so other devices learn `card.telegram` right after sending. */
   sync?: () => void;
+  /** Whether this device currently holds the primary media-upload lease (guards multi-device duplicate albums). */
+  canWrite?: () => boolean;
+  /** Returns true while an encrypted space is sealed (locked) so write-back never corrupts known/deleting state. */
+  isVaultSealed?: (vaultId: string) => boolean;
+  /** Called on fatal runtime RPC errors (e.g. AUTH_KEY_UNREGISTERED / SESSION_REVOKED) so live sync can sign off cleanly. */
+  onError?: (err: unknown) => void;
 }
 
 /** A linked chat, as writing back needs it. */
@@ -52,12 +58,12 @@ export interface WriteLink {
   since: number;
 }
 
-/** What Telegram has of an entry, as far as this device knows: its words' key, and this account's reactions. */
-type Known = Record<string, { t: string; r: string }>;
+/** What Telegram has of an entry, as far as this device knows: its words' key, this account's reactions, and any extra sent IDs. */
+type Known = Record<string, { t: string; r: string; extraIds?: { vault: string; chat: string; ids: number[] } }>;
 
-const KNOWN_KEY = 'telegram:known';
+export const KNOWN_KEY = 'telegram:known';
 /** Entries that won't be sent, with why: Telegram refused it, or held back from before media sending. Said once. */
-const UNSENT_KEY = 'telegram:unsent';
+export const UNSENT_KEY = 'telegram:unsent';
 
 /** How long an entry is left unchanged before it's sent, or its edit is: typing in it isn't sent a key at a time. */
 const SETTLE_NEW = 1500;
@@ -68,6 +74,35 @@ type Entry = NoteCard | TodoCard;
 const isEntry = (c: Card): c is Entry => c.type === 'note' || c.type === 'todo';
 
 const rpcText = (err: unknown): string => (err && typeof err === 'object' && 'text' in err ? String((err as { text: unknown }).text) : '');
+
+const AUTH_REVOKED_CODES = new Set([
+  'AUTH_KEY_UNREGISTERED',
+  'SESSION_REVOKED',
+  'AUTH_KEY_DUPLICATED',
+  'USER_DEACTIVATED',
+  'USER_DEACTIVATED_BAN',
+]);
+
+/** Whether Telegram permanently revoked/invalidated this device's auth session. */
+export function isAuthRevoked(err: unknown): boolean {
+  return AUTH_REVOKED_CODES.has(rpcText(err));
+}
+
+/** Extracts Telegram's requested wait duration in ms from `@mtcute` `FLOOD_WAIT_%d` / `SLOWMODE_WAIT_%d` / `FLOOD_PREMIUM_WAIT_%d` errors. */
+export function floodWaitMs(err: unknown): number | null {
+  const code = rpcText(err);
+  if (!code.startsWith('FLOOD_WAIT') && !code.startsWith('SLOWMODE_WAIT') && !code.startsWith('FLOOD_PREMIUM_WAIT')) return null;
+  if (err && typeof err === 'object' && 'seconds' in err) {
+    const secs = Number((err as { seconds: unknown }).seconds);
+    if (Number.isFinite(secs) && secs > 0) return Math.min((secs + 1) * 1000, 15 * 60_000);
+  }
+  const m = /_(\d+)$/.exec(code);
+  if (m) {
+    const secs = Number(m[1]);
+    if (Number.isFinite(secs) && secs > 0) return Math.min((secs + 1) * 1000, 15 * 60_000);
+  }
+  return RETRY_MS;
+}
 
 /** Telegram's refusals, in plain words. */
 function refusal(err: unknown): string {
@@ -92,15 +127,26 @@ function refusal(err: unknown): string {
   if (code === 'MESSAGE_DELETE_FORBIDDEN') return 'Telegram doesn’t let this message be deleted for everyone.';
   if (code === 'REACTION_INVALID' || code === 'REACTIONS_TOO_MANY') return 'Telegram doesn’t take that reaction here.';
   if (code === 'FILE_PARTS_INVALID' || code === 'PHOTO_INVALID_DIMENSIONS' || code === 'MEDIA_INVALID') return 'Telegram couldn’t take that file.';
-  if (code.startsWith('FLOOD_WAIT')) return 'Telegram asks to slow down: it goes in a moment.';
+  if (code.startsWith('FLOOD_WAIT') || code.startsWith('SLOWMODE_WAIT') || code.startsWith('FLOOD_PREMIUM_WAIT')) return 'Telegram asks to slow down: it goes in a moment.';
   return code ? `Telegram said: ${code}` : 'Couldn’t reach Telegram: it goes when it can.';
 }
 
-/** Whether Telegram might take it on another try: offline, or asked to wait. */
+/** Whether Telegram might take it on another try: offline, server 5xx, or asked to wait. */
 const tryAgain = (err: unknown): boolean => {
   const code = rpcText(err);
-  return !code || code.startsWith('FLOOD_WAIT') || code === 'RANDOM_ID_DUPLICATE';
+  const status = err && typeof err === 'object' && 'code' in err ? Number((err as { code: unknown }).code) : 0;
+  return (
+    !code ||
+    code.startsWith('FLOOD_WAIT') ||
+    code.startsWith('SLOWMODE_WAIT') ||
+    code.startsWith('FLOOD_PREMIUM_WAIT') ||
+    code === 'RANDOM_ID_DUPLICATE' ||
+    (Number.isFinite(status) && status >= 500)
+  );
 };
+
+const isEphemeralOrExpired = (card: Entry, now: number): boolean =>
+  card.type === 'note' && (!!card.viewOnce || (typeof card.expiresAt === 'number' && card.expiresAt <= now));
 
 const randomIdFor = (seed: string) => Long.fromString(randomIdHex(seed), false, 16);
 
@@ -114,7 +160,7 @@ export interface WriteBack {
    * Matches an outgoing Telegram echo against a recently written local entry whose `telegram.id` hasn't synced yet
    * (e.g. written on another device), stamping `telegram` on that entry so a duplicate card isn't created.
    */
-  claimUnsentCard(vaultId: string, chatId: string, msg: { id: number; at: number; authorId: string; text: string }): Promise<string | undefined>;
+  claimUnsentCard(vaultId: string, chatId: string, msg: { id: number; at: number; authorId: string; text: string; hasMedia?: boolean }): Promise<string | undefined>;
   /** Waits for what's being sent now, so a message coming back from Telegram isn't taken for a new one. */
   settled(): Promise<void>;
   /** Takes an entry as Telegram has it now, after it was brought in or changed from Telegram. */
@@ -132,10 +178,12 @@ export function startWriteBack(
   let running: Promise<void> = Promise.resolve();
   let again = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** Messages sent this session, before their entries show it: `vault:chat:message` to the entry. */
+  /** Messages sent this session (plus persisted secondary message IDs), before their entries show it: `vault:chat:message` to the entry. */
   const justSent = new Map<string, string>();
   /** Entries that failed in a way that may pass, with when to try again. */
   const retryAt = new Map<string, number>();
+  /** Pass-wide Telegram flood-wait deadline so one FLOOD_WAIT pauses all further RPCs cleanly. */
+  let floodUntil = 0;
 
   // Which entry each message sent from here is: kept on the entry (`telegram`), found once for each set of cards.
   let sentIndex: { of: ReadonlyMap<string, Card>; map: Map<string, string> } | null = null;
@@ -157,6 +205,16 @@ export function startWriteBack(
     return (kept && typeof kept === 'object' ? { ...kept } : {}) as T;
   };
 
+  // Hydrate persisted secondary message IDs (overflow captions / multi-attachment cards) so reloads don't duplicate them.
+  const hydrated = readMeta<Known>(KNOWN_KEY)
+    .then((known) => {
+      for (const [cardId, entry] of Object.entries(known)) {
+        if (!entry?.extraIds?.ids?.length) continue;
+        for (const mid of entry.extraIds.ids) justSent.set(`${entry.extraIds.vault}:${entry.extraIds.chat}:${mid}`, cardId);
+      }
+    })
+    .catch(() => undefined);
+
   const schedule = (ms: number) => {
     if (stopped) return;
     if (timer) clearTimeout(timer);
@@ -167,6 +225,7 @@ export function startWriteBack(
     if (stopped) return;
     again = true;
     running = running.then(async () => {
+      await hydrated;
       while (again && !stopped) {
         again = false;
         await pass().catch((err) => console.warn('Telegram: writing back', err));
@@ -176,6 +235,11 @@ export function startWriteBack(
 
   /** One look through every linked chat for what Telegram doesn't have yet. */
   async function pass(): Promise<void> {
+    const nowStart = Date.now();
+    if (floodUntil > nowStart) {
+      schedule(floodUntil - nowStart);
+      return;
+    }
     const linked = await links();
     const byVault = new Map(Object.entries(linked).map(([chatId, l]) => [l.vault, { chatId, ...l }]));
     if (!byVault.size) return;
@@ -199,8 +263,37 @@ export function startWriteBack(
       addedUnsent[id] = reason;
     };
     let soonest = Infinity;
+    let passAborted = false;
     const cards = deps.cards();
     const now = Date.now();
+    const vaultSealed = (vaultId: string) => !!deps.isVaultSealed?.(vaultId);
+
+    const flushMeta = async () => {
+      if (Object.keys(learnt).length) await deps.repo.setMeta(KNOWN_KEY, { ...(await readMeta<Known>(KNOWN_KEY)), ...learnt });
+      if (clearedDeleting.size) {
+        const latest = await readMeta<Record<string, number>>(DELETING_KEY);
+        for (const [id, at] of clearedDeleting) if (latest[id] === at) delete latest[id];
+        await deps.repo.setMeta(DELETING_KEY, latest);
+      }
+      if (Object.keys(addedUnsent).length) await deps.repo.setMeta(UNSENT_KEY, { ...(await readMeta<Record<string, string>>(UNSENT_KEY)), ...addedUnsent });
+    };
+
+    const handleFatalOrFlood = (err: unknown): boolean => {
+      if (isAuthRevoked(err)) {
+        passAborted = true;
+        stopped = true;
+        deps.onError?.(err);
+        return true;
+      }
+      const waitMs = floodWaitMs(err);
+      if (waitMs !== null) {
+        floodUntil = Math.max(floodUntil, Date.now() + waitMs);
+        soonest = Math.min(soonest, waitMs);
+        passAborted = true;
+        return true;
+      }
+      return false;
+    };
 
     const replyIdFor = (card: Entry, chatId: string): number | undefined => {
       const target = card.replyTo ? cards.get(card.replyTo.id) : undefined;
@@ -209,8 +302,13 @@ export function startWriteBack(
 
     const recordSent = async (card: Entry, chatId: string, primaryMsgId: number, allMsgIds: number[], words: TelegramText) => {
       for (const mid of allMsgIds) justSent.set(`${card.vaultId}:${chatId}:${mid}`, card.id);
+      const extras = allMsgIds.filter((mid) => mid !== primaryMsgId);
       await deps.repo.rewrite(card.id, (c) => (c.telegram ? null : { telegram: { chat: chatId, id: primaryMsgId } }));
-      learn(card.id, { t: textKey(words), r: '' });
+      learn(card.id, {
+        t: textKey(words),
+        r: '',
+        ...(extras.length ? { extraIds: { vault: card.vaultId, chat: chatId, ids: extras } } : {}),
+      });
       // If another connected device raced an echo card (`telegramCardId`) for this message, remove the duplicate.
       const dupId = await telegramCardId(card.vaultId, chatId, primaryMsgId);
       if (dupId !== card.id && deps.repo.isKept && (await deps.repo.isKept(dupId))) {
@@ -226,7 +324,9 @@ export function startWriteBack(
     const pendingBatches = new Map<string, BatchEntry[]>();
     for (const card of cards.values()) {
       const link = byVault.get(card.vaultId);
-      if (!link || card.type !== 'note' || !card.batch || card.deleted || card.service || card.template || card.telegram) continue;
+      if (!link || vaultSealed(card.vaultId) || isSealed(card)) continue;
+      if (card.type !== 'note' || !card.batch || card.deleted || card.service || card.template || card.telegram) continue;
+      if (isEphemeralOrExpired(card, now)) continue;
       if (card.author?.id !== deps.accountId || card.createdAt < link.since || unsent[card.id]) continue;
       const items = extractOutgoingMedia(card);
       if (items.length !== 1 || !isAlbumMedia(items[0])) continue;
@@ -238,9 +338,13 @@ export function startWriteBack(
 
     const handledInBatch = new Set<string>();
     for (const group of pendingBatches.values()) {
-      if (stopped) break;
+      if (stopped || passAborted) break;
       if (group.length < 2) continue;
       for (const g of group) handledInBatch.add(g.card.id);
+      if (deps.canWrite && !deps.canWrite()) {
+        soonest = Math.min(soonest, 5_000);
+        continue;
+      }
       if (!deps.photos) {
         for (const g of group) markUnsent(g.card.id, 'no_media_reader');
         continue;
@@ -293,6 +397,7 @@ export function startWriteBack(
           }
         }
       } catch (err) {
+        if (handleFatalOrFlood(err)) break;
         if (tryAgain(err)) {
           for (const g of group) retryAt.set(g.card.id, now + RETRY_MS);
           soonest = Math.min(soonest, RETRY_MS);
@@ -305,47 +410,69 @@ export function startWriteBack(
 
     // Batch ready-to-delete Telegram messages per chat so multi-select Trash sends one RPC per chat.
     const readyDeletes = new Map<string, { link: WriteLink & { chatId: string }; items: { cardId: string; msgId: number }[] }>();
-    for (const card of cards.values()) {
-      if (stopped) break;
-      const link = byVault.get(card.vaultId);
-      if (!link || !isEntry(card) || card.service || card.template || (card.type === 'note' && card.call)) continue;
-      if (deleting[card.id] === undefined) continue;
-      const wait = retryAt.get(card.id);
-      if (wait && wait > now) {
-        soonest = Math.min(soonest, wait - now);
-        continue;
+    if (!stopped && !passAborted) {
+      for (const card of cards.values()) {
+        if (stopped) break;
+        const link = byVault.get(card.vaultId);
+        if (!link || !isEntry(card) || card.service || card.template || (card.type === 'note' && card.call)) continue;
+        if (deleting[card.id] === undefined) continue;
+        // Never drop queued deletes while an encrypted space is sealed: `card.telegram` is unavailable on sealed shells.
+        if (vaultSealed(card.vaultId) || isSealed(card)) continue;
+        const wait = retryAt.get(card.id);
+        if (wait && wait > now) {
+          soonest = Math.min(soonest, wait - now);
+          continue;
+        }
+        if (!card.deleted || !card.telegram) {
+          clearDeleting(card.id);
+          continue;
+        }
+        const left = deleting[card.id] + DELETE_GRACE - now;
+        if (left > 0) {
+          soonest = Math.min(soonest, left);
+          continue;
+        }
+        const bucket = readyDeletes.get(link.chatId) ?? { link, items: [] };
+        bucket.items.push({ cardId: card.id, msgId: card.telegram.id });
+        readyDeletes.set(link.chatId, bucket);
       }
-      if (!card.deleted || !card.telegram) {
-        clearDeleting(card.id);
-        continue;
-      }
-      const left = deleting[card.id] + DELETE_GRACE - now;
-      if (left > 0) {
-        soonest = Math.min(soonest, left);
-        continue;
-      }
-      const bucket = readyDeletes.get(link.chatId) ?? { link, items: [] };
-      bucket.items.push({ cardId: card.id, msgId: card.telegram.id });
-      readyDeletes.set(link.chatId, bucket);
     }
+    const filterStillDeleting = async (items: { cardId: string; msgId: number }[]) => {
+      const freshDeleting = await readMeta<Record<string, number>>(DELETING_KEY);
+      const freshCards = deps.cards();
+      return items.filter((item) => {
+        if (freshDeleting[item.cardId] === undefined) return false;
+        const fresh = freshCards.get(item.cardId);
+        if (!fresh || isSealed(fresh) || vaultSealed(fresh.vaultId)) return false;
+        return !!fresh.deleted && fresh.telegram?.id === item.msgId;
+      });
+    };
     for (const { link, items } of readyDeletes.values()) {
-      if (stopped) break;
-      const ids = items.map((x) => x.msgId);
+      if (stopped || passAborted) break;
+      // Re-verify right before the irreversible Telegram RPC in case Undo / Keep-in-Telegram raced with the pass.
+      const activeItems = await filterStillDeleting(items);
+      if (!activeItems.length) continue;
+      const ids = activeItems.map((x) => x.msgId);
       try {
         await client.deleteMessagesById(link.peer, ids, { revoke: true });
-        for (const item of items) clearDeleting(item.cardId);
+        for (const item of activeItems) clearDeleting(item.cardId);
       } catch (err) {
+        if (handleFatalOrFlood(err)) break;
         if (tryAgain(err)) {
-          for (const item of items) retryAt.set(item.cardId, now + RETRY_MS);
+          for (const item of activeItems) retryAt.set(item.cardId, now + RETRY_MS);
           soonest = Math.min(soonest, RETRY_MS);
-        } else if (items.length > 1) {
+        } else if (activeItems.length > 1) {
           // If one message in a batch was refused, fall back per message so the rest still delete.
           let toldOnce = false;
-          for (const item of items) {
+          for (const item of activeItems) {
+            if (stopped || passAborted) break;
+            const still = await filterStillDeleting([item]);
+            if (!still.length) continue;
             try {
               await client.deleteMessagesById(link.peer, [item.msgId], { revoke: true });
               clearDeleting(item.cardId);
             } catch (singleErr) {
+              if (handleFatalOrFlood(singleErr)) break;
               if (tryAgain(singleErr)) {
                 retryAt.set(item.cardId, now + RETRY_MS);
                 soonest = Math.min(soonest, RETRY_MS);
@@ -359,17 +486,18 @@ export function startWriteBack(
             }
           }
         } else {
-          clearDeleting(items[0].cardId);
+          clearDeleting(activeItems[0].cardId);
           deps.tell(refusal(err));
         }
       }
     }
 
     for (const card of cards.values()) {
-      if (stopped) break;
+      if (stopped || passAborted) break;
       if (handledInBatch.has(card.id)) continue;
       const link = byVault.get(card.vaultId);
-      if (!link || !isEntry(card) || card.service || card.template || (card.type === 'note' && card.call)) continue;
+      if (!link || vaultSealed(card.vaultId) || isSealed(card)) continue;
+      if (!isEntry(card) || card.service || card.template || (card.type === 'note' && card.call)) continue;
       const mine = card.author?.id === deps.accountId;
       const wait = retryAt.get(card.id);
       if (wait && wait > now) {
@@ -384,6 +512,7 @@ export function startWriteBack(
       // New: written here (or on another device) since the chat was linked, and not sent yet.
       if (!card.telegram) {
         if (!mine || card.createdAt < link.since || unsent[card.id]) continue;
+        if (isEphemeralOrExpired(card, now)) continue;
         const words = telegramText(card);
         const geoOnly = !words.text && !media.length && !!card.location;
         if (!words.text && !media.length && !geoOnly) continue;
@@ -441,6 +570,10 @@ export function startWriteBack(
 
           // Multiple inline attachments in one card.
           const allAlbum = media.every(isAlbumMedia);
+          if (allAlbum && deps.canWrite && !deps.canWrite()) {
+            soonest = Math.min(soonest, 5_000);
+            continue;
+          }
           let captionUsed = false;
           const builtList: (InputMediaLike | null)[] = [];
           for (let i = 0; i < media.length; i++) {
@@ -478,6 +611,7 @@ export function startWriteBack(
           }
           if (ids.length) await recordSent(card, link.chatId, ids[0], ids, words);
         } catch (err) {
+          if (handleFatalOrFlood(err)) break;
           if (tryAgain(err)) {
             retryAt.set(card.id, now + RETRY_MS);
             soonest = Math.min(soonest, RETRY_MS);
@@ -513,6 +647,7 @@ export function startWriteBack(
           try {
             await client.editMessage({ chatId: link.peer, message, text: words });
           } catch (err) {
+            if (handleFatalOrFlood(err)) break;
             if (tryAgain(err)) {
               retryAt.set(card.id, now + RETRY_MS);
               soonest = Math.min(soonest, RETRY_MS);
@@ -530,6 +665,7 @@ export function startWriteBack(
           // What Telegram kept (one reaction, unless Premium) is what the entry shows.
           if (back) await apply(link.chatId, back);
         } catch (err) {
+          if (handleFatalOrFlood(err)) break;
           if (tryAgain(err)) {
             retryAt.set(card.id, now + RETRY_MS);
             soonest = Math.min(soonest, RETRY_MS);
@@ -544,43 +680,54 @@ export function startWriteBack(
       }
     }
 
-    if (Object.keys(learnt).length) await deps.repo.setMeta(KNOWN_KEY, { ...(await readMeta<Known>(KNOWN_KEY)), ...learnt });
-    if (clearedDeleting.size) {
-      const latest = await readMeta<Record<string, number>>(DELETING_KEY);
-      for (const [id, at] of clearedDeleting) if (latest[id] === at) delete latest[id];
-      await deps.repo.setMeta(DELETING_KEY, latest);
-    }
-    if (Object.keys(addedUnsent).length) await deps.repo.setMeta(UNSENT_KEY, { ...(await readMeta<Record<string, string>>(UNSENT_KEY)), ...addedUnsent });
+    await flushMeta();
     if (!stopped && soonest < Infinity) schedule(soonest);
   }
 
   const heard = async (card: Card | undefined) => {
-    if (!card || !isEntry(card)) return;
+    if (!card || !isEntry(card) || isSealed(card)) return;
     const known = await readMeta<Known>(KNOWN_KEY);
-    known[card.id] = { t: textKey(telegramText(card)), r: myReactions(card.reactions, deps.accountId).join(' ') };
+    const prev = known[card.id];
+    known[card.id] = {
+      ...(prev?.extraIds ? { extraIds: prev.extraIds } : {}),
+      t: textKey(telegramText(card)),
+      r: myReactions(card.reactions, deps.accountId).join(' '),
+    };
     await deps.repo.setMeta(KNOWN_KEY, known);
   };
 
   const claimUnsentCard = async (
     vaultId: string,
     chatId: string,
-    msg: { id: number; at: number; authorId: string; text: string },
+    msg: { id: number; at: number; authorId: string; text: string; hasMedia?: boolean },
   ): Promise<string | undefined> => {
+    if (deps.isVaultSealed?.(vaultId) || msg.authorId !== deps.accountId) return undefined;
     const trimmed = msg.text.trim();
-    if (!trimmed || msg.authorId !== deps.accountId) return undefined;
     const cards = deps.cards();
     let best: Entry | undefined;
     let bestDiff = Infinity;
+    let mediaOnlyMatches = 0;
     for (const c of cards.values()) {
-      if (c.vaultId !== vaultId || c.deleted || !isEntry(c) || c.service || c.template || c.telegram) continue;
+      if (c.vaultId !== vaultId || c.deleted || isSealed(c) || !isEntry(c) || c.service || c.template || c.telegram) continue;
       if (c.author?.id !== deps.accountId) continue;
       const diff = Math.abs(c.createdAt - msg.at);
-      if (diff > 5 * 60_000 || diff >= bestDiff) continue;
+      if (diff > 5 * 60_000) continue;
       const words = telegramText(c);
-      if (words.text.trim() !== trimmed) continue;
-      best = c;
-      bestDiff = diff;
+      if (trimmed) {
+        if (words.text.trim() !== trimmed || diff >= bestDiff) continue;
+        best = c;
+        bestDiff = diff;
+      } else if (msg.hasMedia) {
+        if (words.text.trim() !== '' || extractOutgoingMedia(c).length === 0) continue;
+        mediaOnlyMatches++;
+        if (diff < bestDiff) {
+          best = c;
+          bestDiff = diff;
+        }
+      }
     }
+    // Only claim media-only echoes when the local candidate is unambiguous (avoid collapsing distinct photos).
+    if (!trimmed && mediaOnlyMatches !== 1) return undefined;
     if (!best) return undefined;
     justSent.set(`${vaultId}:${chatId}:${msg.id}`, best.id);
     await deps.repo.rewrite(best.id, (c) => (c.telegram ? null : { telegram: { chat: chatId, id: msg.id } }));
@@ -606,7 +753,7 @@ export function startWriteBack(
     nudge,
     sentCard,
     claimUnsentCard,
-    settled: () => running,
+    settled: () => hydrated.then(() => running),
     heard,
   };
 }

@@ -516,11 +516,14 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
     });
 
     es.onerror = () => {
-      if (this.source === es) this.source = null;
       es.close();
+      // Ignore stale error callbacks from an EventSource already replaced by reconnectNow() or stop().
+      if (this.source !== es) return;
+      this.source = null;
       if (this.stopped) return;
       const delay = gotDone ? 120 : this.backoffMs;
       if (!gotDone) this.backoffMs = Math.min(this.backoffMs * 2, 5000);
+      if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = setTimeout(() => {
         this.retryTimer = null;
         this.connect();

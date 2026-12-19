@@ -35,16 +35,38 @@ export function buildSearch(index: CardIndex, vision?: ReadonlyMap<string, Photo
   return search;
 }
 
+const mediaIdsOf = new WeakMap<Card, string[]>();
+const kindMaskOf = new WeakMap<Card, number>();
+
+function cardMediaIds(card: Card): string[] {
+  let ids = mediaIdsOf.get(card);
+  if (!ids) {
+    ids = card.type === 'tag' ? [] : onEveryPage(card, mediaItems).map((m) => m.id);
+    mediaIdsOf.set(card, ids);
+  }
+  return ids;
+}
+
 function cardVisionText(card: Card, vision: ReadonlyMap<string, PhotoVision>): string {
-  if (card.type === 'tag') return '';
+  const ids = cardMediaIds(card);
+  if (!ids.length) return '';
   const parts: string[] = [];
-  for (const media of onEveryPage(card, mediaItems)) {
-    const v = vision.get(media.id);
+  for (const id of ids) {
+    const v = vision.get(id);
     if (!v) continue;
     const text = [v.summary, v.labels.join(' '), v.ocr].filter(Boolean).join(' ');
     if (text) parts.push(text);
   }
   return parts.join(' ');
+}
+
+function cardTagNames(index: CardIndex, card: Card): string {
+  if (!card.tags.length) return '';
+  const resolved = resolveTags(index, card.tags);
+  if (!resolved.length) return '';
+  let out = resolved[0].title;
+  for (let i = 1; i < resolved.length; i++) out += ` ${resolved[i].title}`;
+  return out;
 }
 
 function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>): CardSearch {
@@ -56,22 +78,21 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
   const texts = new Map<string, string>();
   const visions = new Map<string, string>();
   const now = Date.now();
-  engine.addAll(
-    index.live
-      .filter((card) => !card.viewOnce && !(card.expiresAt && card.expiresAt <= now))
-      .map((card) => {
-        // Words on the pages behind a card's front are found too, plus any recognized photo descriptions/labels/OCR.
-        const text = [cardText(index, card), pagesText(index, card)].filter(Boolean).join(' ');
-        const visionText = vision ? cardVisionText(card, vision) : '';
-        const feedText =
-          card.type !== 'tag' && card.feed
-            ? [card.feed.author, card.feed.source, feedPlatformLabel(card.feed.platform)].filter(Boolean).join(' ')
-            : '';
-        texts.set(card.id, text);
-        if (visionText) visions.set(card.id, visionText);
-        return { id: card.id, title: card.title, text, tags: resolveTags(index, card.tags).map((t) => t.title).join(' '), feed: feedText, vision: visionText };
-      }),
-  );
+  for (const card of index.live) {
+    if (card.viewOnce || (card.expiresAt && card.expiresAt <= now)) continue;
+    // Words on the pages behind a card's front are found too, plus any recognized photo descriptions/labels/OCR.
+    const front = cardText(index, card);
+    const back = pagesText(index, card);
+    const text = front && back ? `${front} ${back}` : front || back;
+    const visionText = vision ? cardVisionText(card, vision) : '';
+    const feedText =
+      card.type !== 'tag' && card.feed
+        ? [card.feed.author, card.feed.source, feedPlatformLabel(card.feed.platform)].filter(Boolean).join(' ')
+        : '';
+    texts.set(card.id, text);
+    if (visionText) visions.set(card.id, visionText);
+    engine.add({ id: card.id, title: card.title, text, tags: cardTagNames(index, card), feed: feedText, vision: visionText });
+  }
 
   return {
     search(query, { photos = true } = {}) {
@@ -111,7 +132,12 @@ export function recentSearchesKey(accountId: string): string {
 }
 
 export function cardKindMask(card: Card): number {
-  if (card.type === 'tag') return 0;
+  const cached = kindMaskOf.get(card);
+  if (cached !== undefined) return cached;
+  if (card.type === 'tag') {
+    kindMaskOf.set(card, 0);
+    return 0;
+  }
   let mask = 0;
   if (card.feed?.images?.length) mask |= KIND_PHOTO;
   if (card.feed?.url) mask |= KIND_LINK;
@@ -132,6 +158,7 @@ export function cardKindMask(card: Card): number {
     });
     if (mask === KIND_ALL_CONTENT) break;
   }
+  kindMaskOf.set(card, mask);
   return mask;
 }
 

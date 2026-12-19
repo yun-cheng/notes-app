@@ -10,7 +10,7 @@ import { formatClock } from '../domain/dates';
 import { type CardAuthor, type CardLocation, type JSONNode, type NoteCard, type ServiceKind, type TelegramComing, type TodoCard } from '../domain/types';
 import { nearestTown, townLabel } from '../domain/placeNames';
 import { loadGazetteer } from './placeNames';
-import { useCards, useCardsSelect, useIsUnsynced, useServices } from '../state/CardsContext';
+import { useCardsSelect, useIsUnsynced, useServices } from '../state/CardsContext';
 import { setViewOnly, useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { ScrollJump } from './ScrollJump';
 import { useCanComment } from './Comments';
@@ -688,14 +688,24 @@ function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: Not
  * In shared spaces, hovering `✓✓` reveals who has seen the message (using aliases for anonymous members).
  */
 function ReadReceiptMark({ card }: { card: NoteCard | TodoCard }) {
+  const { accountId } = useServices();
+  const myAliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
+  const isTelegramChat = useCardsSelect((v) => {
+    if (!card.telegram) return false;
+    const x = v.vaults.find((v2) => v2.id === card.vaultId);
+    return !!(x?.chat?.telegram && !isSavedMessages(x));
+  });
+  if (card.service) return null;
+  if (!isOwnAuthor(card.author?.id, accountId, myAliasId ? { my_alias_id: myAliasId } : undefined)) return null;
+  return <OwnReadReceiptMark card={card} accountId={accountId} isTelegramChat={isTelegramChat} />;
+}
+
+function OwnReadReceiptMark({ card, accountId, isTelegramChat }: { card: NoteCard | TodoCard; accountId: string; isTelegramChat: boolean }) {
   const presence = useSpacePresenceContext();
   const unsynced = useIsUnsynced(card.id);
-  const { accountId } = useServices();
-  const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
-  const tgPresence = useTelegramChatPresence(accountId, card.telegram && vault?.chat?.telegram && !isSavedMessages(vault) ? card.vaultId : null);
+  const tgPresence = useTelegramChatPresence(accountId, isTelegramChat ? card.vaultId : null);
 
-  if (unsynced || card.service) return null;
-  if (!isOwnAuthor(card.author?.id, accountId, vault?.my_alias_id ? { my_alias_id: vault.my_alias_id } : undefined)) return null;
+  if (unsynced) return null;
 
   // Linked Telegram chat read receipts (`readOutboxMaxId`).
   if (card.telegram && tgPresence) {
@@ -896,24 +906,43 @@ function ReplyButton({ card }: { card: NoteCard | TodoCard }) {
  * sidebar. Left out with only one vault, and when the journal already shows its one vault. An entry shared with
  * this account alone, from someone else's vault, says so.
  */
+type VaultLabelDisplay =
+  | { kind: 'none' }
+  | { kind: 'shared' }
+  | { kind: 'vaults'; list: { id: string; name: string; lock?: string }[] };
+
+function sameVaultLabel(a: VaultLabelDisplay, b: VaultLabelDisplay): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind !== 'vaults' || b.kind !== 'vaults') return true;
+  return (
+    a.list.length === b.list.length &&
+    a.list.every((x, i) => x.id === b.list[i].id && x.name === b.list[i].name && x.lock === b.list[i].lock)
+  );
+}
+
 function VaultLabel({ card }: { card: NoteCard | TodoCard }) {
-  const vaults = useCardsSelect((v) => v.vaults);
-  const sharedHere = useCardsSelect((v) => v.shared.has(card.id));
-  const into = useCardsSelect((v) => v.sharedInto.get(card.id)?.join('\n') ?? '');
   const filter = useJournalFilter();
-  const home = vaults.find((v) => v.id === card.vaultId);
-  const also = vaults.filter((v) => v.id !== card.vaultId && into.split('\n').includes(v.id));
-  const inVaults = home ? [home, ...also] : also;
-  if (!inVaults.length) {
-    return sharedHere ? (
+  const display = useCardsSelect((v): VaultLabelDisplay => {
+    const into = v.sharedInto.get(card.id);
+    const home = v.vaults.find((x) => x.id === card.vaultId);
+    const also = into?.length ? v.vaults.filter((x) => x.id !== card.vaultId && into.includes(x.id)) : [];
+    const inVaults = home ? [home, ...also] : also;
+    if (!inVaults.length) return v.shared.has(card.id) ? { kind: 'shared' } : { kind: 'none' };
+    if (v.vaults.length < 2) return { kind: 'none' };
+    if (filter.vaultId && inVaults.length < 2) return { kind: 'none' };
+    return { kind: 'vaults', list: inVaults.map((x) => ({ id: x.id, name: x.name, lock: x.lock })) };
+  }, sameVaultLabel);
+
+  if (display.kind === 'none') return null;
+  if (display.kind === 'shared') {
+    return (
       <span className="bubble__vault" title="Shared with you from someone else's space">
         <Icon name="share" size={11} />
         Shared with you
       </span>
-    ) : null;
+    );
   }
-  if (vaults.length < 2) return null;
-  if (filter.vaultId && inVaults.length < 2) return null;
+  const inVaults = display.list;
   return (
     // The label's gap spaces the names, so each but the last carries its comma.
     <span className="bubble__vault" title={`In ${inVaults.map((v) => v.name).join(', ')}`}>
@@ -1309,6 +1338,11 @@ function useOpen(card: NoteCard | TodoCard) {
  */
 function ReminderMark({ card }: { card: NoteCard | TodoCard }) {
   const reminders = useCardReminders(card.id);
+  if (!reminders.length) return null;
+  return <ActiveReminderMark card={card} reminders={reminders} />;
+}
+
+function ActiveReminderMark({ card, reminders }: { card: NoteCard | TodoCard; reminders: ReturnType<typeof useCardReminders> }) {
   const { accountId } = useServices();
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const toast = useToast();
@@ -2615,13 +2649,28 @@ const PEEK = 3;
  * all, in its order, under it. Its cards fan out behind it.
  */
 function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number; mine?: boolean; grouped?: boolean }) {
-  const { index } = useCards();
-  // A stack in the Trash has let its entries go back to the stream; shown there, it lists what restoring it takes back in.
-  const of = stack.deleted ? new Map((stack.stack ?? []).filter((id) => !stacksOf(index).has(id)).map((id) => [id, stack.id])) : stacksOf(index);
-  const members = stackEntries(stack, index.byId, of);
   // With no title of its own, it's called by the first line of its text, and "Stack" only when it has none.
   const own = stack.title.trim();
-  const lead = own ? '' : leadLine(previewParts(stack.content, (id, label) => linkTitle(index, id, label), { hidden: 'mask' }));
+  const stackLinks = useMemo(() => (own ? [] : linkedCardIds(stack.content)), [own, stack.content]);
+  // Re-render only when this stack's member card objects or linked titles change, never on unrelated card edits.
+  const members = useCardsSelect(
+    (v) => {
+      // A stack in the Trash has let its entries go back to the stream; shown there, it lists what restoring it takes back in.
+      const of = stack.deleted
+        ? new Map((stack.stack ?? []).filter((id) => !stacksOf(v.index).has(id)).map((id) => [id, stack.id]))
+        : stacksOf(v.index);
+      return stackEntries(stack, v.index.byId, of);
+    },
+    (a, b) => a.length === b.length && a.every((m, i) => m === b[i]),
+  );
+  const staticLead = useMemo(
+    () => (own || stackLinks.length ? '' : leadLine(previewParts(stack.content, undefined, { hidden: 'mask' }))),
+    [own, stackLinks.length, stack.content],
+  );
+  const dynamicLead = useCardsSelect((v) =>
+    own || !stackLinks.length ? '' : leadLine(previewParts(stack.content, (id, label) => linkTitle(v.index, id, label), { hidden: 'mask' })),
+  );
+  const lead = stackLinks.length ? dynamicLead : staticLead;
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(stack, own || lead || 'Stack', !!lead, false, !!mine);
   const [expanded, setExpanded] = useState(() => openStacks.has(stack.id));
   const toggle = () => {

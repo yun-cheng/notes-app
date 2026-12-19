@@ -1,4 +1,4 @@
-import { isVaultAdmin } from '../src/domain/chatSettings';
+import { isVaultAdmin, type VaultRole } from '../src/domain/chatSettings';
 import { displayTitle, plainText } from '../src/domain/content';
 import {
   applyTasteDelta,
@@ -347,9 +347,12 @@ export const FEED_TOOLS: Tool[] = [
       if (!results.length) {
         return vault ? `No feeds are connected to "${vault.name}".` : 'No feeds are connected to spaces open to AI.';
       }
+      const roleByVaultId = new Map(scope.all.map((v) => [v.id, v.role]));
       return results
         .map((f) => {
-          const space = scope.vaults.get(f.vault_id)?.name ?? 'space';
+          const spaceEntry = scope.vaults.get(f.vault_id);
+          const space = spaceEntry?.name ?? 'space';
+          const canSeeAdminDetails = isVaultAdmin(roleByVaultId.get(f.vault_id) as VaultRole | undefined);
           const parts = [
             f.kind === 'push' ? 'push bridge' : 'rss',
             f.platform,
@@ -359,8 +362,11 @@ export const FEED_TOOLS: Tool[] = [
             `id: ${f.id}`,
           ];
           const details: string[] = [`- ${f.title} (${parts.join(', ')})`];
-          if (f.kind === 'rss' && f.url) details.push(`  URL: ${f.url}`);
-          if (f.last_error) details.push(`  Last error: ${f.last_error}`);
+          // RSS URLs can embed private tokens (RSSHub keys, Substack/Patreon tokens); restrict URL & upstream error details to space admins.
+          if (canSeeAdminDetails) {
+            if (f.kind === 'rss' && f.url) details.push(`  URL: ${f.url}`);
+            if (f.last_error) details.push(`  Last error: ${f.last_error}`);
+          }
           return details.join('\n');
         })
         .join('\n');
@@ -871,6 +877,7 @@ export const FEED_TOOLS: Tool[] = [
       if (args.morning_briefing_hour !== undefined) {
         if (args.morning_briefing_hour === null) {
           next.morningBriefingHour = null;
+          next.morningBriefingPush = false;
           changes.push('morning briefing off');
         } else {
           const hr = intArg(args, 'morning_briefing_hour', { min: 0, max: 23 });
@@ -891,6 +898,9 @@ export const FEED_TOOLS: Tool[] = [
       if (!changes.length) throw new ToolError('Give at least one preference to update.');
       next.updatedAt = at;
       await saveTasteProfile(w.db, userId, next, at);
+      if (changes.some((c) => c === 'interest prompt' || c === 'topic weights' || c === 'author weights' || c === 'content kind weights' || c === 'language')) {
+        await w.db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId).run();
+      }
       return `Updated AI Newsroom taste profile (${changes.join(', ')}).`;
     },
   },

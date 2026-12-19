@@ -25,6 +25,7 @@ final class WebRtcCallEngine {
         let onDataMessage: @MainActor (_ fromPeer: String, _ payload: JSONValue) -> Void
         let onDataChannelOpen: @MainActor (_ peerId: String) -> Void
         let onNetworkHandoff: @MainActor () -> Void
+        let onSpeakerRouteChanged: (@MainActor (_ speakerOn: Bool) -> Void)?
     }
 
     enum CallQuality: String, Sendable {
@@ -76,6 +77,7 @@ final class WebRtcCallEngine {
     @ObservationIgnored private var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored private var routeChangeObserver: NSObjectProtocol?
     @ObservationIgnored private var isActive = false
+    @ObservationIgnored private var engineGen: UInt64 = 0
     @ObservationIgnored private var audioSessionConfigured = false
 
     fileprivate final class PeerSlot: NSObject, @unchecked Sendable {
@@ -113,6 +115,8 @@ final class WebRtcCallEngine {
         callbacks: Callbacks
     ) async {
         stop()
+        engineGen &+= 1
+        let gen = engineGen
         isActive = true
         self.localPeerId = localPeerId
         self.callbacks = callbacks
@@ -135,11 +139,11 @@ final class WebRtcCallEngine {
         self.desiredSpeakerOn = speakerOn
         self.audioInterrupted = false
 
-        configureAudioSession(speakerOn: speakerOn)
+        configureAudioSession(speakerOn: speakerOn, explicitUserChoice: false)
         installAudioSessionObservers()
 
         let audioAllowed = await requestMediaPermission(for: .audio)
-        guard isActive, self.factory != nil else { return }
+        guard isActive, engineGen == gen, self.factory != nil else { return }
         if audioAllowed {
             let audioSource = f.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
             let track = f.audioTrack(with: audioSource, trackId: "audio0")
@@ -152,6 +156,7 @@ final class WebRtcCallEngine {
 
         if wantVideo {
             await enableLocalVideo()
+            guard isActive, engineGen == gen else { return }
         }
         if hasLocalAudio && !startMuted && peers.isEmpty {
             startSoloMicMonitor()
@@ -168,8 +173,9 @@ final class WebRtcCallEngine {
         monitor.pathUpdateHandler = { [weak self] path in
             let sig: String
             if path.status == .satisfied {
-                let ifaces = path.availableInterfaces.map { "\(String(describing: $0.type)):\($0.name)" }.sorted().joined(separator: ",")
-                sig = "ok|\(ifaces)"
+                // Key only on the primary active interface so idle VPN/utun churn never causes spurious ICE restarts.
+                let primary = path.availableInterfaces.first.map { "\(String(describing: $0.type)):\($0.name)" } ?? "none"
+                sig = "ok|\(primary)"
             } else {
                 sig = "down"
             }
@@ -216,12 +222,16 @@ final class WebRtcCallEngine {
         for slot in slots {
             await restartPeerIce(slot)
         }
+        refreshReconnectingFlag()
     }
 
     fileprivate func restartPeerIce(_ slot: PeerSlot) async {
         guard isActive, isCurrent(slot) else { return }
-        slot.connection.restartIce()
-        await negotiate(slot: slot, iceRestart: true)
+        if slot.connection.signalingState == .stable {
+            await negotiate(slot: slot, iceRestart: true)
+        } else {
+            slot.connection.restartIce()
+        }
     }
 
     fileprivate func refreshReconnectingFlag() {
@@ -243,6 +253,7 @@ final class WebRtcCallEngine {
     }
 
     func stop() {
+        engineGen &+= 1
         isActive = false
         stopNetworkPathMonitor()
         handoffActive = false
@@ -342,10 +353,11 @@ final class WebRtcCallEngine {
 
     func setVideoEnabled(_ enabled: Bool) async {
         guard isActive else { return }
+        let gen = engineGen
         if enabled {
             if localVideoTrack == nil {
                 await enableLocalVideo()
-                guard isActive, self.factory != nil else { return }
+                guard isActive, engineGen == gen, self.factory != nil else { return }
                 if !screenShareActive { attachVideoTrackToExistingPeers(localVideoTrack) }
             } else {
                 localVideoTrack?.isEnabled = true
@@ -356,6 +368,7 @@ final class WebRtcCallEngine {
         } else {
             localVideoTrack?.isEnabled = false
             await capturer?.stopCapture()
+            guard isActive, engineGen == gen else { return }
             localVideoActive = false
             if !screenShareActive { attachVideoTrackToExistingPeers(nil) }
         }
@@ -364,6 +377,7 @@ final class WebRtcCallEngine {
 
     func setScreenShareEnabled(_ enabled: Bool) async -> Bool {
         guard isActive else { return false }
+        let gen = engineGen
         if enabled {
             guard !screenShareActive, let factory else { return screenShareActive }
             let src = factory.videoSource()
@@ -371,7 +385,7 @@ final class WebRtcCallEngine {
             track.isEnabled = true
             let cap = CallScreenCapturer(videoSource: src)
             let ok = await cap.start()
-            guard ok, isActive else {
+            guard ok, isActive, engineGen == gen else {
                 await cap.stop()
                 return false
             }
@@ -385,12 +399,15 @@ final class WebRtcCallEngine {
             if let cap = screenCapturer {
                 await cap.stop()
             }
+            guard engineGen == gen else { return false }
             screenCapturer = nil
             screenVideoTrack?.isEnabled = false
             screenVideoTrack = nil
             screenShareActive = false
-            attachVideoTrackToExistingPeers(localVideoActive ? localVideoTrack : nil)
-            updateProximityMonitoring()
+            if isActive {
+                attachVideoTrackToExistingPeers(localVideoActive ? localVideoTrack : nil)
+                updateProximityMonitoring()
+            }
             return false
         }
     }
@@ -410,7 +427,7 @@ final class WebRtcCallEngine {
 
     func setSpeaker(_ on: Bool) {
         desiredSpeakerOn = on
-        configureAudioSession(speakerOn: on)
+        configureAudioSession(speakerOn: on, explicitUserChoice: true)
         updateProximityMonitoring()
     }
 
@@ -515,7 +532,8 @@ final class WebRtcCallEngine {
             rxInit.direction = .recvOnly
             pc.addTransceiver(of: .audio, init: rxInit)
         }
-        if let video = localVideoTrack {
+        let outgoingVideo = screenShareActive ? screenVideoTrack : (localVideoActive ? localVideoTrack : nil)
+        if let video = outgoingVideo {
             pc.add(video, streamIds: streamIds)
         } else {
             let rxInit = RTCRtpTransceiverInit()
@@ -939,7 +957,16 @@ final class WebRtcCallEngine {
         }
     }
 
-    private func configureAudioSession(speakerOn: Bool) {
+    #if os(iOS)
+    private func hasExternalAudioOutput() -> Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            $0.portType == .bluetoothHFP || $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE ||
+                $0.portType == .headphones || $0.portType == .headsetMic || $0.portType == .usbAudio
+        }
+    }
+    #endif
+
+    private func configureAudioSession(speakerOn: Bool, explicitUserChoice: Bool = false) {
         #if os(iOS)
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
@@ -949,7 +976,10 @@ final class WebRtcCallEngine {
             if speakerOn { options.insert(.defaultToSpeaker) }
             try rtcSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
             try rtcSession.setActive(true)
-            try rtcSession.overrideOutputAudioPort(speakerOn ? .speaker : .none)
+            // Never rip audio away from connected AirPods/Bluetooth/wired headsets unless the user explicitly tapped Speaker.
+            let shouldOverrideSpeaker = speakerOn && (explicitUserChoice || !hasExternalAudioOutput())
+            try rtcSession.overrideOutputAudioPort(shouldOverrideSpeaker ? .speaker : .none)
+            desiredSpeakerOn = shouldOverrideSpeaker
             audioSessionConfigured = true
         } catch {
             // Audio session may fail on Simulator without audio hardware.
@@ -964,6 +994,7 @@ final class WebRtcCallEngine {
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
         try? rtcSession.setActive(false)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         #endif
     }
 
@@ -991,11 +1022,19 @@ final class WebRtcCallEngine {
                 case .ended:
                     self.audioInterrupted = false
                     self.captionTapState?.setSilenced(self.userMuted)
-                    self.configureAudioSession(speakerOn: self.desiredSpeakerOn)
+                    self.configureAudioSession(speakerOn: self.desiredSpeakerOn, explicitUserChoice: false)
                     self.localAudioTrack?.isEnabled = !self.userMuted
                     for (pid, track) in self.remoteAudioTracks {
                         self.applyRemoteAudio(track, peerId: pid)
                     }
+                    // Restart AVAudioEngines that iOS stopped during the interruption so captions & mic meter recover.
+                    if let capEng = self.captionAudioEngine, !capEng.isRunning {
+                        try? capEng.start()
+                    }
+                    if let soloEng = self.soloAudioEngine, !soloEng.isRunning {
+                        try? soloEng.start()
+                    }
+                    self.syncSpeakerFromCurrentRoute()
                     self.updateProximityMonitoring()
                 @unknown default:
                     break
@@ -1008,11 +1047,24 @@ final class WebRtcCallEngine {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.updateProximityMonitoring()
+                guard let self, self.isActive else { return }
+                self.syncSpeakerFromCurrentRoute()
+                self.updateProximityMonitoring()
             }
         }
         #endif
     }
+
+    #if os(iOS)
+    private func syncSpeakerFromCurrentRoute() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let usingSpeaker = outputs.contains { $0.portType == .builtInSpeaker }
+        if desiredSpeakerOn != usingSpeaker {
+            desiredSpeakerOn = usingSpeaker
+            callbacks?.onSpeakerRouteChanged?(usingSpeaker)
+        }
+    }
+    #endif
 
     private func removeAudioSessionObservers() {
         #if os(iOS)

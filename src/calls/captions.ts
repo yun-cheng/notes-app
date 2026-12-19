@@ -689,7 +689,9 @@ export class CallCaptionsEngine {
     this.localStream = localStream;
     this.remoteStreams = remoteStreams;
     if (this.enabled) {
-      if (localChanged && (this.speechFallbackToWhisper || !this.recognition)) {
+      // Only restart server Whisper/WS on stream changes when Whisper/WS is already active or Web Speech fell back;
+      // otherwise private/E2EE spaces that paused Web Speech while muted would accidentally enter Whisper mode.
+      if (localChanged && !this.muted && (this.speechFallbackToWhisper || this.localWs != null || this.localWhisper != null)) {
         this.restartLocalWhisper();
       }
       this.syncRemoteWhisperers();

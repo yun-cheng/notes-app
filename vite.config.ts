@@ -313,9 +313,28 @@ export default defineConfig(({ command }) => ({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-        // Keep the lazy-loaded face recognition library, HEIC decoder (its WASM isn't kept either) and Telegram's library
-        // (only for someone who connects Telegram, `telegramLive.ts`) out of the initial PWA precache.
-        globIgnores: ['**/face-api*', '**/models/**', '**/libheif*', '**/heic.worker*', '**/telegramLive-*.js'],
+        // Keep heavy lazy-loaded optional libraries (face recognition, HEIC decoder, Telegram live client,
+        // MapLibre GL maps, and Lottie animated sticker player) out of the initial PWA precache so cold install
+        // stays fast. MapLibre and animated stickers are runtime-cached on first use below.
+        globIgnores: [
+          '**/face-api*',
+          '**/models/**',
+          '**/libheif*',
+          '**/heic.worker*',
+          '**/telegramLive-*.js',
+          '**/maplibre-gl*',
+          '**/stickerAnimation-*.js',
+        ],
+        runtimeCaching: [
+          {
+            urlPattern: /\/assets\/(?:maplibre-gl|stickerAnimation)[^/]*\.(?:js|mjs|css)$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'lazy-optional-assets',
+              expiration: { maxEntries: 24, maxAgeSeconds: 30 * 24 * 60 * 60 },
+            },
+          },
+        ],
         // The app's page is kept as /, not /index.html: Cloudflare redirects /index.html to /, and a page load answered
         // by a redirect fails (ERR_FAILED), which is what fetching it afresh did if the kept copy was ever missing.
         manifestTransforms: [async (entries) => ({ manifest: entries.map((e) => (e.url === 'index.html' ? { ...e, url: '/' } : e)), warnings: [] })],
@@ -328,6 +347,33 @@ export default defineConfig(({ command }) => ({
       },
     }),
   ],
+  build: {
+    rolldownOptions: {
+      output: {
+        // Split stable vendor libraries out of the app entry and shared chunks so deploys keep vendor caches warm
+        // and the initial entry chunk stays well below 500 kB.
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /node_modules[/\\](?:react|react-dom|react-router|scheduler)[/\\]/,
+              priority: 30,
+            },
+            {
+              name: 'editor-vendor',
+              test: /node_modules[/\\](?:@tiptap|prosemirror-[^/\\]+|orderedmap|rope-sequence|w3c-keyname|linkifyjs)[/\\]/,
+              priority: 25,
+            },
+            {
+              name: 'storage-vendor',
+              test: /node_modules[/\\](?:dexie|minisearch)[/\\]/,
+              priority: 20,
+            },
+          ],
+        },
+      },
+    },
+  },
   // As modules, so the HEIC worker loads its decoder only when there's one to decode.
   worker: { format: 'es' },
   // Telegram's library finds its WebAssembly next to its own file, which pre-bundling in development would move.

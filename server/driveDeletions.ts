@@ -1,5 +1,5 @@
 import type { Bindings, Database } from './db';
-import { deleteFile, DriveNotConnected, type DriveConfig, type GoogleFetch } from './drive';
+import { deleteFile, DriveFailed, DriveNotConnected, type DriveConfig, type GoogleFetch } from './drive';
 
 /**
  * Deleting photos and files from their owner's Google Drive after their space was deleted with them
@@ -31,20 +31,38 @@ export async function runDriveDeletions(db: Database, config: DriveConfig | null
   const done: { owner_id: string; drive_file_id: string }[] = [];
   const failed: typeof done = [];
   const unreachable = new Set<string>();
+  const throttled = new Set<string>();
   for (const row of results) {
-    if (unreachable.has(row.owner_id)) continue;
+    if (unreachable.has(row.owner_id) || throttled.has(row.owner_id)) continue;
     try {
       await deleteFile(db, config, row.owner_id, row.drive_file_id, now);
       done.push(row);
     } catch (err) {
-      if (err instanceof DriveNotConnected) unreachable.add(row.owner_id);
-      else failed.push(row);
+      if (err instanceof DriveNotConnected) {
+        unreachable.add(row.owner_id);
+      } else if (err instanceof DriveFailed && err.status === 429) {
+        // Temporary rate limit: stop hammering this owner in the current batch without burning retry budget.
+        throttled.add(row.owner_id);
+      } else {
+        if (err instanceof DriveFailed && (err.status === undefined || err.status >= 500)) {
+          throttled.add(row.owner_id);
+        }
+        failed.push(row);
+      }
     }
   }
   await db.batch([
     ...done.map((r) => db.prepare(`DELETE FROM drive_deletions WHERE owner_id = ? AND drive_file_id = ?`).bind(r.owner_id, r.drive_file_id)),
-    ...[...unreachable].map((owner) => db.prepare(`DELETE FROM drive_deletions WHERE owner_id = ?`).bind(owner)),
+    ...[...unreachable].map((owner) =>
+      db
+        .prepare(`DELETE FROM drive_deletions WHERE owner_id = ? AND NOT EXISTS (SELECT 1 FROM drive_accounts WHERE user_id = ?)`)
+        .bind(owner, owner),
+    ),
     ...failed.map((r) => db.prepare(`UPDATE drive_deletions SET tries = tries + 1 WHERE owner_id = ? AND drive_file_id = ?`).bind(r.owner_id, r.drive_file_id)),
+    // Move throttled owners' queued rows behind other owners without burning retry budget (`tries`).
+    ...[...throttled].map((owner) =>
+      db.prepare(`UPDATE drive_deletions SET queued_at = MAX(queued_at, ?) WHERE owner_id = ?`).bind(now + 5 * 60_000, owner),
+    ),
     db.prepare(`DELETE FROM drive_deletions WHERE tries >= ?`).bind(MAX_TRIES),
   ]);
   return (await db.prepare(`SELECT COUNT(*) AS n FROM drive_deletions`).first<{ n: number }>())?.n ?? 0;

@@ -67,6 +67,7 @@ export function CallGreenRoomPreview({
   const audioCtxRef = useRef<AudioContext | null>(null);
   const meterTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mountedRef = useRef(true);
+  const previewGenRef = useRef(0);
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
 
@@ -92,6 +93,7 @@ export function CallGreenRoomPreview({
   }, []);
 
   const stopAllPreviews = useCallback(() => {
+    previewGenRef.current += 1;
     stopAudioPreview();
     stopVideoPreview();
   }, [stopAudioPreview, stopVideoPreview]);
@@ -127,6 +129,7 @@ export function CallGreenRoomPreview({
   // Acquire & meter preview microphone track.
   useEffect(() => {
     let cancelled = false;
+    const gen = previewGenRef.current;
     stopAudioPreview();
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
 
@@ -141,7 +144,7 @@ export function CallGreenRoomPreview({
       .getUserMedia({ audio: constraints, video: false })
       .then((stream) => {
         const track = stream.getAudioTracks()[0] ?? null;
-        if (cancelled || !mountedRef.current || !track) {
+        if (cancelled || gen !== previewGenRef.current || !mountedRef.current || !track) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -203,6 +206,7 @@ export function CallGreenRoomPreview({
   // Acquire preview camera track when camera is toggled on.
   useEffect(() => {
     let cancelled = false;
+    const gen = previewGenRef.current;
     stopVideoPreview();
     if (!videoOn) return;
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
@@ -220,7 +224,7 @@ export function CallGreenRoomPreview({
       .getUserMedia({ video: videoConstraints, audio: false })
       .then((stream) => {
         const track = stream.getVideoTracks()[0] ?? null;
-        if (cancelled || !mountedRef.current || !track) {
+        if (cancelled || gen !== previewGenRef.current || !mountedRef.current || !track) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -266,7 +270,7 @@ export function CallGreenRoomPreview({
   const micBars = [0.55, 1, 0.8, 0.45].map((scale) => Math.round(4 + Math.min(1, micLevel) * scale * 12));
 
   return (
-    <form className="call-greenroom" onSubmit={handleSubmit}>
+    <form className="call-greenroom" style={{ colorScheme: 'dark' }} onSubmit={handleSubmit}>
       <div className={`call-greenroom__stage${hasLiveVideo ? ' has-video' : ''}`}>
         <video
           ref={videoRef}

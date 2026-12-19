@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { makeBackup } from '../domain/backup';
 import type { Vault } from '../domain/types';
 import { useCards } from '../state/CardsContext';
+import { isSealed } from '../storage/repository';
 import { SyncHttpError } from '../sync/engine';
 import {
   claimIntegrationSyncLease,
@@ -17,11 +18,11 @@ const INITIAL_DELAY_MS = 25_000;
 const CHECK_INTERVAL_MS = 60 * 60_000;
 const BACKUP_CADENCE_MS = 24 * 60 * 60_000;
 
-/** Returns vault IDs that must never be uploaded in plaintext to server-hosted backups (locked, PIN, or E2E). */
+/** Returns vault IDs that must never be uploaded in plaintext to server-hosted backups (locked, PIN/biometric, withheld, or E2E). */
 export function cloudExcludedVaultIds(vaults: readonly Vault[], locked: ReadonlySet<string>): Set<string> {
   const excluded = new Set(locked);
   for (const v of vaults) {
-    if (v.encryption || v.lock === 'pin') excluded.add(v.id);
+    if (v.encryption || v.lock !== 'none' || v.withheld) excluded.add(v.id);
   }
   return excluded;
 }
@@ -67,36 +68,51 @@ export function useDriveAutoBackup() {
       running = true;
       try {
         const cur = latestRef.current;
-        if (stopped || tooLargeForSession || cur.viewOnly || !isDriveAutoBackupEnabled(cur.accountId)) return;
+        const startedAccount = cur.accountId;
+        if (stopped || !startedAccount || !cur.vaults.length || tooLargeForSession || cur.viewOnly || !isDriveAutoBackupEnabled(startedAccount)) return;
         if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
 
         // Reuse shared desktop platform detection & device ID from the coordinator module.
         const coordMod = await import('../telegram/coordinator');
-        if (stopped) return;
+        if (stopped || latestRef.current.accountId !== startedAccount) return;
         const platform = coordMod.detectWebTelegramPlatform();
         // Desktop-only: never upload multi-MB backups over mobile cellular.
         if (platform !== 'web_desktop') return;
 
         const status = await fetchDriveBackupStatus().catch(() => null);
-        if (stopped || !status?.driveConnected) return;
+        if (stopped || latestRef.current.accountId !== startedAccount || !status?.driveConnected) return;
         if (status.lastBackupAt && Date.now() - status.lastBackupAt < BACKUP_CADENCE_MS) return;
 
         const deviceId = coordMod.telegramDeviceId();
         const lease = await claimIntegrationSyncLease('drive_backup', deviceId, platform);
-        if (stopped || !lease?.isLeader) return;
+        if (stopped || latestRef.current.accountId !== startedAccount || !lease?.isLeader) {
+          if (lease?.isLeader && latestRef.current.accountId === startedAccount) {
+            void releaseIntegrationSyncLease('drive_backup', deviceId);
+          }
+          return;
+        }
 
         try {
           const latest = latestRef.current;
+          if (stopped || latest.accountId !== startedAccount || !latest.vaults.length) return;
           const excluded = cloudExcludedVaultIds(latest.vaults, latest.locked);
           const { vaults: expVaults, cards } = await latest.repo.exportAll(excluded);
-          if (stopped || cards.length === 0) return;
-          const json = JSON.stringify(makeBackup(expVaults, cards));
+          if (stopped || latestRef.current.accountId !== startedAccount) return;
+          // Re-filter against the freshly exported vault records in case a space gained encryption/lock or was sealed mid-export.
+          const storeExcluded = cloudExcludedVaultIds(expVaults, latestRef.current.locked);
+          const safeVaults = expVaults.filter((v) => !storeExcluded.has(v.id));
+          const safeCards = cards.filter((c) => !storeExcluded.has(c.vaultId) && !isSealed(c));
+          if (safeCards.length === 0) return;
+          const json = JSON.stringify(makeBackup(safeVaults, safeCards));
+          if (stopped || latestRef.current.accountId !== startedAccount) return;
           const day = new Date().toISOString().slice(0, 10);
           await uploadDriveBackup(json, `notes-backup-${day}.json`);
         } catch (err) {
           if (err instanceof SyncHttpError && err.status === 413) tooLargeForSession = true;
         } finally {
-          void releaseIntegrationSyncLease('drive_backup', deviceId);
+          if (latestRef.current.accountId === startedAccount) {
+            void releaseIntegrationSyncLease('drive_backup', deviceId);
+          }
         }
       } catch {
         // Silent background task — never trigger global unhandledrejection toast.

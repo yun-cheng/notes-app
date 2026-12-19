@@ -185,4 +185,72 @@ describe('server Google Photos Picker integration', () => {
     expect((await t.call('/api/integrations/google-photos/session', { method: 'POST' }, ann.cookie)).status).toBe(409);
     expect(((await (await t.call('/api/integrations/google-photos/status', {}, ann.cookie)).json()) as { connected: boolean }).connected).toBe(false);
   });
+
+  it('retries 401 with forced token refresh, returns 502 without disconnecting on transient 5xx, and revokes token on disconnect', async () => {
+    let refreshMode: 'ok' | '500' = 'ok';
+    let refreshCount = 0;
+    let sessionCalls = 0;
+    let revokedToken: string | null = null;
+
+    const t = setup({
+      clientSecret: 'test-google-secret',
+      googleFetch: async (input, init) => {
+        const url = String(input);
+        if (url === 'https://oauth2.googleapis.com/token') {
+          const bodyStr = String(init?.body ?? '');
+          if (bodyStr.includes('grant_type=refresh_token')) {
+            refreshCount++;
+            if (refreshMode === '500') return new Response('unavailable', { status: 503 });
+            return new Response(JSON.stringify({ access_token: `gp-fresh-${refreshCount}`, expires_in: 3600 }), { status: 200 });
+          }
+          return new Response(
+            JSON.stringify({
+              access_token: 'gp-stale-token',
+              refresh_token: 'gp-refresh-revoke-me',
+              expires_in: 3600,
+              scope: `openid email ${PHOTOS_PICKER_SCOPE}`,
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.startsWith('https://oauth2.googleapis.com/revoke')) {
+          revokedToken = new URL(url).searchParams.get('token');
+          return new Response('', { status: 200 });
+        }
+        if (url === 'https://photospicker.googleapis.com/v1/sessions' && init?.method === 'POST') {
+          sessionCalls++;
+          const auth = (init?.headers as Record<string, string>)?.Authorization;
+          if (auth === 'Bearer gp-stale-token') return new Response('expired', { status: 401 });
+          return new Response(
+            JSON.stringify({ id: 'sess_retry', pickerUri: 'https://photospicker.google.com/s/sess_retry', pollingConfig: { pollInterval: '2s' } }),
+            { status: 200 },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const ann = await t.signIn('ann');
+    const connectRes = await t.call('/api/integrations/google-photos/connect', { method: 'POST' }, ann.cookie);
+    const oauthCookie = extractCookiePair(connectRes, 'notes_oauth_google_photos');
+    const { url } = (await connectRes.json()) as { url: string };
+    const state = new URL(url).searchParams.get('state')!;
+    await t.call(`/api/integrations/google-photos/callback?code=abc&state=${encodeURIComponent(state)}`, {}, oauthCookie);
+
+    // 401 on session creation triggers forced refresh + single retry.
+    const sessRes = await t.call('/api/integrations/google-photos/session', { method: 'POST' }, ann.cookie);
+    expect(sessRes.status).toBe(200);
+    expect(sessionCalls).toBe(2);
+    expect(refreshCount).toBe(1);
+
+    // Transient 503 on token refresh returns 502 and preserves connected status.
+    t.advance(3600 * 1000);
+    refreshMode = '500';
+    expect((await t.call('/api/integrations/google-photos/session', { method: 'POST' }, ann.cookie)).status).toBe(502);
+    expect(((await (await t.call('/api/integrations/google-photos/status', {}, ann.cookie)).json()) as { connected: boolean }).connected).toBe(true);
+
+    // Disconnect revokes refresh_token at Google.
+    expect((await t.call('/api/integrations/google-photos', { method: 'DELETE' }, ann.cookie)).status).toBe(200);
+    expect(revokedToken).toBe('gp-refresh-revoke-me');
+  });
 });

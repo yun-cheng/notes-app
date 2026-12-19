@@ -16,6 +16,7 @@ import {
   sanitizeTimeZone,
   scoreFeedCard,
   TASTE_CHECKIN_COOLDOWN_MS,
+  tzOffsetMinutesForZone,
   VOTE_WEIGHT,
   type FeedCardAi,
   type FeedTasteProfile,
@@ -281,5 +282,44 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(computeTasteCheckInSuggestions(dismissed, displays, NOW)).toEqual([]);
     const expiredCooldown = { ...learnedProfile, checkinDismissedAt: NOW - TASTE_CHECKIN_COOLDOWN_MS - 1 };
     expect(computeTasteCheckInSuggestions(expiredCooldown, displays, NOW)).toHaveLength(4);
+
+    // Clock-skew tolerance: cards timestamped up to +4 min ahead of client clock still count in computeLabelTrends,
+    // while far-future bogus timestamps (+1 hour) remain excluded.
+    const slightlyFuture = card('skew-ok', NOW + 4 * 60_000);
+    const farFuture = card('skew-bad', NOW + 60 * 60_000);
+    const skewAi = new Map<string, FeedCardAi>([
+      ['skew-ok', ai('skew-ok', { labels: ['Live'] })],
+      ['skew-bad', ai('skew-bad', { labels: ['Bogus'] })],
+    ]);
+    const skewTrends = computeLabelTrends([slightlyFuture, farFuture], skewAi, NOW, 7 * DAY);
+    expect(skewTrends.map((t) => t.key)).toEqual(['live']);
+
+    // Direct vote flip with reverseBandit cleanly unwinds sourceStats without pumping both sides.
+    let flipped = DEFAULT_FEED_TASTE_PROFILE;
+    const opts = { sourceKey: 'ptt:soft_job', title: 'Rust systems design' };
+    flipped = applyTasteDelta(flipped, { labels: ['Rust'], kind: 'news' }, '@dev', VOTE_WEIGHT[1], NOW, opts);
+    const aAfterUp = flipped.sourceStats?.['ptt:soft_job']?.a ?? 0;
+    const bAfterUp = flipped.sourceStats?.['ptt:soft_job']?.b ?? 0;
+    expect(aAfterUp).toBeGreaterThan(2);
+    // Reverse prior upvote then apply downvote.
+    flipped = applyTasteDelta(flipped, { labels: ['Rust'], kind: 'news' }, '@dev', -VOTE_WEIGHT[1], NOW + 1, {
+      skipDecay: true,
+      reverseBandit: true,
+      ...opts,
+    });
+    expect(flipped.sourceStats?.['ptt:soft_job']?.a).toBeCloseTo(2, 1);
+    expect(flipped.sourceStats?.['ptt:soft_job']?.b).toBeCloseTo(bAfterUp, 1);
+    flipped = applyTasteDelta(flipped, { labels: ['Rust'], kind: 'news' }, '@dev', VOTE_WEIGHT[-1], NOW + 1, {
+      skipDecay: true,
+      reverseBandit: false,
+      ...opts,
+    });
+    expect(flipped.sourceStats?.['ptt:soft_job']?.a).toBeCloseTo(2, 1);
+    expect(flipped.sourceStats?.['ptt:soft_job']?.b).toBeGreaterThan(2);
+
+    // tzOffsetMinutesForZone computes accurate signed offsets (Asia/Taipei = +480, America/Los_Angeles summer = -420, winter = -480).
+    expect(tzOffsetMinutesForZone('Asia/Taipei', NOW)).toBe(480);
+    expect(tzOffsetMinutesForZone('America/Los_Angeles', Date.parse('2026-07-15T12:00:00Z'))).toBe(-420);
+    expect(tzOffsetMinutesForZone('America/Los_Angeles', Date.parse('2026-12-17T12:00:00Z'))).toBe(-480);
   });
 });

@@ -1,4 +1,5 @@
 import type { Card, Vault } from '../domain/types';
+import { isSealed } from '../storage/repository';
 import {
   claimTelegramUploadLease,
   releaseTelegramUploadLease,
@@ -128,24 +129,29 @@ export function reconcileSyncedLinks(
   remote: readonly SyncedTelegramLink[],
   vaults: readonly Vault[],
   cards: ReadonlyMap<string, Card>,
+  opts?: { isVaultSealed?: (vaultId: string) => boolean },
 ): ReconcileResult {
   const next: Linked = { ...local };
   const remoteByChat = new Map(remote.map((r) => [r.chatId, r]));
   const adopted: string[] = [];
   let changed = false;
 
-  // Precompute max synced Telegram message ID per vault so adopted chats resume from the latest synced card.
+  // Precompute max & min synced Telegram message ID per vault so adopted chats resume without re-fetching history.
   const maxMsgByVault = new Map<string, number>();
+  const minMsgByVault = new Map<string, number>();
   for (const card of cards.values()) {
-    if (card.deleted || !card.telegram) continue;
-    const prev = maxMsgByVault.get(card.vaultId) ?? 0;
-    if (card.telegram.id > prev) maxMsgByVault.set(card.vaultId, card.telegram.id);
+    if (card.deleted || isSealed(card) || !card.telegram) continue;
+    const prevMax = maxMsgByVault.get(card.vaultId) ?? 0;
+    if (card.telegram.id > prevMax) maxMsgByVault.set(card.vaultId, card.telegram.id);
+    const prevMin = minMsgByVault.get(card.vaultId);
+    if (prevMin === undefined || card.telegram.id < prevMin) minMsgByVault.set(card.vaultId, card.telegram.id);
   }
 
   for (const r of remote) {
     const cur = next[r.chatId];
+    const localUpdatedAt = cur ? (cur.updatedAt ?? cur.since ?? 0) : 0;
     if (r.deleted) {
-      if (cur && r.updatedAt > (cur.since ?? 0)) {
+      if (cur && r.updatedAt > localUpdatedAt) {
         delete next[r.chatId];
         changed = true;
       }
@@ -155,7 +161,10 @@ export function reconcileSyncedLinks(
     if (!cur) {
       const vault = vaults.find((v) => !v.withheld && (v.id === r.vaultId || v.chat?.telegram?.chat === r.chatId));
       if (!vault) continue;
+      // Wait until an encrypted vault is unlocked before adopting so we don't infer `last: 0` from sealed card shells.
+      if (opts?.isVaultSealed?.(vault.id)) continue;
       const last = maxMsgByVault.get(vault.id) ?? 0;
+      const oldest = r.mode === 'scroll' ? minMsgByVault.get(vault.id) : undefined;
       next[r.chatId] = {
         peer: r.peerId,
         name: r.name || vault.name,
@@ -163,12 +172,14 @@ export function reconcileSyncedLinks(
         last,
         since: r.since,
         mode: r.mode,
-        complete: last > 0 ? true : undefined,
+        ...(oldest !== undefined ? { oldest } : {}),
+        complete: r.mode === 'scroll' ? false : (last > 0 ? true : undefined),
+        updatedAt: r.updatedAt,
       };
       adopted.push(r.chatId);
       changed = true;
-    } else if (cur.mode !== r.mode && r.updatedAt > (cur.since ?? 0)) {
-      next[r.chatId] = { ...cur, mode: r.mode };
+    } else if (cur.mode !== r.mode && r.updatedAt > localUpdatedAt) {
+      next[r.chatId] = { ...cur, mode: r.mode, updatedAt: r.updatedAt };
       changed = true;
     }
   }

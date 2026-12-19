@@ -131,6 +131,7 @@ export function useTelegramLive() {
           cards: () => latest().index.byId,
           onCards: subscribe,
           tell: (text: string) => tellRef.current(text, { sticky: true }),
+          isVaultSealed: (vid: string) => keyring.isEncrypted(vid) && !keyring.key(vid),
           onIncomingCard: (card: import('../domain/types').Card, vault: import('../domain/types').Vault) => {
             const replied = card.type !== 'tag' && card.replyTo ? latest().index.byId.get(card.replyTo.id) : undefined;
             const repliedToMe =
@@ -147,7 +148,17 @@ export function useTelegramLive() {
             }).catch(() => undefined);
           },
         };
-        const unfollow = live.follow(client, me, deps, (err) => console.warn('Telegram:', err));
+        const unfollow = live.follow(client, me, deps, (err) => {
+          if (live.isAuthRevoked(err)) {
+            setTelegramOn(accountId, false, {
+              kind: 'problem',
+              message: 'Telegram ended this device’s sign-in. Connect again to keep your chats up to date.',
+            });
+            stop.abort();
+            return;
+          }
+          console.warn('Telegram:', err);
+        });
         if (!stop.signal.aborted) await new Promise((done) => stop.signal.addEventListener('abort', done, { once: true }));
         unfollow();
         return;

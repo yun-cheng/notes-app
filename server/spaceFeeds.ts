@@ -56,7 +56,7 @@ import {
 } from '../src/sync/protocol';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
-import { upsertPublicFeedMetadata } from './feedEmbeddings';
+import { feedEmbeddingTextHash, upsertPublicFeedMetadata } from './feedEmbeddings';
 import {
   autoDigestVaultCards,
   getFeedAiUsageForAt,
@@ -80,11 +80,13 @@ const MAX_FEED_BYTES = 512 * 1024;
 const MAX_PTT_HTML_BYTES = 1024 * 1024;
 const MAX_PTT_ARTICLES_PER_POLL = 5;
 const MAX_PTT_ARTICLES_PER_CRON = 4;
+const MAX_PTT_ARTICLES_PER_CRON_TICK = 8;
+const MAX_WEB_PTT_COMMENTS_RETURNED = 500;
 const MAX_PTT_PUSH_REFRESH_PER_SYNC = 4;
 const PTT_ARTICLE_CONCURRENCY = 2;
 const CRON_FEED_CONCURRENCY = 2;
 const PTT_COMMENTS_CACHE_TTL_MS = 15_000;
-const PTT_COMMENTS_CACHE_MAX = 40;
+const PTT_COMMENTS_CACHE_MAX = 15;
 const BBS_SNAPSHOT_FRESH_MS = 60_000;
 const BBS_SNAPSHOT_RETENTION_MS = 30 * 86_400_000;
 const MAX_BBS_SNAPSHOT_COMMENTS = 400;
@@ -516,9 +518,9 @@ async function ingestFeedItems(
     housekeep.push(
       db
         .prepare(
-          `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (${existingExternalIds.map(() => '?').join(',')})`,
+          `UPDATE space_feed_items SET last_seen_at = ? WHERE vault_id = ? AND external_id IN (SELECT value FROM json_each(?))`,
         )
-        .bind(now, feed.vault_id, ...existingExternalIds),
+        .bind(now, feed.vault_id, JSON.stringify(existingExternalIds)),
     );
   }
   for (const ov of oversizedToRelease) {
@@ -566,7 +568,14 @@ async function ingestFeedItems(
     const acceptedClaimed = claimed.filter((c) => !rejectedIds.has(c.record.id));
     const accepted = acceptedClaimed.map((c) => c.record.id);
     // Index strictly public RSS/PTT URL metadata for shared embedding dedup & cross-board discovery (only for open, unlocked, visible Spaces with cloud AI enabled).
-    if (feed.kind === 'rss' && acceptedClaimed.length > 0) {
+    if (feed.kind === 'rss' && feed.url && acceptedClaimed.length > 0) {
+      const isTrustedPttBoardFeed = parsePttBoardUrl(feed.url) !== null;
+      let feedHost = '';
+      try {
+        feedHost = new URL(feed.url).hostname.toLowerCase();
+      } catch {
+        feedHost = '';
+      }
       const vaultRow = await db
         .prepare(`SELECT encryption, cloud_translate, lock, hidden FROM vaults WHERE id = ?`)
         .bind(feed.vault_id)
@@ -576,8 +585,26 @@ async function ingestFeedItems(
         const publicMeta = acceptedClaimed
           .map((c) => {
             try {
-              const p = JSON.parse(c.record.payload) as { title?: string; createdAt?: number; feed?: CardFeedSource };
+              const p = JSON.parse(c.record.payload) as {
+                title?: string;
+                content?: NoteCard['content'];
+                createdAt?: number;
+                feed?: CardFeedSource;
+              };
               if (!p.feed?.url || !p.title) return null;
+              // Never allow a non-`www.ptt.cc` RSS feed to inject PTT records into global `feed_url_embeddings`.
+              if (p.feed.platform === 'ptt' && !isTrustedPttBoardFeed) return null;
+              // For non-PTT RSS feeds, require item URL host to match (or be a subdomain of) the feed origin host.
+              if (p.feed.platform !== 'ptt' && feedHost) {
+                try {
+                  const itemHost = new URL(p.feed.url).hostname.toLowerCase();
+                  if (itemHost !== feedHost && !itemHost.endsWith(`.${feedHost}`) && !feedHost.endsWith(`.${itemHost}`)) {
+                    return null;
+                  }
+                } catch {
+                  return null;
+                }
+              }
               return {
                 url: p.feed.url,
                 platform: p.feed.platform,
@@ -593,6 +620,11 @@ async function ingestFeedItems(
                       ? p.feed.dcardCommentCount
                       : null,
                 publishedAt: typeof p.createdAt === 'number' ? p.createdAt : now,
+                sourceHash: feedEmbeddingTextHash({
+                  title: p.title,
+                  content: p.content ?? { type: 'doc', content: [] },
+                  feed: p.feed,
+                }),
               };
             } catch {
               return null;
@@ -1450,15 +1482,29 @@ export async function syncSpaceFeed(
   const nextLastMod = result.rejected > 0 ? activeFeed.last_modified : activeFetched.lastModified;
   const lastErr = result.rejected > 0 ? `Could not save ${result.rejected} feed item(s); will retry` : null;
 
-  await db
-    .prepare(
-      `UPDATE space_feeds
-       SET title = ?, etag = ?, last_modified = ?, last_polled_at = ?, next_poll_at = ?, last_error = ?,
-           error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
-       WHERE id = ?`,
-    )
-    .bind(resolvedTitle, nextEtag, nextLastMod, now, nextPoll, lastErr, result.imported, now, activeFeed.id)
-    .run();
+  // Only overwrite `title` when auto-titling actually resolved a parsed feed title, so concurrent admin renames are never reverted.
+  const writeTitle = shouldUseParsedTitle && !!parsed.title && resolvedTitle !== activeFeed.title;
+  if (writeTitle) {
+    await db
+      .prepare(
+        `UPDATE space_feeds
+         SET title = ?, etag = ?, last_modified = ?, last_polled_at = ?, next_poll_at = ?, last_error = ?,
+             error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(resolvedTitle, nextEtag, nextLastMod, now, nextPoll, lastErr, result.imported, now, activeFeed.id)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `UPDATE space_feeds
+         SET etag = ?, last_modified = ?, last_polled_at = ?, next_poll_at = ?, last_error = ?,
+             error_streak = 0, last_item_count = last_item_count + ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(nextEtag, nextLastMod, now, nextPoll, lastErr, result.imported, now, activeFeed.id)
+      .run();
+  }
 
   const updated = (await db.prepare(`SELECT * FROM space_feeds WHERE id = ?`).bind(activeFeed.id).first<SpaceFeedRow>()) ?? {
     ...activeFeed,
@@ -1505,11 +1551,10 @@ export async function pollDueSpaceFeeds(
     }
   >();
   if (ownerIds.length) {
-    const placeholders = ownerIds.map(() => '?').join(',');
     const { results: tasteRows } = await env.DB.prepare(
-      `SELECT user_id, source_stats, source_weights, reading_budget FROM feed_taste_profiles WHERE user_id IN (${placeholders})`,
+      `SELECT user_id, source_stats, source_weights, reading_budget FROM feed_taste_profiles WHERE user_id IN (SELECT value FROM json_each(?))`,
     )
-      .bind(...ownerIds)
+      .bind(JSON.stringify(ownerIds))
       .all<{ user_id: string; source_stats: string | null; source_weights: string | null; reading_budget: string | null }>()
       .catch(() => ({ results: [] }));
     for (const tr of tasteRows) {
@@ -1535,10 +1580,14 @@ export async function pollDueSpaceFeeds(
     }
   }
 
+  // Cap total PTT article fetches across all due boards in one 5-minute tick to stay within Workers Free Tier subrequest/CPU budgets.
+  const pttFeedsCount = results.filter((r) => !!r.url && parsePttBoardUrl(r.url) !== null).length;
+  const perBoardPttCap = pttFeedsCount > 0 ? Math.max(1, Math.min(MAX_PTT_ARTICLES_PER_CRON, Math.floor(MAX_PTT_ARTICLES_PER_CRON_TICK / pttFeedsCount))) : MAX_PTT_ARTICLES_PER_CRON;
+
   const settled = await mapWithConcurrency(results, CRON_FEED_CONCURRENCY, async (row) => {
     try {
       const outcome = await syncSpaceFeed(env.DB, row, fetcher, now, {
-        maxPttArticlesPerPoll: MAX_PTT_ARTICLES_PER_CRON,
+        maxPttArticlesPerPoll: perBoardPttCap,
         allowPttLookback: false,
       });
       // Adapt next_poll_at to the user's engagement with this board/source & overall reading cadence.
@@ -1611,12 +1660,28 @@ function hasSavedAttachmentNode(node: unknown): boolean {
  * Anything the user acted on (pinned, converted to todo, tagged, reacted, archived, commented, reminded,
  * shared, edited recently, or with photos/files saved to Drive) is kept forever.
  */
+const MAX_PRUNE_VAULTS_PER_TICK = 25;
+
 export async function pruneExpiredFeedCards(db: Database, now: number): Promise<number> {
+  // Select only retention-enabled vaults that actually contain old feed cards, rotated via RANDOM() so vaults beyond
+  // the oldest 25 are never permanently starved across daily cron ticks.
   const { results: vaults } = await db
     .prepare(
-      `SELECT id, chat_settings FROM vaults
-       WHERE encryption IS NULL AND chat_settings LIKE '%"retentionDays"%'`,
+      `SELECT v.id, v.chat_settings FROM vaults v
+       WHERE v.encryption IS NULL
+         AND v.chat_settings LIKE '%"retentionDays"%'
+         AND EXISTS (
+           SELECT 1 FROM cards c
+           WHERE c.vault_id = v.id AND c.deleted = 0
+             AND substr(c.payload, 1, 1) = '{'
+             AND json_valid(c.payload)
+             AND json_type(c.payload, '$.feed') = 'object'
+             AND c.updated_at < ?
+         )
+       ORDER BY RANDOM()
+       LIMIT ?`,
     )
+    .bind(now - 86_400_000, MAX_PRUNE_VAULTS_PER_TICK)
     .all<{ id: string; chat_settings: string | null }>();
 
   let prunedTotal = 0;
@@ -1634,26 +1699,39 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
     if (!days || days <= 0) continue;
 
     const cutoff = now - days * 86_400_000;
-    // Push primary eligibility into SQL so pinned/archived/todo/freshly-imported cards never starve the LIMIT window.
-    const { results: candidates } = await db
-      .prepare(
-        `SELECT c.id, c.seq, c.payload, c.updated_at FROM cards c
-         WHERE c.vault_id = ? AND c.deleted = 0
-           AND json_type(c.payload, '$.feed') = 'object'
-           AND json_extract(c.payload, '$.type') = 'note'
-           AND coalesce(json_extract(c.payload, '$.pinnedAt'), 0) <= 0
-           AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
-           AND coalesce(json_extract(c.payload, '$.viewOnly'), 0) = 0
-           AND c.updated_at < ?
-           AND coalesce(json_extract(c.payload, '$.createdAt'), 0) < ?
-           AND NOT EXISTS (SELECT 1 FROM comments cm WHERE cm.card_id = c.id)
-           AND NOT EXISTS (SELECT 1 FROM entry_reminders er WHERE er.card_id = c.id)
-           AND NOT EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id)
-         ORDER BY c.updated_at ASC
-         LIMIT ?`,
-      )
-      .bind(v.id, cutoff, cutoff, MAX_PRUNE_PER_VAULT * 2)
-      .all<{ id: string; seq: number; payload: string; updated_at: number }>();
+    let candidates: { id: string; seq: number; payload: string; updated_at: number }[] = [];
+    try {
+      // Push all eligibility & JSON guards into SQL so partial index `idx_cards_feed_vault_created` is used,
+      // stray non-JSON rows cannot throw, and kept tagged/reacted/Drive-saved cards never starve the LIMIT window.
+      const res = await db
+        .prepare(
+          `SELECT c.id, c.seq, c.payload, c.updated_at FROM cards c
+           WHERE c.vault_id = ? AND c.deleted = 0
+             AND substr(c.payload, 1, 1) = '{'
+             AND json_valid(c.payload)
+             AND json_type(c.payload, '$.feed') = 'object'
+             AND json_extract(c.payload, '$.type') = 'note'
+             AND coalesce(json_extract(c.payload, '$.pinnedAt'), 0) <= 0
+             AND coalesce(json_extract(c.payload, '$.archived'), 0) = 0
+             AND coalesce(json_extract(c.payload, '$.viewOnly'), 0) = 0
+             AND coalesce(json_array_length(c.payload, '$.tags'), 0) = 0
+             AND (json_type(c.payload, '$.reactions') IS NULL OR NOT EXISTS (SELECT 1 FROM json_each(c.payload, '$.reactions')))
+             AND c.payload NOT LIKE '%"type":"photo"%'
+             AND c.payload NOT LIKE '%"type":"file"%'
+             AND c.updated_at < ?
+             AND coalesce(json_extract(c.payload, '$.createdAt'), 0) < ?
+             AND NOT EXISTS (SELECT 1 FROM comments cm WHERE cm.card_id = c.id)
+             AND NOT EXISTS (SELECT 1 FROM entry_reminders er WHERE er.card_id = c.id)
+             AND NOT EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = c.id)
+           ORDER BY c.updated_at ASC
+           LIMIT ?`,
+        )
+        .bind(v.id, cutoff, cutoff, MAX_PRUNE_PER_VAULT * 2)
+        .all<{ id: string; seq: number; payload: string; updated_at: number }>();
+      candidates = res.results;
+    } catch {
+      continue;
+    }
 
     const toPrune: { id: string; seq: number }[] = [];
     for (const c of candidates) {
@@ -1754,13 +1832,22 @@ function normalizePushedItem(
 ): { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  const externalId = typeof o.externalId === 'string' ? o.externalId.trim().slice(0, 240) : '';
-  if (!externalId) return null;
+  const rawExternalId = typeof o.externalId === 'string' ? o.externalId.trim().slice(0, 240) : '';
+  if (!rawExternalId) return null;
 
   const title = typeof o.title === 'string' ? o.title.replace(/\s+/g, ' ').trim().slice(0, 240) : '';
   const rawHtml = typeof o.html === 'string' ? o.html.slice(0, MAX_PUSH_HTML_CHARS) : '';
   const rawMd = typeof o.markdown === 'string' ? o.markdown : typeof o.text === 'string' ? o.text : '';
-  const url = typeof o.url === 'string' && isPublicWebUrl(o.url.trim()) ? o.url.trim() : undefined;
+  const url =
+    typeof o.url === 'string' && isPublicWebUrl(o.url.trim())
+      ? (() => {
+          try {
+            return new URL(o.url.trim()).href;
+          } catch {
+            return undefined;
+          }
+        })()
+      : undefined;
   const markdown = rawMd ? rawMd.trim().slice(0, 8_000) : rawHtml ? feedHtmlToMarkdown(rawHtml, url) : '';
   const author = typeof o.author === 'string' ? o.author.replace(/\s+/g, ' ').trim().slice(0, 120) : undefined;
 
@@ -1779,9 +1866,16 @@ function normalizePushedItem(
     for (const img of o.images) {
       if (typeof img !== 'string') continue;
       const trimmed = img.trim();
-      if (trimmed.startsWith('https://') && isPublicWebUrl(trimmed) && !seen.has(trimmed)) {
-        seen.add(trimmed);
-        images.push(trimmed);
+      if (!trimmed.startsWith('https://') || !isPublicWebUrl(trimmed)) continue;
+      let normalizedImg = '';
+      try {
+        normalizedImg = new URL(trimmed).href;
+      } catch {
+        continue;
+      }
+      if (normalizedImg.startsWith('https://') && !seen.has(normalizedImg)) {
+        seen.add(normalizedImg);
+        images.push(normalizedImg);
         if (images.length >= 6) break;
       }
     }
@@ -1791,8 +1885,12 @@ function normalizePushedItem(
   const platform = isFeedPlatform(o.platform) ? o.platform : undefined;
   const parsedPttUrl = url ? parsePttArticleUrl(url) : null;
   const parsedDcardUrl = url ? parseDcardPostUrl(url) : null;
-  const normalizedExternalId =
-    parsedDcardUrl ? canonicalDcardExternalId(parsedDcardUrl.postId) || externalId : externalId;
+  // Canonicalize PTT bridge externalId board casing (`ptt:<Board>:<articleId>`) and Dcard post-ID externalId (`dcard:<postId>`).
+  const externalId = parsedDcardUrl
+    ? canonicalDcardExternalId(parsedDcardUrl.postId) || rawExternalId
+    : parsedPttUrl && /^ptt:[^:]+:(M\.\d+\.A\.[A-Za-z0-9]+)$/i.test(rawExternalId)
+      ? `ptt:${parsedPttUrl.board}:${parsedPttUrl.articleId}`
+      : rawExternalId;
   const pttBoard =
     (typeof o.pttBoard === 'string' ? normalizePttBoardName(o.pttBoard) : null) ??
     parsedPttUrl?.board ??
@@ -1904,7 +2002,7 @@ function normalizePushedItem(
 
   return {
     item: {
-      externalId: normalizedExternalId,
+      externalId,
       title,
       markdown,
       url: parsedDcardUrl?.canonicalUrl ?? parsedPttUrl?.canonicalUrl ?? url,
@@ -2224,6 +2322,9 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     };
   }
 
+  const webTotalComments = (res: PttCommentsResponse): number =>
+    Math.max(res.comments.length, res.pushCount + res.booCount + res.arrowCount);
+
   async function fetchLivePttComments(
     db: Database,
     auth: { vaultId: string; externalId: string; articleUrl: string },
@@ -2236,16 +2337,17 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
 
     if (!refresh) {
       if (bbsSnap && at - bbsSnap.data.fetchedAt <= BBS_SNAPSHOT_FRESH_MS) {
-        if (validWebCache && validWebCache.comments.length > bbsSnap.totalCount) {
+        if (validWebCache && webTotalComments(validWebCache) > bbsSnap.totalCount) {
           return { ok: true, data: { ...validWebCache, cached: true } };
         }
         return { ok: true, data: bbsSnap.data };
       }
       if (validWebCache) {
+        const cachedTotal = webTotalComments(validWebCache);
         if (
           bbsSnap &&
-          (bbsSnap.totalCount > validWebCache.comments.length ||
-            (bbsSnap.totalCount === validWebCache.comments.length && bbsSnap.data.fetchedAt > validWebCache.fetchedAt))
+          (bbsSnap.totalCount > cachedTotal ||
+            (bbsSnap.totalCount === cachedTotal && bbsSnap.data.fetchedAt > validWebCache.fetchedAt))
         ) {
           return { ok: true, data: bbsSnap.data };
         }
@@ -2267,6 +2369,10 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       if (bbsSnap) return { ok: true, data: bbsSnap.data };
       return { ok: false, status: 502, error: 'Could not parse PTT article comments' };
     }
+    const cappedComments =
+      parsed.comments.length > MAX_WEB_PTT_COMMENTS_RETURNED
+        ? parsed.comments.slice(-MAX_WEB_PTT_COMMENTS_RETURNED)
+        : parsed.comments;
     const data: PttCommentsResponse = {
       board: parsed.board,
       articleId: parsed.articleId,
@@ -2280,7 +2386,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       arrowCount: parsed.arrowCount,
       netScore: parsed.netScore,
       pushLabel: parsed.pushLabel,
-      comments: parsed.comments,
+      comments: cappedComments,
       fetchedAt: at,
       cached: false,
       source: 'web',
@@ -2292,8 +2398,8 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     }
     pttCommentsCache.set(auth.articleUrl, { data, expiresAt: at + PTT_COMMENTS_CACHE_TTL_MS });
 
-    // Prefer the real-time BBS bridge snapshot when it has more total comments than www.ptt.cc.
-    if (bbsSnap && bbsSnap.totalCount > data.comments.length) {
+    // Prefer the real-time BBS bridge snapshot when it has more total comments than www.ptt.cc (using uncapped web totals).
+    if (bbsSnap && bbsSnap.totalCount > webTotalComments(data)) {
       return { ok: true, data: bbsSnap.data };
     }
     return { ok: true, data };
@@ -2544,6 +2650,11 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     }
 
     if (!isPublicWebUrl(url)) {
+      return c.json({ error: 'Enter a valid public http(s) feed URL' }, 400);
+    }
+    try {
+      url = new URL(url).href;
+    } catch {
       return c.json({ error: 'Enter a valid public http(s) feed URL' }, 400);
     }
     if (isDirectDcardHost(url)) {

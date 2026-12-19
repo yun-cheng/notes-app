@@ -93,6 +93,10 @@ function mapGoogleStatus(status: number): 404 | 409 | 429 | 502 {
   return 502;
 }
 
+type PhotosTokenResult =
+  | { ok: true; token: string }
+  | { ok: false; status: 409 | 429 | 502; error: string; code?: string };
+
 async function getValidAccessToken(
   db: Database,
   fetcher: GoogleFetch,
@@ -100,18 +104,25 @@ async function getValidAccessToken(
   clientSecret: string,
   userId: string,
   now: number,
-): Promise<string | null> {
+  failedToken?: string,
+): Promise<PhotosTokenResult> {
   const row = await db
     .prepare(
       `SELECT access_token, refresh_token, access_expires_at FROM user_integrations WHERE user_id = ? AND provider = ?`,
     )
     .bind(userId, PROVIDER)
     .first<{ access_token: string; refresh_token: string | null; access_expires_at: number | null }>();
-  if (!row) return null;
-  if (row.access_expires_at && row.access_expires_at > now + EARLY_REFRESH_MS) {
-    return row.access_token;
+  if (!row) return { ok: false, status: 409, error: 'Reconnect Google Photos to continue', code: 'gphotos_auth_expired' };
+  if (row.access_token !== failedToken && row.access_expires_at && row.access_expires_at > now + EARLY_REFRESH_MS) {
+    return { ok: true, token: row.access_token };
   }
-  if (!row.refresh_token) return null;
+  if (!row.refresh_token) {
+    await db
+      .prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ? AND access_token = ?`)
+      .bind(userId, PROVIDER, row.access_token)
+      .run();
+    return { ok: false, status: 409, error: 'Reconnect Google Photos to continue', code: 'gphotos_auth_expired' };
+  }
 
   const res = await fetchWithTimeout(fetcher, TOKEN_URL, {
     method: 'POST',
@@ -123,7 +134,7 @@ async function getValidAccessToken(
       grant_type: 'refresh_token',
     }),
   }).catch(() => null);
-  if (!res) return null;
+  if (!res) return { ok: false, status: 502, error: 'Could not reach Google to refresh authorization' };
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (!res.ok || !data.access_token) {
     if (data.error === 'invalid_grant') {
@@ -131,8 +142,10 @@ async function getValidAccessToken(
         .prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ? AND refresh_token = ?`)
         .bind(userId, PROVIDER, row.refresh_token)
         .run();
+      return { ok: false, status: 409, error: 'Reconnect Google Photos to continue', code: 'gphotos_auth_expired' };
     }
-    return null;
+    if (res.status === 429) return { ok: false, status: 429, error: 'Google Photos rate limit reached. Try again in a moment.' };
+    return { ok: false, status: 502, error: 'Refreshing Google Photos authorization failed' };
   }
   const expiresAt = now + (data.expires_in ?? 3600) * 1000;
   await db
@@ -141,7 +154,39 @@ async function getValidAccessToken(
     )
     .bind(data.access_token, expiresAt, userId, PROVIDER, row.refresh_token)
     .run();
-  return data.access_token;
+  return { ok: true, token: data.access_token };
+}
+
+async function fetchPhotosWithRetry(
+  db: Database,
+  fetcher: GoogleFetch,
+  clientId: string,
+  clientSecret: string,
+  userId: string,
+  now: number,
+  url: string,
+  init: Omit<RequestInit, 'headers'> & { headers?: Record<string, string> } = {},
+  timeoutMs?: number,
+): Promise<{ ok: true; res: Response } | { ok: false; status: 409 | 429 | 502; error: string; code?: string }> {
+  const first = await getValidAccessToken(db, fetcher, clientId, clientSecret, userId, now);
+  if (!first.ok) return first;
+  const send = (token: string) =>
+    fetchWithTimeout(
+      fetcher,
+      url,
+      { ...init, headers: { ...(init.headers ?? {}), Authorization: `Bearer ${token}` } },
+      timeoutMs,
+    ).catch(() => null);
+  let res = await send(first.token);
+  if (!res) return { ok: false, status: 502, error: 'Could not reach Google Photos' };
+  if (res.status === 401) {
+    await res.body?.cancel().catch(() => undefined);
+    const refreshed = await getValidAccessToken(db, fetcher, clientId, clientSecret, userId, now, first.token);
+    if (!refreshed.ok) return refreshed;
+    res = await send(refreshed.token);
+    if (!res) return { ok: false, status: 502, error: 'Could not reach Google Photos' };
+  }
+  return { ok: true, res };
 }
 
 /** Public Google Photos OAuth callback route (mounted before session auth). */
@@ -269,9 +314,19 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
   });
 
   app.delete('/integrations/google-photos', async (c) => {
-    await c.env.DB.prepare(`DELETE FROM user_integrations WHERE user_id = ? AND provider = ?`)
+    const row = await c.env.DB.prepare(
+      `DELETE FROM user_integrations WHERE user_id = ? AND provider = ? RETURNING refresh_token`,
+    )
       .bind(c.get('user').id, PROVIDER)
-      .run();
+      .first<{ refresh_token: string | null }>();
+    if (row?.refresh_token) {
+      const revokeRes = await fetchWithTimeout(
+        fetcher,
+        `https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(row.refresh_token)}`,
+        { method: 'POST' },
+      ).catch(() => null);
+      await revokeRes?.body?.cancel().catch(() => undefined);
+    }
     return c.json({ ok: true as const });
   });
 
@@ -279,15 +334,18 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
     const clientId = c.env.GOOGLE_CLIENT_ID;
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Photos is not configured on this server' }, 501);
-    const token = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
-    if (!token) return c.json({ error: 'Reconnect Google Photos to continue', code: 'gphotos_auth_expired' }, 409);
-
-    const res = await fetchWithTimeout(fetcher, `${PICKER_API}/sessions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: '{}',
-    }).catch(() => null);
-    if (!res) return c.json({ error: 'Could not reach Google Photos Picker' }, 502);
+    const fetched = await fetchPhotosWithRetry(
+      c.env.DB,
+      fetcher,
+      clientId,
+      clientSecret,
+      c.get('user').id,
+      now(),
+      `${PICKER_API}/sessions`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (!fetched.ok) return c.json({ error: fetched.error, ...(fetched.code ? { code: fetched.code } : {}) }, fetched.status);
+    const res = fetched.res;
     const data = (await res.json().catch(() => ({}))) as {
       id?: string;
       pickerUri?: string;
@@ -310,16 +368,23 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
     const clientId = c.env.GOOGLE_CLIENT_ID;
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Photos is not configured' }, 501);
-    const token = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
-    if (!token) return c.json({ error: 'Reconnect Google Photos to continue', code: 'gphotos_auth_expired' }, 409);
+    const userId = c.get('user').id;
 
     let pageToken = (c.req.query('pageToken') ?? '').trim() || undefined;
     if (!pageToken) {
-      const sRes = await fetchWithTimeout(fetcher, `${PICKER_API}/sessions/${encodeURIComponent(sessionId)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => null);
-      if (!sRes) return c.json({ error: 'Could not check Google Photos picker session' }, 502);
+      const sFetched = await fetchPhotosWithRetry(
+        c.env.DB,
+        fetcher,
+        clientId,
+        clientSecret,
+        userId,
+        now(),
+        `${PICKER_API}/sessions/${encodeURIComponent(sessionId)}`,
+      );
+      if (!sFetched.ok) return c.json({ error: sFetched.error, ...(sFetched.code ? { code: sFetched.code } : {}) }, sFetched.status);
+      const sRes = sFetched.res;
       if (!sRes.ok) {
+        await sRes.body?.cancel().catch(() => undefined);
         return c.json(
           { error: sRes.status === 404 ? 'Picker session expired or not found' : 'Could not check Google Photos picker session' },
           mapGoogleStatus(sRes.status),
@@ -332,11 +397,19 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
     const items: GooglePickedItem[] = [];
     for (let page = 0; page < MAX_LIST_PAGES_PER_POLL; page++) {
       const qs = new URLSearchParams({ sessionId, pageSize: '100', ...(pageToken ? { pageToken } : {}) });
-      const listRes = await fetchWithTimeout(fetcher, `${PICKER_API}/mediaItems?${qs}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => null);
-      if (!listRes) return c.json({ error: 'Could not list selected Google Photos items' }, 502);
+      const listFetched = await fetchPhotosWithRetry(
+        c.env.DB,
+        fetcher,
+        clientId,
+        clientSecret,
+        userId,
+        now(),
+        `${PICKER_API}/mediaItems?${qs}`,
+      );
+      if (!listFetched.ok) return c.json({ error: listFetched.error, ...(listFetched.code ? { code: listFetched.code } : {}) }, listFetched.status);
+      const listRes = listFetched.res;
       if (!listRes.ok) {
+        await listRes.body?.cancel().catch(() => undefined);
         return c.json({ error: 'Could not list selected Google Photos items' }, mapGoogleStatus(listRes.status));
       }
       const body = (await listRes.json().catch(() => ({}))) as {
@@ -381,12 +454,13 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
     const clientId = c.env.GOOGLE_CLIENT_ID;
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ ok: true as const });
-    const token = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
-    if (token) {
-      await fetchWithTimeout(fetcher, `${PICKER_API}/sessions/${encodeURIComponent(sessionId)}`, {
+    const tok = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
+    if (tok.ok) {
+      const delRes = await fetchWithTimeout(fetcher, `${PICKER_API}/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => undefined);
+        headers: { Authorization: `Bearer ${tok.token}` },
+      }).catch(() => null);
+      await delRes?.body?.cancel().catch(() => undefined);
     }
     return c.json({ ok: true as const });
   });
@@ -401,21 +475,29 @@ export function googlePhotosSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFetc
     const clientId = c.env.GOOGLE_CLIENT_ID;
     const clientSecret = c.env.GOOGLE_CLIENT_SECRET;
     if (!clientId || !clientSecret) return c.json({ error: 'Google Photos is not configured' }, 501);
-    const token = await getValidAccessToken(c.env.DB, fetcher, clientId, clientSecret, c.get('user').id, now());
-    if (!token) return c.json({ error: 'Reconnect Google Photos to continue', code: 'gphotos_auth_expired' }, 409);
+    const userId = c.get('user').id;
 
     let target = initialTarget;
     let res: Response | null = null;
     for (let hop = 0; hop < 4; hop++) {
-      const r = await fetchWithTimeout(
-        fetcher,
-        target,
-        {
-          headers: hop === 0 ? { Authorization: `Bearer ${token}` } : undefined,
-          redirect: 'manual',
-        },
-        60_000,
-      ).catch(() => null);
+      let r: Response | null;
+      if (hop === 0) {
+        const fetched = await fetchPhotosWithRetry(
+          c.env.DB,
+          fetcher,
+          clientId,
+          clientSecret,
+          userId,
+          now(),
+          target,
+          { redirect: 'manual' },
+          60_000,
+        );
+        if (!fetched.ok) return c.json({ error: fetched.error, ...(fetched.code ? { code: fetched.code } : {}) }, fetched.status);
+        r = fetched.res;
+      } else {
+        r = await fetchWithTimeout(fetcher, target, { redirect: 'manual' }, 60_000).catch(() => null);
+      }
       if (!r) break;
       if (r.status >= 300 && r.status < 400) {
         const loc = r.headers.get('location');

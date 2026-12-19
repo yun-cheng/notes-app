@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
   FEED_RETENTION_OPTIONS,
   isVaultAdmin,
@@ -101,6 +101,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
   // OPML import state
   const opmlInputRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<Partial<Record<'rss' | 'ptt' | 'advanced', HTMLButtonElement | null>>>({});
   const mountedRef = useRef(true);
   const vaultIdRef = useRef(vault.id);
   const loadSeqRef = useRef(0);
@@ -122,11 +123,28 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const savedAuthors = (currentFeedSettings?.mutedAuthors ?? []).join(', ');
   const savedRetention = currentFeedSettings?.retentionDays ?? 0;
   const savedCalmMode = !!currentFeedSettings?.calmMode;
+  const savedDefaultMode = currentFeedSettings?.defaultMode;
   const [retentionDays, setRetentionDays] = useState(savedRetention);
   const [calmMode, setCalmMode] = useState(savedCalmMode);
   const [mutedKeywordsText, setMutedKeywordsText] = useState(savedKeywords);
   const [mutedAuthorsText, setMutedAuthorsText] = useState(savedAuthors);
   const latestFeedPrefsRef = useRef<SpaceFeedSettings>(currentFeedSettings ?? {});
+
+  useEffect(() => {
+    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, defaultMode: savedDefaultMode };
+  }, [vault.id, savedDefaultMode]);
+
+  useEffect(() => {
+    if (!confirming) return;
+    const onKeyDown = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+      if (document.querySelector('[role="dialog"], .dialog-backdrop')) return;
+      ev.preventDefault();
+      setConfirming(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirming]);
 
   useEffect(() => {
     setRetentionDays(savedRetention);
@@ -224,6 +242,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const updateFeedPrefs = (patch: Partial<SpaceFeedSettings>, message: string) => {
     const nextFeed: SpaceFeedSettings = {
       ...latestFeedPrefsRef.current,
+      ...(vault.chat?.feed?.defaultMode ? { defaultMode: vault.chat.feed.defaultMode } : {}),
       ...patch,
       enabled: true,
     };
@@ -412,7 +431,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       toast('OPML file is too large (max 2 MB)');
       return;
     }
-    const text = await file.text();
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      if (mountedRef.current) toast('Could not read OPML file.');
+      return;
+    }
     if (!mountedRef.current) return;
     const existingUrls = new Set(feeds.map((f) => f.url).filter(Boolean));
     const parsed = parseOpml(text).filter((item) => !existingUrls.has(item.url));
@@ -647,34 +672,50 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       {adding && (
         <div className="feed-cfg__add">
           <div className="feed-cfg__bar">
-            <div className="feed-cfg__tabs" role="tablist" aria-label="Feed source type">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'rss'}
-                className={`feed-cfg__tab${mode === 'rss' ? ' is-active' : ''}`}
-                onClick={() => switchMode('rss')}
-              >
-                RSS / Web
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'ptt'}
-                className={`feed-cfg__tab${mode === 'ptt' ? ' is-active' : ''}`}
-                onClick={() => switchMode('ptt')}
-              >
-                PTT Board
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'advanced'}
-                className={`feed-cfg__tab${mode === 'advanced' ? ' is-active' : ''}`}
-                onClick={() => switchMode('advanced')}
-              >
-                Advanced / Import
-              </button>
+            <div
+              className="feed-cfg__tabs"
+              role="tablist"
+              aria-label="Feed source type"
+              onKeyDown={(ev: KeyboardEvent<HTMLDivElement>) => {
+                const order = ['rss', 'ptt', 'advanced'] as const;
+                const idx = order.indexOf(mode);
+                let nextIdx = -1;
+                if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
+                else if (ev.key === 'ArrowLeft') nextIdx = (idx - 1 + order.length) % order.length;
+                else if (ev.key === 'Home') nextIdx = 0;
+                else if (ev.key === 'End') nextIdx = order.length - 1;
+                if (nextIdx >= 0) {
+                  ev.preventDefault();
+                  const next = order[nextIdx];
+                  switchMode(next);
+                  tabRefs.current[next]?.focus();
+                }
+              }}
+            >
+              {(
+                [
+                  ['rss', 'RSS / Web'],
+                  ['ptt', 'PTT Board'],
+                  ['advanced', 'Advanced / Import'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  ref={(el) => {
+                    tabRefs.current[id] = el;
+                  }}
+                  id={`feed-cfg-tab-${id}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={mode === id}
+                  aria-controls="feed-cfg-add-panel"
+                  tabIndex={mode === id ? 0 : -1}
+                  className={`feed-cfg__tab${mode === id ? ' is-active' : ''}`}
+                  onClick={() => switchMode(id)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
             <button
               type="button"
@@ -685,6 +726,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               Cancel
             </button>
           </div>
+
+          <div id="feed-cfg-add-panel" role="tabpanel" aria-labelledby={`feed-cfg-tab-${mode}`}>
 
           {mode === 'rss' && (
             <p className="prose-note">Paste a website, blog, or RSS / Atom / JSON feed link. Feeds are auto-discovered from regular site links.</p>
@@ -901,8 +944,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 {submitting ? 'Adding…' : mode === 'advanced' ? 'Create bridge' : 'Add & sync'}
               </button>
             </div>
-            {error && <p className="feed-cfg__error">{error}</p>}
+            {error && (
+              <p className="feed-cfg__error" role="alert">
+                {error}
+              </p>
+            )}
           </form>
+          </div>
         </div>
       )}
 
@@ -1008,7 +1056,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         <p className="prose-note">Loading feeds…</p>
       ) : loadError ? (
         <div className="feed-cfg__load-error">
-          <span className="feed-cfg__error">{loadError}</span>
+          <span className="feed-cfg__error" role="alert">
+            {loadError}
+          </span>
           <button type="button" className="btn" onClick={() => void loadFeeds()}>
             Retry
           </button>

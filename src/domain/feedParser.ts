@@ -94,8 +94,25 @@ function isPublicHost(url: URL): boolean {
   if (!host.includes('.') && !host.includes(':')) return false;
   if (host === 'localhost' || /\.(localhost|local|internal|lan|home|arpa)$/.test(host)) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
-  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|ff|::ffff:|64:ff9b:|100:|2001:db8:|2001:0?0?0?0?:|2002:)/.test(host);
+  if (host.includes(':')) return !/^(::|::1|0:|fc|fd|fe[89abcdef]|ff|::ffff:|64:ff9b:|100:|2001:db8:|2001:0?0?0?0?:|2002:)/.test(host);
   return true;
+}
+
+/**
+ * Defense-in-depth UI helper for rendering external links: requires `http:` or `https:`, a non-empty hostname,
+ * and no embedded credentials (`user:pass@host`) to prevent phishing or `javascript:`/`data:` injection.
+ */
+export function safeHttpHref(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_URL_CHARS) return null;
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
 }
 
 const IMAGE_EXT_RE = /\.(?:jpe?g|png|webp|gif|avif|heic|heif)(?:$|[?#])/i;
@@ -267,6 +284,18 @@ function fallbackExternalId(parts: (string | undefined)[]): string {
   return `h:${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+/**
+ * Normalizes a feed item's externalId to ≤ 240 chars without prefix-truncation collisions (e.g. Google News RSS
+ * URLs > 260 chars whose unique token sits near the end): preserves short IDs verbatim and appends a 64-bit hash
+ * suffix for long IDs.
+ */
+export function normalizeExternalId(raw: string | undefined): string {
+  const cleaned = decodeEntities(unwrapCdata(raw ?? '').replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= 240) return cleaned;
+  return `${cleaned.slice(0, 220)}#${fallbackExternalId([cleaned])}`;
+}
+
 function dedupeImages(candidates: (string | undefined)[], baseUrl?: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -358,7 +387,7 @@ function parseJsonFeed(text: string, feedUrl: string, now: number): ParsedFeed |
 
     const rawId = typeof it.id === 'string' || typeof it.id === 'number' ? String(it.id).trim() : '';
     const rawDate = typeof it.date_published === 'string' ? it.date_published : typeof it.date_modified === 'string' ? it.date_modified : undefined;
-    const externalId = (rawId || url || fallbackExternalId([title, markdown, author, rawDate, ...images])).slice(0, 240);
+    const externalId = normalizeExternalId(rawId) || normalizeExternalId(url) || fallbackExternalId([title, markdown, author, rawDate, ...images]);
     const publishedAt = parseTimestamp(it.date_published ?? it.date_modified, now);
 
     if (!externalId || (!title && !markdown && !images.length && !url)) continue;
@@ -448,10 +477,10 @@ function parseAtomFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
 
     const authorBlock = readTag(block, ['author']) ?? '';
     const author = cleanTitle(readTag(authorBlock, ['name']) ?? readTag(block, ['dc:creator'])) || undefined;
-    const id = cleanTitle(readTag(block, ['id']));
+    const id = normalizeExternalId(readTag(block, ['id']));
     const rawDate = readTag(block, ['published', 'updated', 'dc:date']);
     const publishedAt = parseTimestamp(rawDate, now);
-    const externalId = (id || url || fallbackExternalId([title, markdown, author, rawDate, ...images])).slice(0, 240);
+    const externalId = id || normalizeExternalId(url) || fallbackExternalId([title, markdown, author, rawDate, ...images]);
 
     if (!externalId || (!title && !markdown && !images.length && !url)) continue;
     items.push({ externalId, title, markdown, url, author, publishedAt, images });
@@ -495,10 +524,10 @@ function parseRssFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
     const markdown = feedHtmlToMarkdown(decodedBody, url ?? homeUrl ?? feedUrl);
 
     const author = cleanTitle(readTag(block, ['dc:creator', 'author', 'itunes:author'])) || undefined;
-    const guid = cleanTitle(readTag(block, ['guid']));
+    const guid = normalizeExternalId(readTag(block, ['guid']));
     const rawDate = readTag(block, ['pubDate', 'dc:date', 'published', 'updated']);
     const publishedAt = parseTimestamp(rawDate, now);
-    const externalId = (guid || url || fallbackExternalId([title, markdown, author, rawDate, ...images])).slice(0, 240);
+    const externalId = guid || normalizeExternalId(url) || fallbackExternalId([title, markdown, author, rawDate, ...images]);
 
     if (!externalId || (!title && !markdown && !images.length && !url)) continue;
     items.push({ externalId, title, markdown, url, author, publishedAt, images });
@@ -534,6 +563,11 @@ export function parseFeedDocument(text: string, feedUrl: string, now = Date.now(
   if (!trimmed) return null;
   if (trimmed.startsWith('{')) {
     return enrichDcardItems(parseJsonFeed(trimmed, feedUrl, now));
+  }
+  // Never misclassify an HTML webpage (whose inline scripts/comments mention `<item>` or `<feed>`) as RSS/Atom —
+  // returning null allows Feedly-style `<link rel="alternate">` auto-discovery to run.
+  if (/^(?:<!doctype\s+html\b|<html(?:\s|>))/i.test(trimmed)) {
+    return null;
   }
   if (/<feed(?:\s|>)/i.test(trimmed) && !/<rss(?:\s|>)/i.test(trimmed)) {
     return enrichDcardItems(parseAtomFeed(trimmed, feedUrl, now));

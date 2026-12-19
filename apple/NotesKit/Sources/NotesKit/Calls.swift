@@ -903,6 +903,7 @@ public actor CallEventStream<State: Decodable & Sendable> {
     private let isEnded: @Sendable (State) -> Bool
     private let onState: @Sendable (State) async -> Void
     private let onSignal: @Sendable (CallSignalEvent) async -> Void
+    private let onFatalClose: (@Sendable (Int) async -> Void)?
     private let session: URLSession
 
     private var task: Task<Void, Never>?
@@ -914,12 +915,14 @@ public actor CallEventStream<State: Decodable & Sendable> {
         isEnded: @escaping @Sendable (State) -> Bool,
         onState: @escaping @Sendable (State) async -> Void,
         onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
+        onFatalClose: (@Sendable (Int) async -> Void)? = nil,
         session: URLSession = .shared
     ) {
         self.buildRequest = buildRequest
         self.isEnded = isEnded
         self.onState = onState
         self.onSignal = onSignal
+        self.onFatalClose = onFatalClose
         self.session = session
     }
 
@@ -954,8 +957,9 @@ public actor CallEventStream<State: Decodable & Sendable> {
             do {
                 let (bytes, response) = try await session.bytes(for: req)
                 if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                    if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 {
+                    if http.statusCode == 401 || http.statusCode == 403 || http.statusCode == 404 || http.statusCode == 410 {
                         stopped = true
+                        await onFatalClose?(http.statusCode)
                         break
                     }
                     throw APIError.status(http.statusCode)
@@ -1033,6 +1037,7 @@ extension CallEventStream where State == CallSession {
         peerId: String,
         onState: @escaping @Sendable (CallSession) async -> Void,
         onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
+        onFatalClose: (@Sendable (Int) async -> Void)? = nil,
         session: URLSession = .shared
     ) -> CallEventStream<CallSession> {
         let base = site.absoluteString.trimmingCharacters(in: ["/"])
@@ -1050,6 +1055,7 @@ extension CallEventStream where State == CallSession {
             isEnded: { $0.state == .ended },
             onState: onState,
             onSignal: onSignal,
+            onFatalClose: onFatalClose,
             session: session
         )
     }
@@ -1062,6 +1068,7 @@ extension CallEventStream where State == PublicCallSession {
         peerId: String,
         onState: @escaping @Sendable (PublicCallSession) async -> Void,
         onSignal: @escaping @Sendable (CallSignalEvent) async -> Void,
+        onFatalClose: (@Sendable (Int) async -> Void)? = nil,
         session: URLSession = .shared
     ) -> CallEventStream<PublicCallSession> {
         let base = site.absoluteString.trimmingCharacters(in: ["/"])
@@ -1078,6 +1085,7 @@ extension CallEventStream where State == PublicCallSession {
             isEnded: { $0.state == .ended },
             onState: onState,
             onSignal: onSignal,
+            onFatalClose: onFatalClose,
             session: session
         )
     }

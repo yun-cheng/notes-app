@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { chromium, expect, test, type Page } from '@playwright/test';
 import { latestSeq, signInDemo, watchPageErrors } from './helpers';
+import { assertLayoutInvariants } from './layoutInvariants';
 
 async function endActiveCallsInVault(page: Page, vaultId: string) {
   await page
@@ -534,7 +535,10 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
   const blockedPage = await blockedCtx.newPage();
   const hostGuard = watchPageErrors(hostPage);
   const guestGuard = watchPageErrors(guestPage);
-  const blockedGuard = watchPageErrors(blockedPage);
+  const blockedGuard = watchPageErrors(blockedPage, {
+    allowHttp: (url, status) => status === 404 && url.includes('/api/public/calls/'),
+    allowConsole: (text) => text.includes('status of 404 (Not Found)'),
+  });
 
   let since = 0;
   let personalVaultId = '';
@@ -557,6 +561,7 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
     await expect(hostPage.locator('[aria-label="Preview mic and camera"]')).toBeVisible({ timeout: 15_000 });
     await hostPage.locator('[aria-label="Preview mic and camera"]').click();
     await expect(hostPage.locator('.call-greenroom-modal')).toBeVisible();
+    await assertLayoutInvariants(hostPage, 'call green room desktop light');
     await hostPage.getByLabel(/Guest waiting room/i).check();
     await hostPage.locator('.call-greenroom-modal .guest-call__join').click();
 
@@ -583,6 +588,13 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
     await expect(guestPage.locator('.call-overlay')).toBeVisible({ timeout: 15_000 });
     await expect(hostPage.locator('.call-overlay')).toContainText('2 in call', { timeout: 15_000 });
 
+    // Verify layout invariants in dark mode and narrow mobile viewport while in call.
+    await hostPage.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(hostPage, 'active call desktop dark', { expectDark: true });
+    await hostPage.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(hostPage, 'active call mobile dark', { expectDark: true });
+    await hostPage.setViewportSize({ width: 1280, height: 720 });
+
     // 4. Host opens Host Controls popover -> Mutes everyone -> Guest receives control mute notice.
     await hostPage.locator('[aria-label="Host controls"]').click();
     await expect(hostPage.locator('.call-popover--host')).toBeVisible();
@@ -598,7 +610,22 @@ test('pre-call Green Room lobby, guest waiting room knock/admit, host mute-all, 
     await expect(blockedPage.locator('.guest-call__err')).toContainText('locked by the host', { timeout: 10_000 });
     await expect(blockedPage.locator('.guest-call__join')).toBeDisabled();
 
-    // Clean end
+    // 6. Host revokes the invite link -> already-joined guest stays live in the call, while a new visit gets 404/unavailable.
+    // Note: checking "Lock room" keeps the Host Controls popover open; only open it if it isn't already visible.
+    if (!(await hostPage.locator('.call-popover--host').isVisible())) {
+      await hostPage.locator('[aria-label="Host controls"]').click();
+    }
+    await hostPage.locator('.call-popover--host').getByRole('button', { name: 'Revoke invite link' }).click();
+    await expect(hostPage.locator('.call-overlay')).toContainText('2 in call');
+    await expect(guestPage.locator('.call-overlay')).toBeVisible();
+    await blockedPage.goto(inviteUrl);
+    await expect(blockedPage.locator('.guest-call__title')).toContainText(/expired|ended|unavailable|not found/i, { timeout: 10_000 });
+    // Already-joined guest still receives live host mute after link revocation!
+    await hostPage.locator('[aria-label="Host controls"]').click();
+    await hostPage.locator('.call-popover--host').getByRole('button', { name: 'Mute everyone' }).click();
+    await expect(guestPage.locator('.call-overlay')).toBeVisible();
+
+    // Clean end -> guest receives 'ended' cleanly even after invite link was revoked!
     await hostPage.locator('[aria-label="End call"]').click();
     await expect(hostPage.locator('.call-overlay')).toBeHidden({ timeout: 10_000 });
     await expect(guestPage.locator('.guest-call__title')).toHaveText('Call ended', { timeout: 10_000 });

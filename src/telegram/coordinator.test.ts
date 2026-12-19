@@ -109,4 +109,96 @@ describe('Telegram multi-device coordinator', () => {
     expect(res.next['222']).toBeUndefined();
     expect(res.pushToServer.map((p) => p.chatId)).toEqual(['333']);
   });
+
+  it('skips adopting sealed encrypted vaults, preserves scroll oldest/complete=false, and respects local updatedAt', () => {
+    const vaults: Vault[] = [
+      {
+        id: 'v-enc',
+        name: 'Secret',
+        owner_id: 'u1',
+        lock: 'pin',
+        pin: null,
+        encryption: { version: 1 } as Vault['encryption'],
+        hidden: false,
+        ai_access: 'off',
+        created_at: 1000,
+        chat: { telegram: { chat: '555', me: 'user1', personal: true } },
+      },
+      {
+        id: 'v-scroll',
+        name: 'BigGroup',
+        owner_id: 'u1',
+        lock: 'none',
+        pin: null,
+        hidden: false,
+        ai_access: 'off',
+        created_at: 1000,
+        chat: { telegram: { chat: '666', me: 'user1', personal: false } },
+      },
+      {
+        id: 'v-relinked',
+        name: 'Relinked',
+        owner_id: 'u1',
+        lock: 'none',
+        pin: null,
+        hidden: false,
+        ai_access: 'off',
+        created_at: 1000,
+        chat: { telegram: { chat: '777', me: 'user1', personal: true } },
+      },
+    ];
+    const cards = new Map<string, Card>([
+      [
+        'c-old',
+        {
+          id: 'c-old',
+          type: 'note',
+          vaultId: 'v-scroll',
+          title: '',
+          content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          tags: [],
+          createdAt: 1000,
+          updatedAt: 1000,
+          deleted: false,
+          seq: 1,
+          telegram: { chat: '666', id: 200 },
+        },
+      ],
+      [
+        'c-new',
+        {
+          id: 'c-new',
+          type: 'note',
+          vaultId: 'v-scroll',
+          title: '',
+          content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          tags: [],
+          createdAt: 2000,
+          updatedAt: 2000,
+          deleted: false,
+          seq: 2,
+          telegram: { chat: '666', id: 250 },
+        },
+      ],
+    ]);
+
+    const res = reconcileSyncedLinks(
+      {
+        '777': { peer: 777, name: 'Relinked', vault: 'v-relinked', last: 10, since: 1000, mode: 'scroll', updatedAt: 5000 },
+      },
+      [
+        { chatId: '555', peerId: 555, vaultId: 'v-enc', name: 'Secret', mode: 'all', since: 2000, deleted: false, updatedAt: 2000 },
+        { chatId: '666', peerId: 666, vaultId: 'v-scroll', name: 'BigGroup', mode: 'scroll', since: 2000, deleted: false, updatedAt: 2000 },
+        // Stale remote tombstone older than local updatedAt must NOT unlink locally.
+        { chatId: '777', peerId: 777, vaultId: 'v-relinked', name: 'Relinked', mode: 'all', since: 1000, deleted: true, updatedAt: 4000 },
+      ],
+      vaults,
+      cards,
+      { isVaultSealed: (vid) => vid === 'v-enc' },
+    );
+
+    expect(res.next['555']).toBeUndefined();
+    expect(res.next['666']).toMatchObject({ last: 250, oldest: 200, complete: false, mode: 'scroll' });
+    expect(res.next['777']).toBeDefined();
+  });
 });

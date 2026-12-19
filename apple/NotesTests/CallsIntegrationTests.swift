@@ -68,4 +68,34 @@ final class CallsIntegrationTests: XCTestCase {
         XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: true, inThisRoom: false))
         XCTAssertTrue(CallController.canShowVoiceRoom(isShared: false, meetingsEnabled: false, hasActiveRoom: false, inThisRoom: true))
     }
+
+    func testLockedVaultBlocksCallStartAndGreenRoom() async throws {
+        let account = server.snapshot().account
+        let lockedVault = FakeNotesHttpServer.makeVault(
+            id: "v-call-locked-\(account.id)",
+            name: "Private Vault",
+            ownerId: account.id,
+            lock: .pin,
+            pin: VaultPin.hash("1111"),
+            hidden: false,
+            members: 2
+        )
+        server.withState { $0.vaults.append(lockedVault) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            self.model.vault(lockedVault.id) != nil
+        }
+        let vault = try XCTUnwrap(model.vault(lockedVault.id))
+        XCTAssertTrue(model.lockedVaults.contains(vault.id))
+
+        model.calls.setAppActive(true, model: model)
+        model.calls.openGreenRoom(.start(vault: vault, kind: .voice))
+        XCTAssertNil(model.calls.greenRoom)
+
+        await model.calls.startCall(in: vault, kind: .voice, model: model)
+        XCTAssertNil(model.calls.currentCall)
+
+        await model.calls.startVoiceRoom(in: vault, model: model)
+        XCTAssertNil(model.calls.currentCall)
+    }
 }

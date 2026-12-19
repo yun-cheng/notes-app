@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import { splitLinks } from '../domain/content';
+import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   cleanPttCommentTime,
@@ -21,6 +22,7 @@ import {
 import type { FeedAiUsage } from '../sync/protocol';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
+import { useViewOnly } from './viewOnly';
 
 export function isPttArticleCard(card: NoteCard | TodoCard): boolean {
   return !!card.feed?.url && parsePttArticleUrl(card.feed.url) !== null;
@@ -48,16 +50,6 @@ export function PttPushBadge({ label, score }: { label?: string; score?: number 
   );
 }
 
-function safeCommentHref(raw: string): string | null {
-  try {
-    const u = new URL(raw);
-    if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname || u.username || u.password) return null;
-    return u.href;
-  } catch {
-    return null;
-  }
-}
-
 function CommentBodyText({ text, showImages }: { text: string; showImages: boolean }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const media = useMemo(() => extractPttCommentMedia(text), [text]);
@@ -71,7 +63,7 @@ function CommentBodyText({ text, showImages }: { text: string; showImages: boole
         {parts.length === 1 && !parts[0].href
           ? text
           : parts.map((part, i) => {
-              const href = part.href ? safeCommentHref(part.href) : null;
+              const href = part.href ? safeHttpHref(part.href) : null;
               return href ? (
                 <a
                   key={i}
@@ -258,6 +250,7 @@ export function PttComments({
   scrollIntoView?: boolean;
 }) {
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
+  const viewOnly = useViewOnly();
   const sectionRef = useRef<HTMLElement | null>(null);
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [data, setData] = useState<PttCommentsResponse | null>(null);
@@ -406,11 +399,11 @@ export function PttComments({
 
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
-  const cloudAiAllowed = aiAvailable && !vault?.encryption && (!vault || vaultAllowsCloudTranslate(vault));
-  const canSummarize = !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
+  const cloudAiAllowed = !viewOnly && aiAvailable && !vault?.encryption && (!vault || vaultAllowsCloudTranslate(vault));
+  const canSummarize = cloudAiAllowed && !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
 
   const handleSummarize = async () => {
-    if (summarizingRef.current || !canSummarize) return;
+    if (viewOnly || !cloudAiAllowed || summarizingRef.current || !canSummarize) return;
     summarizingRef.current = true;
     const seq = ++summarySeqRef.current;
     setSummarizing(true);
@@ -439,6 +432,7 @@ export function PttComments({
           <strong className="ptt-comments__title">PTT 推文</strong>
           <button
             type="button"
+            aria-expanded={false}
             className="btn btn--quiet ptt-comments__btn"
             onClick={() => {
               setCollapsed(false);
@@ -528,7 +522,7 @@ export function PttComments({
         </div>
       )}
 
-      {loading ? (
+      {loading || (!data && refreshing) ? (
         <p className="prose-note ptt-comments__empty">載入推文中…</p>
       ) : error ? (
         <div className="ptt-comments__error-row">
@@ -628,6 +622,7 @@ export function PttComments({
                     <span className={`ptt-comment__tag ptt-comment__tag--${tagClass}`}>{c.tag}</span>
                     <button
                       type="button"
+                      aria-pressed={isFocusedUser}
                       className={`ptt-comment__user ptt-comment__user-btn${isFocusedUser ? ' is-active' : ''}`}
                       title={`只看 ${c.userId} 的推文`}
                       onClick={() => setFocusUser((cur) => (cur?.toLowerCase() === c.userId.toLowerCase() ? null : c.userId))}

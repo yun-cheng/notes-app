@@ -81,5 +81,16 @@ describe('server Telegram multi-device coordinator', () => {
     const afterDel = (await (await t.call('/api/telegram/links', {}, ann.cookie)).json()) as { links: SyncedTelegramLink[] };
     expect(afterDel.links).toHaveLength(1);
     expect(afterDel.links[0]).toMatchObject({ chatId: '123456', deleted: true });
+
+    // peerId === 0 is rejected cleanly.
+    const zeroPeer = await t.call(
+      '/api/telegram/links/999',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ peerId: 0, vaultId: 'v-chat-1', name: 'Zero', mode: 'all', since: 1_700_000_000_000 }),
+      },
+      ann.cookie,
+    );
+    expect(zeroPeer.status).toBe(400);
   });
 });

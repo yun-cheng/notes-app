@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
@@ -10,7 +10,7 @@ import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
 import { FEED_PLATFORMS, feedPlatformLabel } from '../../domain/feedParser';
 import type { FeedPlatform, NoteCard, TodoCard, Vault } from '../../domain/types';
-import { useCards, useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
+import { useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
 import { useFeature } from '../../state/features';
 import { plainText } from '../../domain/content';
@@ -18,7 +18,6 @@ import { cardPayloadTitle, scheduledToCard, whenRangeForScheduled } from '../../
 import { parsePayload } from '../../domain/payload';
 import { useEntryRemindersState } from '../../state/entryReminders';
 import { stopLiveLocationTracking, useActiveLiveShares } from '../../state/chatWave';
-import { RoomInfoPopover } from '../RoomInfoPopover';
 import { useViewOnly } from '../viewOnly';
 import { ScrollJump } from '../ScrollJump';
 import { ACTIVE_DOCK, PAGE_HEAD, ScrollRail } from '../ScrollRail';
@@ -40,7 +39,7 @@ import { MOD } from '../Shortcuts';
 import { usePageSearch } from '../PageSearch';
 import { LockedVault } from '../LockedVault';
 import { cardPath, entryPath, journalPath, lastSpaceKey, rememberSpace, sheetState, spacePath } from '../paths';
-import { JournalBox, normalizeReplyQuote, type ReplyTarget } from '../JournalBox';
+import type { ReplyTarget } from '../JournalBox';
 import { BatchBar } from '../BatchBar';
 import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelectionState } from '../selection';
 import { entries } from '../entryActions';
@@ -85,6 +84,55 @@ function resolveJournalTitle({
 const AccountTab = lazy(() => import('./SettingsPage').then((m) => ({ default: m.AccountTab })));
 const SetOwnPin = lazy(() => import('./vaults').then((m) => ({ default: m.SetOwnPin })));
 const ScheduledStreamGroup = lazy(() => import('../ScheduledDrawer').then((m) => ({ default: m.ScheduledStreamGroup })));
+const JournalBox = lazy(() => import('../JournalBox').then((m) => ({ default: m.JournalBox })));
+const RoomInfoPopover = lazy(() => import('../RoomInfoPopover').then((m) => ({ default: m.RoomInfoPopover })));
+
+function normalizeReplyQuote(quote?: string): string | undefined {
+  const clean = quote?.replace(/\s+/g, ' ').trim();
+  return clean ? clean.slice(0, 240) : undefined;
+}
+
+/** Keeps the previous object reference across 4s presence polls when payload fields are unchanged. */
+function useStablePresence<T>(value: T | null): T | null {
+  const ref = useRef<{ json: string; value: T } | null>(null);
+  if (!value) {
+    ref.current = null;
+    return null;
+  }
+  const json = JSON.stringify(value);
+  if (ref.current && ref.current.json === json) return ref.current.value;
+  ref.current = { json, value };
+  return value;
+}
+
+/** Self-contained 15s live-location countdown banner so ticks never re-render `JournalStream`. */
+function LiveLocationBanner({ vaultId }: { vaultId: string }) {
+  const activeLiveShares = useActiveLiveShares();
+  const activeVaultLiveShare = activeLiveShares.find((s) => s.vaultId === vaultId);
+  const [liveClock, setLiveClock] = useState(() => Date.now());
+  useEffect(() => {
+    if (!activeVaultLiveShare) return;
+    setLiveClock(Date.now());
+    const id = window.setInterval(() => setLiveClock(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, [activeVaultLiveShare?.cardId]);
+  if (!activeVaultLiveShare) return null;
+  return (
+    <div className="live-loc-banner" role="status">
+      <span className="live-loc-banner__dot" aria-hidden="true" />
+      <span className="live-loc-banner__text">
+        Sharing live location · {formatCountdown(activeVaultLiveShare.expiresAt - liveClock)} left
+      </span>
+      <button
+        type="button"
+        className="btn btn--quiet live-loc-banner__stop"
+        onClick={() => stopLiveLocationTracking(activeVaultLiveShare.cardId)}
+      >
+        Stop
+      </button>
+    </div>
+  );
+}
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
@@ -131,16 +179,18 @@ export function JournalPage() {
 function SpaceOrSpaces() {
   const filter = useJournalFilter();
   const { pathname } = useLocation();
-  const { vaults, locked, accountId, index } = useCards();
+  const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
+  const vaults = useCardsSelect((v) => v.vaults);
+  const locked = useCardsSelect((v) => v.locked);
+  const entryCard = useCardsSelect((v) => (entryId ? v.index.byId.get(entryId) : undefined));
+  const { accountId } = useServices();
   const sync = useSyncStatus();
   const wide = useWide();
   const mixed = pathname.startsWith('/journal') && !filter.vaultId && !filter.tagId && !filter.status && !filter.template && !filter.reminder && !filter.feeds && !filter.when;
   if (!mixed) return <JournalStream />;
   const open = (id: string | null | undefined) => vaults.find((v) => v.id === id && !(v.hidden && locked.has(v.id)));
-  const entryId = pathname.startsWith('/journal/') ? decodeURIComponent(pathname.slice('/journal/'.length)) : null;
   if (entryId) {
-    const card = index.byId.get(entryId);
-    const space = (card && card.type !== 'tag' && open(card.vaultId)?.id) || quickNotesVault(vaults, accountId)?.id;
+    const space = (entryCard && entryCard.type !== 'tag' && open(entryCard.vaultId)?.id) || quickNotesVault(vaults, accountId)?.id;
     const background = { pathname: '/journal', search: `?${new URLSearchParams(space ? { vault: space } : {})}`, hash: '', state: null, key: 'space' };
     return <Navigate to={entryPath(entryId)} state={{ background }} replace />;
   }
@@ -223,8 +273,11 @@ function parseNewsroomModeParam(search: string): NewsroomMode | null {
 
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
-  const { index, vaults, locked, locks, accountId, sharedInto } = useCards();
-  const { keyring, engine } = useServices();
+  const index = useCardsSelect((v) => v.index);
+  const vaults = useCardsSelect((v) => v.vaults);
+  const locked = useCardsSelect((v) => v.locked);
+  const sharedInto = useCardsSelect((v) => v.sharedInto);
+  const { locks, accountId, keyring, engine } = useServices();
   const toast = useToast();
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const viewOnly = useViewOnly();
@@ -561,20 +614,11 @@ function JournalStream() {
   const isSharedOpen = !!openReadableVaultId && (vault!.members ?? 1) > 1;
   const isTelegramOpen = !!openReadableVaultId && !!vault?.chat?.telegram && !isSavedMessages(vault!);
   const spaceMembers = useSpaceMembers(openReadableVaultId, vault?.members, accountId, vault?.my_alias);
-  const spacePresence = useSpacePresence(openReadableVaultId, isSharedOpen);
+  const spacePresence = useStablePresence(useSpacePresence(openReadableVaultId, isSharedOpen));
   const [roomInfoAnchor, setRoomInfoAnchor] = useState<DOMRect | null>(null);
   const [notifyOpen, setNotifyOpen] = useState(false);
   const titleRef = useRef<HTMLSpanElement>(null);
-  const activeLiveShares = useActiveLiveShares();
-  const activeVaultLiveShare = openReadableVaultId ? activeLiveShares.find((s) => s.vaultId === openReadableVaultId) : undefined;
-  const [liveClock, setLiveClock] = useState(() => Date.now());
-  useEffect(() => {
-    if (!activeVaultLiveShare) return;
-    setLiveClock(Date.now());
-    const id = window.setInterval(() => setLiveClock(Date.now()), 15_000);
-    return () => window.clearInterval(id);
-  }, [activeVaultLiveShare?.cardId]);
-  const tgPresence = useTelegramChatPresence(accountId, isTelegramOpen ? openReadableVaultId : null);
+  const tgPresence = useStablePresence(useTelegramChatPresence(accountId, isTelegramOpen ? openReadableVaultId : null));
   useEffect(() => {
     if (isTelegramOpen && openReadableVaultId) refreshTelegramChatPresence(accountId, openReadableVaultId);
   }, [accountId, isTelegramOpen, openReadableVaultId]);
@@ -730,6 +774,18 @@ function JournalStream() {
       if (target && target.type !== 'tag' && !target.deleted) void navigate(cardPath(target), { state: sheetState(location, target) });
     },
     [navigate],
+  );
+  const composerFilter = useMemo(() => ({ ...filter, sort: effectiveSort }), [filterKey]);
+  const handleClearReply = useCallback(() => setReplyingTo(null), []);
+  const handleSent = useCallback(() => setUnreadDismissed(unreadSnap.current.visit), []);
+  const scheduledTail = useMemo(
+    () =>
+      scheduleView && visibleScheduled.length > 0 ? (
+        <Suspense fallback={null}>
+          <ScheduledStreamGroup items={visibleScheduled} chatRoom={chatRoom} showSpace={!filter.vaultId} />
+        </Suspense>
+      ) : undefined,
+    [scheduleView, visibleScheduled, chatRoom, filter.vaultId],
   );
   const hideComposer = !!filter.archived || !!filter.feeds || feedSpace;
   const chatActions = useMemo(
@@ -988,12 +1044,14 @@ function JournalStream() {
               )}
             </span>
             {roomInfoAnchor && vault && !vaultLocked && (
-              <RoomInfoPopover
-                vault={vault}
-                anchor={roomInfoAnchor}
-                presence={spacePresence}
-                onClose={() => setRoomInfoAnchor(null)}
-              />
+              <Suspense fallback={null}>
+                <RoomInfoPopover
+                  vault={vault}
+                  anchor={roomInfoAnchor}
+                  presence={spacePresence}
+                  onClose={() => setRoomInfoAnchor(null)}
+                />
+              </Suspense>
             )}
           </>
         }
@@ -1092,20 +1150,8 @@ function JournalStream() {
                 <div className="vault-topic">{vault.chat.description}</div>
               )}
               {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && <SpaceCallBanner vaultId={vault.id} />}
-              {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && activeVaultLiveShare && (
-                <div className="live-loc-banner" role="status">
-                  <span className="live-loc-banner__dot" aria-hidden="true" />
-                  <span className="live-loc-banner__text">
-                    Sharing live location · {formatCountdown(activeVaultLiveShare.expiresAt - liveClock)} left
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn--quiet live-loc-banner__stop"
-                    onClick={() => stopLiveLocationTracking(activeVaultLiveShare.cardId)}
-                  >
-                    Stop
-                  </button>
-                </div>
+              {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && openReadableVaultId && (
+                <LiveLocationBanner vaultId={openReadableVaultId} />
               )}
               {filter.feeds && (feedPlatformsPresent.length > 1 || !!filter.feedPlatform) && (
                 <div className="feed-platform-bar" role="group" aria-label="Filter by platform">
@@ -1211,13 +1257,7 @@ function JournalStream() {
               unreadDivider={activeUnreadDivider}
               telegramChat={vault?.chat?.telegram?.chat}
               telegramVault={vault?.chat?.telegram && !words && !isFiltered({ ...filter, vaultId: undefined }) ? vault.id : undefined}
-              tail={
-                scheduleView && visibleScheduled.length > 0 ? (
-                  <Suspense fallback={null}>
-                    <ScheduledStreamGroup items={visibleScheduled} chatRoom={chatRoom} showSpace={!filter.vaultId} />
-                  </Suspense>
-                ) : undefined
-              }
+              tail={scheduledTail}
               empty={
                 words
                   ? `Nothing here has “${words}” in it.`
@@ -1268,17 +1308,19 @@ function JournalStream() {
                 )}
                 {/* Hidden, not removed, while picking or viewing only, so a half-written entry survives. */}
                 <div style={{ display: selecting || viewOnly || (vault && !canPostWithRole(vault.role, vault.chat)) ? 'none' : 'contents' }}>
-                  <JournalBox
-                    key={`composer:${journalPath({ ...filter, sort: undefined })}`}
-                    filter={{ ...filter, sort: effectiveSort }}
-                    replyTo={replyingTo}
-                    onClearReply={() => setReplyingTo(null)}
-                    onSent={() => setUnreadDismissed(unreadSnap.current.visit)}
-                    members={spaceMembers}
-                    vaultAlias={vault?.my_alias}
-                    typingVaultId={isSharedOpen ? openReadableVaultId : null}
-                    telegramTypingVaultId={isTelegramOpen ? openReadableVaultId : null}
-                  />
+                  <Suspense fallback={<div className="composer" aria-busy="true" />}>
+                    <JournalBox
+                      key={`composer:${journalPath({ ...filter, sort: undefined })}`}
+                      filter={composerFilter}
+                      replyTo={replyingTo}
+                      onClearReply={handleClearReply}
+                      onSent={handleSent}
+                      members={spaceMembers}
+                      vaultAlias={vault?.my_alias}
+                      typingVaultId={isSharedOpen ? openReadableVaultId : null}
+                      telegramTypingVaultId={isTelegramOpen ? openReadableVaultId : null}
+                    />
+                  </Suspense>
                 </div>
               </div>
             )}
@@ -1313,7 +1355,7 @@ export function FloatDock({ open, children }: { open: boolean; children: ReactNo
  * Bubbles grouped by day. Written order opens at the newest, at the bottom, like a chat; other orders open at the top.
  * Left and come back to, it opens where it was (`scrollPlace`), kept by `place`, the view it shows.
  */
-export function Stream({
+export const Stream = memo(function Stream({
   items,
   empty,
   sort,
@@ -1343,7 +1385,8 @@ export function Stream({
 }) {
   const today = useToday();
   const chat = sort === 'written';
-  const { index, accountId } = useCards();
+  const index = useCardsSelect((v) => v.index);
+  const { accountId } = useServices();
   const place = `${accountId} ${view}`;
   const navigate = useNavigate();
   const location = useLocation();
@@ -1532,7 +1575,7 @@ export function Stream({
       {dates.dialog}
     </div>
   );
-}
+});
 
 /** How close in time entries are written to be grouped, as a chat app groups a run of messages. */
 const GROUP_WITHIN = 5 * 60_000;

@@ -32,65 +32,85 @@ class CallForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        ensureChannels(this)
+        if (intent?.action == ACTION_STOP || stopRequested) {
+            if (startedViaForeground && !running) {
+                // Satisfy Android's startForegroundService() contract briefly before stopping to prevent FGS watchdog crash.
+                val stub = buildOngoingNotification(this, "Ending call…", false, true, 0L, false)
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        startForeground(ONGOING_NOTIFICATION_ID, stub, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    } else {
+                        startForeground(ONGOING_NOTIFICATION_ID, stub)
+                    }
+                }
+            }
+            running = false
+            activeTypes = 0
+            startedViaForeground = false
             stopForegroundSafely()
-            stopSelf()
+            runCatching { NotificationManagerCompat.from(this).cancel(ONGOING_NOTIFICATION_ID) }
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
         val title = intent?.getStringExtra(EXTRA_TITLE)?.ifBlank { "Ongoing call" } ?: "Ongoing call"
         val isVideo = intent?.getBooleanExtra(EXTRA_VIDEO, false) ?: false
+        val useCameraFgs = intent?.getBooleanExtra(EXTRA_CAMERA_FGS, isVideo) ?: isVideo
         val isMuted = intent?.getBooleanExtra(EXTRA_MUTED, false) ?: false
         val isScreen = intent?.getBooleanExtra(EXTRA_SCREEN, false) ?: false
         val startedAt = intent?.getLongExtra(EXTRA_STARTED_AT, 0L) ?: 0L
         val isPrivate = intent?.getBooleanExtra(EXTRA_PRIVATE, false) ?: false
 
-        ensureChannels(this)
         val notification = buildOngoingNotification(this, title, isVideo, isMuted, startedAt, isPrivate)
 
         acquireWakeLock()
-        try {
+        val desiredTypes = computeServiceTypes(this, useCameraFgs, isScreen)
+        val started = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(ONGOING_NOTIFICATION_ID, notification, computeServiceTypes(isVideo, isScreen))
+                startForeground(ONGOING_NOTIFICATION_ID, notification, desiredTypes)
             } else {
                 startForeground(ONGOING_NOTIFICATION_ID, notification)
             }
-        } catch (e: SecurityException) {
+            running = true
+            activeTypes = desiredTypes
+            startedViaForeground = false
+            true
+        } catch (e: RuntimeException) {
+            // Covers both SecurityException and Android 14+ ForegroundServiceStartNotAllowedException (IllegalStateException).
             Log.w("NotesCall", "CallForegroundService startForeground fallback: ${e.message}")
-            // Fall back to dataSync if mic/camera FGS eligibility changed while backgrounded.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 runCatching {
                     startForeground(ONGOING_NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+                    running = true
+                    activeTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    startedViaForeground = false
+                    true
                 }.onFailure { err ->
                     Log.w("NotesCall", "CallForegroundService dataSync fallback failed: ${err.message}")
-                }
+                }.getOrDefault(false)
+            } else {
+                false
             }
+        }
+        if (!started) {
+            running = false
+            activeTypes = 0
+            startedViaForeground = false
+            releaseWakeLock()
+            runCatching { NotificationManagerCompat.from(this).cancel(ONGOING_NOTIFICATION_ID) }
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        running = false
+        activeTypes = 0
+        startedViaForeground = false
         releaseWakeLock()
         stopForegroundSafely()
         super.onDestroy()
-    }
-
-    private fun computeServiceTypes(isVideo: Boolean, isScreen: Boolean): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return 0
-        var types = 0
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        }
-        if (isVideo && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-        }
-        if (isScreen) {
-            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        }
-        if (types == 0) {
-            types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        }
-        return types
     }
 
     private fun acquireWakeLock() {
@@ -134,6 +154,7 @@ class CallForegroundService : Service() {
 
         const val EXTRA_TITLE = "call_title"
         const val EXTRA_VIDEO = "call_video"
+        const val EXTRA_CAMERA_FGS = "call_camera_fgs"
         const val EXTRA_MUTED = "call_muted"
         const val EXTRA_SCREEN = "call_screen"
         const val EXTRA_STARTED_AT = "call_started_at"
@@ -142,6 +163,28 @@ class CallForegroundService : Service() {
         const val EXTRA_PRIVATE = "call_private"
 
         private const val MAX_WAKELOCK_MS = 2 * 60 * 60 * 1000L
+        @Volatile private var running = false
+        @Volatile private var activeTypes = 0
+        @Volatile private var stopRequested = false
+        @Volatile private var startedViaForeground = false
+
+        private fun computeServiceTypes(context: Context, useCameraFgs: Boolean, isScreen: Boolean): Int {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return 0
+            var types = 0
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (useCameraFgs && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            if (isScreen) {
+                types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+            if (types == 0) {
+                types = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            }
+            return types
+        }
 
         fun ensureChannels(context: Context) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -182,21 +225,40 @@ class CallForegroundService : Service() {
             isScreen: Boolean = false,
             startedAt: Long = 0L,
             isPrivate: Boolean = false,
+            useCameraFgs: Boolean = isVideo,
         ) {
+            stopRequested = false
+            val neededTypes = computeServiceTypes(context, useCameraFgs, isScreen)
+            // When the FGS is already running and no new FGS type is needed, update the notification directly
+            // so background mute/timer updates never invoke startForegroundService() unnecessarily.
+            if (running && (neededTypes and activeTypes.inv()) == 0) {
+                ensureChannels(context)
+                val notif = buildOngoingNotification(context, title, isVideo, isMuted, startedAt, isPrivate)
+                runCatching { NotificationManagerCompat.from(context).notify(ONGOING_NOTIFICATION_ID, notif) }
+                return
+            }
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_VIDEO, isVideo)
+                putExtra(EXTRA_CAMERA_FGS, useCameraFgs)
                 putExtra(EXTRA_MUTED, isMuted)
                 putExtra(EXTRA_SCREEN, isScreen)
                 putExtra(EXTRA_STARTED_AT, startedAt)
                 putExtra(EXTRA_PRIVATE, isPrivate)
             }
+            startedViaForeground = true
             runCatching { ContextCompat.startForegroundService(context, intent) }
-                .onFailure { e -> Log.w("NotesCall", "Could not start CallForegroundService: ${e.message}") }
+                .onFailure { e ->
+                    startedViaForeground = false
+                    Log.w("NotesCall", "Could not start CallForegroundService: ${e.message}")
+                }
         }
 
         fun stop(context: Context) {
+            stopRequested = true
+            running = false
+            activeTypes = 0
             runCatching { context.stopService(Intent(context, CallForegroundService::class.java)) }
             runCatching { NotificationManagerCompat.from(context).cancel(ONGOING_NOTIFICATION_ID) }
         }

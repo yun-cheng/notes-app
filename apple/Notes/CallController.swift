@@ -89,6 +89,7 @@ final class CallController {
     @ObservationIgnored private var callGen: UInt64 = 0
     @ObservationIgnored private var appActive = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var bgRingPollTask: Task<Void, Never>?
     @ObservationIgnored private var timerTask: Task<Void, Never>?
     @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
     @ObservationIgnored private var memberStream: CallEventStream<CallSession>?
@@ -197,10 +198,31 @@ final class CallController {
         }
         appActive = active
         if active {
+            bgRingPollTask?.cancel()
+            bgRingPollTask = nil
             startPollingIfNeeded(model: model)
         } else {
             pollTask?.cancel()
             pollTask = nil
+            // If an incoming call is actively ringing in CallKit when backgrounded/locked, keep a bounded poll
+            // so remote caller cancel immediately dismisses CallKit on the lock screen.
+            if activeIncomingCallKitId != nil {
+                startBackgroundRingPoll(model: model)
+            }
+        }
+    }
+
+    private func startBackgroundRingPoll(model: AppModel) {
+        bgRingPollTask?.cancel()
+        let expectedAccount = model.account?.id
+        bgRingPollTask = Task { [weak self, weak model] in
+            for _ in 0..<20 {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, let self, let model,
+                      !self.appActive, self.activeIncomingCallKitId != nil,
+                      model.account?.id == expectedAccount else { break }
+                await self.refreshActiveCalls(model: model)
+            }
         }
     }
 
@@ -218,12 +240,21 @@ final class CallController {
             CallKitBridge.Callbacks(
                 onAnswer: { [weak self, weak model] callId, hasVideo in
                     guard let self, let model else { return }
-                    guard let call = self.activeCalls.first(where: { $0.id == callId }) else { return }
+                    guard self.currentCall?.id != callId else { return }
+                    guard let call = self.activeCalls.first(where: { $0.id == callId }) else {
+                        self.callKit.endCallFailed(callId: callId)
+                        return
+                    }
                     if let vault = model.vault(call.vaultId), vault.isWithheld || model.lockedVaults.contains(vault.id) {
                         self.callKit.endCall(callId: callId)
                         return
                     }
-                    Task { await self.joinCall(call, video: hasVideo, model: model) }
+                    Task {
+                        await self.joinCall(call, video: hasVideo, model: model)
+                        if self.currentCall?.id != callId {
+                            self.callKit.endCallFailed(callId: callId)
+                        }
+                    }
                 },
                 onEnd: { [weak self, weak model] callId in
                     guard let self, let model else { return }
@@ -262,7 +293,10 @@ final class CallController {
                 callKit.endCall(callId: prev)
             }
             activeIncomingCallKitId = ring.id
-            ringtone.start(.incoming)
+            // On iOS when CallKit is active, CallKit owns the native ringtone (avoid playing a duplicate AVAudioEngine ring).
+            if !callKit.isAvailable {
+                ringtone.start(.incoming)
+            }
             let vault = model.vault(ring.vaultId)
             let isLocked = model.lockedVaults.contains(ring.vaultId)
             let callerLabel: String
@@ -278,8 +312,13 @@ final class CallController {
                 callerName: callerLabel,
                 hasVideo: ring.kind == .video
             )
+            if !appActive, bgRingPollTask == nil {
+                startBackgroundRingPoll(model: model)
+            }
         } else {
             ringtone.stop()
+            bgRingPollTask?.cancel()
+            bgRingPollTask = nil
             if let stale = activeIncomingCallKitId {
                 activeIncomingCallKitId = nil
                 callKit.endCall(callId: stale)
@@ -290,7 +329,10 @@ final class CallController {
     func reset() {
         pollTask?.cancel()
         pollTask = nil
+        bgRingPollTask?.cancel()
+        bgRingPollTask = nil
         connecting = false
+        greenRoom = nil
         teardownLocalCall()
         activeCalls = []
         dismissedIncomingIds.removeAll()
@@ -331,6 +373,17 @@ final class CallController {
     /// copy the `/call/:token` link, and post the join link into linked Telegram chats.
     func openGreenRoom(_ target: CallGreenRoomTarget) {
         guard !isInCall else { return }
+        if let model = activeModel {
+            let vid: String
+            switch target {
+            case .start(let v, _): vid = v.id
+            case .join(let c, _): vid = c.vaultId
+            }
+            if model.lockedVaults.contains(vid) || model.vault(vid)?.isWithheld == true {
+                model.say("Unlock this space before starting or joining a call")
+                return
+            }
+        }
         greenRoom = target
     }
 
@@ -366,9 +419,15 @@ final class CallController {
             minimized = false
             return
         }
+        if model.lockedVaults.contains(vault.id) || vault.isWithheld {
+            model.say("Unlock this space before starting a call")
+            return
+        }
         connecting = true
         defer { connecting = false }
         activeModel = model
+        let expectedAccount = model.account?.id
+        let startGen = callGen
         let isInviteSpace = (vault.members ?? 1) <= 1 || vault.chat?.telegram != nil
         let peerId = Self.makePeerId()
         do {
@@ -380,8 +439,16 @@ final class CallController {
                 waitingRoom: waitingRoom,
                 muted: startMuted
             )
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
+                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                return
+            }
             model.trackEvent("call_started")
             let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
+            if callGen != startGen || model.account?.id != expectedAccount {
+                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                return
+            }
             await beginMemberCall(
                 session: session,
                 peerId: peerId,
@@ -418,9 +485,15 @@ final class CallController {
             minimized = false
             return
         }
+        if model.lockedVaults.contains(vault.id) || vault.isWithheld {
+            model.say("Unlock this space before opening a voice room")
+            return
+        }
         connecting = true
         defer { connecting = false }
         activeModel = model
+        let expectedAccount = model.account?.id
+        let startGen = callGen
         let peerId = Self.makePeerId()
         do {
             let session = try await model.api.startCallSession(
@@ -431,8 +504,16 @@ final class CallController {
                 dropIn: true,
                 roomName: roomName
             )
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
+                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                return
+            }
             model.trackEvent("call_started")
             let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
+            if callGen != startGen || model.account?.id != expectedAccount {
+                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                return
+            }
             await beginMemberCall(
                 session: session,
                 peerId: peerId,
@@ -452,9 +533,15 @@ final class CallController {
             minimized = false
             return
         }
+        if model.lockedVaults.contains(call.vaultId) || model.vault(call.vaultId)?.isWithheld == true {
+            model.say("Unlock this space before joining this call")
+            return
+        }
         connecting = true
         defer { connecting = false }
         activeModel = model
+        let expectedAccount = model.account?.id
+        let startGen = callGen
         let peerId = Self.makePeerId()
         do {
             let session = try await model.api.joinCallSession(
@@ -463,7 +550,15 @@ final class CallController {
                 video: video,
                 muted: startMuted
             )
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
+                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                return
+            }
             let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
+            if callGen != startGen || model.account?.id != expectedAccount {
+                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                return
+            }
             await beginMemberCall(
                 session: session,
                 peerId: peerId,
@@ -642,10 +737,10 @@ final class CallController {
 
     func leaveCall(model: AppModel) async {
         // Snapshot and tear down local media/UI immediately so slow/offline `/leave` never traps the user.
+        // Skip starting cueEngine right before teardownLocalCall() so iOS AVAudioSession deactivates cleanly.
         if let call = currentCall {
             let peerId = localPeerId
             let api = model.api
-            ringtone.playCue(.leave)
             teardownLocalCall()
             let ended = try? await api.leaveCallSession(callId: call.id, peerId: peerId)
             let finalSession = ended ?? call
@@ -673,8 +768,10 @@ final class CallController {
         connecting = true
         defer { connecting = false }
         activeModel = model
+        let startGen = callGen
         let peerId = Self.makePeerId(prefix: "guest")
         let (_, ice) = try await model.api.fetchPublicCall(token: token)
+        guard callGen == startGen else { return }
         let session = try await model.api.joinPublicCall(
             token: token,
             name: name,
@@ -682,6 +779,10 @@ final class CallController {
             video: video,
             muted: startMuted
         )
+        if callGen != startGen {
+            _ = try? await model.api.leavePublicCall(token: token, peerId: peerId)
+            return
+        }
         await beginGuestCall(
             token: token,
             session: session,
@@ -835,7 +936,7 @@ final class CallController {
         localPeerId = peerId
         minimized = false
         muted = startMuted
-        speakerOn = true
+        speakerOn = wantVideo
         safetyEmojis = []
         statusNotice = nil
 
@@ -872,6 +973,10 @@ final class CallController {
                         await mStream?.reconnectNow()
                         await gStream?.reconnectNow()
                     }
+                },
+                onSpeakerRouteChanged: { [weak self] isSpeaker in
+                    guard let self, self.callGen == gen else { return }
+                    self.speakerOn = isSpeaker
                 }
             )
         )
@@ -892,11 +997,15 @@ final class CallController {
         startMuted: Bool,
         model: AppModel
     ) async {
-        teardownLocalCall()
+        // Preserve the CallKit session for `session.id` so answering an incoming CallKit call never hangs itself up.
+        let wasIncomingCallKit = activeIncomingCallKitId == session.id
+        teardownLocalCall(preservingCallKitId: session.id)
         let gen = callGen
         currentCall = session
         currentGuestCall = nil
-        if session.createdBy == model.account?.id, session.dropIn != true {
+        if wasIncomingCallKit {
+            callKit.answerIncomingCall(callId: session.id)
+        } else if session.createdBy == model.account?.id, session.dropIn != true {
             let callKitTitle = Self.safeCallTitle(vaultId: session.vaultId, fallback: session.vaultName, model: model, forceLocked: true)
             callKit.startOutgoingCall(callId: session.id, title: callKitTitle, hasVideo: wantVideo)
         }
@@ -964,6 +1073,14 @@ final class CallController {
                     }
                     guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
                     await engine.handleSignal(signal)
+                },
+                onFatalClose: { [weak self, weak model] _ in
+                    await MainActor.run {
+                        guard let self, let model, self.callGen == gen else { return }
+                        self.teardownLocalCall()
+                        model.say("The call ended")
+                        Task { await self.refreshActiveCalls(model: model) }
+                    }
                 }
             )
             memberStream = stream
@@ -977,6 +1094,7 @@ final class CallController {
         guard let action = payload["action"]?.stringValue else { return }
         switch action {
         case "mute":
+            wasMutedBeforeDeafen = true
             muted = true
             engine.setMuted(true)
             pushMediaState(model: model)
@@ -1116,6 +1234,13 @@ final class CallController {
                 }
                 guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
                 await engine.handleSignal(signal)
+            },
+            onFatalClose: { [weak self, weak model] _ in
+                await MainActor.run {
+                    guard let self, let model, self.callGen == gen else { return }
+                    self.teardownLocalCall()
+                    model.say("The call ended")
+                }
             }
         )
         guestStream = stream
@@ -1186,9 +1311,11 @@ final class CallController {
         }
     }
 
-    private func teardownLocalCall() {
+    private func teardownLocalCall(preservingCallKitId: String? = nil) {
         callGen &+= 1
         stopCaptionCapture()
+        bgRingPollTask?.cancel()
+        bgRingPollTask = nil
         timerTask?.cancel()
         timerTask = nil
         heartbeatTask?.cancel()
@@ -1199,7 +1326,7 @@ final class CallController {
         guestStream = nil
         ringtone.stop()
         activeIncomingCallKitId = nil
-        callKit.endAllCalls()
+        callKit.endAllCalls(except: preservingCallKitId)
         engine.stop()
         currentCall = nil
         currentGuestCall = nil

@@ -26,7 +26,10 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
-import { formatFeedHeader } from '../domain/feedDisplay';
+import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { safeHttpHref } from '../domain/feedParser';
+import { useIsFeedCardRead } from './feedReadState';
 import { formatPttPushLabel } from '../domain/pttParser';
 import { isPttArticleCard, pttPushTone } from './PttComments';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
@@ -198,8 +201,8 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
     filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined,
   );
   if (!feed) return null;
-  const safeUrl = !hideOpenLink && feed.url && SAFE_HTTP_URL.test(feed.url) ? feed.url : undefined;
-  const header = formatFeedHeader(feed, { currentSpaceName, alwaysShowSource });
+  const safeUrl = !hideOpenLink && feed.url ? safeHttpHref(feed.url) ?? undefined : undefined;
+  const header = formatFeedHeader(feed, { currentSpaceName, alwaysShowSource, title: card.title });
   return (
     <div className="bubble__feed-head">
       <span className="bubble__feed-trail">
@@ -212,6 +215,14 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
               ›
             </span>
             <span className="bubble__feed-source">{header.destination}</span>
+          </>
+        )}
+        {header.category && (
+          <>
+            <span className="bubble__feed-sep" aria-hidden="true">
+              ›
+            </span>
+            <span className="bubble__feed-category">{header.category}</span>
           </>
         )}
       </span>
@@ -245,7 +256,7 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
 }
 
 /** Responsive media strip for external preview images imported from a connected feed, with 1-click Save to Drive. */
-export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
+export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; excludeUrls?: ReadonlySet<string> }) {
   const { photos, repo } = useServices();
   const may = usePermissions();
   const toast = useToast();
@@ -259,8 +270,13 @@ export function FeedMedia({ card }: { card: NoteCard | TodoCard }) {
   }, []);
   const rawImages = card.feed?.images;
   const images = useMemo(
-    () => (rawImages ? rawImages.filter((src) => typeof src === 'string' && SAFE_HTTPS_URL.test(src)) : []),
-    [rawImages],
+    () =>
+      rawImages
+        ? rawImages.filter(
+            (src) => typeof src === 'string' && SAFE_HTTPS_URL.test(src) && !excludeUrls?.has(src),
+          )
+        : [],
+    [rawImages, excludeUrls],
   );
   const imagesKey = `${card.id}:${images.join('\n')}`;
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
@@ -800,12 +816,34 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const feed = card.feed;
   if (!feed || trashed || card.deleted || card.seq <= 0) return null;
 
-  const hasSourceComments = isPttArticleCard(card);
-  const count = typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0 ? feed.pttCommentCount : null;
-  const heatText =
-    (feed.pttPushLabel ?? '').trim() ||
-    (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
-  const heatTone = heatText ? pttPushTone(heatText, feed.pttPushScore) : 'neutral';
+  const isPtt = isPttArticleCard(card);
+  const isDcard = feed.platform === 'dcard';
+  const dcardCommentsLen = feed.dcardComments?.length ?? 0;
+  const dcardCount = Math.max(typeof feed.dcardCommentCount === 'number' ? feed.dcardCommentCount : 0, dcardCommentsLen);
+  const hasSourceComments = isPtt || (isDcard && dcardCount > 0);
+  const count = isPtt
+    ? typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0
+      ? feed.pttCommentCount
+      : null
+    : isDcard && dcardCount > 0
+      ? dcardCount
+      : null;
+  const dcardLikeLabel = isDcard ? formatDcardLikeLabel(feed.dcardLikeCount) : '';
+  const heatText = isDcard
+    ? dcardLikeLabel
+      ? `♥ ${dcardLikeLabel}`
+      : ''
+    : (feed.pttPushLabel ?? '').trim() ||
+      (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
+  const heatTone = isDcard
+    ? (feed.dcardLikeCount ?? 0) >= 500
+      ? 'boom'
+      : (feed.dcardLikeCount ?? 0) >= 100
+        ? 'hot'
+        : 'warm'
+    : heatText
+      ? pttPushTone(heatText, feed.pttPushScore)
+      : 'neutral';
   if (!hasSourceComments && !heatText) return null;
 
   return (
@@ -1902,7 +1940,23 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
     return () => io.disconnect();
   }, [autoOn, requestAutoTranslate, skipAutoRequest, card.id, card.createdAt, isUnread, openedAt, sourceKey, targetTo]);
   const replaceDone = done && !bilingual ? done : null;
-  const text = useFold(card.id, replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked), !!card.feed);
+  const displayParts = useMemo(() => {
+    const base = replaceDone ? translatedParts(plain, replaceDone.pieces) : named(marked);
+    if (!card.feed) return base;
+    const out: PreviewPart[] = [];
+    for (const part of base) {
+      if (part.kind !== 'text') {
+        out.push(part);
+        continue;
+      }
+      const cleaned = part.lines
+        .map((line) => stripImageUrlsFromExcerpt(line, card.feed?.images))
+        .filter((line) => line.length > 0);
+      if (cleaned.length) out.push({ ...part, lines: cleaned });
+    }
+    return out;
+  }, [replaceDone, plain, marked, card.feed, titleFromText, pager.at]);
+  const text = useFold(card.id, displayParts, !!card.feed);
   const open = useOpen(card);
   const withGoogle = () => openOutside(googleTranslateUrl(pieces.filter((p) => p.trim()).join('\n\n'), targetTo));
   const toggleShown = (nextShown: boolean, manual = false) => {
@@ -2021,6 +2075,7 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
   // One to three emoji alone are drawn large with no bubble, as in Telegram.
   const big = useMemo(() => bigEmojiOf(note), [note]);
   const isFeed = !!note.feed;
+  const isFeedRead = useIsFeedCardRead(note.id, isFeed);
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big, !!mine);
   if (big)
     return (
@@ -2032,13 +2087,14 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
         {!sched && menu.view}
       </div>
     );
+  const displayTitle = isFeed && title ? parseFeedTitle(note.feed, title).displayTitle : title;
   return (
-    <div ref={bubbleRef} className={`bubble${isFeed ? ' bubble--feed' : ''}${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
+    <div ref={bubbleRef} className={`bubble${isFeed ? ' bubble--feed' : ''}${isFeedRead ? ' is-read' : ''}${mine ? ' bubble--mine' : ''}${sched ? ' bubble--scheduled' : ''}${colorClass(note)}${pagerClass(pager)}${selected ? ' is-selected' : ''}`} role="article" aria-current={selected || undefined} {...handlers}>
       <BubbleTop card={note} mine={mine} grouped={grouped} />
       {!isFeed && <AttachedPhotos card={note} />}
-      {title && (
+      {displayTitle && (
         <strong className="bubble__title">
-          <LinkedText text={title} />
+          <LinkedText text={displayTitle} />
         </strong>
       )}
       {text.view}

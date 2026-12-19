@@ -1,4 +1,5 @@
-import type { FeedPlatform } from './types';
+import { canonicalDcardExternalId, dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
+import type { DcardComment, FeedPlatform } from './types';
 
 export interface ParsedFeedItem {
   externalId: string;
@@ -12,6 +13,11 @@ export interface ParsedFeedItem {
   pttPushLabel?: string;
   pttPushScore?: number;
   pttCommentCount?: number;
+  dcardForum?: string;
+  dcardForumName?: string;
+  dcardLikeCount?: number;
+  dcardCommentCount?: number;
+  dcardComments?: DcardComment[];
 }
 
 export interface ParsedFeed {
@@ -26,6 +32,7 @@ export const FEED_PLATFORMS: readonly { id: FeedPlatform; label: string }[] = [
   { id: 'x', label: 'X' },
   { id: 'facebook', label: 'Facebook' },
   { id: 'ptt', label: 'PTT' },
+  { id: 'dcard', label: 'Dcard' },
   { id: 'youtube', label: 'YouTube' },
   { id: 'reddit', label: 'Reddit' },
   { id: 'bluesky', label: 'Bluesky' },
@@ -52,6 +59,7 @@ export function detectFeedPlatform(url: string, title = ''): FeedPlatform {
   if (/(?:twitter\.com|\/twitter\/|\/\/x\.com\/|fxtwitter|vxtwitter|\bx\.com\b)/.test(hay)) return 'x';
   if (/(?:facebook\.com|fb\.com|\/facebook\/|\bfacebook\b)/.test(hay)) return 'facebook';
   if (/(?:ptt\.cc|\/bbs\/[a-z0-9_.-]+\/|\bptt\b)/.test(hay)) return 'ptt';
+  if (/(?:dcard\.tw|\/dcard\/|\bdcard\b)/.test(hay)) return 'dcard';
   if (/(?:youtube\.com|youtu\.be|\/youtube\/|\byoutube\b)/.test(hay)) return 'youtube';
   if (/(?:reddit\.com|redd\.it|\/reddit\/|\breddit\b)/.test(hay)) return 'reddit';
   if (/(?:bsky\.app|bsky\.social|\/bsky\/|\bbluesky\b)/.test(hay)) return 'bluesky';
@@ -528,12 +536,33 @@ function parseRssFeed(xml: string, feedUrl: string, now: number): ParsedFeed {
   return { title: feedTitle || undefined, homeUrl, items };
 }
 
+function enrichDcardItems(feed: ParsedFeed | null): ParsedFeed | null {
+  if (!feed) return null;
+  return {
+    ...feed,
+    items: feed.items.map((item) => {
+      const parsed = item.url ? parseDcardPostUrl(item.url) : null;
+      if (!parsed) return item;
+      const dcardForum = item.dcardForum ?? parsed.forum;
+      const dcardForumName = dcardForum ? dcardForumDisplayName(dcardForum, item.dcardForumName) : item.dcardForumName;
+      const canonicalId = canonicalDcardExternalId(parsed.postId, dcardForum);
+      return {
+        ...item,
+        externalId: canonicalId || item.externalId,
+        url: parsed.canonicalUrl,
+        ...(dcardForum ? { dcardForum } : {}),
+        ...(dcardForumName ? { dcardForumName } : {}),
+      };
+    }),
+  };
+}
+
 /** Parses RSS 2.0, Atom 1.0, or JSON Feed 1.x text into normalized items. Returns null if unrecognized. */
 export function parseFeedDocument(text: string, feedUrl: string, now = Date.now()): ParsedFeed | null {
   const trimmed = text.trimStart();
   if (!trimmed) return null;
   if (trimmed.startsWith('{')) {
-    return parseJsonFeed(trimmed, feedUrl, now);
+    return enrichDcardItems(parseJsonFeed(trimmed, feedUrl, now));
   }
   // Never misclassify an HTML webpage (whose inline scripts/comments mention `<item>` or `<feed>`) as RSS/Atom —
   // returning null allows Feedly-style `<link rel="alternate">` auto-discovery to run.
@@ -541,10 +570,10 @@ export function parseFeedDocument(text: string, feedUrl: string, now = Date.now(
     return null;
   }
   if (/<feed(?:\s|>)/i.test(trimmed) && !/<rss(?:\s|>)/i.test(trimmed)) {
-    return parseAtomFeed(trimmed, feedUrl, now);
+    return enrichDcardItems(parseAtomFeed(trimmed, feedUrl, now));
   }
   if (/<(?:rss|rdf:RDF|channel|item)(?:\s|>)/i.test(trimmed)) {
-    return parseRssFeed(trimmed, feedUrl, now);
+    return enrichDcardItems(parseRssFeed(trimmed, feedUrl, now));
   }
   return null;
 }

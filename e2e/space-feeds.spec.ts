@@ -1,7 +1,12 @@
 import path from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { signInDemo, watchPageErrors } from './helpers';
 import { assertLayoutInvariants } from './layoutInvariants';
+
+async function pickMenu(scope: Page | Locator, triggerName: RegExp | string, optionName: RegExp | string) {
+  await scope.getByRole('button', { name: triggerName }).click();
+  await scope.getByRole('menuitemradio', { name: optionName }).click();
+}
 
 test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry mufflers, All Feeds view, and Rotate confirmation', async ({ page }) => {
   const guard = watchPageErrors(page);
@@ -296,9 +301,9 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(page.getByRole('heading', { name: 'Morning Pulse: Reykjavik photography leads today' })).toBeVisible();
     expect(briefingCalls).toBe(callsBeforeMorningOpen);
     await expect(async () => {
-      await page.getByRole('tab', { name: 'For You' }).click();
+      await pickMenu(page, /^Feed view/, 'For You');
       await expect(page).not.toHaveURL(/mode=/);
-      await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByRole('button', { name: 'Feed view' })).toContainText('For You');
     }).toPass({ timeout: 10_000 });
 
     // Tapestry soft-mute muffler is respected inside Newsroom too (spoiler post stays collapsed!).
@@ -315,24 +320,34 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.locator('.newsroom-score-pill').first().click();
     await expect(page.getByRole('region', { name: 'Ranking explanation' })).toBeVisible();
 
-    // Open "Tune Algo", save a real Interest Prompt + Phase 3 automation (Auto-Digest + Morning Briefing) to D1!
-    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    // Open Feed Settings (/settings/feeds) via the quiet header gear icon and save Interest Prompt + Auto-Digest + Morning Briefing to D1!
+    await page.getByRole('link', { name: 'Feed settings' }).click();
+    await expect(page).toHaveURL(/\/settings\/feeds$/, { timeout: 10_000 });
+    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible({ timeout: 15_000 });
     await page.getByLabel('Interest prompt').fill('More travel photography; less promos');
     await page.getByLabel('Background AI auto-digest').check();
     await page.getByLabel('Morning briefing hour').selectOption('8');
     await page.getByLabel('Morning briefing push notification').check();
     await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
     await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
-    await expect(page.locator('.newsroom-auto-pill')).toHaveText('Auto-digest on');
 
-    // Trigger genuine D1 learned preference (>= 0.75) on this run's `@natgeo` post via 👍 More + Pin + Open -> verifies Taste Check-In card & Apply all!
+    // Return to /journal?feeds=1 -> trigger genuine D1 learned preference (>= 0.75) on `@natgeo` via context menu More like this + Pin + Open -> verifies Taste Check-In card & Apply all!
+    await page.goto('/journal?feeds=1');
+    await expect(page.locator('.newsroom-card').first()).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: /AI Digest/ }).click();
+    await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible({ timeout: 10_000 });
+    const moreTakesBtn = page.getByRole('button', { name: /Show 1 more take/ }).first();
+    if (await moreTakesBtn.isVisible().catch(() => false)) {
+      await moreTakesBtn.click();
+    }
     const natgeoCard = page.locator('.newsroom-card__inner, .newsroom-related__item', { hasText: postCaption }).first();
-    const likeBtn = natgeoCard.getByRole('button', { name: '👍 More' }).first();
-    await likeBtn.click();
-    await expect(likeBtn).toHaveAttribute('aria-pressed', 'true');
-    await natgeoCard.getByRole('button', { name: 'Pin' }).first().click();
-    await expect(natgeoCard.getByRole('button', { name: 'Pinned' }).first()).toBeVisible();
-    await natgeoCard.getByRole('button', { name: 'Read' }).first().click();
+    await expect(natgeoCard.getByRole('button', { name: 'Read', exact: true })).toHaveCount(0);
+    await natgeoCard.getByRole('button', { name: 'Post actions' }).click();
+    await page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: /More like this/ }).click();
+    await natgeoCard.getByRole('button', { name: 'Post actions' }).click();
+    await page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: 'Pin' }).click();
+    await expect(natgeoCard.locator('.newsroom-card__pinned')).toBeVisible();
+    await natgeoCard.locator('.newsroom-card__excerpt').click();
     await expect(page.getByRole('dialog', { name: 'Note' })).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press('Escape');
     await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
@@ -341,23 +356,23 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await checkIn.getByRole('button', { name: 'Apply all' }).click();
     await expect(checkIn).toHaveCount(0);
 
-    // Switch to High Signal tab -> shows high-quality (5/5) Iceland story.
-    await page.getByRole('tab', { name: 'High Signal' }).click();
+    // Switch to High Signal via Feed view dropdown -> shows high-quality (5/5) Iceland story.
+    await pickMenu(page, /^Feed view/, 'High Signal');
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible();
 
-    // Switch to Visual Wall tab -> verifies Drive-archived pure-media `@photoonly` renders a visible <img> and muted spoilers stay hidden!
-    await page.getByRole('tab', { name: 'Visual Wall' }).click();
+    // Switch to Visual Wall -> verifies Drive-archived pure-media `@photoonly` renders a visible <img> and muted spoilers stay hidden!
+    await pickMenu(page, /^Feed view/, 'Visual Wall');
     const photoVisualCard = page.locator('.newsroom-visual-card', { hasText: '@photoonly' }).first();
     await expect(photoVisualCard).toBeVisible();
     await expect(photoVisualCard.locator('img').first()).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.newsroom-visual-card', { hasText: spoilerCaption })).toHaveCount(0);
 
-    // Switch to Explore tab -> shows Explore discovery banner & cards.
-    await page.getByRole('tab', { name: 'Explore' }).click();
+    // Switch to Explore -> shows Explore discovery banner & cards.
+    await pickMenu(page, /^Feed view/, 'Explore');
     await expect(page.locator('.newsroom-banner--explore')).toBeVisible();
 
     // Switch to Briefing & Trends (7d) -> verifies Trend Radar, AI Briefing, Contrarian take, and Ask My Feed!
-    await page.getByRole('tab', { name: 'Briefing & Trends' }).click();
+    await pickMenu(page, /^Feed view/, 'Briefing & Trends');
     await page.getByRole('button', { name: 'Last 7 days' }).click();
     await expect(page.getByRole('heading', { name: 'Iceland Photography leads your feeds' })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByText('Different angle / contrarian take:')).toBeVisible();
@@ -366,17 +381,18 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(page.getByText('Your Instagram Space featured sunset photography from Reykjavik.')).toBeVisible();
 
     // Deep-link `/journal?feeds=1&mode=briefing&window=24h` (used by Morning Briefing Web Push) lands straight on Briefing & Trends (Last 24h),
-    // and persisted Auto-Digest + Morning Briefing hour + push toggle survive reload!
+    // and persisted Auto-Digest + Morning Briefing hour + push toggle survive reload in `/settings/feeds`!
     await page.goto('/journal?feeds=1&mode=briefing&window=24h');
-    await expect(page.getByRole('tab', { name: 'Briefing & Trends' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
-    await expect(page.locator('.newsroom-auto-pill')).toHaveText('Auto-digest on', { timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Feed view: Briefing & Trends' })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'Morning Pulse: Reykjavik photography leads today' })).toBeVisible({ timeout: 10_000 });
-    await page.getByRole('button', { name: 'Tune Algo' }).click();
-    await expect(page.getByLabel('Morning briefing hour')).toHaveValue('8');
+    await page.getByRole('link', { name: 'Feed settings' }).click();
+    await expect(page.getByLabel('Morning briefing hour')).toHaveValue('8', { timeout: 10_000 });
     await expect(page.getByLabel('Morning briefing push notification')).toBeChecked();
 
     // Switch to Latest mode -> classic `.bubble` stream renders cleanly and URL `?mode=stream` updates cleanly.
-    await page.getByRole('tab', { name: 'Latest' }).click();
+    await page.goto('/journal?feeds=1');
+    await expect(page.locator('.feed-filter-bar')).toBeVisible({ timeout: 15_000 });
+    await pickMenu(page, /^Feed view/, 'Latest');
     await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible({ timeout: 10_000 });
 
     // 5. Verify Rotate token shows inline confirmation before rotating.
@@ -629,8 +645,16 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       platform: 'ptt',
     });
 
-    // 2. Push a real PTT post into this Space via Push bridge so it syncs through real D1 -> browser.
-    const postTitle = `[請益] 2026 軟體工程師面試心得 ${stamp}`;
+    // 2. Push a real PTT post (including an inline Imgur image URL between paragraphs) into this Space via Push bridge.
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    await page.route('https://i.imgur.com/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
+    );
+    const postCleanTitle = `2026 軟體工程師面試心得 ${stamp}`;
+    const postTitle = `[請益] ${postCleanTitle}`;
     await page.evaluate(
       async ({ vid, title, s }) => {
         const createRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
@@ -650,13 +674,14 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
                 platform: 'ptt',
                 author: 'opdev (原PO工程師)',
                 title,
-                text: '分享最近幾間台北外商與新創的面試流程與心得。',
+                text: '分享最近幾間台北外商與新創的面試流程與心得。\nhttps://i.imgur.com/DemoChart.png\n補充：以上皆為實際面試經驗。',
+                images: ['https://i.imgur.com/DemoChart.png'],
                 url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872000.A.777.html',
                 publishedAt: Date.now() - 120_000,
                 pttBoard: 'Soft_Job',
                 pttPushLabel: '爆',
                 pttPushScore: 105,
-                pttCommentCount: 3,
+                pttCommentCount: 6,
               },
               {
                 externalId: `ptt:Soft_Job:M.1765872060.A.${s}`,
@@ -679,14 +704,18 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       { vid: vaultId, title: postTitle, s: stamp },
     );
 
-    // Mock live PTT comments & AI comment summary routes.
+    // Mock live PTT comments (with a slight delay on first load to prove zero layout shift!) & AI comment summary routes.
     await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
       const url = new URL(route.request().url());
       const refresh = url.searchParams.get('refresh') === '1';
+      if (!refresh) await new Promise((r) => setTimeout(r, 150));
       const comments = [
         { tag: '推', userId: 'alice', content: '感謝分享，超詳細！https://youtu.be/dQw4w9WgXcQ', time: '114.32.12.5 12/16 11:53' },
         { tag: '噓', userId: 'bob', content: '這薪水也太低了吧', time: '2001:b011:3800::1 12/16 11:55' },
         { tag: '→', userId: 'opdev', content: '補充一下底薪不含股票', time: '12/16 11:58' },
+        { tag: '推', userId: 'dave', content: '系統設計那一關好硬', time: '12/16 11:59' },
+        { tag: '推', userId: 'eve', content: '收藏起來慢慢看', time: '12/16 12:00' },
+        { tag: '→', userId: 'frank', content: '請問演算法題目難度大概 LeetCode Medium 嗎？', time: '12/16 12:01' },
         ...(refresh ? [{ tag: '推', userId: 'carol', content: '剛刷新看到的最新推文！', time: '12/16 12:02' }] : []),
       ];
       await route.fulfill({
@@ -700,10 +729,10 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
           authorId: 'opdev',
           title: postTitle,
           publishedAt: Date.now() - 60_000,
-          pushCount: refresh ? 2 : 1,
+          pushCount: refresh ? 4 : 3,
           booCount: 1,
-          arrowCount: 1,
-          netScore: refresh ? 1 : 0,
+          arrowCount: 2,
+          netScore: refresh ? 3 : 2,
           pushLabel: '爆',
           comments,
           fetchedAt: Date.now(),
@@ -724,14 +753,14 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
           summary: '多數鄉民肯定面試分享很實用，原PO也補充了薪資結構細節。',
           highlights: ['alice 大讚整理詳盡', 'opdev 補充底薪不含股票'],
           contrarian: 'bob 質疑薪資水準偏低。',
-          commentCount: 4,
+          commentCount: 7,
           usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
         }),
       });
     });
 
-    // 3. Open the PTT Space stream -> verify top-to-bottom newest-first order, Threads-style header, native bottom bar,
-    //    single-click EntrySheet open, and live comments (with IP addresses stripped).
+    // 3. Open the PTT Space stream -> verify top-to-bottom newest-first order, who › Category header, native Sort dropdown,
+    //    inline image embedding, zero layout shift on async comments, and clean native Comments section.
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 15_000 });
     await expect(page.locator('.stream')).toHaveClass(/stream--top/);
@@ -739,96 +768,117 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     // Newest post (`Re: ...`) appears ABOVE the older original post (top-to-bottom normal feed order).
     const feedBubbles = page.locator('.bubble--feed');
     await expect(feedBubbles).toHaveCount(2, { timeout: 15_000 });
-    await expect(feedBubbles.nth(0)).toContainText(`Re: ${postTitle}`);
-    await expect(feedBubbles.nth(1)).toContainText(postTitle);
+    await expect(feedBubbles.nth(0)).toContainText(`Re: ${postCleanTitle}`);
+    await expect(feedBubbles.nth(1)).toContainText(postCleanTitle);
 
-    // Switching Feed Space sort pills to "Oldest" reverses the feed order; switching back to "Newest" restores newest-first.
-    await page.getByRole('group', { name: 'Sort posts' }).getByRole('button', { name: 'Oldest' }).click();
-    await expect(feedBubbles.nth(0)).toContainText(postTitle);
-    await expect(feedBubbles.nth(1)).toContainText(`Re: ${postTitle}`);
-    await page.getByRole('group', { name: 'Sort posts' }).getByRole('button', { name: 'Newest' }).click();
-    await expect(feedBubbles.nth(0)).toContainText(`Re: ${postTitle}`);
+    // Switching Feed Space Sort dropdown to "Oldest" reverses the feed order; switching back to "Newest" restores newest-first.
+    await pickMenu(page, /^Sort posts/, 'Oldest');
+    await expect(feedBubbles.nth(0)).toContainText(postCleanTitle);
+    await expect(feedBubbles.nth(1)).toContainText(`Re: ${postCleanTitle}`);
+    await pickMenu(page, /^Sort posts/, 'Newest');
+    await expect(feedBubbles.nth(0)).toContainText(`Re: ${postCleanTitle}`);
 
-    const pttBubble = page.locator('.bubble--feed', { hasText: postTitle }).filter({ hasNotText: `Re: ${postTitle}` });
+    const pttBubble = page.locator('.bubble--feed', { hasText: postCleanTitle }).filter({ hasNotText: `Re: ${postCleanTitle}` });
     await expect(pttBubble).toBeVisible();
     // Modifier-clicking a feed card selects it instead of opening EntrySheet.
-    await pttBubble.click({ modifiers: ['Control'] });
+    await pttBubble.locator('.bubble__title').click({ modifiers: ['Control'] });
     await expect(pttBubble).toHaveAttribute('aria-current', 'true');
     await expect(page.locator('.note-sheet')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(pttBubble).not.toHaveAttribute('aria-current', 'true');
-    // Threads-style header: inside a "PTT Soft_Job ..." space, redundant › PTT Soft_Job is omitted in the stream.
+    // Raw image URL is stripped from the bubble text preview in Latest too (rendered via FeedMedia instead).
+    await expect(pttBubble.locator('.bubble__text')).not.toContainText('https://i.imgur.com/DemoChart.png');
+    // Threads-style header: inside "PTT Soft_Job ...", redundant board is omitted while `[請益]` moves to `opdev › 請益`!
     await expect(pttBubble.locator('.bubble__feed-author')).toHaveText('opdev');
     await expect(pttBubble.locator('.bubble__feed-source')).toHaveCount(0);
+    await expect(pttBubble.locator('.bubble__feed-category')).toHaveText('請益');
+    await expect(pttBubble.locator('.bubble__title')).toHaveText(postCleanTitle);
     // Zero legacy pill soup or More/Less fold buttons in stream feed cards.
     await expect(pttBubble.locator('.bubble__feed-badge')).toHaveCount(0);
     await expect(pttBubble.locator('.ptt-board-pill')).toHaveCount(0);
     await expect(pttBubble.locator('.bubble__fold')).toHaveCount(0);
     // Engagement & comments live natively in the bottom bar.
     await expect(pttBubble.locator('.bubble__feed-heat--boom')).toHaveText('爆');
-    const commentsBtn = pttBubble.getByRole('button', { name: 'Comments (3)' });
+    const commentsBtn = pttBubble.getByRole('button', { name: 'Comments (6)' });
     await expect(commentsBtn).toBeVisible();
 
-    // Clicking the bottom-bar comments button opens EntrySheet with live comments, IP addresses stripped.
-    await commentsBtn.click();
+    // Clicking the post title opens Reader Sheet -> verify inline image embedding + ZERO layout shift when comments load!
+    await pttBubble.locator('.bubble__title').click();
     const sheet = page.locator('.note-sheet');
     await expect(sheet).toBeVisible({ timeout: 10_000 });
-    const commentsBox = sheet.getByRole('region', { name: 'PTT comments' });
-    await expect(commentsBox).toBeVisible();
-    await expect(commentsBox.locator('.ptt-source-badge')).toHaveText('BBS 即時');
-    await expect(commentsBox).toContainText('感謝分享，超詳細！');
+    await expect(sheet).toHaveClass(/note-sheet--feed/);
+    await expect(sheet.locator('.bubble__feed-author')).toHaveText('opdev');
+    await expect(sheet.locator('.bubble__feed-source')).toHaveText('PTT Soft_Job');
+    await expect(sheet.locator('.bubble__feed-category')).toHaveText('請益');
+    await expect(sheet.locator('.note-sheet__feed-title')).toHaveText(postCleanTitle);
+
+    const titleTopBeforeComments = await sheet.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
+    const commentsBox = sheet.getByRole('region', { name: 'Comments' });
+    await expect(commentsBox).toContainText('感謝分享，超詳細！', { timeout: 10_000 });
+    const titleTopAfterComments = await sheet.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
+    expect(Math.abs(titleTopAfterComments - titleTopBeforeComments)).toBeLessThan(2);
+
+    // Inline image is embedded directly inside the post body between the single-newline lines (no raw URL text, no duplicate enclosure strip).
+    const inlineImg = sheet.locator('.note-sheet__feed-body .feed-inline-img img');
+    await expect(inlineImg).toHaveCount(1);
+    await expect(inlineImg).toHaveAttribute('src', 'https://i.imgur.com/DemoChart.png');
+    await expect(sheet.locator('.feed-reader-prose')).not.toContainText('https://i.imgur.com/DemoChart.png');
+    await expect(sheet.locator('.feed-reader-prose > *')).toHaveCount(3);
+    await expect(sheet.locator('.feed-reader-prose > p').nth(0)).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
+    await expect(sheet.locator('.feed-reader-prose > p').nth(1)).toContainText('補充：以上皆為實際面試經驗。');
+    await expect(sheet.locator('.bubble__feed-media')).toHaveCount(0);
+
+    // Native Comments section: subtle OP / ↑ / ↓, IP stripped, no BBS terminal badges or floor columns.
     await expect(commentsBox).toContainText('12/16 11:53');
     await expect(commentsBox).not.toContainText('114.32.12.5');
     await expect(commentsBox).not.toContainText('2001:b011');
-    await expect(commentsBox.locator('.ptt-comment__yt')).toHaveText('▶ YouTube');
-    await expect(commentsBox).toContainText('原PO');
+    await expect(commentsBox).toContainText('OP');
+    await expect(commentsBox.locator('.ptt-source-badge')).toHaveCount(0);
 
-    // Floor jump (#2) & click-userId filter (只看 alice).
-    const commentSearch = commentsBox.getByLabel('Search PTT comments or jump to floor');
+    // Toggle Search comments -> floor jump (#2) & click-author filter (`Author: alice ×`).
+    await commentsBox.getByRole('button', { name: 'Search comments' }).click();
+    const commentSearch = commentsBox.getByRole('searchbox', { name: 'Search comments' });
     await commentSearch.fill('#2');
-    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
     await expect(commentsBox).toContainText('這薪水也太低了吧');
     await commentSearch.fill('');
     await commentsBox.getByRole('button', { name: 'alice' }).first().click();
-    await expect(commentsBox.getByRole('button', { name: '只看 alice ×' })).toBeVisible();
-    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
-    await commentsBox.getByRole('button', { name: '只看 alice ×' }).click();
+    await expect(commentsBox.getByRole('button', { name: 'Author: alice ×' })).toBeVisible();
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
+    await commentsBox.getByRole('button', { name: 'Author: alice ×' }).click();
 
-    // Filter by 噓 -> only bob's comment shows.
-    await commentsBox.getByRole('button', { name: '噓 (1)' }).click();
-    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    // Native PickMenu Filter comments -> Downvoted (↓) -> Author (OP) -> All comments.
+    await pickMenu(commentsBox, /^Filter comments/, /Downvoted/);
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
     await expect(commentsBox).toContainText('這薪水也太低了吧');
 
-    // Filter by 原PO -> only opdev's comment shows.
-    await commentsBox.getByRole('button', { name: '原PO (1)' }).click();
-    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(1);
+    await pickMenu(commentsBox, /^Filter comments/, /Author \(OP\)/);
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
     await expect(commentsBox).toContainText('補充一下底薪不含股票');
 
-    // Back to 全部 + Refresh -> loads 4th live comment.
-    await commentsBox.getByRole('button', { name: '全部 (3)' }).click();
+    await pickMenu(commentsBox, /^Filter comments/, /All comments/);
     await commentsBox.getByRole('button', { name: 'Refresh' }).click();
     await expect(commentsBox).toContainText('剛刷新看到的最新推文！');
-    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(4);
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(7);
 
-    // AI 整理推文 -> shows Gemma 4 comment summary and sends real cardId.
-    await commentsBox.getByRole('button', { name: 'AI 整理推文' }).click();
+    // Summarize -> shows AI comment summary and sends real cardId.
+    await commentsBox.getByRole('button', { name: 'Summarize' }).click();
     const aiSummary = commentsBox.getByRole('region', { name: 'AI comment summary' });
     await expect(aiSummary).toBeVisible();
     await expect(aiSummary).toContainText('多數鄉民肯定面試分享很實用');
     await expect(aiSummary).toContainText('bob 質疑薪資水準偏低');
     expect(summarizeCardId.length).toBeGreaterThan(8);
 
-    // 同標題串 navigation renders cleanly inside EntrySheet.
-    await sheet.getByRole('button', { name: /同標題串 \(1\/2\)/ }).click();
-    await expect(sheet.locator('.ptt-series__list')).toContainText(`Re: ${postTitle}`);
+    // Calm Related posts disclosure renders inside Reader Sheet.
+    await sheet.getByRole('button', { name: /Related posts \(1\/2\)/ }).click();
+    await expect(sheet.locator('.feed-series__list')).toContainText(`Re: ${postTitle}`);
 
-    // 4. Close EntrySheet and verify single-clicking the collapsed feed card opens EntrySheet directly.
+    // 4. Close EntrySheet and verify clicking Comments button on the card opens EntrySheet to Comments directly.
     await page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
-    await pttBubble.locator('.bubble__title').click();
+    await commentsBtn.click();
     await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet.locator('.bubble__feed-author')).toHaveText('opdev');
-    await expect(sheet.locator('.bubble__feed-source')).toHaveText('PTT Soft_Job');
+    await expect(sheet.getByRole('region', { name: 'Comments' })).toBeVisible();
 
     guard.assertClean();
   } finally {
@@ -1007,35 +1057,60 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
     );
 
     // 1. Opening a Feed Space directly lands in Newsroom For You mode -> verify 5m-old 30-push post ranks ABOVE 5-day-old 30-push post.
+    const fastClean = `台積電 2nm 法說會釋出 TSMC ETF 展望 ${stamp}`;
+    const slowClean = `五天前的舊文章討論 ${stamp}`;
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     const cards = page.locator('.newsroom-card');
     await expect(cards).toHaveCount(2, { timeout: 15_000 });
-    await expect(cards.nth(0)).toContainText(fastTitle);
-    await expect(cards.nth(1)).toContainText(slowTitle);
+    await expect(cards.nth(0)).toContainText(fastClean);
+    await expect(cards.nth(1)).toContainText(slowClean);
+
+    // Capture scores & order BEFORE opening/voting -> opening a post or voting must NEVER change scores or jump feed order mid-session!
+    const score0Before = await cards.nth(0).locator('.newsroom-score-pill').textContent();
+    const score1Before = await cards.nth(1).locator('.newsroom-score-pill').textContent();
 
     // 2. Open the 台積電 / TSMC / ETF post -> EntrySheet's useFeedDwellTracker records 'open' and flushes on close.
     const batchReqPromise = page.waitForResponse((res) => res.url().includes('/api/feeds/feedback/batch') && res.status() === 200);
-    await cards.nth(0).getByRole('button', { name: fastTitle }).click();
+    await cards.nth(0).getByRole('button', { name: fastClean }).click();
     await expect(page.locator('.note-sheet')).toBeVisible({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Done' }).click();
     await expect(page.locator('.note-sheet')).toHaveCount(0);
     await batchReqPromise;
 
-    // Also record a positive vote so learned keywords & board bandit exceed discovery threshold cleanly.
+    // Displayed scores & card order stay frozen after opening/closing, AND the opened post shows its read indicator!
+    await expect(cards.nth(0)).toContainText(fastClean);
+    await expect(cards.nth(0).locator('.newsroom-score-pill')).toHaveText(score0Before ?? '');
+    await expect(cards.nth(1).locator('.newsroom-score-pill')).toHaveText(score1Before ?? '');
+    await expect(cards.nth(0).locator('.newsroom-card__inner')).toHaveClass(/is-read/);
+    await expect(cards.nth(0).locator('.feed-read-mark')).toBeVisible();
+    await expect(cards.nth(1).locator('.newsroom-card__inner')).not.toHaveClass(/is-read/);
+
+    // Mark as unread from Post actions menu restores unread state cleanly.
+    await cards.nth(0).getByRole('button', { name: 'Post actions' }).click();
+    await page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: 'Mark as unread' }).click();
+    await expect(cards.nth(0).locator('.newsroom-card__inner')).not.toHaveClass(/is-read/);
+
+    // Also record a positive vote via Post actions menu so learned keywords & board bandit exceed discovery threshold cleanly.
     const voteRespPromise = page.waitForResponse(
       (res) => res.url().includes('/api/feeds/feedback') && !res.url().includes('/batch') && res.status() === 200,
     );
-    await cards.nth(0).getByRole('button', { name: /👍 More/ }).click();
-    await expect(cards.nth(0).getByRole('button', { name: /👍 More/ })).toHaveAttribute('aria-pressed', 'true');
+    await cards.nth(0).getByRole('button', { name: 'Post actions' }).click();
+    await page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: /More like this/ }).click();
     await voteRespPromise;
 
-    // 3. Reload For You -> verify unfollowed-board Discovery recommends PTT Stock + Taste Controls shows Boards & sources and Adaptive pace.
+    // Displayed scores & card order STILL stay frozen right after voting!
+    await expect(cards.nth(0)).toContainText(fastClean);
+    await expect(cards.nth(0).locator('.newsroom-score-pill')).toHaveText(score0Before ?? '');
+    await expect(cards.nth(1).locator('.newsroom-score-pill')).toHaveText(score1Before ?? '');
+
+    // 3. Reload For You -> verify unfollowed-board Discovery recommends PTT Stock, and Feed Space Settings shows Feed algorithm (Boards & sources + Adaptive pace).
     await page.reload();
     const discover = page.getByRole('region', { name: 'Discover boards' });
     await expect(discover).toBeVisible({ timeout: 15_000 });
     await expect(discover).toContainText('Stock');
 
-    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.newsroom-pace-pill')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.newsroom-taste')).toContainText('Boards & sources');
     await expect(page.locator('.newsroom-taste')).toContainText('PTT Soft_Job');
@@ -1093,23 +1168,27 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     feedVaultId = created.feedId;
     normalVaultId = created.normalId;
 
-    // 1. Normal Space Settings does NOT show Feed sources (clean Feed-Space-only separation).
+    // 1. Normal Space Settings does NOT show Feed sources or Feed algorithm (clean Feed-Space-only separation).
     await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(normalSpaceName, { timeout: 15_000 });
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toHaveCount(0);
     await expect(page.getByLabel('Default layout')).toBeVisible();
 
-    // 2. Feed Space Settings promotes Feed sources to the top, offers Default feed view, and hides todo/auto-delete/E2EE noise.
+    // 2. Feed Space Settings promotes Feed sources + Feed algorithm, offers Default feed view, and hides todo/auto-delete/E2EE noise.
     await page.goto(`/vault/${encodeURIComponent(feedVaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible();
     await expect(page.getByLabel('Default feed view')).toHaveValue('for-you');
     await expect(page.getByLabel('Default layout')).toHaveCount(0);
     await expect(page.getByLabel('Archive done todos')).toHaveCount(0);
     await expect(page.getByLabel('Auto-delete')).toHaveCount(0);
 
     // Push two posts from two different PTT boards into the Feed Space.
-    const postSoft = `[情報] 2026 系統設計整理 ${stamp}`;
-    const postStock = `[新聞] 半導體景氣觀察 ${stamp}`;
+    const postSoftClean = `2026 系統設計整理 ${stamp}`;
+    const postSoft = `[情報] ${postSoftClean}`;
+    const postStockClean = `半導體景氣觀察 ${stamp}`;
+    const postStock = `[新聞] ${postStockClean}`;
     await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
       await route.fulfill({
         status: 200,
@@ -1182,23 +1261,39 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
       { vid: feedVaultId, sTitle: postSoft, stTitle: postStock, s: stamp },
     );
 
-    // 3. Open the Feed Space -> defaults to For You, zero composer, zero Layout/Type/Calls, has Sync feeds & Source/Time chips.
+    // 3. Open the Feed Space -> single unified FilterBar row (For You dropdown, Source dropdown, Time dropdown),
+    //    zero stacked bars, zero Tune Algo inline button, zero composer, zero Layout/Type/Calls, has Sync feeds.
     await page.goto(`/journal?vault=${encodeURIComponent(feedVaultId)}`);
-    await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
+    await expect(page.locator('.feed-filter-bar')).toHaveCount(1, { timeout: 15_000 });
+    await expect(page.locator('.newsroom-bar')).toHaveCount(0);
+    await expect(page.locator('.feed-space-bar')).toHaveCount(0);
+    await expect(page.locator('.ptt-filter-bar')).toHaveCount(0);
+    await expect(page.locator('.ptt-hot-strip')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Tune Algo' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Feed view' })).toContainText('For You');
     await expect(page.locator('.composer')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Layout' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Type of entry' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Voice call/i })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Sync feeds' })).toBeVisible();
 
-    // Multi-source filter strip filters cleanly to Stock only and back to All.
+    // Multi-source PickMenu filters cleanly to Stock only and back to All sources.
     await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 25_000 });
-    const sourceGroup = page.getByRole('group', { name: 'Filter by source' });
-    await expect(sourceGroup).toBeVisible({ timeout: 10_000 });
-    await sourceGroup.getByRole('button', { name: 'Stock' }).click();
+    // Verify who › Board › Category breadcrumb layout on cards (e.g. sysdev › PTT Soft_Job › 情報).
+    const softCard = page.locator('.newsroom-card', { hasText: postSoftClean });
+    await expect(softCard.locator('.bubble__feed-author')).toHaveText('sysdev');
+    await expect(softCard.locator('.bubble__feed-category')).toHaveText('情報');
+    // Card has zero Read / More / Less / Original button clutter on its surface, and Post actions hides no-op Select.
+    await expect(softCard.getByRole('button', { name: 'Read', exact: true })).toHaveCount(0);
+    await expect(softCard.getByRole('button', { name: /👍 More/ })).toHaveCount(0);
+    await softCard.getByRole('button', { name: 'Post actions' }).click();
+    await expect(page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: 'Select' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    await pickMenu(page, /^Filter by source/, 'Stock');
     await expect(page.locator('.newsroom-card')).toHaveCount(1);
-    await expect(page.locator('.newsroom-card').first()).toContainText(postStock);
-    await sourceGroup.getByRole('button', { name: 'All' }).click();
+    await expect(page.locator('.newsroom-card').first()).toContainText(postStockClean);
+    await pickMenu(page, /^Filter by source/, 'All sources');
     await expect(page.locator('.newsroom-card')).toHaveCount(2);
 
     // Space menu (⋯) hides View only, History, and Calls.
@@ -1208,15 +1303,16 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('menuitemradio', { name: 'History' })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
-    // 4. Open a post -> clean Read-Only Reader Sheet (no editor/formatting/comments/discard) + Save to Space excludes Feed Spaces!
-    await page.locator('.newsroom-card', { hasText: postSoft }).getByRole('button', { name: postSoft }).click();
+    // 4. Open a post -> clean Read-Only Reader Sheet (FeedReaderBody, zero editable ProseMirror/formatting/comment composer) + Save to Space excludes Feed Spaces!
+    await softCard.getByRole('button', { name: postSoftClean }).click();
     const sheet = page.locator('.note-sheet');
     await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet.locator('.note-sheet__feed-title')).toHaveText(postSoft);
-    await expect(sheet.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'false');
+    await expect(sheet.locator('.note-sheet__feed-title')).toHaveText(postSoftClean);
+    await expect(sheet.locator('.note-sheet__feed-body')).toBeVisible();
+    await expect(sheet.locator('[contenteditable="true"]')).toHaveCount(0);
     await expect(sheet.getByRole('button', { name: 'Formatting' })).toHaveCount(0);
     await expect(sheet.getByRole('button', { name: 'Tags' })).toHaveCount(0);
-    await expect(sheet.locator('.comments')).toHaveCount(0);
+    await expect(sheet.locator('.comment-form')).toHaveCount(0);
     await expect(sheet.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
 
     // Save to Space lists Normal Space and does NOT list the read-only Feed Space.
@@ -1254,25 +1350,26 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toHaveCount(0);
 
-    // 6. Back to Feed Space -> Latest mode -> right-click EntryMenu shows clean feed actions and Mute sysdev collapses the post.
+    // 6. Back to Feed Space -> Latest mode -> right-click EntryMenu shows clean feed actions and Hide posts from sysdev collapses the post.
     await page.goto(`/journal?vault=${encodeURIComponent(feedVaultId)}`);
-    await page.getByRole('tab', { name: 'Latest' }).click();
-    const bubble = page.locator('.bubble--feed', { hasText: postSoft }).first();
+    await expect(page.locator('.feed-filter-bar')).toBeVisible({ timeout: 15_000 });
+    await pickMenu(page, /^Feed view/, 'Latest');
+    const bubble = page.locator('.bubble--feed', { hasText: postSoftClean }).first();
     await expect(bubble).toBeVisible({ timeout: 10_000 });
     await bubble.click({ button: 'right' });
     const ctxMenu = page.getByRole('menu', { name: 'Feed post' });
     await expect(ctxMenu).toBeVisible();
     await expect(ctxMenu.getByRole('menuitem', { name: /^Open(\s+Enter)?$/ })).toBeVisible();
     await expect(ctxMenu.getByRole('menuitem', { name: 'Save to Space…' })).toBeVisible();
-    await expect(ctxMenu.getByRole('menuitem', { name: 'Mute sysdev' })).toBeVisible();
+    await expect(ctxMenu.getByRole('menuitem', { name: 'Hide posts from sysdev' })).toBeVisible();
     await expect(ctxMenu.getByRole('menuitem', { name: 'Edit' })).toHaveCount(0);
     await expect(ctxMenu.getByRole('menuitem', { name: 'Reply' })).toHaveCount(0);
     await expect(ctxMenu.getByRole('menuitem', { name: 'Tags…' })).toHaveCount(0);
-    await ctxMenu.getByRole('menuitem', { name: 'Mute sysdev' }).click();
+    await ctxMenu.getByRole('menuitem', { name: 'Hide posts from sysdev' }).click();
     await expect(page.locator('.bubble--muffled', { hasText: 'Muted (@sysdev)' })).toBeVisible({ timeout: 10_000 });
 
     // 7. Verify layout invariants on Desktop Light, Desktop Dark, 768px compact seam, Mobile 390px Dark, and Mobile 390px Reader Sheet.
-    await page.getByRole('tab', { name: 'For You' }).click();
+    await pickMenu(page, /^Feed view/, 'For You');
     await assertLayoutInvariants(page, 'Feed Space Desktop Light');
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     await assertLayoutInvariants(page, 'Feed Space Desktop Dark');
@@ -1280,7 +1377,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await assertLayoutInvariants(page, 'Feed Space 768px Compact Seam Dark');
     await page.setViewportSize({ width: 390, height: 844 });
     await assertLayoutInvariants(page, 'Feed Space Mobile 390px Dark');
-    await page.locator('.newsroom-card', { hasText: postStock }).getByRole('button', { name: 'Read' }).click();
+    await page.locator('.newsroom-card', { hasText: postStockClean }).getByRole('button', { name: postStockClean }).click();
     await expect(page.locator('.note-sheet')).toBeVisible({ timeout: 10_000 });
     await assertLayoutInvariants(page, 'Feed Reader Sheet Mobile 390px Dark');
     await page.getByRole('button', { name: 'Done' }).click();
@@ -1325,7 +1422,8 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
       return ((await res.json()) as { id: string }).id;
     }, spaceName);
 
-    const postTitle = `[心得] 隱私與錯誤復原測試 ${stamp}`;
+    const postCleanTitle = `隱私與錯誤復原測試 ${stamp}`;
+    const postTitle = `[心得] ${postCleanTitle}`;
     await page.evaluate(
       async ({ vid, title, s }) => {
         const bRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
@@ -1370,40 +1468,32 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
     });
 
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
-    const card = page.locator('.newsroom-card', { hasText: postTitle });
+    const card = page.locator('.newsroom-card', { hasText: postCleanTitle });
     await expect(card).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: /AI Digest/ })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: /👍 More/ })).toHaveCount(0);
-    await expect(card.getByRole('button', { name: /👎 Less/ })).toHaveCount(0);
+    await card.getByRole('button', { name: 'Post actions' }).click();
+    const privateMenu = page.getByRole('menu', { name: 'Feed post' });
+    await expect(privateMenu).toBeVisible();
+    await expect(privateMenu.getByRole('menuitem', { name: /More like this/ })).toHaveCount(0);
+    await expect(privateMenu.getByRole('menuitem', { name: /Less like this/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
 
-    // Switching to Briefing & Trends shows the privacy note with ZERO POST /api/feeds/briefing requests.
-    await page.getByRole('tab', { name: 'Briefing & Trends' }).click();
+    // Switching to Briefing & Trends via Feed view menu shows the privacy note with ZERO POST /api/feeds/briefing requests.
+    await pickMenu(page, /^Feed view/, 'Briefing & Trends');
     await expect(page.getByText(/Cloud AI is turned off for this space/i)).toBeVisible();
     expect(blockedAiCalls).toEqual([]);
 
-    // Keyboard tablist roving focus: Home -> For You, ArrowRight -> Briefing & Trends, End -> Latest, Home -> For You.
-    const briefingTab = page.getByRole('tab', { name: 'Briefing & Trends' });
-    await expect(page).toHaveURL(/mode=briefing/, { timeout: 10_000 });
-    await expect(async () => {
-      await briefingTab.focus();
-      await page.keyboard.press('Home');
-      await expect(page).not.toHaveURL(/mode=/);
-      await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true');
-    }).toPass({ timeout: 10_000 });
-    await page.keyboard.press('ArrowRight');
-    await expect(briefingTab).toHaveAttribute('aria-selected', 'true');
-    await expect(page).toHaveURL(/mode=briefing/, { timeout: 10_000 });
-    await page.keyboard.press('End');
-    await expect(page.getByRole('tab', { name: 'Latest' })).toHaveAttribute('aria-selected', 'true');
+    // Keyboard navigation on Feed view PickMenu: Escape closes menu cleanly, ArrowDown/Enter picks Latest, then return to For You.
+    await page.getByRole('button', { name: /^Feed view/ }).click();
+    await expect(page.getByRole('menu', { name: 'Feed view' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menu', { name: 'Feed view' })).toHaveCount(0);
+    await pickMenu(page, /^Feed view/, 'Latest');
     await expect(page).toHaveURL(/mode=stream/, { timeout: 10_000 });
-    await expect(async () => {
-      await page.getByRole('tab', { name: 'Latest' }).focus();
-      await page.keyboard.press('Home');
-      await expect(page).not.toHaveURL(/mode=/);
-      await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true');
-    }).toPass({ timeout: 10_000 });
+    await pickMenu(page, /^Feed view/, 'For You');
+    await expect(page).not.toHaveURL(/mode=/);
 
-    // 2. Enable cloud_translate, fail the first GET /api/feeds/digest with 500 -> verify Retry + disabled taste writes + Escape closes Tune Algo.
+    // 2. Enable cloud_translate, fail the first GET /api/feeds/digest with 500 -> verify Retry + disabled taste writes inside Feed Space Settings (`/vault/:id`)!
     await page.evaluate(async (id) => {
       const res = await fetch(`/api/vaults/${encodeURIComponent(id)}`, {
         method: 'PATCH',
@@ -1422,24 +1512,21 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
       await route.continue();
     });
 
-    await page.reload();
-    const errorAlert = page.locator('.newsroom-body [role="alert"]', { hasText: /Simulated digest outage|Could not load|500/i });
-    await expect(errorAlert).toBeVisible({ timeout: 15_000 });
-    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible({ timeout: 15_000 });
+    const algoError = page.locator('#feed-algorithm [role="alert"]', { hasText: /Simulated digest outage|Could not load|500/i });
+    await expect(algoError).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Reset learned signals' })).toBeDisabled();
-    // Escape closes Tune Algo cleanly.
-    await page.keyboard.press('Escape');
-    await expect(page.getByRole('region', { name: 'Algorithm and taste preferences' })).toHaveCount(0);
 
     // Click Retry -> error clears and Save becomes enabled!
     failDigest = false;
-    await errorAlert.getByRole('button', { name: 'Retry' }).click();
-    await expect(errorAlert).toHaveCount(0, { timeout: 10_000 });
-    await page.getByRole('button', { name: 'Tune Algo' }).click();
+    await algoError.getByRole('button', { name: 'Retry' }).click();
+    await expect(algoError).toHaveCount(0, { timeout: 10_000 });
     await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeEnabled();
 
-    // 3. Open inline PTT comments with first call failing 500 -> shows error (not false empty) and Retry recovers cleanly.
+    // 3. Back on Feed Space: clicking Comments button on a For You card opens the Reader Sheet scrolled to Comments (NEVER inline on card).
+    //    First call fails 500 -> shows error (not false empty) and Retry recovers cleanly.
     let failComments = true;
     await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
       if (failComments) {
@@ -1473,26 +1560,283 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
       });
     });
 
-    await card.getByRole('button', { name: '3', exact: true }).click();
-    const commentsBox = card.getByRole('region', { name: 'PTT comments' });
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const card2 = page.locator('.newsroom-card', { hasText: postCleanTitle });
+    await expect(card2).toBeVisible({ timeout: 15_000 });
+    await card2.getByRole('button', { name: 'Comments (3)' }).click();
+    // Never renders inline comments inside the feed card — always opens Reader Sheet!
+    await expect(card2.locator('.feed-comments')).toHaveCount(0);
+    const sheet = page.locator('.note-sheet');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    const commentsBox = sheet.getByRole('region', { name: 'Comments' });
     await expect(commentsBox.locator('[role="alert"]')).toBeVisible({ timeout: 10_000 });
-    await expect(commentsBox).not.toContainText('目前尚無推文');
+    await expect(commentsBox).not.toContainText('No comments yet');
     failComments = false;
     await commentsBox.getByRole('button', { name: 'Retry' }).click();
     await expect(commentsBox).toContainText('重試成功！', { timeout: 10_000 });
-    await expect(commentsBox.locator('.ptt-comment')).toHaveCount(3);
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(3);
 
-    // 4. Layout invariants in Dark mode at 768px and 390px with populated Tune Algo + PttComments open, plus FeedSourcesSection.
+    // 4. Layout invariants in Dark mode at 768px and 390px with Reader Sheet + native FeedComments open, plus Feed Space Settings.
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Hardened Newsroom + Tune Algo + PttComments 768px Dark');
+    await assertLayoutInvariants(page, 'Hardened Reader Sheet + FeedComments 768px Dark');
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Hardened Newsroom + Tune Algo + PttComments 390px Dark');
+    await assertLayoutInvariants(page, 'Hardened Reader Sheet + FeedComments 390px Dark');
+    await page.getByRole('button', { name: 'Done' }).click();
+    await assertLayoutInvariants(page, 'Hardened Feed Space 390px Dark');
 
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'FeedSourcesSection 390px Dark');
+    await assertLayoutInvariants(page, 'FeedSourcesSection + FeedAlgorithmSection 390px Dark');
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2 comments), New Space wizard, board chips, Reader Sheet & AI summary', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36).slice(-5);
+  const extractorPath = path.resolve(process.cwd(), 'extension/extractors.js');
+  const spaceName = `Dcard ${stamp}`;
+  let vaultId = '';
+
+  try {
+    // 1. Verify Chrome Extension Dcard DOM extractor on both forum list page (skipping ads) and real-world SPA modal article page
+    //    (bare 原PO text without data-host, aria-label="心情" with numeric textContent, comment quoting B5, nested divs).
+    //    Stub the Dcard CDN image with a 600x400 SVG so Playwright never makes a live network request under watchPageErrors.
+    const COVER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#006aa6"/></svg>';
+    await page.route('https://megapx-assets.dcard.tw/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVER_SVG });
+    });
+    await page.setContent(`
+      <main>
+        <article data-key="post-256789001">
+          <header>
+            <a href="/f/tech_job">科技業</a>
+            <span data-key="post-author">國立臺灣大學</span>
+            <time datetime="2026-12-19T08:00:00Z">2h</time>
+          </header>
+          <h2><a href="/f/tech_job/p/256789001">2026 外商軟體面試經驗分享 ${stamp}</a></h2>
+          <p data-key="post-excerpt">分享最近面試三間台北外商的系統設計重點。</p>
+          <img src="https://megapx-assets.dcard.tw/images/demo-cover.jpg" width="600" height="400" />
+          <footer>
+            <button aria-label="心情"><span>342</span></button>
+            <button aria-label="留言"><span>89</span></button>
+          </footer>
+        </article>
+        <article data-key="post-ad-1">
+          <span>贊助</span>
+          <h2><a href="/f/tech_job/p/256789002">限時優惠課程廣告</a></h2>
+        </article>
+      </main>
+    `);
+    await page.addScriptTag({ path: extractorPath });
+    const forumItems = await page.evaluate(() => {
+      const api = (window as unknown as {
+        NotesFeedExtractors: { extractDcardPosts: (d: Document, u?: string) => unknown[] };
+      }).NotesFeedExtractors;
+      return api.extractDcardPosts(document, 'https://www.dcard.tw/f/tech_job');
+    });
+    expect(forumItems).toHaveLength(1);
+    expect(forumItems[0]).toMatchObject({
+      externalId: 'dcard:256789001',
+      platform: 'dcard',
+      dcardForum: 'tech_job',
+      dcardForumName: '科技業',
+      author: '國立臺灣大學',
+      title: `2026 外商軟體面試經驗分享 ${stamp}`,
+      url: 'https://www.dcard.tw/f/tech_job/p/256789001',
+      dcardLikeCount: 342,
+      dcardCommentCount: 89,
+      images: ['https://megapx-assets.dcard.tw/images/demo-cover.jpg'],
+    });
+
+    await page.setContent(`
+      <main>
+        <article data-key="post-bg-other">
+          <h2><a href="/f/tech_job/p/999999999">背景列表文章不該被誤抓</a></h2>
+        </article>
+      </main>
+      <div role="dialog">
+        <article>
+          <header>
+            <a href="/f/tech_job">科技業</a>
+            <span data-key="post-author">國立臺灣大學</span>
+          </header>
+          <h1>2026 外商軟體面試經驗分享 ${stamp}</h1>
+          <div data-key="post-content"><div><div>完整記錄每一關的演算法與系統設計流程。</div></div></div>
+          <footer>
+            <button aria-label="心情"><span>350</span></button>
+            <button aria-label="留言"><span>91</span></button>
+          </footer>
+        </article>
+        <section aria-label="留言">
+          <div id="comment-1">
+            <header><strong data-key="comment-author">國立清華大學</strong><span>B1</span></header>
+            <p data-key="comment-content">超實用，推整理！我也認同 B5 的看法</p>
+            <button aria-label="讚"><span>28</span></button>
+          </div>
+          <div id="comment-2">
+            <header><strong data-key="comment-author">國立臺灣大學 原PO</strong><span>B2</span></header>
+            <p data-key="comment-content">謝謝大家，有問題歡迎問！</p>
+            <button aria-label="讚"><span>15</span></button>
+          </div>
+          <div id="comment-5">
+            <header><strong data-key="comment-author">成功大學</strong><span>B5</span></header>
+            <p data-key="comment-content">真正的 B5 留言不可被 B1 搶樓！</p>
+            <button aria-label="讚"><span>9</span></button>
+          </div>
+        </section>
+      </div>
+    `);
+    await page.addScriptTag({ path: extractorPath });
+    const articleItems = await page.evaluate(() => {
+      const api = (window as unknown as {
+        NotesFeedExtractors: { extractDcardPosts: (d: Document, u?: string) => unknown[] };
+      }).NotesFeedExtractors;
+      return api.extractDcardPosts(document, 'https://www.dcard.tw/f/tech_job/p/256789001');
+    });
+    expect(articleItems).toHaveLength(1);
+    expect(articleItems[0]).toMatchObject({
+      externalId: 'dcard:256789001',
+      title: `2026 外商軟體面試經驗分享 ${stamp}`,
+      text: '完整記錄每一關的演算法與系統設計流程。',
+      dcardLikeCount: 350,
+      dcardCommentCount: 91,
+      dcardComments: [
+        { floor: 1, author: '國立清華大學', content: '超實用，推整理！我也認同 B5 的看法', likeCount: 28 },
+        { floor: 2, author: '國立臺灣大學', content: '謝謝大家，有問題歡迎問！', likeCount: 15, isHost: true },
+        { floor: 5, author: '成功大學', content: '真正的 B5 留言不可被 B1 搶樓！', likeCount: 9 },
+      ],
+    });
+
+    // 2. Create a Dcard Feed Space through + New space -> From a feed source -> Dcard 低卡!
+    await signInDemo(page);
+    await page.goto('/vaults/new?kind=feed');
+    await page.getByRole('radio', { name: /Dcard 低卡/ }).click();
+    await page.getByRole('group', { name: 'Popular Dcard forums' }).getByRole('button', { name: /科技業/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('Dcard 科技業');
+    await page.getByRole('group', { name: 'Popular Dcard forums' }).getByRole('button', { name: /股票/ }).click();
+    await expect(page.getByLabel('Space name')).toHaveValue('Dcard');
+    await page.getByLabel('Space name').fill(spaceName);
+    await page.getByRole('button', { name: 'Create space & get token' }).click();
+
+    const bridgeRegion = page.getByRole('region', { name: 'Feed bridge created' });
+    await expect(bridgeRegion).toBeVisible({ timeout: 15_000 });
+    const token = (await bridgeRegion.getByTestId('new-space-bridge-token').textContent())?.trim() ?? '';
+    expect(token.length).toBeGreaterThan(16);
+    await expect(bridgeRegion.getByRole('link', { name: /Dcard 科技業/ })).toHaveAttribute('href', 'https://www.dcard.tw/f/tech_job');
+    await expect(bridgeRegion.getByRole('link', { name: /Dcard 股票/ })).toHaveAttribute('href', 'https://www.dcard.tw/f/stock');
+
+    await bridgeRegion.getByRole('button', { name: new RegExp(`Open “${spaceName}”`) }).click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 15_000 });
+    vaultId = new URL(page.url()).searchParams.get('vault') ?? '';
+    expect(vaultId.length).toBeGreaterThan(8);
+
+    // 3. Push two Dcard posts (科技業 with B1/B2/原PO comments + 股票) via real /api/feeds/push using the wizard token.
+    const techTitle = `2026 外商軟體面試經驗分享 ${stamp}`;
+    const stockTitle = `台積電法說會後持股分享 ${stamp}`;
+    await page.evaluate(
+      async ({ tok, tTitle, sTitle, s }) => {
+        const res = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:tech_job:256789101${s}`,
+                platform: 'dcard',
+                dcardForum: 'tech_job',
+                author: '國立臺灣大學',
+                title: tTitle,
+                text: '分享面試準備清單與系統設計重點。',
+                url: 'https://www.dcard.tw/f/tech_job/p/256789101',
+                publishedAt: Date.now() - 180_000,
+                dcardLikeCount: 342,
+                dcardCommentCount: 89,
+                dcardComments: [
+                  { floor: 1, author: '國立清華大學', content: '超實用，推整理！', likeCount: 28 },
+                  { floor: 2, author: '國立臺灣大學', content: '補充一下二面考了分散式快取', isHost: true, likeCount: 15 },
+                ],
+              },
+              {
+                externalId: `dcard:stock:256789102${s}`,
+                platform: 'dcard',
+                dcardForum: 'stock',
+                author: '匿名',
+                title: sTitle,
+                text: '長期持有台積電與 0050 的心得。',
+                url: 'https://www.dcard.tw/f/stock/p/256789102',
+                publishedAt: Date.now() - 60_000,
+                dcardLikeCount: 1250,
+                dcardCommentCount: 210,
+              },
+            ],
+          }),
+        });
+        if (!res.ok) throw new Error(`dcard push failed: ${res.status}`);
+      },
+      { tok: token, tTitle: techTitle, sTitle: stockTitle, s: stamp },
+    );
+
+    // Mock AI Dcard comment summary route so E2E verifies the full UI flow without remote Workers AI.
+    await page.route('**/api/feeds/dcard/comments/summarize', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          summary: '網友普遍肯定面試整理很詳細，原PO也補充了二面考題。',
+          highlights: ['B1 推面試準備清單', '原PO B2 補充系統設計快取考題'],
+          contrarian: '',
+          commentCount: 2,
+          usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        }),
+      });
+    });
+
+    // 4. Reload Dcard Feed Space -> verify For You default, native Source PickMenu (科技業 / 股票), ❤️ heat pills,
+    //    Reader Sheet with native Comments (OP, ♥ 28, Summarize), and layout invariants across Desktop/768px/390px Dark!
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(page.getByRole('button', { name: 'Feed view' })).toContainText('For You', { timeout: 15_000 });
+    await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 15_000 });
+
+    await pickMenu(page, /^Filter by source/, '科技業');
+    await expect(page.locator('.newsroom-card')).toHaveCount(1);
+    await expect(page.locator('.newsroom-card').first()).toContainText(techTitle);
+    await expect(page.locator('.newsroom-card').first()).toContainText('♥ 342');
+
+    // Click Comments button on the Dcard card -> opens Reader Sheet with native Comments & Summarize!
+    await page.locator('.newsroom-card').first().getByRole('button', { name: 'Comments (89)' }).click();
+    const sheet = page.locator('.note-sheet');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    const commentsSection = sheet.getByRole('region', { name: 'Comments' });
+    await expect(commentsSection).toBeVisible();
+    await expect(commentsSection).toContainText('超實用，推整理！');
+    await expect(commentsSection).toContainText('OP');
+    await expect(commentsSection).toContainText('♥ 28');
+    await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
+    await commentsSection.getByRole('button', { name: 'Summarize' }).click();
+    await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('原PO也補充了二面考題');
+    await page.getByRole('button', { name: 'Done' }).click();
+
+    // Layout invariants across Desktop Light, Desktop Dark, 768px seam, and 390px Mobile Dark.
+    await pickMenu(page, /^Filter by source/, 'All sources');
+    await assertLayoutInvariants(page, 'Dcard Space Desktop Light');
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Dcard Space Desktop Dark');
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Dcard Space 768px Seam Dark');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'Dcard Space Mobile 390px Dark');
 
     guard.assertClean();
   } finally {

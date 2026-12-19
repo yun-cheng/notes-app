@@ -1443,6 +1443,12 @@ export const summarizePttComments = (cardId: string, opts: { lang?: string; refr
     body: JSON.stringify({ cardId, ...opts }),
   });
 
+export const summarizeDcardComments = (cardId: string, opts: { lang?: string } = {}) =>
+  jsonApiRequest<PttCommentsSummaryResponse>('/feeds/dcard/comments/summarize', {
+    method: 'POST',
+    body: JSON.stringify({ cardId, ...opts }),
+  });
+
 export type { PttCommentsResponse, PttCommentsSummaryResponse, SpaceFeedItem };
 
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */

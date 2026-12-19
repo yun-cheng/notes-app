@@ -42,6 +42,7 @@ const NotionConnect = lazy(() => import('../NotionConnect').then((m) => ({ defau
 const CalendarConnect = lazy(() => import('../CalendarConnect').then((m) => ({ default: m.CalendarConnect })));
 const ExportDialog = lazy(() => import('../ExportDialog').then((m) => ({ default: m.ExportDialog })));
 const PhotoLibraryImport = lazy(() => import('../PhotoLibraryImport').then((m) => ({ default: m.PhotoLibraryImport })));
+const FeedAlgorithmSection = lazy(() => import('../FeedAlgorithmSection').then((m) => ({ default: m.FeedAlgorithmSection })));
 const StickersSettingsSection = lazy(() => import('../StickersSettingsSection').then((m) => ({ default: m.StickersSettingsSection })));
 const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ default: m.TelegramConnect })));
 const TelegramImport = lazy(() => import('../TelegramImport').then((m) => ({ default: m.TelegramImport })));
@@ -91,6 +92,7 @@ const SETTINGS_SECTIONS: readonly { title: string; groups: readonly Group[] }[] 
       { to: '/settings/notifications', icon: 'bell', title: 'Notifications', about: 'Reminders on this device, and each shared space' },
       { to: '/settings/appearance', icon: 'image', title: 'Appearance', about: 'Theme, text size, previews, photo stacks, map, calendar' },
       { to: '/settings/writing', icon: 'edit', title: 'Writing', about: 'Copy as, paste as, location' },
+      { to: '/settings/feeds', icon: 'sparkle', title: 'Feeds', about: 'Interest prompt, AI digest automation, morning briefing, source weights' },
       { to: '/settings/stickers', icon: 'sticker', title: 'Stickers', about: 'Make stickers from photos, manage saved favorites' },
     ],
   },
@@ -228,6 +230,14 @@ const GROUP_PAGES: Record<string, { title: string; body: () => ReactNode }> = {
     body: () => (
       <Suspense fallback={null}>
         <StickersSettingsSection />
+      </Suspense>
+    ),
+  },
+  feeds: {
+    title: 'Feeds',
+    body: () => (
+      <Suspense fallback={null}>
+        <FeedAlgorithmSection standalone />
       </Suspense>
     ),
   },

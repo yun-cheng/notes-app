@@ -1,4 +1,5 @@
 import { plainText } from '../src/domain/content';
+import { dcardForumDisplayName, parseDcardPostUrl } from '../src/domain/dcardParser';
 import type { FeedPublicPreviewItem } from '../src/domain/feedAdaptive';
 import { quantizeEmbedding } from '../src/domain/photoVision';
 import { parsePttArticleUrl, parsePttBoardUrl } from '../src/domain/pttParser';
@@ -78,6 +79,9 @@ function isTrustedPublicRecord(platform: string, url: string): boolean {
   if (platform === 'ptt') {
     return parsePttArticleUrl(url) !== null;
   }
+  if (platform === 'dcard') {
+    return parseDcardPostUrl(url) !== null;
+  }
   return true;
 }
 
@@ -116,7 +120,12 @@ export async function upsertPublicFeedMetadata(
 
   const stmts = [...deduped.values()].slice(0, 40).map((r) => {
     const pttParsed = r.platform === 'ptt' ? parsePttArticleUrl(r.url) : null;
-    const safeSourceKey = pttParsed ? `ptt:${pttParsed.board.toLowerCase()}` : r.sourceKey.slice(0, 64);
+    const dcardParsed = r.platform === 'dcard' ? parseDcardPostUrl(r.url) : null;
+    const safeSourceKey = pttParsed
+      ? `ptt:${pttParsed.board.toLowerCase()}`
+      : dcardParsed?.forum
+        ? `dcard:${dcardParsed.forum.toLowerCase()}`
+        : r.sourceKey.slice(0, 64);
     const title = r.title.trim().slice(0, 180);
     const author = r.author.trim().slice(0, 80);
     const pushLabel = (r.pushLabel ?? '').trim().slice(0, 12);
@@ -260,7 +269,11 @@ async function loadTrustedMetadataByHash(
 
 function embeddingTextForCard(card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>): string {
   const body = plainText(card.content).replace(/\s+/g, ' ').trim().slice(0, 650);
-  const board = card.feed?.pttBoard ? `PTT ${card.feed.pttBoard}` : card.feed?.source ?? '';
+  const board = card.feed?.pttBoard
+    ? `PTT ${card.feed.pttBoard}`
+    : card.feed?.platform === 'dcard'
+      ? `Dcard ${dcardForumDisplayName(card.feed.dcardForum, card.feed.dcardForumName) || ''}`.trim()
+      : (card.feed?.source ?? '');
   return [board, card.title.trim(), body].filter(Boolean).join('\n').slice(0, 900);
 }
 

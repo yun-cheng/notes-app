@@ -174,7 +174,17 @@ export interface SentTranslation {
 }
 
 /** Supported social / feed platforms for Feed-Linked Spaces. */
-export type FeedPlatform = 'instagram' | 'threads' | 'x' | 'facebook' | 'youtube' | 'reddit' | 'bluesky' | 'mastodon' | 'ptt' | 'rss' | 'web';
+export type FeedPlatform = 'instagram' | 'threads' | 'x' | 'facebook' | 'youtube' | 'reddit' | 'bluesky' | 'mastodon' | 'ptt' | 'dcard' | 'rss' | 'web';
+
+/** Sanitized B1/B2 comment snapshot captured from a Dcard article. */
+export interface DcardComment {
+  floor: number;
+  author: string;
+  content: string;
+  likeCount?: number;
+  isHost?: boolean;
+  createdAt?: number;
+}
 
 /** Origin metadata stored on entries imported from a connected RSS / RSSHub / social push feed. */
 export interface CardFeedSource {
@@ -197,6 +207,16 @@ export interface CardFeedSource {
   pttPushScore?: number;
   /** Taiwan PTT comment (推文) count at import time. */
   pttCommentCount?: number;
+  /** Taiwan Dcard forum alias (e.g. "tech_job", "stock", "trending"). */
+  dcardForum?: string;
+  /** Taiwan Dcard forum display name (e.g. "科技業", "股票"). */
+  dcardForumName?: string;
+  /** Taiwan Dcard heart (❤️) like count at import/sync time. */
+  dcardLikeCount?: number;
+  /** Taiwan Dcard comment (留言) count at import/sync time. */
+  dcardCommentCount?: number;
+  /** Up to 25 sanitized B1/B2 Dcard comments captured via extension or bridge. */
+  dcardComments?: DcardComment[];
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

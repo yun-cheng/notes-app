@@ -38,7 +38,10 @@ import { cardPath, entryLink, mapFocusPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
-import { isFeedSpace, isVaultAdmin, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
+import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
+import { formatFeedAuthor } from '../domain/feedDisplay';
+import { safeHttpHref } from '../domain/feedParser';
+import { markFeedCardRead, markFeedCardUnread, useIsFeedCardRead } from './feedReadState';
 import { useVaultSaver } from './AiAccessField';
 import { useUndo } from './useUndo';
 import { canDeleteInTelegram } from '../telegram/deleting';
@@ -110,6 +113,18 @@ export interface MenuExtras {
   translateSpace?: () => void;
   /** True while whole-space translation is enabled, so manual Translate on untranslated/skipped entries is one click away. */
   spaceTranslateOn?: boolean;
+  /** Current feed ranking vote (`1` = More, `-1` = Less, `0` = neutral). */
+  feedVote?: -1 | 0 | 1;
+  /** Toggle "More like this" feed ranking signal. */
+  onFeedMore?: () => void;
+  /** Toggle "Less like this" feed ranking signal. */
+  onFeedLess?: () => void;
+  /** Custom pin handler (e.g. records a feed ranking signal alongside pinning). */
+  onFeedPin?: () => void;
+  /** Hook fired when opening the original feed URL from the context menu. */
+  onFeedOpenOriginal?: () => void;
+  /** Suppresses the batch-selection `Select` item in views that don't support multi-select (e.g. For You Newsroom). */
+  hideSelect?: boolean;
 }
 
 /**
@@ -143,6 +158,13 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
       return setAt({ x: r.left + 12, y: r.top + 12 });
     }
     setAt({ x: e.clientX, y: e.clientY });
+  };
+
+  const openAt = (point: Point) => {
+    setLink(null);
+    setPhoto(null);
+    setWords(null);
+    setAt(point);
   };
 
   const view = (
@@ -193,7 +215,7 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
       )}
     </>
   );
-  return { onContextMenu, view };
+  return { onContextMenu, openAt, view };
 }
 
 interface MenuProps {
@@ -491,6 +513,10 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const [newStickerCol, setNewStickerCol] = useState('');
   const [newStickerColOpen, setNewStickerColOpen] = useState(false);
   const forwardTo = useForwardEntries();
+  const presence = useSpacePresenceContext();
+  const saveVault = useVaultSaver();
+  const isFeedEntry = !!card.feed;
+  const isFeedRead = useIsFeedCardRead(card.id, isFeedEntry);
   const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
   const line = card.type === 'note' && !!card.service;
@@ -903,7 +929,6 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const to = card.type === 'note' ? 'todo' : 'note';
   const useIt = !viewOnly && !!card.template;
   const saveIt = can.edit && !card.template && !isStack(card);
-  const presence = useSpacePresenceContext();
   const homeVaultForRead = vaults.find((v) => v.id === card.vaultId);
   const seenReaders =
     presence && presence.shareRead && !card.service && isOwnAuthor(card.author?.id, accountId, homeVaultForRead)
@@ -915,30 +940,34 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
     toast(shared ? 'Copied link · Only people in this space can open it' : 'Copied link · Only you can open it');
   };
-  const saveVault = useVaultSaver();
-  const isFeedEntry = !!card.feed;
-  const safeFeedUrl = card.feed?.url && /^https?:\/\//i.test(card.feed.url) ? card.feed.url : undefined;
-  const feedAuthor = card.feed?.author?.trim() || '';
+  const safeFeedUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
+  const feedAuthor = card.feed ? formatFeedAuthor(card.feed).label : '';
   const homeVault = vaults.find((v) => v.id === card.vaultId);
-  const feedAuthorKeyNorm = feedAuthor.replace(/^@+/, '').toLowerCase();
+  const feedAuthorKeyNorm = normalizeFeedAuthorMatchKey(feedAuthor || card.feed?.author);
   const alreadyMutedAuthor =
     !!feedAuthorKeyNorm &&
-    (homeVault?.chat?.feed?.mutedAuthors ?? []).some((a) => a.replace(/^@+/, '').toLowerCase() === feedAuthorKeyNorm);
-  const canMuteFeedAuthor =
+    (homeVault?.chat?.feed?.mutedAuthors ?? []).some((a) => normalizeFeedAuthorMatchKey(a) === feedAuthorKeyNorm);
+  const canToggleMuteFeedAuthor =
     isFeedEntry &&
     !viewOnly &&
     !!feedAuthor &&
-    !alreadyMutedAuthor &&
     !!homeVault &&
     isFeedSpace(homeVault) &&
     isVaultAdmin(homeVault.role);
-  const muteFeedAuthor = () => {
+  const toggleMuteFeedAuthor = () => {
     if (!homeVault || !feedAuthor) return;
     const prev = homeVault.chat?.feed ?? {};
-    const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), feedAuthor], { stripLeadingAt: true });
+    const existing = prev.mutedAuthors ?? [];
+    const nextAuthors = alreadyMutedAuthor
+      ? existing.filter((a) => normalizeFeedAuthorMatchKey(a) !== feedAuthorKeyNorm)
+      : normalizeFeedMuteList([...existing, feedAuthor], { stripLeadingAt: true });
     const nextChat = parseVaultChatSettings({ ...(homeVault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
     if (nextChat === undefined) return;
-    void saveVault(homeVault.id, { chat: nextChat }, `Muted ${feedAuthor} in ${homeVault.name}`);
+    void saveVault(
+      homeVault.id,
+      { chat: nextChat },
+      alreadyMutedAuthor ? `Showing posts from ${feedAuthor}` : `Hid posts from ${feedAuthor} in ${homeVault.name}`,
+    );
   };
   const showTranslatePrimary = !!extras.translate && (!!extras.translated || !!extras.spaceTranslateOn);
   const showTranslateInMore = !!extras.translate && !showTranslatePrimary;
@@ -1054,10 +1083,26 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             </Item>
           )}
           {safeFeedUrl && (
-            <Item icon="open" onClick={run(() => openOutside(safeFeedUrl))}>
+            <Item
+              icon="open"
+              onClick={run(() => {
+                markFeedCardRead(card.id);
+                extras.onFeedOpenOriginal?.();
+                openOutside(safeFeedUrl);
+              })}
+            >
               Open original
             </Item>
           )}
+          <Item
+            icon="check"
+            onClick={run(() => {
+              if (isFeedRead) markFeedCardUnread(card.id);
+              else markFeedCardRead(card.id);
+            })}
+          >
+            {isFeedRead ? 'Mark as unread' : 'Mark as read'}
+          </Item>
           {canForward && (
             <Item icon="forward" onClick={() => setPanel('forward')}>
               Save to Space…
@@ -1067,6 +1112,10 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
             <Item
               icon="pin"
               onClick={run(() => {
+                if (extras.onFeedPin) {
+                  extras.onFeedPin();
+                  return;
+                }
                 const action = repo.action();
                 const pinning = !card.pinnedAt;
                 void repo.update(card.id, { pinnedAt: pinning ? Date.now() : null });
@@ -1092,12 +1141,34 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
                     : 'Translate with Google'}
             </Item>
           )}
-          {selection && (
+          {selection && !extras.hideSelect && (
             <Item icon="check" onClick={run(() => selection.toggle(card.id))}>
               {selection.has(card.id) ? 'Unselect' : 'Select'}
             </Item>
           )}
         </div>
+        {(extras.onFeedMore || extras.onFeedLess) && (
+          <div className="style-menu__group">
+            {extras.onFeedMore && (
+              <Item
+                icon={extras.feedVote === 1 ? 'check' : 'up'}
+                shortcut={extras.feedVote === 1 ? 'On' : undefined}
+                onClick={run(extras.onFeedMore)}
+              >
+                More like this
+              </Item>
+            )}
+            {extras.onFeedLess && (
+              <Item
+                icon={extras.feedVote === -1 ? 'check' : 'down'}
+                shortcut={extras.feedVote === -1 ? 'On' : undefined}
+                onClick={run(extras.onFeedLess)}
+              >
+                Less like this
+              </Item>
+            )}
+          </div>
+        )}
         <div className="style-menu__group">
           <Item icon="copy" onClick={run(() => actions.copy([card.id]))}>
             Copy
@@ -1117,9 +1188,9 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               Share…
             </Item>
           )}
-          {canMuteFeedAuthor && (
-            <Item icon="eye" onClick={run(muteFeedAuthor)}>
-              Mute {feedAuthor}
+          {canToggleMuteFeedAuthor && (
+            <Item icon={alreadyMutedAuthor ? 'eye' : 'hide'} onClick={run(toggleMuteFeedAuthor)}>
+              {alreadyMutedAuthor ? `Show posts from ${feedAuthor}` : `Hide posts from ${feedAuthor}`}
             </Item>
           )}
         </div>
@@ -1194,7 +1265,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
               {card.pinnedAt ? 'Unpin' : 'Pin'}
             </Item>
           )}
-          {selection && (
+          {selection && !extras.hideSelect && (
             <Item icon="check" onClick={run(() => selection.toggle(card.id))}>
               {selection.has(card.id) ? 'Unselect' : 'Select'}
             </Item>

@@ -1,5 +1,6 @@
-import { feedPlatformLabel, isFeedPlatform } from './feedParser';
-import { extractPttAuthorId } from './pttParser';
+import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
+import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
+import { extractPttAuthorId, normalizePttImageUrl } from './pttParser';
 import type { CardFeedSource } from './types';
 
 /**
@@ -16,11 +17,42 @@ export interface FeedHeaderDisplay {
   primaryTitle?: string;
   /** Optional Threads-style destination/source shown after `›` (omitted when redundant with the current Space). */
   destination: string | null;
+  /** Optional subgroup / category label parsed from post title (e.g. PTT `[問卦]` -> `問卦`). */
+  category: string | null;
   /** Clean canonical source label (always computed, even when `destination` is hidden inside a matching Space). */
   sourceLabel: string;
 }
 
 const PTT_FILTER_SUFFIX_RE = /\s*\((?:爆|≥\d+推)\)\s*$/u;
+const PTT_TITLE_CATEGORY_RE = /^((?:(?:Re|Fw)\s*:\s*)*)(?:\[([^\]\r\n]{1,12})\]|［([^］\r\n]{1,12})］)\s*(.*)$/iu;
+const PURE_NUMERIC_TAG_RE = /^[\d/\-.:]+$/;
+
+/**
+ * Extracts a platform subgroup/category tag from a feed post title (e.g. PTT `[問卦] 標題` -> category `問卦`,
+ * clean displayTitle `標題`; `Re: [請益] 標題` -> category `請益`, displayTitle `Re: 標題`).
+ */
+export function parseFeedTitle(
+  feed: CardFeedSource | undefined | null,
+  rawTitle: string | undefined | null,
+): { category: string | null; displayTitle: string } {
+  const original = (rawTitle ?? '').trim();
+  if (!original || feed?.platform !== 'ptt') {
+    return { category: null, displayTitle: original };
+  }
+  const match = original.match(PTT_TITLE_CATEGORY_RE);
+  if (!match) return { category: null, displayTitle: original };
+  const rawPrefix = (match[1] ?? '').trim();
+  const category = (match[2] ?? match[3] ?? '').trim();
+  const rest = (match[4] ?? '').trim();
+  if (!category || !rest || PURE_NUMERIC_TAG_RE.test(category)) {
+    return { category: null, displayTitle: original };
+  }
+  const prefix = rawPrefix.replace(/\s*:\s*/g, ': ').replace(/\s+/g, ' ').trim();
+  return {
+    category,
+    displayTitle: prefix ? `${prefix} ${rest}` : rest,
+  };
+}
 
 /** Normalizes a Space name or source label for redundancy matching (`PTT Gossiping` vs `Gossiping`, `r/rust` vs `rust`). */
 function normalizeMatchKey(raw: string | undefined | null): string {
@@ -52,6 +84,14 @@ export function formatFeedSourceLabel(feed: CardFeedSource): string {
     const cleaned = (feed.source ?? '').replace(PTT_FILTER_SUFFIX_RE, '').trim();
     if (cleaned) return cleaned;
     return 'PTT';
+  }
+  if (platform === 'dcard') {
+    const forum = feed.dcardForum?.trim() || parseDcardPostUrl(feed.url)?.forum;
+    const forumLabel = dcardForumDisplayName(forum, feed.dcardForumName);
+    if (forumLabel) return `Dcard ${forumLabel}`;
+    const raw = (feed.source ?? '').replace(/\s+/g, ' ').trim();
+    if (raw && !/(?:push|browser) bridge$/i.test(raw)) return raw;
+    return 'Dcard';
   }
   const rawSource = (feed.source ?? '').replace(/\s+/g, ' ').trim();
   if (platform === 'reddit') {
@@ -102,6 +142,21 @@ export function isFeedSourceRedundant(feed: CardFeedSource, currentSpaceName?: s
       return true;
     }
   }
+  if (feed.platform === 'dcard') {
+    const forumAlias = feed.dcardForum?.trim() || parseDcardPostUrl(feed.url)?.forum;
+    const forumLabel = dcardForumDisplayName(forumAlias, feed.dcardForumName);
+    for (const candidate of [forumAlias, forumLabel]) {
+      const k = normalizeMatchKey(candidate);
+      if (
+        k &&
+        (spaceKey === k ||
+          spaceKey === `dcard ${k}` ||
+          (!isCompositeSpace && spaceKey.endsWith(` ${k}`)))
+      ) {
+        return true;
+      }
+    }
+  }
   const platKey = normalizeMatchKey(feedPlatformLabel(isFeedPlatform(feed.platform) ? feed.platform : 'web'));
   if (platKey && spaceKey === platKey && sourceKey === platKey) {
     return true;
@@ -123,15 +178,26 @@ function trimSpacePrefix(sourceLabel: string, currentSpaceName?: string | null):
   return trimmed;
 }
 
-/** Formats the Threads-style feed entry header (`primary` + optional `› destination`). */
+/** Formats the Threads-style feed entry header (`primary › destination › category`). */
 export function formatFeedHeader(
   feed: CardFeedSource,
-  opts: { currentSpaceName?: string | null; alwaysShowSource?: boolean } = {},
+  opts: { currentSpaceName?: string | null; alwaysShowSource?: boolean; title?: string | null } = {},
 ): FeedHeaderDisplay {
   const author = formatFeedAuthor(feed);
   const sourceLabel = formatFeedSourceLabel(feed);
   const redundant = !opts.alwaysShowSource && isFeedSourceRedundant(feed, opts.currentSpaceName);
   const displayDest = opts.alwaysShowSource ? sourceLabel : trimSpacePrefix(sourceLabel, opts.currentSpaceName);
+  const parsedCategory = parseFeedTitle(feed, opts.title).category;
+
+  const dedupCategory = (primary: string, destination: string | null): string | null => {
+    if (!parsedCategory) return null;
+    const catKey = normalizeMatchKey(parsedCategory);
+    if (!catKey) return null;
+    if (catKey === normalizeMatchKey(primary) || (destination && catKey === normalizeMatchKey(destination))) {
+      return null;
+    }
+    return parsedCategory;
+  };
 
   if (author.label) {
     const authorSameAsSource = normalizeMatchKey(author.label) === normalizeMatchKey(sourceLabel);
@@ -140,6 +206,7 @@ export function formatFeedHeader(
       primary: author.label,
       primaryTitle: author.full,
       destination,
+      category: dedupCategory(author.label, destination),
       sourceLabel,
     };
   }
@@ -147,6 +214,32 @@ export function formatFeedHeader(
   return {
     primary: displayDest,
     destination: null,
+    category: dedupCategory(displayDest, null),
     sourceLabel,
   };
+}
+
+const EXTRA_IMAGE_HOST_RE = /^https:\/\/(?:megapx-assets\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
+const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
+
+/** Resolves a raw link/URL into a safe HTTPS image URL if it points to a direct image, Imgur/meee page, or known feed image. */
+export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
+  const trimmed = raw.trim().replace(/[.,;:!?)】」）。，、]+$/, '');
+  if (!trimmed) return null;
+  const pttImg = normalizePttImageUrl(trimmed);
+  if (pttImg) return pttImg;
+  const safe = safeHttpHref(trimmed);
+  if (!safe || !safe.startsWith('https://')) return null;
+  if (feedImageSet?.has(safe) || EXTRA_IMAGE_HOST_RE.test(safe)) return safe;
+  return null;
+}
+
+/** Strips raw image URLs from feed card preview excerpts so cards show clean prose above their thumbnail strip. */
+export function stripImageUrlsFromExcerpt(text: string, feedImages?: readonly string[]): string {
+  if (!text) return '';
+  const imgSet = feedImages?.length ? new Set(feedImages) : undefined;
+  return text
+    .replace(BARE_URL_RE, (match) => (resolveInlineImageUrl(match, imgSet) ? '' : match))
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }

@@ -389,6 +389,15 @@ export function isActiveLiveLocation(
   return !!card.location && !!card.liveLocation?.active && card.liveLocation.expiresAt > now;
 }
 
+/** Normalizes a feed author name or mute rule to a canonical base key (strips leading `@` and parenthetical PTT nicknames). */
+export function normalizeFeedAuthorMatchKey(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().replace(/^@+/, '').toLowerCase();
+  if (!trimmed) return '';
+  const stripped = trimmed.replace(/\s*\(.*\)\s*$/, '').trim();
+  return stripped || trimmed;
+}
+
 /**
  * Tapestry soft-mute muffler matcher: returns a human-readable mute reason (e.g. `"@noisy"` or `"spoilers"`)
  * when a feed post matches the Space's `mutedAuthors` or `mutedKeywords`, or `null` if not muted.
@@ -402,12 +411,15 @@ export function feedMuteReason(
   if (settings.mutedAuthors?.length) {
     const norm = (s: string) => s.trim().replace(/^@+/, '').toLowerCase();
     const author = feed.author ? norm(feed.author) : '';
+    const authorBase = normalizeFeedAuthorMatchKey(feed.author);
     const source = feed.source ? norm(feed.source) : '';
     for (const muted of settings.mutedAuthors) {
       const m = norm(muted);
+      const mBase = normalizeFeedAuthorMatchKey(muted);
       if (!m) continue;
-      if (author && author === m) {
-        return muted.startsWith('@') ? muted : `@${muted}`;
+      if (author && (author === m || (authorBase && mBase && authorBase === mBase))) {
+        const display = muted.trim().replace(/\s*\(.*\)\s*$/, '').trim() || muted.trim();
+        return display.startsWith('@') ? display : `@${display}`;
       }
       if (source && source === m) {
         return muted.replace(/^@+/, '');

@@ -495,13 +495,15 @@ function JournalStream() {
   const handleNewsroomModeChange = useCallback(
     (next: NewsroomMode) => {
       setNewsroomMode(next);
-      const nextParams = new URLSearchParams(location.search);
+      // Read live `window.location.search` so back-to-back view switches during React Router transitions never use a stale closure.
+      const currentSearch = typeof window !== 'undefined' ? window.location.search : location.search;
+      const nextParams = new URLSearchParams(currentSearch);
       if (next === defaultNewsroomMode) nextParams.delete('mode');
       else nextParams.set('mode', next);
       if (next !== 'briefing') nextParams.delete('window');
       const nextSearch = nextParams.toString();
       const target = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
-      if (`${location.pathname}${location.search}` !== target) {
+      if (`${location.pathname}${currentSearch}` !== target) {
         void navigate(target, { replace: true });
       }
     },
@@ -518,11 +520,13 @@ function JournalStream() {
     const vaultNameLow = vault?.name.trim().toLowerCase() ?? '';
     return [...counts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .slice(0, 12)
+      .slice(0, 50)
       .map(([key, count]) => {
         let label = formatFeedSourceKeyLabel(key) || key;
         if (label.toLowerCase().startsWith('ptt ') && vaultNameLow.startsWith('ptt')) {
           label = label.slice(4);
+        } else if (label.toLowerCase().startsWith('dcard ') && vaultNameLow.startsWith('dcard')) {
+          label = label.slice(6);
         }
         return { key, label, count };
       });
@@ -940,6 +944,11 @@ function JournalStream() {
           <Icon name="lock" />
         </button>
       )}
+      {filter.feeds && !vault && !viewOnly && (
+        <Link className="icon-btn" to="/settings/feeds" aria-label="Feed settings" title="Feed algorithm settings">
+          <Icon name="settings" size={16} />
+        </Link>
+      )}
       {/* A space's own: its Archive, Trash, History and settings. */}
       {!selecting && (
         <SpaceMenuFor
@@ -1075,82 +1084,7 @@ function JournalStream() {
         below={
           !vaultLocked && (
             <>
-              {inFeedSpace ? (
-                (feedSpaceSources.length > 1 || items.length > 0 || feedSpaceNarrowed) && (
-                  <div className="feed-space-bar" role="toolbar" aria-label="Feed filters">
-                    {(feedSpaceSources.length > 1 || !!feedSourceFilter) && (
-                      <div className="feed-space-bar__group" role="group" aria-label="Filter by source">
-                        <button
-                          type="button"
-                          className={`chip filter-chip${!feedSourceFilter ? ' is-set' : ''}`}
-                          onClick={() => setFeedSourceFilter('')}
-                        >
-                          All
-                        </button>
-                        {feedSpaceSources.map((src) => (
-                          <button
-                            key={src.key}
-                            type="button"
-                            className={`chip filter-chip${feedSourceFilter === src.key ? ' is-set' : ''}`}
-                            onClick={() => setFeedSourceFilter((cur) => (cur === src.key ? '' : src.key))}
-                          >
-                            {src.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <div className="feed-space-bar__group" role="group" aria-label="Filter by time">
-                      {(
-                        [
-                          ['all', 'All time'],
-                          ['24h', '24h'],
-                          ['3d', '3d'],
-                          ['7d', '7d'],
-                        ] as const
-                      ).map(([val, label]) => (
-                        <button
-                          key={val}
-                          type="button"
-                          className={`chip filter-chip${feedTimeRange === val ? ' is-set' : ''}`}
-                          onClick={() => setFeedTimeRange(val)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                      {(pinnedEntries.length > 0 || feedPinnedOnly) && (
-                        <button
-                          type="button"
-                          className={`chip filter-chip${feedPinnedOnly ? ' is-set' : ''}`}
-                          aria-pressed={feedPinnedOnly}
-                          onClick={() => setFeedPinnedOnly((v) => !v)}
-                        >
-                          Pinned
-                        </button>
-                      )}
-                    </div>
-                    {newsroomMode === 'stream' && (
-                      <div className="feed-space-bar__end" role="group" aria-label="Sort posts">
-                        {(
-                          [
-                            ['newest', 'Newest'],
-                            ['hot', 'Hot'],
-                            ['oldest', 'Oldest'],
-                          ] as const
-                        ).map(([val, label]) => (
-                          <button
-                            key={val}
-                            type="button"
-                            className={`chip filter-chip${feedStreamSort === val ? ' is-set' : ''}`}
-                            onClick={() => setFeedStreamSort(val)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )
-              ) : (
+              {!showFeedNewsroom && (
                 <FilterBar
                   filter={filter}
                   end={
@@ -1167,27 +1101,6 @@ function JournalStream() {
               {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && <SpaceCallBanner vaultId={vault.id} />}
               {vault && !vault.withheld && !filter.archived && !filter.template && !scheduleView && openReadableVaultId && (
                 <LiveLocationBanner vaultId={openReadableVaultId} />
-              )}
-              {filter.feeds && (feedPlatformsPresent.length > 1 || !!filter.feedPlatform) && (
-                <div className="feed-platform-bar" role="group" aria-label="Filter by platform">
-                  <button
-                    type="button"
-                    className={`chip filter-chip${!filter.feedPlatform ? ' is-set' : ''}`}
-                    onClick={() => void navigate(journalPath({ ...filter, feedPlatform: undefined }), { replace: true })}
-                  >
-                    All
-                  </button>
-                  {feedPlatformsPresent.map((plat) => (
-                    <button
-                      key={plat}
-                      type="button"
-                      className={`chip filter-chip${filter.feedPlatform === plat ? ' is-set' : ''}`}
-                      onClick={() => void navigate(journalPath({ ...filter, feedPlatform: filter.feedPlatform === plat ? undefined : plat }), { replace: true })}
-                    >
-                      {feedPlatformLabel(plat)}
-                    </button>
-                  ))}
-                </div>
               )}
               <SpaceTranslateBar />
               <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
@@ -1244,6 +1157,37 @@ function JournalStream() {
                   onModeChange={handleNewsroomModeChange}
                   filtered={filtered || feedSpaceNarrowed || !!filter.feedPlatform || !!filter.vaultIds?.length}
                   searchWords={words}
+                  sourceOptions={
+                    inFeedSpace
+                      ? feedSpaceSources
+                      : feedPlatformsPresent.map((plat) => ({ key: plat, label: feedPlatformLabel(plat) }))
+                  }
+                  sourceFilter={inFeedSpace ? feedSourceFilter : (filter.feedPlatform ?? '')}
+                  sourceFilterLabel={inFeedSpace ? 'Source' : 'Platform'}
+                  onSourceFilterChange={(key) => {
+                    if (inFeedSpace) {
+                      setFeedSourceFilter(key);
+                      return;
+                    }
+                    const nextPath = journalPath({
+                      ...filter,
+                      feedPlatform: key ? (key as FeedPlatform) : undefined,
+                    });
+                    const cur = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : location.search);
+                    const nextUrl = new URL(nextPath, 'http://local');
+                    const curMode = cur.get('mode');
+                    const curWin = cur.get('window');
+                    if (curMode) nextUrl.searchParams.set('mode', curMode);
+                    if (curWin) nextUrl.searchParams.set('window', curWin);
+                    void navigate(`${nextUrl.pathname}${nextUrl.search}`, { replace: true });
+                  }}
+                  timeRange={inFeedSpace ? feedTimeRange : undefined}
+                  onTimeRangeChange={inFeedSpace ? setFeedTimeRange : undefined}
+                  pinnedOnly={inFeedSpace ? feedPinnedOnly : undefined}
+                  hasPinned={inFeedSpace ? pinnedEntries.length > 0 : undefined}
+                  onPinnedOnlyChange={inFeedSpace ? setFeedPinnedOnly : undefined}
+                  streamSort={inFeedSpace ? feedStreamSort : undefined}
+                  onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
                   chronologicalView={
                     <>
                       <Stream

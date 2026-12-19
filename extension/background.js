@@ -2,7 +2,7 @@
 // Handles authenticated batch pushes to POST /api/feeds/push and a right-click "Save to Notes" menu.
 
 const DEFAULT_PUSH_URL = 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push';
-const ALLOWED_PLATFORMS = new Set(['instagram', 'threads', 'x', 'facebook']);
+const ALLOWED_PLATFORMS = new Set(['instagram', 'threads', 'x', 'facebook', 'dcard']);
 const MAX_BATCH = 40;
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_SELECTION_CHARS = 2000;
@@ -73,6 +73,7 @@ async function pushPlatformItems(platform, items) {
   }
 
   let totalImported = 0;
+  let totalUpdated = 0;
   let totalSkipped = 0;
   let totalRejected = 0;
   const rejectedExternalIds = [];
@@ -106,6 +107,7 @@ async function pushPlatformItems(platform, items) {
       return { error: message, fatal };
     }
     totalImported += Number(body.imported || 0);
+    totalUpdated += Number(body.updated || 0);
     totalSkipped += Number(body.skipped || 0);
     totalRejected += Number(body.rejected || 0);
     if (Array.isArray(body.rejectedExternalIds)) {
@@ -121,7 +123,13 @@ async function pushPlatformItems(platform, items) {
     totalImported: Number(prev.totalImported || 0) + totalImported,
     lastError: totalRejected > 0 ? `${totalRejected} item(s) could not be saved` : null,
   }));
-  return { imported: totalImported, skipped: totalSkipped, rejected: totalRejected, rejectedExternalIds };
+  return {
+    imported: totalImported,
+    updated: totalUpdated,
+    skipped: totalSkipped,
+    rejected: totalRejected,
+    rejectedExternalIds,
+  };
 }
 
 chrome.runtime.onInstalled.addListener(() => {

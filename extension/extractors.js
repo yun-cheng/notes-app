@@ -17,6 +17,7 @@
       if (host === 'threads.net' || host.endsWith('.threads.net') || host === 'threads.com' || host.endsWith('.threads.com')) return 'threads';
       if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) return 'x';
       if (host === 'facebook.com' || host.endsWith('.facebook.com')) return 'facebook';
+      if (host === 'dcard.tw' || host.endsWith('.dcard.tw')) return 'dcard';
     } catch {
       return null;
     }
@@ -385,6 +386,362 @@
     return normalizeExtractedItems(items);
   }
 
+  function parseCompactCount(raw) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw);
+    if (typeof raw !== 'string') return undefined;
+    // Strip Dcard floor tokens (e.g. "B1 讚 12") so floor numbers are never mistaken for like counts.
+    const clean = raw.replace(/\bB\d{1,5}\b/gi, ' ').replace(/,/g, '').trim();
+    const m = clean.match(/(\d+(?:\.\d+)?)\s*([kKmM萬])?/);
+    if (!m) return undefined;
+    const base = Number(m[1]);
+    if (!Number.isFinite(base) || base < 0) return undefined;
+    const unit = (m[2] || '').toLowerCase();
+    if (unit === 'k') return Math.round(base * 1000);
+    if (unit === 'm') return Math.round(base * 1_000_000);
+    if (m[2] === '萬') return Math.round(base * 10_000);
+    return Math.round(base);
+  }
+
+  const DCARD_COMMENT_SUBPART_KEYS = new Set([
+    'comment-author',
+    'comment-content',
+    'comment-header',
+    'comment-footer',
+    'comment-likes',
+    'comment-actions',
+  ]);
+  const DCARD_POST_SUBPART_KEYS = new Set([
+    'post-author',
+    'post-content',
+    'post-excerpt',
+    'post-forum',
+    'post-footer',
+    'post-header',
+    'post-title',
+  ]);
+  const DCARD_HOST_BADGE_RE = /(?:^|[\s(（[【·])原PO(?=$|[\s)）\]】·,:：])/;
+
+  function isDcardCommentContainer(el) {
+    if (!el || typeof el.getAttribute !== 'function') return false;
+    if (el.hasAttribute('data-floor')) return true;
+    const id = el.getAttribute('id') || '';
+    if (/^comment-\d+/i.test(id)) return true;
+    const key = (el.getAttribute('data-key') || '').toLowerCase();
+    if (key.startsWith('comment-') && !DCARD_COMMENT_SUBPART_KEYS.has(key)) return true;
+    return false;
+  }
+
+  function isInsideDcardComment(el, rootContainer) {
+    let cur = el;
+    while (cur && cur !== rootContainer) {
+      if (isDcardCommentContainer(cur)) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function parseDcardPostHref(href, baseUrl) {
+    const abs = absUrl(href, baseUrl);
+    if (!abs) return null;
+    try {
+      const u = new URL(abs);
+      const host = u.hostname.toLowerCase();
+      if (host !== 'dcard.tw' && host !== 'www.dcard.tw' && host !== 'm.dcard.tw') return null;
+      const withForum = u.pathname.match(/^\/f\/([a-z0-9_]{1,40})\/p\/(\d{6,15})(?:\/|$)/i);
+      if (withForum) {
+        const forum = withForum[1].toLowerCase();
+        const postId = withForum[2];
+        return { forum, postId, canonicalUrl: `https://www.dcard.tw/f/${forum}/p/${postId}` };
+      }
+      const bare = u.pathname.match(/^\/p\/(\d{6,15})(?:\/|$)/i);
+      if (bare) {
+        const postId = bare[1];
+        return { forum: '', postId, canonicalUrl: `https://www.dcard.tw/p/${postId}` };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function extractDcardPageForum(baseUrl) {
+    try {
+      const u = new URL(baseUrl);
+      const m = u.pathname.match(/^\/f\/([a-z0-9_]{1,40})(?:\/|$)/i);
+      return m ? m[1].toLowerCase() : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function extractDcardCounts(container) {
+    let likeCount;
+    let commentCount;
+    const directLike = container.getAttribute('data-like-count');
+    if (directLike) likeCount = parseCompactCount(directLike);
+    const directComment = container.getAttribute('data-comment-count');
+    if (directComment) commentCount = parseCompactCount(directComment);
+
+    if (likeCount === undefined) {
+      for (const el of container.querySelectorAll('[data-like-count]')) {
+        if (isInsideDcardComment(el, container)) continue;
+        const n = parseCompactCount(el.getAttribute('data-like-count'));
+        if (n !== undefined) {
+          likeCount = n;
+          break;
+        }
+      }
+    }
+    if (commentCount === undefined) {
+      for (const el of container.querySelectorAll('[data-comment-count]')) {
+        if (isInsideDcardComment(el, container)) continue;
+        const n = parseCompactCount(el.getAttribute('data-comment-count'));
+        if (n !== undefined) {
+          commentCount = n;
+          break;
+        }
+      }
+    }
+
+    for (const el of container.querySelectorAll('[aria-label], button, span')) {
+      if (isInsideDcardComment(el, container)) continue;
+      const aria = (el.getAttribute('aria-label') || '').trim();
+      if (aria) {
+        if (likeCount === undefined && /(?:心情|喜歡|讚|likes?|reactions?)/i.test(aria)) {
+          const n = parseCompactCount(aria) ?? parseCompactCount(el.textContent || '');
+          if (n !== undefined) likeCount = n;
+        }
+        if (commentCount === undefined && /(?:留言|回應|comments?)/i.test(aria)) {
+          const n = parseCompactCount(aria) ?? parseCompactCount(el.textContent || '');
+          if (n !== undefined) commentCount = n;
+        }
+      }
+      if (likeCount !== undefined && commentCount !== undefined) break;
+    }
+
+    if (likeCount === undefined || commentCount === undefined) {
+      for (const footerEl of container.querySelectorAll('footer, [data-key="post-footer"], [class*="footer"]')) {
+        if (isInsideDcardComment(footerEl, container)) continue;
+        const footerText = cleanText(footerEl.textContent || '');
+        if (!footerText) continue;
+        const likeM = footerText.match(/(?:心情|❤️|♥)\s*(\d+(?:\.\d+)?[kKmM萬]?)/);
+        const commM = footerText.match(/(?:留言|💬)\s*(\d+(?:\.\d+)?[kKmM萬]?)/);
+        if (likeCount === undefined && likeM) likeCount = parseCompactCount(likeM[1]);
+        if (commentCount === undefined && commM) commentCount = parseCompactCount(commM[1]);
+        if (likeCount !== undefined && commentCount !== undefined) break;
+      }
+    }
+    return { likeCount, commentCount };
+  }
+
+  function spacedElementText(el) {
+    if (!el) return '';
+    const parts = [];
+    const walk = (n) => {
+      if (n.nodeType === 3) {
+        const t = (n.nodeValue || '').trim();
+        if (t) parts.push(t);
+      } else if (n.childNodes) {
+        for (const child of n.childNodes) walk(child);
+      }
+    };
+    walk(el);
+    return parts.join(' ');
+  }
+
+  function extractDcardCommentsFromDoc(rootEl) {
+    const out = [];
+    const seenFloor = new Set();
+    const nodes = rootEl.querySelectorAll('[data-floor], [id^="comment-"], [data-key^="comment-"]');
+    for (const node of nodes) {
+      if (out.length >= 25) break;
+      if (!isDcardCommentContainer(node)) continue;
+      if (isInsideDcardComment(node.parentElement, rootEl)) continue;
+
+      const headerEl = node.querySelector('header, [data-key="comment-header"]');
+      const headerSpaced = spacedElementText(headerEl);
+      const floorRaw =
+        node.getAttribute('data-floor') ||
+        headerSpaced.match(/\bB(\d{1,5})\b/)?.[1] ||
+        spacedElementText(node).match(/\bB(\d{1,5})\b/)?.[1] ||
+        '';
+      const floor = Number(floorRaw);
+      if (!Number.isInteger(floor) || floor < 1 || seenFloor.has(floor)) continue;
+
+      const authorEl = node.querySelector('[data-key="comment-author"], header strong, header span, .comment-author');
+      const headerText = headerSpaced || spacedElementText(authorEl);
+      const author = cleanText(authorEl?.textContent || '').replace(/\s*原PO\s*/g, '').slice(0, 60) || '匿名';
+      const isHost =
+        node.getAttribute('data-host') === 'true' ||
+        !!node.querySelector('[data-host="true"]') ||
+        DCARD_HOST_BADGE_RE.test(headerText);
+      const bodyEl = node.querySelector('[data-key="comment-content"], p, .comment-content, [dir="auto"]');
+      const content = cleanText(bodyEl?.textContent || '').slice(0, 240);
+      if (!content) continue;
+
+      const likeEl = node.querySelector('[data-like-count], [aria-label*="讚"], [aria-label*="心情"], [aria-label*="like" i]');
+      const likeCount = likeEl
+        ? (parseCompactCount(likeEl.getAttribute('data-like-count')) ??
+            parseCompactCount(likeEl.getAttribute('aria-label')) ??
+            parseCompactCount(likeEl.textContent || ''))
+        : undefined;
+
+      seenFloor.add(floor);
+      out.push({
+        floor,
+        author,
+        content,
+        ...(likeCount !== undefined && likeCount > 0 ? { likeCount } : {}),
+        ...(isHost ? { isHost: true } : {}),
+      });
+    }
+    return out;
+  }
+
+  function findDcardArticleRoot(doc) {
+    // Dcard SPA often opens an article inside a modal dialog above the forum list.
+    const modalArticle = doc.querySelector('[role="dialog"] article');
+    if (modalArticle) return modalArticle;
+    const modal = doc.querySelector('[role="dialog"]');
+    if (modal && modal.querySelector('h1')) return modal;
+    for (const art of doc.querySelectorAll('main article, article')) {
+      if (art.querySelector('h1')) return art;
+    }
+    return doc.querySelector('main article, article') || doc.body;
+  }
+
+  function extractDcardPosts(doc, baseUrl = 'https://www.dcard.tw/', skipIds = null) {
+    const items = [];
+    const pageForum = extractDcardPageForum(baseUrl);
+    const pagePost = parseDcardPostHref(baseUrl, baseUrl);
+
+    // 1. Single Dcard article page (/f/<forum>/p/<postId> or /p/<postId>) — extracts full body & B1/B2 comments.
+    if (pagePost) {
+      const forum = pagePost.forum || pageForum;
+      const externalId = `dcard:${pagePost.postId}`;
+      const modalRoot = doc.querySelector('[role="dialog"]');
+      const commentScope = modalRoot && modalRoot.querySelector('h1, article') ? modalRoot : doc;
+      const comments = extractDcardCommentsFromDoc(commentScope);
+      if (!skipIds || !skipIds.has(externalId) || comments.length > 0) {
+        const article = findDcardArticleRoot(doc);
+        const title = cleanText(
+          article.querySelector('h1')?.textContent || doc.querySelector('h1')?.textContent || '',
+        ).slice(0, 240);
+        const author =
+          cleanText(
+            article.querySelector('[data-key="post-author"], header [data-author], header a[href*="/@"], header span')?.textContent || '',
+          ).slice(0, 120) || '匿名';
+        const forumName = cleanText(
+          article.querySelector('[data-key="post-forum"], header a[href^="/f/"]')?.textContent || '',
+        ).slice(0, 40);
+        const bodyParts = [];
+        for (const el of article.querySelectorAll('[data-key="post-content"] p, [data-key="post-content"] div, p')) {
+          if (isInsideDcardComment(el, article) || el.closest('header, footer, nav, button')) continue;
+          if (el.querySelector('p, div')) continue;
+          const t = cleanText(el.textContent || '');
+          if (!t || t === title || t === author) continue;
+          if (!bodyParts.includes(t)) bodyParts.push(t);
+        }
+        const text = cleanText(bodyParts.join('\n\n'));
+        const images = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
+        const { likeCount, commentCount } = extractDcardCounts(article);
+        const publishedAt = parseTimeEl(article);
+        if (title || text || images.length) {
+          items.push({
+            externalId,
+            platform: 'dcard',
+            author,
+            title,
+            text,
+            url: pagePost.canonicalUrl,
+            publishedAt,
+            images,
+            ...(forum ? { dcardForum: forum } : {}),
+            ...(forumName ? { dcardForumName: forumName } : {}),
+            ...(likeCount !== undefined ? { dcardLikeCount: likeCount } : {}),
+            ...(commentCount !== undefined || comments.length > 0
+              ? { dcardCommentCount: Math.max(commentCount ?? 0, comments.length) }
+              : {}),
+            ...(comments.length ? { dcardComments: comments } : {}),
+          });
+        }
+      }
+      return normalizeExtractedItems(items);
+    }
+
+    // 2. Dcard forum / trending feed list page (/f, /f/<forum>).
+    const cards = doc.querySelectorAll('article, [data-key^="post-"]');
+    const seenCards = new Set();
+    for (const card of cards) {
+      if (items.length >= MAX_ITEMS_PER_SCAN) break;
+      const key = (card.getAttribute('data-key') || '').toLowerCase();
+      if (key && DCARD_POST_SUBPART_KEYS.has(key)) continue;
+      if (seenCards.has(card)) continue;
+      // Skip child elements inside an already-processed card container.
+      let insideSeen = false;
+      for (let p = card.parentElement; p; p = p.parentElement) {
+        if (seenCards.has(p)) {
+          insideSeen = true;
+          break;
+        }
+      }
+      if (insideSeen) continue;
+      seenCards.add(card);
+      if (hasSponsoredMarker(card, [/^(?:贊助|廣告|合作|sponsored|promoted)$/i])) continue;
+
+      const postLink = card.querySelector('a[href*="/p/"]');
+      const parsed = postLink ? parseDcardPostHref(postLink.getAttribute('href'), baseUrl) : null;
+      if (!parsed) continue;
+      const forum = parsed.forum || pageForum;
+      const externalId = `dcard:${parsed.postId}`;
+      if (skipIds && skipIds.has(externalId)) continue;
+
+      const title = cleanText(
+        card.querySelector('h2, h3')?.textContent || postLink.textContent || '',
+      ).slice(0, 240);
+      const forumName = cleanText(
+        card.querySelector('[data-key="post-forum"], a[href^="/f/"]:not([href*="/p/"])')?.textContent || '',
+      ).slice(0, 40);
+      const authorRaw = cleanText(
+        card.querySelector('[data-key="post-author"], header [data-author], header span')?.textContent || '',
+      );
+      const author = (authorRaw && authorRaw !== forumName ? authorRaw : '匿名').slice(0, 120);
+
+      const excerptParts = [];
+      for (const el of card.querySelectorAll('[data-key="post-excerpt"], p, [dir="auto"]')) {
+        if (el.closest('h1, h2, h3, header, footer, button')) continue;
+        if (el.querySelector('p')) continue;
+        const t = cleanText(el.textContent || '');
+        if (!t || t === title || t === author || t === forumName) continue;
+        if (!excerptParts.includes(t)) {
+          excerptParts.push(t);
+          if (excerptParts.length >= 3) break;
+        }
+      }
+      const text = cleanText(excerptParts.join('\n\n'));
+      const images = collectImages(card, 'img');
+      const { likeCount, commentCount } = extractDcardCounts(card);
+      const publishedAt = parseTimeEl(card);
+
+      if (!title && !text && !images.length) continue;
+      items.push({
+        externalId,
+        platform: 'dcard',
+        author,
+        title,
+        text,
+        url: parsed.canonicalUrl,
+        publishedAt,
+        images,
+        ...(forum ? { dcardForum: forum } : {}),
+        ...(forumName ? { dcardForumName: forumName } : {}),
+        ...(likeCount !== undefined ? { dcardLikeCount: likeCount } : {}),
+        ...(commentCount !== undefined ? { dcardCommentCount: commentCount } : {}),
+      });
+    }
+    return normalizeExtractedItems(items);
+  }
+
   function normalizeExtractedItems(rawItems) {
     const out = [];
     const seen = new Set();
@@ -394,16 +751,27 @@
       const images = Array.isArray(it.images)
         ? [...new Set(it.images.filter((u) => typeof u === 'string' && u.startsWith('https://')))].slice(0, MAX_IMAGES)
         : [];
+      const title = cleanText(it.title || '').slice(0, 240);
       const text = cleanText(it.text || '');
-      if (!text && !images.length && !it.url) continue;
+      if (!title && !text && !images.length && !it.url) continue;
       out.push({
         externalId: String(it.externalId).slice(0, 240),
         platform: it.platform,
         ...(it.author ? { author: String(it.author).trim().slice(0, 120) } : {}),
+        ...(title ? { title } : {}),
         ...(text ? { text } : {}),
         ...(it.url ? { url: String(it.url).slice(0, 2048) } : {}),
         ...(typeof it.publishedAt === 'number' && Number.isFinite(it.publishedAt) ? { publishedAt: it.publishedAt } : {}),
         ...(images.length ? { images } : {}),
+        ...(it.dcardForum ? { dcardForum: String(it.dcardForum).trim().slice(0, 40) } : {}),
+        ...(it.dcardForumName ? { dcardForumName: String(it.dcardForumName).trim().slice(0, 40) } : {}),
+        ...(typeof it.dcardLikeCount === 'number' && Number.isFinite(it.dcardLikeCount)
+          ? { dcardLikeCount: Math.max(0, Math.round(it.dcardLikeCount)) }
+          : {}),
+        ...(typeof it.dcardCommentCount === 'number' && Number.isFinite(it.dcardCommentCount)
+          ? { dcardCommentCount: Math.max(0, Math.round(it.dcardCommentCount)) }
+          : {}),
+        ...(Array.isArray(it.dcardComments) && it.dcardComments.length ? { dcardComments: it.dcardComments.slice(0, 25) } : {}),
       });
     }
     return out;
@@ -415,6 +783,7 @@
     if (platform === 'threads') return { platform, items: extractThreadsPosts(doc, url, skipIds) };
     if (platform === 'x') return { platform, items: extractXPosts(doc, url, skipIds) };
     if (platform === 'facebook') return { platform, items: extractFacebookPosts(doc, url, skipIds) };
+    if (platform === 'dcard') return { platform, items: extractDcardPosts(doc, url, skipIds) };
     return { platform: null, items: [] };
   }
 
@@ -425,6 +794,7 @@
     extractThreadsPosts,
     extractXPosts,
     extractFacebookPosts,
+    extractDcardPosts,
     extractPostsForDocument,
     normalizeExtractedItems,
   };

@@ -53,9 +53,12 @@ final class CallRingtonePlayer {
 
         do {
             #if os(iOS)
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.ambient, options: [.mixWithOthers])
-            try? session.setActive(true)
+            // Never overwrite WebRTC/CallKit's .playAndRecord/.voiceChat session during outgoing calls.
+            if mode == .incoming {
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.ambient, options: [.mixWithOthers])
+                try? session.setActive(true)
+            }
             #endif
             try audioEngine.start()
         } catch {
@@ -84,6 +87,13 @@ final class CallRingtonePlayer {
         engine?.stop()
         player = nil
         engine = nil
+        // Also stop any short cue engine so AVAudioSession.setActive(false) never fails with ErrorCodeIsBusy.
+        cueStopTask?.cancel()
+        cueStopTask = nil
+        cuePlayer?.stop()
+        cueEngine?.stop()
+        cuePlayer = nil
+        cueEngine = nil
     }
 
     func playCue(_ cue: Cue) {

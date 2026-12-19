@@ -343,6 +343,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const peerIdRef = useRef<string>(makePeerId());
   const sessionGenRef = useRef(0);
+  const ringtoneGenRef = useRef(0);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
   const engineRef = useRef<CallEngine | null>(null);
   const captionsEngineRef = useRef<CallCaptionsEngine | null>(null);
   const captionsEnabledRef = useRef(false);
@@ -420,15 +423,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
   );
 
   const stopRingtone = useCallback(() => {
+    ringtoneGenRef.current += 1;
     ringtoneRef.current?.stop();
   }, []);
 
   const playRingtone = useCallback(async (mode: 'incoming' | 'outgoing') => {
+    const gen = ++ringtoneGenRef.current;
     try {
       if (!ringtoneRef.current) {
         const { CallRingtone } = await import('../calls/webrtc');
+        if (gen !== ringtoneGenRef.current || !mountedRef.current) return;
         ringtoneRef.current = new CallRingtone();
       }
+      if (gen !== ringtoneGenRef.current || !mountedRef.current) return;
       ringtoneRef.current.start(mode);
     } catch {
       // Ignore ringtone errors.
@@ -550,26 +557,53 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, [accountId, currentCall, incomingCall, playRingtone, stopRingtone]);
 
-  // Clean up on unmount or page close.
+  // Close Green Room automatically if its target space becomes locked.
   useEffect(() => {
-    const onBeforeUnload = () => {
+    if (!greenRoom) return;
+    const targetVaultId = greenRoom.mode === 'start' ? greenRoom.vaultId : greenRoom.call.vaultId;
+    if (locked.has(targetVaultId)) {
+      setGreenRoom(null);
+    }
+  }, [greenRoom, locked]);
+
+  // Track mount status across React StrictMode cycles.
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Clean up on unmount, account switch, or page close (both pagehide for Safari/bfcache and beforeunload).
+  useEffect(() => {
+    let beaconSentForCallId: string | null = null;
+    const sendLeaveBeacon = () => {
       const call = currentCallRef.current;
-      if (call && call.state !== 'ended') {
+      if (call && call.state !== 'ended' && beaconSentForCallId !== call.id) {
+        beaconSentForCallId = call.id;
         void leaveCallSession(accountId, call.id, peerIdRef.current, true);
       }
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('beforeunload', sendLeaveBeacon);
+    window.addEventListener('pagehide', sendLeaveBeacon);
     return () => {
-      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('beforeunload', sendLeaveBeacon);
+      window.removeEventListener('pagehide', sendLeaveBeacon);
+      sendLeaveBeacon();
       teardownMedia();
+      setCurrentCall(null);
+      setActiveCalls([]);
+      setGreenRoom(null);
+      setDeclinedIds(new Set());
+      setError(null);
     };
   }, [accountId, teardownMedia]);
 
   const attachCallSession = useCallback(
-    async (session: CallSession, wantVideo: boolean, mediaOpts: InitMediaOptions = {}) => {
+    async (session: CallSession, myPeer: string, wantVideo: boolean, mediaOpts: InitMediaOptions = {}) => {
       teardownMedia();
       const gen = sessionGenRef.current;
-      const myPeer = peerIdRef.current;
+      peerIdRef.current = myPeer;
       setCurrentCall(session);
       setGreenRoom(null);
       setMinimized(false);
@@ -580,7 +614,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         import('../calls/captions'),
         fetchIceServers(accountId).catch(() => [{ urls: 'stun:stun.cloudflare.com:3478' }]),
       ]);
-      if (gen !== sessionGenRef.current) return;
+      if (gen !== sessionGenRef.current || !mountedRef.current) return;
 
       const selfParticipant = session.participants.find((p) => p.peerId === myPeer);
       const callVault = (() => {
@@ -603,6 +637,11 @@ export function CallProvider({ children }: { children: ReactNode }) {
         {
           refreshIceServers: () => fetchIceServers(accountId),
           onNetworkHandoff: () => streamRef.current?.reconnectNow(),
+          onMediaStateChange: (state) => {
+            if (gen === sessionGenRef.current && currentCallRef.current?.id === session.id) {
+              void updateCallMediaState(accountId, session.id, myPeer, state).catch(() => undefined);
+            }
+          },
         },
       );
       engineRef.current = webrtc;
@@ -680,7 +719,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       });
 
       const actual = await webrtc.initMedia(wantVideo, mediaOpts);
-      if (gen !== sessionGenRef.current) {
+      if (gen !== sessionGenRef.current || !mountedRef.current) {
         webrtc.destroy();
         return;
       }
@@ -688,6 +727,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
       let initialMuted = actual.muted;
       if (pttEnabled && !initialMuted) {
         initialMuted = await webrtc.setMuted(true);
+        if (gen !== sessionGenRef.current || !mountedRef.current) {
+          webrtc.destroy();
+          return;
+        }
       }
       void updateCallMediaState(accountId, session.id, myPeer, {
         muted: initialMuted,
@@ -765,6 +808,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
           if (sig.kind === 'control') {
             const ctrl = sig.payload as CallControlPayload | null;
             if (ctrl?.action === 'mute') {
+              wasMutedBeforeDeafenRef.current = true;
+              setPttActive(false);
+              if (pttReleaseTimerRef.current) {
+                clearTimeout(pttReleaseTimerRef.current);
+                pttReleaseTimerRef.current = null;
+              }
               void webrtc.setMuted(true).then((muted) => {
                 void updateCallMediaState(accountId, session.id, myPeer, { muted }).catch(() => undefined);
               });
@@ -830,35 +879,46 @@ export function CallProvider({ children }: { children: ReactNode }) {
         media?: InitMediaOptions;
       },
     ) => {
-      if (busy || currentCallRef.current) return;
+      if (busyRef.current || currentCallRef.current) return;
+      if (locked.has(vaultId)) {
+        setError('Unlock this space before starting a call.');
+        return;
+      }
+      busyRef.current = true;
       setBusy(true);
       setError(null);
-      peerIdRef.current = makePeerId();
+      const myPeer = makePeerId();
+      const startGen = sessionGenRef.current;
       try {
-        const session = await startCallSession(accountId, vaultId, kind, peerIdRef.current, {
+        const session = await startCallSession(accountId, vaultId, kind, myPeer, {
           invite: !!opts?.invite,
           dropIn: !!opts?.dropIn,
           roomName: opts?.roomName,
           waitingRoom: !!opts?.waitingRoom,
           muted: !!opts?.media?.startMuted,
         });
+        if (!mountedRef.current || startGen !== sessionGenRef.current) {
+          void leaveCallSession(accountId, session.id, myPeer, true);
+          return;
+        }
         trackEvent('call_started');
         if (session.inviteToken) {
           const url = callInviteUrl(session.inviteToken);
           void navigator.clipboard?.writeText?.(url).catch(() => undefined);
           if (opts?.postInviteToChat) void postInviteMessage(session, url);
         }
-        await attachCallSession(session, kind === 'video', opts?.media);
+        await attachCallSession(session, myPeer, kind === 'video', opts?.media);
         void refreshActive();
       } catch (err) {
         teardownMedia();
         setCurrentCall(null);
         setError(err instanceof Error ? err.message : 'Could not start the call.');
       } finally {
+        busyRef.current = false;
         setBusy(false);
       }
     },
-    [accountId, attachCallSession, busy, postInviteMessage, refreshActive, teardownMedia],
+    [accountId, attachCallSession, locked, postInviteMessage, refreshActive, teardownMedia],
   );
 
   const startVoiceRoom = useCallback(
@@ -888,16 +948,27 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const joinCall = useCallback(
     async (callId: string, withVideo: boolean, mediaOpts?: InitMediaOptions) => {
-      if (busy || currentCallRef.current) return;
+      if (busyRef.current || currentCallRef.current) return;
+      const known = activeCalls.find((c) => c.id === callId);
+      if (known && locked.has(known.vaultId)) {
+        setError('Unlock this space before joining a call.');
+        return;
+      }
+      busyRef.current = true;
       setBusy(true);
       setError(null);
-      peerIdRef.current = makePeerId();
+      const myPeer = makePeerId();
+      const startGen = sessionGenRef.current;
       try {
-        const session = await joinCallSession(accountId, callId, peerIdRef.current, {
+        const session = await joinCallSession(accountId, callId, myPeer, {
           video: withVideo,
           muted: !!mediaOpts?.startMuted,
         });
-        await attachCallSession(session, withVideo, mediaOpts);
+        if (!mountedRef.current || startGen !== sessionGenRef.current || locked.has(session.vaultId)) {
+          void leaveCallSession(accountId, session.id, myPeer, true);
+          return;
+        }
+        await attachCallSession(session, myPeer, withVideo, mediaOpts);
         void refreshActive();
       } catch (err) {
         teardownMedia();
@@ -905,17 +976,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
         setError(err instanceof Error ? err.message : 'Could not join the call.');
         void refreshActive();
       } finally {
+        busyRef.current = false;
         setBusy(false);
       }
     },
-    [accountId, attachCallSession, busy, refreshActive, teardownMedia],
+    [accountId, activeCalls, attachCallSession, locked, refreshActive, teardownMedia],
   );
 
-  const openGreenRoom = useCallback((target: GreenRoomTarget) => {
-    if (currentCallRef.current) return;
-    setError(null);
-    setGreenRoom(target);
-  }, []);
+  const openGreenRoom = useCallback(
+    (target: GreenRoomTarget) => {
+      if (currentCallRef.current) return;
+      const targetVaultId = target.mode === 'start' ? target.vaultId : target.call.vaultId;
+      if (locked.has(targetVaultId)) {
+        setError('Unlock this space before starting or joining a call.');
+        return;
+      }
+      setError(null);
+      setGreenRoom(target);
+    },
+    [locked],
+  );
 
   const closeGreenRoom = useCallback(() => {
     setGreenRoom(null);
@@ -1063,9 +1143,12 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const currentCallId = currentCall?.id ?? null;
+
   // Push-to-Talk global key listener while in a call.
+  // Depend on currentCallId (not currentCall object identity) so SSE state refreshes don't cancel the release tail timer.
   useEffect(() => {
-    if (!currentCall || !pttEnabled) {
+    if (!currentCallId || !pttEnabled) {
       setPttActive(false);
       return;
     }
@@ -1121,7 +1204,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         pttReleaseTimerRef.current = null;
       }
     };
-  }, [accountId, currentCall, pttEnabled, pttKey]);
+  }, [accountId, currentCallId, pttEnabled, pttKey]);
 
   const toggleVideo = useCallback(async () => {
     const webrtc = engineRef.current;

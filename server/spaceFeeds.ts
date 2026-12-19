@@ -54,6 +54,7 @@ import {
   type SpaceFeedListResponse,
   type SyncSpaceFeedResponse,
 } from '../src/sync/protocol';
+import { CAN_WRITE_ACCESS } from './access';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
 import { feedEmbeddingTextHash, upsertPublicFeedMetadata } from './feedEmbeddings';
@@ -2210,7 +2211,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     cardId: string,
     requireCloudAi: boolean,
   ): Promise<
-    | { ok: true; cardId: string; vaultId: string; articleUrl: string; externalId: string; cardTitle: string }
+    | { ok: true; cardId: string; vaultId: string; articleUrl: string; externalId: string; cardTitle: string; canWrite: boolean }
     | { ok: false; status: 400 | 403 | 404 | 409; error: string }
   > {
     if (!cardId || cardId.length > 128) {
@@ -2218,14 +2219,14 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     }
     const row = await db
       .prepare(
-        `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate
+        `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate, ${CAN_WRITE_ACCESS('m')} AS can_write
          FROM cards c
          JOIN vaults v ON v.id = c.vault_id
          JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
          WHERE c.id = ? AND c.deleted = 0`,
       )
       .bind(userId, cardId)
-      .first<{ id: string; vault_id: string; payload: string; encryption: string | null; cloud_translate: number }>();
+      .first<{ id: string; vault_id: string; payload: string; encryption: string | null; cloud_translate: number; can_write: number }>();
     if (!row) return { ok: false, status: 404, error: 'Card not found' };
     if (row.encryption) return { ok: false, status: 409, error: 'PTT comments are not available for encrypted spaces' };
     if (requireCloudAi && row.cloud_translate !== 1) {
@@ -2253,6 +2254,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       articleUrl: parsedArticle.canonicalUrl,
       externalId,
       cardTitle: typeof payload?.title === 'string' ? payload.title : '',
+      canWrite: row.can_write === 1,
     };
   }
 
@@ -2413,8 +2415,25 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const auth = await loadAuthorizedPttCard(c.env.DB, userId, cardId, false);
     if (!auth.ok) return c.json({ error: auth.error }, auth.status);
 
-    const fetched = await fetchLivePttComments(c.env.DB, auth, now(), refresh);
+    const at = now();
+    const fetched = await fetchLivePttComments(c.env.DB, auth, at, refresh);
     if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
+    const totalComments = webTotalComments(fetched.data);
+    if (auth.canWrite && totalComments > 0) {
+      await refreshExistingPttCardMetrics(
+        c.env.DB,
+        auth.vaultId,
+        [
+          {
+            externalId: auth.externalId,
+            pttPushLabel: fetched.data.pushLabel,
+            pttPushScore: fetched.data.netScore,
+            pttCommentCount: totalComments,
+          },
+        ],
+        at,
+      ).catch(() => undefined);
+    }
     return c.json<PttCommentsResponse>(fetched.data);
   });
 

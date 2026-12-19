@@ -9,7 +9,7 @@ export function todosDueOn(todos: TodoCard[], date: string): TodoCard[] {
 
 /** Open and past its due date, or due today at a time already gone. A waiting todo never is. */
 export function isOverdue(todo: TodoCard, today: string, now = toTimeKey(new Date())): boolean {
-  if (todo.status !== 'open' || todo.waiting || !todo.due) return false;
+  if (todo.type !== 'todo' || todo.status !== 'open' || todo.waiting || !todo.due) return false;
   return todo.due < today || (todo.due === today && !!todo.dueTime && todo.dueTime <= now);
 }
 

@@ -1,0 +1,145 @@
+{
+  "isOverdue": [
+    {
+      "name": "open todo due yesterday is overdue",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-11", "dueTime": null, "waiting": false },
+      "today": "2026-11-12",
+      "now": "08:00",
+      "expected": true
+    },
+    {
+      "name": "open todo due today with no time is not overdue even at 23:59",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-12", "dueTime": null, "waiting": false },
+      "today": "2026-11-12",
+      "now": "23:59",
+      "expected": false
+    },
+    {
+      "name": "open todo due today at exact current time is overdue",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-12", "dueTime": "09:00", "waiting": false },
+      "today": "2026-11-12",
+      "now": "09:00",
+      "expected": true
+    },
+    {
+      "name": "open todo due today one minute in the future is not overdue",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-12", "dueTime": "09:00", "waiting": false },
+      "today": "2026-11-12",
+      "now": "08:59",
+      "expected": false
+    },
+    {
+      "name": "open todo due tomorrow with earlier time is not overdue",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-13", "dueTime": "06:00", "waiting": false },
+      "today": "2026-11-12",
+      "now": "23:00",
+      "expected": false
+    },
+    {
+      "name": "open todo with no due date is never overdue",
+      "card": { "type": "todo", "status": "open", "due": null, "dueTime": null, "waiting": false },
+      "today": "2026-11-12",
+      "now": "12:00",
+      "expected": false
+    },
+    {
+      "name": "done todo past due date is not overdue",
+      "card": { "type": "todo", "status": "done", "due": "2026-11-01", "dueTime": "08:00", "waiting": false },
+      "today": "2026-11-12",
+      "now": "12:00",
+      "expected": false
+    },
+    {
+      "name": "waiting todo past due date is never overdue",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-01", "dueTime": "08:00", "waiting": true },
+      "today": "2026-11-12",
+      "now": "12:00",
+      "expected": false
+    },
+    {
+      "name": "waiting todo due today past time is never overdue",
+      "card": { "type": "todo", "status": "open", "due": "2026-11-12", "dueTime": "08:00", "waiting": true },
+      "today": "2026-11-12",
+      "now": "12:00",
+      "expected": false
+    },
+    {
+      "name": "note card is never overdue",
+      "card": { "type": "note", "status": "open", "due": "2026-11-01", "dueTime": null, "waiting": false },
+      "today": "2026-11-12",
+      "now": "12:00",
+      "expected": false
+    }
+  ],
+  "completeTodo": [
+    {
+      "name": "non-repeating open todo finishes as done",
+      "todo": { "due": "2026-11-12", "start": null, "waiting": false, "repeat": null },
+      "today": "2026-11-12",
+      "expected": { "status": "done", "due": "2026-11-12", "start": null, "waiting": false }
+    },
+    {
+      "name": "non-repeating waiting todo clears waiting and finishes as done",
+      "todo": { "due": "2026-11-12", "start": "2026-11-10", "waiting": true, "repeat": null },
+      "today": "2026-11-12",
+      "expected": { "status": "done", "due": "2026-11-12", "start": "2026-11-10", "waiting": false }
+    },
+    {
+      "name": "weekly repeating todo stays open and advances due and start equally",
+      "todo": { "due": "2026-11-20", "start": "2026-11-17", "waiting": false, "repeat": { "unit": "week", "every": 1 } },
+      "today": "2026-11-18",
+      "expected": { "status": "open", "due": "2026-11-27", "start": "2026-11-24", "waiting": false }
+    },
+    {
+      "name": "waiting repeating todo clears waiting and advances due",
+      "todo": { "due": "2026-11-12", "start": null, "waiting": true, "repeat": { "unit": "day", "every": 3 } },
+      "today": "2026-11-12",
+      "expected": { "status": "open", "due": "2026-11-15", "start": null, "waiting": false }
+    },
+    {
+      "name": "overdue monthly Jan 31 repeating todo skips Feb and shifts start proportionally",
+      "todo": { "due": "2026-01-31", "start": "2026-01-29", "waiting": false, "repeat": { "unit": "month", "every": 1 } },
+      "today": "2026-03-05",
+      "expected": { "status": "open", "due": "2026-03-31", "start": "2026-03-29", "waiting": false }
+    },
+    {
+      "name": "repeating todo without due date starts from today and leaves start untouched",
+      "todo": { "due": null, "start": "2026-11-10", "waiting": false, "repeat": { "unit": "day", "every": 2 } },
+      "today": "2026-11-12",
+      "expected": { "status": "open", "due": "2026-11-14", "start": "2026-11-10", "waiting": false }
+    }
+  ],
+  "firstDue": [
+    { "repeat": { "unit": "weekday", "every": 1 }, "today": "2026-11-13", "expected": "2026-11-13" },
+    { "repeat": { "unit": "weekday", "every": 1 }, "today": "2026-11-14", "expected": "2026-11-16" },
+    { "repeat": { "unit": "weekday", "every": 1 }, "today": "2026-11-15", "expected": "2026-11-16" },
+    { "repeat": { "unit": "day", "every": 1 }, "today": "2026-11-14", "expected": "2026-11-14" },
+    { "repeat": { "unit": "month", "every": 1 }, "today": "2026-11-15", "expected": "2026-11-15" }
+  ],
+  "nextDue": [
+    { "name": "every 3 days on time", "due": "2026-11-12", "repeat": { "unit": "day", "every": 3 }, "today": "2026-11-12", "expected": "2026-11-15" },
+    { "name": "every 3 days overdue keeps 3-day cadence", "due": "2026-11-01", "repeat": { "unit": "day", "every": 3 }, "today": "2026-11-12", "expected": "2026-11-13" },
+    { "name": "every 2 weeks completed early advances from future due", "due": "2026-11-20", "repeat": { "unit": "week", "every": 2 }, "today": "2026-11-12", "expected": "2026-12-04" },
+    { "name": "every 2 weeks overdue skips ahead keeping weekday", "due": "2026-10-01", "repeat": { "unit": "week", "every": 2 }, "today": "2026-11-12", "expected": "2026-11-26" },
+    { "name": "monthly Jan 31 clamps to Feb 28 in non-leap year", "due": "2026-01-31", "repeat": { "unit": "month", "every": 1 }, "today": "2026-01-31", "expected": "2026-02-28" },
+    { "name": "monthly Jan 31 clamps to Feb 29 in leap year", "due": "2024-01-31", "repeat": { "unit": "month", "every": 1 }, "today": "2024-01-31", "expected": "2024-02-29" },
+    { "name": "monthly Jan 31 overdue into April clamps to Apr 30 without losing 31st rhythm", "due": "2026-01-31", "repeat": { "unit": "month", "every": 1 }, "today": "2026-04-01", "expected": "2026-04-30" },
+    { "name": "monthly Jan 31 overdue into May restores 31st", "due": "2026-01-31", "repeat": { "unit": "month", "every": 1 }, "today": "2026-05-01", "expected": "2026-05-31" },
+    { "name": "yearly leap day clamps to Feb 28 in next year", "due": "2024-02-29", "repeat": { "unit": "year", "every": 1 }, "today": "2024-02-29", "expected": "2025-02-28" },
+    { "name": "every 4 years from leap day preserves Feb 29", "due": "2024-02-29", "repeat": { "unit": "year", "every": 4 }, "today": "2024-02-29", "expected": "2028-02-29" },
+    { "name": "weekday from Friday skips weekend to Monday", "due": "2026-11-13", "repeat": { "unit": "weekday", "every": 1 }, "today": "2026-11-13", "expected": "2026-11-16" },
+    { "name": "weekday overdue from past Wednesday completed on Saturday jumps to Monday", "due": "2026-11-04", "repeat": { "unit": "weekday", "every": 1 }, "today": "2026-11-14", "expected": "2026-11-16" },
+    { "name": "weekday completed early advances from future due date", "due": "2026-11-20", "repeat": { "unit": "weekday", "every": 1 }, "today": "2026-11-12", "expected": "2026-11-23" }
+  ],
+  "repeatFormatting": [
+    { "repeat": { "unit": "day", "every": 1 }, "label": "Daily", "word": "daily" },
+    { "repeat": { "unit": "day", "every": 3 }, "label": "Every 3 days", "word": "every-3-days" },
+    { "repeat": { "unit": "week", "every": 1 }, "label": "Weekly", "word": "weekly" },
+    { "repeat": { "unit": "week", "every": 2 }, "label": "Every 2 weeks", "word": "every-2-weeks" },
+    { "repeat": { "unit": "month", "every": 1 }, "label": "Monthly", "word": "monthly" },
+    { "repeat": { "unit": "month", "every": 6 }, "label": "Every 6 months", "word": "every-6-months" },
+    { "repeat": { "unit": "year", "every": 1 }, "label": "Yearly", "word": "yearly" },
+    { "repeat": { "unit": "year", "every": 2 }, "label": "Every 2 years", "word": "every-2-years" },
+    { "repeat": { "unit": "weekday", "every": 1 }, "label": "Every weekday", "word": "weekdays" }
+  ]
+}

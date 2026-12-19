@@ -59,13 +59,18 @@ object VaultSeen {
     ): Map<String, Int> {
         val sharedIds = HashSet<String>()
         val telegramIds = HashSet<String>()
+        val feedEligibleIds = HashSet<String>()
         val eligibleIds = HashSet<String>()
         val lockedEligibleIds = HashSet<String>()
+        val ownAliasByVault = HashMap<String, String>()
         for (v in vaults) {
             if (v.isWithheld || v.isArchived) continue
             // Hidden spaces that are locked must never inflate app-wide unread totals or badges.
             if (v.hidden && v.id in locked) continue
+            // Always keep the space eligible for explicit manual "Mark as unread", even in Calm Mode.
             eligibleIds.add(v.id)
+            if (v.chat?.feed?.calmMode == true) continue
+            v.my_alias_id?.takeIf { it.isNotEmpty() }?.let { ownAliasByVault[v.id] = it }
             if (v.id in locked) {
                 if ((v.members ?: 1) > 1 || (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?: 0L) > 0L)) {
                     lockedEligibleIds.add(v.id)
@@ -77,23 +82,31 @@ object VaultSeen {
             } else if (v.isChatSpace && !v.isSavedMessages && (seen[v.id]?.at ?: 0L) > 0L) {
                 // Telegram chats count unread messages arriving after the space was last visited (keeps fresh archive imports calm).
                 telegramIds.add(v.id)
+            } else if ((seen[v.id]?.at ?: 0L) > 0L) {
+                feedEligibleIds.add(v.id)
             }
         }
         val counts = HashMap<String, Int>()
-        fun count(vaultId: String, createdAt: Long) {
-            if (vaultId !in sharedIds && vaultId !in telegramIds) return
+        fun count(vaultId: String, createdAt: Long, authorId: String, isFeed: Boolean) {
+            val tracked = vaultId in sharedIds || vaultId in telegramIds || (isFeed && vaultId in feedEligibleIds)
+            if (!tracked) return
+            if (!isFeed && ownAliasByVault[vaultId] == authorId) return
             if (createdAt > (seen[vaultId]?.at ?: 0L)) counts[vaultId] = (counts[vaultId] ?: 0) + 1
         }
         val vaultById = vaults.associateBy { it.id }
-        if (sharedIds.isNotEmpty() || telegramIds.isNotEmpty()) {
+        if (sharedIds.isNotEmpty() || telegramIds.isNotEmpty() || feedEligibleIds.isNotEmpty()) {
             for (card in index.live) {
                 if (!card.isEntry || card.archived || card.template) continue
-                val author = card.author ?: continue
-                if (SpacePresence.isOwnAuthor(author.id, accountId, vaultById[card.vaultId])) continue
-                count(card.vaultId, card.createdAt)
+                val isFeed = card.feed != null
+                if (!isFeed) {
+                    val author = card.author ?: continue
+                    if (author.id == accountId) continue
+                }
+                val authorId = card.author?.id ?: ""
+                count(card.vaultId, card.createdAt, authorId, isFeed)
                 for (vid in sharedInto[card.id].orEmpty()) {
-                    if (vid != card.vaultId && !SpacePresence.isOwnAuthor(author.id, accountId, vaultById[vid])) {
-                        count(vid, card.createdAt)
+                    if (vid != card.vaultId) {
+                        count(vid, card.createdAt, authorId, isFeed)
                     }
                 }
             }

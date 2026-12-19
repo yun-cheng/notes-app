@@ -1,0 +1,190 @@
+{
+  "mergeRemote": [
+    {
+      "name": "empty local adopts remote read watermark",
+      "local": null,
+      "remote": { "at": 1000, "unread": false },
+      "expectedChanged": true,
+      "expected": { "at": 1000, "unread": false }
+    },
+    {
+      "name": "newer remote read watermark advances and clears local manual unread",
+      "local": { "at": 1000, "unread": true },
+      "remote": { "at": 2000, "unread": false },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "unread": false }
+    },
+    {
+      "name": "older remote read watermark never regresses local watermark",
+      "local": { "at": 2000, "unread": false },
+      "remote": { "at": 1000, "unread": false },
+      "expectedChanged": false,
+      "expected": null
+    },
+    {
+      "name": "older remote with manual unread keeps max watermark and sets unread flag",
+      "local": { "at": 2000, "unread": false },
+      "remote": { "at": 1000, "unread": true },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "unread": true }
+    },
+    {
+      "name": "older remote with manual unread is a no-op when local is already manually unread at higher watermark",
+      "local": { "at": 2000, "unread": true },
+      "remote": { "at": 1000, "unread": true },
+      "expectedChanged": false,
+      "expected": null
+    },
+    {
+      "name": "same-timestamp remote clears local manual unread",
+      "local": { "at": 2000, "unread": true },
+      "remote": { "at": 2000, "unread": false },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "unread": false }
+    },
+    {
+      "name": "newer remote with manual unread advances watermark and sets unread flag",
+      "local": { "at": 1000, "unread": false },
+      "remote": { "at": 2000, "unread": true },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "unread": true }
+    },
+    {
+      "name": "equal watermark and unread flag is a no-op",
+      "local": { "at": 1500, "unread": false },
+      "remote": { "at": 1500, "unread": false },
+      "expectedChanged": false,
+      "expected": null
+    }
+  ],
+  "unreadCounts": [
+    {
+      "name": "shared spaces, seen watermark boundaries, own author, alias, and non-entry exclusions",
+      "accountId": "me",
+      "locked": [],
+      "vaults": [
+        { "id": "v-shared", "members": 2, "myAliasId": "anon-me-a" },
+        { "id": "v-shared-b", "members": 2, "myAliasId": "anon-me-b" },
+        { "id": "v-muted", "members": 2, "notifyMode": "off" }
+      ],
+      "cards": [
+        { "id": "c-before", "vaultId": "v-shared", "createdAt": 100, "authorId": "sam" },
+        { "id": "c-exact", "vaultId": "v-shared", "createdAt": 150, "authorId": "sam" },
+        { "id": "c-own", "vaultId": "v-shared", "createdAt": 200, "authorId": "me" },
+        { "id": "c-alias", "vaultId": "v-shared", "createdAt": 210, "authorId": "anon-me-a" },
+        { "id": "c-archived", "vaultId": "v-shared", "createdAt": 220, "authorId": "sam", "archived": true },
+        { "id": "c-template", "vaultId": "v-shared", "createdAt": 230, "authorId": "sam", "template": true },
+        { "id": "c-tag", "vaultId": "v-shared", "type": "tag", "createdAt": 240, "authorId": "sam" },
+        { "id": "c-deleted", "vaultId": "v-shared", "createdAt": 250, "authorId": "sam", "deleted": true },
+        { "id": "c-new-1", "vaultId": "v-shared", "createdAt": 300, "authorId": "sam" },
+        { "id": "c-new-2", "vaultId": "v-shared", "createdAt": 400, "authorId": "alex" },
+        { "id": "c-muted-1", "vaultId": "v-muted", "createdAt": 500, "authorId": "sam" },
+        { "id": "c-muted-2", "vaultId": "v-muted", "createdAt": 600, "authorId": "sam" }
+      ],
+      "sharedInto": {
+        "c-alias": ["v-shared-b"]
+      },
+      "seen": {
+        "v-shared": { "at": 150, "unread": false },
+        "v-shared-b": { "at": 100, "unread": false },
+        "v-muted": { "at": 400, "unread": false }
+      },
+      "expected": {
+        "v-shared": 2,
+        "v-shared-b": 1,
+        "v-muted": 2
+      }
+    },
+    {
+      "name": "manual unread, calm mode, personal feed spaces, archived, withheld, and telegram chats",
+      "accountId": "me",
+      "locked": [],
+      "vaults": [
+        { "id": "v-personal-manual", "members": 1 },
+        { "id": "v-shared-manual-plus", "members": 2 },
+        { "id": "v-feed-visited", "members": 1 },
+        { "id": "v-feed-unvisited", "members": 1 },
+        { "id": "v-calm-auto", "members": 1, "calmMode": true },
+        { "id": "v-calm-manual", "members": 1, "calmMode": true },
+        { "id": "v-archived", "members": 2, "archivedAt": 900 },
+        { "id": "v-withheld", "members": 2, "withheld": true },
+        { "id": "v-tg-fresh", "members": 1, "telegramChat": "1001" },
+        { "id": "v-tg-visited", "members": 1, "telegramChat": "1002" },
+        { "id": "v-tg-saved", "members": 1, "telegramChat": "1003", "telegramSaved": true }
+      ],
+      "cards": [
+        { "id": "p1", "vaultId": "v-personal-manual", "createdAt": 100, "authorId": "me" },
+        { "id": "sm1", "vaultId": "v-shared-manual-plus", "createdAt": 200, "authorId": "sam" },
+        { "id": "sm2", "vaultId": "v-shared-manual-plus", "createdAt": 300, "authorId": "sam" },
+        { "id": "fv1", "vaultId": "v-feed-visited", "createdAt": 100, "isFeed": true },
+        { "id": "fv2", "vaultId": "v-feed-visited", "createdAt": 300, "isFeed": true },
+        { "id": "fv-note", "vaultId": "v-feed-visited", "createdAt": 350, "authorId": "sam" },
+        { "id": "fu1", "vaultId": "v-feed-unvisited", "createdAt": 300, "isFeed": true },
+        { "id": "ca1", "vaultId": "v-calm-auto", "createdAt": 300, "isFeed": true },
+        { "id": "cm1", "vaultId": "v-calm-manual", "createdAt": 300, "isFeed": true },
+        { "id": "ar1", "vaultId": "v-archived", "createdAt": 300, "authorId": "sam" },
+        { "id": "wh1", "vaultId": "v-withheld", "createdAt": 300, "authorId": "sam" },
+        { "id": "tf1", "vaultId": "v-tg-fresh", "createdAt": 300, "authorId": "tg:1" },
+        { "id": "tv1", "vaultId": "v-tg-visited", "createdAt": 100, "authorId": "tg:2" },
+        { "id": "tv2", "vaultId": "v-tg-visited", "createdAt": 300, "authorId": "tg:2" },
+        { "id": "ts1", "vaultId": "v-tg-saved", "createdAt": 300, "authorId": "tg:3" }
+      ],
+      "sharedInto": {},
+      "seen": {
+        "v-personal-manual": { "at": 100, "unread": true },
+        "v-shared-manual-plus": { "at": 100, "unread": true },
+        "v-feed-visited": { "at": 200, "unread": false },
+        "v-calm-auto": { "at": 200, "unread": false },
+        "v-calm-manual": { "at": 200, "unread": true },
+        "v-archived": { "at": 0, "unread": true },
+        "v-withheld": { "at": 0, "unread": true },
+        "v-tg-visited": { "at": 200, "unread": false },
+        "v-tg-saved": { "at": 200, "unread": false }
+      },
+      "expected": {
+        "v-personal-manual": 1,
+        "v-shared-manual-plus": 2,
+        "v-feed-visited": 1,
+        "v-calm-manual": 1,
+        "v-tg-visited": 1
+      }
+    },
+    {
+      "name": "locked visible vs locked hidden vs unlocked hidden spaces",
+      "accountId": "me",
+      "locked": ["v-locked-shared", "v-locked-e2ee", "v-locked-tg", "v-locked-hidden"],
+      "vaults": [
+        { "id": "v-locked-shared", "members": 2, "lock": "pin", "myAliasId": "anon-lock" },
+        { "id": "v-locked-e2ee", "members": 2, "lock": "pin" },
+        { "id": "v-locked-tg", "members": 1, "lock": "pin", "telegramChat": "2001" },
+        { "id": "v-locked-hidden", "members": 2, "lock": "pin", "hidden": true },
+        { "id": "v-unlocked-hidden", "members": 2, "lock": "pin", "hidden": true }
+      ],
+      "cards": [
+        { "id": "ls-old", "vaultId": "v-locked-shared", "createdAt": 100, "authorId": "sam" },
+        { "id": "ls-own", "vaultId": "v-locked-shared", "createdAt": 250, "authorId": "me" },
+        { "id": "ls-alias", "vaultId": "v-locked-shared", "createdAt": 260, "authorId": "anon-lock" },
+        { "id": "ls-new", "vaultId": "v-locked-shared", "createdAt": 300, "authorId": "sam" },
+        { "id": "le-sealed", "vaultId": "v-locked-e2ee", "createdAt": 0, "updatedAt": 400, "sealed": true },
+        { "id": "lt-old", "vaultId": "v-locked-tg", "createdAt": 150, "authorId": "tg:9" },
+        { "id": "lt-new", "vaultId": "v-locked-tg", "createdAt": 350, "authorId": "tg:9" },
+        { "id": "lh-new", "vaultId": "v-locked-hidden", "createdAt": 500, "authorId": "sam" },
+        { "id": "uh-new", "vaultId": "v-unlocked-hidden", "createdAt": 500, "authorId": "sam" }
+      ],
+      "sharedInto": {},
+      "seen": {
+        "v-locked-shared": { "at": 200, "unread": false },
+        "v-locked-e2ee": { "at": 200, "unread": false },
+        "v-locked-tg": { "at": 200, "unread": false },
+        "v-locked-hidden": { "at": 0, "unread": true },
+        "v-unlocked-hidden": { "at": 200, "unread": false }
+      },
+      "expected": {
+        "v-locked-shared": 1,
+        "v-locked-e2ee": 1,
+        "v-locked-tg": 1,
+        "v-unlocked-hidden": 1
+      }
+    }
+  ]
+}

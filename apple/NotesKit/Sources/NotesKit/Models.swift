@@ -66,6 +66,25 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         }
     }
 
+    public struct FeedSettings: Codable, Sendable, Hashable {
+        public var retentionDays: Int?
+        public var mutedKeywords: [String]?
+        public var mutedAuthors: [String]?
+        public var calmMode: Bool?
+
+        public init(retentionDays: Int? = nil, mutedKeywords: [String]? = nil, mutedAuthors: [String]? = nil, calmMode: Bool? = nil) {
+            self.retentionDays = (retentionDays ?? 0) > 0 ? retentionDays : nil
+            self.mutedKeywords = mutedKeywords?.isEmpty == false ? mutedKeywords : nil
+            self.mutedAuthors = mutedAuthors?.isEmpty == false ? mutedAuthors : nil
+            self.calmMode = calmMode == true ? true : nil
+        }
+
+        public var normalized: FeedSettings? {
+            let f = FeedSettings(retentionDays: retentionDays, mutedKeywords: mutedKeywords, mutedAuthors: mutedAuthors, calmMode: calmMode)
+            return f == FeedSettings() ? nil : f
+        }
+    }
+
     /// Admin-controlled settings for a shared vault / chat room (and space defaults).
     public struct ChatSettings: Codable, Sendable, Hashable {
         public var description: String?
@@ -86,10 +105,12 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var telegram: TelegramMeta?
         /// Present when this space holds an imported WhatsApp chat.
         public var whatsapp: WhatsAppMeta?
+        /// Feed-Linked Space reader preferences (`calmMode`, retention, soft-mute mufflers).
+        public var feed: FeedSettings?
 
         public init(
             description: String? = nil, icon: String? = nil, defaultLayout: String? = nil, onlyAdminsPost: Bool? = nil, onlyAdminsPin: Bool? = nil,
-            slowModeSeconds: Int? = nil, autoDeleteSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil
+            slowModeSeconds: Int? = nil, autoDeleteSeconds: Int? = nil, archiveDoneDays: Int? = nil, sharePlaces: Bool? = nil, telegram: TelegramMeta? = nil, whatsapp: WhatsAppMeta? = nil, feed: FeedSettings? = nil
         ) {
             let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.description = trimmed?.isEmpty == false ? trimmed : nil
@@ -108,12 +129,13 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
             self.sharePlaces = sharePlaces == true ? true : nil
             self.telegram = telegram
             self.whatsapp = whatsapp
+            self.feed = feed?.normalized
         }
 
         public var normalized: ChatSettings? {
             let c = ChatSettings(
                 description: description, icon: icon, defaultLayout: defaultLayout, onlyAdminsPost: onlyAdminsPost, onlyAdminsPin: onlyAdminsPin,
-                slowModeSeconds: slowModeSeconds, autoDeleteSeconds: autoDeleteSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp
+                slowModeSeconds: slowModeSeconds, autoDeleteSeconds: autoDeleteSeconds, archiveDoneDays: archiveDoneDays, sharePlaces: sharePlaces, telegram: telegram, whatsapp: whatsapp, feed: feed
             )
             return c == ChatSettings() ? nil : c
         }
@@ -319,6 +341,12 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
         public var preview: String?
         public var showLockIcon: Bool
         public var isDisguised: Bool
+
+        public var style: LockedDisplay.Mode {
+            if showLockIcon { return .locked }
+            if isDisguised { return .disguise }
+            return .discreet
+        }
     }
 
     /// Epoch ms when this account pinned this vault to the top of its vault list, or nil if unpinned.

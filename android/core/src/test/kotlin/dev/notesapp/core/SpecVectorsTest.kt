@@ -2,8 +2,11 @@ package dev.notesapp.core
 
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -52,6 +55,53 @@ class SpecVectorsTest {
         val elem = assertNotNull(obj[key], "Missing '$key' in $context")
         val value = assertNotNull(elem.long, "Expected integer for '$key' in $context, got $elem")
         return Math.toIntExact(value)
+    }
+
+    private fun requireLong(obj: JsonElement, key: String, context: String): Long {
+        val elem = assertNotNull(obj[key], "Missing '$key' in $context")
+        return assertNotNull(elem.long, "Expected long for '$key' in $context, got $elem")
+    }
+
+    private fun optionalInt(obj: JsonElement, key: String, context: String): Int? {
+        val elem = obj[key] ?: return null
+        if (elem is JsonNull) return null
+        val value = assertNotNull(elem.long, "Expected integer or null for '$key' in $context, got $elem")
+        return Math.toIntExact(value)
+    }
+
+    private fun optionalLong(obj: JsonElement, key: String, context: String): Long? {
+        val elem = obj[key] ?: return null
+        if (elem is JsonNull) return null
+        return assertNotNull(elem.long, "Expected long or null for '$key' in $context, got $elem")
+    }
+
+    private fun optionalBool(obj: JsonElement, key: String, context: String): Boolean? {
+        val elem = obj[key] ?: return null
+        if (elem is JsonNull) return null
+        return assertNotNull(elem.bool, "Expected boolean or null for '$key' in $context, got $elem")
+    }
+
+    private fun parseLockedDisplaySpec(elem: JsonElement?, context: String): LockedDisplay? {
+        if (elem == null || elem is JsonNull) return null
+        return LockedDisplay(
+            style = requireStr(elem, "style", context),
+            name = optionalStr(elem, "name", context),
+            icon = optionalStr(elem, "icon", context),
+            preview = optionalStr(elem, "preview", context),
+        )
+    }
+
+    private fun parseQuietSpec(elem: JsonElement, context: String): QuietSchedule {
+        val daysElem = elem["days"]
+        val days = if (daysElem == null || daysElem is JsonNull) null
+        else assertNotNull(daysElem.arr, "Expected array for 'days' in $context").map {
+            Math.toIntExact(assertNotNull(it.long, "Non-int day in $context: $it"))
+        }
+        return QuietSchedule(
+            start = requireStr(elem, "start", context),
+            end = requireStr(elem, "end", context),
+            days = days,
+        )
     }
 
     private fun requireRepeat(elem: JsonElement?, context: String): Repeat {
@@ -170,6 +220,255 @@ class SpecVectorsTest {
             val doc = assertNotNull(c["doc"].obj, "Expected object 'doc' in $name")
             assertEquals(requireStr(c, "markdown", name), Markdown.from(doc, resolver), "$name (markdown)")
             assertEquals(requireStr(c, "plain", name), Markdown.plain(doc, resolver), "$name (plain)")
+        }
+    }
+
+    @Test
+    fun matchesLockedDisplayVectors() {
+        val v = loadVector("locked-display.json")
+        for (c in requireArray(v, "normalize")) {
+            val name = requireStr(c, "name", "locked-display normalize")
+            val input = assertNotNull(parseLockedDisplaySpec(c["input"], name), "Missing input in $name")
+            val normalized = input.normalized()
+            val expected = parseLockedDisplaySpec(c["expected"], name)
+            if (expected == null) {
+                assertNull(normalized, name)
+            } else {
+                val actual = assertNotNull(normalized, name)
+                assertEquals(expected.style, actual.style, "$name: style")
+                assertEquals(expected.name, actual.name, "$name: name")
+                assertEquals(expected.icon, actual.icon, "$name: icon")
+                assertEquals(expected.preview, actual.preview, "$name: preview")
+            }
+        }
+        for (c in requireArray(v, "resolve")) {
+            val name = requireStr(c, "name", "locked-display resolve")
+            val vaultObj = assertNotNull(c["vault"], "Missing vault in $name")
+            val chatIcon = optionalStr(vaultObj, "chatIcon", name)
+            val vault = Vault(
+                id = "v-test",
+                name = requireStr(vaultObj, "name", name),
+                owner_id = "u1",
+                lock = "pin",
+                hidden = requireBool(vaultObj, "hidden", name),
+                locked_display = parseLockedDisplaySpec(vaultObj["lockedDisplay"], name),
+                chat = chatIcon?.let { VaultChatSettings(icon = it) },
+            )
+            val resolved = vault.resolveLockedDisplay(requireBool(c, "isLocked", name))
+            val expected = assertNotNull(c["expected"], "Missing expected in $name")
+            assertEquals(requireStr(expected, "style", name), resolved.style, "$name: style")
+            assertEquals(requireStr(expected, "name", name), resolved.name, "$name: name")
+            assertEquals(optionalStr(expected, "icon", name), resolved.icon, "$name: icon")
+            assertEquals(requireStr(expected, "preview", name), resolved.preview, "$name: preview")
+            assertEquals(requireBool(expected, "showLockIcon", name), resolved.showLockIcon, "$name: showLockIcon")
+        }
+    }
+
+    @Test
+    fun matchesUnreadCountsVectors() {
+        val v = loadVector("unread-counts.json")
+        for (c in requireArray(v, "mergeRemote")) {
+            val name = requireStr(c, "name", "unread-counts mergeRemote")
+            val localElem = c["local"]
+            val local = if (localElem == null || localElem is JsonNull) null
+            else SeenEntry(at = requireLong(localElem, "at", name), unread = requireBool(localElem, "unread", name))
+            val remoteElem = assertNotNull(c["remote"], "Missing remote in $name")
+            val remote = SeenEntry(at = requireLong(remoteElem, "at", name), unread = requireBool(remoteElem, "unread", name))
+            val merged = VaultSeen.mergeRemote(local, remote)
+            assertEquals(requireBool(c, "expectedChanged", name), merged != null, "$name: changed")
+            val expectedElem = c["expected"]
+            if (expectedElem == null || expectedElem is JsonNull) {
+                assertNull(merged, name)
+            } else {
+                val actual = assertNotNull(merged, name)
+                assertEquals(requireLong(expectedElem, "at", name), actual.at, "$name: at")
+                assertEquals(requireBool(expectedElem, "unread", name), actual.unread, "$name: unread")
+            }
+        }
+        for (c in requireArray(v, "unreadCounts")) {
+            val name = requireStr(c, "name", "unread-counts unreadCounts")
+            val accountId = requireStr(c, "accountId", name)
+            val lockedSet = assertNotNull(c["locked"].arr, "Missing locked in $name")
+                .map { assertNotNull(it.str, "Non-string locked vault in $name") }
+                .toSet()
+            val vaults = requireArray(c, "vaults").map { vs ->
+                val vid = requireStr(vs, "id", name)
+                val tgChat = vs["telegramChat"]?.takeUnless { it is JsonNull }?.str
+                val tgSaved = optionalBool(vs, "telegramSaved", name)
+                val calm = optionalBool(vs, "calmMode", name)
+                val chat = if (tgChat != null || calm == true) {
+                    VaultChatSettings(
+                        telegram = tgChat?.let { TelegramSpaceLink(chat = it, saved = if (tgSaved == true) true else null) },
+                        feed = if (calm == true) SpaceFeedSettings(calmMode = true) else null,
+                    )
+                } else null
+                Vault(
+                    id = vid,
+                    name = vid,
+                    owner_id = accountId,
+                    lock = vs["lock"]?.takeUnless { it is JsonNull }?.str ?: "none",
+                    hidden = optionalBool(vs, "hidden", name) ?: false,
+                    members = optionalInt(vs, "members", name) ?: 1,
+                    withheld = optionalBool(vs, "withheld", name),
+                    notify = vs["notifyMode"]?.takeUnless { it is JsonNull }?.str?.let { VaultNotify(mode = it) },
+                    chat = chat,
+                    archived_at = optionalLong(vs, "archivedAt", name),
+                    my_alias_id = vs["myAliasId"]?.takeUnless { it is JsonNull }?.str,
+                )
+            }
+            val cards = requireArray(c, "cards").map { cs ->
+                val cid = requireStr(cs, "id", name)
+                val isSealed = optionalBool(cs, "sealed", name) == true
+                val createdAt = requireLong(cs, "createdAt", name)
+                val updatedAt = optionalLong(cs, "updatedAt", name) ?: createdAt
+                val fields = mutableMapOf<String, JsonElement>(
+                    "type" to j(cs["type"]?.takeUnless { it is JsonNull }?.str ?: "note"),
+                    "title" to j(if (isSealed) "" else cid),
+                    "content" to if (isSealed) Doc.empty else Doc.fromText(cid),
+                    "tags" to jstrings(emptyList()),
+                    "createdAt" to j(createdAt),
+                )
+                if (optionalBool(cs, "archived", name) == true) fields["archived"] = j(true)
+                if (optionalBool(cs, "template", name) == true) fields["template"] = j(true)
+                cs["authorId"]?.takeUnless { it is JsonNull }?.str?.let { aid ->
+                    fields["author"] = CardAuthor(id = aid, name = aid).json
+                }
+                if (optionalBool(cs, "isFeed", name) == true) {
+                    fields["feed"] = jobj("platform" to j("rss"), "externalId" to j(cid))
+                }
+                Card(
+                    id = cid,
+                    vaultId = requireStr(cs, "vaultId", name),
+                    updatedAt = updatedAt,
+                    deleted = optionalBool(cs, "deleted", name) ?: false,
+                    seq = 1L,
+                    payload = JsonObject(fields),
+                    sealed = isSealed,
+                )
+            }
+            val sharedInto: SharedInto = assertNotNull(c["sharedInto"].obj, "Missing sharedInto in $name")
+                .mapValues { (k, el) ->
+                    assertNotNull(el.arr, "Expected array in sharedInto[$k] ($name)").map {
+                        assertNotNull(it.str, "Non-string vault id in sharedInto[$k] ($name)")
+                    }
+                }
+            val seen = assertNotNull(c["seen"].obj, "Missing seen in $name")
+                .mapValues { (k, el) ->
+                    SeenEntry(at = requireLong(el, "at", "$name.seen.$k"), unread = requireBool(el, "unread", "$name.seen.$k"))
+                }
+            val expected = assertNotNull(c["expected"].obj, "Missing expected in $name")
+                .mapValues { (k, el) -> Math.toIntExact(assertNotNull(el.long, "Non-int expected[$k] in $name")) }
+            val index = CardIndex(cards, lockedSet)
+            val actual = VaultSeen.unreadBySpace(index, sharedInto, vaults, lockedSet, accountId, seen)
+            assertEquals(expected, actual, name)
+        }
+    }
+
+    @Test
+    fun matchesTodosAndRepeatVectors() {
+        val v = loadVector("todos-and-repeat.json")
+        for (c in requireArray(v, "isOverdue")) {
+            val name = requireStr(c, "name", "todos isOverdue")
+            val cardObj = assertNotNull(c["card"], "Missing card in $name")
+            val fields = mutableMapOf<String, JsonElement>(
+                "type" to j(requireStr(cardObj, "type", name)),
+                "title" to j("Card"),
+                "content" to Doc.empty,
+                "tags" to jstrings(emptyList()),
+                "status" to j(requireStr(cardObj, "status", name)),
+                "waiting" to j(requireBool(cardObj, "waiting", name)),
+            )
+            optionalStr(cardObj, "due", name)?.let { fields["due"] = j(it) }
+            optionalStr(cardObj, "dueTime", name)?.let { fields["dueTime"] = j(it) }
+            val card = Card("c1", "v1", 1L, false, 1L, JsonObject(fields))
+            assertEquals(
+                requireBool(c, "expected", name),
+                card.isOverdue(requireStr(c, "today", name), requireStr(c, "now", name)),
+                name,
+            )
+        }
+        for (c in requireArray(v, "completeTodo")) {
+            val name = requireStr(c, "name", "todos completeTodo")
+            val todoObj = assertNotNull(c["todo"], "Missing todo in $name")
+            val fields = mutableMapOf<String, JsonElement>(
+                "type" to j("todo"),
+                "title" to j("Todo"),
+                "content" to Doc.empty,
+                "tags" to jstrings(emptyList()),
+                "status" to j("open"),
+                "waiting" to j(requireBool(todoObj, "waiting", name)),
+            )
+            optionalStr(todoObj, "due", name)?.let { fields["due"] = j(it) }
+            optionalStr(todoObj, "start", name)?.let { fields["start"] = j(it) }
+            optionalRepeat(todoObj, "repeat", name)?.let { fields["repeat"] = it.json }
+            val completed = Card("t1", "v1", 1L, false, 1L, JsonObject(fields))
+                .complete(requireStr(c, "today", name), 1_000L)
+            val expected = assertNotNull(c["expected"], "Missing expected in $name")
+            assertEquals(requireStr(expected, "status", name), if (completed.isDone) "done" else "open", "$name: status")
+            assertEquals(optionalStr(expected, "due", name), completed.due, "$name: due")
+            assertEquals(optionalStr(expected, "start", name), completed.start, "$name: start")
+            assertEquals(requireBool(expected, "waiting", name), completed.waiting, "$name: waiting")
+        }
+        for (c in requireArray(v, "firstDue")) {
+            val today = requireStr(c, "today", "firstDue")
+            val rep = requireRepeat(c["repeat"], "firstDue($today)")
+            assertEquals(requireStr(c, "expected", "firstDue($today)"), rep.firstDue(today), "firstDue(${rep.unit}, $today)")
+        }
+        for (c in requireArray(v, "nextDue")) {
+            val name = requireStr(c, "name", "todos nextDue")
+            val rep = requireRepeat(c["repeat"], name)
+            assertEquals(requireStr(c, "expected", name), rep.nextDue(optionalStr(c, "due", name), requireStr(c, "today", name)), name)
+        }
+        for (c in requireArray(v, "repeatFormatting")) {
+            val word = requireStr(c, "word", "repeatFormatting")
+            val rep = requireRepeat(c["repeat"], word)
+            assertEquals(requireStr(c, "label", word), rep.label, "$word: label")
+            assertEquals(word, rep.word, "$word: word")
+            assertEquals(rep, parseRepeat(word), "$word: roundtrip")
+        }
+    }
+
+    @Test
+    fun matchesNotificationsVectors() {
+        val v = loadVector("notifications.json")
+        for (c in requireArray(v, "effectiveMode")) {
+            val name = requireStr(c, "name", "notifications effectiveMode")
+            val notifyMode = optionalStr(c, "notifyMode", name)
+            val defaultMode = optionalStr(c, "defaultMode", name) ?: "all"
+            assertEquals(requireStr(c, "expected", name), VaultNotify(mode = notifyMode).effectiveMode(defaultMode), name)
+        }
+        for (c in requireArray(v, "isQuietNow")) {
+            val name = requireStr(c, "name", "notifications isQuietNow")
+            val quiet = parseQuietSpec(assertNotNull(c["quiet"], "Missing quiet in $name"), name)
+            val nowMs = Instant.parse(requireStr(c, "nowIso", name)).toEpochMilli()
+            val zone = ZoneId.of(requireStr(c, "timeZone", name))
+            assertEquals(requireBool(c, "expected", name), quiet.isQuiet(nowMs, zone), name)
+        }
+        for (c in requireArray(v, "shouldNotify")) {
+            val name = requireStr(c, "name", "notifications shouldNotify")
+            val defaultMode = requireStr(c, "defaultMode", name)
+            val nowMs = Instant.parse(requireStr(c, "nowIso", name)).toEpochMilli()
+            val lastMs = optionalStr(c, "lastNotifiedAtIso", name)?.let { Instant.parse(it).toEpochMilli() }
+            val deviceZone = ZoneId.of(requireStr(c, "deviceTimeZone", name))
+            val notifyElem = c["notify"]
+            val notify = if (notifyElem == null || notifyElem is JsonNull) {
+                VaultNotify()
+            } else {
+                val quietElem = notifyElem["quiet"]
+                VaultNotify(
+                    mode = optionalStr(notifyElem, "mode", name),
+                    throttleSeconds = optionalInt(notifyElem, "throttleSeconds", name),
+                    mutedUntil = optionalStr(notifyElem, "mutedUntilIso", name)?.let { Instant.parse(it).toEpochMilli() },
+                    quiet = if (quietElem == null || quietElem is JsonNull) null else parseQuietSpec(quietElem, name),
+                    timeZone = optionalStr(notifyElem, "timeZone", name),
+                )
+            }
+            assertEquals(requireBool(c, "expectedMuted", name), notify.isMuted(nowMs, deviceZone, defaultMode), "$name: muted")
+            assertEquals(
+                requireBool(c, "expectedNotify", name),
+                notify.shouldNotify(requireBool(c, "isReplyToMe", name), lastMs, nowMs, deviceZone, defaultMode),
+                "$name: shouldNotify",
+            )
         }
     }
 }

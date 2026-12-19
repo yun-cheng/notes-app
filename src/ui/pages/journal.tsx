@@ -3,12 +3,13 @@ import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'rea
 import { diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
 import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
+import { parseFeedTitle } from '../../domain/feedDisplay';
 import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
 import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
-import { FEED_PLATFORMS, feedPlatformLabel } from '../../domain/feedParser';
+import { FEED_PLATFORMS, feedPlatformLabel, isFeedPlatform } from '../../domain/feedParser';
 import type { FeedPlatform, NoteCard, TodoCard, Vault } from '../../domain/types';
 import { useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { useCalls } from '../../state/CallContext';
@@ -45,6 +46,8 @@ import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelecti
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
+import { FeedQuickFilterContext, type FeedQuickFilterActions } from '../feedQuickFilter';
+import { getReadFeedIdsSnapshot, useReadFeedIds } from '../feedReadState';
 
 function resolveJournalTitle({
   selecting,
@@ -312,8 +315,13 @@ function JournalStream() {
   const defaultSort: StreamSort = isFeedStream ? 'newest' : 'written';
   const effectiveSort: StreamSort = filter.sort ?? defaultSort;
 
-  // Lightweight feed-native filters inside a dedicated Feed Space (replaces note/todo FilterBar).
+  // Lightweight feed-native filters inside a dedicated Feed Space & unified Feeds view.
+  const [feedFilterHost, setFeedFilterHost] = useState<HTMLDivElement | null>(null);
   const [feedSourceFilter, setFeedSourceFilter] = useState<string>('');
+  const [feedCategoryFilter, setFeedCategoryFilter] = useState<string>('');
+  const [feedReadFilter, setFeedReadFilter] = useState<'unread' | 'read' | 'all'>('unread');
+  const [sessionReadSnapshot, setSessionReadSnapshot] = useState<ReadonlySet<string>>(() => getReadFeedIdsSnapshot());
+  const readFeedIds = useReadFeedIds();
   const [feedTimeRange, setFeedTimeRange] = useState<'all' | '24h' | '3d' | '7d'>('all');
   const [feedPinnedOnly, setFeedPinnedOnly] = useState(false);
   const [feedStreamSort, setFeedStreamSort] = useState<'newest' | 'hot' | 'oldest'>('newest');
@@ -330,11 +338,19 @@ function JournalStream() {
   useEffect(() => {
     feedSyncGenRef.current++;
     setFeedSourceFilter('');
+    setFeedCategoryFilter('');
+    setFeedReadFilter('unread');
+    setSessionReadSnapshot(getReadFeedIdsSnapshot());
     setFeedTimeRange('all');
     setFeedPinnedOnly(false);
     setFeedStreamSort('newest');
     setSyncingFeeds(false);
-  }, [openReadableVaultId, accountId]);
+  }, [openReadableVaultId, filter.feeds, accountId]);
+
+  const handleFeedReadFilterChange = useCallback((next: 'unread' | 'read' | 'all') => {
+    setSessionReadSnapshot(getReadFeedIdsSnapshot());
+    setFeedReadFilter(next);
+  }, []);
 
   // The title bar's search narrows what the filter shows, as words are typed. The newest found are at the foot in written order.
   // The field takes the title's place, so it names the space it searches.
@@ -531,29 +547,47 @@ function JournalStream() {
         return { key, label, count };
       });
   }, [inFeedSpace, items, vault?.name]);
-  const feedSpaceFilteredItems = useMemo(() => {
-    if (!inFeedSpace) return items;
+  const { feedFilteredItems, feedReadCount, feedReadHiddenCount } = useMemo(() => {
+    if (!showFeedNewsroom) return { feedFilteredItems: items, feedReadCount: 0, feedReadHiddenCount: 0 };
     const cutoff =
-      feedTimeRange === '24h'
+      inFeedSpace && feedTimeRange === '24h'
         ? Date.now() - 86_400_000
-        : feedTimeRange === '3d'
+        : inFeedSpace && feedTimeRange === '3d'
           ? Date.now() - 3 * 86_400_000
-          : feedTimeRange === '7d'
+          : inFeedSpace && feedTimeRange === '7d'
             ? Date.now() - 7 * 86_400_000
             : 0;
-    let out = items;
-    if (feedSourceFilter || cutoff > 0 || feedPinnedOnly) {
-      out = items.filter((item) => {
+    let preRead = items;
+    if ((inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) || feedCategoryFilter) {
+      preRead = items.filter((item) => {
         const c = item.card;
-        if (feedSourceFilter && feedSourceKey(c.feed) !== feedSourceFilter) return false;
+        if (inFeedSpace && feedSourceFilter && feedSourceKey(c.feed) !== feedSourceFilter) return false;
+        if (feedCategoryFilter && parseFeedTitle(c.feed, c.title).category !== feedCategoryFilter) return false;
         if (cutoff > 0 && c.createdAt < cutoff) return false;
-        if (feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
+        if (inFeedSpace && feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
         return true;
       });
     }
-    if (newsroomMode === 'stream' && feedStreamSort !== 'newest') {
+    let readCount = 0;
+    let hiddenReadCount = 0;
+    for (const item of preRead) {
+      const isRead = readFeedIds.has(item.card.id);
+      if (isRead) {
+        readCount++;
+        if (sessionReadSnapshot.has(item.card.id)) hiddenReadCount++;
+      }
+    }
+    let out = preRead;
+    if (feedReadFilter === 'unread' && hiddenReadCount > 0) {
+      // Only hide posts already read BEFORE the current session/refresh (and still read now) so reading never yanks a post mid-scroll,
+      // while marking a post unread immediately brings it back.
+      out = preRead.filter((item) => !(sessionReadSnapshot.has(item.card.id) && readFeedIds.has(item.card.id)));
+    } else if (feedReadFilter === 'read') {
+      out = preRead.filter((item) => readFeedIds.has(item.card.id));
+    }
+    if (inFeedSpace && newsroomMode === 'stream' && feedStreamSort !== 'newest') {
       const nowMs = Date.now();
-      return [...out].sort((a, b) => {
+      out = [...out].sort((a, b) => {
         if (feedStreamSort === 'oldest') return a.card.createdAt - b.card.createdAt;
         const engA = computeRawEngagement(a.card.feed);
         const engB = computeRawEngagement(b.card.feed);
@@ -566,9 +600,22 @@ function JournalStream() {
         return b.card.createdAt - a.card.createdAt;
       });
     }
-    return out;
-  }, [inFeedSpace, items, feedSourceFilter, feedTimeRange, feedPinnedOnly, newsroomMode, feedStreamSort]);
-  const visibleStreamItems = inFeedSpace ? feedSpaceFilteredItems : items;
+    return { feedFilteredItems: out, feedReadCount: readCount, feedReadHiddenCount: hiddenReadCount };
+  }, [
+    showFeedNewsroom,
+    inFeedSpace,
+    items,
+    feedSourceFilter,
+    feedCategoryFilter,
+    feedTimeRange,
+    feedPinnedOnly,
+    feedReadFilter,
+    readFeedIds,
+    sessionReadSnapshot,
+    newsroomMode,
+    feedStreamSort,
+  ]);
+  const visibleStreamItems = showFeedNewsroom ? feedFilteredItems : items;
   const order = useMemo(
     () => (board && !inFeedSpace ? board.columns.flatMap((c) => c.items.map((i) => i.card.id)) : visibleStreamItems.flatMap((i) => (isEventLine(i.card.id) ? [] : [i.card.id]))),
     [board, inFeedSpace, visibleStreamItems],
@@ -862,6 +909,7 @@ function JournalStream() {
       if (isStale()) return;
       await engine.sync().catch(() => undefined);
       if (isStale()) return;
+      setSessionReadSnapshot(getReadFeedIdsSnapshot());
       if (failed > 0 && imported === 0) {
         toast(`Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
       } else if (imported > 0) {
@@ -975,10 +1023,55 @@ function JournalStream() {
   const translatableVaultId = openReadableVaultId && !filter.archived && !filter.template && !scheduleView ? openReadableVaultId : null;
   const translatableCards = useMemo(() => items.map((i) => i.card), [items]);
   const feedNewsroomCards = useMemo(
-    () => (inFeedSpace ? feedSpaceFilteredItems.map((i) => i.card) : translatableCards),
-    [inFeedSpace, feedSpaceFilteredItems, translatableCards],
+    () => (showFeedNewsroom ? feedFilteredItems.map((i) => i.card) : translatableCards),
+    [showFeedNewsroom, feedFilteredItems, translatableCards],
   );
-  const feedSpaceNarrowed = inFeedSpace && (!!feedSourceFilter || feedTimeRange !== 'all' || feedPinnedOnly);
+  const feedSpaceNarrowed =
+    (inFeedSpace && (!!feedSourceFilter || feedTimeRange !== 'all' || feedPinnedOnly)) ||
+    !!feedCategoryFilter ||
+    feedReadFilter !== 'unread';
+  const handleFeedSourceFilterChange = useCallback(
+    (key: string) => {
+      if (inFeedSpace) {
+        setFeedSourceFilter(key);
+        return;
+      }
+      const nextPath = journalPath({
+        ...filter,
+        feedPlatform: key ? (key as FeedPlatform) : undefined,
+      });
+      const cur = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : location.search);
+      const nextUrl = new URL(nextPath, 'http://local');
+      const curMode = cur.get('mode');
+      const curWin = cur.get('window');
+      if (curMode) nextUrl.searchParams.set('mode', curMode);
+      if (curWin) nextUrl.searchParams.set('window', curWin);
+      void navigate(`${nextUrl.pathname}${nextUrl.search}`, { replace: true });
+    },
+    [inFeedSpace, filter, location.search, navigate],
+  );
+  const feedQuickFilter = useMemo<FeedQuickFilterActions>(
+    () => ({
+      activeSource: inFeedSpace ? feedSourceFilter : (filter.feedPlatform ?? ''),
+      activeCategory: feedCategoryFilter,
+      onPickSource: (sourceKey: string) => {
+        if (!sourceKey) return;
+        if (inFeedSpace) {
+          setFeedSourceFilter((cur) => (cur === sourceKey ? '' : sourceKey));
+          return;
+        }
+        const plat = sourceKey.split(':')[0];
+        if (isFeedPlatform(plat)) {
+          handleFeedSourceFilterChange(filter.feedPlatform === plat ? '' : plat);
+        }
+      },
+      onPickCategory: (category: string) => {
+        if (!category) return;
+        setFeedCategoryFilter((cur) => (cur === category ? '' : category));
+      },
+    }),
+    [inFeedSpace, feedSourceFilter, feedCategoryFilter, filter.feedPlatform, handleFeedSourceFilterChange],
+  );
   const feedSpaceEffectiveSort: StreamSort = inFeedSpace ? 'newest' : effectiveSort;
   // A locked space must not leak its Telegram group photo, so the header gets no photo at all while it's locked.
   const headerAvatarUrl = vaultLocked ? undefined : tgPresence?.avatarUrl;
@@ -1067,6 +1160,7 @@ function JournalStream() {
         below={
           !vaultLocked && (
             <>
+              {showFeedNewsroom && <div ref={setFeedFilterHost} className="feed-filter-host" />}
               {!showFeedNewsroom && (
                 <FilterBar
                   filter={filter}
@@ -1107,6 +1201,7 @@ function JournalStream() {
             </FloatDock>
           </>
         ) : showFeedNewsroom ? (
+          <FeedQuickFilterContext.Provider value={feedQuickFilter}>
           <StreamChatProvider value={chatActions}>
             <SpaceMembersProvider members={spaceMembers}>
             <SpacePresenceProvider value={spacePresence}>
@@ -1119,6 +1214,7 @@ function JournalStream() {
                   onModeChange={handleNewsroomModeChange}
                   filtered={filtered || feedSpaceNarrowed || !!filter.feedPlatform || !!filter.vaultIds?.length}
                   searchWords={words}
+                  filterBarHost={feedFilterHost}
                   sourceOptions={
                     inFeedSpace
                       ? feedSpaceSources
@@ -1126,23 +1222,13 @@ function JournalStream() {
                   }
                   sourceFilter={inFeedSpace ? feedSourceFilter : (filter.feedPlatform ?? '')}
                   sourceFilterLabel={inFeedSpace ? 'Source' : 'Platform'}
-                  onSourceFilterChange={(key) => {
-                    if (inFeedSpace) {
-                      setFeedSourceFilter(key);
-                      return;
-                    }
-                    const nextPath = journalPath({
-                      ...filter,
-                      feedPlatform: key ? (key as FeedPlatform) : undefined,
-                    });
-                    const cur = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : location.search);
-                    const nextUrl = new URL(nextPath, 'http://local');
-                    const curMode = cur.get('mode');
-                    const curWin = cur.get('window');
-                    if (curMode) nextUrl.searchParams.set('mode', curMode);
-                    if (curWin) nextUrl.searchParams.set('window', curWin);
-                    void navigate(`${nextUrl.pathname}${nextUrl.search}`, { replace: true });
-                  }}
+                  onSourceFilterChange={handleFeedSourceFilterChange}
+                  categoryFilter={feedCategoryFilter}
+                  onCategoryFilterChange={setFeedCategoryFilter}
+                  readFilter={feedReadFilter}
+                  readCount={feedReadCount}
+                  readHiddenCount={feedReadHiddenCount}
+                  onReadFilterChange={handleFeedReadFilterChange}
                   timeRange={inFeedSpace ? feedTimeRange : undefined}
                   onTimeRangeChange={inFeedSpace ? setFeedTimeRange : undefined}
                   pinnedOnly={inFeedSpace ? feedPinnedOnly : undefined}
@@ -1151,11 +1237,21 @@ function JournalStream() {
                   streamSort={inFeedSpace ? feedStreamSort : undefined}
                   onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
                   chronologicalView={
+                    feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (
+                      <div className="newsroom-empty">
+                        <p>
+                          You’re all caught up ({feedReadHiddenCount} read {feedReadHiddenCount === 1 ? 'post' : 'posts'}).
+                        </p>
+                        <button type="button" className="btn btn--quiet" onClick={() => handleFeedReadFilterChange('read')}>
+                          Show read posts
+                        </button>
+                      </div>
+                    ) : (
                     <>
                       <Stream
                         key={`stream:${journalPath(filter)}:${feedSpaceEffectiveSort}:${feedStreamSort}`}
                         place={`stream:${journalPath(filter)}`}
-                        items={inFeedSpace ? feedSpaceFilteredItems : items}
+                        items={feedFilteredItems}
                         sort={feedSpaceEffectiveSort}
                         chatRoom={false}
                         vaultAliasId={vault?.my_alias_id}
@@ -1176,6 +1272,7 @@ function JournalStream() {
                       </FloatDock>
                       {!selecting && !viewOnly && <ScrollJump to="both" floating />}
                     </>
+                    )
                   }
                 />
               </Suspense>
@@ -1183,6 +1280,7 @@ function JournalStream() {
             </SpacePresenceProvider>
             </SpaceMembersProvider>
           </StreamChatProvider>
+          </FeedQuickFilterContext.Provider>
         ) : (
           <StreamChatProvider value={chatActions}>
             <SpaceMembersProvider members={spaceMembers}>

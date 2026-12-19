@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -16,6 +17,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -31,12 +34,14 @@ import dev.notesapp.core.str
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.Executors
 import kotlinx.serialization.json.JsonElement
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -138,6 +143,8 @@ class WebRtcCallEngine(
     ) {
         @Volatile var makingOffer: Boolean = false
         @Volatile var ignoreOffer: Boolean = false
+        @Volatile var isSettingRemoteAnswerPending: Boolean = false
+        @Volatile var disposed: Boolean = false
         val pendingIce: MutableList<IceCandidate> = mutableListOf()
         var audioSender: RtpSender? = null
         var videoSender: RtpSender? = null
@@ -164,6 +171,10 @@ class WebRtcCallEngine(
         }
     }
 
+    private val rtcExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "notes-webrtc").apply { isDaemon = true }
+    }
+    private val rtcDispatcher = rtcExecutor.asCoroutineDispatcher()
     private val peers = ConcurrentHashMap<String, PeerSlot>()
     private val peerVolumes = ConcurrentHashMap<String, Double>()
     @Volatile private var deafened = false
@@ -187,6 +198,8 @@ class WebRtcCallEngine(
     private var audioConfigured = false
     private var audioFocusRequest: AudioFocusRequest? = null
     private var commDeviceListener: Any? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var btScoStarted = false
     private var proximityLock: PowerManager.WakeLock? = null
     @Volatile private var audioInterrupted = false
     @Volatile private var audioDucked = false
@@ -315,7 +328,7 @@ class WebRtcCallEngine(
             return muted to video
         }
 
-        configureAudio(speaker = preferSpeaker ?: wantVideo)
+        configureAudio(speaker = preferSpeaker ?: wantVideo, preferHeadset = preferSpeaker == null)
         val f = factory
         if (f != null && hasPermission(Manifest.permission.RECORD_AUDIO)) {
             runCatching {
@@ -361,7 +374,8 @@ class WebRtcCallEngine(
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     if (destroyed) return
-                    val sig = networkSignature(network, cm.getNetworkCapabilities(network))
+                    val caps = cm.getNetworkCapabilities(network) ?: return
+                    val sig = networkSignature(network, caps)
                     handleNetworkChange(sig)
                 }
 
@@ -399,15 +413,26 @@ class WebRtcCallEngine(
             emit()
         }
         onNetworkHandoff?.invoke()
-        for (slot in peers.values) {
-            scope.launch(Dispatchers.Default) { restartPeerIce(slot) }
+        scope.launch(rtcDispatcher) {
+            if (destroyed) return@launch
+            for (slot in peers.values.toList()) {
+                restartPeerIce(slot)
+            }
+            if (!destroyed && peers.values.none { it.connState != "connected" }) {
+                handoffActive = false
+                if (notice == reason) notice = null
+                emit()
+            }
         }
     }
 
     private suspend fun restartPeerIce(slot: PeerSlot) {
-        if (destroyed || peers[slot.peerId] !== slot) return
-        runCatching { slot.pc.restartIce() }
-        negotiateOffer(slot, iceRestart = true)
+        if (destroyed || slot.disposed || peers[slot.peerId] !== slot) return
+        if (slot.pc.signalingState() == PeerConnection.SignalingState.STABLE) {
+            negotiateOffer(slot, iceRestart = true)
+        } else {
+            runCatching { slot.pc.restartIce() }
+        }
     }
 
     fun setCaptionChunkListener(listener: (suspend (ByteArray) -> Unit)?) {
@@ -444,10 +469,16 @@ class WebRtcCallEngine(
     /** Sends a JSON payload directly to a single peer over its open `"captions"` DataChannel. */
     fun sendCaptionToPeer(peerId: String, payloadJson: String): Boolean {
         if (destroyed) return false
-        val dc = peers[peerId]?.captionChannel ?: return false
-        if (dc.state() != DataChannel.State.OPEN || dc.bufferedAmount() >= 262_144L) return false
+        val slot = peers[peerId] ?: return false
         val bytes = payloadJson.toByteArray(StandardCharsets.UTF_8)
-        return runCatching { dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false)) }.getOrDefault(false)
+        return synchronized(slot) {
+            if (destroyed || slot.disposed) return@synchronized false
+            val dc = slot.captionChannel ?: return@synchronized false
+            runCatching {
+                if (dc.state() != DataChannel.State.OPEN || dc.bufferedAmount() >= 262_144L) false
+                else dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+            }.getOrDefault(false)
+        }
     }
 
     /**
@@ -462,13 +493,18 @@ class WebRtcCallEngine(
         val bytes = payloadJson.toByteArray(StandardCharsets.UTF_8)
         var allDelivered = true
         for (slot in activePeers) {
-            val dc = slot.captionChannel
-            if (dc != null && dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() < 262_144L) {
-                val ok = runCatching { dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false)) }.getOrDefault(false)
-                if (!ok) allDelivered = false
-            } else {
-                allDelivered = false
+            val ok = synchronized(slot) {
+                if (destroyed || slot.disposed) return@synchronized false
+                val dc = slot.captionChannel ?: return@synchronized false
+                runCatching {
+                    if (dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() < 262_144L) {
+                        dc.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
             }
+            if (!ok) allDelivered = false
         }
         return allDelivered
     }
@@ -654,25 +690,33 @@ class WebRtcCallEngine(
             soloRecorder = rec
             soloMicJob = scope.launch(Dispatchers.IO) {
                 val buf = ShortArray(640) // 40ms @ 16kHz
-                while (isActive && !destroyed && peers.isEmpty()) {
-                    val r = synchronized(soloMicLock) { soloRecorder } ?: break
-                    val read = runCatching { r.read(buf, 0, buf.size) }.getOrDefault(-1)
-                    if (read <= 0) break
-                    if (muted) {
-                        rawMicRms = 0f
-                        continue
+                try {
+                    while (isActive && !destroyed && !audioInterrupted && peers.isEmpty()) {
+                        val read = runCatching { rec.read(buf, 0, buf.size) }.getOrDefault(-1)
+                        if (read <= 0) break
+                        if (muted) {
+                            rawMicRms = 0f
+                            continue
+                        }
+                        var sumSq = 0.0
+                        val mono = if (captionChunkListener != null || captionPcmListener != null) FloatArray(read) else null
+                        for (j in 0 until read) {
+                            val s = buf[j].toDouble() / 32768.0
+                            sumSq += s * s
+                            if (mono != null) mono[j] = s.toFloat()
+                        }
+                        val rms = sqrt(sumSq / read).toFloat()
+                        rawMicRms = rms
+                        lastWebRtcMicSampleAtMs = System.currentTimeMillis()
+                        if (mono != null) feedCaptionMonoSamples(mono, sampleRate, rms)
                     }
-                    var sumSq = 0.0
-                    val mono = if (captionChunkListener != null || captionPcmListener != null) FloatArray(read) else null
-                    for (j in 0 until read) {
-                        val s = buf[j].toDouble() / 32768.0
-                        sumSq += s * s
-                        if (mono != null) mono[j] = s.toFloat()
+                } finally {
+                    // Release exclusively on the reader thread so read() and release() never race.
+                    runCatching { rec.stop() }
+                    runCatching { rec.release() }
+                    synchronized(soloMicLock) {
+                        if (soloRecorder === rec) soloRecorder = null
                     }
-                    val rms = sqrt(sumSq / read).toFloat()
-                    rawMicRms = rms
-                    lastWebRtcMicSampleAtMs = System.currentTimeMillis()
-                    if (mono != null) feedCaptionMonoSamples(mono, sampleRate, rms)
                 }
             }
         }
@@ -680,13 +724,9 @@ class WebRtcCallEngine(
 
     private fun stopSoloMicMonitor() {
         synchronized(soloMicLock) {
+            soloRecorder?.let { rec -> runCatching { rec.stop() } }
             soloMicJob?.cancel()
             soloMicJob = null
-            soloRecorder?.let { rec ->
-                runCatching { rec.stop() }
-                runCatching { rec.release() }
-            }
-            soloRecorder = null
         }
     }
 
@@ -725,11 +765,12 @@ class WebRtcCallEngine(
         }
     }
 
-    private fun configureAudio(speaker: Boolean) {
+    private fun configureAudio(speaker: Boolean, preferHeadset: Boolean = false) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             if (!audioConfigured) {
-                prevAudioMode = am.mode
+                // Never snapshot MODE_IN_COMMUNICATION as the restore target (prevents stuck call audio after hangup).
+                prevAudioMode = if (am.mode == AudioManager.MODE_IN_COMMUNICATION) AudioManager.MODE_NORMAL else am.mode
                 @Suppress("DEPRECATION")
                 prevSpeakerOn = am.isSpeakerphoneOn
                 val attrs = AudioAttributes.Builder()
@@ -738,29 +779,55 @@ class WebRtcCallEngine(
                     .build()
                 val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(attrs)
-                    .setAcceptsDelayedFocusGain(false)
+                    .setAcceptsDelayedFocusGain(true)
                     .setOnAudioFocusChangeListener { change -> handleAudioFocusChange(am, change) }
                     .build()
                 audioFocusRequest = req
                 am.requestAudioFocus(req)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val listener = AudioManager.OnCommunicationDeviceChangedListener { activeDev ->
-                        if (destroyed) return@OnCommunicationDeviceChangedListener
+                        if (destroyed || audioInterrupted) return@OnCommunicationDeviceChangedListener
                         handleCommunicationDeviceChanged(am, activeDev)
                     }
                     commDeviceListener = listener
                     am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
                 }
+                val devCb = object : AudioDeviceCallback() {
+                    override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                        if (destroyed) return
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            refreshAudioRoutes(am)
+                            emit()
+                        }
+                    }
+
+                    override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                        if (destroyed) return
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val removedIds = removedDevices.orEmpty().map { it.id.toString() }.toSet()
+                            if (desiredRouteId != null && desiredRouteId in removedIds) {
+                                desiredRouteId = null
+                                desiredRouteKind = if (video) "speaker" else "earpiece"
+                            }
+                            refreshAudioRoutes(am)
+                            emit()
+                        }
+                    }
+                }
+                audioDeviceCallback = devCb
+                am.registerAudioDeviceCallback(devCb, Handler(Looper.getMainLooper()))
                 audioConfigured = true
             }
+            if (audioInterrupted) return
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
                 prevExternalRouteIds = devices.filter { isBluetoothOrWired(it.type) }.map { it.id.toString() }.toSet()
-                // Prefer connected Bluetooth/wired headset automatically on initial start, else requested speaker/earpiece.
-                val preferred = if (!speaker) {
-                    devices.firstOrNull { isBluetoothOrWired(it.type) }
-                        ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                // Prefer connected Bluetooth/wired headset automatically on initial start (including video calls),
+                // unless the user explicitly toggled Speaker/Earpiece.
+                val external = if (preferHeadset || !speaker) devices.firstOrNull { isBluetoothOrWired(it.type) } else null
+                val preferred = external ?: if (!speaker) {
+                    devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
                         ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
                 } else {
                     devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
@@ -779,15 +846,37 @@ class WebRtcCallEngine(
                     speakerOn = kind == "speaker"
                 }
             } else {
-                @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = speaker
-                speakerOn = speaker
-                desiredRouteKind = if (speaker) "speaker" else "earpiece"
-                audioRoutes = listOf(
-                    CallAudioRoute("earpiece", "Earpiece", "earpiece"),
-                    CallAudioRoute("speaker", "Speaker", "speaker"),
-                )
-                selectedAudioRoute = if (speaker) audioRoutes[1] else audioRoutes[0]
+                val hasBt = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    .any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+                if (preferHeadset && hasBt) {
+                    @Suppress("DEPRECATION")
+                    am.startBluetoothSco()
+                    @Suppress("DEPRECATION")
+                    am.isBluetoothScoOn = true
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                    btScoStarted = true
+                    speakerOn = false
+                    desiredRouteKind = "bluetooth"
+                } else {
+                    if (btScoStarted) {
+                        @Suppress("DEPRECATION")
+                        am.isBluetoothScoOn = false
+                        @Suppress("DEPRECATION")
+                        am.stopBluetoothSco()
+                        btScoStarted = false
+                    }
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = speaker
+                    speakerOn = speaker
+                    desiredRouteKind = if (speaker) "speaker" else "earpiece"
+                }
+                audioRoutes = buildList {
+                    add(CallAudioRoute("earpiece", "Earpiece", "earpiece"))
+                    add(CallAudioRoute("speaker", "Speaker", "speaker"))
+                    if (hasBt) add(CallAudioRoute("bluetooth", "Bluetooth", "bluetooth"))
+                }
+                selectedAudioRoute = audioRoutes.firstOrNull { it.kind == desiredRouteKind } ?: audioRoutes.first()
             }
             updateProximityWakeLock()
         }
@@ -802,6 +891,7 @@ class WebRtcCallEngine(
                 if (!audioInterrupted) {
                     audioInterrupted = true
                     audioDucked = false
+                    stopSoloMicMonitor()
                     micTrack?.setEnabled(false)
                     for (slot in peers.values) applyRemoteAudioSettings(slot)
                     notice = "Call audio paused for another app or phone call."
@@ -825,6 +915,7 @@ class WebRtcCallEngine(
                     if (notice?.contains("paused for another", ignoreCase = true) == true) notice = null
                     runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
                     reapplyDesiredAudioRoute()
+                    if (peers.isEmpty() && !muted && micTrack != null) startSoloMicMonitor()
                     emit()
                 } else if (wasDucked) {
                     for (slot in peers.values) applyRemoteAudioSettings(slot)
@@ -865,7 +956,7 @@ class WebRtcCallEngine(
     }
 
     private fun handleCommunicationDeviceChanged(am: AudioManager, activeDev: AudioDeviceInfo?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || destroyed) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || destroyed || audioInterrupted) return
         val devices = am.availableCommunicationDevices
         val externalNow = devices.filter { isBluetoothOrWired(it.type) }.map { it.id.toString() }.toSet()
         val newlyConnectedExternal = externalNow - prevExternalRouteIds
@@ -907,7 +998,7 @@ class WebRtcCallEngine(
     }
 
     private fun reapplyDesiredAudioRoute() {
-        if (destroyed) return
+        if (destroyed || audioInterrupted) return
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         val wantKind = desiredRouteKind ?: return
         runCatching {
@@ -1235,15 +1326,18 @@ class WebRtcCallEngine(
     /** Synchronizes active peer connections with the server's joined participants list. */
     fun syncParticipants(joinedPeerIds: Set<String>) {
         if (destroyed) return
-        val remotes = joinedPeerIds - myPeerId
-        for (remoteId in remotes) {
-            if (!peers.containsKey(remoteId)) createPeer(remoteId)
+        scope.launch(rtcDispatcher) {
+            if (destroyed) return@launch
+            val remotes = joinedPeerIds - myPeerId
+            for (remoteId in remotes) {
+                if (!peers.containsKey(remoteId)) createPeer(remoteId)
+            }
+            for (existing in peers.keys.toList()) {
+                if (existing !in remotes) removePeer(existing)
+            }
+            updateSafetyEmojis()
+            emit()
         }
-        for (existing in peers.keys.toList()) {
-            if (existing !in remotes) removePeer(existing)
-        }
-        updateSafetyEmojis()
-        emit()
     }
 
     private fun rtcIceServers(): List<PeerConnection.IceServer> {
@@ -1411,9 +1505,9 @@ class WebRtcCallEngine(
                 RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
             )
         }
-        val cam = cameraTrack
-        if (cam != null) {
-            slot.videoSender = pc.addTrack(cam, listOf("notes-local"))
+        val outgoingVideo = if (screen) screenTrack else if (video) cameraTrack else null
+        if (outgoingVideo != null) {
+            slot.videoSender = pc.addTrack(outgoingVideo, listOf("notes-local"))
         } else {
             slot.videoTransceiver = pc.addTransceiver(
                 MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
@@ -1436,7 +1530,7 @@ class WebRtcCallEngine(
 
     private suspend fun negotiateOffer(slot: PeerSlot, iceRestart: Boolean = false) {
         val acquired = synchronized(slot) {
-            if (destroyed || slot.makingOffer || slot.pc.signalingState() != PeerConnection.SignalingState.STABLE) {
+            if (destroyed || slot.disposed || slot.makingOffer || slot.pc.signalingState() != PeerConnection.SignalingState.STABLE) {
                 false
             } else {
                 slot.makingOffer = true
@@ -1445,8 +1539,9 @@ class WebRtcCallEngine(
         }
         if (!acquired) return
         try {
+            if (destroyed || slot.disposed) return
             val offer = createSdp(slot.pc, isOffer = true, iceRestart = iceRestart) ?: return
-            if (!setLocalSdp(slot.pc, offer)) return
+            if (destroyed || slot.disposed || !setLocalSdp(slot.pc, offer)) return
             val payload = jobj("type" to j(offer.type.canonicalForm()), "sdp" to j(offer.description))
             runCatching { sendSignal(slot.peerId, "offer", payload) }
         } finally {
@@ -1456,7 +1551,8 @@ class WebRtcCallEngine(
 
     fun handleSignal(sig: CallSignalEvent) {
         if (destroyed || sig.fromPeer == myPeerId) return
-        scope.launch(Dispatchers.Default) {
+        scope.launch(rtcDispatcher) {
+            if (destroyed) return@launch
             if (sig.kind == "bye") {
                 removePeer(sig.fromPeer)
                 updateSafetyEmojis()
@@ -1464,6 +1560,7 @@ class WebRtcCallEngine(
                 return@launch
             }
             val slot = peers[sig.fromPeer] ?: createPeer(sig.fromPeer) ?: return@launch
+            if (slot.disposed) return@launch
             val pc = slot.pc
             when (sig.kind) {
                 "offer", "answer" -> {
@@ -1472,16 +1569,22 @@ class WebRtcCallEngine(
                     val sdpStr = obj["sdp"].str ?: return@launch
                     val sdpType = runCatching { SessionDescription.Type.fromCanonicalForm(typeStr) }.getOrNull() ?: return@launch
                     val readyForOffer = !slot.makingOffer &&
-                        (pc.signalingState() == PeerConnection.SignalingState.STABLE || slot.ignoreOffer)
+                        (pc.signalingState() == PeerConnection.SignalingState.STABLE || slot.isSettingRemoteAnswerPending)
                     val offerCollision = sdpType == SessionDescription.Type.OFFER && !readyForOffer
                     slot.ignoreOffer = !slot.polite && offerCollision
                     if (slot.ignoreOffer) return@launch
 
                     val desc = SessionDescription(sdpType, sdpStr)
-                    if (!setRemoteSdp(pc, desc)) return@launch
+                    slot.isSettingRemoteAnswerPending = sdpType == SessionDescription.Type.ANSWER
+                    val remoteOk = try {
+                        if (destroyed || slot.disposed) false else setRemoteSdp(pc, desc)
+                    } finally {
+                        slot.isSettingRemoteAnswerPending = false
+                    }
+                    if (!remoteOk || destroyed || slot.disposed) return@launch
                     if (sdpType == SessionDescription.Type.OFFER) {
                         val answer = createSdp(pc, isOffer = false)
-                        if (answer != null && setLocalSdp(pc, answer)) {
+                        if (answer != null && !destroyed && !slot.disposed && setLocalSdp(pc, answer)) {
                             val payload = jobj("type" to j(answer.type.canonicalForm()), "sdp" to j(answer.description))
                             runCatching { sendSignal(slot.peerId, "answer", payload) }
                         }
@@ -1491,11 +1594,15 @@ class WebRtcCallEngine(
                         slot.pendingIce.clear()
                         copy
                     }
-                    for (c in queued) runCatching { pc.addIceCandidate(c) }
+                    for (c in queued) {
+                        if (destroyed || slot.disposed) break
+                        runCatching { pc.addIceCandidate(c) }
+                    }
                     updateSafetyEmojis()
                     emit()
                 }
                 "ice" -> {
+                    if (slot.ignoreOffer) return@launch
                     val obj = sig.payload.obj ?: return@launch
                     val cand = obj["candidate"].str ?: return@launch
                     val mid = obj["sdpMid"].str.orEmpty()
@@ -1696,10 +1803,18 @@ class WebRtcCallEngine(
     }
 
     private fun attachVideoTrackToPeers(track: VideoTrack?) {
-        for (slot in peers.values) {
+        scope.launch(rtcDispatcher) {
+            if (destroyed) return@launch
+            attachVideoTrackToPeersOnRtc(track)
+        }
+    }
+
+    private fun attachVideoTrackToPeersOnRtc(track: VideoTrack?) {
+        for (slot in peers.values.toList()) {
+            if (destroyed || slot.disposed) continue
             val sender = slot.videoSender
             val transceiver = slot.videoTransceiver
-                ?: slot.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                ?: runCatching { slot.pc.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO } }.getOrNull()
             var needsRenegotiate = false
             when {
                 sender != null -> {
@@ -1728,8 +1843,7 @@ class WebRtcCallEngine(
                 }
             }
             if (needsRenegotiate) {
-                // Brief yield lets WebRTC's native onRenegotiationNeeded run first without colliding offers.
-                scope.launch(Dispatchers.Default) {
+                scope.launch(rtcDispatcher) {
                     delay(80L)
                     negotiateOffer(slot)
                 }
@@ -1777,19 +1891,33 @@ class WebRtcCallEngine(
     fun stopScreenShare() {
         val had = screen || screenCapturer != null || screenTrack != null
         screen = false
-        runCatching { screenCapturer?.stopCapture() }
-        runCatching { screenCapturer?.dispose() }
+        val oldCapturer = screenCapturer
+        val oldTrack = screenTrack
+        val oldSource = screenSource
+        val oldHelper = screenSurfaceHelper
         screenCapturer = null
-        runCatching { screenTrack?.dispose() }
         screenTrack = null
-        runCatching { screenSource?.dispose() }
         screenSource = null
-        runCatching { screenSurfaceHelper?.dispose() }
         screenSurfaceHelper = null
         if (had && !destroyed) {
-            attachVideoTrackToPeers(if (video) cameraTrack else null)
+            // Detach screenTrack from Compose UI and every PeerConnection RtpSender BEFORE disposing native resources.
             updateProximityWakeLock()
             emit()
+            scope.launch(rtcDispatcher) {
+                attachVideoTrackToPeersOnRtc(if (video) cameraTrack else null)
+                delay(40L)
+                runCatching { oldCapturer?.stopCapture() }
+                runCatching { oldCapturer?.dispose() }
+                runCatching { oldTrack?.dispose() }
+                runCatching { oldSource?.dispose() }
+                runCatching { oldHelper?.dispose() }
+            }
+        } else {
+            runCatching { oldCapturer?.stopCapture() }
+            runCatching { oldCapturer?.dispose() }
+            runCatching { oldTrack?.dispose() }
+            runCatching { oldSource?.dispose() }
+            runCatching { oldHelper?.dispose() }
         }
     }
 
@@ -1830,24 +1958,27 @@ class WebRtcCallEngine(
         val slot = peers.remove(remotePeerId) ?: return
         peerVolumes.remove(remotePeerId)
         peerSpeakUntilMs.remove(remotePeerId)
-        slot.disconnectJob?.cancel()
-        slot.disconnectJob = null
-        slot.captionChannel?.let { dc ->
-            runCatching { dc.unregisterObserver() }
-            runCatching { dc.close() }
-            runCatching { dc.dispose() }
+        synchronized(slot) {
+            slot.disposed = true
+            slot.disconnectJob?.cancel()
+            slot.disconnectJob = null
+            slot.captionChannel?.let { dc ->
+                runCatching { dc.unregisterObserver() }
+                runCatching { dc.close() }
+                runCatching { dc.dispose() }
+            }
+            slot.captionChannel = null
         }
-        slot.captionChannel = null
         runCatching { slot.pc.close() }
         runCatching { slot.pc.dispose() }
-        if (peers.isEmpty() && !destroyed && !muted && micTrack != null) {
+        if (peers.isEmpty() && !destroyed && !muted && !audioInterrupted && micTrack != null) {
             startSoloMicMonitor()
         }
     }
 
     private fun startStatsMonitor() {
         statsJob?.cancel()
-        statsJob = scope.launch(Dispatchers.Default) {
+        statsJob = scope.launch(rtcDispatcher) {
             var tick = 0
             while (isActive && !destroyed) {
                 delay(300L)
@@ -1873,6 +2004,7 @@ class WebRtcCallEngine(
         var worstRtt: Int? = null
         var worstLoss = 0.0
         for ((peerId, slot) in currentPeers) {
+            if (destroyed || slot.disposed) continue
             val report = suspendCancellableCoroutine<RTCStatsReport?> { cont ->
                 runCatching {
                     slot.pc.getStats { r -> if (cont.isActive) cont.resume(r) }
@@ -1972,42 +2104,24 @@ class WebRtcCallEngine(
             runCatching { cm?.unregisterNetworkCallback(cb) }
         }
         networkCallback = null
-        for (id in peers.keys.toList()) removePeer(id)
-        stopScreenShare()
-        synchronized(cameraLock) {
-            cameraGen++
-            cameraCapturing = false
-            runCatching { cameraCapturer?.stopCapture() }
-            runCatching { cameraCapturer?.dispose() }
-            cameraCapturer = null
-            runCatching { cameraTrack?.dispose() }
-            cameraTrack = null
-            runCatching { videoSource?.dispose() }
-            videoSource = null
-            runCatching { surfaceHelper?.dispose() }
-            surfaceHelper = null
-        }
-        runCatching { micTrack?.dispose() }
-        micTrack = null
-        runCatching { audioSource?.dispose() }
-        audioSource = null
-        runCatching { factory?.dispose() }
-        factory = null
-        runCatching { audioDeviceModule?.release() }
-        audioDeviceModule = null
-        runCatching { eglBase?.release() }
-        eglBase = null
-        eglContext = null
         if (audioConfigured) {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             runCatching {
                 if (am != null) {
+                    audioDeviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
+                    audioDeviceCallback = null
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         (commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let {
                             am.removeOnCommunicationDeviceChangedListener(it)
                         }
                         commDeviceListener = null
                         am.clearCommunicationDevice()
+                    } else if (btScoStarted) {
+                        @Suppress("DEPRECATION")
+                        am.isBluetoothScoOn = false
+                        @Suppress("DEPRECATION")
+                        am.stopBluetoothSco()
+                        btScoStarted = false
                     }
                     audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
                     audioFocusRequest = null
@@ -2017,6 +2131,41 @@ class WebRtcCallEngine(
                 }
             }
             audioConfigured = false
+        }
+        // Mute/disable tracks immediately, then offload blocking stopCapture() and native dispose()/EglBase.release()
+        // onto rtcDispatcher after a brief yield so Compose CallVideoSurface.onRelease detaches sinks cleanly first.
+        runCatching { micTrack?.setEnabled(false) }
+        runCatching { cameraTrack?.setEnabled(false) }
+        runCatching { screenTrack?.setEnabled(false) }
+        rtcExecutor.execute {
+            runCatching { Thread.sleep(60L) }
+            for (id in peers.keys.toList()) removePeer(id)
+            stopScreenShare()
+            synchronized(cameraLock) {
+                cameraGen++
+                cameraCapturing = false
+                runCatching { cameraCapturer?.stopCapture() }
+                runCatching { cameraCapturer?.dispose() }
+                cameraCapturer = null
+                runCatching { cameraTrack?.dispose() }
+                cameraTrack = null
+                runCatching { videoSource?.dispose() }
+                videoSource = null
+                runCatching { surfaceHelper?.dispose() }
+                surfaceHelper = null
+            }
+            runCatching { micTrack?.dispose() }
+            micTrack = null
+            runCatching { audioSource?.dispose() }
+            audioSource = null
+            runCatching { factory?.dispose() }
+            factory = null
+            runCatching { audioDeviceModule?.release() }
+            audioDeviceModule = null
+            runCatching { eglBase?.release() }
+            eglBase = null
+            eglContext = null
+            runCatching { rtcDispatcher.close() }
         }
     }
 }

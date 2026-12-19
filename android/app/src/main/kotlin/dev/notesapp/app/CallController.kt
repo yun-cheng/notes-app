@@ -9,6 +9,7 @@ import android.media.ToneGenerator
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import dev.notesapp.core.CallEventStream
 import dev.notesapp.core.CallSession
 import dev.notesapp.core.Calls
@@ -128,6 +129,8 @@ class CallController(private val model: AppModel, private val context: Context) 
     private var stream: CallEventStream? = null
     private var heartbeatJob: Job? = null
     private var pollJob: Job? = null
+    private var lifecycleObserverJob: Job? = null
+    private var bgRingPollJob: Job? = null
     private var ringJob: Job? = null
     private var ringMode: String? = null
     private var lastFgsSig: String? = null
@@ -148,7 +151,9 @@ class CallController(private val model: AppModel, private val context: Context) 
             return activeCalls.firstOrNull { c ->
                 val v = model.vault(c.vaultId)
                 val hiddenLocked = v != null && v.hidden && v.id in model.lockedVaults
+                val withheld = v?.isWithheld == true
                 !hiddenLocked &&
+                    !withheld &&
                     c.state == "ringing" &&
                     c.createdBy != me &&
                     c.id !in declinedIds &&
@@ -238,11 +243,43 @@ class CallController(private val model: AppModel, private val context: Context) 
                 delay(ACTIVE_POLL_MS)
             }
         }
+        lifecycleObserverJob?.cancel()
+        lifecycleObserverJob = model.scope.launch {
+            snapshotFlow { Triple(model.isLiveActive, model.lockedVaults, model.phase) }.collect { (live, lockedSet, _) ->
+                // Dismiss Green Room immediately if its target space was locked (e.g. on app background lockAll).
+                greenRoom?.let { target ->
+                    val vid = when (target) {
+                        is CallGreenRoomTarget.Start -> target.vaultId
+                        is CallGreenRoomTarget.Join -> target.call.vaultId
+                    }
+                    if (vid in lockedSet) greenRoom = null
+                }
+                updateRingtone()
+                syncCallService()
+                // When backgrounded while an incoming call is ringing, poll briefly so remote cancel clears the system notification.
+                if (!live && incomingCall != null && bgRingPollJob?.isActive != true) {
+                    bgRingPollJob = model.scope.launch {
+                        repeat(20) {
+                            delay(3_000L)
+                            if (model.isLiveActive || incomingCall == null) return@launch
+                            refreshActive()
+                        }
+                    }
+                } else if (live || incomingCall == null) {
+                    bgRingPollJob?.cancel()
+                    bgRingPollJob = null
+                }
+            }
+        }
     }
 
     fun stopPolling() {
         pollJob?.cancel()
         pollJob = null
+        lifecycleObserverJob?.cancel()
+        lifecycleObserverJob = null
+        bgRingPollJob?.cancel()
+        bgRingPollJob = null
     }
 
     fun refreshActive() {
@@ -270,20 +307,22 @@ class CallController(private val model: AppModel, private val context: Context) 
                 lastIncomingNotifId = null
             }
             val spec = ongoingNotificationSpec() ?: return
-            val isVideo = media.video || activeMember.kind == "video"
+            val isVideoCall = media.video || activeMember.kind == "video"
+            val useCameraFgs = media.video
             val isMuted = media.muted
             val isScreen = media.screen
-            val sig = "m|${spec.title}|${spec.isPrivate}|$isVideo|$isMuted|$isScreen|${spec.startedAt}"
+            val sig = "m|${spec.title}|${spec.isPrivate}|$isVideoCall|$useCameraFgs|$isMuted|$isScreen|${spec.startedAt}"
             if (sig != lastFgsSig) {
                 lastFgsSig = sig
                 CallForegroundService.startOrUpdate(
                     context = context,
                     title = spec.title,
-                    isVideo = isVideo,
+                    isVideo = isVideoCall,
                     isMuted = isMuted,
                     isScreen = isScreen,
                     startedAt = spec.startedAt,
                     isPrivate = spec.isPrivate,
+                    useCameraFgs = useCameraFgs,
                 )
             }
             return
@@ -294,20 +333,22 @@ class CallController(private val model: AppModel, private val context: Context) 
                 lastIncomingNotifId = null
             }
             val title = "Call with ${activeGuest.hostName}"
-            val isVideo = media.video || activeGuest.kind == "video"
+            val isVideoCall = media.video || activeGuest.kind == "video"
+            val useCameraFgs = media.video
             val isMuted = media.muted
             val isScreen = media.screen
             val startedAt = activeGuest.answeredAt ?: activeGuest.createdAt
-            val sig = "g|$title|$isVideo|$isMuted|$isScreen|$startedAt"
+            val sig = "g|$title|$isVideoCall|$useCameraFgs|$isMuted|$isScreen|$startedAt"
             if (sig != lastFgsSig) {
                 lastFgsSig = sig
                 CallForegroundService.startOrUpdate(
                     context = context,
                     title = title,
-                    isVideo = isVideo,
+                    isVideo = isVideoCall,
                     isMuted = isMuted,
                     isScreen = isScreen,
                     startedAt = startedAt,
+                    useCameraFgs = useCameraFgs,
                 )
             }
             return
@@ -351,7 +392,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         val cur = currentCall
         val mode = when {
             cur != null && cur.state == "ringing" && cur.createdBy == model.accountId && cur.inviteToken.isNullOrBlank() -> "outgoing"
-            cur == null && incomingCall != null -> "incoming"
+            cur == null && incomingCall != null && model.isLiveActive -> "incoming"
             else -> null
         }
         if (mode == null) {
@@ -365,14 +406,21 @@ class CallController(private val model: AppModel, private val context: Context) 
             val incoming = mode == "incoming"
             val periodMs = if (incoming) INCOMING_RING_PERIOD_MS else OUTGOING_RING_PERIOD_MS
             val volume = if (incoming) INCOMING_RING_VOLUME else OUTGOING_RING_VOLUME
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             while (isActive) {
-                val tg = runCatching { ToneGenerator(AudioManager.STREAM_VOICE_CALL, volume) }.getOrNull()
-                if (tg != null) {
-                    try {
-                        runCatching { tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, RING_TONE_MS.toInt()) }
-                        delay(RING_TONE_MS + 50L)
-                    } finally {
-                        runCatching { tg.release() }
+                // Respect Silent/Vibrate ringer mode for incoming rings, and use STREAM_MUSIC for outgoing ringback
+                // so Android's AudioDeviceBroker doesn't reset the active speaker/Bluetooth communication route.
+                val shouldPlay = !incoming || am == null || am.ringerMode == AudioManager.RINGER_MODE_NORMAL
+                if (shouldPlay) {
+                    val streamType = if (incoming) AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC
+                    val tg = runCatching { ToneGenerator(streamType, volume) }.getOrNull()
+                    if (tg != null) {
+                        try {
+                            runCatching { tg.startTone(ToneGenerator.TONE_SUP_RINGTONE, RING_TONE_MS.toInt()) }
+                            delay(RING_TONE_MS + 50L)
+                        } finally {
+                            runCatching { tg.release() }
+                        }
                     }
                 }
                 delay(periodMs - RING_TONE_MS - 50L)
@@ -393,7 +441,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         heartbeatJob = null
         stream?.stop()
         stream = null
-        engine?.destroy()
+        val oldEngine = engine
         engine = null
         stopRingtone()
         lastFgsSig = null
@@ -409,8 +457,10 @@ class CallController(private val model: AppModel, private val context: Context) 
         raisedHands = emptyMap()
         guestWaiting = false
         prevWaitingPeers = emptySet()
+        // Clear Compose media state FIRST so CallVideoSurface releases sinks before native WebRTC disposal runs.
         media = CallMediaSnapshot()
         minimized = false
+        oldEngine?.destroy()
     }
 
     fun openGreenRoom(target: CallGreenRoomTarget) {
@@ -471,19 +521,26 @@ class CallController(private val model: AppModel, private val context: Context) 
         }
         if (busy || currentCall != null || guestCall != null) return
         busy = true
-        peerId = makePeerId()
+        val expectedAccount = model.accountId
+        val startGen = sessionGen
+        val myPeer = makePeerId()
+        peerId = myPeer
         model.scope.launch {
             try {
                 val session = model.api.startCall(
                     vaultId,
                     kind,
-                    peerId,
+                    myPeer,
                     invite = invite,
                     dropIn = dropIn,
                     roomName = roomName,
                     waitingRoom = waitingRoom,
                     muted = startMuted,
                 )
+                if (startGen != sessionGen || model.accountId != expectedAccount || isVaultLocked(session.vaultId)) {
+                    runCatching { model.api.leaveCall(session.id, myPeer) }
+                    return@launch
+                }
                 model.trackEvent("call_started")
                 val token = session.inviteToken
                 if (!token.isNullOrBlank()) {
@@ -497,8 +554,8 @@ class CallController(private val model: AppModel, private val context: Context) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                teardownMedia()
                 currentCall = null
+                teardownMedia()
                 model.say(e.message ?: "Could not start the call.")
             } finally {
                 busy = false
@@ -518,12 +575,19 @@ class CallController(private val model: AppModel, private val context: Context) 
             return
         }
         busy = true
-        peerId = makePeerId()
+        val expectedAccount = model.accountId
+        val startGen = sessionGen
+        val myPeer = makePeerId()
+        peerId = myPeer
         model.scope.launch {
             try {
-                val session = model.api.joinCall(callId, peerId, video = withVideo, muted = startMuted)
+                val session = model.api.joinCall(callId, myPeer, video = withVideo, muted = startMuted)
+                if (startGen != sessionGen || model.accountId != expectedAccount) {
+                    runCatching { model.api.leaveCall(session.id, myPeer) }
+                    return@launch
+                }
                 if (isVaultLocked(session.vaultId)) {
-                    runCatching { model.api.leaveCall(session.id, peerId) }
+                    runCatching { model.api.leaveCall(session.id, myPeer) }
                     promptUnlockForCall(session.vaultId)
                     return@launch
                 }
@@ -532,8 +596,8 @@ class CallController(private val model: AppModel, private val context: Context) 
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                teardownMedia()
                 currentCall = null
+                teardownMedia()
                 model.say(e.message ?: "Could not join the call.")
                 refreshActive()
             } finally {
@@ -558,8 +622,8 @@ class CallController(private val model: AppModel, private val context: Context) 
         val call = currentCall
         val myPeer = peerId
         if (call != null) playCue(ToneGenerator.TONE_PROP_NACK, 110)
-        teardownMedia()
         currentCall = null
+        teardownMedia()
         if (call == null) return
         model.scope.launch {
             val updated = model.api.leaveCall(call.id, myPeer)
@@ -797,10 +861,11 @@ class CallController(private val model: AppModel, private val context: Context) 
                     if (gen != sessionGen) return@launch
                     currentCall = next
                     updateRingtone()
+                    syncCallService()
                     val selfRow = next.participants.firstOrNull { it.peerId == myPeer }
                     if (next.state == "ended" || selfRow?.state == "left") {
-                        teardownMedia()
                         currentCall = null
+                        teardownMedia()
                         if (next.state == "ended") recordCallCard(next)
                         else model.say("You were removed from the call.")
                         refreshActive()
@@ -836,6 +901,15 @@ class CallController(private val model: AppModel, private val context: Context) 
                         if (gen == sessionGen) handleIncomingControl(sig.payload, rtc)
                     }
                     else -> rtc.handleSignal(sig)
+                }
+            },
+            onFatalClose = { _ ->
+                model.scope.launch(Dispatchers.Main) {
+                    if (gen != sessionGen) return@launch
+                    currentCall = null
+                    teardownMedia()
+                    model.say("The call ended.")
+                    refreshActive()
                 }
             },
         )
@@ -889,17 +963,23 @@ class CallController(private val model: AppModel, private val context: Context) 
         val cleanName = displayName.trim().ifEmpty { model.account?.name ?: "Guest" }.take(40)
         if (busy || guestCall != null) return
         busy = true
-        peerId = makePeerId()
+        val startGen = sessionGen
+        val myPeer = makePeerId()
+        peerId = myPeer
         model.scope.launch {
             try {
-                val session = model.api.joinPublicCall(tok, cleanName, peerId, video = withVideo, muted = startMuted)
+                val session = model.api.joinPublicCall(tok, cleanName, myPeer, video = withVideo, muted = startMuted)
+                if (startGen != sessionGen || guestToken != tok) {
+                    runCatching { model.api.leavePublicCall(tok, myPeer) }
+                    return@launch
+                }
                 guestLobby = null
                 attachGuestSession(tok, session, wantVideo = withVideo, startMuted = startMuted)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                teardownMedia()
                 guestCall = null
+                teardownMedia()
                 model.say(e.message ?: "Could not join the call.")
             } finally {
                 busy = false
@@ -910,10 +990,10 @@ class CallController(private val model: AppModel, private val context: Context) 
     fun leaveGuestCall() {
         val tok = guestToken
         val myPeer = peerId
-        teardownMedia()
         guestCall = null
         guestLobby = null
         guestToken = null
+        teardownMedia()
         if (tok == null) return
         model.scope.launch {
             runCatching { model.api.leavePublicCall(tok, myPeer) }
@@ -924,15 +1004,16 @@ class CallController(private val model: AppModel, private val context: Context) 
         val obj = payload.obj ?: return
         when (obj["action"].str) {
             "mute" -> {
+                wasMutedBeforeDeafen = true
                 val mutedNow = rtc?.setMuted(true) ?: true
                 syncMediaPatch(muted = mutedNow)
                 val by = obj["by"].str?.takeIf { it.isNotBlank() }
                 model.say(if (by != null) "Muted by $by" else "Muted by host")
             }
             "denied" -> {
-                teardownMedia()
                 guestCall = null
                 guestToken = null
+                teardownMedia()
                 model.say("The host declined your request to join.")
             }
         }
@@ -1053,6 +1134,15 @@ class CallController(private val model: AppModel, private val context: Context) 
                         if (gen == sessionGen) handleIncomingControl(sig.payload, rtc)
                     }
                     else -> rtc.handleSignal(sig)
+                }
+            },
+            onFatalClose = { _ ->
+                model.scope.launch(Dispatchers.Main) {
+                    if (gen != sessionGen) return@launch
+                    guestCall = null
+                    guestToken = null
+                    teardownMedia()
+                    model.say("The call ended.")
                 }
             },
         )
@@ -1509,6 +1599,7 @@ class CallController(private val model: AppModel, private val context: Context) 
             if (want) {
                 // Android 14+ requires FOREGROUND_SERVICE_TYPE_CAMERA before opening the camera mid-call.
                 val spec = ongoingNotificationSpec()
+                lastFgsSig = null
                 CallForegroundService.startOrUpdate(
                     context = context,
                     title = spec?.title ?: "Ongoing call",
@@ -1517,11 +1608,13 @@ class CallController(private val model: AppModel, private val context: Context) 
                     isScreen = media.screen,
                     startedAt = spec?.startedAt ?: 0L,
                     isPrivate = spec?.isPrivate ?: false,
+                    useCameraFgs = true,
                 )
                 delay(80L)
             }
             val actual = withContext(Dispatchers.Default) { rtc.setVideo(want) }
             syncMediaPatch(video = actual)
+            lastFgsSig = null
             syncCallService()
         }
     }
@@ -1542,6 +1635,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         val rtc = engine ?: return
         // Android 14+ requires the mediaProjection foreground service type BEFORE calling getMediaProjection.
         val spec = ongoingNotificationSpec()
+        lastFgsSig = null
         CallForegroundService.startOrUpdate(
             context = context,
             title = spec?.title ?: "Ongoing call",
@@ -1550,6 +1644,7 @@ class CallController(private val model: AppModel, private val context: Context) 
             isScreen = true,
             startedAt = spec?.startedAt ?: 0L,
             isPrivate = spec?.isPrivate ?: false,
+            useCameraFgs = media.video,
         )
         model.scope.launch {
             delay(120L)
@@ -1557,11 +1652,13 @@ class CallController(private val model: AppModel, private val context: Context) 
                 rtc.startScreenShare(permissionData) {
                     model.scope.launch(Dispatchers.Main) {
                         syncMediaPatch(screen = false)
+                        lastFgsSig = null
                         syncCallService()
                     }
                 }
             }
             if (started) syncMediaPatch(screen = true)
+            lastFgsSig = null
             syncCallService()
         }
     }
@@ -1656,11 +1753,12 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun cleanup() {
         stopPolling()
-        teardownMedia()
         currentCall = null
         guestCall = null
         guestLobby = null
         guestToken = null
+        greenRoom = null
+        teardownMedia()
     }
 
     private companion object {

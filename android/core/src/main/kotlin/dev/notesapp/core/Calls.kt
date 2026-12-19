@@ -346,6 +346,7 @@ class CallEventStream(
     private val scope: CoroutineScope,
     private val onStateJson: (String) -> Boolean, // returns true if call ended
     private val onSignal: (CallSignalEvent) -> Unit,
+    private val onFatalClose: ((Int) -> Unit)? = null,
 ) {
     private var job: Job? = null
     @Volatile private var open: HttpURLConnection? = null
@@ -421,6 +422,7 @@ class CallEventStream(
                         }
                     }
                 } else if (code in FATAL_HTTP_CODES) {
+                    onFatalClose?.invoke(code)
                     break
                 }
             } catch (e: CancellationException) {
@@ -449,6 +451,7 @@ class CallEventStream(
             scope: CoroutineScope,
             onState: (CallSession) -> Unit,
             onSignal: (CallSignalEvent) -> Unit,
+            onFatalClose: ((Int) -> Unit)? = null,
         ): CallEventStream {
             val base = site.trimEnd('/')
             val encId = URLEncoder.encode(callId, "UTF-8").replace("+", "%20")
@@ -463,6 +466,7 @@ class CallEventStream(
                     s.state == "ended"
                 },
                 onSignal = onSignal,
+                onFatalClose = onFatalClose,
             )
         }
 
@@ -473,6 +477,7 @@ class CallEventStream(
             scope: CoroutineScope,
             onState: (PublicCallSession) -> Unit,
             onSignal: (CallSignalEvent) -> Unit,
+            onFatalClose: ((Int) -> Unit)? = null,
         ): CallEventStream {
             val base = site.trimEnd('/')
             val encTok = URLEncoder.encode(inviteToken, "UTF-8").replace("+", "%20")
@@ -487,6 +492,7 @@ class CallEventStream(
                     s.state == "ended"
                 },
                 onSignal = onSignal,
+                onFatalClose = onFatalClose,
             )
         }
     }

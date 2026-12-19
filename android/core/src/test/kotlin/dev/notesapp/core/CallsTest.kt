@@ -198,4 +198,37 @@ class CallsTest {
         assertEquals("/public/calls/[token]/events", Trail.plainRequest("/public/calls/secret_tok_98765/events?peer=p1"))
         assertEquals("/call/[token]", Trail.plainRequest("/call/secret_tok_98765"))
     }
+
+    @Test
+    fun `CallEventStream invokes onFatalClose on 410 and exits without looping`() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val hits = java.util.concurrent.atomic.AtomicInteger(0)
+        server.createContext("/api/calls/c1/events") { ex ->
+            hits.incrementAndGet()
+            ex.sendResponseHeaders(410, -1)
+            ex.close()
+        }
+        server.start()
+        try {
+            val closedCode = java.util.concurrent.CompletableFuture<Int>()
+            val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO)
+            val stream = CallEventStream.forMember(
+                site = "http://127.0.0.1:${server.address.port}",
+                token = "tok",
+                callId = "c1",
+                peerId = "p1",
+                scope = scope,
+                onState = {},
+                onSignal = {},
+                onFatalClose = { code -> closedCode.complete(code) },
+            )
+            stream.start()
+            assertEquals(410, closedCode.get(5, java.util.concurrent.TimeUnit.SECONDS))
+            Thread.sleep(150)
+            assertEquals(1, hits.get())
+            stream.stop()
+        } finally {
+            server.stop(0)
+        }
+    }
 }

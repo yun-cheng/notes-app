@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { toBase64 } from '../domain/base64';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import { fileAttachments, photoOriginals } from '../domain/content';
 import { collectImportItems, takenFrom, type ImportPlan } from '../domain/photoImport';
 import { count as plural } from '../domain/plural';
@@ -53,7 +53,7 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
 
   const writableVaults = useMemo(
     // Not one whose slow mode would refuse all but the first.
-    () => vaults.filter((v) => !locked.has(v.id) && !v.withheld && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
+    () => vaults.filter((v) => !locked.has(v.id) && !v.withheld && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
     [vaults, locked],
   );
 

@@ -6878,6 +6878,41 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   gap: 6px;
   margin-bottom: 10px;
 }
+.note-sheet__feed-title {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.note-sheet__reader-bar .note-sheet__bar-row {
+  gap: 8px;
+}
+.note-sheet__reader-bar .note-sheet__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.note-sheet__reader-bar .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.note-sheet__reader-bar a.btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.note-sheet__save-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 50vh;
+  overflow-y: auto;
+  margin-top: 8px;
+}
 .feed-cfg__load-error {
   display: flex;
   align-items: center;
@@ -7205,6 +7240,35 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   align-items: center;
   gap: 6px;
   padding: 4px 16px 6px;
+}
+.feed-space-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 16px 8px;
+  background: var(--bg);
+}
+.feed-space-bar__group,
+.feed-space-bar__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.feed-space-bar .filter-chip {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 600px) {
+  .feed-space-bar {
+    padding: 6px 12px 8px;
+    gap: 6px;
+  }
 }
 
 /* AI Personal Newsroom (/journal?feeds=1) */

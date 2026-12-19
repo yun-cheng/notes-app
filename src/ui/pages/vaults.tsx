@@ -6,7 +6,7 @@ import { count as plural } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
-import { ARCHIVE_DONE_OPTIONS, AUTO_DELETE_OPTIONS, formatDuration, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
+import { ARCHIVE_DONE_OPTIONS, AUTO_DELETE_OPTIONS, FEED_DEFAULT_MODE_OPTIONS, formatDuration, isFeedSpace, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
 import { isBuiltInVault, isDefaultVault, isReportsVault } from '../../domain/locks';
 import { parseLockedDisplay, resolveLockedDisplay, type LockedDisplayStyle } from '../../domain/lockedDisplay';
 import {
@@ -30,7 +30,7 @@ const TelegramConnect = lazy(() => import('../TelegramConnect').then((m) => ({ d
 import { isMemberCopy } from '../../crypto/vaultKeys';
 import { hashPin, MIN_PIN_LENGTH, verifyPin } from '../../domain/pin';
 import type { Vault } from '../../domain/types';
-import { useCards, useServices } from '../../state/CardsContext';
+import { useCards, useCardsSelect, useServices } from '../../state/CardsContext';
 import { useFeature } from '../../state/features';
 import { trackEvent } from '../../state/telemetry';
 import { SyncOffline } from '../../sync/engine';
@@ -285,6 +285,7 @@ export function HiddenSpacePage() {
 }
 
 const UPGRADE_TIERS: readonly PrivacyTier[] = ['locked', 'encrypted'];
+const FEED_UPGRADE_TIERS: readonly PrivacyTier[] = ['locked'];
 
 /** A once-per-device flag kept in localStorage (unreadable storage counts as not set). */
 function readFlag(key: string): boolean {
@@ -321,8 +322,9 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [currentPin, setCurrentPin] = useState('');
+  const feedSpace = isFeedSpace(vault);
   const [targetPrivateTier, setTargetPrivateTier] = useState<'locked' | 'encrypted'>('locked');
-  const encryptNew = targetPrivateTier === 'encrypted';
+  const encryptNew = !feedSpace && targetPrivateTier === 'encrypted';
   const [stopping, setStopping] = useState(false);
   const [stopPin, setStopPin] = useState('');
   const [editingPin, setEditingPin] = useState(false);
@@ -466,7 +468,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
   // What encrypting would turn off; the line about others in it only when there are others.
   const encryptLoses = PRIVACY_TIERS.find((t) => t.id === 'encrypted')!.loses.filter((item) => !alone || item !== SHARED_MEMBERS_LOSES);
   const privateSpacesOn = useFeature('private_spaces');
-  const aiMcpOn = useFeature('ai_mcp');
+  const aiMcpOn = useFeature('ai_mcp') && !feedSpace;
   const showLockControls = isPrivate || encrypted || privateSpacesOn;
   if (!showLockControls && (!owner || !aiMcpOn || encrypted)) return null;
 
@@ -496,9 +498,9 @@ function VaultSettings({ vault }: { vault: Vault }) {
                 <PrivacyTierPicker
                   name="upgrade-privacy-tier"
                   label="Choose a privacy level"
-                  tiers={UPGRADE_TIERS}
-                  value={targetPrivateTier}
-                  onChange={(next) => setTargetPrivateTier(next === 'encrypted' ? 'encrypted' : 'locked')}
+                  tiers={feedSpace ? FEED_UPGRADE_TIERS : UPGRADE_TIERS}
+                  value={feedSpace ? 'locked' : targetPrivateTier}
+                  onChange={(next) => setTargetPrivateTier(!feedSpace && next === 'encrypted' ? 'encrypted' : 'locked')}
                 />
               </div>
             )}
@@ -582,7 +584,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
           )}
         </div>
       )}
-      {isPrivate && !encrypted && owner && (
+      {isPrivate && !encrypted && owner && !feedSpace && (
         <div className="encrypt-box vault-gap">
           <p className="prose-note">
             Screen-Locked by PIN: keeps shared-device users out while the server can still work on this space. Upgrading to End-to-End Encrypted guarantees even the server admin cannot read this space, but turns off:
@@ -621,7 +623,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
           )}
         </div>
       )}
-      {isPrivate && !encrypted && owner && (
+      {isPrivate && !encrypted && owner && !feedSpace && (
         <div className="encrypt-choice vault-gap">
           <SettingToggle
             label="Everyone in it needs a PIN of their own to see it"
@@ -887,6 +889,37 @@ const hasRoomSettings = (chat: VaultChatSettings | null | undefined) => !!(chat?
 /** How long a done todo stays before it's archived, in words: "after a week". */
 const layoutLabel = (id: SpaceLayout) => SPACE_LAYOUT_OPTIONS.find((o) => o.id === id)?.label ?? 'List';
 
+/** Default reader tab when opening a Feed Space: For You (Adaptive) or Latest. */
+function DefaultFeedModeField({ vault }: { vault: Vault }) {
+  const save = useVaultSaver();
+  const current: 'for-you' | 'latest' = vault.chat?.feed?.defaultMode === 'latest' ? 'latest' : 'for-you';
+  const label = FEED_DEFAULT_MODE_OPTIONS.find((o) => o.id === current)?.label ?? 'For You (Adaptive)';
+  if (!isVaultAdmin(vault.role)) {
+    return <p className="prose-note">Opens on {label} by default.</p>;
+  }
+  const set = (next: 'for-you' | 'latest') => {
+    const nextFeed = { ...(vault.chat?.feed ?? {}), enabled: true as const, defaultMode: next };
+    const chat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: nextFeed });
+    const nextLabel = FEED_DEFAULT_MODE_OPTIONS.find((o) => o.id === next)?.label ?? next;
+    if (chat !== undefined) void save(vault.id, { chat }, `Opens on ${nextLabel}`);
+  };
+  return (
+    <>
+      <label className="field-row">
+        <span className="field-row__label">Default view</span>
+        <select aria-label="Default feed view" value={current} onChange={(e) => set(e.target.value === 'latest' ? 'latest' : 'for-you')}>
+          {FEED_DEFAULT_MODE_OPTIONS.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="prose-note">Which tab opens first in this Feed Space. You can switch between For You, Latest, and Trends anytime.</p>
+    </>
+  );
+}
+
 /**
  * Which layout opens first when opening this space (since 2026-12-06): List by default, or Photos for a camera roll,
  * Files for documents, Map for places, and so on. Owners and admins set it; other members see it when non-default.
@@ -1119,14 +1152,15 @@ function RoomFields({ vault }: { vault: Vault }) {
 function ThisSpaceSection({ vault }: { vault: Vault }) {
   const save = useVaultSaver();
   const admin = isVaultAdmin(vault.role);
+  const feedSpace = isFeedSpace(vault);
   const [name, setName] = useState(vault.name);
   const [editingName, setEditingName] = useState(false);
   useEffect(() => {
     setName(vault.name);
     setEditingName(false);
   }, [vault.id, vault.name]);
-  const room = (vault.members ?? 1) > 1 || hasRoomSettings(vault.chat);
-  if (!admin && !vault.chat?.description && !vault.chat?.defaultLayout && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays && (vault.members ?? 1) < 2) return null;
+  const room = !feedSpace && ((vault.members ?? 1) > 1 || hasRoomSettings(vault.chat));
+  if (!admin && !feedSpace && !vault.chat?.description && !vault.chat?.defaultLayout && !hasRoomSettings(vault.chat) && !vault.chat?.archiveDoneDays && (vault.members ?? 1) < 2) return null;
   return (
     <Section title="This space">
       {admin &&
@@ -1169,19 +1203,27 @@ function ThisSpaceSection({ vault }: { vault: Vault }) {
         ))}
       {admin && <SpaceIconField vault={vault} />}
       {room && <RoomFields vault={vault} />}
-      <div className="vault-gap">
-        <DefaultLayoutField vault={vault} />
-      </div>
-      <div className="vault-gap">
-        <ArchiveDoneField vault={vault} />
-      </div>
-      <div className="vault-gap">
-        <AutoDeleteField vault={vault} />
-      </div>
-      {((vault.members ?? 1) > 1 || !!vault.chat?.sharePlaces) && (
+      {feedSpace ? (
         <div className="vault-gap">
-          <SharePlacesField vault={vault} />
+          <DefaultFeedModeField vault={vault} />
         </div>
+      ) : (
+        <>
+          <div className="vault-gap">
+            <DefaultLayoutField vault={vault} />
+          </div>
+          <div className="vault-gap">
+            <ArchiveDoneField vault={vault} />
+          </div>
+          <div className="vault-gap">
+            <AutoDeleteField vault={vault} />
+          </div>
+          {((vault.members ?? 1) > 1 || !!vault.chat?.sharePlaces) && (
+            <div className="vault-gap">
+              <SharePlacesField vault={vault} />
+            </div>
+          )}
+        </>
       )}
     </Section>
   );
@@ -1533,6 +1575,11 @@ export function VaultPage() {
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const navigate = useNavigate();
   const vault = vaults.find((v) => v.id === id);
+  const feedSpace = isFeedSpace(vault);
+  const hasLegacyFeedCards = useCardsSelect(
+    (v) => !!vault && !feedSpace && v.index.live.some((c) => c.type !== 'tag' && c.vaultId === vault.id && !!c.feed),
+  );
+  const showFeedSources = feedSpace || hasLegacyFeedCards;
   // Opened from the space (its ⋯, or the members under its title), an arrow back to it, on a computer too; from
   // Settings' Spaces and folders, a phone's usual back.
   const fromSpace = !!(useLocation().state as { fromSpace?: boolean } | null)?.fromSpace;
@@ -1585,10 +1632,11 @@ export function VaultPage() {
       }
     >
       {vault.withheld && <SetOwnPin vault={vault} />}
+      {/* Feed Spaces promote Feed Sources to the top; normal/chat spaces keep Feed Sources hidden. */}
+      {!vault.withheld && showFeedSources && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
       {/* By who it affects (since 2026-12-05): the space, for everyone; its people; who can see it; then this member's own. */}
       {!vault.withheld && <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />}
       {!vault.withheld && vault.chat?.telegram && <TelegramLinkSection key={`telegram-${vault.id}`} vault={vault} />}
-      {!vault.withheld && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
       <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
       {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
       {!vault.withheld && <JustForYouSection vault={vault} />}

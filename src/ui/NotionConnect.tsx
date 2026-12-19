@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import type { Vault } from '../domain/types';
 import {
   isNotionAutoSyncEnabled,
@@ -60,7 +60,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   const mountedRef = useRef(true);
 
   const writableVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
+    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
     [vaults, locked],
   );
 

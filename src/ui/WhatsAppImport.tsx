@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
-import { canPostWithRole, isVaultAdmin, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, isVaultAdmin, slowSecondsFor } from '../domain/chatSettings';
 import { count as plural } from '../domain/plural';
 import {
   inferMimeType,
@@ -70,7 +70,7 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
   const folderInput = useRef<HTMLInputElement>(null);
 
   const writableVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
+    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
     [vaults, locked],
   );
 

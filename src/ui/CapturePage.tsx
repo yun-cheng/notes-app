@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import { isDateKey } from '../domain/dates';
 import { fromMarkdown } from '../domain/markdownIn';
 import { isGroupName, settleTags } from '../domain/tagGroups';
@@ -39,7 +39,7 @@ export function CapturePage() {
   const writableVaults = useMemo(
     () =>
       vaults.filter(
-        (v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat),
+        (v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat),
       ),
     [vaults, locked],
   );

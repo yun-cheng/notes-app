@@ -1,5 +1,5 @@
 import type { SharedCard } from '../sync/protocol';
-import { canPinWithRole, canPostWithRole } from './chatSettings';
+import { canPinWithRole, canPostWithRole, isFeedSpace } from './chatSettings';
 import type { Card, Vault } from './types';
 
 export interface Permissions {
@@ -68,9 +68,16 @@ function reach(card: Card, vaults: Vault[], shared: ReadonlyMap<string, SharedCa
  * whose contents never reach the server. Sharing by a Google Drive link and transcribing voice both ask this.
  */
 /**
- * Whether this account can write in a vault right now: not locked here, not waiting to be let into it, and allowed to post.
+ * Whether this account can maintain a vault's stored records/attachments (sweeping orphaned Drive files, sealing
+ * encrypted blobs, managing Trash): includes unlocked Feed Spaces where the user has post/admin role.
  */
-export const canWriteIn = (vault: Vault, locked: ReadonlySet<string>) => !locked.has(vault.id) && !vault.withheld && canPostWithRole(vault.role, vault.chat);
+export const canMaintainVault = (vault: Vault, locked: ReadonlySet<string>) => !locked.has(vault.id) && !vault.withheld && canPostWithRole(vault.role, vault.chat);
+
+/**
+ * Whether this account can write new user-authored entries in a vault right now: not locked here, not waiting to be
+ * let into it, not a read-only Feed Space, and allowed to post.
+ */
+export const canWriteIn = (vault: Vault, locked: ReadonlySet<string>) => canMaintainVault(vault, locked) && !isFeedSpace(vault);
 
 export const canChangeInTheOpen = (vault: Vault | undefined) => !!vault && canPostWithRole(vault.role, vault.chat) && !vault.encryption;
 

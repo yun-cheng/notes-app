@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { diaryVault, mainVault, permissions, quickNotesVault } from './access';
+import { canWriteIn, diaryVault, mainVault, permissions, quickNotesVault } from './access';
 import { note } from './testFixtures';
 import type { Vault } from './types';
 
@@ -36,5 +36,10 @@ describe('permissions', () => {
   it('finds the account’s Quick notes by its ID, and its main space before it has one', () => {
     expect(quickNotesVault([vault('vault-ann'), { ...vault('notes-ann'), name: 'Inbox' }], 'ann')?.name).toBe('Inbox');
     expect(quickNotesVault([vault('vault-ann'), vault('notes-ben', 'editor')], 'ann')?.id).toBe('vault-ann');
+  });
+  it('treats dedicated Feed Spaces as read-only for canWriteIn (new notes, moves, forwards)', () => {
+    const feedVault: Vault = { ...vault('feed-1', 'owner'), chat: { feed: { enabled: true, retentionDays: 14 } } };
+    expect(canWriteIn(feedVault, new Set())).toBe(false);
+    expect(canWriteIn(vault('normal-1', 'owner'), new Set())).toBe(true);
   });
 });

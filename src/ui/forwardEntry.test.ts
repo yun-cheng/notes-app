@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { JSONNode, NoteCard, Vault } from '../domain/types';
-import { copyEntryAttachments, forwardAttribution, forwardDestinations, prepareForwardedDoc } from './forwardEntry';
+import { appendSavedFeedUrl, copyEntryAttachments, forwardAttribution, forwardDestinations, prepareForwardedDoc } from './forwardEntry';
 import { normalizeReplyQuote, replyOf } from './JournalBox';
 
 const makeVault = (id: string, extra: Partial<Vault> = {}): Vault => ({
@@ -30,7 +30,7 @@ const makeNote = (extra: Partial<NoteCard> = {}): NoteCard => ({
 });
 
 describe('forwardEntry helpers', () => {
-  it('filters forwardDestinations to unlocked, writable, non-withheld spaces', () => {
+  it('filters forwardDestinations to unlocked, writable, non-withheld, non-feed spaces', () => {
     const vaults = [
       makeVault('ok'),
       makeVault('locked', { lock: 'pin' }),
@@ -38,9 +38,21 @@ describe('forwardEntry helpers', () => {
       makeVault('viewer', { role: 'viewer' }),
       makeVault('admins-only', { role: 'editor', chat: { onlyAdminsPost: true } }),
       makeVault('admin-ok', { role: 'owner', chat: { onlyAdminsPost: true } }),
+      makeVault('feed-space', { role: 'owner', chat: { feed: { enabled: true, retentionDays: 14 } } }),
     ];
     const ids = forwardDestinations(vaults, new Set(['locked'])).map((v) => v.id);
     expect(ids).toEqual(['admin-ok', 'ok']);
+  });
+
+  it('appends a clickable source URL once when saving a feed post into an editable note', () => {
+    const doc: JSONNode = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Summary' }] }] };
+    const url = 'https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.123.html';
+    const withUrl = appendSavedFeedUrl(doc, url);
+    expect(withUrl.content).toHaveLength(2);
+    expect(withUrl.content?.[1]?.content?.[0]).toEqual({ type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] });
+    // Calling again does not duplicate the URL, and unsafe schemes are ignored.
+    expect(appendSavedFeedUrl(withUrl, url).content).toHaveLength(2);
+    expect(appendSavedFeedUrl(doc, 'javascript:alert(1)').content).toHaveLength(1);
   });
 
   it('computes forwardedFrom attribution preserving existing source, then author, then vault name', () => {

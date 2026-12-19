@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { signInDemo, watchPageErrors } from './helpers';
+import { assertLayoutInvariants } from './layoutInvariants';
 
 test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry mufflers, All Feeds view, and Rotate confirmation', async ({ page }) => {
   const guard = watchPageErrors(page);
@@ -31,11 +32,30 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     });
     await signInDemo(page);
 
+    // Start from a clean taste profile (clears any leftover checkinDismissedAt cooldown on shared local D1).
+    await page.evaluate(async () => {
+      await fetch('/api/feeds/taste', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          interestPrompt: '',
+          labelWeights: {},
+          authorWeights: {},
+          kindWeights: {},
+          sourceWeights: {},
+          resetLearned: true,
+          autoDigest: false,
+          morningBriefingHour: null,
+          morningBriefingPush: false,
+        }),
+      });
+    });
+
     vaultId = await page.evaluate(async (name) => {
       const res = await fetch('/api/vaults', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, chat: { feed: { enabled: true, defaultMode: 'latest' } } }),
       });
       if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
       const data = (await res.json()) as { id: string };
@@ -282,10 +302,10 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     // Run AI Digest -> verifies labels, 1-line TL;DR, Story Cluster grouping & expand, and Why-ranked breakdown!
     await page.getByRole('button', { name: /AI Digest/ }).click();
     await expect(page.locator('.newsroom-card__tldr', { hasText: 'Iceland travel & photography highlight' }).first()).toBeVisible({ timeout: 10_000 });
-    await expect(page.locator('.newsroom-cluster-tag', { hasText: 'Story cluster' })).toBeVisible();
+    await expect(page.locator('.newsroom-cluster-tag', { hasText: 'Story cluster' }).first()).toBeVisible();
     await expect(page.locator('.newsroom-label-pill', { hasText: '#Travel' }).first()).toBeVisible();
-    await page.getByRole('button', { name: /Show 1 more take/ }).click();
-    await expect(page.locator('.newsroom-related__item')).toHaveCount(1);
+    await page.getByRole('button', { name: /Show 1 more take/ }).first().click();
+    await expect(page.locator('.newsroom-related__item').first()).toBeVisible();
     await page.locator('.newsroom-score-pill').first().click();
     await expect(page.getByRole('region', { name: 'Ranking explanation' })).toBeVisible();
 
@@ -306,7 +326,7 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(likeBtn).toHaveAttribute('aria-pressed', 'true');
     await natgeoCard.getByRole('button', { name: 'Pin' }).first().click();
     await expect(natgeoCard.getByRole('button', { name: 'Pinned' }).first()).toBeVisible();
-    await natgeoCard.getByRole('button', { name: 'Open note' }).first().click();
+    await natgeoCard.getByRole('button', { name: 'Read' }).first().click();
     await expect(page.getByRole('dialog', { name: 'Note' })).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press('Escape');
     await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
@@ -349,8 +369,8 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await expect(page.getByLabel('Morning briefing hour')).toHaveValue('8');
     await expect(page.getByLabel('Morning briefing push notification')).toBeChecked();
 
-    // Switch to Chronological mode -> classic `.bubble` stream renders cleanly and URL `?mode=stream` updates cleanly.
-    await page.getByRole('tab', { name: 'Chronological' }).click();
+    // Switch to Latest mode -> classic `.bubble` stream renders cleanly and URL `?mode=stream` updates cleanly.
+    await page.getByRole('tab', { name: 'Latest' }).click();
     await expect(page.locator('.bubble', { hasText: postCaption })).toBeVisible({ timeout: 10_000 });
 
     // 5. Verify Rotate token shows inline confirmation before rotating.
@@ -541,11 +561,30 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
   try {
     await signInDemo(page);
 
+    // Start from a clean taste profile (clears any leftover checkinDismissedAt cooldown on shared local D1).
+    await page.evaluate(async () => {
+      await fetch('/api/feeds/taste', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          interestPrompt: '',
+          labelWeights: {},
+          authorWeights: {},
+          kindWeights: {},
+          sourceWeights: {},
+          resetLearned: true,
+          autoDigest: false,
+          morningBriefingHour: null,
+          morningBriefingPush: false,
+        }),
+      });
+    });
+
     vaultId = await page.evaluate(async (name) => {
       const res = await fetch('/api/vaults', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, chat: { feed: { enabled: true, defaultMode: 'latest' } } }),
       });
       if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
       return ((await res.json()) as { id: string }).id;
@@ -696,15 +735,11 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(feedBubbles.nth(0)).toContainText(`Re: ${postTitle}`);
     await expect(feedBubbles.nth(1)).toContainText(postTitle);
 
-    // Switching SortMenu to "Oldest first" sets ?sort=written and reverses the feed order; switching back clears ?sort.
-    await page.getByRole('button', { name: /Sort: Newest first/ }).click();
-    await page.getByRole('menuitemradio', { name: 'Oldest first' }).click();
-    await expect(page).toHaveURL(/sort=written/);
+    // Switching Feed Space sort pills to "Oldest" reverses the feed order; switching back to "Newest" restores newest-first.
+    await page.getByRole('group', { name: 'Sort posts' }).getByRole('button', { name: 'Oldest' }).click();
     await expect(feedBubbles.nth(0)).toContainText(postTitle);
     await expect(feedBubbles.nth(1)).toContainText(`Re: ${postTitle}`);
-    await page.getByRole('button', { name: /Sort: Oldest first/ }).click();
-    await page.getByRole('menuitemradio', { name: 'Newest first' }).click();
-    await expect(page).not.toHaveURL(/sort=/);
+    await page.getByRole('group', { name: 'Sort posts' }).getByRole('button', { name: 'Newest' }).click();
     await expect(feedBubbles.nth(0)).toContainText(`Re: ${postTitle}`);
 
     const pttBubble = page.locator('.bubble--feed', { hasText: postTitle }).filter({ hasNotText: `Re: ${postTitle}` });
@@ -964,8 +999,8 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
       { vid: vaultId, fast: fastTitle, slow: slowTitle, s: stamp },
     );
 
-    // 1. Open Space in Newsroom For You mode -> verify 5m-old 30-push post ranks ABOVE 5-day-old 30-push post.
-    await page.goto(`/journal?feeds=1&vault=${encodeURIComponent(vaultId)}`);
+    // 1. Opening a Feed Space directly lands in Newsroom For You mode -> verify 5m-old 30-push post ranks ABOVE 5-day-old 30-push post.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     const cards = page.locator('.newsroom-card');
     await expect(cards).toHaveCount(2, { timeout: 15_000 });
     await expect(cards.nth(0)).toContainText(fastTitle);
@@ -1010,6 +1045,242 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
         .evaluate(async (id) => {
           await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
         }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, feed-only filters & settings, Save to Space, mobile & dark invariants', async ({ page }) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36).slice(-5);
+  const feedSpaceName = `PTT Reader ${stamp}`;
+  const normalSpaceName = `Normal Notes ${stamp}`;
+  let feedVaultId = '';
+  let normalVaultId = '';
+
+  try {
+    await signInDemo(page);
+
+    // Create one Normal Space and one Dedicated Feed Space.
+    const created = await page.evaluate(
+      async ({ fName, nName }) => {
+        const make = async (body: Record<string, unknown>) => {
+          const res = await fetch('/api/vaults', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+          return ((await res.json()) as { id: string }).id;
+        };
+        const feedId = await make({ name: fName, chat: { feed: { enabled: true, retentionDays: 14 } } });
+        const normalId = await make({ name: nName });
+        return { feedId, normalId };
+      },
+      { fName: feedSpaceName, nName: normalSpaceName },
+    );
+    feedVaultId = created.feedId;
+    normalVaultId = created.normalId;
+
+    // 1. Normal Space Settings does NOT show Feed sources (clean Feed-Space-only separation).
+    await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(normalSpaceName, { timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toHaveCount(0);
+    await expect(page.getByLabel('Default layout')).toBeVisible();
+
+    // 2. Feed Space Settings promotes Feed sources to the top, offers Default feed view, and hides todo/auto-delete/E2EE noise.
+    await page.goto(`/vault/${encodeURIComponent(feedVaultId)}`);
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByLabel('Default feed view')).toHaveValue('for-you');
+    await expect(page.getByLabel('Default layout')).toHaveCount(0);
+    await expect(page.getByLabel('Archive done todos')).toHaveCount(0);
+    await expect(page.getByLabel('Auto-delete')).toHaveCount(0);
+
+    // Push two posts from two different PTT boards into the Feed Space.
+    const postSoft = `[情報] 2026 系統設計整理 ${stamp}`;
+    const postStock = `[新聞] 半導體景氣觀察 ${stamp}`;
+    await page.route(/\/api\/feeds\/ptt\/comments(?:\?.*)?$/, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          board: 'Soft_Job',
+          articleId: `M.1766001111.A.${stamp}`,
+          url: `https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.${stamp}.html`,
+          author: 'sysdev',
+          authorId: 'sysdev',
+          title: postSoft,
+          publishedAt: Date.now() - 120_000,
+          pushCount: 25,
+          booCount: 0,
+          arrowCount: 2,
+          netScore: 25,
+          pushLabel: '25',
+          comments: [],
+          fetchedAt: Date.now(),
+          cached: false,
+        }),
+      });
+    });
+
+    await page.evaluate(
+      async ({ vid, sTitle, stTitle, s }) => {
+        const createRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Multi-Board' }),
+        });
+        if (!createRes.ok) throw new Error(`push bridge create failed: ${createRes.status}`);
+        const { token } = (await createRes.json()) as { token: string };
+        const pushRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `ptt:Soft_Job:M.1766001111.A.${s}`,
+                platform: 'ptt',
+                pttBoard: 'Soft_Job',
+                author: 'sysdev',
+                title: sTitle,
+                text: '分散式系統架構筆記重點摘要。',
+                url: `https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.${s}.html`,
+                publishedAt: Date.now() - 120_000,
+                pttPushLabel: '25',
+                pttPushScore: 25,
+                pttCommentCount: 27,
+              },
+              {
+                externalId: `ptt:Stock:M.1766001112.A.${s}`,
+                platform: 'ptt',
+                pttBoard: 'Stock',
+                author: 'mktfan',
+                title: stTitle,
+                text: '先進製程產能與市場需求分析。',
+                url: `https://www.ptt.cc/bbs/Stock/M.1766001112.A.${s}.html`,
+                publishedAt: Date.now() - 60_000,
+                pttPushLabel: '50',
+                pttPushScore: 50,
+                pttCommentCount: 55,
+              },
+            ],
+          }),
+        });
+        if (!pushRes.ok) throw new Error(`push failed: ${pushRes.status}`);
+      },
+      { vid: feedVaultId, sTitle: postSoft, stTitle: postStock, s: stamp },
+    );
+
+    // 3. Open the Feed Space -> defaults to For You, zero composer, zero Layout/Type/Calls, has Sync feeds & Source/Time chips.
+    await page.goto(`/journal?vault=${encodeURIComponent(feedVaultId)}`);
+    await expect(page.getByRole('tab', { name: 'For You' })).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
+    await expect(page.locator('.composer')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Layout' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Type of entry' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Voice call/i })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Sync feeds' })).toBeVisible();
+
+    // Multi-source filter strip filters cleanly to Stock only and back to All.
+    const sourceGroup = page.getByRole('group', { name: 'Filter by source' });
+    await expect(sourceGroup).toBeVisible({ timeout: 10_000 });
+    await sourceGroup.getByRole('button', { name: 'Stock' }).click();
+    await expect(page.locator('.newsroom-card')).toHaveCount(1);
+    await expect(page.locator('.newsroom-card').first()).toContainText(postStock);
+    await sourceGroup.getByRole('button', { name: 'All' }).click();
+    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+
+    // Space menu (⋯) hides View only, History, and Calls.
+    await page.getByRole('button', { name: `More in ${feedSpaceName}` }).click();
+    await expect(page.getByRole('menuitemradio', { name: 'Space settings' })).toBeVisible();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'View only' })).toHaveCount(0);
+    await expect(page.getByRole('menuitemradio', { name: 'History' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // 4. Open a post -> clean Read-Only Reader Sheet (no editor/formatting/comments/discard) + Save to Space excludes Feed Spaces!
+    await page.locator('.newsroom-card', { hasText: postSoft }).getByRole('button', { name: postSoft }).click();
+    const sheet = page.locator('.note-sheet');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    await expect(sheet.locator('.note-sheet__feed-title')).toHaveText(postSoft);
+    await expect(sheet.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'false');
+    await expect(sheet.getByRole('button', { name: 'Formatting' })).toHaveCount(0);
+    await expect(sheet.getByRole('button', { name: 'Tags' })).toHaveCount(0);
+    await expect(sheet.locator('.comments')).toHaveCount(0);
+    await expect(sheet.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
+
+    // Save to Space lists Normal Space and does NOT list the read-only Feed Space.
+    await sheet.getByRole('button', { name: 'Save to Space…' }).click();
+    const saveDialog = page.getByRole('dialog', { name: 'Save to Space' });
+    await expect(saveDialog).toBeVisible();
+    await expect(saveDialog.getByRole('menuitem', { name: normalSpaceName })).toBeVisible();
+    await expect(saveDialog.getByRole('menuitem', { name: feedSpaceName })).toHaveCount(0);
+    await saveDialog.getByRole('menuitem', { name: normalSpaceName }).click();
+    await expect(saveDialog).toHaveCount(0);
+
+    // Pin from the Reader Sheet -> close -> verify PinnedBanner opens Reader Sheet in For You mode (never dead-clicks).
+    await sheet.getByRole('button', { name: 'Pin' }).click();
+    await expect(sheet.getByRole('button', { name: 'Pinned' })).toBeVisible();
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(sheet).toHaveCount(0);
+    const pinnedBanner = page.locator('.pinned-banner');
+    await expect(pinnedBanner).toBeVisible({ timeout: 10_000 });
+    await pinnedBanner.locator('.pinned-banner__main').click();
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(sheet).toHaveCount(0);
+
+    // 5. Verify saved copy in Normal Space is a normal EDITABLE note and does NOT turn Normal Space into a Feed Space!
+    await page.goto(`/journal?vault=${encodeURIComponent(normalVaultId)}`);
+    const savedBubble = page.locator('.bubble', { hasText: postSoft }).first();
+    await expect(savedBubble).toBeVisible({ timeout: 15_000 });
+    await expect(savedBubble).not.toHaveClass(/bubble--feed/);
+    await savedBubble.locator('.bubble__title').dblclick();
+    const savedSheet = page.locator('.note-sheet');
+    await expect(savedSheet).toBeVisible({ timeout: 10_000 });
+    await expect(savedSheet.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'true');
+    await expect(savedSheet.getByRole('button', { name: 'Formatting' })).toBeVisible();
+    await page.getByRole('button', { name: 'Done' }).click();
+    await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toHaveCount(0);
+
+    // 6. Back to Feed Space -> Latest mode -> right-click EntryMenu shows clean feed actions and Mute sysdev collapses the post.
+    await page.goto(`/journal?vault=${encodeURIComponent(feedVaultId)}`);
+    await page.getByRole('tab', { name: 'Latest' }).click();
+    const bubble = page.locator('.bubble--feed', { hasText: postSoft }).first();
+    await expect(bubble).toBeVisible({ timeout: 10_000 });
+    await bubble.click({ button: 'right' });
+    const ctxMenu = page.getByRole('menu', { name: 'Feed post' });
+    await expect(ctxMenu).toBeVisible();
+    await expect(ctxMenu.getByRole('menuitem', { name: /^Open(\s+Enter)?$/ })).toBeVisible();
+    await expect(ctxMenu.getByRole('menuitem', { name: 'Save to Space…' })).toBeVisible();
+    await expect(ctxMenu.getByRole('menuitem', { name: 'Mute sysdev' })).toBeVisible();
+    await expect(ctxMenu.getByRole('menuitem', { name: 'Edit' })).toHaveCount(0);
+    await expect(ctxMenu.getByRole('menuitem', { name: 'Reply' })).toHaveCount(0);
+    await expect(ctxMenu.getByRole('menuitem', { name: 'Tags…' })).toHaveCount(0);
+    await ctxMenu.getByRole('menuitem', { name: 'Mute sysdev' }).click();
+    await expect(page.locator('.bubble--muffled', { hasText: 'Muted (@sysdev)' })).toBeVisible({ timeout: 10_000 });
+
+    // 7. Verify layout invariants on Desktop Light, Desktop Dark, 768px compact seam, Mobile 390px Dark, and Mobile 390px Reader Sheet.
+    await page.getByRole('tab', { name: 'For You' }).click();
+    await assertLayoutInvariants(page, 'Feed Space Desktop Light');
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Space Desktop Dark');
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Feed Space 768px Compact Seam Dark');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'Feed Space Mobile 390px Dark');
+    await page.locator('.newsroom-card', { hasText: postStock }).getByRole('button', { name: 'Read' }).click();
+    await expect(page.locator('.note-sheet')).toBeVisible({ timeout: 10_000 });
+    await assertLayoutInvariants(page, 'Feed Reader Sheet Mobile 390px Dark');
+    await page.getByRole('button', { name: 'Done' }).click();
+
+    guard.assertClean();
+  } finally {
+    for (const id of [feedVaultId, normalVaultId]) {
+      if (!id) continue;
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, id)
         .catch(() => undefined);
     }
   }

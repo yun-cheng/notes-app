@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router';
 import { diaryVault, quickNotesVault } from '../domain/access';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import { dayOneCardId, isDayOneJson, parseDayOneExport, type ParsedDayOneEntry } from '../domain/dayOneImport';
 import { hasNotionUuid, IMPORTABLE, IMPORT_LIMIT, readImport, type ImportPlan, type TextFile } from '../domain/importNotes';
 import { isKeepNoteJson, keepCardId, parseKeepNote, type ParsedKeepNote } from '../domain/keepImport';
@@ -83,7 +83,7 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
   const folderInput = useRef<HTMLInputElement>(null);
 
   const writableVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
+    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat)),
     [vaults, locked],
   );
 

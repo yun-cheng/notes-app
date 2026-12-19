@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router';
-import { feedMuteReason } from '../domain/chatSettings';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
 import {
   computeAdaptiveReadingPace,
@@ -1033,7 +1033,7 @@ export default function FeedNewsroom({
           </button>
         )}
         <button type="button" className="newsroom-act" onClick={() => handleOpenCard(card)}>
-          Open note
+          Read
         </button>
         {safeUrl && (
           <a
@@ -1050,10 +1050,14 @@ export default function FeedNewsroom({
     );
   };
 
+  const currentVault = vaultId ? vaultById.get(vaultId) : undefined;
+  const currentSpaceName = currentVault?.name;
+  const canManageCurrentFeedSpace = !!vaultId && isVaultAdmin(currentVault?.role);
+
   const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
     const { card, ai } = item;
     const excerpt = plainText(card.content).slice(0, isRelated ? 180 : 320);
-    const header = card.feed ? formatFeedHeader(card.feed) : null;
+    const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName }) : null;
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
 
@@ -1216,7 +1220,7 @@ export default function FeedNewsroom({
               ['high-signal', 'High Signal'],
               ['visual', 'Visual Wall'],
               ['explore', 'Explore'],
-              ['stream', 'Chronological'],
+              ['stream', 'Latest'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -1694,7 +1698,7 @@ export default function FeedNewsroom({
               <section className="newsroom-briefing-card" aria-label="AI trend briefing">
                 {!aiAvailable ? (
                   <p className="prose-note">
-                    AI trend briefings require Cloudflare Workers AI, which isn’t configured on this server. You can still browse and rank posts in For You or Chronological view.
+                    AI trend briefings require Cloudflare Workers AI, which isn’t configured on this server. You can still browse and rank posts in For You or Latest view.
                   </p>
                 ) : briefingLoading ? (
                   <p className="prose-note">Synthesizing your personalized briefing with Gemma 4…</p>
@@ -1835,6 +1839,11 @@ export default function FeedNewsroom({
                         ? `No visual posts labeled #${selectedLabel} match your current filters.`
                         : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
                   </p>
+                  {cards.length === 0 && !filtered && !searchWords && vaultId && canManageCurrentFeedSpace && (
+                    <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
+                      Manage feed sources
+                    </Link>
+                  )}
                   {hasPttFilter && (
                     <button
                       type="button"
@@ -2046,7 +2055,9 @@ export default function FeedNewsroom({
                         : cards.length === 0 && filtered
                           ? 'No feed posts match the current filters.'
                           : cards.length === 0
-                            ? 'No feed posts yet. Open any space’s Settings → Feed sources to subscribe to RSS / RSSHub feeds or connect the browser extension.'
+                            ? vaultId
+                              ? 'No feed posts yet. Add or sync a feed source in this space’s settings to start reading.'
+                              : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, RSS, or social feeds.'
                             : mode === 'high-signal'
                               ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
                               : mode === 'explore'
@@ -2055,6 +2066,11 @@ export default function FeedNewsroom({
                                   ? `No posts labeled #${selectedLabel} match your current filters.`
                                   : 'No feed posts match your current filters.'}
                   </p>
+                  {cards.length === 0 && !filtered && !searchWords && vaultId && canManageCurrentFeedSpace && (
+                    <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
+                      Manage feed sources
+                    </Link>
+                  )}
                   {hasPttFilter && (
                     <button
                       type="button"

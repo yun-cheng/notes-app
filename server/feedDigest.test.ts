@@ -206,6 +206,22 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(tasteRes.profile.labelWeights).toEqual({ ai: 2, promo: -3 });
     expect(tasteRes.profile.serendipity).toBe(0.2);
 
+    // Dismissing Taste Check-In persists checkinDismissedAt, and resetLearned clears it back to 0.
+    const dismissed = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ dismissCheckIn: true }) }, ann.cookie)
+    ).json()) as FeedTasteResponse;
+    expect(dismissed.profile.checkinDismissedAt).toBeGreaterThan(0);
+    const resetRes = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ resetLearned: true }) }, ann.cookie)
+    ).json()) as FeedTasteResponse;
+    expect(resetRes.profile.checkinDismissedAt).toBe(0);
+    // Sending both resetLearned + dismissCheckIn keeps the new dismissal timestamp.
+    const bothRes = (await (
+      await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ resetLearned: true, dismissCheckIn: true }) }, ann.cookie)
+    ).json()) as FeedTasteResponse;
+    expect(bothRes.profile.checkinDismissedAt).toBeGreaterThan(0);
+    await call('/api/feeds/taste', { method: 'PUT', body: JSON.stringify({ resetLearned: true }) }, ann.cookie);
+
     const card1 = pushed.cardIds[0];
     const fb1 = (await (
       await call('/api/feeds/feedback', { method: 'POST', body: JSON.stringify({ cardId: card1, signal: 'vote_up' }) }, ann.cookie)

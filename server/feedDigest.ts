@@ -349,7 +349,13 @@ async function loadTasteProfile(db: Database, userId: string): Promise<FeedTaste
   };
 }
 
-async function persistTasteProfile(db: Database, userId: string, profile: FeedTasteProfile, at: number): Promise<FeedTasteProfile> {
+async function persistTasteProfile(
+  db: Database,
+  userId: string,
+  profile: FeedTasteProfile,
+  at: number,
+  opts?: { resetCheckIn?: boolean },
+): Promise<FeedTasteProfile> {
   const clean: FeedTasteProfile = { ...profile, updatedAt: at };
   // Never overwrite `last_morning_briefing_day` on conflict — `runScheduledFeedAi` is its sole writer so rollbacks are never clobbered.
   const persisted = await db
@@ -380,7 +386,7 @@ async function persistTasteProfile(db: Database, userId: string, profile: FeedTa
          tz_offset_minutes = excluded.tz_offset_minutes,
          time_zone = excluded.time_zone,
          morning_briefing_push = excluded.morning_briefing_push,
-         checkin_dismissed_at = MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at),
+         checkin_dismissed_at = CASE WHEN ? = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
          updated_at = excluded.updated_at
        RETURNING last_morning_briefing_day, checkin_dismissed_at`,
     )
@@ -408,6 +414,7 @@ async function persistTasteProfile(db: Database, userId: string, profile: FeedTa
       clean.morningBriefingPush ? 1 : 0,
       clean.checkinDismissedAt,
       at,
+      opts?.resetCheckIn ? 1 : 0,
     )
     .first<{ last_morning_briefing_day: string; checkin_dismissed_at: number }>();
   return {
@@ -1953,9 +1960,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     if (body.dismissCheckIn === true) {
       next.checkinDismissedAt = at;
+    } else if (body.resetLearned === true) {
+      next.checkinDismissedAt = 0;
     }
 
-    const saved = await persistTasteProfile(c.env.DB, userId, next, at);
+    const saved = await persistTasteProfile(c.env.DB, userId, next, at, {
+      resetCheckIn: body.resetLearned === true && body.dismissCheckIn !== true,
+    });
     if (body.resetLearned === true) {
       await c.env.DB.prepare(`UPDATE feed_feedback SET signals = '[]', updated_at = ? WHERE user_id = ?`).bind(at, userId).run();
     }

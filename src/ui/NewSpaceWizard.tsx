@@ -190,7 +190,7 @@ export function NewSpaceWizard() {
     try {
       const created = await createVault({
         name: built.spaceName,
-        chat: { feed: { retentionDays: DEFAULT_FEED_SPACE_RETENTION_DAYS } },
+        chat: { feed: { enabled: true, retentionDays: DEFAULT_FEED_SPACE_RETENTION_DAYS } },
       });
       createdVaultId = created.id;
 

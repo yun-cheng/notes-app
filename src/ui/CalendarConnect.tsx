@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { calendarSourceId, parseIcsCalendar, type LinkedCalendarSource } from '../domain/calendarImport';
-import { canPostWithRole, slowSecondsFor } from '../domain/chatSettings';
+import { canPostWithRole, isFeedSpace, slowSecondsFor } from '../domain/chatSettings';
 import {
   applyCalendarEvents,
   isCalendarAutoSyncEnabled,
@@ -39,7 +39,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const writableVaults = useMemo(
     () =>
       vaults.filter(
-        (v) => !v.withheld && !locked.has(v.id) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat),
+        (v) => !v.withheld && !locked.has(v.id) && !isFeedSpace(v) && canPostWithRole(v.role, v.chat) && !slowSecondsFor(v.role, v.chat),
       ),
     [vaults, locked],
   );

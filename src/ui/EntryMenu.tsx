@@ -37,6 +37,8 @@ import { cardPath, entryLink, mapFocusPath, sheetState } from './paths';
 import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
+import { isFeedSpace, isVaultAdmin, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
+import { useVaultSaver } from './AiAccessField';
 import { useUndo } from './useUndo';
 import { canDeleteInTelegram } from '../telegram/deleting';
 import { telegramOn } from '../telegram/status';
@@ -612,9 +614,17 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   if (panel === 'forward') {
     const q = forwardQuery.trim().toLowerCase();
     const shownSpaces = q ? forwardSpaces.filter((v) => v.name.toLowerCase().includes(q)) : forwardSpaces;
+    const allFeed = forwardable.every((c) => !!c.feed);
+    const panelTitle = allFeed
+      ? several
+        ? `Save ${entries(forwardable.length)} to Space`
+        : 'Save to Space'
+      : several
+        ? `Forward ${entries(forwardable.length)} to`
+        : 'Forward to';
     return (
-      <ContextMenu at={at} label="Forward to" onClose={onClose} layout={panel}>
-        <PanelHeader title={several ? `Forward ${entries(forwardable.length)} to` : 'Forward to'} onBack={() => setPanel(null)} />
+      <ContextMenu at={at} label={allFeed ? 'Save to Space' : 'Forward to'} onClose={onClose} layout={panel}>
+        <PanelHeader title={panelTitle} onBack={() => setPanel(null)} />
         {forwardSpaces.length >= 8 && (
           <div className="style-menu__search">
             <input
@@ -819,7 +829,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   }
   if (panel === 'remind') {
     const remVault = vaults.find((v) => v.id === card.vaultId);
-    const canRemindEveryone = vaultAllowsRemindEveryone(remVault);
+    const canRemindEveryone = vaultAllowsRemindEveryone(remVault) && !isFeedSpace(remVault);
     const isEncrypted = !!remVault?.encryption;
     const canEditActive =
       !!activeReminder &&
@@ -901,6 +911,31 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     if (!ok) return toast("Couldn't copy here.");
     const shared = (vaults.find((v) => v.id === card.vaultId)?.members ?? 1) > 1;
     toast(shared ? 'Copied link · Only people in this space can open it' : 'Copied link · Only you can open it');
+  };
+  const saveVault = useVaultSaver();
+  const isFeedEntry = !!card.feed;
+  const safeFeedUrl = card.feed?.url && /^https?:\/\//i.test(card.feed.url) ? card.feed.url : undefined;
+  const feedAuthor = card.feed?.author?.trim() || '';
+  const homeVault = vaults.find((v) => v.id === card.vaultId);
+  const feedAuthorKeyNorm = feedAuthor.replace(/^@+/, '').toLowerCase();
+  const alreadyMutedAuthor =
+    !!feedAuthorKeyNorm &&
+    (homeVault?.chat?.feed?.mutedAuthors ?? []).some((a) => a.replace(/^@+/, '').toLowerCase() === feedAuthorKeyNorm);
+  const canMuteFeedAuthor =
+    isFeedEntry &&
+    !viewOnly &&
+    !!feedAuthor &&
+    !alreadyMutedAuthor &&
+    !!homeVault &&
+    isFeedSpace(homeVault) &&
+    isVaultAdmin(homeVault.role);
+  const muteFeedAuthor = () => {
+    if (!homeVault || !feedAuthor) return;
+    const prev = homeVault.chat?.feed ?? {};
+    const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), feedAuthor], { stripLeadingAt: true });
+    const nextChat = parseVaultChatSettings({ ...(homeVault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
+    if (nextChat === undefined) return;
+    void saveVault(homeVault.id, { chat: nextChat }, `Muted ${feedAuthor} in ${homeVault.name}`);
   };
   const showTranslatePrimary = !!extras.translate && (!!extras.translated || !!extras.spaceTranslateOn);
   const showTranslateInMore = !!extras.translate && !showTranslatePrimary;
@@ -998,6 +1033,102 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           <div className="style-menu__group">
             <Item icon="trash" danger onClick={run(() => actions.trash([card.id]))}>
               Delete
+            </Item>
+          </div>
+        )}
+      </ContextMenu>
+    );
+  }
+
+  // Feed posts are read-only reader items: expose clean reading/curating actions only (no Edit/Reply/Todo/Color/Stack/Location/Template).
+  if (isFeedEntry) {
+    return (
+      <ContextMenu at={at} label="Feed post" onClose={onClose} layout="entry">
+        <div className="style-menu__group">
+          {extras.open && (
+            <Item icon="open" shortcut="Enter" onClick={run(() => afterClosing(() => extras.open!(false)))}>
+              Open
+            </Item>
+          )}
+          {safeFeedUrl && (
+            <Item icon="open" onClick={run(() => openOutside(safeFeedUrl))}>
+              Open original
+            </Item>
+          )}
+          {canForward && (
+            <Item icon="forward" onClick={() => setPanel('forward')}>
+              Save to Space…
+            </Item>
+          )}
+          {can.pin && !card.archived && !card.template && (
+            <Item
+              icon="pin"
+              onClick={run(() => {
+                const action = repo.action();
+                const pinning = !card.pinnedAt;
+                void repo.update(card.id, { pinnedAt: pinning ? Date.now() : null });
+                said(pinning ? 'Pinned' : 'Unpinned', action);
+              })}
+            >
+              {card.pinnedAt ? 'Unpin' : 'Pin'}
+            </Item>
+          )}
+          {canRemind && !viewOnly && (
+            <Item icon="bell" onClick={() => setPanel('remind')}>
+              {activeReminder ? `Reminder · ${formatReminderTime(activeReminder.remindAt)}` : 'Remind…'}
+            </Item>
+          )}
+          {extras.translate && (
+            <Item icon="translate" onClick={run(extras.translate)}>
+              {extras.translated
+                ? 'Show original'
+                : extras.keptIn
+                  ? `Show in ${extras.keptIn}`
+                  : extras.translatesHere
+                    ? 'Translate'
+                    : 'Translate with Google'}
+            </Item>
+          )}
+          {selection && (
+            <Item icon="check" onClick={run(() => selection.toggle(card.id))}>
+              {selection.has(card.id) ? 'Unselect' : 'Select'}
+            </Item>
+          )}
+        </div>
+        <div className="style-menu__group">
+          <Item icon="copy" onClick={run(() => actions.copy([card.id]))}>
+            Copy
+          </Item>
+          <Item
+            icon="link"
+            onClick={run(() =>
+              writeClipboard(safeFeedUrl ?? entryLink(card.id)).then((ok) =>
+                toast(ok ? 'Copied link' : "Couldn't copy here."),
+              ),
+            )}
+          >
+            {safeFeedUrl ? 'Copy original link' : 'Copy link'}
+          </Item>
+          {can.share && (
+            <Item icon="share" onClick={run(onShare)}>
+              Share…
+            </Item>
+          )}
+          {canMuteFeedAuthor && (
+            <Item icon="eye" onClick={run(muteFeedAuthor)}>
+              Mute {feedAuthor}
+            </Item>
+          )}
+        </div>
+        {can.manage && (
+          <div className="style-menu__group">
+            {card.archived && (
+              <Item icon="archive" onClick={run(() => actions.archive([card.id], false))}>
+                Unarchive
+              </Item>
+            )}
+            <Item icon="trash" danger onClick={run(() => actions.trash([card.id]))}>
+              Move to Trash
             </Item>
           </div>
         )}

@@ -61,11 +61,20 @@ export interface VaultChatSettings {
 }
 
 export interface SpaceFeedSettings {
+  /** Explicit marker for a dedicated read-only Feed Space so clearing retention/mutes never drops `chat.feed`. */
+  enabled?: true;
+  /** Default view when opening this Feed Space (`'for-you'` when omitted). */
+  defaultMode?: 'for-you' | 'latest';
   retentionDays?: number;
   mutedKeywords?: string[];
   mutedAuthors?: string[];
   calmMode?: boolean;
 }
+
+export const FEED_DEFAULT_MODE_OPTIONS = [
+  { id: 'for-you', label: 'For You (Adaptive)' },
+  { id: 'latest', label: 'Latest' },
+] as const;
 
 export const FEED_RETENTION_OPTIONS = [
   { days: 0, label: 'Keep forever' },
@@ -244,6 +253,14 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     if (typeof obj.feed !== 'object' || Array.isArray(obj.feed)) return undefined;
     const f = obj.feed as Record<string, unknown>;
     const parsedFeed: SpaceFeedSettings = {};
+    if (f.enabled !== undefined) {
+      if (typeof f.enabled !== 'boolean') return undefined;
+      if (f.enabled) parsedFeed.enabled = true;
+    }
+    if (f.defaultMode !== undefined && f.defaultMode !== null) {
+      if (f.defaultMode !== 'for-you' && f.defaultMode !== 'latest') return undefined;
+      if (f.defaultMode === 'latest') parsedFeed.defaultMode = 'latest';
+    }
     if (f.retentionDays !== undefined && f.retentionDays !== null) {
       if (typeof f.retentionDays !== 'number' || !Number.isInteger(f.retentionDays) || f.retentionDays < 0 || f.retentionDays > MAX_FEED_RETENTION_DAYS) {
         return undefined;
@@ -287,6 +304,13 @@ export const isSavedMessages = (v: { chat?: VaultChatSettings | null }): boolean
 
 /** Whether a space shows as a chat: shared with others, or a Telegram/WhatsApp chat imported into it. */
 export const isChatSpace = (v: { members?: number; chat?: VaultChatSettings | null }): boolean => (v.members ?? 1) > 1 || !!v.chat?.telegram || !!v.chat?.whatsapp;
+
+/**
+ * Whether a space is a dedicated read-only Feed Space (created via "From a feed source" or configured with
+ * `chat.feed`). Telegram/WhatsApp chat imports never count as Feed Spaces.
+ */
+export const isFeedSpace = (v: { chat?: VaultChatSettings | null } | null | undefined): boolean =>
+  !!v?.chat?.feed && !v.chat.telegram && !v.chat.whatsapp;
 
 /**
  * Whether a chat is with one other person, so its entries needn't say who wrote them, as Telegram and WhatsApp leave

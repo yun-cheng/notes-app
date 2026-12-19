@@ -1,4 +1,5 @@
 import { parseEntries, type Entry } from '../domain/entry';
+import { isFeedSpace } from '../domain/chatSettings';
 import { diaryVault, mainVault, quickNotesVault } from '../domain/access';
 import { isDateKey, parseDateKey } from '../domain/dates';
 import type { StreamFilter } from '../domain/stream';
@@ -113,6 +114,11 @@ export function useSaveEntries() {
     // Nothing is saved if part of it can't be, so the whole text stays in the box.
     const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));
     if (lockedIn) return { saved: 0, ids: [], unlock: lockedIn };
+    const feedTarget = entries.map(vaultOf).find((v) => v && isFeedSpace(vaults.find((x) => x.id === v)));
+    if (feedTarget) {
+      toast('Feed spaces are read-only.');
+      return { saved: 0, ids: [] };
+    }
     // Where they're written, for the spaces with Add location on: asked for before the writes, which go together as
     // one action, and only when one of them wants it (skipping pure photo/video uploads and view-once entries).
     const wants = (entry: Entry) => !opts.viewOnce && wantsAutoLocation(entry, opts.writtenHere, placeWanted(vaultOf(entry)));

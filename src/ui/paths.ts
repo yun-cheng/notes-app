@@ -1,4 +1,5 @@
 import type { Location } from 'react-router';
+import { isFeedSpace } from '../domain/chatSettings';
 import { fileKindIn, type FileKind } from '../domain/library';
 import type { MediaShown } from '../domain/photos';
 import type { MapShown } from '../domain/mapPoints';
@@ -31,6 +32,7 @@ export function rememberSpace(accountId: string, vaultId: string) {
  * space, Files for Documents, Map for Travel), or the journal stream (`list`) when unset.
  */
 export function spacePath(vault: Pick<Vault, 'id' | 'chat'>, sort?: StreamFilter['sort'], board?: string): string {
+  if (isFeedSpace(vault)) return journalPath({ vaultId: vault.id });
   const layout = vault.chat?.defaultLayout;
   switch (layout) {
     case 'photos':

@@ -1829,7 +1829,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const readableSet = new Set(cardIds);
     const morningScopeKey = JSON.stringify(['24h', 'all', 'all', preferredLang]);
 
-    const [aiMap, voteMap, embMap, latestMorningRow, subFeedRows, publicPttItems] = await Promise.all([
+    const [aiMap, voteMap, embMap, latestMorningRow, subFeedRows] = await Promise.all([
       loadEnrichmentsForCards(c.env.DB, cardIds, preferredLang),
       loadVotesForCards(c.env.DB, userId, cardIds),
       loadEmbeddingsForCards(c.env.DB, cards),
@@ -1841,14 +1841,13 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
             .first<StoredBriefingRow>()
         : Promise.resolve(null),
       c.env.DB.prepare(
-        `SELECT sf.url, sf.title
+        `SELECT sf.vault_id, sf.url, sf.title
          FROM space_feeds sf
          JOIN vault_access va ON va.vault_id = sf.vault_id AND va.user_id = ?
          WHERE sf.platform = 'ptt' AND sf.paused = 0`,
       )
         .bind(userId)
-        .all<{ url: string | null; title: string }>(),
-      loadRecentPublicPttItems(c.env.DB, at, 80),
+        .all<{ vault_id: string; url: string | null; title: string }>(),
     ]);
 
     // Validate that every card referenced by the cached morning briefing is still currently readable (guards against hidden/locked/deleted leaks).
@@ -1873,16 +1872,22 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       const m = (sf.url ?? '').match(/\/bbs\/([A-Za-z0-9_.-]+)\//i);
       if (m?.[1]) subscribedBoards.add(m[1].toLowerCase());
     }
-    const discoveries = suggestUnfollowedPttBoards({
-      subscribedBoards,
-      learnedKeywords: profile.learnedKeywords ?? {},
-      learnedLabels: profile.learnedLabels,
-      labelWeights: profile.labelWeights,
-      sourceWeights: profile.sourceWeights ?? {},
-      posVec: decodeEmbedding(profile.posVec),
-      publicItems: publicPttItems,
-      maxResults: 3,
-    });
+    const allowPttDiscovery =
+      !vaultId ||
+      cards.some((card) => card.feed?.platform === 'ptt') ||
+      subFeedRows.results.some((sf) => sf.vault_id === vaultId);
+    const discoveries = allowPttDiscovery
+      ? suggestUnfollowedPttBoards({
+          subscribedBoards,
+          learnedKeywords: profile.learnedKeywords ?? {},
+          learnedLabels: profile.learnedLabels,
+          labelWeights: profile.labelWeights,
+          sourceWeights: profile.sourceWeights ?? {},
+          posVec: decodeEmbedding(profile.posVec),
+          publicItems: await loadRecentPublicPttItems(c.env.DB, at, 80),
+          maxResults: 3,
+        })
+      : [];
 
     return c.json<FeedDigestStateResponse>({
       enrichments,

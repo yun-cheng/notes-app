@@ -26,7 +26,7 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
-import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { dcardLikeTone, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
 import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
@@ -208,9 +208,23 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
   return (
     <div className="bubble__feed-head">
       <span className="bubble__feed-trail">
-        <span className="bubble__feed-author" title={header.primaryTitle}>
-          {header.primary}
-        </span>
+        {header.primaryIsSource && !alwaysShowSource && quickFilter?.onPickSource && srcKey ? (
+          <button
+            type="button"
+            className={`bubble__feed-author bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
+            title={`Filter by ${header.primary}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              quickFilter.onPickSource!(srcKey);
+            }}
+          >
+            {header.primary}
+          </button>
+        ) : (
+          <span className="bubble__feed-author" title={header.primaryTitle}>
+            {header.primary}
+          </span>
+        )}
         {header.destination && (
           <>
             <span className="bubble__feed-sep" aria-hidden="true">
@@ -768,11 +782,7 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
     : (feed.pttPushLabel ?? '').trim() ||
       (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
   const heatTone = isDcard
-    ? (feed.dcardLikeCount ?? 0) >= 500
-      ? 'boom'
-      : (feed.dcardLikeCount ?? 0) >= 100
-        ? 'hot'
-        : 'warm'
+    ? dcardLikeTone(feed.dcardLikeCount)
     : heatText
       ? pttPushTone(heatText, feed.pttPushScore)
       : 'neutral';

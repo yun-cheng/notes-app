@@ -600,8 +600,8 @@ function JournalStream() {
         const va = engA !== null ? computePostVelocity(engA, Math.max(0, nowMs - a.card.createdAt)) : 0;
         const vb = engB !== null ? computePostVelocity(engB, Math.max(0, nowMs - b.card.createdAt)) : 0;
         if (vb !== va) return vb - va;
-        const pa = a.card.feed?.pttPushScore ?? 0;
-        const pb = b.card.feed?.pttPushScore ?? 0;
+        const pa = a.card.feed?.pttPushScore ?? a.card.feed?.dcardLikeCount ?? 0;
+        const pb = b.card.feed?.pttPushScore ?? b.card.feed?.dcardLikeCount ?? 0;
         if (pb !== pa) return pb - pa;
         return b.card.createdAt - a.card.createdAt;
       });
@@ -898,7 +898,22 @@ function JournalStream() {
       if (isStale()) return;
       const activeRss = feeds.filter((f) => f.kind === 'rss' && !f.paused);
       if (!activeRss.length) {
-        toast('No active RSS or PTT feeds to sync in this space.');
+        let syncFailed = false;
+        await engine.sync().catch(() => {
+          syncFailed = true;
+        });
+        if (isStale()) return;
+        if (syncFailed) {
+          toast('Could not refresh space — check your connection and try again.');
+          return;
+        }
+        setSessionReadSnapshot(getReadFeedIdsSnapshot());
+        const hasActivePush = feeds.some((f) => f.kind === 'push' && !f.paused);
+        toast(
+          hasActivePush
+            ? 'Refreshed space · browser push bridges sync from your open tabs'
+            : 'No active feed sources in this space.',
+        );
         return;
       }
       let imported = 0;
@@ -1320,7 +1335,7 @@ function JournalStream() {
                               ? 'No feed posts match the current filters.'
                               : inFeedSpace
                                 ? 'No feed posts yet. Open Space settings to add or sync feed sources.'
-                                : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, RSS, or social feeds.'
+                                : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds.'
                         }
                       />
                       <FloatDock open={selecting || viewOnly}>

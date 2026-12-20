@@ -398,7 +398,7 @@ function EntryDetail({
         </>
       )}
       {isDcardArticleCard(card) && !onLaterPage && !card.deleted && card.seq > 0 && (
-        <DcardComments card={card} scrollIntoView={feedComments} />
+        <DcardComments card={card} defaultCollapsed={comments && !feedComments} scrollIntoView={feedComments} />
       )}
       {!isFeedReader && <Comments card={card} focus={comments} />}
       {!isFeedReader && <Backlinks cardId={card.id} />}

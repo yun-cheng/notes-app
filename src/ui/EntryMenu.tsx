@@ -39,7 +39,7 @@ import { useToast } from './Toast';
 import { DriveLinkItems } from './driveLink';
 import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
-import { formatFeedAuthor } from '../domain/feedDisplay';
+import { formatFeedAuthor, isGenericAnonymousAuthor } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { useSaveFeedImagesToDrive } from './feedMediaSave';
 import { markFeedCardRead, markFeedCardUnread, useIsFeedCardRead } from './feedReadState';
@@ -953,6 +953,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     isFeedEntry &&
     !viewOnly &&
     !!feedAuthor &&
+    (!isGenericAnonymousAuthor(feedAuthor) || alreadyMutedAuthor) &&
     !!homeVault &&
     isFeedSpace(homeVault) &&
     isVaultAdmin(homeVault.role);

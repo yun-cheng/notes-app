@@ -4,10 +4,14 @@ import { plainText } from '../src/domain/content';
 import {
   canonicalDcardExternalId,
   dcardForumDisplayName,
+  isDirectDcardHost,
+  MAX_DCARD_COMMENTS,
   normalizeDcardForumAlias,
   parseDcardPostUrl,
+  parseDcardRssHubForum,
   sanitizeDcardComments,
 } from '../src/domain/dcardParser';
+import { canonicalFeedImageUrl } from '../src/domain/feedDisplay';
 import {
   computeAdaptivePollMinutes,
   feedSourceKey,
@@ -356,15 +360,6 @@ async function fetchFeedDocument(
     }
   }
   return { status: 'error', message: 'Too many redirects' };
-}
-
-function isDirectDcardHost(rawUrl: string): boolean {
-  try {
-    const host = new URL(rawUrl).hostname.toLowerCase();
-    return host === 'dcard.tw' || host.endsWith('.dcard.tw');
-  } catch {
-    return false;
-  }
 }
 
 const DIRECT_DCARD_ERROR =
@@ -894,7 +889,23 @@ function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly Dcar
       });
     }
   }
-  return [...byFloor.values()].sort((a, b) => a.floor - b.floor).slice(0, 25);
+  return [...byFloor.values()].sort((a, b) => a.floor - b.floor).slice(0, MAX_DCARD_COMMENTS);
+}
+
+function collectSavedAttachmentBlocks(doc: NoteCard['content'] | undefined): NoteCard['content'][] {
+  const out: NoteCard['content'][] = [];
+  const walk = (node: NoteCard['content'] | undefined) => {
+    if (!node) return;
+    if (node.type === 'photo' || node.type === 'file') {
+      out.push(node);
+      return;
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  walk(doc);
+  return out;
 }
 
 /**
@@ -958,25 +969,49 @@ async function refreshExistingDcardCardMetrics(
         changed = true;
       }
     }
-    // Upgrade forum-list excerpt to full article body when the article tab is opened (only if untouched excerpt).
+    // Upgrade forum-list excerpt to full article body when the article tab is opened (only if untouched excerpt),
+    // preserving any Drive-archived photo/file blocks in `obj.content` and skipping no-op Markdown re-pushes.
     const incomingMd = (upd.markdown ?? '').trim();
     if (incomingMd) {
-      const prevPlain = plainText(obj.content as NoteCard['content']).trim();
+      const prevDoc = obj.content as NoteCard['content'] | undefined;
+      const prevPlain = prevDoc ? plainText(prevDoc).trim() : '';
+      const safeBodyMd = incomingMd.replace(/\(attachment:/gi, '(attachment\\:');
+      const parsedDoc = fromMarkdown(safeBodyMd);
+      const nextPlain = plainText(parsedDoc).trim();
       const looksLikeExcerptUpgrade =
-        prevPlain.length === 0 ||
-        (incomingMd.length > prevPlain.length + 20 &&
-          (prevPlain.length <= 420 || incomingMd.startsWith(prevPlain.slice(0, Math.min(40, prevPlain.length)))));
+        (prevPlain.length === 0 && nextPlain.length > 0) ||
+        (nextPlain.length > prevPlain.length + 20 &&
+          (prevPlain.length <= 420 || nextPlain.startsWith(prevPlain.slice(0, Math.min(40, prevPlain.length)))));
       if (looksLikeExcerptUpgrade) {
-        const safeBodyMd = incomingMd.replace(/\(attachment:/gi, '(attachment\\:');
-        nextObj.content = fromMarkdown(safeBodyMd);
-        changed = true;
+        const archivedBlocks = collectSavedAttachmentBlocks(prevDoc);
+        const candidateDoc = archivedBlocks.length
+          ? { type: 'doc', content: [...archivedBlocks, ...(parsedDoc.content ?? [])] }
+          : parsedDoc;
+        if (JSON.stringify(candidateDoc) !== JSON.stringify(prevDoc)) {
+          nextObj.content = candidateDoc;
+          changed = true;
+        }
       }
     }
     if (upd.images && upd.images.length > 0) {
+      const archivedSet = new Set<string>();
+      if (Array.isArray(feedObj.archivedImages)) {
+        for (const raw of feedObj.archivedImages) {
+          if (typeof raw !== 'string' || !raw) continue;
+          archivedSet.add(raw);
+          const canon = canonicalFeedImageUrl(raw);
+          if (canon) archivedSet.add(canon);
+        }
+      }
       const prevImgs = Array.isArray(feedObj.images)
         ? feedObj.images.filter((u): u is string => typeof u === 'string')
         : [];
-      const mergedImgs = [...new Set([...prevImgs, ...upd.images])].slice(0, 6);
+      const freshImgs = upd.images.filter((img) => {
+        if (archivedSet.has(img)) return false;
+        const canon = canonicalFeedImageUrl(img);
+        return !(canon && archivedSet.has(canon));
+      });
+      const mergedImgs = [...new Set([...prevImgs, ...freshImgs])].slice(0, 6);
       if (mergedImgs.length > prevImgs.length) {
         nextFeed.images = mergedImgs;
         changed = true;
@@ -1597,11 +1632,14 @@ export async function pollDueSpaceFeeds(
         if (taste) {
           const liveFeed = outcome.feed;
           const pttParsed = liveFeed.url ? parsePttBoardUrl(liveFeed.url) : null;
+          const platform = isFeedPlatform(liveFeed.platform) ? liveFeed.platform : 'web';
+          const dcardForum = platform === 'dcard' ? parseDcardRssHubForum(liveFeed.url, liveFeed.title) ?? undefined : undefined;
           const srcKey = feedSourceKey({
-            platform: isFeedPlatform(liveFeed.platform) ? liveFeed.platform : 'web',
+            platform,
             url: liveFeed.url ?? undefined,
             source: liveFeed.title,
             pttBoard: pttParsed?.board,
+            dcardForum,
           });
           const adaptiveMin = computeAdaptivePollMinutes({
             baseMinutes: liveFeed.interval_minutes,
@@ -2522,7 +2560,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
     if (comments.length === 0) {
       return c.json<PttCommentsSummaryResponse>({
-        summary: '目前還沒有已同步的留言可供整理，請用瀏覽器開啟此篇 Dcard 文章以同步 B1/B2 留言。',
+        summary: 'No synced comments yet. Open this post on Dcard with the browser extension to capture replies.',
         highlights: [],
         contrarian: '',
         commentCount: 0,

@@ -401,12 +401,13 @@ const KEYWORD_STOPWORDS = new Set([
   'where', 'which', 'who', 'why', 'how', 'your', 'our', 'their', 'they', 'them', 'you', 'not',
   'but', 'out', 'all', 'any', 'can', 'just', 'new', 'more', 'most', 'some', 'very', 'than', 'then',
   'now', 'here', 'there', 'also', 'only', 'like', 'make', 'made', 'get', 'got', 'one', 'two', 'first',
-  'https', 'http', 'www', 'com', 'html', 're', 'fw', 'fwd', 'ptt',
-  // Traditional Chinese common fillers / PTT boilerplate
+  'https', 'http', 'www', 'com', 'html', 're', 'fw', 'fwd', 'ptt', 'dcard',
+  // Traditional Chinese common fillers / PTT & Dcard boilerplate
   '請問', '大家', '可以', '什麼', '怎麼', '為什麼', '這樣', '這個', '那個', '不是', '沒有', '真的',
   '現在', '今天', '昨天', '明天', '一下', '一個', '一樣', '覺得', '應該', '還是', '因為', '所以',
   '但是', '如果', '已經', '開始', '出來', '問題', '分享', '心得', '新聞', '問卦', '請益', '情報',
   '討論', '閒聊', '公告', '爆卦', '求助', '推薦', '八卦', '台灣', '台北', '網友', '鄉民', '是不是',
+  '低卡', '卡友', '原po', '微西斯', '黑特', '發問', '二更', '三更',
 ]);
 
 const SHORT_ASCII_ALLOWLIST = new Set([

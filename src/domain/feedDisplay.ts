@@ -18,41 +18,72 @@ export interface FeedHeaderDisplay {
   primaryTitle?: string;
   /** Optional Threads-style destination/source shown after `›` (omitted when redundant with the current Space). */
   destination: string | null;
-  /** Optional subgroup / category label parsed from post title (e.g. PTT `[問卦]` -> `問卦`). */
+  /** True when the post has no author so `primary` itself represents the source/board (clickable when not redundant). */
+  primaryIsSource?: boolean;
+  /** Optional subgroup / category label parsed from post title (e.g. PTT `[問卦]` -> `問卦`, Dcard `#請益` -> `請益`). */
   category: string | null;
   /** Clean canonical source label (always computed, even when `destination` is hidden inside a matching Space). */
   sourceLabel: string;
 }
 
+const GENERIC_ANON_AUTHORS = new Set(['匿名', '匿名用戶', 'anonymous', 'dcard', 'dcard卡友', '卡友']);
+
+/** True when a feed author string is a generic anonymous placeholder that must never be muted or learned as a person. */
+export function isGenericAnonymousAuthor(raw: string | undefined | null): boolean {
+  if (!raw) return true;
+  const norm = raw.trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
+  return !norm || GENERIC_ANON_AUTHORS.has(norm);
+}
+
 const PTT_FILTER_SUFFIX_RE = /\s*\((?:爆|≥\d+推)\)\s*$/u;
 const PTT_TITLE_CATEGORY_RE = /^((?:(?:Re|Fw)\s*:\s*)*)(?:\[([^\]\r\n]{1,12})\]|［([^］\r\n]{1,12})］)\s*(.*)$/iu;
-const PURE_NUMERIC_TAG_RE = /^[\d/\-.:]+$/;
+const DCARD_HASH_CATEGORY_RE = /^[#＃]([^\s#＃/\r\n]{1,12})\s+(.+)$/u;
+const DCARD_BRACKET_CATEGORY_RE = /^(?:\[([^\]\r\n]{1,12})\]|［([^］\r\n]{1,12})］)\s*(.+)$/u;
+const PURE_NUMERIC_TAG_RE = /^[\d,/\-.:]+(?:st|nd|rd|th)?$/i;
+const HAS_LETTER_RE = /\p{L}/u;
 
 /**
- * Extracts a platform subgroup/category tag from a feed post title (e.g. PTT `[問卦] 標題` -> category `問卦`,
- * clean displayTitle `標題`; `Re: [請益] 標題` -> category `請益`, displayTitle `Re: 標題`).
+ * Extracts a platform subgroup/category tag from a feed post title:
+ * - PTT: `[問卦] 標題` -> category `問卦`, displayTitle `標題` (`Re: [請益] 標題` -> `請益`, `Re: 標題`)
+ * - Dcard: `#請益 標題` or `[分享] 標題` -> category `請益` / `分享`, displayTitle `標題`
  */
 export function parseFeedTitle(
   feed: CardFeedSource | undefined | null,
   rawTitle: string | undefined | null,
 ): { category: string | null; displayTitle: string } {
   const original = (rawTitle ?? '').trim();
-  if (!original || feed?.platform !== 'ptt') {
+  if (!original || !feed) {
     return { category: null, displayTitle: original };
   }
-  const match = original.match(PTT_TITLE_CATEGORY_RE);
-  if (!match) return { category: null, displayTitle: original };
-  const rawPrefix = (match[1] ?? '').trim();
-  const category = (match[2] ?? match[3] ?? '').trim();
-  const rest = (match[4] ?? '').trim();
-  if (!category || !rest || PURE_NUMERIC_TAG_RE.test(category)) {
-    return { category: null, displayTitle: original };
+  if (feed.platform === 'ptt') {
+    const match = original.match(PTT_TITLE_CATEGORY_RE);
+    if (!match) return { category: null, displayTitle: original };
+    const rawPrefix = (match[1] ?? '').trim();
+    const category = (match[2] ?? match[3] ?? '').trim();
+    const rest = (match[4] ?? '').trim();
+    if (!category || !rest || PURE_NUMERIC_TAG_RE.test(category)) {
+      return { category: null, displayTitle: original };
+    }
+    const prefix = rawPrefix.replace(/\s*:\s*/g, ': ').replace(/\s+/g, ' ').trim();
+    return {
+      category,
+      displayTitle: prefix ? `${prefix} ${rest}` : rest,
+    };
   }
-  const prefix = rawPrefix.replace(/\s*:\s*/g, ': ').replace(/\s+/g, ' ').trim();
-  return {
-    category,
-    displayTitle: prefix ? `${prefix} ${rest}` : rest,
-  };
+  if (feed.platform === 'dcard') {
+    const hashMatch = original.match(DCARD_HASH_CATEGORY_RE);
+    const bracketMatch = hashMatch ? null : original.match(DCARD_BRACKET_CATEGORY_RE);
+    const category = (hashMatch?.[1] ?? bracketMatch?.[1] ?? bracketMatch?.[2] ?? '').trim();
+    const rest = (hashMatch?.[2] ?? bracketMatch?.[3] ?? '').trim();
+    if (!category || !rest || PURE_NUMERIC_TAG_RE.test(category) || !HAS_LETTER_RE.test(category)) {
+      return { category: null, displayTitle: original };
+    }
+    return {
+      category,
+      displayTitle: rest,
+    };
+  }
+  return { category: null, displayTitle: original };
 }
 
 /** Normalizes a Space name or source label for redundancy matching (`PTT Gossiping` vs `Gossiping`, `r/rust` vs `rust`). */
@@ -165,14 +196,16 @@ export function isFeedSourceRedundant(feed: CardFeedSource, currentSpaceName?: s
   return false;
 }
 
-/** Strips a redundant platform prefix when viewing a multi-subsource platform space (e.g. `PTT Soft_Job` inside `PTT` -> `Soft_Job`). */
+/** Strips a redundant platform prefix when viewing a multi-subsource platform space (e.g. `PTT Soft_Job` inside `PTT` / `PTT 看板` -> `Soft_Job`). */
 function trimSpacePrefix(sourceLabel: string, currentSpaceName?: string | null): string {
   const spaceKey = normalizeMatchKey(currentSpaceName);
   if (!spaceKey) return sourceLabel;
   const trimmed = sourceLabel.trim();
   const spaceWords = spaceKey.split(' ').filter(Boolean);
-  if (spaceWords.length === 1) {
-    const prefixRe = new RegExp(`^${spaceWords[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+(.+)$`, 'i');
+  const lead = spaceWords[0];
+  const isCompositeSpace = MULTI_SOURCE_SPACE_RE.test(currentSpaceName ?? '');
+  if (spaceWords.length === 1 || (!isCompositeSpace && (lead === 'ptt' || lead === 'dcard'))) {
+    const prefixRe = new RegExp(`^${lead.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+(.+)$`, 'i');
     const m = trimmed.match(prefixRe);
     if (m?.[1]?.trim()) return m[1].trim();
   }
@@ -215,12 +248,13 @@ export function formatFeedHeader(
   return {
     primary: displayDest,
     destination: null,
+    ...(!redundant ? { primaryIsSource: true } : {}),
     category: dedupCategory(displayDest, null),
     sourceLabel,
   };
 }
 
-const EXTRA_IMAGE_HOST_RE = /^https:\/\/(?:megapx-assets\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
+const EXTRA_IMAGE_HOST_RE = /^https:\/\/(?:(?:megapx-assets|megapx|imgur|sticker-assets)\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
 const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
 
 /** Resolves a raw link/URL into a safe HTTPS image URL if it points to a direct image, Imgur/meee page, or known feed image. */

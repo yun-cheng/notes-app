@@ -16,6 +16,7 @@ import {
   type FeedReadingBudget,
   type FeedSourceStat,
 } from './feedAdaptive';
+import { isGenericAnonymousAuthor } from './feedDisplay';
 import { isFeedPlatform } from './feedParser';
 import { decodeEmbedding } from './photoVision';
 import { normalizePttSeriesKey } from './pttParser';
@@ -354,9 +355,9 @@ export function normalizeFeedLabel(raw: string): string {
   return cleaned.replace(/\b[a-z]/g, (c) => c.toUpperCase());
 }
 
-/** Normalizes an author or source handle for taste weight lookup (`"@NatGeo "` -> `"natgeo"`). */
+/** Normalizes an author or source handle for taste weight lookup (`"@NatGeo "` -> `"natgeo"`), ignoring generic anonymous placeholders. */
 export function feedAuthorKey(raw: string | undefined | null): string {
-  if (!raw) return '';
+  if (!raw || isGenericAnonymousAuthor(raw)) return '';
   return raw.trim().replace(/^@+/, '').replace(/\s+/g, ' ').slice(0, 80).toLowerCase();
 }
 

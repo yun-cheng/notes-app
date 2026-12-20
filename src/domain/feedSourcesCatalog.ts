@@ -1,4 +1,4 @@
-import { dcardForumDisplayName, normalizeDcardForumAlias } from './dcardParser';
+import { dcardForumDisplayName, isDirectDcardHost, normalizeDcardForumAlias } from './dcardParser';
 import { detectFeedPlatform } from './feedParser';
 import { normalizePttBoardName, normalizePttFilterList, parsePttBoardUrl } from './pttParser';
 import type { FeedPlatform } from './types';
@@ -406,8 +406,7 @@ export function buildFeedSpacePayload(input: BuildFeedSpaceInput): BuiltFeedSpac
       if ('error' in parsedRes) {
         return { ok: false, error: parsedRes.error };
       }
-      const host = parsedRes.url.hostname.toLowerCase();
-      if (host === 'dcard.tw' || host.endsWith('.dcard.tw')) {
+      if (isDirectDcardHost(parsedRes.url.href)) {
         return {
           ok: false,
           error:

@@ -38,7 +38,7 @@ export function usePageSearch({ placeholder, fromFoot = false, off = false, init
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
       const typing = e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]');
-      if (typing || document.querySelector('.dialog-backdrop')) return;
+      if (typing || document.querySelector('.dialog-backdrop, .feed-post-page')) return;
       // Before the app's own `/`, which opens the commands on pages with no search of their own.
       e.preventDefault();
       open();

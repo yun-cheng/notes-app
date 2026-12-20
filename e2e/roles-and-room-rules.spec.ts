@@ -40,7 +40,7 @@ test('compound: shared space roles & room rules (editor reply -> broadcast mode 
       )
       .toBeTruthy();
 
-    await demoPage.goto(`/vault/${encodeURIComponent(vaultId!)}`);
+    await demoPage.goto(`/vault/${encodeURIComponent(vaultId!)}/people`);
     await demoPage.getByRole('button', { name: 'Share with someone' }).click();
     await demoPage.getByLabel('Email address to share with').fill('sam@demo.test');
     demoPage.once('dialog', (d) => d.accept());
@@ -67,7 +67,7 @@ test('compound: shared space roles & room rules (editor reply -> broadcast mode 
     await expect(demoPage.locator('.bubble__lines', { hasText: samReply })).toBeVisible({ timeout: 20_000 });
 
     // 3. Demo turns on Broadcast mode ("Only admins can post").
-    await demoPage.goto(`/vault/${encodeURIComponent(vaultId!)}`);
+    await demoPage.goto(`/vault/${encodeURIComponent(vaultId!)}/general`);
     const onlyAdminsBox = demoPage.getByLabel('Only admins can post');
     await onlyAdminsBox.click();
     await expect(onlyAdminsBox).toBeChecked();
@@ -92,6 +92,7 @@ test('compound: shared space roles & room rules (editor reply -> broadcast mode 
     // 4. Demo turns off Broadcast mode and downgrades Sam to Viewer.
     await onlyAdminsBox.click();
     await expect(onlyAdminsBox).not.toBeChecked();
+    await demoPage.goto(`/vault/${encodeURIComponent(vaultId!)}/people`);
     await demoPage.getByLabel('Role for Sam').selectOption('viewer');
 
     await expect

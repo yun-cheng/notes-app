@@ -76,6 +76,21 @@ body {
   gap: 8px;
 }
 
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.chips[hidden] { display: none; }
+.chip {
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+}
+
 .muted, .hint {
   margin: 0;
   font-size: 12.5px;

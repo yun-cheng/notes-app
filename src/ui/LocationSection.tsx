@@ -37,7 +37,7 @@ export function LocationSection() {
           {own.map((v, i) => (
             <span key={v.id}>
               {i > 0 && ', '}
-              <Link to={`/vault/${encodeURIComponent(v.id)}`}>{v.name}</Link> ({choices[v.id] === 'on' ? 'On' : 'Off'})
+              <Link to={`/vault/${encodeURIComponent(v.id)}/preferences`}>{v.name}</Link> ({choices[v.id] === 'on' ? 'On' : 'Off'})
             </span>
           ))}
           .

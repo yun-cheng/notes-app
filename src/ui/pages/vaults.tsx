@@ -3,7 +3,7 @@ import { useLeave } from '../useLeave';
 import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { useEndAiSessionOnLock } from '../AiSession';
 import { count as plural } from '../../domain/plural';
-import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { SpaceMenu, useSpaceBack } from '../FilterPanel';
 import { biometricAvailable, biometricKey, enrollBiometric } from '../../auth/biometric';
 import { ARCHIVE_DONE_OPTIONS, AUTO_DELETE_OPTIONS, FEED_DEFAULT_MODE_OPTIONS, formatDuration, isFeedSpace, isSavedMessages, isVaultAdmin, parseVaultChatSettings, SLOW_MODE_OPTIONS, SPACE_LAYOUT_OPTIONS, type SpaceLayout, type VaultChatSettings } from '../../domain/chatSettings';
@@ -22,7 +22,8 @@ import {
 } from '../../domain/privacyTiers';
 import { PrivacyTierPicker } from '../PrivacyTierPicker';
 import { FeedAlgorithmSection } from '../FeedAlgorithmSection';
-import { FeedSourcesSection } from '../FeedSourcesSection';
+import { FeedReaderPrefsSection, FeedSourcesSection } from '../FeedSourcesSection';
+import { dcardForumDisplayName } from '../../domain/dcardParser';
 import { NewSpaceWizard } from '../NewSpaceWizard';
 import { SCROLL_PAGE, type LinkMode } from '../../telegram/scroll';
 import { askLink, unlinkHere, useTelegramLink } from '../../telegram/spaceLink';
@@ -40,7 +41,7 @@ import { fileAttachments, photoIds } from '../../domain/content';
 import { Page, Section } from '../components';
 import { SettingToggle } from '../DisplaySection';
 import { NotHere } from '../NotHere';
-import { Icon } from '../Icon';
+import { Icon, type IconName } from '../Icon';
 import { KeyCode } from '../KeyCode';
 import { LockedVault } from '../LockedVault';
 import { useToast } from '../Toast';
@@ -1607,6 +1608,49 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
   );
 }
 
+type VaultSettingsGroup = {
+  slug: 'feeds' | 'reader' | 'algorithm' | 'general' | 'people' | 'privacy' | 'preferences';
+  icon: IconName;
+  title: string;
+  about: string;
+};
+
+function summarizeVaultPrivacy(vault: Vault): string {
+  const tier = vaultPrivacyTier(vault);
+  const tierLabel = tier === 'encrypted' ? 'Encrypted' : tier === 'locked' ? 'Locked with PIN' : 'Open';
+  const extras: string[] = [];
+  if (vault.hidden) extras.push('Hidden');
+  if (vault.ai_access && vault.ai_access !== 'off') extras.push(`AI: ${vault.ai_access}`);
+  return [tierLabel, ...extras].join(' · ');
+}
+
+function summarizeVaultPeople(vault: Vault): string {
+  const members = vault.members ?? 1;
+  const parts = [members <= 1 ? 'Just you' : `${members} members`];
+  if (vault.waiting && vault.waiting > 0) parts.push(`${vault.waiting} waiting`);
+  return parts.join(' · ');
+}
+
+function summarizeFeedSources(vault: Vault): string {
+  const boards = vault.chat?.feed?.dcardBoards;
+  if (boards?.length) {
+    const labels = boards.slice(0, 3).map((b) => dcardForumDisplayName(b));
+    const more = boards.length > 3 ? ` +${boards.length - 3}` : '';
+    return `Dcard: ${labels.join(', ')}${more} · extension, refetch & clear`;
+  }
+  return 'Connected RSS, PTT, Dcard & push bridges, refetch & clear';
+}
+
+function summarizeFeedReader(vault: Vault): string {
+  const feed = vault.chat?.feed;
+  const parts = [feed?.defaultMode === 'latest' ? 'Latest view' : 'For You view'];
+  if (feed?.retentionDays) parts.push(`Auto-prune ${feed.retentionDays}d`);
+  if (feed?.calmMode) parts.push('Calm mode');
+  const mutes = (feed?.mutedKeywords?.length ?? 0) + (feed?.mutedAuthors?.length ?? 0);
+  if (mutes > 0) parts.push(`${mutes} muted`);
+  return parts.join(' · ');
+}
+
 export function VaultPage() {
   const { id } = useParams();
   const { vaults, locked, locks } = useCards();
@@ -1618,8 +1662,6 @@ export function VaultPage() {
     (v) => !!vault && !feedSpace && v.index.live.some((c) => c.type !== 'tag' && c.vaultId === vault.id && !!c.feed),
   );
   const showFeedSources = feedSpace || hasLegacyFeedCards;
-  // Opened from the space (its ⋯, or the members under its title), an arrow back to it, on a computer too; from
-  // Settings' Spaces and folders, a phone's usual back.
   const fromSpace = !!(useLocation().state as { fromSpace?: boolean } | null)?.fromSpace;
   const spaceBack = useSpaceBack({ vaultId: id });
   const isLockedHidden = !!vault && locked.has(vault.id) && vault.hidden;
@@ -1644,12 +1686,93 @@ export function VaultPage() {
       </Page>
     );
   }
-  // A space's settings, opened from Spaces and folders: its entries are in the space itself, as the apps have it.
+
+  const base = `/vault/${encodeURIComponent(vault.id)}`;
+  const admin = isVaultAdmin(vault.role);
+  const sections: { title: string; groups: VaultSettingsGroup[] }[] = [];
+  if (!vault.withheld && showFeedSources) {
+    const feedGroups: VaultSettingsGroup[] = [];
+    if (admin) {
+      feedGroups.push({
+        slug: 'feeds',
+        icon: 'rss',
+        title: 'Sources & sync',
+        about: summarizeFeedSources(vault),
+      });
+      if (!vault.encryption) {
+        feedGroups.push({
+          slug: 'reader',
+          icon: 'filter',
+          title: 'Reader',
+          about: summarizeFeedReader(vault),
+        });
+      }
+    }
+    feedGroups.push({
+      slug: 'algorithm',
+      icon: 'sparkle',
+      title: 'Feed algorithm',
+      about: 'Interest prompt, AI digest automation, morning briefing, source weights',
+    });
+    sections.push({ title: 'Feeds', groups: feedGroups });
+  }
+  if (!vault.withheld) {
+    sections.push({
+      title: 'Space',
+      groups: [
+        {
+          slug: 'general',
+          icon: 'settings',
+          title: 'General',
+          about: feedSpace
+            ? 'Name, icon, delete space'
+            : vault.chat?.telegram
+              ? 'Name, icon, layout, Telegram link, delete space'
+              : 'Name, icon, layout, room rules, auto-archive, delete space',
+        },
+        {
+          slug: 'people',
+          icon: 'personAdd',
+          title: 'People & sharing',
+          about: summarizeVaultPeople(vault),
+        },
+      ],
+    });
+    sections.push({
+      title: 'Privacy & device',
+      groups: [
+        {
+          slug: 'privacy',
+          icon: 'lock',
+          title: 'Privacy & AI',
+          about: summarizeVaultPrivacy(vault),
+        },
+        {
+          slug: 'preferences',
+          icon: 'bell',
+          title: 'Just for you',
+          about: 'Notifications for this space, location on this device',
+        },
+      ],
+    });
+  } else {
+    sections.push({
+      title: 'Space',
+      groups: [
+        {
+          slug: 'people',
+          icon: 'personAdd',
+          title: 'People & sharing',
+          about: summarizeVaultPeople(vault),
+        },
+      ],
+    });
+  }
+
   return (
     <Page
       back={fromSpace ? spaceBack : undefined}
       up="/vaults/spaces"
-      // Named as the space's other pages are: "Work · Archive", "Work · Settings".
       title={`${vault.name} · Settings`}
       actions={
         <>
@@ -1670,16 +1793,143 @@ export function VaultPage() {
       }
     >
       {vault.withheld && <SetOwnPin key={`pin-${vault.id}`} vault={vault} />}
-      {/* Feed Spaces promote Feed Sources & Feed Algorithm to the top; normal/chat spaces keep them hidden. */}
-      {!vault.withheld && showFeedSources && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
-      {!vault.withheld && showFeedSources && <FeedAlgorithmSection key={`algo-${vault.id}`} vaultId={vault.id} />}
-      {/* By who it affects (since 2026-12-05): the space, for everyone; its people; who can see it; then this member's own. */}
-      {!vault.withheld && <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />}
-      {!vault.withheld && vault.chat?.telegram && <TelegramLinkSection key={`telegram-${vault.id}`} vault={vault} />}
-      <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />
-      {!vault.withheld && <VaultSettings key={vault.id} vault={vault} />}
-      {!vault.withheld && <JustForYouSection vault={vault} />}
-      {!vault.withheld && <DeleteSpaceSection key={`delete-${vault.id}`} vault={vault} />}
+      {sections.map((section) => (
+        <section key={section.title} className="settings-section">
+          <h2 className="settings-group-heading">{section.title}</h2>
+          <div className="list settings-groups">
+            {section.groups.map((g) => (
+              <Link
+                key={g.slug}
+                className="row row--link"
+                to={`${base}/${g.slug}`}
+                state={fromSpace ? { fromSpace: true } : undefined}
+              >
+                <span className="row__icon">
+                  <Icon name={g.icon} size={18} />
+                </span>
+                <span className="row__body">
+                  <span className="row__title">{g.title}</span>
+                  <span className="row__preview">{g.about}</span>
+                </span>
+                <span className="row__chevron" aria-hidden="true">
+                  <Icon name="right" size={16} />
+                </span>
+              </Link>
+            ))}
+          </div>
+        </section>
+      ))}
+    </Page>
+  );
+}
+
+const VAULT_SECTION_TITLES: Record<string, string> = {
+  feeds: 'Sources & sync',
+  reader: 'Reader',
+  algorithm: 'Feed algorithm',
+  general: 'General',
+  people: 'People & sharing',
+  privacy: 'Privacy & AI',
+  preferences: 'Just for you',
+};
+
+export function VaultSectionPage() {
+  const { id, section } = useParams();
+  const { vaults, locked, locks } = useCards();
+  const endAiSessionOnLock = useEndAiSessionOnLock();
+  const navigate = useNavigate();
+  const vault = vaults.find((v) => v.id === id);
+  const feedSpace = isFeedSpace(vault);
+  const hasLegacyFeedCards = useCardsSelect(
+    (v) => !!vault && !feedSpace && v.index.live.some((c) => c.type !== 'tag' && c.vaultId === vault.id && !!c.feed),
+  );
+  const showFeedSources = feedSpace || hasLegacyFeedCards;
+  const isLockedHidden = !!vault && locked.has(vault.id) && vault.hidden;
+
+  useEffect(() => {
+    if (isLockedHidden) void navigate('/journal', { replace: true });
+  }, [isLockedHidden, navigate]);
+
+  if (!vault) {
+    return (
+      <Page title="Not found" viewOnly={false}>
+        <NotHere thing="vault" away={{ to: '/vaults', label: 'See your spaces' }} />
+      </Page>
+    );
+  }
+  if (locked.has(vault.id)) {
+    if (vault.hidden) return null;
+    const display = resolveLockedDisplay(vault, true);
+    return (
+      <Page className="page--space" title={display.name} viewOnly={false}>
+        <LockedVault vault={vault} />
+      </Page>
+    );
+  }
+
+  const hubPath = `/vault/${encodeURIComponent(vault.id)}`;
+  const sectionTitle = section ? VAULT_SECTION_TITLES[section] : undefined;
+  if (!section || !sectionTitle) {
+    return <Navigate to={hubPath} replace />;
+  }
+  if ((section === 'feeds' || section === 'reader' || section === 'algorithm') && !showFeedSources) {
+    return <Navigate to={hubPath} replace />;
+  }
+  const admin = isVaultAdmin(vault.role);
+  if ((section === 'feeds' || section === 'reader') && !admin) {
+    return <Navigate to={hubPath} replace />;
+  }
+  if (section === 'reader' && vault.encryption) {
+    return <Navigate to={hubPath} replace />;
+  }
+  if (vault.withheld && section !== 'people') {
+    return <Navigate to={hubPath} replace />;
+  }
+
+  return (
+    <Page
+      up={hubPath}
+      title={`${vault.name} · ${sectionTitle}`}
+      actions={
+        <>
+          {vault.lock === 'pin' && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                locks.lock(vault.id);
+                endAiSessionOnLock(vault);
+              }}
+            >
+              Lock now
+            </button>
+          )}
+          {!vault.withheld && <SpaceMenu vault={vault} />}
+        </>
+      }
+    >
+      {section === 'feeds' && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
+      {section === 'reader' && (
+        <>
+          {feedSpace && (
+            <Section title="View">
+              <DefaultFeedModeField vault={vault} />
+            </Section>
+          )}
+          <FeedReaderPrefsSection key={`reader-${vault.id}`} vault={vault} />
+        </>
+      )}
+      {section === 'algorithm' && <FeedAlgorithmSection key={`algo-${vault.id}`} vaultId={vault.id} />}
+      {section === 'general' && (
+        <>
+          <ThisSpaceSection key={`space-${vault.id}`} vault={vault} />
+          {vault.chat?.telegram && <TelegramLinkSection key={`telegram-${vault.id}`} vault={vault} />}
+          <DeleteSpaceSection key={`delete-${vault.id}`} vault={vault} />
+        </>
+      )}
+      {section === 'people' && <VaultPeopleSection key={`people-${vault.id}`} vault={vault} />}
+      {section === 'privacy' && <VaultSettings key={vault.id} vault={vault} />}
+      {section === 'preferences' && <JustForYouSection vault={vault} />}
     </Page>
   );
 }

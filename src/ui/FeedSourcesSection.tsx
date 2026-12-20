@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
+  DCARD_AUTO_SYNC_OPTIONS,
+  DCARD_POSTS_PER_BOARD_OPTIONS,
   FEED_RETENTION_OPTIONS,
   isVaultAdmin,
   normalizeFeedMuteList,
@@ -14,6 +16,7 @@ import {
   normalizeDcardForumAlias,
   parseDcardRssHubForum,
 } from '../domain/dcardParser';
+import { isGenericAnonymousAuthor } from '../domain/feedDisplay';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
 import { resolveDcardForumSelection } from '../domain/feedSourcesCatalog';
 import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
@@ -27,9 +30,10 @@ import {
   PTT_MIN_PUSH_OPTIONS,
 } from '../domain/pttParser';
 import type { FeedPlatform, Vault } from '../domain/types';
-import { useServices } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import {
+  clearSpaceFeeds,
   createSpaceFeed,
   deleteSpaceFeed,
   listSpaceFeeds,
@@ -44,6 +48,8 @@ import {
   isDcardExtensionLinkedToVault,
   pingDcardExtension,
   syncDcardBoardsViaExtension,
+  syncDcardConfigToExtension,
+  syncDcardPostsBatchViaExtension,
   type DcardExtensionStatus,
 } from './dcardExtensionBridge';
 import { SettingToggle } from './DisplaySection';
@@ -75,6 +81,7 @@ function splitListInput(raw: string, stripLeadingAt = false): string[] {
 }
 
 export function FeedSourcesSection({ vault }: { vault: Vault }) {
+  const { index } = useCards();
   const { engine } = useServices();
   const saveVault = useVaultSaver();
   const toast = useToast();
@@ -89,8 +96,18 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [dcardForums, setDcardForums] = useState<string[]>(() => vault.chat?.feed?.dcardBoards ?? []);
   const [dcardForum, setDcardForum] = useState('');
   const [dcardRsshubUrl, setDcardRsshubUrl] = useState('');
+  const [dcardManagedBoards, setDcardManagedBoards] = useState<string[]>(() => vault.chat?.feed?.dcardBoards ?? []);
+  const [dcardManagedExtra, setDcardManagedExtra] = useState('');
+  const [dcardPostsPerBoard, setDcardPostsPerBoard] = useState<number>(() => vault.chat?.feed?.dcardPostsPerBoard ?? 20);
+  const [dcardAutoSyncMinutes, setDcardAutoSyncMinutes] = useState<number>(() => vault.chat?.feed?.dcardAutoSyncMinutes ?? 0);
+  const [dcardSettingsError, setDcardSettingsError] = useState<string | null>(null);
+  const [dcardSaving, setDcardSaving] = useState(false);
   const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
   const [extBusy, setExtBusy] = useState<'connect' | 'sync' | null>(null);
+  const [refetchBusy, setRefetchBusy] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [clearKeepPinned, setClearKeepPinned] = useState(true);
+  const [clearBusy, setClearBusy] = useState<'clear' | 'clear-refetch' | null>(null);
   const [pttBoard, setPttBoard] = useState('');
   const [pttMinPush, setPttMinPush] = useState(0);
   const [pttSkipAnn, setPttSkipAnn] = useState(true);
@@ -148,71 +165,40 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [opmlSelected, setOpmlSelected] = useState<Set<string>>(() => new Set());
   const [opmlImporting, setOpmlImporting] = useState(false);
 
-  // Per-Space Feedly / Tapestry / Reeder reader settings — keep optimistic state for instant checkbox/select feedback
-  // and back-to-back saves, while syncing from primitive keys so background syncs never wipe in-progress typing.
+  // App-managed Dcard board & sync settings synced from primitive keys so background syncs never wipe typing.
   const currentFeedSettings = vault.chat?.feed;
-  const savedKeywords = (currentFeedSettings?.mutedKeywords ?? []).join(', ');
-  const savedAuthors = (currentFeedSettings?.mutedAuthors ?? []).join(', ');
   const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
-  const savedRetention = currentFeedSettings?.retentionDays ?? 0;
-  const savedCalmMode = !!currentFeedSettings?.calmMode;
-  const savedDefaultMode = currentFeedSettings?.defaultMode;
-  const [retentionDays, setRetentionDays] = useState(savedRetention);
-  const [calmMode, setCalmMode] = useState(savedCalmMode);
-  const [mutedKeywordsText, setMutedKeywordsText] = useState(savedKeywords);
-  const [mutedAuthorsText, setMutedAuthorsText] = useState(savedAuthors);
-  const latestFeedPrefsRef = useRef<SpaceFeedSettings>(currentFeedSettings ?? {});
+  const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard ?? 20;
+  const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes ?? 0;
 
   useEffect(() => {
     const boards = savedDcardBoards ? savedDcardBoards.split(',') : [];
     setDcardForums(boards);
-    latestFeedPrefsRef.current = {
-      ...latestFeedPrefsRef.current,
-      dcardBoards: boards.length ? boards : undefined,
-    };
+    setDcardManagedBoards(boards);
+    setDcardManagedExtra('');
+    setDcardSettingsError(null);
   }, [vault.id, savedDcardBoards]);
 
   useEffect(() => {
-    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, defaultMode: savedDefaultMode };
-  }, [vault.id, savedDefaultMode]);
+    setDcardPostsPerBoard(savedDcardPostsPerBoard);
+  }, [vault.id, savedDcardPostsPerBoard]);
 
   useEffect(() => {
-    if (!confirming) return;
+    setDcardAutoSyncMinutes(savedDcardAutoSyncMinutes);
+  }, [vault.id, savedDcardAutoSyncMinutes]);
+
+  useEffect(() => {
+    if (!confirming && !clearConfirmOpen) return;
     const onKeyDown = (ev: globalThis.KeyboardEvent) => {
       if (ev.key !== 'Escape' || ev.defaultPrevented) return;
       if (document.querySelector('[role="dialog"], .dialog-backdrop')) return;
       ev.preventDefault();
       setConfirming(null);
+      setClearConfirmOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [confirming]);
-
-  useEffect(() => {
-    setRetentionDays(savedRetention);
-    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, retentionDays: savedRetention || undefined };
-  }, [vault.id, savedRetention]);
-
-  useEffect(() => {
-    setCalmMode(savedCalmMode);
-    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, calmMode: savedCalmMode || undefined };
-  }, [vault.id, savedCalmMode]);
-
-  useEffect(() => {
-    setMutedKeywordsText(savedKeywords);
-    latestFeedPrefsRef.current = {
-      ...latestFeedPrefsRef.current,
-      mutedKeywords: currentFeedSettings?.mutedKeywords,
-    };
-  }, [vault.id, savedKeywords]);
-
-  useEffect(() => {
-    setMutedAuthorsText(savedAuthors);
-    latestFeedPrefsRef.current = {
-      ...latestFeedPrefsRef.current,
-      mutedAuthors: currentFeedSettings?.mutedAuthors,
-    };
-  }, [vault.id, savedAuthors]);
+  }, [confirming, clearConfirmOpen]);
 
   const loadFeeds = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -258,6 +244,10 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     resetAddPanel({ clearError: true });
     setBusyById({});
     setExtBusy(null);
+    setRefetchBusy(false);
+    setClearConfirmOpen(false);
+    setClearBusy(null);
+    setDcardSaving(false);
     setConfirming(null);
     setRevealedToken(null);
     setEditingPttFeedId(null);
@@ -285,22 +275,21 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     );
   }
 
-  const updateFeedPrefs = (patch: Partial<SpaceFeedSettings>, message: string) => {
+  const saveDcardPrefsToVault = async (
+    targetVaultId: string,
+    patch: Partial<Pick<SpaceFeedSettings, 'dcardBoards' | 'dcardPostsPerBoard' | 'dcardAutoSyncMinutes'>>,
+  ): Promise<boolean> => {
     const nextFeed: SpaceFeedSettings = {
-      ...latestFeedPrefsRef.current,
-      ...(vault.chat?.feed?.defaultMode ? { defaultMode: vault.chat.feed.defaultMode } : {}),
+      ...(vault.chat?.feed ?? {}),
       ...patch,
       enabled: true,
     };
     const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: nextFeed });
     if (nextChat === undefined) {
-      toast('Could not save feed settings — check values and try again.');
-      return;
+      toast('Could not save Dcard settings — check values and try again.');
+      return false;
     }
-    latestFeedPrefsRef.current = nextChat?.feed ?? {};
-    if ('retentionDays' in patch) setRetentionDays(nextFeed.retentionDays ?? 0);
-    if ('calmMode' in patch) setCalmMode(!!nextFeed.calmMode);
-    void saveVault(vault.id, { chat: nextChat }, message);
+    return saveVault(targetVaultId, { chat: nextChat });
   };
 
   const setBusy = (feedId: string, action: 'sync' | 'pause' | 'rotate' | 'remove' | 'edit' | null) => {
@@ -498,16 +487,61 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       setTitle('');
       setNowTick(Date.now());
       if (isPushKind && res.token && res.pushUrl) {
-        if (mode === 'dcard' && resolvedDcardForums.length > 0) {
-          const prevFeed = latestFeedPrefsRef.current;
-          const nextChat = parseVaultChatSettings({
-            ...(vault.chat ?? {}),
-            feed: { ...prevFeed, enabled: true, dcardBoards: resolvedDcardForums },
-          });
-          if (nextChat !== undefined) {
-            latestFeedPrefsRef.current = nextChat?.feed ?? {};
-            void saveVault(targetVaultId, { chat: nextChat });
+        if (mode === 'dcard') {
+          const boardsToUse = resolvedDcardForums.length
+            ? resolvedDcardForums
+            : vault.chat?.feed?.dcardBoards?.length
+              ? vault.chat.feed.dcardBoards
+              : ['trending', 'tech_job', 'stock'];
+          await saveDcardPrefsToVault(targetVaultId, { dcardBoards: boardsToUse });
+          const ext = extStatus ?? (await pingDcardExtension());
+          if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+          if (ext?.installed) {
+            const replacedOther = !!ext.dcardVaultId && ext.dcardVaultId !== targetVaultId;
+            const prevLabel = ext.dcardSpaceName || 'your previous Dcard space';
+            const paired = await configureDcardExtension({
+              pushUrl: res.pushUrl,
+              token: res.token,
+              vaultId: targetVaultId,
+              spaceName: vault.name,
+              boards: boardsToUse,
+              postsPerBoard: savedDcardPostsPerBoard,
+              autoSyncMinutes: savedDcardAutoSyncMinutes,
+            });
+            if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+            if (paired.ok) {
+              const latest = await pingDcardExtension();
+              if (mountedRef.current && vaultIdRef.current === targetVaultId && latest) setExtStatus(latest);
+              toast(
+                replacedOther
+                  ? `Dcard connected (switched from ${prevLabel}) — syncing boards…`
+                  : 'Dcard connected automatically — syncing boards in background…',
+              );
+              void syncDcardBoardsViaExtension({
+                vaultId: targetVaultId,
+                boards: boardsToUse,
+                postsPerBoard: savedDcardPostsPerBoard,
+              }).then(async (syncRes) => {
+                if (syncRes.ok && (syncRes.imported || syncRes.updated)) {
+                  await engine.sync().catch(() => undefined);
+                }
+                if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+                  void loadFeeds();
+                }
+              });
+              return;
+            }
           }
+          setRevealedToken({
+            feedId: res.feed.id,
+            title: res.feed.title,
+            platform: res.feed.platform,
+            token: res.token,
+            pushUrl: res.pushUrl,
+            dcardForums: boardsToUse,
+          });
+          toast('Push bridge created — install the Chrome extension or copy your token below');
+          return;
         }
         setRevealedToken({
           feedId: res.feed.id,
@@ -515,7 +549,6 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           platform: res.feed.platform,
           token: res.token,
           pushUrl: res.pushUrl,
-          ...(mode === 'dcard' ? { dcardForums: resolvedDcardForums } : {}),
         });
         toast('Push bridge created — copy your token now');
       } else {
@@ -743,7 +776,20 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setExtBusy('sync');
     try {
       const boards = vault.chat?.feed?.dcardBoards?.length ? vault.chat.feed.dcardBoards : extStatus?.dcardBoards;
-      const res = await syncDcardBoardsViaExtension({ boards });
+      if (boards?.length) {
+        await syncDcardConfigToExtension({
+          vaultId: targetVaultId,
+          spaceName: vault.name,
+          boards,
+          postsPerBoard: savedDcardPostsPerBoard,
+          autoSyncMinutes: savedDcardAutoSyncMinutes,
+        });
+      }
+      const res = await syncDcardBoardsViaExtension({
+        vaultId: targetVaultId,
+        boards,
+        postsPerBoard: savedDcardPostsPerBoard,
+      });
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       if (!res.ok) {
         toast(
@@ -770,6 +816,278 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         setBusy(feed.id, null);
         setExtBusy(null);
       }
+    }
+  };
+
+  const dcardPushFeed = feeds.find((f) => f.kind === 'push' && f.platform === 'dcard') ?? null;
+  const dcardExtLinked = isDcardExtensionLinkedToVault(extStatus, vault.id);
+  const showDcardPanel = !!dcardPushFeed || (vault.chat?.feed?.dcardBoards?.length ?? 0) > 0;
+  const staleDcardCards = [...index.byId.values()]
+    .filter(
+      (c) =>
+        c.type !== 'tag' &&
+        c.vaultId === vault.id &&
+        !c.deleted &&
+        c.feed?.platform === 'dcard' &&
+        !!c.feed.url &&
+        (isGenericAnonymousAuthor(c.feed.author) || c.feed.dcardCollectionCount === undefined),
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 15);
+
+  const handleConnectExistingDcardExt = async () => {
+    if (!dcardPushFeed || extBusy || busyById[dcardPushFeed.id]) return;
+    const targetVaultId = vault.id;
+    setExtBusy('connect');
+    setBusy(dcardPushFeed.id, 'rotate');
+    try {
+      const res = await updateSpaceFeed(targetVaultId, dcardPushFeed.id, { rotateToken: true });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      setFeeds((cur) => cur.map((f) => (f.id === dcardPushFeed.id ? res.feed : f)));
+      if (!res.token || !res.pushUrl) {
+        toast('Could not generate a bridge token for the Chrome extension.');
+        return;
+      }
+      const targetBoards = vault.chat?.feed?.dcardBoards?.length
+        ? vault.chat.feed.dcardBoards
+        : dcardManagedBoards.length
+          ? dcardManagedBoards
+          : ['trending', 'tech_job', 'stock'];
+      const replacedOther = !!extStatus?.dcardVaultId && extStatus.dcardVaultId !== targetVaultId;
+      const prevLabel = extStatus?.dcardSpaceName || 'your previous Dcard space';
+      const paired = await configureDcardExtension({
+        pushUrl: res.pushUrl,
+        token: res.token,
+        vaultId: targetVaultId,
+        spaceName: vault.name,
+        boards: targetBoards,
+        postsPerBoard: savedDcardPostsPerBoard,
+        autoSyncMinutes: savedDcardAutoSyncMinutes,
+      });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      if (paired.ok) {
+        const latest = await pingDcardExtension();
+        if (mountedRef.current && vaultIdRef.current === targetVaultId && latest) setExtStatus(latest);
+        toast(
+          replacedOther
+            ? `Chrome extension switched from ${prevLabel} to this space`
+            : 'Chrome extension connected — no token copy-paste needed',
+        );
+      } else {
+        setRevealedToken({
+          feedId: res.feed.id,
+          title: res.feed.title,
+          platform: res.feed.platform,
+          token: res.token,
+          pushUrl: res.pushUrl,
+          dcardForums: targetBoards,
+        });
+        toast(paired.error || 'Could not pair automatically — copy the token below.');
+      }
+    } catch (err) {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not connect Chrome extension.');
+      }
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        setExtBusy(null);
+        setBusy(dcardPushFeed.id, null);
+      }
+    }
+  };
+
+  const toggleManagedDcardBoard = (alias: string) => {
+    const low = alias.toLowerCase();
+    setDcardManagedBoards((cur) => {
+      if (cur.some((f) => f.toLowerCase() === low)) {
+        return cur.filter((f) => f.toLowerCase() !== low);
+      }
+      if (cur.length >= 8) {
+        setDcardSettingsError('You can follow up to 8 Dcard boards in one space.');
+        return cur;
+      }
+      return [...cur, alias];
+    });
+    setDcardSettingsError(null);
+  };
+
+  const handleSaveDcardSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    if (dcardSaving) return;
+    setDcardSettingsError(null);
+    const rawExtra = dcardManagedExtra.trim();
+    if (rawExtra) {
+      const tokens = rawExtra.split(/[,，\s]+/).filter(Boolean);
+      const invalid = tokens.find((t) => !normalizeDcardForumAlias(t));
+      if (invalid) {
+        setDcardSettingsError(`“${invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`);
+        return;
+      }
+    }
+    const resolved = resolveDcardForumSelection(dcardManagedBoards, rawExtra);
+    if (!resolved.length) {
+      setDcardSettingsError('Pick at least one Dcard board to sync.');
+      return;
+    }
+    if (resolved.length > 8) {
+      setDcardSettingsError('Choose up to 8 Dcard boards per space.');
+      return;
+    }
+    const targetVaultId = vault.id;
+    setDcardSaving(true);
+    try {
+      const ok = await saveDcardPrefsToVault(targetVaultId, {
+        dcardBoards: resolved,
+        dcardPostsPerBoard: dcardPostsPerBoard as 10 | 20 | 30,
+        dcardAutoSyncMinutes: dcardAutoSyncMinutes as 0 | 30 | 60 | 180,
+      });
+      if (!ok || !mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      setDcardManagedBoards(resolved);
+      setDcardManagedExtra('');
+      if (dcardExtLinked) {
+        const synced = await syncDcardConfigToExtension({
+          vaultId: targetVaultId,
+          spaceName: vault.name,
+          boards: resolved,
+          postsPerBoard: dcardPostsPerBoard,
+          autoSyncMinutes: dcardAutoSyncMinutes,
+        });
+        if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+          const latest = await pingDcardExtension();
+          if (mountedRef.current && vaultIdRef.current === targetVaultId && latest) setExtStatus(latest);
+          toast(
+            synced.ok
+              ? 'Dcard settings saved & pushed to Chrome extension'
+              : 'Dcard settings saved (extension will pick them up next sync)',
+          );
+        }
+      } else {
+        toast('Dcard settings saved');
+      }
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setDcardSaving(false);
+    }
+  };
+
+  const handleRefetchAll = async (opts?: { skipStaleBatch?: boolean }) => {
+    if (refetchBusy || clearBusy) return;
+    const targetVaultId = vault.id;
+    setRefetchBusy(true);
+    let totalImported = 0;
+    let totalUpdated = 0;
+    let needsVerification = false;
+    let hadError: string | null = null;
+    try {
+      const activeRss = feeds.filter((f) => f.kind === 'rss' && !f.paused);
+      for (const feed of activeRss) {
+        if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+        try {
+          const res = await syncSpaceFeedNow(targetVaultId, feed.id);
+          totalImported += res.imported;
+          if (res.feed.lastError) hadError = res.feed.lastError;
+        } catch (err) {
+          hadError = err instanceof Error ? err.message : 'Could not sync one or more RSS feeds.';
+        }
+      }
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      if (dcardPushFeed && !dcardPushFeed.paused && dcardExtLinked) {
+        const boards = vault.chat?.feed?.dcardBoards?.length ? vault.chat.feed.dcardBoards : extStatus?.dcardBoards;
+        if (boards?.length) {
+          await syncDcardConfigToExtension({
+            vaultId: targetVaultId,
+            spaceName: vault.name,
+            boards,
+            postsPerBoard: savedDcardPostsPerBoard,
+            autoSyncMinutes: savedDcardAutoSyncMinutes,
+          });
+          if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+          const boardRes = await syncDcardBoardsViaExtension({
+            vaultId: targetVaultId,
+            boards,
+            postsPerBoard: savedDcardPostsPerBoard,
+          });
+          if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+          if (boardRes.ok) {
+            totalImported += boardRes.imported ?? 0;
+            totalUpdated += boardRes.updated ?? 0;
+          } else if (boardRes.needsVerification) {
+            needsVerification = true;
+          } else if (boardRes.error) {
+            hadError = boardRes.error;
+          }
+        }
+        if (!opts?.skipStaleBatch && !needsVerification && staleDcardCards.length > 0) {
+          const batchRes = await syncDcardPostsBatchViaExtension(
+            staleDcardCards.map((c) => ({
+              url: c.type !== 'tag' ? c.feed?.url : undefined,
+              forum: c.type !== 'tag' ? c.feed?.dcardForum : undefined,
+            })),
+            { vaultId: targetVaultId },
+          );
+          if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+          if (batchRes.ok) {
+            totalImported += batchRes.imported ?? 0;
+            totalUpdated += batchRes.updated ?? 0;
+          } else if (batchRes.needsVerification) {
+            needsVerification = true;
+          } else if (batchRes.error && !hadError) {
+            hadError = batchRes.error;
+          }
+        }
+      }
+      await engine.sync().catch(() => undefined);
+      await loadFeeds();
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      if (needsVerification) {
+        toast('Dcard needs browser verification — open www.dcard.tw in a tab once and retry.');
+      } else if (totalImported > 0 || totalUpdated > 0) {
+        const parts: string[] = [];
+        if (totalImported > 0) parts.push(`${totalImported} new`);
+        if (totalUpdated > 0) parts.push(`${totalUpdated} updated`);
+        toast(`Refetched · ${parts.join(', ')}`);
+      } else if (hadError) {
+        toast(`Refetch finished with issue: ${hadError}`);
+      } else {
+        toast('All feed posts are already up to date');
+      }
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setRefetchBusy(false);
+    }
+  };
+
+  const handleClearFeeds = async (andRefetch: boolean) => {
+    if (clearBusy || refetchBusy) return;
+    const targetVaultId = vault.id;
+    setClearBusy(andRefetch ? 'clear-refetch' : 'clear');
+    try {
+      const res = await clearSpaceFeeds(targetVaultId, { keepPinned: clearKeepPinned });
+      await engine.sync().catch(() => undefined);
+      await loadFeeds();
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      setClearConfirmOpen(false);
+      if (andRefetch) {
+        setClearBusy(null);
+        toast(
+          res.cleared > 0
+            ? `Cleared ${res.cleared} feed ${res.cleared === 1 ? 'post' : 'posts'} — refetching now…`
+            : 'Refetching feed posts…',
+        );
+        await handleRefetchAll({ skipStaleBatch: true });
+        return;
+      }
+      if (res.cleared === 0) {
+        toast(res.keptPinned > 0 ? `No feed posts cleared (${res.keptPinned} pinned kept)` : 'No feed posts to clear');
+      } else if (res.keptPinned > 0) {
+        toast(`Cleared ${res.cleared} feed ${res.cleared === 1 ? 'post' : 'posts'} (${res.keptPinned} pinned kept)`);
+      } else {
+        toast(`Cleared ${res.cleared} feed ${res.cleared === 1 ? 'post' : 'posts'}`);
+      }
+    } catch (err) {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not clear feed posts.');
+      }
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setClearBusy(null);
     }
   };
 
@@ -814,7 +1132,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const showEmptyRow = !loading && !loadError && feeds.length === 0 && !adding && !revealedToken && !opmlCandidates;
 
   return (
-    <Section title="Feed sources">
+    <>
+      <Section title="Feed sources">
       {showEmptyRow && (
         <div className="setting-value-row">
           <span className="setting-value-row__label">
@@ -1264,7 +1583,10 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                   pushUrl: revealedToken.pushUrl,
                   token: revealedToken.token,
                   vaultId: targetVaultId,
+                  spaceName: vault.name,
                   boards: targetBoards,
+                  postsPerBoard: dcardPostsPerBoard,
+                  autoSyncMinutes: dcardAutoSyncMinutes,
                 });
                 if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
                 if (res.ok) {
@@ -1581,88 +1903,380 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           )}
         </>
       )}
+      </Section>
 
-      {(feeds.length > 0 || currentFeedSettings) && (
-        <div className="feed-cfg__reader">
-          <strong className="feed-cfg__reader-title">Reader preferences</strong>
-          <label className="field-row">
-            <span className="field-row__label">Auto-prune old feed posts</span>
-            <select
-              aria-label="Auto-prune old feed posts"
-              value={retentionDays}
-              onChange={(e) => {
-                const days = Number(e.target.value);
-                updateFeedPrefs(
-                  { retentionDays: days || undefined },
-                  days ? `Feed posts auto-prune after ${days} days` : 'Feed posts kept forever',
-                );
-              }}
-            >
-              {FEED_RETENTION_OPTIONS.map((o) => (
-                <option key={o.days} value={o.days}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <p className="prose-note">Pinned, commented, reminded, tagged, todo, and Drive-saved posts are always kept.</p>
+      {showDcardPanel && (
+        <Section title="Dcard boards & extension">
+          <div className="dcard-ext-bar">
+            {dcardExtLinked ? (
+              <>
+                <span className="feed-cfg__pill">Chrome extension connected</span>
+                {dcardPushFeed && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={extBusy !== null || !!busyById[dcardPushFeed.id] || dcardPushFeed.paused}
+                    onClick={() => void handleSyncDcardExt(dcardPushFeed)}
+                  >
+                    <Icon name="sync" size={14} />
+                    <span>{extBusy === 'sync' ? 'Syncing…' : 'Sync Dcard now'}</span>
+                  </button>
+                )}
+              </>
+            ) : extStatus?.installed && dcardPushFeed ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  disabled={extBusy !== null || !!busyById[dcardPushFeed.id]}
+                  onClick={() => void handleConnectExistingDcardExt()}
+                >
+                  {extBusy === 'connect' ? 'Connecting…' : 'Connect Chrome Extension'}
+                </button>
+                <span className="prose-note">Pairs this space automatically — no token copy-paste needed.</span>
+              </>
+            ) : (
+              <span className="prose-note">
+                Install the Notes Social Feed Bridge extension (<code>extension/</code>) in Chrome so this space can
+                sync Dcard boards and clicked posts automatically.
+              </span>
+            )}
+          </div>
 
-          <SettingToggle
-            label="Calm mode"
-            note="Hide unread counts and unread dividers on this space"
-            checked={calmMode}
-            onChange={(on) =>
-              updateFeedPrefs(
-                { calmMode: on || undefined },
-                on ? 'Calm mode on (unread badges hidden)' : 'Calm mode off',
-              )
-            }
-          />
-
-          <form
-            className="feed-cfg__mutes"
-            onSubmit={(e) => {
-              e.preventDefault();
-              updateFeedPrefs(
-                {
-                  mutedKeywords: splitListInput(mutedKeywordsText, false),
-                  mutedAuthors: splitListInput(mutedAuthorsText, true),
-                },
-                'Soft-mute mufflers updated',
-              );
-            }}
-          >
-            <label className="feed-cfg__mute-field">
-              <span>Soft-mute keywords (comma-separated)</span>
+          <form className="feed-cfg__form" onSubmit={(e) => void handleSaveDcardSettings(e)}>
+            <div className="feed-cfg__ptt">
+              <div className="feed-cfg__ptt-presets" role="group" aria-label="Dcard boards to sync">
+                {DCARD_FORUM_PRESETS.map((f) => {
+                  const active = dcardManagedBoards.some((x) => x.toLowerCase() === f.alias.toLowerCase());
+                  return (
+                    <button
+                      key={f.alias}
+                      type="button"
+                      aria-pressed={active}
+                      className={`feed-cfg__ptt-chip${active ? ' is-active' : ''}`}
+                      disabled={dcardSaving}
+                      onClick={() => toggleManagedDcardBoard(f.alias)}
+                    >
+                      <strong>{f.label}</strong>
+                      <span>{f.alias}</span>
+                    </button>
+                  );
+                })}
+                {dcardManagedBoards
+                  .filter((b) => !DCARD_FORUM_PRESETS.some((p) => p.alias.toLowerCase() === b.toLowerCase()))
+                  .map((custom) => (
+                    <button
+                      key={custom}
+                      type="button"
+                      aria-pressed={true}
+                      className="feed-cfg__ptt-chip is-active"
+                      disabled={dcardSaving}
+                      onClick={() => toggleManagedDcardBoard(custom)}
+                    >
+                      <strong>{dcardForumDisplayName(custom)}</strong>
+                      <span>{custom} ×</span>
+                    </button>
+                  ))}
+              </div>
               <input
                 type="text"
                 className="text-input"
-                aria-label="Muted keywords"
-                placeholder="spoilers, giveaway, promo"
-                value={mutedKeywordsText}
-                onChange={(e) => setMutedKeywordsText(e.target.value)}
+                aria-label="Add custom Dcard board"
+                placeholder="Add another board alias or URL (e.g. photography, talk)"
+                value={dcardManagedExtra}
+                maxLength={120}
+                disabled={dcardSaving}
+                onChange={(e) => {
+                  setDcardManagedExtra(e.target.value);
+                  setDcardSettingsError(null);
+                }}
               />
-            </label>
-            <label className="feed-cfg__mute-field">
-              <span>Soft-mute authors (comma-separated)</span>
-              <input
-                type="text"
-                className="text-input"
-                aria-label="Muted authors"
-                placeholder="@noisyaccount, BrandName"
-                value={mutedAuthorsText}
-                onChange={(e) => setMutedAuthorsText(e.target.value)}
-              />
-            </label>
+            </div>
+
             <div className="feed-cfg__row">
-              <button type="submit" className="btn">
-                Save mufflers
+              <label className="feed-cfg__mute-field">
+                <span>Posts per board</span>
+                <select
+                  aria-label="Dcard posts per board"
+                  value={dcardPostsPerBoard}
+                  disabled={dcardSaving}
+                  onChange={(e) => setDcardPostsPerBoard(Number(e.target.value))}
+                >
+                  {DCARD_POSTS_PER_BOARD_OPTIONS.map((opt) => (
+                    <option key={opt.count} value={opt.count}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="feed-cfg__mute-field">
+                <span>Background auto-sync</span>
+                <select
+                  aria-label="Dcard background auto-sync"
+                  value={dcardAutoSyncMinutes}
+                  disabled={dcardSaving}
+                  onChange={(e) => setDcardAutoSyncMinutes(Number(e.target.value))}
+                >
+                  {DCARD_AUTO_SYNC_OPTIONS.map((opt) => (
+                    <option key={opt.minutes} value={opt.minutes}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {dcardSettingsError && (
+              <p className="feed-cfg__error" role="alert">
+                {dcardSettingsError}
+              </p>
+            )}
+
+            <div className="feed-cfg__row">
+              <button type="submit" className="btn btn--primary" disabled={dcardSaving}>
+                {dcardSaving ? 'Saving…' : 'Save Dcard settings'}
               </button>
-              <span className="prose-note">Matching posts collapse into a 1-line stub you can still peek at.</span>
+              <span className="prose-note">
+                Saved in Notes and pushed automatically to the extension — no need to type boards in the popup.
+              </span>
             </div>
           </form>
-        </div>
+        </Section>
       )}
+
+      {(feeds.length > 0 || currentFeedSettings?.enabled) && (
+        <Section title="Refetch & clear">
+          <div className="feed-cfg__row">
+            <button
+              type="button"
+              className="btn"
+              disabled={refetchBusy || clearBusy !== null}
+              onClick={() => void handleRefetchAll()}
+            >
+              <Icon name="sync" size={14} />
+              <span>{refetchBusy ? 'Refetching…' : 'Refetch & update posts'}</span>
+            </button>
+            {!clearConfirmOpen && (
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={refetchBusy || clearBusy !== null}
+                onClick={() => setClearConfirmOpen(true)}
+              >
+                Clear feed posts…
+              </button>
+            )}
+          </div>
+          <p className="prose-note">
+            {dcardExtLinked && staleDcardCards.length > 0
+              ? `Refetches connected sources and updates up to ${staleDcardCards.length} older Dcard ${staleDcardCards.length === 1 ? 'post' : 'posts'} (real authors, likes, saved counts, and comments).`
+              : 'Re-syncs active sources and updates existing posts when new metadata or fixes ship.'}
+          </p>
+
+          {clearConfirmOpen && (
+            <div className="feed-cfg__add" role="region" aria-label="Confirm clear feed posts">
+              <strong>Clear imported feed posts in this space?</strong>
+              <p className="prose-note">
+                Removes synced feed posts and resets sync history so the next fetch imports everything fresh with the
+                latest parser. Your manual notes aren’t touched.
+              </p>
+              <label className="feed-cfg__ptt-check">
+                <input
+                  type="checkbox"
+                  checked={clearKeepPinned}
+                  disabled={clearBusy !== null}
+                  onChange={(e) => setClearKeepPinned(e.target.checked)}
+                />
+                <span>Keep pinned posts</span>
+              </label>
+              <div className="feed-cfg__row">
+                <button
+                  type="button"
+                  className="btn btn--danger"
+                  disabled={clearBusy !== null}
+                  onClick={() => void handleClearFeeds(false)}
+                >
+                  {clearBusy === 'clear' ? 'Clearing…' : 'Clear posts'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--primary"
+                  disabled={clearBusy !== null}
+                  onClick={() => void handleClearFeeds(true)}
+                >
+                  {clearBusy === 'clear-refetch' ? 'Clearing…' : 'Clear & refetch now'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  disabled={clearBusy !== null}
+                  onClick={() => setClearConfirmOpen(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </Section>
+      )}
+    </>
+  );
+}
+
+export function FeedReaderPrefsSection({ vault }: { vault: Vault }) {
+  const saveVault = useVaultSaver();
+  const toast = useToast();
+  const admin = isVaultAdmin(vault.role);
+  const currentFeedSettings = vault.chat?.feed;
+  const savedKeywords = (currentFeedSettings?.mutedKeywords ?? []).join(', ');
+  const savedAuthors = (currentFeedSettings?.mutedAuthors ?? []).join(', ');
+  const savedRetention = currentFeedSettings?.retentionDays ?? 0;
+  const savedCalmMode = !!currentFeedSettings?.calmMode;
+  const [retentionDays, setRetentionDays] = useState(savedRetention);
+  const [calmMode, setCalmMode] = useState(savedCalmMode);
+  const [mutedKeywordsText, setMutedKeywordsText] = useState(savedKeywords);
+  const [mutedAuthorsText, setMutedAuthorsText] = useState(savedAuthors);
+  const latestFeedPrefsRef = useRef<SpaceFeedSettings>(currentFeedSettings ?? {});
+
+  const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
+  const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard;
+  const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes;
+  const savedDefaultMode = currentFeedSettings?.defaultMode;
+
+  useEffect(() => {
+    latestFeedPrefsRef.current = {
+      ...latestFeedPrefsRef.current,
+      dcardBoards: savedDcardBoards ? savedDcardBoards.split(',') : undefined,
+      dcardPostsPerBoard: savedDcardPostsPerBoard,
+      dcardAutoSyncMinutes: savedDcardAutoSyncMinutes,
+      defaultMode: savedDefaultMode,
+    };
+  }, [vault.id, savedDcardBoards, savedDcardPostsPerBoard, savedDcardAutoSyncMinutes, savedDefaultMode]);
+
+  useEffect(() => {
+    setRetentionDays(savedRetention);
+    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, retentionDays: savedRetention || undefined };
+  }, [vault.id, savedRetention]);
+
+  useEffect(() => {
+    setCalmMode(savedCalmMode);
+    latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, calmMode: savedCalmMode || undefined };
+  }, [vault.id, savedCalmMode]);
+
+  useEffect(() => {
+    setMutedKeywordsText(savedKeywords);
+    latestFeedPrefsRef.current = {
+      ...latestFeedPrefsRef.current,
+      mutedKeywords: currentFeedSettings?.mutedKeywords,
+    };
+  }, [vault.id, savedKeywords]);
+
+  useEffect(() => {
+    setMutedAuthorsText(savedAuthors);
+    latestFeedPrefsRef.current = {
+      ...latestFeedPrefsRef.current,
+      mutedAuthors: currentFeedSettings?.mutedAuthors,
+    };
+  }, [vault.id, savedAuthors]);
+
+  if (!admin || vault.encryption) return null;
+
+  const updateFeedPrefs = (patch: Partial<SpaceFeedSettings>, message: string) => {
+    const nextFeed: SpaceFeedSettings = {
+      ...latestFeedPrefsRef.current,
+      ...(vault.chat?.feed?.defaultMode ? { defaultMode: vault.chat.feed.defaultMode } : {}),
+      ...patch,
+      enabled: true,
+    };
+    const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: nextFeed });
+    if (nextChat === undefined) {
+      toast('Could not save feed settings — check values and try again.');
+      return;
+    }
+    latestFeedPrefsRef.current = nextChat?.feed ?? {};
+    if ('retentionDays' in patch) setRetentionDays(nextFeed.retentionDays ?? 0);
+    if ('calmMode' in patch) setCalmMode(!!nextFeed.calmMode);
+    void saveVault(vault.id, { chat: nextChat }, message);
+  };
+
+  return (
+    <Section title="Reader preferences">
+      <label className="field-row">
+        <span className="field-row__label">Auto-prune old feed posts</span>
+        <select
+          aria-label="Auto-prune old feed posts"
+          value={retentionDays}
+          onChange={(e) => {
+            const days = Number(e.target.value);
+            updateFeedPrefs(
+              { retentionDays: days || undefined },
+              days ? `Feed posts auto-prune after ${days} days` : 'Feed posts kept forever',
+            );
+          }}
+        >
+          {FEED_RETENTION_OPTIONS.map((o) => (
+            <option key={o.days} value={o.days}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="prose-note">Pinned, commented, reminded, tagged, todo, and Drive-saved posts are always kept.</p>
+
+      <SettingToggle
+        label="Calm mode"
+        note="Hide unread counts and unread dividers on this space"
+        checked={calmMode}
+        onChange={(on) =>
+          updateFeedPrefs(
+            { calmMode: on || undefined },
+            on ? 'Calm mode on (unread badges hidden)' : 'Calm mode off',
+          )
+        }
+      />
+
+      <form
+        className="feed-cfg__mutes"
+        onSubmit={(e) => {
+          e.preventDefault();
+          updateFeedPrefs(
+            {
+              mutedKeywords: splitListInput(mutedKeywordsText, false),
+              mutedAuthors: splitListInput(mutedAuthorsText, true),
+            },
+            'Soft-mute mufflers updated',
+          );
+        }}
+      >
+        <label className="feed-cfg__mute-field">
+          <span>Soft-mute keywords (comma-separated)</span>
+          <input
+            type="text"
+            className="text-input"
+            aria-label="Muted keywords"
+            placeholder="spoilers, giveaway, promo"
+            value={mutedKeywordsText}
+            onChange={(e) => setMutedKeywordsText(e.target.value)}
+          />
+        </label>
+        <label className="feed-cfg__mute-field">
+          <span>Soft-mute authors (comma-separated)</span>
+          <input
+            type="text"
+            className="text-input"
+            aria-label="Muted authors"
+            placeholder="@noisyaccount, BrandName"
+            value={mutedAuthorsText}
+            onChange={(e) => setMutedAuthorsText(e.target.value)}
+          />
+        </label>
+        <div className="feed-cfg__row">
+          <button type="submit" className="btn">
+            Save mufflers
+          </button>
+          <span className="prose-note">Matching posts collapse into a 1-line stub you can still peek at.</span>
+        </div>
+      </form>
     </Section>
   );
 }

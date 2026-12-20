@@ -53,8 +53,8 @@ test('chat avatars, space icons, online status, typing indicator, read receipts,
     await expect(demoPage.locator('.toast', { hasText: 'Profile icon updated' })).toBeVisible({ timeout: 5_000 });
     await expect(demoPage.locator('.avatar-picker .avatar--emoji', { hasText: '🦊' })).toBeVisible();
 
-    // 3. Demo sets a custom space icon in Space settings.
-    await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    // 3. Demo sets a custom space icon in Space settings → General.
+    await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}/general`);
     await expect(demoPage.getByRole('group', { name: 'Space icon choices' })).toBeVisible({ timeout: 10_000 });
     await demoPage.getByRole('group', { name: 'Space icon choices' }).getByRole('button', { name: '🎉' }).click();
     await expect(demoPage.locator('.toast', { hasText: 'Space icon updated' })).toBeVisible({ timeout: 5_000 });

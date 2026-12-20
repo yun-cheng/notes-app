@@ -8,28 +8,26 @@ const $ = (id) => document.getElementById(id);
 
 let activeTabId = null;
 let activePlatform = null;
+let currentNotesSettingsUrl = 'https://notes-app.yuncheng-dev.workers.dev/vaults/spaces';
 
 function detectPlatform(url) {
   return typeof extractors.detectPlatformFromUrl === 'function' ? extractors.detectPlatformFromUrl(url) : null;
+}
+
+function originOf(url) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error();
+    return parsed.origin;
+  } catch {
+    return new URL(DEFAULT_PUSH_URL).origin;
+  }
 }
 
 function showStatus(el, text, isErr = false) {
   el.textContent = text;
   el.classList.toggle('is-err', isErr);
   el.hidden = !text;
-}
-
-function parseBoardInput(raw) {
-  const out = [];
-  const seen = new Set();
-  for (const part of String(raw || '').split(/[,，\s]+/)) {
-    const clean = part.trim().replace(/^\/?f\//i, '').replace(/\/+$/, '').toLowerCase();
-    if (!/^[a-z0-9_]{1,40}$/.test(clean) || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-    if (out.length >= 8) break;
-  }
-  return out;
 }
 
 function renderStats(stats) {
@@ -50,41 +48,75 @@ function renderStats(stats) {
   footer.textContent = `Last ${LABELS[key]} sync: ${ago} · ${st.totalImported || 0} total imported${errNote}`;
 }
 
-function refreshDcardBgUI(tokens, dcardConfig) {
+function refreshDcardBgUI(pushUrl, tokens, dcardConfig) {
   const hasDcardToken = !!(tokens.dcard || '').trim();
   const badge = $('dcardBgBadge');
-  const btn = $('syncDcardBgBtn');
-  badge.textContent = hasDcardToken ? 'Ready' : 'No token';
+  const titleEl = $('dcardSpaceTitle');
+  const summaryEl = $('dcardBgSummary');
+  const chipsEl = $('dcardBoardChips');
+  const syncBtn = $('syncDcardBgBtn');
+  const openBtn = $('openNotesBtn');
+
+  const baseOrigin = originOf(dcardConfig?.pushUrl || pushUrl || DEFAULT_PUSH_URL);
+  currentNotesSettingsUrl = dcardConfig?.vaultId
+    ? `${baseOrigin}/vault/${encodeURIComponent(dcardConfig.vaultId)}/feeds`
+    : `${baseOrigin}/vaults/spaces`;
+
+  badge.textContent = hasDcardToken ? 'Connected' : 'Not connected';
   badge.classList.toggle('is-live', hasDcardToken);
-  btn.disabled = !hasDcardToken;
-  const boards = Array.isArray(dcardConfig?.boards) && dcardConfig.boards.length ? dcardConfig.boards : DEFAULT_DCARD_BOARDS;
-  if (!$('dcardBoardsInput').value.trim()) {
-    $('dcardBoardsInput').value = boards.join(', ');
+  syncBtn.hidden = !hasDcardToken;
+  syncBtn.disabled = !hasDcardToken;
+
+  if (!hasDcardToken) {
+    titleEl.textContent = 'Dcard sync';
+    summaryEl.textContent =
+      'Open your Dcard Space in Notes to connect automatically — no manual token or board typing needed.';
+    chipsEl.hidden = true;
+    chipsEl.textContent = '';
+    openBtn.textContent = 'Open Notes Spaces ↗';
+    openBtn.classList.add('btn--primary');
+    return;
   }
-  $('dcardLimitSelect').value = String([10, 20, 30].includes(Number(dcardConfig?.postsPerBoard)) ? Number(dcardConfig.postsPerBoard) : 20);
-  $('dcardAutoSelect').value = String([0, 30, 60, 180].includes(Number(dcardConfig?.autoSyncMinutes)) ? Number(dcardConfig.autoSyncMinutes) : 0);
+
+  openBtn.textContent = 'Manage in Notes ↗';
+  openBtn.classList.remove('btn--primary');
+  titleEl.textContent = dcardConfig?.spaceName || 'Dcard Space';
+  const boards =
+    Array.isArray(dcardConfig?.boards) && dcardConfig.boards.length ? dcardConfig.boards : DEFAULT_DCARD_BOARDS;
+  const limit = Number(dcardConfig?.postsPerBoard) || 20;
+  const mins = Number(dcardConfig?.autoSyncMinutes) || 0;
+  const sched = mins > 0 ? `Auto-sync every ${mins >= 60 ? `${mins / 60}h` : `${mins}m`}` : 'Manual sync';
+  summaryEl.textContent = `Managed by Notes · ${limit} posts/board · ${sched}`;
+
+  chipsEl.textContent = '';
+  for (const b of boards) {
+    const chip = document.createElement('span');
+    chip.className = 'chip';
+    chip.textContent = b;
+    chipsEl.appendChild(chip);
+  }
+  chipsEl.hidden = boards.length === 0;
 }
 
-function refreshTabUI(tokens, autoCapture, stats, dcardConfig, openSettingsIfMissing = false) {
+function refreshTabUI(pushUrl, tokens, autoCapture, stats, dcardConfig) {
   const badge = $('platformBadge');
   const status = $('tabStatus');
   const syncBtn = $('syncBtn');
   const autoWrap = $('autoWrap');
   const autoCheck = $('autoCheck');
+  const tabCard = $('tabSyncCard');
 
-  refreshDcardBgUI(tokens, dcardConfig);
+  refreshDcardBgUI(pushUrl, tokens, dcardConfig);
 
   if (!activePlatform) {
     badge.textContent = 'Ready';
     badge.classList.remove('is-live');
-    syncBtn.disabled = true;
-    autoWrap.hidden = true;
-    status.textContent =
-      'Open Instagram, Threads, X, Facebook, or Dcard to sync the current tab — or use Dcard background sync below from any tab.';
+    tabCard.hidden = true;
     renderStats(stats);
     return;
   }
 
+  tabCard.hidden = false;
   badge.textContent = LABELS[activePlatform];
   badge.classList.add('is-live');
   const hasToken = !!(tokens[activePlatform] || '').trim();
@@ -92,12 +124,10 @@ function refreshTabUI(tokens, autoCapture, stats, dcardConfig, openSettingsIfMis
     syncBtn.disabled = true;
     autoWrap.hidden = true;
     autoCheck.checked = false;
-    status.textContent = `Paste a ${LABELS[activePlatform]} Push bridge token in Settings to start syncing.`;
-    if (openSettingsIfMissing) {
-      $('settingsPanel').hidden = false;
-      $('syncPanel').hidden = true;
-      $('toggleSettings').textContent = 'Back';
-    }
+    status.textContent =
+      activePlatform === 'dcard'
+        ? 'Connect your Dcard Space in Notes to enable syncing.'
+        : `Add a ${LABELS[activePlatform]} bridge token in Manual setup to sync this tab.`;
   } else {
     syncBtn.disabled = false;
     autoWrap.hidden = false;
@@ -105,7 +135,7 @@ function refreshTabUI(tokens, autoCapture, stats, dcardConfig, openSettingsIfMis
     if (activeTabId !== null) {
       chrome.tabs.sendMessage(activeTabId, { type: 'NOTES_SCAN_PREVIEW' }, (res) => {
         if (chrome.runtime.lastError || !res) {
-          status.textContent = `Ready on ${LABELS[activePlatform]}. Reload the tab if this is your first sync after installing.`;
+          status.textContent = `Ready on ${LABELS[activePlatform]}. Reload the tab once if this is your first sync.`;
           return;
         }
         status.textContent = `Found ${res.count} visible ${res.count === 1 ? 'post' : 'posts'} on ${LABELS[activePlatform]}.`;
@@ -115,31 +145,15 @@ function refreshTabUI(tokens, autoCapture, stats, dcardConfig, openSettingsIfMis
   renderStats(stats);
 }
 
-async function persistDcardBgConfig() {
-  const prev = (await chrome.storage.local.get(['dcardConfig'])).dcardConfig || {};
-  const boards = parseBoardInput($('dcardBoardsInput').value);
-  const postsPerBoard = Number($('dcardLimitSelect').value) || 20;
-  const autoSyncMinutes = Number($('dcardAutoSelect').value) || 0;
-  const nextConfig = {
-    ...prev,
-    boards: boards.length ? boards : DEFAULT_DCARD_BOARDS,
-    postsPerBoard,
-    sort: 'popular',
-    autoSyncMinutes,
-  };
-  await chrome.storage.local.set({ dcardConfig: nextConfig });
-  chrome.runtime.sendMessage({ type: 'NOTES_DCARD_UPDATE_ALARM', autoSyncMinutes }, () => void chrome.runtime.lastError);
-  return nextConfig;
-}
-
 async function init() {
   const data = await chrome.storage.local.get(['pushUrl', 'tokens', 'autoCapture', 'stats', 'dcardConfig']);
+  const pushUrl = data.pushUrl || DEFAULT_PUSH_URL;
   const tokens = data.tokens || {};
   const autoCapture = data.autoCapture || {};
   const stats = data.stats || {};
   const dcardConfig = data.dcardConfig || {};
 
-  $('pushUrl').value = data.pushUrl || DEFAULT_PUSH_URL;
+  $('pushUrl').value = pushUrl;
   for (const p of PLATFORMS) {
     $(`tok-${p}`).value = tokens[p] || '';
   }
@@ -148,17 +162,27 @@ async function init() {
   activeTabId = tab?.id ?? null;
   activePlatform = detectPlatform(tab?.url);
 
-  refreshTabUI(tokens, autoCapture, stats, dcardConfig, true);
+  refreshTabUI(pushUrl, tokens, autoCapture, stats, dcardConfig);
 
   $('toggleSettings').addEventListener('click', async () => {
     const opening = $('settingsPanel').hidden;
     $('settingsPanel').hidden = !opening;
     $('syncPanel').hidden = opening;
-    $('toggleSettings').textContent = opening ? 'Back' : 'Settings';
+    $('toggleSettings').textContent = opening ? 'Back' : 'Manual setup';
     if (!opening) {
-      const latest = await chrome.storage.local.get(['tokens', 'autoCapture', 'stats', 'dcardConfig']);
-      refreshTabUI(latest.tokens || {}, latest.autoCapture || {}, latest.stats || {}, latest.dcardConfig || {}, false);
+      const latest = await chrome.storage.local.get(['pushUrl', 'tokens', 'autoCapture', 'stats', 'dcardConfig']);
+      refreshTabUI(
+        latest.pushUrl || DEFAULT_PUSH_URL,
+        latest.tokens || {},
+        latest.autoCapture || {},
+        latest.stats || {},
+        latest.dcardConfig || {},
+      );
     }
+  });
+
+  $('openNotesBtn').addEventListener('click', () => {
+    void chrome.tabs.create({ url: currentNotesSettingsUrl });
   });
 
   $('autoCheck').addEventListener('change', async () => {
@@ -169,50 +193,29 @@ async function init() {
     showStatus($('resultMsg'), $('autoCheck').checked ? 'Auto-capture enabled for this site.' : 'Auto-capture paused.');
   });
 
-  for (const id of ['dcardBoardsInput', 'dcardLimitSelect', 'dcardAutoSelect']) {
-    $(id).addEventListener('change', () => {
-      void persistDcardBgConfig().then((cfg) => {
-        const mins = cfg.autoSyncMinutes;
-        showStatus(
-          $('dcardBgMsg'),
-          mins > 0
-            ? `Saved (${cfg.boards.length} boards · auto-sync every ${mins >= 60 ? `${mins / 60}h` : `${mins}m`}).`
-            : `Saved (${cfg.boards.length} boards).`,
-        );
-      });
-    });
-  }
-
-  $('syncDcardBgBtn').addEventListener('click', async () => {
+  $('syncDcardBgBtn').addEventListener('click', () => {
     const btn = $('syncDcardBgBtn');
-    const cfg = await persistDcardBgConfig();
     btn.disabled = true;
-    btn.textContent = 'Syncing boards in background…';
+    btn.textContent = 'Syncing Dcard…';
     showStatus($('dcardBgMsg'), '');
-    chrome.runtime.sendMessage(
-      {
-        type: 'NOTES_DCARD_SYNC_BOARDS',
-        boards: cfg.boards,
-        postsPerBoard: cfg.postsPerBoard,
-      },
-      async (res) => {
-        btn.disabled = false;
-        btn.textContent = 'Sync Dcard boards now';
-        const latest = await chrome.storage.local.get(['stats']);
-        renderStats(latest.stats || {});
-        if (chrome.runtime.lastError || !res) {
-          showStatus($('dcardBgMsg'), chrome.runtime.lastError?.message || 'Background sync failed.', true);
-          return;
-        }
-        if (!res.ok) {
-          showStatus($('dcardBgMsg'), res.error || 'Background sync failed.', true);
-          return;
-        }
-        const parts = [`${res.boardsSynced || 0} ${res.boardsSynced === 1 ? 'board' : 'boards'}`, `${res.imported || 0} new`];
-        if (res.updated > 0) parts.push(`${res.updated} updated`);
-        showStatus($('dcardBgMsg'), `Synced ${parts.join(' · ')}.`);
-      },
-    );
+    chrome.runtime.sendMessage({ type: 'NOTES_DCARD_SYNC_BOARDS' }, async (res) => {
+      btn.disabled = false;
+      btn.textContent = 'Sync Dcard now';
+      const latest = await chrome.storage.local.get(['stats']);
+      renderStats(latest.stats || {});
+      if (chrome.runtime.lastError || !res) {
+        showStatus($('dcardBgMsg'), chrome.runtime.lastError?.message || 'Background sync failed.', true);
+        return;
+      }
+      if (!res.ok) {
+        showStatus($('dcardBgMsg'), res.error || 'Background sync failed.', true);
+        return;
+      }
+      const count = res.boardsSynced || 0;
+      const parts = [`${count} ${count === 1 ? 'board' : 'boards'}`, `${res.imported || 0} new`];
+      if (res.updated > 0) parts.push(`${res.updated} updated`);
+      showStatus($('dcardBgMsg'), `Synced ${parts.join(' · ')}.`);
+    });
   });
 
   $('syncBtn').addEventListener('click', () => {
@@ -247,10 +250,10 @@ async function init() {
 
   $('settingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pushUrl = $('pushUrl').value.trim();
+    const nextPushUrl = $('pushUrl').value.trim();
     let originPattern = '';
     try {
-      const u = new URL(pushUrl);
+      const u = new URL(nextPushUrl);
       if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error();
       originPattern = `${u.origin}/*`;
     } catch {
@@ -264,16 +267,14 @@ async function init() {
       if (val) nextTokens[p] = val;
     }
 
-    // Persist settings BEFORE requesting optional host permissions, because Chrome's permission prompt can blur
-    // and close the extension popup before an `await permissions.request(...)` resolves.
     const existing = await chrome.storage.local.get(['tokens', 'pushUrl', 'dcardConfig']);
     const dcardChanged =
-      (existing.tokens?.dcard || '') !== (nextTokens.dcard || '') || (existing.pushUrl || '') !== pushUrl;
+      (existing.tokens?.dcard || '') !== (nextTokens.dcard || '') || (existing.pushUrl || '') !== nextPushUrl;
     const nextDcardConfig = dcardChanged
-      ? { ...(existing.dcardConfig || {}), vaultId: null, pushUrl: null }
+      ? { ...(existing.dcardConfig || {}), vaultId: null, spaceName: null, pushUrl: null }
       : existing.dcardConfig;
     const savePromise = chrome.storage.local.set({
-      pushUrl,
+      pushUrl: nextPushUrl,
       tokens: nextTokens,
       ...(nextDcardConfig ? { dcardConfig: nextDcardConfig } : {}),
     });
@@ -295,7 +296,7 @@ async function init() {
 
     await savePromise;
     const latest = await chrome.storage.local.get(['autoCapture', 'stats', 'dcardConfig']);
-    refreshTabUI(nextTokens, latest.autoCapture || {}, latest.stats || {}, latest.dcardConfig || {}, false);
+    refreshTabUI(nextPushUrl, nextTokens, latest.autoCapture || {}, latest.stats || {}, latest.dcardConfig || {});
     if (permWarning) {
       showStatus($('saveMsg'), permWarning.trim(), true);
     } else {

@@ -29,7 +29,7 @@ export function focusedVaultForRoute(
   search: string,
   vaultOfCard: (cardId: string) => string | null,
 ): string | null {
-  const vaultMatch = pathname.match(/^\/vault\/([^/]+)$/);
+  const vaultMatch = pathname.match(/^\/vault\/([^/]+)(?:\/[^/]+)?$/);
   if (vaultMatch) return safeDecode(vaultMatch[1]);
 
   const cardMatch = pathname.match(/^\/(?:card|journal)\/([^/]+)(?:\/history)?$/);

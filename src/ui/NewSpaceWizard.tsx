@@ -96,7 +96,7 @@ export function NewSpaceWizard() {
   const [extBusy, setExtBusy] = useState<'connect' | 'sync' | null>(null);
 
   useEffect(() => {
-    if (!createdBridge || createdBridge.presetId !== 'dcard') return;
+    if (presetId !== 'dcard' && (!createdBridge || createdBridge.presetId !== 'dcard')) return;
     let cancelled = false;
     setExtConnected(false);
     setExtBusy(null);
@@ -106,7 +106,7 @@ export function NewSpaceWizard() {
     return () => {
       cancelled = true;
     };
-  }, [createdBridge]);
+  }, [presetId, createdBridge]);
 
   const preset = getFeedSourcePreset(presetId);
   const directSources = FEED_SOURCE_CATALOG.filter((s) => s.group === 'direct');
@@ -283,13 +283,49 @@ export function NewSpaceWizard() {
       if (!mountedRef.current) return;
 
       if (built.feed.kind === 'push' && bridgeToken && bridgePushUrl) {
+        const targetBoards =
+          presetId === 'dcard'
+            ? resolvedDcardBoards.length
+              ? resolvedDcardBoards
+              : ['trending', 'tech_job', 'stock']
+            : [];
+        // When the Chrome extension is installed, auto-pair Dcard silently — zero copy-paste token screen!
+        if (presetId === 'dcard') {
+          const ext = extStatus?.installed ? extStatus : await pingDcardExtension();
+          if (ext?.installed) {
+            const replacedOther = !!ext.dcardVaultId && ext.dcardVaultId !== created.id;
+            const prevLabel = ext.dcardSpaceName || 'your previous Dcard space';
+            const paired = await configureDcardExtension({
+              pushUrl: bridgePushUrl,
+              token: bridgeToken,
+              vaultId: created.id,
+              spaceName: created.name,
+              boards: targetBoards,
+              postsPerBoard: 20,
+              autoSyncMinutes: 0,
+            });
+            if (!mountedRef.current) return;
+            if (paired.ok) {
+              void syncDcardBoardsViaExtension({ vaultId: created.id, boards: targetBoards, postsPerBoard: 20 }).then((r) => {
+                if (r.ok) void engine.sync().catch(() => undefined);
+              });
+              toast(
+                replacedOther
+                  ? `Created “${created.name}” · switched Chrome extension from ${prevLabel}`
+                  : `Created “${created.name}” · Chrome extension connected automatically`,
+              );
+              void navigate(journalPath({ vaultId: created.id }), { replace: true });
+              return;
+            }
+          }
+        }
         setCreatedBridge({
           vaultId: created.id,
           spaceName: created.name,
           presetId,
           token: bridgeToken,
           pushUrl: bridgePushUrl,
-          ...(presetId === 'dcard' ? { dcardForums: resolveDcardForumSelection(dcardForums, dcardForum) } : {}),
+          ...(presetId === 'dcard' ? { dcardForums: targetBoards } : {}),
         });
         toast(`Created “${created.name}” — copy your bridge token`);
         return;
@@ -358,7 +394,10 @@ export function NewSpaceWizard() {
                   pushUrl: createdBridge.pushUrl,
                   token: createdBridge.token,
                   vaultId: createdBridge.vaultId,
+                  spaceName: createdBridge.spaceName,
                   boards: targetBoards,
+                  postsPerBoard: 20,
+                  autoSyncMinutes: 0,
                 });
                 if (!mountedRef.current) return;
                 if (res.ok) {
@@ -375,7 +414,7 @@ export function NewSpaceWizard() {
               if (extBusy) return;
               setExtBusy('sync');
               try {
-                const res = await syncDcardBoardsViaExtension({ boards: targetBoards });
+                const res = await syncDcardBoardsViaExtension({ vaultId: createdBridge.vaultId, boards: targetBoards });
                 if (!mountedRef.current) return;
                 if (res.ok) {
                   await engine.sync().catch(() => undefined);
@@ -772,10 +811,14 @@ export function NewSpaceWizard() {
           <button type="submit" className="btn btn--primary" disabled={submitting}>
             {submitting
               ? preset.mode === 'push' || (preset.mode === 'dcard' && !dcardRsshubUrl.trim())
-                ? 'Creating space & token…'
+                ? extStatus?.installed && preset.mode === 'dcard'
+                  ? 'Creating & connecting…'
+                  : 'Creating space & token…'
                 : 'Creating & syncing…'
               : preset.mode === 'push' || (preset.mode === 'dcard' && !dcardRsshubUrl.trim())
-                ? 'Create space & get token'
+                ? extStatus?.installed && preset.mode === 'dcard'
+                  ? 'Create space & connect extension'
+                  : 'Create space & get token'
                 : 'Create space & sync'}
           </button>
           {error && (

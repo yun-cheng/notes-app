@@ -2,20 +2,22 @@
  * Typed window.postMessage client for talking to the installed Notes Social Feed Bridge
  * Chrome extension (`extension/notes-bridge.js`) from the Notes web app.
  *
- * Gracefully degrades to `null` / `{ ok: false }` when the extension is not installed
- * (e.g. mobile browsers or users who haven't loaded the extension).
+ * All Dcard configuration (boards, posts/board, auto-sync schedule, vault binding) lives in the Notes app
+ * and is pushed down to the extension automatically — no manual copy-paste or board typing in the extension.
  */
 
 const CHANNEL = 'notes-feed-bridge';
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 200;
+export const DCARD_PARSER_VERSION = 3;
 
 export interface DcardExtensionStatus {
   installed: true;
   version: string;
   hasDcardToken: boolean;
-  /** Non-secret vault ID bound via 1-click pairing (null when token was pasted manually in popup). */
+  /** Non-secret vault ID bound via 1-click/auto pairing (null when token was pasted manually in popup). */
   dcardVaultId: string | null;
+  dcardSpaceName: string | null;
   dcardBoards: string[];
   postsPerBoard: number;
   autoSyncMinutes: number;
@@ -50,11 +52,25 @@ export interface DcardPostSyncResult {
   error?: string;
 }
 
+export interface DcardPostsBatchSyncResult {
+  ok: boolean;
+  refreshed?: number;
+  imported?: number;
+  updated?: number;
+  skipped?: number;
+  missingToken?: boolean;
+  needsVerification?: boolean;
+  error?: string;
+}
+
 export interface DcardConfigureResult {
   ok: boolean;
   configured?: boolean;
   dcardVaultId?: string | null;
+  dcardSpaceName?: string | null;
   dcardBoards?: string[];
+  postsPerBoard?: number;
+  autoSyncMinutes?: number;
   error?: string;
 }
 
@@ -62,7 +78,7 @@ export interface DcardConfigureResult {
 export function isDcardExtensionLinkedToVault(
   status: DcardExtensionStatus | null,
   vaultId: string | undefined,
-): status is DcardExtensionStatus {
+): boolean {
   if (!status?.installed || !status.hasDcardToken || !vaultId) return false;
   return !status.dcardVaultId || status.dcardVaultId === vaultId;
 }
@@ -115,9 +131,10 @@ export async function pingDcardExtension(timeoutMs = 350): Promise<DcardExtensio
   if (!res || res.ok !== true || res.installed !== true) return null;
   return {
     installed: true,
-    version: typeof res.version === 'string' ? res.version : '0.2.0',
+    version: typeof res.version === 'string' ? res.version : '0.3.0',
     hasDcardToken: res.hasDcardToken === true,
     dcardVaultId: typeof res.dcardVaultId === 'string' && res.dcardVaultId.trim() ? res.dcardVaultId.trim() : null,
+    dcardSpaceName: typeof res.dcardSpaceName === 'string' && res.dcardSpaceName.trim() ? res.dcardSpaceName.trim() : null,
     dcardBoards: Array.isArray(res.dcardBoards) ? res.dcardBoards.filter((b): b is string => typeof b === 'string') : [],
     postsPerBoard: typeof res.postsPerBoard === 'number' ? res.postsPerBoard : 20,
     autoSyncMinutes: typeof res.autoSyncMinutes === 'number' ? res.autoSyncMinutes : 0,
@@ -125,12 +142,15 @@ export async function pingDcardExtension(timeoutMs = 350): Promise<DcardExtensio
   };
 }
 
-/** One-click pairing: sends the newly created Dcard bridge token, Push URL, vault ID, and board list to the extension. */
+/** Auto/1-click pairing: sends the Dcard bridge token, Push URL, space metadata, and sync settings straight to the extension. */
 export async function configureDcardExtension(opts: {
   pushUrl: string;
   token: string;
   vaultId?: string;
+  spaceName?: string;
   boards?: readonly string[];
+  postsPerBoard?: number;
+  autoSyncMinutes?: number;
 }): Promise<DcardConfigureResult> {
   const res = await sendBridgeRequest<DcardConfigureResult>(
     'CONFIGURE_DCARD',
@@ -138,7 +158,33 @@ export async function configureDcardExtension(opts: {
       pushUrl: opts.pushUrl,
       token: opts.token,
       ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
+      ...(opts.spaceName ? { spaceName: opts.spaceName } : {}),
       ...(opts.boards?.length ? { boards: [...opts.boards] } : {}),
+      ...(typeof opts.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
+      ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
+    },
+    3_000,
+  );
+  if (!res) return { ok: false, error: 'Chrome extension did not respond.' };
+  return res;
+}
+
+/** Pushes app-managed Dcard board/schedule settings to an already-paired extension without rotating the token. */
+export async function syncDcardConfigToExtension(opts: {
+  vaultId: string;
+  spaceName?: string;
+  boards?: readonly string[];
+  postsPerBoard?: number;
+  autoSyncMinutes?: number;
+}): Promise<DcardConfigureResult> {
+  const res = await sendBridgeRequest<DcardConfigureResult>(
+    'SYNC_DCARD_CONFIG',
+    {
+      vaultId: opts.vaultId,
+      ...(opts.spaceName ? { spaceName: opts.spaceName } : {}),
+      ...(opts.boards?.length ? { boards: [...opts.boards] } : {}),
+      ...(typeof opts.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
+      ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
     },
     3_000,
   );
@@ -148,6 +194,7 @@ export async function configureDcardExtension(opts: {
 
 /** Triggers background syncing of configured Dcard boards via the Chrome extension. */
 export async function syncDcardBoardsViaExtension(opts?: {
+  vaultId?: string;
   boards?: readonly string[];
   postsPerBoard?: number;
   sort?: 'popular' | 'latest';
@@ -155,6 +202,7 @@ export async function syncDcardBoardsViaExtension(opts?: {
   const res = await sendBridgeRequest<DcardBoardSyncResult>(
     'SYNC_DCARD_BOARDS',
     {
+      ...(opts?.vaultId ? { vaultId: opts.vaultId } : {}),
       ...(opts?.boards?.length ? { boards: [...opts.boards] } : {}),
       ...(typeof opts?.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
       ...(opts?.sort ? { sort: opts.sort } : {}),
@@ -167,6 +215,7 @@ export async function syncDcardBoardsViaExtension(opts?: {
 
 /** Fetches a single clicked Dcard post (full article, real author, likes/comments/saved, B1/B2 replies) in the background. */
 export async function syncDcardPostViaExtension(opts: {
+  vaultId?: string;
   url?: string;
   postId?: string;
   forum?: string;
@@ -174,6 +223,7 @@ export async function syncDcardPostViaExtension(opts: {
   const res = await sendBridgeRequest<DcardPostSyncResult>(
     'SYNC_DCARD_POST',
     {
+      ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
       ...(opts.url ? { url: opts.url } : {}),
       ...(opts.postId ? { postId: opts.postId } : {}),
       ...(opts.forum ? { forum: opts.forum } : {}),
@@ -181,6 +231,23 @@ export async function syncDcardPostViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing this Dcard post.' };
+  return res;
+}
+
+/** Batch-refreshes up to 15 existing Dcard posts (e.g. upgrading older `匿名` cards or missing saved counts). */
+export async function syncDcardPostsBatchViaExtension(
+  posts: readonly { url?: string; postId?: string; forum?: string }[],
+  opts?: { vaultId?: string },
+): Promise<DcardPostsBatchSyncResult> {
+  const res = await sendBridgeRequest<DcardPostsBatchSyncResult>(
+    'SYNC_DCARD_POSTS_BATCH',
+    {
+      posts: posts.slice(0, 15),
+      ...(opts?.vaultId ? { vaultId: opts.vaultId } : {}),
+    },
+    90_000,
+  );
+  if (!res) return { ok: false, error: 'Chrome extension timed out while refreshing existing Dcard posts.' };
   return res;
 }
 
@@ -196,4 +263,25 @@ export function markDcardPostAutoSynced(key: string, now = Date.now()): void {
     if (oldest !== undefined) postAutoSyncTimestamps.delete(oldest);
   }
   postAutoSyncTimestamps.set(key, now);
+}
+
+const upgradeKey = (vaultId: string) => `notes:dcard-parser-v${DCARD_PARSER_VERSION}:${vaultId}`;
+
+/** True when this vault has not yet run an automatic background upgrade pass for `DCARD_PARSER_VERSION`. */
+export function needsDcardParserAutoUpgrade(vaultId: string): boolean {
+  if (typeof localStorage === 'undefined' || !vaultId) return false;
+  try {
+    return localStorage.getItem(upgradeKey(vaultId)) !== '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markDcardParserAutoUpgraded(vaultId: string): void {
+  if (typeof localStorage === 'undefined' || !vaultId) return;
+  try {
+    localStorage.setItem(upgradeKey(vaultId), '1');
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
 }

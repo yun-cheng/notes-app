@@ -10,7 +10,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -1349,6 +1349,12 @@ export const deleteSpaceFeed = (vaultId: string, feedId: string) =>
 export const syncSpaceFeedNow = (vaultId: string, feedId: string) =>
   jsonApiRequest<SyncSpaceFeedResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/${encodeURIComponent(feedId)}/sync`, {
     method: 'POST',
+  });
+
+export const clearSpaceFeeds = (vaultId: string, opts: { keepPinned?: boolean } = {}) =>
+  jsonApiRequest<ClearSpaceFeedsResponse>(`/vaults/${encodeURIComponent(vaultId)}/feeds/clear`, {
+    method: 'POST',
+    body: JSON.stringify({ keepPinned: opts.keepPinned ?? true }),
   });
 
 export const fetchFeedDigestState = (opts: { vaultId?: string; limit?: number } = {}) => {

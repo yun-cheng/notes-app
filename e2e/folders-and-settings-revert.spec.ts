@@ -52,8 +52,8 @@ test('compound: custom sidebar Folder filtering + Settings History audit log & C
     // Switch back to All tab before continuing.
     await page.getByRole('tab', { name: 'All' }).click();
 
-    // 4. Rename the space via Space settings and verify the rename syncs to the server.
-    await page.goto(`/vault/${encodeURIComponent(vaultId!)}`);
+    // 4. Rename the space via Space settings → General and verify the rename syncs to the server.
+    await page.goto(`/vault/${encodeURIComponent(vaultId!)}/general`);
     await page.getByRole('button', { name: 'Rename' }).click();
     const nameInput = page.getByLabel('Space name');
     await nameInput.fill(renamedName);

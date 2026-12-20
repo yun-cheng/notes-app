@@ -1761,7 +1761,7 @@ export default function FeedNewsroom({
                     </button>
                   )}
                   {cards.length === 0 && !filtered && readHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
-                    <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
+                    <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}/feeds`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>
                   )}
@@ -2088,7 +2088,7 @@ export default function FeedNewsroom({
                     </button>
                   )}
                   {cards.length === 0 && !filtered && readHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
-                    <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
+                    <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}/feeds`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>
                   )}

@@ -7041,6 +7041,12 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   gap: 8px;
   margin-bottom: 6px;
 }
+.dcard-ext-bar .btn,
+.feed-cfg__row .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .note-sheet__feed .bubble__feed-link {
   display: none;
 }

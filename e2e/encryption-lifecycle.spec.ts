@@ -110,6 +110,7 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
     // 5. Open space settings while unlocked, stop encrypting (providing a PIN to keep locking it), and verify the server record is rewritten as plaintext.
     await page.getByRole('button', { name: `More in ${vaultName}` }).click();
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await page.getByRole('link', { name: /Privacy & AI/ }).click();
     await page.getByRole('button', { name: 'Stop encrypting…' }).click();
     await page.getByLabel('PIN to keep locking this space').fill(pin);
     await page.getByRole('button', { name: 'Stop encrypting', exact: true }).click();
@@ -140,7 +141,9 @@ test('compound: encrypted space lifecycle (create, recovery key, E2EE wire check
       )
       .toBe(true);
 
-    // 6. Delete the temporary space cleanly through the Danger Zone UI.
+    // 6. Delete the temporary space cleanly through the Danger Zone UI in General settings (via SPA navigation so the PIN-locked space stays unlocked).
+    await page.getByRole('button', { name: 'Back' }).click();
+    await page.getByRole('link', { name: /General/ }).click();
     await page.getByRole('button', { name: `Delete ${vaultName}…` }).click();
     const deleteDialog = page.getByRole('alertdialog');
     await expect(deleteDialog).toBeVisible();

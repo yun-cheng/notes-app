@@ -9,7 +9,7 @@
 const CHANNEL = 'notes-feed-bridge';
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 200;
-export const DCARD_PARSER_VERSION = 4;
+export const DCARD_PARSER_VERSION = 5;
 
 export interface DcardExtensionStatus {
   installed: true;
@@ -59,6 +59,36 @@ export interface DcardPostsBatchSyncResult {
   updated?: number;
   skipped?: number;
   missingToken?: boolean;
+  needsVerification?: boolean;
+  error?: string;
+}
+
+export interface DcardTopicPostPreview {
+  externalId: string;
+  postId: string;
+  title: string;
+  text?: string;
+  url: string;
+  author?: string;
+  publishedAt?: number;
+  images?: string[];
+  dcardForum?: string;
+  dcardForumName?: string;
+  dcardLikeCount?: number;
+  dcardCommentCount?: number;
+  dcardCollectionCount?: number;
+  dcardImpressions?: number;
+  dcardImpressionLabel?: string;
+  dcardAuthorGender?: 'M' | 'F' | 'D';
+  dcardAuthorAvatar?: string;
+  dcardTopics?: string[];
+}
+
+export interface DcardTopicFetchResult {
+  ok: boolean;
+  topic?: string;
+  source?: string;
+  items?: DcardTopicPostPreview[];
   needsVerification?: boolean;
   error?: string;
 }
@@ -231,6 +261,25 @@ export async function syncDcardPostViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing this Dcard post.' };
+  return res;
+}
+
+/** Fetches Dcard posts tagged with `#topic` via the Chrome extension for in-app topic browsing (without auto-importing). */
+export async function fetchDcardTopicViaExtension(opts: {
+  topic: string;
+  limit?: number;
+}): Promise<DcardTopicFetchResult> {
+  const cleanTopic = opts.topic.replace(/^[#＃]+/, '').trim().slice(0, 40);
+  if (!cleanTopic) return { ok: false, error: 'Missing topic name.' };
+  const res = await sendBridgeRequest<DcardTopicFetchResult>(
+    'FETCH_DCARD_TOPIC',
+    {
+      topic: cleanTopic,
+      limit: Math.max(5, Math.min(30, opts.limit ?? 20)),
+    },
+    35_000,
+  );
+  if (!res) return { ok: false, error: 'Chrome extension timed out while loading Dcard topic posts.' };
   return res;
 }
 

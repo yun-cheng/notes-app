@@ -10,9 +10,12 @@ import {
   MAX_DCARD_SUBCOMMENTS_TOTAL,
   normalizeDcardForumAlias,
   normalizeDcardGender,
+  parseDcardImpressions,
   parseDcardPostUrl,
   parseDcardRssHubForum,
+  sanitizeDcardAvatarUrl,
   sanitizeDcardComments,
+  sanitizeDcardImpressionLabel,
   sanitizeDcardQuotedPosts,
   sanitizeDcardTopics,
 } from '../src/domain/dcardParser';
@@ -409,7 +412,10 @@ function buildFeedCardPayload(
     ...(typeof item.dcardLikeCount === 'number' ? { dcardLikeCount: item.dcardLikeCount } : {}),
     ...(typeof item.dcardCommentCount === 'number' ? { dcardCommentCount: item.dcardCommentCount } : {}),
     ...(typeof item.dcardCollectionCount === 'number' ? { dcardCollectionCount: item.dcardCollectionCount } : {}),
+    ...(typeof item.dcardImpressions === 'number' ? { dcardImpressions: item.dcardImpressions } : {}),
+    ...(item.dcardImpressionLabel ? { dcardImpressionLabel: item.dcardImpressionLabel } : {}),
     ...(item.dcardAuthorGender ? { dcardAuthorGender: item.dcardAuthorGender } : {}),
+    ...(item.dcardAuthorAvatar ? { dcardAuthorAvatar: item.dcardAuthorAvatar } : {}),
     ...(item.dcardTopics?.length ? { dcardTopics: item.dcardTopics } : {}),
     ...(item.dcardQuotedPosts?.length ? { dcardQuotedPosts: item.dcardQuotedPosts } : {}),
     ...(item.dcardComments?.length ? { dcardComments: item.dcardComments } : {}),
@@ -928,7 +934,10 @@ interface DcardMetricUpdate {
   dcardLikeCount?: number;
   dcardCommentCount?: number;
   dcardCollectionCount?: number;
+  dcardImpressions?: number;
+  dcardImpressionLabel?: string;
   dcardAuthorGender?: DcardGender;
+  dcardAuthorAvatar?: string;
   dcardTopics?: string[];
   dcardQuotedPosts?: DcardQuotedPost[];
   dcardComments?: DcardComment[];
@@ -961,6 +970,7 @@ function mergeDcardSubComments(
             ? existing.author
             : s.author,
         gender: s.gender ?? existing.gender,
+        avatar: s.avatar ?? existing.avatar,
         authorKey: s.authorKey ?? existing.authorKey,
         createdAt: s.createdAt ?? existing.createdAt,
         likeCount: Math.max(existing.likeCount ?? 0, s.likeCount ?? 0) || undefined,
@@ -1001,6 +1011,7 @@ function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly Dcar
             ? existing.author
             : c.author,
         gender: c.gender ?? existing.gender,
+        avatar: c.avatar ?? existing.avatar,
         authorKey: c.authorKey ?? existing.authorKey,
         isPinned: existing.isPinned || c.isPinned ? true : undefined,
         isPopular: existing.isPopular || c.isPopular ? true : undefined,
@@ -1211,8 +1222,35 @@ async function refreshExistingDcardCardMetrics(
         changed = true;
       }
     }
+    if (typeof upd.dcardImpressions === 'number' && feedObj.dcardImpressions !== upd.dcardImpressions) {
+      const prev = typeof feedObj.dcardImpressions === 'number' ? feedObj.dcardImpressions : -1;
+      if (upd.dcardImpressions > prev) {
+        nextFeed.dcardImpressions = upd.dcardImpressions;
+        // Clear any older, lower impression label so display never contradicts the fresher numeric count.
+        const existingLabelCount = parseDcardImpressions(nextFeed.dcardImpressionLabel) ?? 0;
+        if (nextFeed.dcardImpressionLabel && !upd.dcardImpressionLabel && upd.dcardImpressions > existingLabelCount) {
+          delete nextFeed.dcardImpressionLabel;
+        }
+        changed = true;
+      }
+    }
+    if (upd.dcardImpressionLabel && feedObj.dcardImpressionLabel !== upd.dcardImpressionLabel) {
+      const prevParsed = Math.max(
+        parseDcardImpressions(feedObj.dcardImpressionLabel) ?? 0,
+        typeof nextFeed.dcardImpressions === 'number' ? nextFeed.dcardImpressions : 0,
+      );
+      const nextParsed = parseDcardImpressions(upd.dcardImpressionLabel) ?? 0;
+      if (!feedObj.dcardImpressionLabel || nextParsed >= prevParsed) {
+        nextFeed.dcardImpressionLabel = upd.dcardImpressionLabel;
+        changed = true;
+      }
+    }
     if (upd.dcardAuthorGender && !feedObj.dcardAuthorGender) {
       nextFeed.dcardAuthorGender = upd.dcardAuthorGender;
+      changed = true;
+    }
+    if (upd.dcardAuthorAvatar && feedObj.dcardAuthorAvatar !== upd.dcardAuthorAvatar) {
+      nextFeed.dcardAuthorAvatar = upd.dcardAuthorAvatar;
       changed = true;
     }
     if (upd.dcardTopics && upd.dcardTopics.length > 0) {
@@ -2174,7 +2212,10 @@ function normalizePushedItem(
     typeof o.dcardCollectionCount === 'number' && Number.isFinite(o.dcardCollectionCount) && o.dcardCollectionCount >= 0
       ? Math.min(1_000_000, Math.round(o.dcardCollectionCount))
       : undefined;
+  const dcardImpressionLabel = sanitizeDcardImpressionLabel(o.dcardImpressionLabel);
+  const dcardImpressions = parseDcardImpressions(o.dcardImpressions) ?? parseDcardImpressions(dcardImpressionLabel);
   const dcardAuthorGender = normalizeDcardGender(o.dcardAuthorGender);
+  const dcardAuthorAvatar = sanitizeDcardAvatarUrl(o.dcardAuthorAvatar);
   const dcardTopics = sanitizeDcardTopics(o.dcardTopics);
   const dcardQuotedPosts = sanitizeDcardQuotedPosts(o.dcardQuotedPosts);
   const dcardComments = sanitizeDcardComments(o.dcardComments);
@@ -2301,7 +2342,10 @@ function normalizePushedItem(
       ...(dcardLikeCount !== undefined ? { dcardLikeCount } : {}),
       ...(dcardCommentCount !== undefined ? { dcardCommentCount } : {}),
       ...(dcardCollectionCount !== undefined ? { dcardCollectionCount } : {}),
+      ...(dcardImpressions !== undefined ? { dcardImpressions } : {}),
+      ...(dcardImpressionLabel ? { dcardImpressionLabel } : {}),
       ...(dcardAuthorGender ? { dcardAuthorGender } : {}),
+      ...(dcardAuthorAvatar ? { dcardAuthorAvatar } : {}),
       ...(dcardTopics.length ? { dcardTopics } : {}),
       ...(dcardQuotedPosts.length ? { dcardQuotedPosts } : {}),
       ...(dcardComments.length ? { dcardComments } : {}),
@@ -2428,7 +2472,10 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
           (n.item.dcardLikeCount !== undefined ||
             n.item.dcardCommentCount !== undefined ||
             n.item.dcardCollectionCount !== undefined ||
+            n.item.dcardImpressions !== undefined ||
+            !!n.item.dcardImpressionLabel ||
             !!n.item.dcardAuthorGender ||
+            !!n.item.dcardAuthorAvatar ||
             (n.item.dcardTopics && n.item.dcardTopics.length > 0) ||
             (n.item.dcardQuotedPosts && n.item.dcardQuotedPosts.length > 0) ||
             (n.item.dcardComments && n.item.dcardComments.length > 0) ||
@@ -2448,7 +2495,10 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
         dcardLikeCount: n.item.dcardLikeCount,
         dcardCommentCount: n.item.dcardCommentCount,
         dcardCollectionCount: n.item.dcardCollectionCount,
+        dcardImpressions: n.item.dcardImpressions,
+        dcardImpressionLabel: n.item.dcardImpressionLabel,
         dcardAuthorGender: n.item.dcardAuthorGender,
+        dcardAuthorAvatar: n.item.dcardAuthorAvatar,
         dcardTopics: n.item.dcardTopics,
         dcardQuotedPosts: n.item.dcardQuotedPosts,
         dcardComments: n.item.dcardComments,

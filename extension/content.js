@@ -9,6 +9,7 @@
 
   const sentIds = new Set();
   const sentDcardMeta = new Map();
+  const personaAvatarCache = new Map();
   const MAX_SENT_CACHE = 1000;
   const BASE_FLUSH_MS = 2500;
   const MAX_BACKOFF_MS = 60_000;
@@ -44,7 +45,9 @@
       maxLikes: 0,
       maxCommCount: 0,
       maxCollections: 0,
+      maxImpressions: 0,
       hasRealAuthor: false,
+      hasAvatar: false,
       hasTopics: false,
       hasQuoted: false,
       seenFloors: new Set(),
@@ -55,12 +58,15 @@
     const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
     const collections = typeof it.dcardCollectionCount === 'number' ? it.dcardCollectionCount : 0;
+    const impressions = typeof it.dcardImpressions === 'number' ? it.dcardImpressions : 0;
     prev.maxTextLen = Math.max(prev.maxTextLen, textLen);
     prev.maxImgLen = Math.max(prev.maxImgLen, imgLen);
     prev.maxLikes = Math.max(prev.maxLikes, likes);
     prev.maxCommCount = Math.max(prev.maxCommCount, commCount);
     prev.maxCollections = Math.max(prev.maxCollections, collections);
+    prev.maxImpressions = Math.max(prev.maxImpressions, impressions);
     if (!isGenericAnon(it.author)) prev.hasRealAuthor = true;
+    if (typeof it.dcardAuthorAvatar === 'string' && it.dcardAuthorAvatar.startsWith('https://')) prev.hasAvatar = true;
     if (Array.isArray(it.dcardTopics) && it.dcardTopics.length > 0) prev.hasTopics = true;
     if (Array.isArray(it.dcardQuotedPosts) && it.dcardQuotedPosts.length > 0) prev.hasQuoted = true;
     if (Array.isArray(it.dcardComments)) {
@@ -87,7 +93,9 @@
     const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
     const collections = typeof it.dcardCollectionCount === 'number' ? it.dcardCollectionCount : 0;
+    const impressions = typeof it.dcardImpressions === 'number' ? it.dcardImpressions : 0;
     if (!prev.hasRealAuthor && !isGenericAnon(it.author)) return true;
+    if (!prev.hasAvatar && typeof it.dcardAuthorAvatar === 'string' && it.dcardAuthorAvatar.startsWith('https://')) return true;
     if (!prev.hasTopics && Array.isArray(it.dcardTopics) && it.dcardTopics.length > 0) return true;
     if (!prev.hasQuoted && Array.isArray(it.dcardQuotedPosts) && it.dcardQuotedPosts.length > 0) return true;
     if (textLen > prev.maxTextLen + 20) return true;
@@ -95,6 +103,7 @@
     if (likes > prev.maxLikes) return true;
     if (commCount > prev.maxCommCount) return true;
     if (collections > prev.maxCollections) return true;
+    if (impressions > prev.maxImpressions) return true;
     if (Array.isArray(it.dcardComments)) {
       for (const c of it.dcardComments) {
         if (typeof c?.floor === 'number') {
@@ -186,6 +195,7 @@
         : `/service/api/v2/forums/${encodeURIComponent(forum)}/posts?popular=${popular}&limit=${limit}`;
     const apiRes = await fetchDcardApiJson(apiPath);
     if (apiRes.ok && Array.isArray(apiRes.data)) {
+      await enrichPersonaAvatars(apiRes.data, 6);
       const items = apiRes.data
         .map((post) => api.extractDcardApiPost(post, null, forum === 'trending' ? '' : forum))
         .filter(Boolean)
@@ -253,6 +263,152 @@
     }
 
     return { ok: true, source: 'dom', items: [...collected.values()].slice(0, limit) };
+  }
+
+  async function resolvePersonaAvatar(uid) {
+    const clean = String(uid || '').replace(/^@+/, '').trim().toLowerCase();
+    if (!/^[a-z0-9_.-]{1,50}$/.test(clean)) return '';
+    if (personaAvatarCache.has(clean)) return personaAvatarCache.get(clean);
+    const res = await fetchDcardApiJson(`/service/api/v2/personas/${encodeURIComponent(clean)}`);
+    // Do not poison the negative cache on transient 403/503/network failures.
+    if (!res.ok) return '';
+    let avatarUrl = '';
+    if (res.data && typeof res.data === 'object') {
+      const cand = res.data.avatar || res.data.avatarUrl || res.data.photoUrl || '';
+      const raw =
+        typeof cand === 'string'
+          ? cand.trim()
+          : typeof cand?.normalizedUrl === 'string'
+            ? cand.normalizedUrl.trim()
+            : typeof cand?.url === 'string'
+              ? cand.url.trim()
+              : typeof cand?.src === 'string'
+                ? cand.src.trim()
+                : '';
+      if (raw.startsWith('https://') && !/\.svg(?:[?#]|$)/i.test(raw)) {
+        avatarUrl = raw;
+      }
+    }
+    if (personaAvatarCache.size >= 200) {
+      const oldest = personaAvatarCache.keys().next().value;
+      if (oldest !== undefined) personaAvatarCache.delete(oldest);
+    }
+    personaAvatarCache.set(clean, avatarUrl);
+    return avatarUrl;
+  }
+
+  function hasExistingApiAvatar(r) {
+    return !!(
+      r.avatar ||
+      r.avatarUrl ||
+      r.personaAvatar ||
+      r.persona?.avatar ||
+      r.persona?.avatarUrl ||
+      r.author?.avatar ||
+      r.author?.avatarUrl ||
+      r.identity?.avatar ||
+      r.profile?.avatar
+    );
+  }
+
+  function personaUidFromRaw(raw) {
+    if (!raw || typeof raw !== 'object') return '';
+    const persona = raw.persona && typeof raw.persona === 'object' ? raw.persona : null;
+    const dept = typeof raw.department === 'string' ? raw.department.trim() : '';
+    const uid =
+      (typeof raw.personaUid === 'string' && raw.personaUid.trim()) ||
+      (typeof persona?.uid === 'string' && persona.uid.trim()) ||
+      (raw.withNickname === true && /^[a-z0-9_.-]{1,50}$/i.test(dept) ? dept : '');
+    return uid.replace(/^@+/, '').toLowerCase();
+  }
+
+  async function enrichPersonaAvatars(records, maxLookups = 6) {
+    const targets = [];
+    const seenUids = new Set();
+    for (const r of records) {
+      if (!r || typeof r !== 'object' || hasExistingApiAvatar(r)) continue;
+      const uid = personaUidFromRaw(r);
+      if (!uid) continue;
+      if (personaAvatarCache.has(uid)) {
+        const cached = personaAvatarCache.get(uid);
+        if (cached) r.avatar = cached;
+        continue;
+      }
+      if (!seenUids.has(uid) && seenUids.size < maxLookups) {
+        seenUids.add(uid);
+      }
+      if (seenUids.has(uid)) targets.push({ record: r, uid });
+    }
+    if (!seenUids.size) return;
+    await Promise.all([...seenUids].map((uid) => resolvePersonaAvatar(uid)));
+    for (const { record, uid } of targets) {
+      const url = personaAvatarCache.get(uid);
+      if (url && !record.avatar) record.avatar = url;
+    }
+  }
+
+  async function handleDcardFetchTopic(opts = {}) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const topic = String(opts.topic || '').replace(/^[#＃]+/, '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+    const limit = Math.max(5, Math.min(30, Number(opts.limit) || 20));
+    const allowDomFallback = opts.allowDomFallback === true;
+    if (!topic || topic === '.' || topic === '..' || topic.includes('/') || topic.includes('\\')) {
+      return { ok: false, error: 'Invalid topic name.' };
+    }
+
+    const encoded = encodeURIComponent(topic);
+    let apiRes = await fetchDcardApiJson(`/service/api/v2/topics/${encoded}/posts?limit=${limit}`);
+    if (!apiRes.ok || !Array.isArray(apiRes.data) || apiRes.data.length === 0) {
+      const searchRes = await fetchDcardApiJson(`/service/api/v2/search/posts?query=${encoded}&limit=${limit}&sort=like`);
+      if (searchRes.ok && Array.isArray(searchRes.data)) {
+        apiRes = searchRes;
+      } else if (searchRes.blocked && !apiRes.blocked) {
+        apiRes = searchRes;
+      }
+    }
+    if (apiRes.ok && Array.isArray(apiRes.data)) {
+      await enrichPersonaAvatars(apiRes.data, 6);
+      const rawItems = apiRes.data
+        .map((post) => api.extractDcardApiPost(post, null, ''))
+        .filter(Boolean);
+      const items = api.normalizeExtractedItems(rawItems).slice(0, limit);
+      return { ok: true, topic, source: 'api', items };
+    }
+
+    if (!allowDomFallback) {
+      let decodedPath = '';
+      try {
+        decodedPath = decodeURIComponent(location.pathname || '').toLowerCase();
+      } catch {
+        decodedPath = (location.pathname || '').toLowerCase();
+      }
+      if (decodedPath === `/topics/${topic.toLowerCase()}`) {
+        const { items } = api.extractPostsForDocument(document, location.href);
+        if (items.length > 0) return { ok: true, topic, source: 'dom', items: items.slice(0, limit) };
+      }
+      return {
+        ok: false,
+        blocked: !!apiRes.blocked,
+        error: apiRes.blocked ? 'Dcard API returned 403/503' : apiRes.error || 'Dcard topic API unavailable',
+      };
+    }
+
+    const waitState = await waitForDomCondition(() => document.querySelectorAll('article, a[href*="/p/"]').length > 0, 5000);
+    if (waitState === 'challenge') {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const { items } = api.extractPostsForDocument(document, location.href);
+    return { ok: true, topic, source: 'dom', items: items.slice(0, limit) };
   }
 
   async function handleDcardFetchPost(opts = {}) {
@@ -382,6 +538,15 @@
         }
       }
 
+      await enrichPersonaAvatars(
+        [
+          postRes.data,
+          ...orderedComments.slice(0, 15),
+          ...orderedComments.flatMap((c) => (Array.isArray(c.__subComments) ? c.__subComments.slice(0, 3) : [])),
+          ...extraQuotedPosts,
+        ],
+        6,
+      );
       const item = api.extractDcardApiPost(
         postRes.data,
         orderedComments.length ? orderedComments : null,
@@ -580,6 +745,12 @@
       void handleDcardFetchPost(msg)
         .then(sendResponse)
         .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Post fetch error' }));
+      return true;
+    }
+    if (msg?.type === 'NOTES_DCARD_FETCH_TOPIC') {
+      void handleDcardFetchTopic(msg)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Topic fetch error' }));
       return true;
     }
     return false;

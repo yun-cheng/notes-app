@@ -557,6 +557,145 @@
     return cleanText(out);
   }
 
+  function extractDcardApiAvatar(raw) {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const candidates = [
+      raw.avatar,
+      raw.avatarUrl,
+      raw.personaAvatar,
+      raw.persona?.avatar,
+      raw.persona?.avatarUrl,
+      raw.author?.avatar,
+      raw.author?.avatarUrl,
+      raw.identity?.avatar,
+      raw.profile?.avatar,
+    ];
+    for (const c of candidates) {
+      let url = '';
+      if (typeof c === 'string') url = c.trim();
+      else if (c && typeof c === 'object') {
+        const pick = c.normalizedUrl || c.url || c.src || '';
+        if (typeof pick === 'string') url = pick.trim();
+      }
+      if (!url || !url.startsWith('https://') || url.length > 1024) continue;
+      if (/\.svg(?:[?#]|$)/i.test(url) || /default[_-]?avatar|anonymous/i.test(url)) continue;
+      return url;
+    }
+    return undefined;
+  }
+
+  function extractDcardDomAvatar(container, rootScope) {
+    if (!container || typeof container.querySelectorAll !== 'function') return undefined;
+    const isComment = isDcardCommentContainer(container);
+    const belongsToOwner = (el) => {
+      if (!isComment) return !rootScope || !isInsideDcardComment(el, rootScope);
+      let cur = el;
+      while (cur && cur !== container) {
+        if (isDcardCommentContainer(cur)) return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    };
+    let ownHeader = null;
+    for (const h of container.querySelectorAll('header, [data-key="post-header"], [data-key="comment-header"]')) {
+      if (belongsToOwner(h)) {
+        ownHeader = h;
+        break;
+      }
+    }
+    const scopes = ownHeader ? [ownHeader] : [container];
+    for (const scope of scopes) {
+      for (const img of scope.querySelectorAll('img')) {
+        if (!belongsToOwner(img)) continue;
+        const src = resolveImageSrc(img);
+        if (!src || !src.startsWith('https://') || src.length > 1024) continue;
+        if (/\.svg(?:[?#]|$)/i.test(src) || /default[_-]?avatar|anonymous|emoji/i.test(src)) continue;
+        const alt = (img.getAttribute('alt') || '').toLowerCase();
+        const inHeaderOrPersona =
+          !!ownHeader || !!img.closest('a[href*="/@"]') || alt.includes('avatar') || alt.includes('頭貼') || alt.includes('profile');
+        const rw = Number(img.clientWidth || img.width || img.getAttribute('width') || 0);
+        const rh = Number(img.clientHeight || img.height || img.getAttribute('height') || 0);
+        const looksLikeAvatarSize = (rw > 0 && rw <= 96 && rh > 0 && rh <= 96) || (rw === 0 && inHeaderOrPersona);
+        if (inHeaderOrPersona && looksLikeAvatarSize) {
+          return src;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  const DCARD_IMPRESSION_MATCH_RE =
+    /(\d+(?:[.,]\d+)?)\s*([kKmM萬億])?(\+)?\s*次(?:曝光|瀏覽|觀看|閱讀)/i;
+  const DCARD_STANDALONE_IMPRESSION_RE =
+    /^(?:[·•・|｜]\s*)?(\d+(?:[.,]\d+)?)\s*([kKmM萬億])?(\+)?\s*次(?:曝光|瀏覽|觀看|閱讀)(?:\s*[·•・|｜])?$/i;
+
+  function parseDcardImpressionCount(raw) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+      return Math.min(1_000_000_000, Math.round(raw));
+    }
+    if (typeof raw !== 'string') return undefined;
+    const clean = raw.replace(/,/g, '').trim();
+    const m = clean.match(/(\d+(?:[.,]\d+)?)\s*([kKmM萬億])?/);
+    if (!m) return undefined;
+    const base = Number(m[1]);
+    if (!Number.isFinite(base) || base <= 0) return undefined;
+    const unit = m[2] || '';
+    let mult = 1;
+    if (unit === '萬') mult = 10_000;
+    else if (unit === '億') mult = 100_000_000;
+    else if (unit.toLowerCase() === 'k') mult = 1_000;
+    else if (unit.toLowerCase() === 'm') mult = 1_000_000;
+    return Math.min(1_000_000_000, Math.round(base * mult));
+  }
+
+  function extractDcardImpressionsFromObj(obj) {
+    if (!obj || typeof obj !== 'object') return {};
+    const numCand =
+      obj.impressionCount ??
+      obj.impressions ??
+      obj.viewCount ??
+      obj.reachCount ??
+      obj.exposureCount ??
+      obj.stats?.impressions ??
+      obj.stats?.viewCount;
+    const labelCand =
+      (typeof obj.impressionLabel === 'string' && obj.impressionLabel) ||
+      (typeof obj.hotBadge?.text === 'string' && obj.hotBadge.text) ||
+      (typeof obj.badgeText === 'string' && obj.badgeText) ||
+      (typeof obj.viewsText === 'string' && obj.viewsText) ||
+      '';
+    const labelMatch = labelCand ? labelCand.match(DCARD_IMPRESSION_MATCH_RE) : null;
+    const label = labelMatch ? labelMatch[0].replace(/\s+/g, '') : undefined;
+    const count = parseDcardImpressionCount(numCand) ?? (label ? parseDcardImpressionCount(label) : undefined);
+    return {
+      ...(count ? { dcardImpressions: count } : {}),
+      ...(label ? { dcardImpressionLabel: label } : {}),
+    };
+  }
+
+  function extractDcardImpressionsFromContainer(container, rootScope) {
+    if (!container || typeof container.querySelectorAll !== 'function') return {};
+    const scope = rootScope || container;
+    for (const el of container.querySelectorAll('span, div, strong')) {
+      if (el.children.length > 0) continue;
+      if (isInsideDcardComment(el, scope)) continue;
+      // Never scrape post titles, body prose, excerpts, or embedded/quoted post cards as official Dcard impression badges.
+      if (el.closest('h1, h2, h3, p, a[href*="/p/"], [data-key="post-content"], [data-key="post-excerpt"]')) continue;
+      const t = (el.textContent || '').trim();
+      if (!t || t.length > 28) continue;
+      const m = t.match(DCARD_STANDALONE_IMPRESSION_RE);
+      if (m) {
+        const label = m[0].replace(/^[·•・|｜\s]+|[·•・|｜\s]+$/g, '').replace(/\s+/g, '');
+        const count = parseDcardImpressionCount(label);
+        return {
+          ...(count ? { dcardImpressions: count } : {}),
+          dcardImpressionLabel: label,
+        };
+      }
+    }
+    return {};
+  }
+
   function extractDcardQuotedPostObj(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const idRaw = String(raw.id ?? raw.postId ?? '').trim();
@@ -569,6 +708,7 @@
     const url = forum ? `https://www.dcard.tw/f/${forum}/p/${idRaw}` : `https://www.dcard.tw/p/${idRaw}`;
     const author = formatDcardApiAuthor(raw);
     const gender = normalizeDcardGender(raw.gender);
+    const avatar = extractDcardApiAvatar(raw);
     const likeCount = typeof raw.likeCount === 'number' && Number.isFinite(raw.likeCount) && raw.likeCount >= 0 ? Math.round(raw.likeCount) : undefined;
     const commentCount = typeof raw.commentCount === 'number' && Number.isFinite(raw.commentCount) && raw.commentCount >= 0 ? Math.round(raw.commentCount) : undefined;
     return {
@@ -580,6 +720,7 @@
       ...(forumName ? { forumName } : {}),
       ...(author ? { author } : {}),
       ...(gender ? { gender } : {}),
+      ...(avatar ? { avatar } : {}),
       ...(likeCount !== undefined ? { likeCount } : {}),
       ...(commentCount !== undefined ? { commentCount } : {}),
     };
@@ -858,6 +999,7 @@
         ? Math.round(raw.likeCount)
         : undefined;
     const gender = normalizeDcardGender(raw.gender);
+    const avatar = extractDcardApiAvatar(raw);
     const authorKey = extractDcardAuthorKey(raw);
     const createdAtMs =
       typeof raw.createdAt === 'string' ? Date.parse(raw.createdAt) : typeof raw.createdAt === 'number' ? raw.createdAt : NaN;
@@ -869,6 +1011,7 @@
       ...(likeCount !== undefined ? { likeCount } : {}),
       ...(raw.host === true ? { isHost: true } : {}),
       ...(gender ? { gender } : {}),
+      ...(avatar ? { avatar } : {}),
       ...(authorKey ? { authorKey } : {}),
       ...(createdAt !== undefined ? { createdAt } : {}),
     };
@@ -895,6 +1038,7 @@
       (!!pinnedCommentId && raw.id !== undefined && String(raw.id) === pinnedCommentId);
     const isPopular = raw.__isPopular === true || raw.isPopular === true;
     const gender = normalizeDcardGender(raw.gender);
+    const avatar = extractDcardApiAvatar(raw);
     const authorKey = extractDcardAuthorKey(raw);
     const createdAtMs =
       typeof raw.createdAt === 'string' ? Date.parse(raw.createdAt) : typeof raw.createdAt === 'number' ? raw.createdAt : NaN;
@@ -923,6 +1067,7 @@
       ...(isPinned ? { isPinned: true } : {}),
       ...(isPopular ? { isPopular: true } : {}),
       ...(gender ? { gender } : {}),
+      ...(avatar ? { avatar } : {}),
       ...(authorKey ? { authorKey } : {}),
       ...(createdAt !== undefined ? { createdAt } : {}),
       ...(subCommentCount !== undefined ? { subCommentCount } : {}),
@@ -942,6 +1087,8 @@
     const text = cleanText(typeof postJson.content === 'string' && postJson.content.trim() ? postJson.content : String(postJson.excerpt || ''));
     const author = formatDcardApiAuthor(postJson);
     const authorGender = normalizeDcardGender(postJson.gender);
+    const authorAvatar = extractDcardApiAvatar(postJson);
+    const impressionMeta = extractDcardImpressionsFromObj(postJson);
     const url = forum ? `https://www.dcard.tw/f/${forum}/p/${idRaw}` : `https://www.dcard.tw/p/${idRaw}`;
     const createdAtMs = typeof postJson.createdAt === 'string' ? Date.parse(postJson.createdAt) : typeof postJson.createdAt === 'number' ? postJson.createdAt : NaN;
     const publishedAt = Number.isFinite(createdAtMs) && createdAtMs > 0 ? Math.round(createdAtMs) : undefined;
@@ -1019,7 +1166,10 @@
         ...(likeCount !== undefined ? { dcardLikeCount: likeCount } : {}),
         ...(commentCount !== undefined ? { dcardCommentCount: commentCount } : {}),
         ...(collectionCount !== undefined ? { dcardCollectionCount: collectionCount } : {}),
+        ...(impressionMeta.dcardImpressions !== undefined ? { dcardImpressions: impressionMeta.dcardImpressions } : {}),
+        ...(impressionMeta.dcardImpressionLabel ? { dcardImpressionLabel: impressionMeta.dcardImpressionLabel } : {}),
         ...(authorGender ? { dcardAuthorGender: authorGender } : {}),
+        ...(authorAvatar ? { dcardAuthorAvatar: authorAvatar } : {}),
         ...(topics.length ? { dcardTopics: topics } : {}),
         ...(quotedPosts.length ? { dcardQuotedPosts: quotedPosts } : {}),
         ...(comments.length ? { dcardComments: comments } : {}),
@@ -1375,6 +1525,7 @@
           })() ||
           DCARD_PINNED_BADGE_RE.test(headerText));
       const gender = detectDcardGenderFromEl(node, rootEl);
+      const avatar = extractDcardDomAvatar(node, rootEl);
       const personaLink = (ownHeader || node).querySelector('a[href*="/@"]');
       const personaMatch =
         personaLink && belongsToThisComment(personaLink)
@@ -1413,6 +1564,7 @@
               ...(likeCount !== undefined && likeCount > 0 ? { likeCount } : {}),
               ...(isHost ? { isHost: true } : {}),
               ...(gender ? { gender } : {}),
+              ...(avatar ? { avatar } : {}),
               ...(authorKey ? { authorKey } : {}),
               ...(createdAt !== undefined ? { createdAt } : {}),
             });
@@ -1430,6 +1582,7 @@
         ...(isHost ? { isHost: true } : {}),
         ...(isPinned ? { isPinned: true } : {}),
         ...(gender ? { gender } : {}),
+        ...(avatar ? { avatar } : {}),
         ...(authorKey ? { authorKey } : {}),
         ...(createdAt !== undefined ? { createdAt } : {}),
       };
@@ -1505,12 +1658,24 @@
           if (
             isInsideDcardComment(el, article) ||
             el.closest(
-              'header, footer, nav, aside, form, h1, h2, h3, time, [role="navigation"], [role="complementary"], [role="toolbar"], [role="menu"], [aria-hidden="true"], a[href*="/p/"]',
+              'header, footer, nav, aside, form, h1, h2, h3, time, [role="navigation"], [role="complementary"], [role="toolbar"], [role="menu"], [aria-hidden="true"]',
             ) ||
             isBeforeHeading(el)
           ) {
             continue;
           }
+          if (el.tagName === 'A' && el.getAttribute('href')?.includes('/p/')) {
+            if (hasEmittedAncestor(el)) continue;
+            // Only inline embedded `/p/` cards inside explicit post-content or paragraphs (not related-post lists).
+            if (!explicitContent && !el.closest('p, blockquote')) continue;
+            const parsedQ = parseDcardPostHref(el.getAttribute('href'), baseUrl);
+            if (parsedQ && parsedQ.postId !== pagePost.postId && !parts.includes(parsedQ.canonicalUrl)) {
+              emittedNodes.add(el);
+              parts.push(parsedQ.canonicalUrl);
+            }
+            continue;
+          }
+          if (el.closest('a[href*="/p/"]')) continue;
           if (el.tagName === 'IMG') {
             const src = resolveImageSrc(el);
             if (isContentImage(el, src) && !parts.includes(src)) parts.push(src);
@@ -1518,7 +1683,7 @@
           }
           if (el.closest('button, [role="button"]')) continue;
           if (hasEmittedAncestor(el)) continue;
-          if (el.querySelector('p, div, li, blockquote, article, section, ul, ol, img')) continue;
+          if (el.querySelector('p, div, li, blockquote, article, section, ul, ol, img, a[href*="/p/"]')) continue;
           const t = cleanText(el.textContent || '');
           if (!t || t === title || t === author || t === forumName || DCARD_META_NOISE_RE.test(t)) continue;
           emittedNodes.add(el);
@@ -1529,11 +1694,11 @@
         }
         return { text: cleanText(parts.join('\n\n')), proseLength };
       };
-      let extractedBody = collectArticleBody(explicitContent ? 'p, div, img' : 'p, img');
+      let extractedBody = collectArticleBody(explicitContent ? 'p, div, img, a[href*="/p/"]' : 'p, img, a[href*="/p/"]');
       // Real Dcard article pages sometimes render paragraphs purely inside styled <div>/<span> blocks with zero <p> tags
       // (even when the post has inline <img> photos). Never run broad extraction across the entire `doc.body`.
       if (!explicitContent && extractedBody.proseLength === 0 && bodyScope !== doc.body) {
-        const broad = collectArticleBody('div, span, li, blockquote, img');
+        const broad = collectArticleBody('div, span, li, blockquote, img, a[href*="/p/"]');
         if (broad.proseLength > 0) extractedBody = broad;
       }
       const hydratedText = hydrated?.text || '';
@@ -1547,6 +1712,10 @@
       const images = domImages.length ? domImages : hydrated?.images || [];
       const domGender = detectDcardGenderFromEl(article, article);
       const authorGender = domGender || hydrated?.dcardAuthorGender;
+      const authorAvatar = extractDcardDomAvatar(article, article) || hydrated?.dcardAuthorAvatar;
+      const domImpressions = extractDcardImpressionsFromContainer(article, article);
+      const dcardImpressions = domImpressions.dcardImpressions ?? hydrated?.dcardImpressions;
+      const dcardImpressionLabel = domImpressions.dcardImpressionLabel || hydrated?.dcardImpressionLabel;
       const domTopics = [];
       const seenTopic = new Set();
       for (const a of article.querySelectorAll('a[href^="/topics/"], a[href*="/topics/"]')) {
@@ -1606,7 +1775,10 @@
             ? { dcardCommentCount: Math.max(commentCount ?? 0, mergedComments.length) }
             : {}),
           ...(collectionCount !== undefined ? { dcardCollectionCount: collectionCount } : {}),
+          ...(dcardImpressions !== undefined ? { dcardImpressions } : {}),
+          ...(dcardImpressionLabel ? { dcardImpressionLabel } : {}),
           ...(authorGender ? { dcardAuthorGender: authorGender } : {}),
+          ...(authorAvatar ? { dcardAuthorAvatar: authorAvatar } : {}),
           ...(topics.length ? { dcardTopics: topics } : {}),
           ...(domQuoted.length ? { dcardQuotedPosts: domQuoted } : {}),
           ...(mergedComments.length ? { dcardComments: mergedComments } : {}),
@@ -1676,6 +1848,10 @@
       const commentCount = counts.commentCount ?? hydrated?.dcardCommentCount;
       const collectionCount = counts.collectionCount ?? hydrated?.dcardCollectionCount;
       const authorGender = detectDcardGenderFromEl(card, card) || hydrated?.dcardAuthorGender;
+      const authorAvatar = extractDcardDomAvatar(card, card) || hydrated?.dcardAuthorAvatar;
+      const domImpressions = extractDcardImpressionsFromContainer(card, card);
+      const dcardImpressions = domImpressions.dcardImpressions ?? hydrated?.dcardImpressions;
+      const dcardImpressionLabel = domImpressions.dcardImpressionLabel || hydrated?.dcardImpressionLabel;
       const topics = hydrated?.dcardTopics || [];
       const quotedPosts = hydrated?.dcardQuotedPosts || [];
       const publishedAt = parseTimeEl(card) ?? hydrated?.publishedAt;
@@ -1695,7 +1871,10 @@
         ...(likeCount !== undefined ? { dcardLikeCount: likeCount } : {}),
         ...(commentCount !== undefined ? { dcardCommentCount: commentCount } : {}),
         ...(collectionCount !== undefined ? { dcardCollectionCount: collectionCount } : {}),
+        ...(dcardImpressions !== undefined ? { dcardImpressions } : {}),
+        ...(dcardImpressionLabel ? { dcardImpressionLabel } : {}),
         ...(authorGender ? { dcardAuthorGender: authorGender } : {}),
+        ...(authorAvatar ? { dcardAuthorAvatar: authorAvatar } : {}),
         ...(topics.length ? { dcardTopics: topics } : {}),
         ...(quotedPosts.length ? { dcardQuotedPosts: quotedPosts } : {}),
       });
@@ -1745,7 +1924,18 @@
         ...(typeof it.dcardCollectionCount === 'number' && Number.isFinite(it.dcardCollectionCount)
           ? { dcardCollectionCount: Math.max(0, Math.round(it.dcardCollectionCount)) }
           : {}),
+        ...(typeof it.dcardImpressions === 'number' && Number.isFinite(it.dcardImpressions) && it.dcardImpressions > 0
+          ? { dcardImpressions: Math.min(1_000_000_000, Math.round(it.dcardImpressions)) }
+          : {}),
+        ...(typeof it.dcardImpressionLabel === 'string' && it.dcardImpressionLabel.trim()
+          ? { dcardImpressionLabel: it.dcardImpressionLabel.replace(/\s+/g, '').trim().slice(0, 24) }
+          : {}),
         ...(authorGender ? { dcardAuthorGender: authorGender } : {}),
+        ...(typeof it.dcardAuthorAvatar === 'string' &&
+        it.dcardAuthorAvatar.startsWith('https://') &&
+        !/\.svg(?:[?#]|$)/i.test(it.dcardAuthorAvatar)
+          ? { dcardAuthorAvatar: it.dcardAuthorAvatar.slice(0, 1024) }
+          : {}),
         ...(dcardTopics.length ? { dcardTopics } : {}),
         ...(dcardQuotedPosts.length ? { dcardQuotedPosts } : {}),
         ...(Array.isArray(it.dcardComments) && it.dcardComments.length ? { dcardComments: it.dcardComments.slice(0, 50) } : {}),

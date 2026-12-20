@@ -77,4 +77,41 @@ describe('where photos were taken, kept apart', () => {
     expect(t.server().find((r) => r.photo_id === 'p2')?.data.startsWith('{')).toBe(true);
     expect(Object.keys(t.places.getState().get('p2')!.place.patches!)).toEqual(['p2-motion']);
   });
+
+  it('discards an in-flight decode if an encrypted vault locks before open() resolves', async () => {
+    const meta = new Map<string, unknown>();
+    const listeners = new Set<() => void>();
+    let releaseOpen!: (value: string | null) => void;
+    let locked = false;
+    const sealer: PlaceSeal = {
+      isEncrypted: (v) => v === 'diary',
+      seal: async (_v, id, text) => `e1:${id}:${btoa(text)}`,
+      open: (_v, _id, _data) => {
+        if (locked) return Promise.resolve(null);
+        return new Promise((resolve) => {
+          releaseOpen = resolve;
+        });
+      },
+      subscribe: (l) => (listeners.add(l), () => void listeners.delete(l)),
+    };
+    const places = new PhotoPlaces(
+      {
+        list: async () => ({ places: [{ photo_id: 'p1', vault_id: 'diary', data: 'e1:p1:secret', mine: true }] }),
+        put: async () => undefined,
+        remove: async () => undefined,
+      },
+      { get: async (k) => meta.get(k), set: async (k, v) => void meta.set(k, v) },
+      sealer,
+    );
+    const loading = places.load(true);
+    // Wait a tick for sealer.open to be invoked.
+    await new Promise((r) => setTimeout(r, 5));
+    // Vault locks while decryption is in flight.
+    locked = true;
+    listeners.forEach((l) => l());
+    releaseOpen('{"lat":35,"lng":135}');
+    await loading;
+    // The stale decrypted result must NOT repopulate in-memory known places after lock.
+    expect(places.getState().has('p1')).toBe(false);
+  });
 });

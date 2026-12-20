@@ -60,6 +60,8 @@ export class PhotoPlaces {
   private patches = new Map<string, PlacePatch>();
   /** Sealed places opened already, by what they are sealed, so each is opened once. */
   private opened = new Map<string, string>();
+  /** Monotonic generation counter so locking an encrypted vault aborts in-flight async decodes. */
+  private decodeRun = 0;
 
   constructor(
     private api: PlacesApi,
@@ -69,6 +71,7 @@ export class PhotoPlaces {
   ) {
     // A space locked or opened: what's open in memory is let go, and opened again as its key allows.
     sealer.subscribe(() => {
+      this.decodeRun++;
       this.opened.clear();
       void this.decode();
     });
@@ -122,6 +125,7 @@ export class PhotoPlaces {
 
   /** Opens each place this device can read now, with what's waiting to be sent over it. */
   private async decode() {
+    const run = ++this.decodeRun;
     const all = new Map<string, { vaultId: string; data: string; mine: boolean }>();
     for (const r of this.rows.values()) all.set(r.photo_id, { vaultId: r.vault_id, data: r.data, mine: r.mine });
     for (const [id, p] of this.pending) {
@@ -133,12 +137,14 @@ export class PhotoPlaces {
     for (const [id, r] of all) {
       const sealed = isEncryptedPayload(r.data);
       const text = sealed ? (this.opened.get(r.data) ?? (await this.sealer.open(r.vaultId, id, r.data).catch(() => null))) : r.data;
+      if (run !== this.decodeRun) return;
       if (sealed && text) this.opened.set(r.data, text);
       const place = text && parsePlace(text);
       if (!place) continue;
       known.set(id, { vaultId: r.vaultId, mine: r.mine, place });
       if (r.mine) for (const [att, patch] of Object.entries(place.patches ?? {})) patches.set(att, patch);
     }
+    if (run !== this.decodeRun) return;
     this.known = known;
     this.patches = patches;
     this.listeners.forEach((l) => l());

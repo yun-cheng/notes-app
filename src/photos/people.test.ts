@@ -87,4 +87,36 @@ describe('PhotoPeopleStore', () => {
     expect(next.getState().people.map((p) => p.name).sort()).toEqual(['Ava', 'Sam']);
     expect([...next.getState().scanned].sort()).toEqual(['p1', 'p2']);
   });
+
+  it('evicts in-memory faces and purges plaintext cache when an open space becomes encrypted and locked', async () => {
+    const meta = new Map<string, unknown>();
+    const listeners = new Set<() => void>();
+    let encrypted = false;
+    let open = false;
+    const store = new PhotoPeopleStore(
+      { get: async (k) => structuredClone(meta.get(k)), set: async (k, v) => void meta.set(k, structuredClone(v)) },
+      async (blob) => [{ box: { x: 0, y: 0, w: 1, h: 1 }, descriptor: desc((await blob.text()) === 'ava' ? 0.9 : 0.1), avatar: `face-of-${await blob.text()}` }],
+      () => 1000,
+      undefined,
+      {
+        isEncrypted: (v) => encrypted && v === 'diary',
+        isOpen: () => open,
+        seal: async (_v, text) => (open ? btoa(text) : null),
+        open: async (_v, data) => (open ? atob(data) : null),
+        subscribe: (l) => (listeners.add(l), () => void listeners.delete(l)),
+      },
+    );
+    // Scan while diary is still open/unencrypted: faces sit in plaintext cache.
+    await store.scanPhotos([{ id: 'p1', displayId: 'sam', vaultId: 'home' }, { id: 'p2', displayId: 'ava', vaultId: 'diary' }], async (id) => new Blob([id]));
+    expect(store.getState().faces.map((f) => f.photoId).sort()).toEqual(['p1', 'p2']);
+    expect(JSON.stringify([...meta.values()])).toContain('face-of-ava');
+
+    // Now diary turns encrypted and locked (e.g. encrypted on another device): faces must vanish from memory AND plaintext cache.
+    encrypted = true;
+    open = false;
+    listeners.forEach((l) => l());
+    await vi.waitFor(() => expect(store.getState().faces.map((f) => f.photoId)).toEqual(['p1']));
+    expect(store.getState().scanned).toEqual(['p1']);
+    await vi.waitFor(() => expect(JSON.stringify([...meta.values()])).not.toContain('face-of-ava'));
+  });
 });

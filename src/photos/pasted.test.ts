@@ -22,4 +22,9 @@ describe('pictures in copied HTML', () => {
     expect(picturesInHtml('<p>Just <b>words</b>&nbsp;</p>')).toEqual({ sources: [], alone: false });
     expect(picturesInHtml('<p> </p>')).toEqual({ sources: [], alone: true });
   });
+
+  it('ignores out-of-range numeric HTML entities without throwing RangeError', () => {
+    const html = '<img src="https://cdn.example/a.jpg?x=&#9999999;&amp;y=&#x110000;&amp;z=&#65;">';
+    expect(picturesInHtml(html)).toEqual({ sources: ['https://cdn.example/a.jpg?x=&#9999999;&y=&#x110000;&z=A'], alone: true });
+  });
 });

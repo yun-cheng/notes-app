@@ -64,7 +64,7 @@ function pinsKept(): boolean {
  * scrolling naturally with the right-side year ScrollRail. The grip between them slides the list over the map (`MapGrip`).
  */
 export function MapPage() {
-  const { index, sharedInto } = useCards();
+  const { index, sharedInto, accountId } = useCards();
   const { photos } = useServices();
   const today = useToday();
   const filter = useJournalFilter();
@@ -73,7 +73,7 @@ export function MapPage() {
   const show = mapShownIn(params);
   const focus = useMemo(() => mapFocusIn(params), [params]);
   const focusKey = focus ? `${focus.lat},${focus.lng},${focus.zoom},${focus.cardId ?? ''},${focus.photoId ?? ''}` : '';
-  const keepKey = `${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`;
+  const keepKey = `${accountId}|${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`;
   const title = useSpaceTitle(filter, 'Map');
   const search = usePageSearch({ placeholder: 'Search the map' });
   const prefs = useDisplayPrefs();
@@ -104,14 +104,28 @@ export function MapPage() {
   }, [key, show]);
 
   const [view, setView] = useState<Bounds | null>(null);
+  useEffect(() => {
+    setView(null);
+  }, [keepKey]);
   const shown = useMemo(() => (view ? points.filter((p) => inBounds(p, view)) : points), [points, view]);
   const [offline, setOffline] = useState(!navigator.onLine);
+  const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const [go, setGo] = useState<{ key: number; to: 'fit' | { lat: number; lng: number; zoom: number } } | null>(null);
   const [asLeft] = useState(() => stops.has(location.key));
   const [stop, setStop] = useState<MapStop>(() => stops.get(location.key) ?? 'half');
   useEffect(() => void stops.set(location.key, stop), [location.key, stop]);
   const stage = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const locateSeqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const goOn = (to: 'fit' | { lat: number; lng: number; zoom: number }) => {
+    locateSeqRef.current++;
+    setLocating(false);
     // With only a strip of the map left, going somewhere on it shows more of it.
     setStop((s) => (s === 'list' ? 'half' : s));
     setGo({ key: Date.now(), to });
@@ -164,17 +178,20 @@ export function MapPage() {
     setPickedPlace((prev) => (prev && !inBounds(prev, bounds) ? null : prev));
   }, []);
   const locateHere = async () => {
+    const seq = ++locateSeqRef.current;
     setLocating(true);
     try {
       const got = await getCurrentLocation();
+      if (!mountedRef.current || locateSeqRef.current !== seq) return;
       setPickedPlace(null);
       setFocusPinned(false);
       setYou({ lat: got.lat, lng: got.lng });
       goOn({ lat: got.lat, lng: got.lng, zoom: 13 });
     } catch (err) {
+      if (!mountedRef.current || locateSeqRef.current !== seq) return;
       toast(err instanceof Error ? err.message : 'Could not get your current location.');
     } finally {
-      setLocating(false);
+      if (mountedRef.current && locateSeqRef.current === seq) setLocating(false);
     }
   };
 
@@ -328,37 +345,39 @@ export function MapPage() {
     [show],
   );
 
-  // What the photos and videos in view say of themselves, and which are videos, to play.
+  // What the photos and videos on the map say of themselves (indexed from `points` so edge-of-viewport pins keep metadata).
   const held = useMemo(() => {
     if (!viewing) return { facts: new Map(), videos: new Map(), cards: new Map<string, NoteCard | TodoCard>() };
     const cards = new Map<string, NoteCard | TodoCard>();
-    const media = [...new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.card))].flatMap((c) => {
+    const media = [...new Set(points.filter((p) => p.kind === 'photo').map((p) => p.card))].flatMap((c) => {
       const items = onEveryPage(c, mediaItems);
       if (c.type !== 'tag') for (const m of items) cards.set(m.id, c);
       return items;
     });
     return { facts: factsIn(media), videos: videosIn(media), cards };
-  }, [viewing, shown]);
+  }, [viewing, points]);
 
   const openPhotoId = (id: string) => {
     const ids = shown.filter((p) => p.kind === 'photo').map((p) => p.id);
     const at = ids.indexOf(id);
     setViewing(at >= 0 ? { ids, at } : { ids: [id], at: 0 });
   };
-  // Reconcile an open PhotoViewer against live visible photos so locking a space closes it immediately.
+  // Reconcile an open PhotoViewer against all live unlocked photos so locking a space closes it immediately without
+  // dropping edge-of-viewport pins or stepping past index 0.
   useEffect(() => {
     if (!viewing) return;
-    const liveIds = new Set(shown.filter((p) => p.kind === 'photo').map((p) => p.id));
-    const activeId = viewing.ids[viewing.at];
-    if (!activeId || !liveIds.has(activeId)) {
+    const liveIds = new Set(points.filter((p) => p.kind === 'photo').map((p) => p.id));
+    const filtered = viewing.ids.filter((id) => liveIds.has(id));
+    if (!filtered.length) {
       setViewing(null);
       return;
     }
-    const filtered = viewing.ids.filter((id) => liveIds.has(id));
     if (filtered.length !== viewing.ids.length) {
-      setViewing({ ids: filtered, at: Math.max(0, filtered.indexOf(activeId)) });
+      const activeId = viewing.ids[viewing.at];
+      const nextAt = activeId && liveIds.has(activeId) ? Math.max(0, filtered.indexOf(activeId)) : Math.min(viewing.at, filtered.length - 1);
+      setViewing({ ids: filtered, at: nextAt });
     }
-  }, [viewing, shown]);
+  }, [viewing, points]);
   const open = (point: MapPoint) => {
     if (point.kind === 'entry') return entry.open(point.card);
     openPhotoId(point.id);
@@ -433,7 +452,7 @@ export function MapPage() {
       }
     >
       <div className="map-page">
-        <div className="map-stage-wrap">
+        <div className="map-stage-wrap" style={styleMenuOpen ? { zIndex: 20 } : undefined}>
           <div ref={stage} className={`map-view__stage${stop === 'list' ? ' is-strip' : ''}`} style={{ height: stopHeight(stop) }} data-map-dark={mapDark ? '1' : '0'}>
             <Suspense fallback={<div className="map-view__map map-view__loading">Loading the map…</div>}>
               <MapView
@@ -453,7 +472,7 @@ export function MapPage() {
               />
             </Suspense>
             <div className="map-view__controls-bl">
-              <MapStyleMenu value={prefs.mapStyle} appDark={dark} />
+              <MapStyleMenu value={prefs.mapStyle} appDark={dark} onOpenChange={setStyleMenuOpen} />
               {points.length > 0 && (
                 <button
                   type="button"
@@ -638,8 +657,11 @@ export function MapPage() {
 }
 
 /** Floating Map theme picker at bottom-left of the map, synced with Settings → Appearance → Map. */
-function MapStyleMenu({ value, appDark }: { value: MapStylePref; appDark: boolean }) {
+function MapStyleMenu({ value, appDark, onOpenChange }: { value: MapStylePref; appDark: boolean; onOpenChange?: (open: boolean) => void }) {
   const popover = usePopover<HTMLSpanElement>();
+  useEffect(() => {
+    onOpenChange?.(!!popover.open);
+  }, [popover.open, onOpenChange]);
 
   return (
     <span ref={popover.root} className="map-style-picker">

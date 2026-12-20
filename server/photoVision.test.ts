@@ -240,4 +240,29 @@ describe('photo vision indexing on the server', () => {
     expect(after.unchanged).toBeUndefined();
     expect(after.items).toEqual([]);
   });
+
+  it('blocks cross-vault vision hijacking even when the caller can edit both vaults, and rejects oversized or failing AI calls cleanly', async () => {
+    const { ai } = fakeAi();
+    const { ann, analyze, call, db } = await signedIn(ai);
+    const noOcr = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Private', photo_ocr: false }) }, ann.cookie)).json()) as Vault;
+    db.raw.exec(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, created_at) VALUES ('photo-priv-1', '${ann.user.id}', '${noOcr.id}', '', 'image/jpeg', 1, 1)`);
+
+    // Caller edits both ann.vault (OCR on) and noOcr (OCR off), but must NOT scan photo-priv-1 under ann.vault.
+    expect((await analyze(ann.cookie, 'photo-priv-1', ann.vault)).status).toBe(404);
+    expect((await analyze(ann.cookie, 'photo-priv-1', noOcr.id)).status).toBe(403);
+
+    // Oversized Content-Length returns 413 before buffering.
+    const bigRes = await call(`/api/photo-vision/photo-big-1?vault=${ann.vault}`, {
+      method: 'POST',
+      body: fakeJpeg() as BodyInit,
+      headers: { 'content-type': 'image/jpeg', 'content-length': String(10 * 1024 * 1024) },
+    }, ann.cookie);
+    expect(bigRes.status).toBe(413);
+
+    // Upstream Workers AI throw returns 502 instead of an unhandled 500.
+    const failingAi: AiBinding = { run: async () => { throw new Error('upstream boom'); } };
+    const failed = await signedIn(failingAi);
+    const errRes = await failed.analyze(failed.ann.cookie, 'photo-ai-fail', failed.ann.vault);
+    expect(errRes.status).toBe(502);
+  });
 });

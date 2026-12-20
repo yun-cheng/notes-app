@@ -32,6 +32,7 @@ import { useInView } from './useInView';
 import { HoverPlay, VideoMark, VideoPlayer, VideoStill } from './video';
 import { VoiceMessage } from './voice';
 import { useSelection } from './selection';
+import { composing } from './composing';
 import { withTranscript } from '../domain/voice';
 
 /** The videos among photos and videos, by ID, for the viewer to play. */
@@ -429,29 +430,42 @@ export function PhotoViewer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (composing(e)) return;
       // A menu or dialog open over the photo takes the keys: Escape closes it alone.
-      if (document.querySelector('.context-menu, .reaction-menu, .place-picker, .photo-editor')) return;
-      if (e.target instanceof Element && e.target.closest('input, textarea, select')) return;
+      if (document.querySelector('.context-menu, .reaction-menu, .place-picker, .photo-editor, .shortcuts, .palette')) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const unmodified = !e.metaKey && !e.ctrlKey && !e.altKey;
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
-      } else if (e.key === 'ArrowRight') step(1);
-      else if (e.key === 'ArrowLeft') step(-1);
-      else if (e.key === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey && !externalUrl) toggleInfo();
-      else if (e.key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit) {
+      } else if (e.key === 'ArrowRight' && unmodified) {
+        e.preventDefault();
+        step(1);
+      } else if (e.key === 'ArrowLeft' && unmodified) {
+        e.preventDefault();
+        step(-1);
+      } else if (e.key === 'i' && unmodified && !externalUrl) toggleInfo();
+      else if (e.key === 'f' && unmodified && canEdit) {
         e.preventDefault();
         toggleFavorite();
-      } else if (e.key === 'e' && !e.metaKey && !e.ctrlKey && !e.altKey && canEdit && !video) {
+      } else if (e.key === 'e' && unmodified && canEdit && !video) {
         e.preventDefault();
         setEditing(true);
-      } else if (e.key === 'l' && !e.metaKey && !e.ctrlKey && !e.altKey && motion) {
+      } else if (e.key === 'l' && unmodified && motion) {
         e.preventDefault();
         toggleLive();
       } else if (video) return;
-      else if (e.key === '+' || e.key === '=') zoom.zoomIn();
-      else if (e.key === '-') zoom.zoomOut();
-      else if (e.key === '0') zoom.fit();
-      else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !externalUrl && !window.getSelection()?.toString()) {
+      else if ((e.key === '+' || e.key === '=') && unmodified) {
+        e.preventDefault();
+        zoom.zoomIn();
+      } else if (e.key === '-' && unmodified) {
+        e.preventDefault();
+        zoom.zoomOut();
+      } else if (e.key === '0' && unmodified) {
+        e.preventDefault();
+        zoom.fit();
+      } else if (e.key === 'c' && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && !externalUrl && !window.getSelection()?.toString()) {
         // The photo alone: not the entries picked under the viewer too.
         e.preventDefault();
         e.stopPropagation();
@@ -465,7 +479,8 @@ export function PhotoViewer({
 
   if (!ids.length) return null;
 
-  return (
+  return createPortal(
+    <Shield>
     <div
       ref={zoom.area}
       className={`dialog-backdrop viewer${ids.length > 1 ? ' viewer--strip' : ''}${info ? ' viewer--info' : ''}`}
@@ -480,7 +495,10 @@ export function PhotoViewer({
           className="viewer__video"
           style={swipe.style}
           onContextMenu={(e) => {
-            if (e.shiftKey) return;
+            if (e.shiftKey) {
+              e.stopPropagation();
+              return;
+            }
             e.preventDefault();
             e.stopPropagation();
             const point = { x: e.clientX, y: e.clientY };
@@ -507,7 +525,10 @@ export function PhotoViewer({
             setPlayingLive(false);
           }}
           onContextMenu={(e) => {
-            if (e.shiftKey) return;
+            if (e.shiftKey) {
+              e.stopPropagation();
+              return;
+            }
             e.preventDefault();
             e.stopPropagation();
             const point = { x: e.clientX, y: e.clientY };
@@ -525,7 +546,10 @@ export function PhotoViewer({
           style={zoom.zoom.scale === 1 && swipe.style ? { ...zoom.image.style, ...swipe.style } : zoom.image.style}
           onContextMenu={(e) => {
             // Shift or external feed photos keep the browser's native image menu.
-            if (e.shiftKey || externalUrl) return;
+            if (e.shiftKey || externalUrl) {
+              e.stopPropagation();
+              return;
+            }
             e.preventDefault();
             // Not the entry's menu, for the bubble the viewer opened from.
             e.stopPropagation();
@@ -665,6 +689,8 @@ export function PhotoViewer({
         />
       )}
     </div>
+    </Shield>,
+    document.body,
   );
 }
 

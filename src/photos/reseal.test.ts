@@ -107,16 +107,24 @@ describe('resealing a vault’s photos and files', () => {
     expect(moves).toEqual([[[{ id: 'p1-original', by: 'new-1-original' }, { id: 'p1', by: 'new-1' }], 'diary', { 'new-1-original': patch }, true]]);
   });
 
-  it('opens sealed ones when a vault stops being encrypted, and says which it couldn’t do', async () => {
+  it('rolls back partial unsealed copies when decrypting a vault hits failed or unknown attachments, and commits when all succeed', async () => {
     const card = note('n1', 'Day', { vaultId: 'diary', content: doc(photo('p1'), photo('p2'), photo('p3'), photo('p4')) });
     const kept = (id: string): PhotoRecord => ({ id, vaultId: 'diary', blob: new Blob([]), mime: 'application/octet-stream', width: null, height: null, sealed: 1, uploaded: 0, addedAt: 0 });
     const t = setup([card], [stored('p1', { sealed: 1 }), stored('p2')], [kept('p3'), kept('p5')], ['p3']);
     card.content = doc(photo('p1'), photo('p2'), photo('p3'), photo('p4'), photo('p5'));
+    // Partial failure while turning off encryption must NOT leave plaintext copies in IDB or rewrite cards.
     expect(await resealVaults(t.deps, [{ vaultId: 'diary', seal: false }])).toEqual({ failed: 1, unknown: 1 });
     expect(t.copies.map((c) => c.slice(0, 3))).toEqual([['p1', 'new-1', false], ['p5', 'new-5', false]]);
-    // One kept only here, never uploaded, is forgotten for its copy, so it never goes up sealed.
-    expect(t.forgotten).toEqual(['p5']);
-    expect(t.updates).toEqual([['n1', { content: doc(photo('new-1'), photo('p2'), photo('p3'), photo('p4'), photo('new-5')) }]]);
+    expect(t.forgotten).toEqual(['new-1', 'new-5']);
+    expect(t.updates).toEqual([]);
+
+    // When every sealed attachment succeeds, all cards rewrite cleanly and unsynced sealed originals are forgotten.
+    const card2 = note('n2', 'All ok', { vaultId: 'diary', content: doc(photo('p1'), photo('p2'), photo('p5')) });
+    const t2 = setup([card2], [stored('p1', { sealed: 1 }), stored('p2')], [kept('p5')]);
+    expect(await resealVaults(t2.deps, [{ vaultId: 'diary', seal: false }])).toEqual({ failed: 0, unknown: 0 });
+    expect(t2.copies.map((c) => c.slice(0, 3))).toEqual([['p1', 'new-1', false], ['p5', 'new-3', false]]);
+    expect(t2.forgotten).toEqual(['p5']);
+    expect(t2.updates).toEqual([['n2', { content: doc(photo('new-1'), photo('p2'), photo('new-3')) }]]);
   });
 
   it('keeps an edit made to an entry while its photos were being copied', async () => {
@@ -142,5 +150,16 @@ describe('resealing a vault’s photos and files', () => {
 
   it('drops a still that couldn’t be copied', () => {
     expect(withCopies(doc(video('v1', 'v1-poster')), new Map([['v1', 'v2'], ['v1-poster', null]]))).toEqual(doc(video('v2', null)));
+  });
+
+  it('treats an unuploaded companion whose parent is not yet on the server as unknown instead of stripping it', async () => {
+    const original = { id: 'p-new-original', name: 'IMG.HEIC', mime: 'image/heic', size: 40, width: 4032, height: 3024 };
+    const shot = { type: 'photo', attrs: { id: 'p-new', original } };
+    const card = note('n1', 'Fresh', { vaultId: 'diary', content: doc(shot) });
+    const localPhoto: PhotoRecord = { id: 'p-new', vaultId: 'diary', blob: new Blob([]), mime: 'image/jpeg', width: 1, height: 1, uploaded: 0, addedAt: 1000 };
+    // Neither p-new nor p-new-original is in server `stored` yet, and p-new-original isn't in `local` here (e.g. uploaded from another device).
+    const t = setup([card], [], [localPhoto]);
+    expect(await resealVaults(t.deps, [{ vaultId: 'diary', seal: true }])).toEqual({ failed: 0, unknown: 1 });
+    expect(t.updates).toEqual([]);
   });
 });

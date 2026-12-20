@@ -123,18 +123,64 @@ export function drivePublicRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: 
   });
 }
 
+/** Reads up to `maxBytes` from a request body without buffering oversized payloads into Worker RAM. Returns null if exceeded. */
+export async function readBoundedBody(req: Request, maxBytes: number): Promise<ArrayBuffer | null> {
+  const lenHeader = req.headers.get('content-length');
+  if (lenHeader !== null) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await req.body?.cancel().catch(() => undefined);
+      return null;
+    }
+  }
+  if (!req.body) {
+    const buf = await req.arrayBuffer();
+    return buf.byteLength > maxBytes ? null : buf;
+  }
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out.buffer;
+}
+
 /** At most this many photos and files trashed or kept in one request. */
 const MAX_STATE_CHANGES = 500;
 /** The vaults the user (the next binding) can change. */
 /**
- * Whether a card the server can read holds the attachment, in the journal or the Trash. One in an encrypted vault
- * can't be read here, so devices, which can, decide for those. Only cards that could: those in a vault of anyone in
- * the attachment's vault, as a card moves only between vaults its mover is in.
+ * Whether a card, pending scheduled card (including ciphertext in encrypted vaults), or synced sticker draft
+ * holds the attachment. One in an encrypted vault can't be read here, so devices decide for cards; pending
+ * encrypted scheduled cards protect their vault's attachments until delivered.
  */
 const IN_A_CARD = `(EXISTS (SELECT 1 FROM cards c WHERE c.vault_id IN (
   SELECT theirs.vault_id FROM vault_members ours JOIN vault_members theirs ON theirs.user_id = ours.user_id WHERE ours.vault_id = attachments.vault_id
 ) AND instr(c.payload, attachments.id) > 0) OR EXISTS (
-  SELECT 1 FROM scheduled_cards sc WHERE sc.sent_at IS NULL AND sc.vault_id = attachments.vault_id AND instr(sc.payload, attachments.id) > 0
+  SELECT 1 FROM scheduled_cards sc WHERE sc.sent_at IS NULL AND sc.vault_id = attachments.vault_id
+    AND (instr(sc.payload, attachments.id) > 0 OR sc.payload GLOB 'e1:*')
+) OR EXISTS (
+  SELECT 1 FROM drafts d WHERE d.kind = 'stickers' AND d.body IS NOT NULL
+    AND d.user_id IN (SELECT user_id FROM vault_members WHERE vault_id = attachments.vault_id)
+    AND instr(d.body, attachments.id) > 0
 ))`;
 
 interface AttachmentRow {
@@ -243,8 +289,9 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const target = await uploadTarget(c);
     if (target instanceof Response) return target;
     const { id, file, sealed, mime, config } = target;
-    const bytes = await c.req.arrayBuffer();
-    if (!bytes.byteLength || bytes.byteLength > (sealed ? MAX_FILE_BYTES + SEALED_SLACK : file ? MAX_FILE_BYTES : MAX_PHOTO_BYTES)) return c.json({ error: file ? 'File too large' : 'Photo too large' }, 413);
+    const maxBytes = sealed ? MAX_FILE_BYTES + SEALED_SLACK : file ? MAX_FILE_BYTES : MAX_PHOTO_BYTES;
+    const bytes = await readBoundedBody(c.req.raw, maxBytes);
+    if (!bytes || !bytes.byteLength) return c.json({ error: file ? 'File too large' : 'Photo too large' }, 413);
     try {
       const at = now();
       // A sealed one's Drive name is its ID alone: its own name is sealed in it.
@@ -302,8 +349,17 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     if (size > (sealed ? MAX_VIDEO_BYTES + SEALED_SLACK : largest(mime))) return c.json({ error: 'File too large' }, 413);
     try {
       const at = now();
-      const row = await uploadRow(c, id);
-      if (row && (row.vault_id !== vaultId || row.size !== size || row.mime !== mime)) return c.json({ error: 'Upload exists for another file' }, 409);
+      let row = await uploadRow(c, id);
+      if (row) {
+        if (row.vault_id !== vaultId) return c.json({ error: 'Upload exists for another file' }, 409);
+        if (row.vault_encryption && !row.sealed) {
+          await c.env.DB.prepare(`DELETE FROM attachment_uploads WHERE id = ?`).bind(row.id).run();
+          if (!sealed) return c.json({ error: 'Encrypted spaces only accept sealed attachments' }, 403);
+          row = null;
+        } else if (row.size !== size || row.mime !== mime || Boolean(row.sealed) !== sealed) {
+          return c.json({ error: 'Upload exists for another file' }, 409);
+        }
+      }
       // One under way in a vault this account can't change is someone else's: never pointed at a new session.
       if (!row && (await c.env.DB.prepare(`SELECT 1 AS yes FROM attachment_uploads WHERE id = ?`).bind(id).first()))
         return c.json({ error: 'Upload exists for another file' }, 409);
@@ -316,12 +372,19 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         }
       }
       const session = await startUpload(c.env.DB, config, ownerId, { name: sealed ? id : driveName(id, c.req.query('name')), mime, size }, at);
-      await c.env.DB.prepare(
+      const saved = await c.env.DB.prepare(
         `INSERT INTO attachment_uploads (id, owner_id, vault_id, session_url, mime, size, name, width, height, duration, created_at, sealed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET session_url = excluded.session_url, created_at = excluded.created_at`,
+         ON CONFLICT(id) DO UPDATE SET session_url = excluded.session_url, created_at = excluded.created_at
+         WHERE attachment_uploads.vault_id = excluded.vault_id
+           AND attachment_uploads.owner_id = excluded.owner_id
+           AND attachment_uploads.size = excluded.size
+           AND attachment_uploads.mime = excluded.mime
+           AND attachment_uploads.sealed = excluded.sealed
+         RETURNING id`,
       )
         .bind(id, ownerId, vaultId, session, mime, size, target.name, target.width, target.height, target.duration, at, sealed ? 1 : 0)
-        .run();
+        .first<{ id: string }>();
+      if (!saved) return c.json({ error: 'Upload exists for another file' }, 409);
       return c.json({ next: 0 });
     } catch (err) {
       return driveError(c, err);
@@ -340,10 +403,17 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
       return c.json({ error: 'Attachments in encrypted spaces must be sealed' }, 403);
     }
     const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(c.req.header('content-range') ?? '');
-    const bytes = await c.req.arrayBuffer();
     const start = Number(range?.[1]);
-    if (!range || Number(range[3]) !== row.size || Number(range[2]) - start + 1 !== bytes.byteLength || Number(range[2]) >= row.size) return c.json({ error: 'Invalid piece' }, 400);
-    if (bytes.byteLength > MAX_PIECE_BYTES) return c.json({ error: 'Piece too large' }, 413);
+    const end = Number(range?.[2]);
+    const total = Number(range?.[3]);
+    const expectedLen = end - start + 1;
+    if (!range || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || total !== row.size || end < start || end >= row.size || expectedLen <= 0) {
+      return c.json({ error: 'Invalid piece' }, 400);
+    }
+    if (expectedLen > MAX_PIECE_BYTES) return c.json({ error: 'Piece too large' }, 413);
+    const bytes = await readBoundedBody(c.req.raw, MAX_PIECE_BYTES);
+    if (!bytes) return c.json({ error: 'Piece too large' }, 413);
+    if (bytes.byteLength !== expectedLen) return c.json({ error: 'Invalid piece' }, 400);
     const config = driveConfig(c, fetcher);
     if (!config) return c.json({ error: 'photos_not_configured' }, 503);
     try {
@@ -551,7 +621,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
       // Someone else's video, in a space that doesn't share where it was shot, or to someone not in it: the few bytes
       // that say where blanked in each piece as it goes by (since 2026-12-06).
       const hiddenTo = row.mime.startsWith('video/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
-      const ranges = hiddenTo ? await videoPlaceBytes(c.env.DB, row, piece) : [];
+      const ranges = hiddenTo
+        ? await videoPlaceBytes(c.env.DB, row, piece).catch((err) => {
+            if (err instanceof DriveFailed || err instanceof DriveNotConnected) throw err;
+            return null;
+          })
+        : [];
       if (!ranges) return c.json({ error: 'place_kept' }, 409);
       const file = await piece(c.req.header('range'));
       if (ranges.length) return sendAttachment(file, row.mime, 'private, max-age=3600', blanked(file, ranges));

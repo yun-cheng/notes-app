@@ -51,6 +51,9 @@ async function loadLibHeif(): Promise<LibHeif> {
   return libPromise;
 }
 
+const MAX_HEIC_DIM = 16_384;
+const MAX_HEIC_PIXELS = 64_000_000;
+
 /** Decodes the primary picture of a HEIC or HEIF file into RGBA pixels, freeing every WASM image handle after. */
 export async function decodeHeicPixels(bytes: Uint8Array): Promise<DecodedPixels> {
   const lib = await loadLibHeif();
@@ -61,7 +64,9 @@ export async function decodeHeicPixels(bytes: Uint8Array): Promise<DecodedPixels
     const primary = images.find((img) => img.is_primary()) ?? images[0];
     const width = primary.get_width();
     const height = primary.get_height();
-    if (!width || !height) throw new Error('That HEIC photo couldn’t be read.');
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || width > MAX_HEIC_DIM || height > MAX_HEIC_DIM || width * height > MAX_HEIC_PIXELS) {
+      throw new Error('That HEIC photo couldn’t be read.');
+    }
     const data = new Uint8ClampedArray(width * height * 4);
     await new Promise<void>((resolve, reject) => {
       primary.display({ data, width, height }, (out) => {
@@ -79,31 +84,42 @@ function canvasOf(width: number, height: number): HTMLCanvasElement | OffscreenC
   return typeof document === 'undefined' ? new OffscreenCanvas(width, height) : Object.assign(document.createElement('canvas'), { width, height });
 }
 
-const drawOn = (canvas: HTMLCanvasElement | OffscreenCanvas) => canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+const drawOn = (canvas: HTMLCanvasElement | OffscreenCanvas) => {
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
+  if (!ctx) throw new Error('That HEIC photo couldn’t be prepared.');
+  return ctx;
+};
 
 /** See `renderHeicToJpeg`. */
 export async function renderHeic(file: Blob, maxEdge: number | null, quality: number): Promise<RenderedHeic> {
   const { width, height, data } = await decodeHeicPixels(new Uint8Array(await file.arrayBuffer()));
   const full = canvasOf(width, height);
-  // Its own buffer, not a copy: a 48-megapixel photo's is 190 MB.
-  drawOn(full).putImageData(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
+  let out: HTMLCanvasElement | OffscreenCanvas = full;
+  try {
+    // Its own buffer, not a copy: a 48-megapixel photo's is 190 MB.
+    drawOn(full).putImageData(new ImageData(data as Uint8ClampedArray<ArrayBuffer>, width, height), 0, 0);
 
-  const scale = maxEdge ? Math.min(1, maxEdge / Math.max(width, height)) : 1;
-  const w = Math.round(width * scale);
-  const h = Math.round(height * scale);
-  let out = full;
-  if (scale < 1) {
-    out = canvasOf(w, h);
-    drawOn(out).drawImage(full, 0, 0, w, h);
+    const scale = maxEdge ? Math.min(1, maxEdge / Math.max(width, height)) : 1;
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    if (scale < 1) {
+      out = canvasOf(w, h);
+      drawOn(out).drawImage(full, 0, 0, w, h);
+      full.width = 0;
+      full.height = 0;
+    }
+    const blob =
+      'convertToBlob' in out
+        ? await out.convertToBlob({ type: 'image/jpeg', quality })
+        : await new Promise<Blob | null>((resolve) => (out as HTMLCanvasElement).toBlob(resolve, 'image/jpeg', quality));
+    if (!blob) throw new Error('That HEIC photo couldn’t be prepared.');
+    return { blob, width: w, height: h, source: { width, height } };
+  } finally {
     full.width = 0;
     full.height = 0;
+    if (out !== full) {
+      out.width = 0;
+      out.height = 0;
+    }
   }
-  const blob =
-    'convertToBlob' in out
-      ? await out.convertToBlob({ type: 'image/jpeg', quality })
-      : await new Promise<Blob | null>((resolve) => (out as HTMLCanvasElement).toBlob(resolve, 'image/jpeg', quality));
-  out.width = 0;
-  out.height = 0;
-  if (!blob) throw new Error('That HEIC photo couldn’t be prepared.');
-  return { blob, width: w, height: h, source: { width, height } };
 }

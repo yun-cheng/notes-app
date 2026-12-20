@@ -168,8 +168,9 @@ export function PhotosPage() {
   const entry = useEntryActions();
   const copyPhoto = useCopyPhoto();
   const act = usePhotoActions();
-  // A photo right-clicked, in the grid or full screen: its entry, to open or go to.
-  const [menu, setMenu] = useState<{ at: number; point: Point; slot?: PhotoSlot } | null>(null);
+  // A photo right-clicked, in the grid or full screen: tracked by stable photo ID so burst/sync reordering never hits the wrong photo.
+  const [menu, setMenu] = useState<{ id: string; point: Point; slot?: PhotoSlot } | null>(null);
+  const menuTarget = useMemo(() => (menu ? all.find((x) => x.id === menu.id) : undefined), [menu, all]);
   const openEntry = (item: PhotoItem) => {
     setViewing(null);
     entry.open(item.card);
@@ -492,29 +493,42 @@ export function PhotosPage() {
           </p>
         )}
         {!all.length ? (
-          <Empty>
-            {search.words ? (
-              `No photos or videos here are in entries with “${search.words}”.`
-            ) : favOnly ? (
-              'No favorited photos or videos here yet. Open any photo and press the star (or F) to favorite it.'
-            ) : upload.canUpload && !isNarrowed(filter) && !show ? (
-              <span className="upload-empty">
-                <span>No photos or videos in this space yet. Drop them here, add from your device, or import a library.</span>
-                <span className="upload-empty__actions">
-                  <button type="button" className="btn btn--primary" onClick={upload.pick}>
-                    <Icon name="plus" size={15} />
-                    Add photos
-                  </button>
-                  <button type="button" className="btn" onClick={() => setImportingLib(true)}>
-                    <Icon name="folder" size={15} />
-                    Import library
-                  </button>
-                </span>
-              </span>
-            ) : (
-              emptyText(show, isNarrowed(filter))
+          <>
+            {pickedPersonId && !selecting && !search.words && (
+              <PeopleStrip
+                people={visiblePeopleList}
+                selectedId={pickedPersonId}
+                onSelect={(pid) => void navigate(libraryPath(PHOTOS_PATH, filter, undefined, show, favOnly, pid), { replace: true })}
+                onScan={() => void photos.people?.scanPhotos(scannablePhotos, (displayId) => photos.blob(displayId))}
+                unscannedCount={unscannedForPeople}
+              />
             )}
-          </Empty>
+            <Empty>
+              {search.words ? (
+                `No photos or videos here are in entries with “${search.words}”.`
+              ) : pickedPersonId ? (
+                'No photos of this person match the current filters.'
+              ) : favOnly ? (
+                'No favorited photos or videos here yet. Open any photo and press the star (or F) to favorite it.'
+              ) : upload.canUpload && !isNarrowed(filter) && !show ? (
+                <span className="upload-empty">
+                  <span>No photos or videos in this space yet. Drop them here, add from your device, or import a library.</span>
+                  <span className="upload-empty__actions">
+                    <button type="button" className="btn btn--primary" onClick={upload.pick}>
+                      <Icon name="plus" size={15} />
+                      Add photos
+                    </button>
+                    <button type="button" className="btn" onClick={() => setImportingLib(true)}>
+                      <Icon name="folder" size={15} />
+                      Import library
+                    </button>
+                  </span>
+                </span>
+              ) : (
+                emptyText(show, isNarrowed(filter))
+              )}
+            </Empty>
+          </>
         ) : (
           <div className={`photos${selecting ? ' is-selecting' : ''}`}>
           {!selecting && !search.words && !show && !favOnly && !pickedPersonId && !filter.when && !filter.tagId && <MemoriesStrip items={all} />}
@@ -581,7 +595,7 @@ export function PhotosPage() {
                           onShape={onShape}
                           onOpen={() => setViewing(viewerAt)}
                           onPick={(range) => pickSlot(slot, range)}
-                          onMenu={(point) => setMenu({ at: viewerAt, point, slot: slot.items.length > 1 ? slot : undefined })}
+                          onMenu={(point) => setMenu({ id: slot.top.id, point, slot: slot.items.length > 1 ? slot : undefined })}
                         />
                       );
                     })}
@@ -608,7 +622,10 @@ export function PhotosPage() {
           start={viewing}
           onClose={() => setViewing(null)}
           caption={caption}
-          onMenu={(at, point) => setMenu({ at, point })}
+          onMenu={(at, point) => {
+            const target = all[at];
+            if (target) setMenu({ id: target.id, point });
+          }}
           cardFor={(at) => {
             const c = all[at]?.card;
             return c && c.type !== 'tag' ? c : undefined;
@@ -644,29 +661,29 @@ export function PhotosPage() {
           }}
         />
       )}
-      {menu && all[menu.at] && (
+      {menu && menuTarget && (
         <HeldMenu
-          card={all[menu.at].card}
-          day={all[menu.at].day}
+          card={menuTarget.card}
+          day={menuTarget.day}
           at={menu.point}
-          label={all[menu.at].video ? 'Video' : 'Photo'}
-          onOpen={() => openEntry(all[menu.at])}
-          onShow={() => entry.show(all[menu.at].card)}
+          label={menuTarget.video ? 'Video' : 'Photo'}
+          onOpen={() => openEntry(menuTarget)}
+          onShow={() => entry.show(menuTarget.card)}
           onClose={() => setMenu(null)}
           lead={
             <>
               <div className="style-menu__group">
-                {all[menu.at].video ? (
-                  <Item icon="download" onClick={() => (setMenu(null), void act.download([all[menu.at]]))}>
+                {menuTarget.video ? (
+                  <Item icon="download" onClick={() => (setMenu(null), void act.download([menuTarget]))}>
                     Download video
                   </Item>
                 ) : (
                   <>
-                    <Item icon="copy" onClick={() => (setMenu(null), copyPhoto(displayPhotoId(all[menu.at].id, all[menu.at].facts)))}>
+                    <Item icon="copy" onClick={() => (setMenu(null), copyPhoto(displayPhotoId(menuTarget.id, menuTarget.facts)))}>
                       Copy photo
                     </Item>
-                    {all[menu.at].facts?.original && (
-                      <Item icon="download" onClick={() => (setMenu(null), void act.download([all[menu.at]]))}>
+                    {menuTarget.facts?.original && (
+                      <Item icon="download" onClick={() => (setMenu(null), void act.download([menuTarget]))}>
                         Download original
                       </Item>
                     )}
@@ -677,13 +694,13 @@ export function PhotosPage() {
                     icon="check"
                     onClick={() => {
                       const targetSlot = menu.slot;
-                      const id = all[menu.at].id;
+                      const id = menuTarget.id;
                       setMenu(null);
                       if (targetSlot) pickSlot(targetSlot);
                       else pick(id);
                     }}
                   >
-                    {picked.has(all[menu.at].id) ? 'Unselect' : 'Select'}
+                    {picked.has(menuTarget.id) ? 'Unselect' : 'Select'}
                   </Item>
                 )}
                 {menu.slot?.stackKey && (
@@ -698,29 +715,29 @@ export function PhotosPage() {
                     Unstack {menu.slot.items.length} photos
                   </Item>
                 )}
-                {all[menu.at].card.type !== 'tag' && may(all[menu.at].card).edit && (
+                {menuTarget.card.type !== 'tag' && may(menuTarget.card).edit && (
                   <Item
                     icon="star"
                     onClick={() => {
-                      const target = all[menu.at];
+                      const target = menuTarget;
                       setMenu(null);
-                      if (target) setFavorites([target], !target.facts?.favorite);
+                      setFavorites([target], !target.facts?.favorite);
                     }}
                   >
-                    {all[menu.at].facts?.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
+                    {menuTarget.facts?.favorite ? 'Remove from Favorites' : 'Add to Favorites'}
                   </Item>
                 )}
               </div>
-              <DriveLinkItems id={all[menu.at].video?.id ?? all[menu.at].id} noun={all[menu.at].video ? 'video' : 'photo'} onClose={() => setMenu(null)} />
-              {isPureMedia(all[menu.at].card) && may(all[menu.at].card).edit && (
+              <DriveLinkItems id={menuTarget.video?.id ?? menuTarget.id} noun={menuTarget.video ? 'video' : 'photo'} onClose={() => setMenu(null)} />
+              {isPureMedia(menuTarget.card) && may(menuTarget.card).edit && (
                 <div className="style-menu__group">
                   <Item
                     icon="trash"
                     danger
                     onClick={() => {
-                      const target = all[menu.at];
+                      const target = menuTarget;
                       setMenu(null);
-                      if (target) trashItems([target]);
+                      trashItems([target]);
                     }}
                   >
                     Move to Trash
@@ -731,7 +748,7 @@ export function PhotosPage() {
           }
         >
           {(() => {
-            const target = all[menu.at];
+            const target = menuTarget;
             const photoPlace = placePoints.get(target.id) ?? target.facts?.place;
             return photoPlace ? (
               <LocationItems

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fileSize, KEEP_BYTES, MAX_FILE_BYTES, MAX_VIDEO_BYTES, PhotoService, SealedUnreadable, UNREADABLE, VaultClosed, type VaultKeys } from './service';
 import { sealAttachment } from '../crypto/attachmentSeal';
@@ -382,5 +382,74 @@ describe('PhotoService', () => {
     const first = await photos.url('later');
     expect(first).toMatch(/^blob:/);
     expect(await photos.url('later')).toBe(first);
+  });
+
+  it('revokes cached object URLs on dispose() and does not leak evicted entries', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL');
+    try {
+      const { photos, server } = fixture();
+      server.set('p1', image());
+      const first = await photos.url('p1');
+      expect(first).toMatch(/^blob:/);
+      photos.dispose();
+      await Promise.resolve();
+      expect(revokeSpy).toHaveBeenCalledWith(first);
+      const second = await photos.url('p1');
+      expect(second).toMatch(/^blob:/);
+      expect(second).not.toBe(first);
+    } finally {
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it('defers uploading an unsealed copy made while the vault is still encrypted, even when upload() runs', async () => {
+    const { keys } = await diaryKeys();
+    const { photos, uploads } = fixture([], null, keys);
+    const id = await photos.add(image(), 'diary');
+    await photos.upload();
+    uploads.length = 0;
+    // Simulates resealVaults(..., seal: false) running before vaults.encryption is cleared: must not push plaintext even on explicit/background upload().
+    expect(await photos.copyAs(id, 'plain-copy', 'diary', false, { file: false })).toBe(true);
+    await photos.upload();
+    expect(uploads).toEqual([]);
+  });
+
+  it('still revokes cached thumbnails on vault lock after full-size url() LRU eviction', async () => {
+    const { keys, lock } = await diaryKeys();
+    const { photos, server } = fixture([], null, keys);
+    const id = await photos.add(image(), 'diary');
+    // Populate both thumbUrl and url for the sealed photo.
+    const thumb = await photos.thumbUrl(id, 400);
+    expect(thumb).toMatch(/^blob:/);
+    expect(await photos.url(id)).toMatch(/^blob:/);
+    // Overflow MAX_URLS (200) with plain photos so `id` is evicted from `urls` while its thumb remains in `thumbs`.
+    for (let i = 0; i < 205; i++) {
+      const other = `plain-${i}`;
+      server.set(other, image());
+      await photos.url(other);
+    }
+    // Lock the vault: thumbUrl must NOT return the old decrypted blob URL.
+    lock(true);
+    expect(await photos.thumbUrl(id, 400)).toBeNull();
+  });
+
+  it('fails closed when stripping video location fails in an encrypted space that hides places', async () => {
+    const { keys } = await diaryKeys();
+    const store = new MemoryPhotoStore();
+    const photos = new PhotoService(
+      store,
+      { upload: async () => 'ok', download: async () => null },
+      async (file) => ({ blob: file, mime: 'image/jpeg', width: 10, height: 5 }),
+      () => 'vid-1',
+      () => 1000,
+      async () => ({ poster: null, width: 640, height: 360, duration: 2 }),
+      keys,
+    );
+    // A truncated/unreadable MP4 fails closed when stripping video location in an encrypted non-sharePlaces space.
+    await expect(photos.addVideo(new File([new Uint8Array([1, 2, 3])], 'clip.mp4', { type: 'video/mp4' }), 'diary', { sharePlaces: false })).rejects.toThrow();
+    expect(store.photos.size).toBe(0);
+    // When the space shares places, the same video is accepted.
+    const added = await photos.addVideo(new File([new Uint8Array([1, 2, 3])], 'clip.mp4', { type: 'video/mp4' }), 'diary', { sharePlaces: true });
+    expect(added.id).toBe('vid-1');
   });
 });

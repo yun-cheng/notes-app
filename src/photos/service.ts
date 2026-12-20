@@ -115,6 +115,7 @@ export class PhotoService {
   private listeners = new Set<() => void>();
   private running: Promise<void> | null = null;
   private again = false;
+  private disposed = false;
   private urls = new Map<string, Promise<string | null>>();
   /** Shrunk copies for thumbnails, by ID and size, the least recently asked for let go past `MAX_THUMBS`. */
   private thumbs = new Map<string, Promise<string | null>>();
@@ -156,6 +157,23 @@ export class PhotoService {
       this.thumbs.delete(key);
       void url.then((u) => u && URL.revokeObjectURL(u), () => undefined);
     }
+  }
+
+  private pruneOpened(id: string) {
+    if (this.urls.has(id)) return;
+    for (const key of this.thumbs.keys()) {
+      if (key.startsWith(`${id}@`)) return;
+    }
+    this.opened.delete(id);
+  }
+
+  /** Revokes and clears all cached object URLs and thumbnails (called on account switch / teardown). */
+  dispose() {
+    this.disposed = true;
+    for (const url of this.urls.values()) void url.then((u) => u && URL.revokeObjectURL(u), () => undefined);
+    this.urls.clear();
+    this.opened.clear();
+    this.dropThumbs();
   }
 
   /**
@@ -208,7 +226,9 @@ export class PhotoService {
     // A video's: the few bytes saying where it was shot blanked, found in its header (`readVideoMeta`).
     const cleaned =
       clean === 'video'
-        ? await readVideoMeta(opened.blob).then((said) => blankVideoPlace(opened.blob, said.placeBytes))
+        ? await readVideoMeta(opened.blob)
+            .then((said) => (said.unread ? null : blankVideoPlace(opened.blob, said.placeBytes)))
+            .catch(() => null)
         : clean
           ? await this.inspect.clean(opened.blob, true)
           : null;
@@ -224,7 +244,8 @@ export class PhotoService {
       seal,
     );
     this.publish({ pending: this.state.pending + 1 });
-    void this.upload();
+    // When decrypting (`!seal`) while the vault is still marked encrypted, defer upload until `vaults.encryption` is cleared.
+    if (seal || !this.keys?.isEncrypted(vaultId)) void this.upload();
     return cleaned ? cleaned.patch : true;
   }
 
@@ -378,19 +399,25 @@ export class PhotoService {
       // A sticker's animation (`STICKER_ANIMATION_MIME`) is no video: nothing to probe, and nothing in it says where.
       const clip = motionSource.mime.startsWith('video/');
       const [vFacts, vMeta] = clip
-        ? await Promise.all([this.probe(motionSource.file).catch(() => NOTHING_KNOWN), readVideoMeta(motionSource.file).catch((): VideoMeta => ({ placeBytes: [] }))])
-        : [NOTHING_KNOWN, { placeBytes: [] } as VideoMeta];
-      const blank = sealed && !sharePlaces && vMeta.placeBytes.length ? await blankVideoPlace(motionSource.file, vMeta.placeBytes) : null;
-      const mId = motionId(id);
-      const mBlob = blank?.blob ?? motionSource.blob;
-      const motion: PhotoMotion = { id: mId, mime: motionSource.mime, size: mBlob.size, ...(vFacts.duration ? { duration: vFacts.duration } : {}) };
-      await this.keep(
-        { id: mId, vaultId, file: { name: motionSource.file.name }, blob: mBlob, mime: motion.mime, width: vFacts.width, height: vFacts.height, duration: vFacts.duration, uploaded: 0, addedAt: added + 2 },
-        { mime: motion.mime, name: motionSource.file.name, width: vFacts.width, height: vFacts.height, duration: vFacts.duration },
-      );
-      if (blank?.patch.length) patches[mId] = blank.patch;
-      facts.motion = motion;
-      count++;
+        ? await Promise.all([
+            this.probe(motionSource.file).catch(() => NOTHING_KNOWN),
+            readVideoMeta(motionSource.file).catch((): VideoMeta & { unread?: boolean } => ({ placeBytes: [], unread: true })),
+          ])
+        : [NOTHING_KNOWN, { placeBytes: [] } as VideoMeta & { unread?: boolean }];
+      // Fail closed: if a Live Photo clip's GPS metadata couldn't be inspected before sealing in a private-location space, omit the clip.
+      if (!(clip && sealed && !sharePlaces && vMeta.unread)) {
+        const blank = sealed && !sharePlaces && vMeta.placeBytes.length ? await blankVideoPlace(motionSource.file, vMeta.placeBytes) : null;
+        const mId = motionId(id);
+        const mBlob = blank?.blob ?? motionSource.blob;
+        const motion: PhotoMotion = { id: mId, mime: motionSource.mime, size: mBlob.size, ...(vFacts.duration ? { duration: vFacts.duration } : {}) };
+        await this.keep(
+          { id: mId, vaultId, file: { name: motionSource.file.name }, blob: mBlob, mime: motion.mime, width: vFacts.width, height: vFacts.height, duration: vFacts.duration, uploaded: 0, addedAt: added + 2 },
+          { mime: motion.mime, name: motionSource.file.name, width: vFacts.width, height: vFacts.height, duration: vFacts.duration },
+        );
+        if (blank?.patch.length) patches[mId] = blank.patch;
+        facts.motion = motion;
+        count++;
+      }
     }
     this.publish({ pending: this.state.pending + count });
     void this.upload();
@@ -452,10 +479,16 @@ export class PhotoService {
     const name = file.name || 'Video';
     if (file.size > MAX_VIDEO_BYTES) throw new Error(`${name} is ${fileSize(file.size)}. Videos can be up to ${fileSize(MAX_VIDEO_BYTES)}.`);
     if (!file.size) throw new Error(`${name} is empty.`);
-    const [facts, said] = await Promise.all([this.probe(file).catch(() => NOTHING_KNOWN), readVideoMeta(file).catch((): VideoMeta => ({ placeBytes: [] }))]);
+    const [facts, said] = await Promise.all([
+      this.probe(file).catch(() => NOTHING_KNOWN),
+      readVideoMeta(file).catch((): VideoMeta & { unread?: boolean } => ({ placeBytes: [], unread: true })),
+    ]);
     // Where it was shot, as a photo's (since 2026-12-06): for its owner's record, not its block. In an encrypted space
     // that doesn't share it, blanked before it's sealed, kept to put back; elsewhere the server blanks it for others.
     const sealed = !!this.keys?.isEncrypted(vaultId);
+    if (sealed && !sharePlaces && said.unread) {
+      throw new Error('This video’s location metadata couldn’t be checked before sealing, so it wasn’t added.');
+    }
     const blank = sealed && !sharePlaces && said.placeBytes.length ? await blankVideoPlace(file, said.placeBytes) : null;
     const id = fixedId ?? this.newId();
     const mime = videoType(file);
@@ -551,11 +584,17 @@ export class PhotoService {
     }
     const made = this.blob(id).then(
       async (blob) => {
-        if (!blob) this.thumbs.delete(key);
-        return blob ? URL.createObjectURL(await shrink(blob, edge)) : null;
+        if (!blob) {
+          if (this.thumbs.get(key) === made) this.thumbs.delete(key);
+          return null;
+        }
+        const shrunk = await shrink(blob, edge);
+        // If this entry was evicted or revoked while decoding, avoid leaking an unreferenced object URL.
+        if (this.thumbs.get(key) !== made) return null;
+        return URL.createObjectURL(shrunk);
       },
       (err: unknown) => {
-        this.thumbs.delete(key);
+        if (this.thumbs.get(key) === made) this.thumbs.delete(key);
         throw err;
       },
     );
@@ -563,6 +602,7 @@ export class PhotoService {
     while (this.thumbs.size > MAX_THUMBS) {
       const [oldest, url] = this.thumbs.entries().next().value!;
       this.thumbs.delete(oldest);
+      this.pruneOpened(oldest.slice(0, oldest.lastIndexOf('@')));
       void url.then((u) => u && URL.revokeObjectURL(u), () => undefined);
     }
     return made;
@@ -570,21 +610,34 @@ export class PhotoService {
 
   /** An object URL for showing the photo, or opening the file, shared by every view of it. */
   url(id: string): Promise<string | null> {
-    let url = this.urls.get(id);
-    if (!url) {
-      url = this.blob(id).then(
-        (blob) => {
-          if (!blob) this.urls.delete(id);
-          return blob ? URL.createObjectURL(blob) : null;
-        },
-        (err: unknown) => {
-          this.urls.delete(id);
-          throw err;
-        },
-      );
-      this.urls.set(id, url);
+    const existing = this.urls.get(id);
+    if (existing) {
+      this.urls.delete(id);
+      this.urls.set(id, existing);
+      return existing;
     }
-    return url;
+    const created: Promise<string | null> = this.blob(id).then(
+      (blob) => {
+        if (!blob) {
+          if (this.urls.get(id) === created) this.urls.delete(id);
+          return null;
+        }
+        if (this.urls.get(id) !== created) return null;
+        return URL.createObjectURL(blob);
+      },
+      (err: unknown) => {
+        if (this.urls.get(id) === created) this.urls.delete(id);
+        throw err;
+      },
+    );
+    this.urls.set(id, created);
+    while (this.urls.size > MAX_URLS) {
+      const [oldest, oldestUrl] = this.urls.entries().next().value!;
+      this.urls.delete(oldest);
+      this.pruneOpened(oldest);
+      void oldestUrl.then((u) => u && URL.revokeObjectURL(u), () => undefined);
+    }
+    return created;
   }
 
   /** Forgets a photo or file deleted for good: this device's copy, and any address made to show it. */
@@ -604,6 +657,7 @@ export class PhotoService {
    * hasn't connected Google Drive holds up only its own.
    */
   upload(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
     if (this.running) {
       this.again = true;
       return this.running;
@@ -611,21 +665,28 @@ export class PhotoService {
     this.running = (async () => {
       do {
         this.again = false;
+        if (this.disposed) break;
         await this.uploadOnce();
-      } while (this.again);
+      } while (this.again && !this.disposed);
     })().finally(() => (this.running = null));
     return this.running;
   }
 
   private async uploadOnce() {
-    const pending = await this.store.pendingPhotos();
+    if (this.disposed) return;
+    const pending = await this.store.pendingPhotos().catch(() => null);
+    if (!pending || this.disposed) return;
     let problem: PhotoProblem = null;
     let left = pending.length;
     const noDrive = new Set<string>();
     for (const photo of pending) {
+      if (this.disposed) return;
       if (noDrive.has(photo.vaultId)) continue;
+      // Never upload unsealed copies of an encrypted space until decryption completes and clears vaults.encryption.
+      if (!photo.sealed && this.keys?.isEncrypted(photo.vaultId)) continue;
       try {
-        const result = await this.transport.upload(photo, (done) => this.publish({ sending: { id: photo.id, done } }));
+        const result = await this.transport.upload(photo, (done) => !this.disposed && this.publish({ sending: { id: photo.id, done } }));
+        if (this.disposed) return;
         if (this.state.sending) this.publish({ sending: null });
         if (result === 'ok') {
           await this.store.markPhotoUploaded(photo.id);
@@ -645,18 +706,21 @@ export class PhotoService {
         problem = result;
         break;
       } catch (err) {
+        if (this.disposed) return;
         if (this.state.sending) this.publish({ sending: null });
         problem = err instanceof SyncOffline ? 'offline' : err instanceof SyncAuthExpired ? 'expired' : 'error';
         if (problem !== 'error') break;
         console.error('Photo upload failed', err);
       }
     }
+    if (this.disposed) return;
     if (noDrive.size && (!problem || problem === 'error')) problem = 'needs_drive';
     this.publish({ pending: left, problem: left ? problem : null, noDrive: [...noDrive] });
   }
 
   /** Uploads now, when the connection returns, on return to the app, and every minute while some wait. */
   start(): () => void {
+    this.disposed = false;
     const run = () => void this.upload();
     const onVisible = () => document.visibilityState === 'visible' && run();
     window.addEventListener('online', run);
@@ -669,29 +733,34 @@ export class PhotoService {
       window.removeEventListener('online', run);
       document.removeEventListener('visibilitychange', onVisible);
       clearInterval(timer);
+      this.dispose();
     };
   }
 }
 
 /** How many shrunk thumbnails are kept at once. */
 const MAX_THUMBS = 300;
+/** How many full-size object URLs are kept at once before LRU revocation. */
+const MAX_URLS = 200;
 
 /** A picture no bigger than `edge` pixels on its longer side, as a JPEG; as it was when it's small already, a GIF (which would stop moving), or where the browser can't draw it. */
 async function shrink(blob: Blob, edge: number): Promise<Blob> {
   if (blob.type === 'image/gif' || typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function') return blob;
   try {
     const image = await createImageBitmap(blob);
-    const scale = edge / Math.max(image.width, image.height);
-    if (scale >= 1) {
+    try {
+      const scale = edge / Math.max(image.width, image.height);
+      if (scale >= 1) return blob;
+      const canvas = new OffscreenCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return blob;
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      // A PNG or WebP may be clear in places (a sticker, a logo), which a JPEG would turn black: shrunk as WebP.
+      const clear = blob.type === 'image/png' || blob.type === 'image/webp';
+      return await canvas.convertToBlob({ type: clear ? 'image/webp' : 'image/jpeg', quality: 0.85 });
+    } finally {
       image.close();
-      return blob;
     }
-    const canvas = new OffscreenCanvas(Math.max(1, Math.round(image.width * scale)), Math.max(1, Math.round(image.height * scale)));
-    canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
-    image.close();
-    // A PNG or WebP may be clear in places (a sticker, a logo), which a JPEG would turn black: shrunk as WebP.
-    const clear = blob.type === 'image/png' || blob.type === 'image/webp';
-    return await canvas.convertToBlob({ type: clear ? 'image/webp' : 'image/jpeg', quality: 0.85 });
   } catch {
     return blob;
   }

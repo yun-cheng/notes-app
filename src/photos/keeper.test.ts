@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { StoredAttachment } from '../domain/attachments';
 import { doc, note } from '../domain/testFixtures';
 import type { Card } from '../domain/types';
+import { SEALED } from '../storage/repository';
 import { AttachmentKeeper, type AttachmentApi } from './keeper';
 
 const DAY = 86_400_000;
@@ -148,5 +149,31 @@ describe('AttachmentKeeper', () => {
     expect(await t.keeper.deleteForever('c')).toBe('ok');
     expect(t.forgotten).toEqual(['c']);
     expect(t.keeper.getState().trash).toEqual([]);
+  });
+
+  it('aborts deletions if a vault locks while listing or if fresh() returns a sealed card', async () => {
+    // 1. Vault locks while api.list() is in flight: neither dropReplaced nor 30-day removal may delete.
+    const t = setup([]);
+    t.rows[0].trashed_at = 1;
+    t.rows.push(row('b2'));
+    await t.keeper.replaced([{ id: 'b', by: 'b2' }]);
+    const origList = t.server.api.list;
+    t.server.api.list = async () => {
+      const out = await origList();
+      t.view.mayDelete = false;
+      return out;
+    };
+    t.clock.now = 40 * DAY;
+    await t.keeper.sweep(true);
+    expect(t.server.removed).toEqual([]);
+    expect(t.forgotten).toEqual([]);
+
+    // 2. mayDelete is true, but fresh() returns a sealed card (locked vault race): safeFreshHeld aborts deletion.
+    t.server.api.list = origList;
+    t.view.mayDelete = true;
+    t.view.stored = [Object.assign(note('locked-1', '', { content: doc() }), { [SEALED]: true })];
+    await t.keeper.sweep(true);
+    expect(t.server.removed).toEqual([]);
+    expect(t.forgotten).toEqual([]);
   });
 });

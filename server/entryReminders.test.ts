@@ -373,4 +373,41 @@ describe('entry reminders and scheduled send on the server', () => {
     const orphanedSched = await db.prepare(`SELECT COUNT(*) AS n FROM scheduled_cards WHERE user_id = ?`).bind(bob.user.id).first<{ n: number }>();
     expect(orphanedSched?.n).toBe(0);
   });
+
+  it('updates user_id on PATCH of shared reminders in anonymous spaces and rejects malformed scheduled payloads', async () => {
+    let clock = 1_700_000_000_000;
+    const { db, signIn, push, call, advance } = setup({ startAt: clock });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+
+    const anon = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Anon', chat: { anonymous: true } }) }, ann.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${anon.id}/members`, { method: 'POST', body: JSON.stringify({ email: 'bob@example.com', role: 'editor' }) }, ann.cookie);
+    await push(ann.cookie, [rec(anon.id, 'anon-card-1', { payload: notePayload('Hello anon') })]);
+
+    // Ann creates a shared reminder; Bob reschedules it: PATCH must NOT return Ann's raw user_id, and must assign ownership to Bob.
+    const created = (await (await call(
+      '/api/entry-reminders',
+      { method: 'POST', body: JSON.stringify({ cardId: 'anon-card-1', vaultId: anon.id, remindAt: clock + 60_000, scope: 'everyone' }) },
+      ann.cookie,
+    )).json()) as { reminder: EntryReminderItem };
+    const patched = (await (await call(
+      `/api/entry-reminders/${created.reminder.id}`,
+      { method: 'PATCH', body: JSON.stringify({ remindAt: clock + 120_000 }) },
+      bob.cookie,
+    )).json()) as { reminder: EntryReminderItem };
+    expect(patched.reminder.userId).toBe(bob.user.id);
+    expect(patched.reminder.userId).not.toBe(ann.user.id);
+
+    // Malformed plaintext payloads are rejected with 400 on POST and PATCH /scheduled-cards.
+    for (const bad of ['123', '{}', '[]', JSON.stringify({ type: 'tag', title: 'NotACard', tags: [], content: { type: 'doc', content: [] } }), JSON.stringify({ type: 'note' })]) {
+      const res = await call('/api/scheduled-cards', { method: 'POST', body: JSON.stringify({ vaultId: ann.vault, sendAt: clock + 60_000, payload: bad }) }, ann.cookie);
+      expect(res.status).toBe(400);
+    }
+    const goodRes = await call('/api/scheduled-cards', { method: 'POST', body: JSON.stringify({ vaultId: ann.vault, sendAt: clock + 60_000, payload: notePayload('Valid') }) }, ann.cookie);
+    expect(goodRes.status).toBe(201);
+    const { scheduled } = (await goodRes.json()) as { scheduled: { id: string } };
+    expect((await call(`/api/scheduled-cards/${scheduled.id}`, { method: 'PATCH', body: JSON.stringify({ payload: '{}' }) }, ann.cookie)).status).toBe(400);
+    clock = advance(1_000);
+    expect(await db.prepare(`SELECT COUNT(*) AS n FROM scheduled_cards WHERE id = ?`).bind(scheduled.id).first<{ n: number }>()).toEqual({ n: 1 });
+  });
 });

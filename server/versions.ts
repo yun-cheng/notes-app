@@ -44,6 +44,16 @@ export interface Written {
   silent?: boolean;
 }
 
+function hasEphemeralPayload(payload: string): boolean {
+  if (!payload || payload.startsWith('e1:')) return false;
+  try {
+    const parsed = JSON.parse(payload) as { viewOnce?: unknown; expiresAt?: unknown };
+    return Boolean(parsed?.viewOnce || parsed?.expiresAt);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Adds each successful write to its card's history. The newest version always matches the card.
  * A card from before history was kept gets its earlier state saved first, with no author.
@@ -57,16 +67,24 @@ export async function recordVersions(
   device: Device | null = null,
 ): Promise<void> {
   if (!writes.length) return;
-  const ids = writes.map((w) => w.record.id);
-  const { results } = await db
-    .prepare(
-      `SELECT v.id, v.card_id, v.author_id, v.started_at, v.saved_at, v.payload, v.sealed, v.via, v.device, v.deleted FROM card_versions v
-       WHERE v.card_id IN (${ids.map(() => '?').join(',')})
-         AND v.id = (SELECT MAX(id) FROM card_versions WHERE card_id = v.card_id)`,
-    )
-    .bind(...ids)
-    .all<VersionRow>();
+  const ids = [...new Set(writes.map((w) => w.record.id))];
+  const idsJson = JSON.stringify(ids);
+  const [{ results }, { results: expiringRows }] = await Promise.all([
+    db
+      .prepare(
+        `SELECT v.id, v.card_id, v.author_id, v.started_at, v.saved_at, v.payload, v.sealed, v.via, v.device, v.deleted FROM card_versions v
+         WHERE v.card_id IN (SELECT value FROM json_each(?))
+           AND v.id = (SELECT MAX(id) FROM card_versions WHERE card_id = v.card_id)`,
+      )
+      .bind(idsJson)
+      .all<VersionRow>(),
+    db
+      .prepare(`SELECT id FROM cards WHERE id IN (SELECT value FROM json_each(?)) AND expires_at IS NOT NULL`)
+      .bind(idsJson)
+      .all<{ id: string }>(),
+  ]);
   const latest = new Map(results.map((r) => [r.card_id, r]));
+  const expiringIds = new Set(expiringRows.map((r) => r.id));
   const from = device?.id ?? null;
 
   const statements: Statement[] = [];
@@ -80,15 +98,15 @@ export async function recordVersions(
     );
 
   for (const { record, previous, conflict } of writes) {
-    // Ephemeral disappearing and view-once cards must never linger in version history.
-    if (record.expires_at != null || previous?.expires_at != null) continue;
-    if (!record.payload.startsWith('e1:')) {
-      try {
-        const parsed = JSON.parse(record.payload) as { viewOnce?: unknown; expiresAt?: unknown };
-        if (parsed?.viewOnce || parsed?.expiresAt) continue;
-      } catch {
-        // Proceed for non-JSON payloads.
+    // Ephemeral disappearing (including autoDeleteSeconds) and view-once cards must never linger in version history.
+    const nowEphemeral = record.expires_at != null || expiringIds.has(record.id) || hasEphemeralPayload(record.payload);
+    const wasEphemeral = previous?.expires_at != null || (!!previous && hasEphemeralPayload(previous.payload));
+    if (nowEphemeral || (record.deleted && wasEphemeral)) {
+      if (latest.has(record.id)) {
+        statements.push(db.prepare(`DELETE FROM card_versions WHERE card_id = ?`).bind(record.id));
+        latest.delete(record.id);
       }
+      continue;
     }
     const stored = latest.get(record.id);
     const trashed = record.deleted ? 1 : 0;
@@ -96,7 +114,7 @@ export async function recordVersions(
     const was = stored?.deleted ?? (previous?.deleted ? 1 : 0);
     let last: Pick<VersionRow, 'author_id' | 'started_at' | 'saved_at' | 'payload' | 'sealed' | 'via' | 'device'> | undefined = stored;
     const plaintextToSealed = record.payload.startsWith('e1:') && !previous?.payload.startsWith('e1:');
-    if (!last && previous && !plaintextToSealed && (previous.payload !== record.payload || was !== trashed)) {
+    if (!last && previous && !wasEphemeral && !plaintextToSealed && (previous.payload !== record.payload || was !== trashed)) {
       insert(record.id, null, previous.updated_at, previous.payload, was, { via: null, device: null });
       last = { author_id: null, started_at: previous.updated_at, saved_at: previous.updated_at, payload: previous.payload, sealed: 0, via: null, device: null };
     }

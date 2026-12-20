@@ -1,10 +1,11 @@
 import type { Context, Hono } from 'hono';
 import { isTimeKey } from '../src/domain/dates';
+import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { parsePayload } from '../src/domain/payload';
 import { dueKey, fireAt, LATE, notification, reminderOf, type Reminder, type ReminderSettings } from '../src/domain/reminders';
 import type { CardRecord } from '../src/domain/types';
-import { writableVault } from './access';
-import type { AppEnv, Bindings, Database } from './db';
+import { CAN_WRITE_ACCESS, writableVault } from './access';
+import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
 import { isPublicWebUrl } from './unfurl';
 import { b64url, validVapidKeys, webPushSender, type PushTarget, type SendPush, type VapidKeys } from './webpush';
 
@@ -98,12 +99,15 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
     for (let page = 0; page < MAX_SCAN_PAGES && pushes < MAX_PUSHES_PER_RUN; page++) {
       const { results } = await db
         .prepare(
-          `SELECT r.card_id, r.title, r.due, r.due_time, (v.lock = 'pin' OR vm.pin_hash IS NOT NULL) AS pinned,
+          `SELECT r.card_id, r.title, r.due, r.due_time,
+                  (v.lock = 'pin' OR vm.pin_hash IS NOT NULL OR vm.encryption IS NOT NULL) AS pinned,
+                  (CASE WHEN vm.role = 'owner' THEN v.hidden ELSE COALESCE(vm.hidden, 0) END) AS is_hidden,
+                  (CASE WHEN vm.role = 'owner' THEN v.locked_display ELSE vm.locked_display END) AS locked_display,
                   s.id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, s.locale, s.remind_at, s.lead_minutes
            FROM reminders r
            JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
            JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NULL
-           JOIN vault_access m ON m.vault_id = r.vault_id AND m.role != 'viewer'
+           JOIN vault_access m ON m.vault_id = r.vault_id AND ${CAN_WRITE_ACCESS('m')}
            JOIN vault_members vm ON vm.vault_id = r.vault_id AND vm.user_id = m.user_id
            JOIN push_subscriptions s ON s.user_id = m.user_id
            WHERE r.due BETWEEN ? AND ?
@@ -113,7 +117,7 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
            LIMIT ?`,
         )
         .bind(minDue, maxDue, cursorDue, cursorDue, cursorCard, cursorCard, cursorSub, REMINDER_PAGE_SIZE)
-        .all<Reminder & Subscription & { card_id: string; pinned: number }>();
+        .all<Reminder & Subscription & { card_id: string; pinned: number; is_hidden: number; locked_display: string | null }>();
       if (!results.length) break;
 
       for (const row of results) {
@@ -131,8 +135,23 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
         }
         pushes++;
         let outcome: 'sent' | 'gone' | 'failed';
+        let message: ReturnType<typeof notification>;
+        if (row.pinned) {
+          if (row.is_hidden) {
+            message = { title: 'Notes', body: 'Reminder', url: '/vaults/hidden', tag: 'due:private' };
+          } else {
+            const ld = jsonColumn(row.locked_display, parseLockedDisplay);
+            if (ld?.style === 'disguise' && ld.name) {
+              message = { title: ld.name, body: ld.preview || 'Reminder', url: '/journal', tag: 'due:private' };
+            } else {
+              message = { title: 'Private reminder', body: 'Open Notes to view.', url: `/journal/${row.card_id}`, tag: `due:${row.card_id}` };
+            }
+          }
+        } else {
+          message = notification(row.card_id, row, row);
+        }
         try {
-          outcome = await send(row, notification(row.card_id, row.pinned ? { ...row, title: 'Private reminder' } : row, row));
+          outcome = await send(row, message);
         } catch (err) {
           console.error('Reminder push failed', err);
           continue;
@@ -158,7 +177,7 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
            FROM sealed_reminders r
            JOIN push_subscriptions s ON s.id = r.subscription_id
            JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NOT NULL
-           JOIN vault_access m ON m.vault_id = r.vault_id AND m.user_id = s.user_id AND m.role != 'viewer'
+           JOIN vault_access m ON m.vault_id = r.vault_id AND m.user_id = s.user_id AND ${CAN_WRITE_ACCESS('m')}
            JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
            WHERE r.fire_at <= ? AND r.fire_at >= ?
              AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = 'sealed ' || r.fire_at)

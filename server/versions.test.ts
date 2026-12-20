@@ -290,4 +290,31 @@ describe('the history of every card', () => {
     expect(first.versions.map((v) => v.card_id)).toEqual(['c3', 'c2']);
     expect((await recent(cookie, undefined, first.next!)).versions.map((v) => v.card_id)).toEqual(['c1', 'c0']);
   });
+
+  it('never records autoDeleteSeconds cards, never backfills viewOnce previous payloads, and purges history when a card turns ephemeral', async () => {
+    const { signIn, push, call, recent } = historyApi();
+    const { cookie, vault } = await signIn('ann');
+
+    // 1. autoDeleteSeconds space: server computes expires_at in DB even when client record omits expires_at;
+    // trashing the card (which clears cards.expires_at) must also NOT write its secret payload into card_versions.
+    const auto = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Ephemeral', chat: { autoDeleteSeconds: 3600 } }) }, cookie)).json()) as { id: string };
+    const ephemPayload = JSON.stringify({ type: 'note', title: 'Secret flash', content: { type: 'doc', content: [] }, tags: [], createdAt: 100 });
+    await push(cookie, [rec(auto.id, 'ephem-1', { updated_at: 100, payload: ephemPayload })]);
+    expect(((await (await call('/api/cards/ephem-1/versions', {}, cookie)).json()) as { versions: unknown[] }).versions).toEqual([]);
+    await push(cookie, [rec(auto.id, 'ephem-1', { seq: 1, updated_at: 150, deleted: true, payload: ephemPayload })]);
+    expect(((await (await call('/api/cards/ephem-1/versions', {}, cookie)).json()) as { versions: unknown[] }).versions).toEqual([]);
+    expect((await recent(cookie)).versions.filter((v) => v.card_id === 'ephem-1')).toEqual([]);
+
+    // 2. viewOnce card later edited to clear viewOnce must NOT backfill the secret viewOnce payload.
+    await push(cookie, [rec(vault, 'vo-1', { updated_at: 200, payload: JSON.stringify({ type: 'note', title: 'Secret once', viewOnce: true, content: { type: 'doc', content: [] }, tags: [], createdAt: 200 }) })]);
+    await push(cookie, [rec(vault, 'vo-1', { seq: 2, updated_at: 300, payload: JSON.stringify({ type: 'note', title: 'Cleared', content: { type: 'doc', content: [] }, tags: [], createdAt: 200 }) })]);
+    const voAll = (await recent(cookie)).versions.filter((v) => v.card_id === 'vo-1');
+    expect(JSON.stringify(voAll)).not.toContain('Secret once');
+
+    // 3. Normal card turned ephemeral (viewOnce: true) purges its pre-existing version history.
+    await push(cookie, [rec(vault, 'norm-1', { updated_at: 400, payload: JSON.stringify({ type: 'note', title: 'Normal v1', content: { type: 'doc', content: [] }, tags: [], createdAt: 400 }) })]);
+    expect(((await (await call('/api/cards/norm-1/versions', {}, cookie)).json()) as { versions: unknown[] }).versions).toHaveLength(1);
+    await push(cookie, [rec(vault, 'norm-1', { seq: 4, updated_at: 500, payload: JSON.stringify({ type: 'note', title: 'Now secret', viewOnce: true, content: { type: 'doc', content: [] }, tags: [], createdAt: 400 }) })]);
+    expect(((await (await call('/api/cards/norm-1/versions', {}, cookie)).json()) as { versions: unknown[] }).versions).toEqual([]);
+  });
 });

@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
 import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { feedAvatarInitial, formatRelativeFeedTime } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { senderColor } from '../domain/senderColor';
 import type { DcardComment, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
+import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { PickMenu, type PickItem } from './FilterPanel';
@@ -158,6 +162,14 @@ export function DcardComments({
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [peekedBlocked, setPeekedBlocked] = useState<Set<number>>(() => new Set());
+  const [commentMenu, setCommentMenu] = useState<{ author: string; blocked: boolean; at: Point } | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     setFilterMode('all');
@@ -166,7 +178,8 @@ export function DcardComments({
     setSummary(null);
     setSummaryError(null);
     setSummarizing(false);
-    setShowMutedComments(false);
+    setPeekedBlocked(new Set());
+    setCommentMenu(null);
   }, [card.id]);
 
   useEffect(() => {
@@ -176,7 +189,6 @@ export function DcardComments({
   }, [scrollIntoView, card.id]);
 
   const saveVault = useVaultSaver();
-  const [showMutedComments, setShowMutedComments] = useState(false);
 
   const mutedAuthorKeys = useMemo(() => {
     const set = new Set<string>();
@@ -187,39 +199,73 @@ export function DcardComments({
     return set;
   }, [homeVault?.chat?.feed?.mutedAuthors]);
 
+  const prunePeekedForAuthor = (authorKey: string) => {
+    if (!authorKey) return;
+    setPeekedBlocked((cur) => {
+      if (!cur.size) return cur;
+      let changed = false;
+      const next = new Set(cur);
+      for (const c of comments) {
+        if (normalizeFeedAuthorMatchKey(c.author) === authorKey) {
+          if (next.delete(c.floor)) changed = true;
+        }
+      }
+      return changed ? next : cur;
+    });
+  };
   const canMuteCommenter = !viewOnly && !!homeVault && isFeedSpace(homeVault) && isVaultAdmin(homeVault.role);
-  const muteCommenter = (authorName: string) => {
+  const blockCommenter = (authorName: string) => {
     const clean = authorName.trim();
-    if (!homeVault || !clean || clean === '匿名' || !canMuteCommenter) return;
+    const cleanKey = normalizeFeedAuthorMatchKey(clean);
+    if (!homeVault || !clean || !cleanKey || cleanKey === '匿名' || !canMuteCommenter) return;
     const prev = homeVault.chat?.feed ?? {};
     const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), clean], { stripLeadingAt: true });
     const nextChat = parseVaultChatSettings({ ...(homeVault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
     if (nextChat === undefined) return;
-    void saveVault(homeVault.id, { chat: nextChat }, `Hid comments & posts from ${clean}`);
+    prunePeekedForAuthor(cleanKey);
+    void saveVault(homeVault.id, { chat: nextChat }, `Blocked ${clean}`);
+  };
+  const unblockCommenter = (authorName: string) => {
+    const cleanKey = normalizeFeedAuthorMatchKey(authorName);
+    if (!homeVault || !cleanKey || !canMuteCommenter) return;
+    const prev = homeVault.chat?.feed ?? {};
+    const nextAuthors = (prev.mutedAuthors ?? []).filter((a) => normalizeFeedAuthorMatchKey(a) !== cleanKey);
+    const nextChat = parseVaultChatSettings({ ...(homeVault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
+    if (nextChat === undefined) return;
+    prunePeekedForAuthor(cleanKey);
+    void saveVault(homeVault.id, { chat: nextChat }, `Unblocked ${authorName.trim()}`);
+  };
+  const togglePeekBlocked = (floor: number) => {
+    setPeekedBlocked((cur) => {
+      const next = new Set(cur);
+      if (next.has(floor)) next.delete(floor);
+      else next.add(floor);
+      return next;
+    });
+  };
+  const openCommentMenu = (e: React.MouseEvent<HTMLButtonElement>, author: string, blocked: boolean) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setCommentMenu({ author, blocked, at: { x: r.right, y: r.bottom + 4 } });
   };
 
   const popularCount = useMemo(() => comments.filter((c) => (c.likeCount ?? 0) >= 5).length, [comments]);
   const hostCount = useMemo(() => comments.filter((c) => c.isHost).length, [comments]);
 
-  const { visible, mutedHiddenCount } = useMemo(() => {
+  const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     const floorQuery = q.match(/^#?b?(\d+)$/i)?.[1];
-    let hidden = 0;
-    const list = comments.filter((c) => {
-      if (mutedAuthorKeys.size > 0 && !showMutedComments && mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author))) {
-        hidden++;
-        return false;
-      }
+    return comments.filter((c) => {
       if (filterMode === 'popular' && (c.likeCount ?? 0) < 5) return false;
       if (filterMode === 'host' && !c.isHost) return false;
       if (q) {
         if (floorQuery && String(c.floor) === floorQuery) return true;
+        if (mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author))) return false;
         return c.author.toLowerCase().includes(q) || c.content.toLowerCase().includes(q);
       }
       return true;
     });
-    return { visible: list, mutedHiddenCount: hidden };
-  }, [comments, mutedAuthorKeys, showMutedComments, filterMode, query]);
+  }, [comments, mutedAuthorKeys, filterMode, query]);
 
   const canAiSummarize =
     !viewOnly &&
@@ -370,49 +416,139 @@ export function DcardComments({
             'Open the post tab with the browser extension to sync replies.'
           )}
         </p>
-      ) : visible.length === 0 && mutedHiddenCount === 0 ? (
+      ) : visible.length === 0 ? (
         <p className="prose-note">No matching comments.</p>
       ) : (
-        <>
-          <div className="feed-comments__list">
-            {visible.map((c) => (
-              <article key={c.floor} className="comment feed-comment">
-                <header className="feed-comment__head">
-                  <span className="feed-comment__who">
-                    <span className="feed-comment__author feed-comment__author--static">{c.author}</span>
-                    {c.isHost && <span className="feed-comment__op">OP</span>}
+        <div className="feed-comments__list">
+          {visible.map((c) => {
+            const authorKey = normalizeFeedAuthorMatchKey(c.author);
+            const isBlocked = mutedAuthorKeys.has(authorKey);
+            const isPeeked = isBlocked && peekedBlocked.has(c.floor);
+            const canActOnAuthor = canMuteCommenter && !!authorKey && authorKey !== '匿名';
+            if (isBlocked && !isPeeked) {
+              return (
+                <article key={c.floor} className="feed-comment feed-comment--blocked">
+                  <span className="feed-comment__avatar feed-comment__avatar--blocked" aria-hidden="true">
+                    <Icon name="hide" size={13} />
                   </span>
-                  <span className="feed-comment__right">
-                    {typeof c.likeCount === 'number' && c.likeCount > 0 && (
-                      <span className="muted feed-comment__likes">♥ {formatDcardLikeLabel(c.likeCount)}</span>
-                    )}
-                    {canMuteCommenter && c.author.trim() && c.author.trim() !== '匿名' && !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author)) && (
+                  <div className="feed-comment__main feed-comment__blocked-row">
+                    <span className="feed-comment__blocked-text">This comment is blocked</span>
+                    <button
+                      type="button"
+                      className="feed-comment__blocked-toggle"
+                      onClick={() => togglePeekBlocked(c.floor)}
+                    >
+                      Show
+                    </button>
+                    {canActOnAuthor && (
                       <button
                         type="button"
-                        className="feed-comment__hide"
-                        aria-label={`Hide ${c.author}`}
-                        title={`Hide comments & posts from ${c.author}`}
-                        onClick={() => muteCommenter(c.author)}
+                        className="icon-btn feed-comment__more"
+                        aria-label={`Comment actions for ${c.author}`}
+                        aria-haspopup="menu"
+                        title="More"
+                        onClick={(e) => openCommentMenu(e, c.author, true)}
                       >
-                        <Icon name="hide" size={12} />
+                        <Icon name="more" size={14} />
                       </button>
                     )}
-                  </span>
-                </header>
-                <CommentText text={c.content} />
+                  </div>
+                </article>
+              );
+            }
+            const timeInfo =
+              typeof c.createdAt === 'number' && c.createdAt > 0
+                ? formatRelativeFeedTime(c.createdAt, nowTick)
+                : { label: '', full: '' };
+            const initial = feedAvatarInitial(c.author);
+            return (
+              <article key={c.floor} className="feed-comment">
+                <span
+                  className={`feed-comment__avatar sender--${senderColor(c.author.toLowerCase())}`}
+                  aria-hidden="true"
+                >
+                  {initial}
+                </span>
+                <div className="feed-comment__main">
+                  <header className="feed-comment__head">
+                    <span className="feed-comment__who">
+                      <span className="feed-comment__author feed-comment__author--static">{c.author}</span>
+                      {timeInfo.label && (
+                        <time className="feed-comment__time" title={timeInfo.full}>
+                          {timeInfo.label}
+                        </time>
+                      )}
+                      {c.isHost && <span className="feed-comment__op">OP</span>}
+                      {typeof c.likeCount === 'number' && c.likeCount > 0 && (
+                        <span className="muted feed-comment__likes">♥ {formatDcardLikeLabel(c.likeCount)}</span>
+                      )}
+                    </span>
+                    <span className="feed-comment__right">
+                      {isPeeked && (
+                        <button
+                          type="button"
+                          className="feed-comment__blocked-toggle"
+                          onClick={() => togglePeekBlocked(c.floor)}
+                        >
+                          Hide
+                        </button>
+                      )}
+                      {canActOnAuthor && (
+                        <button
+                          type="button"
+                          className="icon-btn feed-comment__more"
+                          aria-label={`Comment actions for ${c.author}`}
+                          aria-haspopup="menu"
+                          title="More"
+                          onClick={(e) => openCommentMenu(e, c.author, isBlocked)}
+                        >
+                          <Icon name="more" size={14} />
+                        </button>
+                      )}
+                    </span>
+                  </header>
+                  <CommentText text={c.content} />
+                </div>
               </article>
-            ))}
-          </div>
-          {mutedHiddenCount > 0 && (
-            <p className="prose-note feed-comments__muted-note">
-              {mutedHiddenCount} {mutedHiddenCount === 1 ? 'comment' : 'comments'} hidden from muted authors ·{' '}
-              <button type="button" className="feed-comments__muted-btn" onClick={() => setShowMutedComments(true)}>
-                Show
-              </button>
-            </p>
-          )}
-        </>
+            );
+          })}
+        </div>
       )}
+
+      {commentMenu &&
+        createPortal(
+          <Shield>
+            <ContextMenu at={commentMenu.at} label="Comment actions" onClose={() => setCommentMenu(null)}>
+              <div className="style-menu__group">
+                {commentMenu.blocked ? (
+                  <Item
+                    icon="eye"
+                    onClick={() => {
+                      const target = commentMenu.author;
+                      setCommentMenu(null);
+                      unblockCommenter(target);
+                    }}
+                  >
+                    Unblock {commentMenu.author}
+                  </Item>
+                ) : (
+                  <Item
+                    icon="hide"
+                    danger
+                    onClick={() => {
+                      const target = commentMenu.author;
+                      setCommentMenu(null);
+                      blockCommenter(target);
+                    }}
+                  >
+                    Block {commentMenu.author}
+                  </Item>
+                )}
+              </div>
+            </ContextMenu>
+          </Shield>,
+          document.body,
+        )}
     </section>
   );
 }

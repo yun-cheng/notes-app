@@ -45,7 +45,10 @@
       maxCommCount: 0,
       maxCollections: 0,
       hasRealAuthor: false,
+      hasTopics: false,
+      hasQuoted: false,
       seenFloors: new Set(),
+      subCountsByFloor: new Map(),
     };
     const textLen = typeof it.text === 'string' ? it.text.length : 0;
     const imgLen = Array.isArray(it.images) ? it.images.length : 0;
@@ -58,9 +61,17 @@
     prev.maxCommCount = Math.max(prev.maxCommCount, commCount);
     prev.maxCollections = Math.max(prev.maxCollections, collections);
     if (!isGenericAnon(it.author)) prev.hasRealAuthor = true;
+    if (Array.isArray(it.dcardTopics) && it.dcardTopics.length > 0) prev.hasTopics = true;
+    if (Array.isArray(it.dcardQuotedPosts) && it.dcardQuotedPosts.length > 0) prev.hasQuoted = true;
     if (Array.isArray(it.dcardComments)) {
       for (const c of it.dcardComments) {
-        if (typeof c?.floor === 'number') prev.seenFloors.add(c.floor);
+        if (typeof c?.floor === 'number') {
+          prev.seenFloors.add(c.floor);
+          const subLen = Array.isArray(c.subComments) ? c.subComments.length : 0;
+          if (subLen > (prev.subCountsByFloor.get(c.floor) || 0)) {
+            prev.subCountsByFloor.set(c.floor, subLen);
+          }
+        }
       }
     }
     sentDcardMeta.set(it.externalId, prev);
@@ -77,6 +88,8 @@
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
     const collections = typeof it.dcardCollectionCount === 'number' ? it.dcardCollectionCount : 0;
     if (!prev.hasRealAuthor && !isGenericAnon(it.author)) return true;
+    if (!prev.hasTopics && Array.isArray(it.dcardTopics) && it.dcardTopics.length > 0) return true;
+    if (!prev.hasQuoted && Array.isArray(it.dcardQuotedPosts) && it.dcardQuotedPosts.length > 0) return true;
     if (textLen > prev.maxTextLen + 20) return true;
     if (imgLen > prev.maxImgLen) return true;
     if (likes > prev.maxLikes) return true;
@@ -84,7 +97,11 @@
     if (collections > prev.maxCollections) return true;
     if (Array.isArray(it.dcardComments)) {
       for (const c of it.dcardComments) {
-        if (typeof c?.floor === 'number' && !prev.seenFloors.has(c.floor)) return true;
+        if (typeof c?.floor === 'number') {
+          if (!prev.seenFloors.has(c.floor)) return true;
+          const subLen = Array.isArray(c.subComments) ? c.subComments.length : 0;
+          if (subLen > (prev.subCountsByFloor.get(c.floor) || 0)) return true;
+        }
       }
     }
     return false;
@@ -253,12 +270,124 @@
       return { ok: false, error: 'Invalid Dcard post ID.' };
     }
 
-    // 1. Primary path: same-origin Dcard API v2 for full article + comments + real authors + saved count.
+    // 1. Primary path: same-origin Dcard API v2 for full article + popular/pinned/all comments + subcomments + quoted posts.
     const postRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}`);
     if (postRes.ok && postRes.data && typeof postRes.data === 'object' && !Array.isArray(postRes.data)) {
-      const commentsRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}/comments?limit=50`);
-      const commentsArr = commentsRes.ok && Array.isArray(commentsRes.data) ? commentsRes.data : null;
-      const item = api.extractDcardApiPost(postRes.data, commentsArr, forum);
+      const encodedId = encodeURIComponent(postId);
+      const [popularRes, allRes] = await Promise.all([
+        fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?popular=true&limit=10`),
+        fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?limit=50`),
+      ]);
+      const byFloor = new Map();
+      const orderedComments = [];
+      const addComment = (c, flags = {}) => {
+        if (!c || typeof c !== 'object') return;
+        const fl = Number(c.floor);
+        if (!Number.isInteger(fl) || fl < 1) return;
+        const existing = byFloor.get(fl);
+        if (!existing) {
+          const entry = { ...c, ...flags };
+          byFloor.set(fl, entry);
+          orderedComments.push(entry);
+        } else {
+          if (flags.__isPopular) existing.__isPopular = true;
+          if (flags.__isPinned) existing.__isPinned = true;
+          if (c.pinned === true || c.isPinned === true) existing.pinned = true;
+        }
+      };
+      if (popularRes.ok && Array.isArray(popularRes.data)) {
+        for (const c of popularRes.data) addComment(c, { __isPopular: true });
+      }
+      if (allRes.ok && Array.isArray(allRes.data)) {
+        for (const c of allRes.data) addComment(c);
+      }
+
+      // Ensure OP-pinned comment is captured at the front even if it's beyond floor 50.
+      const pinnedId =
+        postRes.data.pinnedCommentId !== undefined && postRes.data.pinnedCommentId !== null
+          ? String(postRes.data.pinnedCommentId).trim()
+          : '';
+      if (pinnedId) {
+        const existingPinned = orderedComments.find((c) => c.id !== undefined && String(c.id) === pinnedId);
+        if (existingPinned) {
+          existingPinned.__isPinned = true;
+        } else if (postRes.data.pinnedComment && typeof postRes.data.pinnedComment === 'object') {
+          addComment(postRes.data.pinnedComment, { __isPinned: true });
+        } else {
+          const pinnedRes = await fetchDcardApiJson(
+            `/service/api/v2/posts/${encodedId}/comments/${encodeURIComponent(pinnedId)}`,
+          );
+          if (pinnedRes.ok && pinnedRes.data && typeof pinnedRes.data === 'object' && !Array.isArray(pinnedRes.data)) {
+            addComment(pinnedRes.data, { __isPinned: true });
+          }
+        }
+      }
+      // Prioritize pinned, then popular, then chronological floors so >B50 pinned/popular comments are never truncated.
+      orderedComments.sort((a, b) => {
+        const pA = a.__isPinned || a.pinned || a.isPinned ? 2 : a.__isPopular || a.isPopular ? 1 : 0;
+        const pB = b.__isPinned || b.pinned || b.isPinned ? 2 : b.__isPopular || b.isPopular ? 1 : 0;
+        if (pA !== pB) return pB - pA;
+        return (Number(a.floor) || 0) - (Number(b.floor) || 0);
+      });
+
+      // Fetch nested subcomments (B1-1, B1-2…) for up to 12 comments with replies (pinned/popular first, then chronological).
+      const parentsWithReplies = orderedComments
+        .filter((c) => c.id && typeof c.subCommentCount === 'number' && c.subCommentCount > 0)
+        .sort((a, b) => {
+          const scoreA = (a.__isPinned || a.pinned ? 2 : 0) + (a.__isPopular ? 1 : 0);
+          const scoreB = (b.__isPinned || b.pinned ? 2 : 0) + (b.__isPopular ? 1 : 0);
+          if (scoreA !== scoreB) return scoreB - scoreA;
+          return (Number(a.floor) || 0) - (Number(b.floor) || 0);
+        })
+        .slice(0, 12);
+      for (let i = 0; i < parentsWithReplies.length; i += 4) {
+        const batch = parentsWithReplies.slice(i, i + 4);
+        await Promise.all(
+          batch.map(async (parent) => {
+            const pid = encodeURIComponent(String(parent.id));
+            let subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?parentId=${pid}&limit=15`);
+            if (!subRes.ok || !Array.isArray(subRes.data)) {
+              subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments/${pid}/subComments?limit=15`);
+            }
+            if (subRes.ok && Array.isArray(subRes.data) && subRes.data.length > 0) {
+              parent.__subComments = subRes.data;
+            }
+          }),
+        );
+      }
+
+      // Resolve up to 2 embedded / referenced Dcard post URLs inside the body or `links` into rich quoted-post cards.
+      const extraQuotedPosts = [];
+      if (typeof api.extractDcardReferencedPostUrls === 'function') {
+        const existingQuotedIds = new Set([postId]);
+        for (const qField of ['quotePost', 'quotedPost', 'replyPost', 'repliedPost']) {
+          const qObj = postRes.data[qField];
+          if (qObj && typeof qObj === 'object' && qObj.id !== undefined) {
+            existingQuotedIds.add(String(qObj.id));
+          }
+        }
+        const refUrls = api
+          .extractDcardReferencedPostUrls(postRes.data.content || '', postRes.data.links || null, postId)
+          .filter((r) => !existingQuotedIds.has(r.postId))
+          .slice(0, 2);
+        if (refUrls.length > 0) {
+          const refResults = await Promise.all(
+            refUrls.map((ref) => fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(ref.postId)}`)),
+          );
+          for (const rr of refResults) {
+            if (rr.ok && rr.data && typeof rr.data === 'object' && !Array.isArray(rr.data)) {
+              extraQuotedPosts.push(rr.data);
+            }
+          }
+        }
+      }
+
+      const item = api.extractDcardApiPost(
+        postRes.data,
+        orderedComments.length ? orderedComments : null,
+        forum,
+        extraQuotedPosts.length ? extraQuotedPosts : null,
+      );
       if (item) {
         return { ok: true, source: 'api', item };
       }

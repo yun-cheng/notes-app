@@ -1811,8 +1811,12 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     //    (bare 原PO text without data-host, aria-label="心情" with numeric textContent, comment quoting B5, nested divs).
     //    Stub the Dcard CDN image with a 600x400 SVG so Playwright never makes a live network request under watchPageErrors.
     const COVER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><rect width="600" height="400" fill="#006aa6"/></svg>';
+    const YT_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="#1f2937"/><text x="24" y="180" font-size="28" fill="#f8fafc">YouTube Preview</text></svg>';
     await page.route('https://megapx-assets.dcard.tw/**', async (route) => {
       await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVER_SVG });
+    });
+    await page.route('https://i.ytimg.com/**', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: YT_SVG });
     });
     await page.setContent(`
       <script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js" type="text/plain"></script>
@@ -1891,10 +1895,14 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
         </article>
         <section aria-label="留言">
           <div id="comment-1">
-            <header><strong data-key="comment-author">國立清華大學</strong><span>B1</span><time datetime="2026-12-19T09:15:00Z">1h</time></header>
+            <header><strong data-key="comment-author">國立清華大學</strong><span>B1</span><time datetime="2026-12-19T09:15:00Z">2026-12-19</time></header>
             <p data-key="comment-content">${'超實用推整理！'.repeat(55)}我也認同 B5 的看法</p>
             <img src="https://megapx-assets.dcard.tw/images/reply-meme.jpg" width="320" height="240" />
             <button aria-label="讚"><span>28</span></button>
+            <div data-floor="1-1">
+              <header><strong data-key="comment-author">陽明交大</strong><span>B1-1</span></header>
+              <p data-key="comment-content">子留言回覆<br>第二行</p>
+            </div>
           </div>
           <div id="comment-2">
             <header><strong data-key="comment-author">國立臺灣大學 原PO</strong><span>B2</span></header>
@@ -1925,8 +1933,20 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       dcardLikeCount: 350,
       dcardCommentCount: 91,
     });
-    const extractedComments = (articleItems[0] as { dcardComments: { floor: number; content: string; likeCount?: number; isHost?: boolean; createdAt?: number }[] }).dcardComments;
+    const extractedComments = (articleItems[0] as {
+      dcardComments: {
+        floor: number;
+        content: string;
+        likeCount?: number;
+        isHost?: boolean;
+        createdAt?: number;
+        subComments?: { subFloor: number; author: string; content: string }[];
+      }[];
+    }).dcardComments;
     expect(extractedComments).toHaveLength(3);
+    expect(extractedComments[0].subComments).toEqual([
+      { subFloor: 1, author: '陽明交大', content: '子留言回覆\n第二行' },
+    ]);
     // Long comment + image URL MUST keep the full intact image URL without mid-URL truncation!
     expect(extractedComments[0].content.endsWith('https://megapx-assets.dcard.tw/images/reply-meme.jpg')).toBe(true);
     expect(extractedComments[0].content.length).toBeLessThanOrEqual(420);
@@ -2050,9 +2070,9 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     vaultId = new URL(page.url()).searchParams.get('vault') ?? '';
     expect(vaultId.length).toBeGreaterThan(8);
 
-    // 3. Push two Dcard posts (科技業 with #請益 category, inline photo, B1/B2/原PO comments + anonymous 股票 post) via real /api/feeds/push.
-    const techCleanTitle = `2026 外商軟體面試經驗分享 ${stamp}`;
-    const techTitle = `#請益 ${techCleanTitle}`;
+    // 3. Push two Dcard posts (科技業 with [心得] verbatim title, gender icon, native #topics, quoted post, CDN-variant image,
+    //    YouTube embed, OP-pinned + popular + multiline + Threads-style nested subcomments + same-school identity guard) via /api/feeds/push.
+    const techTitle = `[心得] 2026 外商軟體面試經驗分享 ${stamp}`;
     const stockTitle = `台積電法說會後持股分享 ${stamp}`;
     await page.evaluate(
       async ({ tok, tTitle, sTitle, s }) => {
@@ -2066,10 +2086,27 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
                 platform: 'dcard',
                 dcardForum: 'tech_job',
                 author: '國立臺灣大學',
+                dcardAuthorGender: 'M',
+                dcardTopics: ['外商面試', '系統設計', '軟體工程師'],
+                dcardQuotedPosts: [
+                  {
+                    postId: '256789102',
+                    url: 'https://www.dcard.tw/f/stock/p/256789102',
+                    title: sTitle,
+                    excerpt: '長期持有台積電與 0050 的心得。',
+                    forum: 'stock',
+                    forumName: '股票',
+                    author: '匿名',
+                    gender: 'F',
+                    likeCount: 1250,
+                    commentCount: 210,
+                  },
+                ],
                 title: tTitle,
-                text: '分享面試準備清單與系統設計重點。\n\nhttps://megapx-assets.dcard.tw/images/inline-diagram.jpg\n\n附上面試心得。',
+                text: '分享面試準備清單與系統設計重點。\n\nhttps://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/orig.jpeg\n\n推薦參考影片：\nhttps://youtu.be/dQw4w9WgXcQ?t=42\n\n附上面試心得。',
                 url: 'https://www.dcard.tw/f/tech_job/p/256789101',
-                images: ['https://megapx-assets.dcard.tw/images/inline-diagram.jpg'],
+                // Deliberately push a different CDN variant (/640.jpeg) of the same image UUID to verify zero end-of-post duplication!
+                images: ['https://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/640.jpeg'],
                 publishedAt: Date.now() - 180_000,
                 dcardLikeCount: 342,
                 dcardCommentCount: 89,
@@ -2077,12 +2114,44 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
                 dcardComments: [
                   {
                     floor: 1,
-                    author: '國立清華大學',
-                    content: '超實用，推整理！ https://megapx-assets.dcard.tw/images/reply-meme.jpg',
-                    likeCount: 28,
+                    author: '國立臺灣大學',
+                    gender: 'M',
+                    content: '超實用，推整理！\n第二行也幫推\nhttps://megapx-assets.dcard.tw/images/reply-meme.jpg',
+                    likeCount: 4,
                     createdAt: Date.parse('2026-12-19T09:15:00Z'),
+                    subCommentCount: 3,
+                    subComments: [
+                      { subFloor: 1, author: '清大工程師', authorKey: 'persona:nthu_dev', gender: 'M', content: '這段超關鍵！', likeCount: 6 },
+                      { subFloor: 2, author: '國立臺灣大學', gender: 'F', content: '同意原樓主\n另外也推影片 https://www.youtube.com/watch?v=9bZkp7q19f0', likeCount: 2 },
+                      { subFloor: 3, author: '國立臺灣大學', isHost: true, gender: 'M', content: '謝謝大家支持～', likeCount: 9 },
+                    ],
                   },
-                  { floor: 2, author: '國立臺灣大學', content: '補充一下二面考了分散式快取', isHost: true, likeCount: 15 },
+                  {
+                    floor: 2,
+                    author: '清大工程師',
+                    authorKey: 'persona:nthu_dev',
+                    gender: 'M',
+                    content: '這篇乾貨滿滿，收藏起來慢慢看！',
+                    likeCount: 28,
+                    isPopular: true,
+                    createdAt: Date.parse('2026-12-19T09:20:00Z'),
+                  },
+                  {
+                    floor: 3,
+                    author: '國立臺灣大學',
+                    gender: 'F',
+                    content: '請問英文面試會很難嗎？',
+                    likeCount: 2,
+                  },
+                  {
+                    floor: 4,
+                    author: '國立臺灣大學',
+                    gender: 'M',
+                    content: '原PO置頂補充：\n二面考了分散式快取與限流',
+                    isHost: true,
+                    isPinned: true,
+                    likeCount: 15,
+                  },
                 ],
               },
               {
@@ -2090,6 +2159,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
                 platform: 'dcard',
                 dcardForum: 'stock',
                 author: '匿名',
+                dcardAuthorGender: 'F',
                 title: sTitle,
                 text: '長期持有台積電與 0050 的心得。',
                 url: 'https://www.dcard.tw/f/stock/p/256789102',
@@ -2112,24 +2182,27 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
         contentType: 'application/json',
         body: JSON.stringify({
           summary: '網友普遍肯定面試整理很詳細，原PO也補充了二面考題。',
-          highlights: ['B1 推面試準備清單', '原PO B2 補充系統設計快取考題'],
+          highlights: ['B2 推面試準備清單', '原PO B4 置頂補充系統設計快取考題'],
           contrarian: '',
-          commentCount: 2,
+          commentCount: 4,
           usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
         }),
       });
     });
 
-    // 4. Reload Dcard Feed Space -> verify For You default, unified heat pills, clickable forum & #請益 category breadcrumbs,
-    //    anonymous (匿名) mute guard, Reader Sheet inline photo + B1/B2/OP comments + author filter + Summarize, deferred Read filter + Sync feeds,
-    //    and Space Settings Dcard tab!
+    // 4. Reload Dcard Feed Space -> verify For You default, neutral outline likes BEFORE comments, gender avatars,
+    //    verbatim [心得] title (no subgroup stripping), anonymous mute guard, full Post View (no duplicate bottom image,
+    //    YouTube embeds, native #topics, embedded quoted post, engagement stats BELOW body, OP-pinned -> Popular -> All
+    //    comment order, multiline comments, Threads-style subcomments, and same-school identity guard).
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('button', { name: 'Feed view' })).toContainText('For You', { timeout: 15_000 });
     await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 15_000 });
 
-    // Verify anonymous Dcard post does NOT offer "Hide posts from 匿名" in EntryMenu, while named post DOES!
+    // Verify anonymous Dcard post does NOT offer "Hide posts from 匿名", uses neutral outline likes (not yellow heat!), and shows F gender icon!
     const stockCard = page.locator('.newsroom-card', { hasText: stockTitle });
-    await expect(stockCard.locator('.bubble__feed-heat--boom')).toContainText('♥ 1.3k');
+    await expect(stockCard.getByLabel('Likes 1.3k')).toBeVisible();
+    await expect(stockCard.locator('.bubble__feed-heat')).toHaveCount(0);
+    await expect(stockCard.locator('.feed-post__avatar[data-gender="F"]')).toHaveCount(1);
     await stockCard.getByRole('button', { name: 'Post actions' }).click();
     const anonMenu = page.getByRole('menu', { name: 'Feed post' });
     await expect(anonMenu).toBeVisible();
@@ -2137,7 +2210,17 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.keyboard.press('Escape');
     await expect(anonMenu).toHaveCount(0);
 
-    const techCard = page.locator('.newsroom-card', { hasText: techCleanTitle });
+    // Verify tech_job card preserves `[心得]` verbatim in title (NOT stripped as subgroup!), shows M gender avatar,
+    // and places Likes stat BEFORE Comments button!
+    const techCard = page.locator('.newsroom-card', { hasText: techTitle });
+    await expect(techCard).toBeVisible();
+    await expect(techCard.locator('.feed-post__avatar[data-gender="M"]')).toHaveCount(1);
+    await expect(techCard.getByLabel('Likes 342')).toBeVisible();
+    await expect(techCard).not.toContainText('https://megapx-assets.dcard.tw');
+    const likesBox = await techCard.getByLabel('Likes 342').boundingBox();
+    const commentsBox = await techCard.getByRole('button', { name: 'Comments (89)' }).boundingBox();
+    expect(likesBox && commentsBox && likesBox.x < commentsBox.x).toBe(true);
+
     await techCard.getByRole('button', { name: 'Post actions' }).click();
     const namedMenu = page.getByRole('menu', { name: 'Feed post' });
     await expect(namedMenu).toBeVisible();
@@ -2145,37 +2228,73 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.keyboard.press('Escape');
     await expect(namedMenu).toHaveCount(0);
 
-    // Click #請益 category breadcrumb directly on the tech_job card -> filters cleanly to 1 post!
-    await expect(techCard.locator('.bubble__feed-heat--hot')).toContainText('♥ 342');
-    await expect(techCard).not.toContainText('https://megapx-assets.dcard.tw');
-    await techCard.getByRole('button', { name: '請益', exact: true }).click();
-    await expect(page.locator('.newsroom-card')).toHaveCount(1);
-    await page.getByRole('button', { name: 'Clear category filter: 科技業 › 請益' }).click();
-    await expect(page.locator('.newsroom-card')).toHaveCount(2);
-
     // Click 科技業 board breadcrumb directly -> filters cleanly!
     await techCard.getByRole('button', { name: '科技業', exact: true }).click();
     await expect(page.locator('.newsroom-card')).toHaveCount(1);
-    await expect(page.locator('.newsroom-card').first()).toContainText(techCleanTitle);
+    await expect(page.locator('.newsroom-card').first()).toContainText(techTitle);
 
-    // Click Comments button on the Dcard card -> opens full-page Post View with inline photo, B1/B2 floor badges, author filter, comment photo, & Summarize!
+    // Click Comments button on the Dcard card -> opens full-page Post View!
     await page.locator('.newsroom-card').first().getByRole('button', { name: 'Comments (89)' }).click();
     const postPage = page.locator('.feed-post-page');
     await expect(postPage).toBeVisible({ timeout: 10_000 });
+
+    // Inline photo renders ONCE (CDN variant /640.jpeg in feed.images is deduplicated against inline /orig.jpeg!)
     await expect(postPage.locator('.feed-inline-img__img')).toHaveCount(1);
+    await expect(postPage.locator('.bubble__feed-img')).toHaveCount(0);
+
+    // YouTube link in post body embeds cleanly as click-to-play facade!
+    await expect(postPage.locator('.note-sheet__page .feed-yt[data-youtube-id="dQw4w9WgXcQ"]')).toHaveCount(1);
+
+    // Native Dcard #topics and embedded quoted post card render below the body!
+    const topicsBar = postPage.getByLabel('Post tags');
+    await expect(topicsBar).toContainText('#外商面試');
+    await expect(topicsBar).toContainText('#系統設計');
+    const quotedRegion = postPage.getByLabel('Referenced posts');
+    await expect(quotedRegion).toContainText(stockTitle);
+
+    // Post engagement stats sit BELOW the post body (NOT on top of the post!)
+    const engagementBelowBody = await postPage.evaluate((el) => {
+      const bodyRect = el.querySelector('.note-sheet__page')?.getBoundingClientRect();
+      const statsRect = el.querySelector('[aria-label="Post engagement"]')?.getBoundingClientRect();
+      return !!bodyRect && !!statsRect && statsRect.top >= bodyRect.bottom - 4;
+    });
+    expect(engagementBelowBody).toBe(true);
+    await expect(postPage.getByLabel('Post engagement')).toContainText('85');
+    await expect(postPage.getByLabel('Post engagement')).toContainText('342');
+
+    // Verify Dcard default comment order: B4 (Pinned by OP) FIRST -> B2 (Popular) SECOND -> B1 & B3 (All comments), deduplicated!
     const commentsSection = postPage.getByRole('region', { name: 'Comments' });
     await expect(commentsSection).toBeVisible();
-    await expect(commentsSection).toContainText('B1');
-    await expect(commentsSection).toContainText('B2');
-    await expect(commentsSection).toContainText('超實用，推整理！');
-    await expect(commentsSection).toContainText('OP');
-    await expect(commentsSection).toContainText('♥ 28');
-    await expect(postPage.getByLabel('Post engagement')).toContainText('85');
-    await expect(commentsSection.locator('.feed-comment__thumb')).toHaveCount(1);
-    await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
+    await expect(commentsSection.locator('.feed-comment')).toHaveCount(4);
+    const orderedFloors = await commentsSection.locator('.feed-comment').evaluateAll((els) =>
+      els.map((el) => el.getAttribute('data-floor')),
+    );
+    expect(orderedFloors).toEqual(['4', '2', '1', '3']);
+    await expect(commentsSection).toContainText('Pinned by OP');
+    await expect(commentsSection).toContainText('Popular comments');
+    await expect(commentsSection).toContainText('All comments');
 
-    // Clicking a named commenter highlights all comments by that author in-place with zero top-bar layout shift, then clicking again clears it.
-    const nthuBtn = commentsSection.getByRole('button', { name: '國立清華大學', exact: true });
+    // Verify preserved line breaks in multiline comment B1
+    const b1BodyText = await commentsSection.locator('.feed-comment[data-floor="1"] > .feed-comment__main > .feed-comment__body').textContent();
+    expect(b1BodyText).toContain('超實用，推整理！\n第二行也幫推');
+    await expect(commentsSection.locator('.feed-comment__thumb')).toHaveCount(1);
+
+    // Verify Threads-style nested subcomments (B1-1, B1-2 shown + "View 1 more reply" button reveals B1-3) + YouTube embed inside subcomment!
+    const b1Replies = commentsSection.locator('.feed-comment[data-floor="1"] .feed-comment__replies');
+    await expect(b1Replies.locator('.feed-subcomment')).toHaveCount(2);
+    await expect(b1Replies.locator('.feed-yt[data-youtube-id="9bZkp7q19f0"]')).toHaveCount(1);
+    await b1Replies.getByRole('button', { name: 'View 1 more reply' }).click();
+    await expect(b1Replies.locator('.feed-subcomment')).toHaveCount(3);
+    await expect(b1Replies).toContainText('B1-3');
+
+    // Verify unique commenter identity guard:
+    // Same-school commenters (B1, B1-2, & B3 all `國立臺灣大學`, non-OP) are STATIC non-clickable text (NOT buttons!).
+    await expect(commentsSection.locator('.feed-comment[data-floor="1"] > .feed-comment__main > header .feed-comment__author--static')).toHaveText('國立臺灣大學');
+    await expect(commentsSection.locator('.feed-subcomment[data-subfloor="1-2"] .feed-comment__author--static')).toHaveText('國立臺灣大學');
+    await expect(commentsSection.locator('.feed-comment[data-floor="3"] > .feed-comment__main > header .feed-comment__author--static')).toHaveText('國立臺灣大學');
+
+    // Custom nickname (`清大工程師`, authorKey: `persona:nthu_dev`) IS clickable and highlights BOTH top-level B2 AND subcomment B1-1 with zero layout shift!
+    const nthuBtn = commentsSection.locator('.feed-comment[data-floor="2"]').getByRole('button', { name: '清大工程師', exact: true });
     const dcardGapBefore = await commentsSection.evaluate((el) => {
       const head = el.querySelector('.feed-comments__head')!.getBoundingClientRect();
       const list = el.querySelector('.feed-comments__list')!.getBoundingClientRect();
@@ -2183,8 +2302,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     });
     await nthuBtn.click();
     await expect(commentsSection.locator('.feed-comments__active-filter')).toHaveCount(0);
-    await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
     await expect(commentsSection.locator('.feed-comment--highlighted')).toHaveCount(1);
+    await expect(commentsSection.locator('.feed-subcomment--highlighted')).toHaveCount(1);
     const dcardGapAfter = await commentsSection.evaluate((el) => {
       const head = el.querySelector('.feed-comments__head')!.getBoundingClientRect();
       const list = el.querySelector('.feed-comments__list')!.getBoundingClientRect();
@@ -2193,6 +2312,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     expect(Math.abs(dcardGapAfter - dcardGapBefore)).toBeLessThanOrEqual(1);
     await nthuBtn.click();
     await expect(commentsSection.locator('.feed-comment--highlighted')).toHaveCount(0);
+    await expect(commentsSection.locator('.feed-subcomment--highlighted')).toHaveCount(0);
 
     await commentsSection.getByRole('button', { name: 'Summarize' }).click();
     await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('原PO也補充了二面考題');
@@ -2203,7 +2323,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     // Clear source filter -> tech post is marked Read (✓) and stays in place, showing floating Refresh feed button until clicked!
     await pickMenu(page, /^Filter by source/, 'All sources');
     await expect(page.locator('.newsroom-card')).toHaveCount(2);
-    await expect(page.locator('.newsroom-card', { hasText: techCleanTitle }).locator('.feed-read-mark')).toBeVisible();
+    await expect(page.locator('.newsroom-card', { hasText: techTitle }).locator('.feed-read-mark')).toBeVisible();
     await expect(page.locator('.scroll-jump-float').getByRole('button', { name: 'Refresh feed' })).toBeVisible();
     await page.locator('.scroll-jump-float').getByRole('button', { name: 'Refresh feed' }).click();
     await expect(page.locator('.newsroom-card')).toHaveCount(1, { timeout: 10_000 });
@@ -2212,7 +2332,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     // Switch Read status to Read -> shows the read tech post; switch to All posts -> shows both.
     await pickMenu(page, /^Read status/, /^Read\b/);
     await expect(page.locator('.newsroom-card')).toHaveCount(1);
-    await expect(page.locator('.newsroom-card').first()).toContainText(techCleanTitle);
+    await expect(page.locator('.newsroom-card').first()).toContainText(techTitle);
     await pickMenu(page, /^Read status/, 'All posts');
     await expect(page.locator('.newsroom-card')).toHaveCount(2);
 

@@ -26,9 +26,9 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
-import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
-import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseFeedTitle, resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
@@ -342,17 +342,30 @@ function FeedMediaTile({
 }
 
 /** Responsive media strip for external preview images imported from a connected feed; clicking opens the app's PhotoViewer. */
-export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; excludeUrls?: ReadonlySet<string> }) {
+export function FeedMedia({
+  card,
+  excludeUrls,
+  excludeKeys,
+}: {
+  card: NoteCard | TodoCard;
+  excludeUrls?: ReadonlySet<string>;
+  excludeKeys?: ReadonlySet<string>;
+}) {
   const rawImages = card.feed?.images;
-  const images = useMemo(
-    () =>
-      rawImages
-        ? rawImages
-            .map((src) => (typeof src === 'string' ? (safeHttpHref(src) ?? '') : ''))
-            .filter((src) => !!src && !excludeUrls?.has(src))
-        : [],
-    [rawImages, excludeUrls],
-  );
+  const images = useMemo(() => {
+    if (!rawImages?.length) return [];
+    const out: string[] = [];
+    const seenKeys = new Set<string>();
+    for (const raw of rawImages) {
+      const src = typeof raw === 'string' ? (safeHttpHref(raw) ?? '') : '';
+      if (!src || excludeUrls?.has(src)) continue;
+      const key = feedImageDedupeKey(src);
+      if (key && (excludeKeys?.has(key) || seenKeys.has(key))) continue;
+      if (key) seenKeys.add(key);
+      out.push(src);
+    }
+    return out;
+  }, [rawImages, excludeUrls, excludeKeys]);
   const imagesKey = `${card.id}:${images.join('\n')}`;
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
@@ -806,21 +819,34 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const count = effectiveCount > 0 ? effectiveCount : null;
   const dcardLikeLabel = isDcard ? formatDcardLikeLabel(feed.dcardLikeCount) : '';
   const dcardSavedLabel = isDcard ? formatDcardCountLabel(feed.dcardCollectionCount) : '';
-  const heatText = isDcard
-    ? dcardLikeLabel
-      ? `♥ ${dcardLikeLabel}`
-      : ''
-    : (feed.pttPushLabel ?? '').trim() ||
-      (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '');
-  const heatTone = isDcard
-    ? dcardLikeTone(feed.dcardLikeCount)
-    : heatText
-      ? pttPushTone(heatText, feed.pttPushScore)
-      : 'neutral';
-  if (!hasSourceComments && !heatText && !dcardSavedLabel) return null;
+  const pttHeatText = !isDcard
+    ? (feed.pttPushLabel ?? '').trim() ||
+      (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '')
+    : '';
+  const pttHeatTone = pttHeatText ? pttPushTone(pttHeatText, feed.pttPushScore) : 'neutral';
+  if (!hasSourceComments && !dcardLikeLabel && !pttHeatText && !dcardSavedLabel) return null;
 
   return (
     <>
+      {dcardLikeLabel && (
+        <span
+          className="bubble__feed-stat"
+          aria-label={`Likes ${dcardLikeLabel}`}
+          title={`${feed.dcardLikeCount ?? 0} likes`}
+        >
+          <Icon name="heart" size={12} />
+          <span>{dcardLikeLabel}</span>
+        </span>
+      )}
+      {pttHeatText && (
+        <span
+          className={`bubble__feed-heat bubble__feed-heat--${pttHeatTone}`}
+          aria-label={`Engagement ${pttHeatText}`}
+          title={`Engagement: ${pttHeatText}`}
+        >
+          {pttHeatText}
+        </span>
+      )}
       {hasSourceComments && (
         <button
           type="button"
@@ -837,15 +863,6 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
           <Icon name="comment" size={13} />
           <span>{count !== null ? count : 'Comments'}</span>
         </button>
-      )}
-      {heatText && (
-        <span
-          className={`bubble__feed-heat bubble__feed-heat--${heatTone}`}
-          aria-label={`Engagement ${heatText}`}
-          title={`Engagement: ${heatText}`}
-        >
-          {heatText}
-        </span>
       )}
       {dcardSavedLabel && (
         <span

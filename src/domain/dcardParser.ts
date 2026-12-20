@@ -1,4 +1,4 @@
-import type { DcardComment } from './types';
+import type { DcardComment, DcardGender, DcardQuotedPost, DcardSubComment } from './types';
 
 /**
  * Pure domain utilities for Taiwan Dcard (www.dcard.tw) forums, post URLs, engagement formatting,
@@ -36,8 +36,119 @@ const DCARD_HOSTS = new Set(['dcard.tw', 'www.dcard.tw', 'm.dcard.tw']);
 const DCARD_FORUM_RE = /^[a-z0-9_]{1,40}$/i;
 const DCARD_POST_ID_RE = /^\d{6,15}$/;
 export const MAX_DCARD_COMMENTS = 50;
+export const MAX_DCARD_SUBCOMMENTS_PER_COMMENT = 15;
+export const MAX_DCARD_SUBCOMMENTS_TOTAL = 120;
+export const MAX_DCARD_TOPICS = 8;
+export const MAX_DCARD_QUOTED_POSTS = 3;
 const MAX_COMMENT_AUTHOR_CHARS = 60;
 const MAX_COMMENT_BODY_CHARS = 420;
+const MAX_AUTHOR_KEY_CHARS = 64;
+
+/** Sanitizes native Dcard post topic tags (max 8 unique tags, 30 chars each). */
+export function sanitizeDcardTopics(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const scanLimit = Math.min(raw.length, 30);
+  for (let i = 0; i < scanLimit && out.length < MAX_DCARD_TOPICS; i++) {
+    const val = raw[i];
+    if (typeof val !== 'string') continue;
+    const clean = val.replace(/^#+/, '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Sanitizes embedded/referenced Dcard posts (max 3 per card, validated canonical `www.dcard.tw` post URLs). */
+export function sanitizeDcardQuotedPosts(raw: unknown): DcardQuotedPost[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: DcardQuotedPost[] = [];
+  const seenIds = new Set<string>();
+  const scanLimit = Math.min(raw.length, 10);
+  for (let i = 0; i < scanLimit && out.length < MAX_DCARD_QUOTED_POSTS; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const parsedUrl = typeof obj.url === 'string' ? parseDcardPostUrl(obj.url) : null;
+    const rawId = typeof obj.postId === 'string' ? obj.postId.trim() : typeof obj.postId === 'number' ? String(obj.postId) : '';
+    const postId = DCARD_POST_ID_RE.test(rawId) ? rawId : parsedUrl?.postId ?? '';
+    if (!postId || seenIds.has(postId)) continue;
+    const forum =
+      (typeof obj.forum === 'string' ? normalizeDcardForumAlias(obj.forum) : null) ??
+      parsedUrl?.forum ??
+      undefined;
+    const url = forum ? `https://www.dcard.tw/f/${forum}/p/${postId}` : `https://www.dcard.tw/p/${postId}`;
+    const title =
+      typeof obj.title === 'string' ? obj.title.replace(/\s+/g, ' ').trim().slice(0, 160) : '';
+    const excerpt =
+      typeof obj.excerpt === 'string' ? normalizeDcardCommentText(obj.excerpt).slice(0, 220) : '';
+    if (!title && !excerpt) continue;
+    seenIds.add(postId);
+    const forumName = forum
+      ? dcardForumDisplayName(forum, typeof obj.forumName === 'string' ? obj.forumName : undefined)
+      : typeof obj.forumName === 'string' && obj.forumName.trim()
+        ? obj.forumName.replace(/\s+/g, ' ').trim().slice(0, 40)
+        : undefined;
+    const author =
+      typeof obj.author === 'string' && obj.author.replace(/\s+/g, ' ').trim()
+        ? obj.author.replace(/\s+/g, ' ').trim().slice(0, MAX_COMMENT_AUTHOR_CHARS)
+        : undefined;
+    const gender = normalizeDcardGender(obj.gender);
+    const likeCount =
+      typeof obj.likeCount === 'number' && Number.isFinite(obj.likeCount) && obj.likeCount > 0
+        ? Math.min(1_000_000, Math.round(obj.likeCount))
+        : undefined;
+    const commentCount =
+      typeof obj.commentCount === 'number' && Number.isFinite(obj.commentCount) && obj.commentCount > 0
+        ? Math.min(100_000, Math.round(obj.commentCount))
+        : undefined;
+    out.push({
+      postId,
+      url,
+      title: title || `Dcard #${postId}`,
+      ...(excerpt ? { excerpt } : {}),
+      ...(forum ? { forum } : {}),
+      ...(forumName ? { forumName } : {}),
+      ...(author ? { author } : {}),
+      ...(gender ? { gender } : {}),
+      ...(likeCount !== undefined ? { likeCount } : {}),
+      ...(commentCount !== undefined ? { commentCount } : {}),
+    });
+  }
+  return out;
+}
+
+/** Normalizes a Dcard gender indicator (`'M'`, `'F'`, `'D'`). */
+export function normalizeDcardGender(raw: unknown): DcardGender | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const g = raw.trim().toUpperCase();
+  if (g === 'M' || g === 'F' || g === 'D') return g;
+  return undefined;
+}
+
+/** Normalizes a verified unique Dcard commenter identity key (`'op'` or `'persona:<handle>'`). */
+export function normalizeDcardAuthorKey(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.trim().toLowerCase().slice(0, MAX_AUTHOR_KEY_CHARS);
+  if (clean === 'op') return 'op';
+  if (/^persona:[a-z0-9_.-]{1,50}$/.test(clean)) return clean;
+  return undefined;
+}
+
+/** Preserves intentional line breaks inside Dcard comments while collapsing excessive blank lines and horizontal spaces. */
+export function normalizeDcardCommentText(raw: string): string {
+  return raw
+    .replace(/\r\n|\r/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 const PRESET_BY_ALIAS = new Map(DCARD_FORUM_PRESETS.map((p) => [p.alias.toLowerCase(), p]));
 const PRESET_BY_LABEL = new Map(DCARD_FORUM_PRESETS.map((p) => [p.label.toLowerCase(), p]));
@@ -234,47 +345,143 @@ function truncatePreservingUrls(text: string, maxChars: number): string {
   return sliced.trimEnd();
 }
 
-/** Validates and caps a Dcard `B1`/`B2` comments snapshot (max 50 comments × 420 chars, URL-safe truncation, bounded raw scan). */
+function sanitizeDcardSubComments(raw: unknown, budget: { remaining: number }): DcardSubComment[] {
+  if (!Array.isArray(raw) || raw.length === 0 || budget.remaining <= 0) return [];
+  const out: DcardSubComment[] = [];
+  const seenSubFloor = new Set<number>();
+  const scanLimit = Math.min(raw.length, 40);
+  for (let i = 0; i < scanLimit && out.length < MAX_DCARD_SUBCOMMENTS_PER_COMMENT && budget.remaining > 0; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const rawSubFloor =
+      typeof obj.subFloor === 'number' && Number.isFinite(obj.subFloor)
+        ? Math.floor(obj.subFloor)
+        : out.length + 1;
+    const subFloor = Math.max(1, Math.min(10_000, rawSubFloor));
+    if (seenSubFloor.has(subFloor)) continue;
+    const content =
+      typeof obj.content === 'string'
+        ? truncatePreservingUrls(normalizeDcardCommentText(obj.content), MAX_COMMENT_BODY_CHARS)
+        : '';
+    if (!content) continue;
+    seenSubFloor.add(subFloor);
+    const rawAuthor = typeof obj.author === 'string' ? obj.author.replace(/\s+/g, ' ').trim() : '';
+    const author =
+      rawAuthor && !/^\[object\s+\w+\]$/i.test(rawAuthor)
+        ? rawAuthor.slice(0, MAX_COMMENT_AUTHOR_CHARS)
+        : '匿名';
+    const likeCount =
+      typeof obj.likeCount === 'number' && Number.isFinite(obj.likeCount) && obj.likeCount > 0
+        ? Math.min(100_000, Math.round(obj.likeCount))
+        : undefined;
+    const isHost = obj.isHost === true ? true : undefined;
+    const gender = normalizeDcardGender(obj.gender);
+    const authorKey = normalizeDcardAuthorKey(obj.authorKey) ?? (isHost ? 'op' : undefined);
+    const createdAt =
+      typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) && obj.createdAt > 0
+        ? Math.round(obj.createdAt)
+        : undefined;
+    out.push({
+      subFloor,
+      author,
+      content,
+      ...(likeCount !== undefined ? { likeCount } : {}),
+      ...(isHost ? { isHost } : {}),
+      ...(gender ? { gender } : {}),
+      ...(authorKey ? { authorKey } : {}),
+      ...(createdAt !== undefined ? { createdAt } : {}),
+    });
+    budget.remaining--;
+  }
+  return out;
+}
+
+/** Validates and caps a Dcard `B1`/`B2` comments snapshot (max 50 comments × 420 chars, prioritizing OP-pinned & popular comments even >B50, preserved line breaks, subcomments, gender & unique authorKey). */
 export function sanitizeDcardComments(raw: unknown): DcardComment[] {
   if (!Array.isArray(raw) || raw.length === 0) return [];
-  const out: DcardComment[] = [];
+  const parsed: { comment: DcardComment; rawSubs: unknown }[] = [];
   const seenFloor = new Set<number>();
   const scanLimit = Math.min(raw.length, 200);
   for (let i = 0; i < scanLimit; i++) {
     const item = raw[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
-    const rawFloor = typeof obj.floor === 'number' && Number.isFinite(obj.floor) ? Math.floor(obj.floor) : out.length + 1;
+    const rawFloor =
+      typeof obj.floor === 'number' && Number.isFinite(obj.floor) ? Math.floor(obj.floor) : parsed.length + 1;
     const floor = Math.max(1, Math.min(100_000, rawFloor));
     if (seenFloor.has(floor)) continue;
     const content =
       typeof obj.content === 'string'
-        ? truncatePreservingUrls(obj.content.replace(/\s+/g, ' ').trim(), MAX_COMMENT_BODY_CHARS)
+        ? truncatePreservingUrls(normalizeDcardCommentText(obj.content), MAX_COMMENT_BODY_CHARS)
         : '';
     if (!content) continue;
     seenFloor.add(floor);
+    const rawAuthor = typeof obj.author === 'string' ? obj.author.replace(/\s+/g, ' ').trim() : '';
     const author =
-      typeof obj.author === 'string' && obj.author.replace(/\s+/g, ' ').trim()
-        ? obj.author.replace(/\s+/g, ' ').trim().slice(0, MAX_COMMENT_AUTHOR_CHARS)
+      rawAuthor && !/^\[object\s+\w+\]$/i.test(rawAuthor)
+        ? rawAuthor.slice(0, MAX_COMMENT_AUTHOR_CHARS)
         : '匿名';
     const likeCount =
       typeof obj.likeCount === 'number' && Number.isFinite(obj.likeCount) && obj.likeCount >= 0
         ? Math.min(100_000, Math.round(obj.likeCount))
         : undefined;
     const isHost = obj.isHost === true ? true : undefined;
+    const isPinned = obj.isPinned === true ? true : undefined;
+    const isPopular = obj.isPopular === true ? true : undefined;
+    const gender = normalizeDcardGender(obj.gender);
+    const authorKey = normalizeDcardAuthorKey(obj.authorKey) ?? (isHost ? 'op' : undefined);
     const createdAt =
       typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) && obj.createdAt > 0
         ? Math.round(obj.createdAt)
         : undefined;
-    out.push({
-      floor,
-      author,
-      content,
-      ...(likeCount !== undefined && likeCount > 0 ? { likeCount } : {}),
-      ...(isHost ? { isHost } : {}),
-      ...(createdAt !== undefined ? { createdAt } : {}),
+    const rawSubCount =
+      typeof obj.subCommentCount === 'number' && Number.isFinite(obj.subCommentCount) && obj.subCommentCount > 0
+        ? Math.min(10_000, Math.round(obj.subCommentCount))
+        : undefined;
+    parsed.push({
+      comment: {
+        floor,
+        author,
+        content,
+        ...(likeCount !== undefined && likeCount > 0 ? { likeCount } : {}),
+        ...(isHost ? { isHost } : {}),
+        ...(isPinned ? { isPinned } : {}),
+        ...(isPopular ? { isPopular } : {}),
+        ...(gender ? { gender } : {}),
+        ...(authorKey ? { authorKey } : {}),
+        ...(createdAt !== undefined ? { createdAt } : {}),
+        ...(rawSubCount !== undefined ? { subCommentCount: rawSubCount } : {}),
+      },
+      rawSubs: obj.subComments,
     });
-    if (out.length >= MAX_DCARD_COMMENTS) break;
   }
-  return out;
+
+  // Keep OP-pinned and popular comments even when >B50, filling remaining slots up to MAX_DCARD_COMMENTS by lowest floor.
+  const selected =
+    parsed.length > MAX_DCARD_COMMENTS
+      ? [...parsed]
+          .sort((a, b) => {
+            const pA = a.comment.isPinned ? 2 : a.comment.isPopular ? 1 : 0;
+            const pB = b.comment.isPinned ? 2 : b.comment.isPopular ? 1 : 0;
+            if (pA !== pB) return pB - pA;
+            return a.comment.floor - b.comment.floor;
+          })
+          .slice(0, MAX_DCARD_COMMENTS)
+          .sort((a, b) => a.comment.floor - b.comment.floor)
+      : parsed;
+
+  const subBudget = { remaining: MAX_DCARD_SUBCOMMENTS_TOTAL };
+  return selected.map(({ comment, rawSubs }) => {
+    const subComments = sanitizeDcardSubComments(rawSubs, subBudget);
+    const subCommentCount =
+      comment.subCommentCount !== undefined || subComments.length > 0
+        ? Math.max(comment.subCommentCount ?? 0, subComments.length)
+        : undefined;
+    return {
+      ...comment,
+      ...(subCommentCount !== undefined ? { subCommentCount } : {}),
+      ...(subComments.length ? { subComments } : {}),
+    };
+  });
 }

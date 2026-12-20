@@ -278,9 +278,37 @@ function isValidFeed(v: unknown): boolean {
     optional(v.url as unknown, (s) => typeof s === 'string') &&
     optional(v.images as unknown, isStrings) &&
     optional(v.archivedImages as unknown, isStrings) &&
+    optional(v.dcardAuthorGender as unknown, (g) => g === 'M' || g === 'F' || g === 'D') &&
+    optional(v.dcardTopics as unknown, isStrings) &&
+    optional(v.dcardQuotedPosts as unknown, (list) =>
+      Array.isArray(list) &&
+      list.every(
+        (q) =>
+          isPlainObject(q) &&
+          typeof q.postId === 'string' &&
+          typeof q.url === 'string' &&
+          typeof q.title === 'string',
+      ),
+    ) &&
     optional(v.dcardComments as unknown, (list) =>
       Array.isArray(list) &&
-      list.every((c) => isPlainObject(c) && typeof c.floor === 'number' && typeof c.author === 'string' && typeof c.content === 'string'),
+      list.every(
+        (c) =>
+          isPlainObject(c) &&
+          typeof c.floor === 'number' &&
+          typeof c.author === 'string' &&
+          typeof c.content === 'string' &&
+          optional(c.subComments as unknown, (subs) =>
+            Array.isArray(subs) &&
+            subs.every(
+              (s) =>
+                isPlainObject(s) &&
+                typeof s.subFloor === 'number' &&
+                typeof s.author === 'string' &&
+                typeof s.content === 'string',
+            ),
+          ),
+      ),
     )
   );
 }

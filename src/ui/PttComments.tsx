@@ -3,7 +3,13 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
-import { feedAvatarInitial, formatPttCommentTime, mergePttComments } from '../domain/feedDisplay';
+import {
+  feedAvatarInitial,
+  formatPttCommentTime,
+  mergePttComments,
+  parseYouTubeEmbed,
+  type YouTubeEmbedInfo,
+} from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
@@ -28,6 +34,7 @@ import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { setLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
+import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { useFeedImageSrc } from './useFeedImageSrc';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
@@ -99,17 +106,34 @@ function PttCommentThumb({
 function CommentBodyText({ text }: { text: string }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const media = useMemo(() => extractPttCommentMedia(text), [text]);
+  const videos = useMemo(() => {
+    const out: YouTubeEmbedInfo[] = [];
+    const seen = new Set<string>();
+    for (const part of parts) {
+      if (!part.href) continue;
+      const yt = parseYouTubeEmbed(part.href);
+      if (yt && !seen.has(yt.videoId) && out.length < 2) {
+        seen.add(yt.videoId);
+        out.push(yt);
+      }
+    }
+    return out;
+  }, [parts]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
 
   const visibleImages = media.images.filter((src) => !broken.has(src));
   const renderedImageSet = new Set(visibleImages);
+  const renderedVidIds = new Set(videos.map((v) => v.videoId));
 
   const visibleParts = parts.filter((part) => {
     if (!part.href) return true;
     const imgSrc = resolveInlineImageUrl(part.href);
     // Hide the raw image URL when its inline thumbnail is rendered below (if the image fails, the link stays).
-    return !(imgSrc && renderedImageSet.has(imgSrc));
+    if (imgSrc && renderedImageSet.has(imgSrc)) return false;
+    const yt = parseYouTubeEmbed(part.href);
+    if (yt && renderedVidIds.has(yt.videoId)) return false;
+    return true;
   });
   const hasVisibleText = visibleParts.some((p) => p.text.trim().length > 0);
 
@@ -152,6 +176,13 @@ function CommentBodyText({ text }: { text: string }) {
                 })
               }
             />
+          ))}
+        </div>
+      )}
+      {videos.length > 0 && (
+        <div className="feed-comment__embeds">
+          {videos.map((yt) => (
+            <FeedYouTubeEmbed key={yt.videoId} embed={yt} compact />
           ))}
         </div>
       )}

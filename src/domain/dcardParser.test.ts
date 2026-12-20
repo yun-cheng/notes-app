@@ -21,7 +21,14 @@ import {
 } from './dcardParser';
 import { computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel, scoreVelocityBoost } from './feedAdaptive';
 import { feedAuthorKey } from './feedDigest';
-import { formatFeedHeader, isGenericAnonymousAuthor, parseFeedTitle, resolveInlineImageUrl } from './feedDisplay';
+import {
+  feedImageDedupeKey,
+  formatFeedHeader,
+  isGenericAnonymousAuthor,
+  parseFeedTitle,
+  parseYouTubeEmbed,
+  resolveInlineImageUrl,
+} from './feedDisplay';
 import { detectFeedPlatform, parseFeedDocument } from './feedParser';
 import { buildFeedSpacePayload, suggestFeedSpaceName } from './feedSourcesCatalog';
 import { isDcardExtensionLinkedToVault, type DcardExtensionStatus } from '../ui/dcardExtensionBridge';
@@ -78,7 +85,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     ];
     expect(sanitizeDcardComments(raw)).toEqual([
       { floor: 1, author: '國立臺灣大學', content: '感謝分享！', likeCount: 38 },
-      { floor: 2, author: '匿名', content: '原PO回覆補充', likeCount: 12, isHost: true },
+      { floor: 2, author: '匿名', content: '原PO回覆補充', likeCount: 12, isHost: true, authorKey: 'op' },
     ]);
 
     // Bounded raw scan & MAX_DCARD_COMMENTS (50) cap
@@ -117,15 +124,20 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       primary: '國立臺灣大學',
       primaryTitle: undefined,
       destination: 'Dcard 科技業',
-      category: '請益',
+      category: null,
       sourceLabel: 'Dcard 科技業',
     });
-    expect(parseFeedTitle(feed, '#請益 2026 外商面試')).toEqual({ category: '請益', displayTitle: '2026 外商面試' });
-    expect(parseFeedTitle(feed, '＃分享 系統設計筆記')).toEqual({ category: '分享', displayTitle: '系統設計筆記' });
-    expect(parseFeedTitle(feed, '[分享]系統設計筆記')).toEqual({ category: '分享', displayTitle: '系統設計筆記' });
-    expect(parseFeedTitle(feed, '#2026 單純數字不拆')).toEqual({ category: null, displayTitle: '#2026 單純數字不拆' });
-    expect(parseFeedTitle(feed, '#1,000 買到假貨')).toEqual({ category: null, displayTitle: '#1,000 買到假貨' });
-    expect(parseFeedTitle(feed, '#??? 這是什麼')).toEqual({ category: null, displayTitle: '#??? 這是什麼' });
+    // Dcard titles keep [xxx] and #xxx prefixes verbatim (unlike PTT's mandatory [分類] subgroups).
+    expect(parseFeedTitle(feed, '#請益 2026 外商面試')).toEqual({ category: null, displayTitle: '#請益 2026 外商面試' });
+    expect(parseFeedTitle(feed, '＃分享 系統設計筆記')).toEqual({ category: null, displayTitle: '＃分享 系統設計筆記' });
+    expect(parseFeedTitle(feed, '[分享]系統設計筆記')).toEqual({ category: null, displayTitle: '[分享]系統設計筆記' });
+    expect(parseFeedTitle(feed, '[2026最新] 外商面試心得')).toEqual({ category: null, displayTitle: '[2026最新] 外商面試心得' });
+    // Corrupted `[object Object]` and impression-count marks (`10萬+次曝光`) are treated as anonymous noise.
+    expect(isGenericAnonymousAuthor('[object Object]')).toBe(true);
+    expect(isGenericAnonymousAuthor('10萬+次曝光')).toBe(true);
+    expect(isGenericAnonymousAuthor('5.2萬次瀏覽')).toBe(true);
+    expect(formatFeedHeader({ ...feed, author: '[object Object]' }).primary).toBe('匿名');
+    expect(formatFeedHeader({ ...feed, author: '10萬+次曝光' }).primary).toBe('匿名');
     expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard' }).destination).toBe('科技業');
     expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard 低卡' }).destination).toBe('科技業');
     expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard & PTT' }).destination).toBe('Dcard 科技業');
@@ -414,6 +426,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       {
         floor: 1,
         author: '後端小王子',
+        authorKey: 'persona:backend_king',
         content: '感謝整理，超詳細！',
         likeCount: 15,
         createdAt: Date.parse('2026-12-20T03:15:00.000Z'),
@@ -421,6 +434,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       {
         floor: 3,
         author: '軟體工程師',
+        authorKey: 'op',
         content: '補充：二面會考分散式鎖。',
         likeCount: 24,
         isHost: true,
@@ -695,5 +709,168 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     // Normal Dcard post titles discussing verification (ending with "- Dcard" / "| Dcard") MUST NOT false-positive!
     expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '安全性驗證一直失敗怎麼辦 - 理財板 | Dcard' }))).toBe(false);
     expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '確認您是人類卡住 - 閒聊板 - Dcard' }))).toBe(false);
+  });
+
+  it('preserves comment line breaks, OP-pinned & popular flags, Threads subcomments, gender, topics, quoted posts, image variant dedupe, YouTube embeds, and object/impression author safety', () => {
+    const sanitized = sanitizeDcardComments([
+      {
+        floor: 1,
+        author: '國立臺灣大學',
+        content: '第一行重點\r\n第二行補充\n\n\n第三行整理',
+        likeCount: 45,
+        isPinned: true,
+        isPopular: true,
+        gender: 'M',
+        authorKey: '國立臺灣大學',
+        subCommentCount: 3,
+        subComments: [
+          { subFloor: 1, author: '原PO', content: '謝謝回覆！\n已更新內文', isHost: true, gender: 'F', likeCount: 5 },
+          { subFloor: 2, author: '[object Object]', content: '卡一個', gender: 'M', authorKey: 'persona:card_lover' },
+        ],
+      },
+    ]);
+    expect(sanitized).toEqual([
+      {
+        floor: 1,
+        author: '國立臺灣大學',
+        content: '第一行重點\n第二行補充\n\n第三行整理',
+        likeCount: 45,
+        isPinned: true,
+        isPopular: true,
+        gender: 'M',
+        subCommentCount: 3,
+        subComments: [
+          { subFloor: 1, author: '原PO', content: '謝謝回覆！\n已更新內文', isHost: true, gender: 'F', authorKey: 'op', likeCount: 5 },
+          { subFloor: 2, author: '匿名', content: '卡一個', gender: 'M', authorKey: 'persona:card_lover' },
+        ],
+      },
+    ]);
+
+    expect(feedImageDedupeKey('https://megapx-assets.dcard.tw/images/5b89e47f-1234-4abc-9def-0123456789ab/orig.jpeg')).toBe(
+      feedImageDedupeKey('https://megapx-assets.dcard.tw/images/5b89e47f-1234-4abc-9def-0123456789ab/640.webp'),
+    );
+    expect(feedImageDedupeKey('https://imgur.dcard.tw/AbCd123.jpg')).toBe(
+      feedImageDedupeKey('https://i.imgur.com/AbCd123.png'),
+    );
+    expect(feedImageDedupeKey('https://i.imgur.com/AbCd123l.jpg')).toBe(
+      feedImageDedupeKey('https://i.imgur.com/AbCd123.jpg'),
+    );
+    expect(feedImageDedupeKey('https://i.imgur.com/AbCd123.jpg')).not.toBe(
+      feedImageDedupeKey('https://i.imgur.com/abcd123.jpg'),
+    );
+    expect(feedImageDedupeKey('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')).toBe('ytimg:dQw4w9WgXcQ');
+
+    expect(parseYouTubeEmbed('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s')).toMatchObject({
+      videoId: 'dQw4w9WgXcQ',
+      startSeconds: 90,
+      embedUrl: 'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0&start=90',
+    });
+    expect(parseYouTubeEmbed('https://youtu.be/dQw4w9WgXcQ?t=42')).toMatchObject({
+      videoId: 'dQw4w9WgXcQ',
+      startSeconds: 42,
+    });
+    expect(parseYouTubeEmbed('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toMatchObject({
+      videoId: 'dQw4w9WgXcQ',
+      isShort: true,
+    });
+    expect(parseYouTubeEmbed('https://www.youtube.com/@channelname')).toBeNull();
+    expect(parseYouTubeEmbed('https://evil.example/watch?v=dQw4w9WgXcQ')).toBeNull();
+
+    const src = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+    const sandbox: Record<string, unknown> = { URL, Date, Math, Number, String, Array, Set, Map, RegExp, Object, module: { exports: {} } };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    vm.runInNewContext(src, sandbox);
+    const ext = sandbox.NotesFeedExtractors as {
+      formatDcardApiAuthor: (obj: Record<string, unknown>) => string;
+      extractDcardApiPost: (
+        post: Record<string, unknown>,
+        comments?: Record<string, unknown>[] | null,
+        fallbackForum?: string,
+      ) => Record<string, unknown> | null;
+    };
+
+    expect(ext.formatDcardApiAuthor({ author: { nickname: '拆開物件作者' } })).toBe('拆開物件作者');
+    expect(ext.formatDcardApiAuthor({ school: { name: '國立成功大學' }, anonymousSchool: false })).toBe('國立成功大學');
+    expect(ext.formatDcardApiAuthor({ author: '[object Object]' })).toBe('匿名');
+    expect(ext.formatDcardApiAuthor({ author: '10萬+次曝光' })).toBe('匿名');
+    expect(ext.formatDcardApiAuthor({ school: '國立臺灣大學 10萬+次曝光', anonymousSchool: false })).toBe('國立臺灣大學');
+
+    const richPost = ext.extractDcardApiPost(
+      {
+        id: 257888001,
+        title: '[心得] 2026 轉職記錄',
+        content: '正文第一段\nhttps://megapx-assets.dcard.tw/images/aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb/orig.jpeg',
+        forumAlias: 'tech_job',
+        forumName: '科技業',
+        gender: 'F',
+        school: '國立臺灣大學',
+        anonymousSchool: false,
+        topics: ['台積電', '#面試', '轉職'],
+        pinnedCommentId: 'cid-99',
+        quotePost: {
+          id: 257777001,
+          title: '前情提要：去年面試失敗檢討',
+          excerpt: '去年沒拿到 offer 的反思',
+          forumAlias: 'tech_job',
+          forumName: '科技業',
+          school: '國立臺灣大學',
+          gender: 'F',
+          likeCount: 88,
+          commentCount: 19,
+        },
+        mediaMeta: [
+          { type: 'image/jpeg', url: 'https://megapx-assets.dcard.tw/images/aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb/640.jpeg' },
+          {
+            type: 'image/jpeg',
+            url: 'https://megapx-assets.dcard.tw/images/aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb/1280.webp',
+            normalizedUrl: 'https://megapx-assets.dcard.tw/images/aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb/orig.jpeg',
+          },
+        ],
+      },
+      [
+        {
+          id: 'cid-99',
+          floor: 5,
+          content: '原PO置頂補充：\n面試題庫放在這邊',
+          host: true,
+          gender: 'F',
+          likeCount: 66,
+          subCommentCount: 1,
+          __subComments: [{ subFloor: 1, content: '感謝整理\n超清楚', school: '國立清華大學', gender: 'M', likeCount: 3 }],
+        },
+      ],
+    );
+
+    expect(richPost).toMatchObject({
+      dcardAuthorGender: 'F',
+      dcardTopics: ['台積電', '面試', '轉職'],
+      images: ['https://megapx-assets.dcard.tw/images/aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb/orig.jpeg'],
+      dcardQuotedPosts: [
+        {
+          postId: '257777001',
+          title: '前情提要：去年面試失敗檢討',
+          forum: 'tech_job',
+          forumName: '科技業',
+          gender: 'F',
+          likeCount: 88,
+          commentCount: 19,
+        },
+      ],
+    });
+    expect(richPost?.dcardComments).toEqual([
+      {
+        floor: 5,
+        author: '匿名',
+        content: '原PO置頂補充：\n面試題庫放在這邊',
+        likeCount: 66,
+        isHost: true,
+        isPinned: true,
+        gender: 'F',
+        authorKey: 'op',
+        subCommentCount: 1,
+        subComments: [{ subFloor: 1, author: '國立清華大學', content: '感謝整理\n超清楚', likeCount: 3, gender: 'M' }],
+      },
+    ]);
   });
 });

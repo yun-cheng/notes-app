@@ -20,7 +20,7 @@ import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
-import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
 import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
@@ -34,6 +34,7 @@ import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { AddToStack, FeedSourceHead } from './bubbles';
+import { FeedAvatar } from './FeedAvatar';
 import { FeedReaderBody } from './FeedReaderBody';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
 import { DcardComments, isDcardArticleCard } from './DcardComments';
@@ -48,14 +49,12 @@ import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
 import {
   effectiveFeedCommentCount,
-  feedAvatarInitial,
   formatFeedHeader,
   formatRelativeFeedTime,
   isGenericAnonymousAuthor,
   parseFeedTitle,
 } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
-import { senderColor } from '../domain/senderColor';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   isDcardExtensionLinkedToVault,
@@ -248,10 +247,11 @@ function EntryDetail({
   feedComments: boolean;
   onClose: () => void;
 }) {
-  const { repo, vaults, keyring, accountId, locked } = useCards();
+  const { repo, index, vaults, keyring, accountId, locked } = useCards();
   const { engine } = useServices();
   const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const scheduleExisting = useScheduleExistingEntry();
+  const location = useLocation();
   const navigate = useNavigate();
   const may = usePermissions();
   const tick = useTickTodo();
@@ -441,8 +441,8 @@ function EntryDetail({
   const isDirty = canEditHere && (fresh || discard.changed);
 
   const feedHeader = isFeedReader && card.feed ? formatFeedHeader(card.feed, { alwaysShowSource: true, title: card.title }) : null;
-  const feedAvatarSeed = (feedHeader?.primary || card.feed?.author || card.feed?.source || 'feed').toLowerCase();
-  const feedAvatar = feedAvatarInitial(feedHeader?.primary || card.feed?.author || card.feed?.source || '');
+  const feedAvatarName = feedHeader?.primary || card.feed?.author || card.feed?.source || '';
+  const feedAvatarSeed = (feedAvatarName || 'feed').toLowerCase();
   const feedAge = isFeedReader ? formatRelativeFeedTime(card.createdAt) : null;
 
   const dialogs = (
@@ -546,9 +546,12 @@ function EntryDetail({
               {card.template && <TemplateNote card={card} />}
               {card.feed && (
                 <div className="feed-post-page__author">
-                  <span className={`feed-post__avatar sender--${senderColor(feedAvatarSeed)}`} aria-hidden="true">
-                    {feedAvatar}
-                  </span>
+                  <FeedAvatar
+                    name={feedAvatarName}
+                    seed={feedAvatarSeed}
+                    gender={card.feed.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
+                    className="feed-post__avatar"
+                  />
                   <div className="feed-post-page__author-meta">
                     <FeedSourceHead card={card} alwaysShowSource hideOpenLink />
                     {feedAge && (
@@ -563,7 +566,124 @@ function EntryDetail({
                   </div>
                 </div>
               )}
-              {isDcardArticleCard(card) && (() => {
+              {card.title.trim() ? (
+                <h1 className="note-sheet__feed-title feed-post-page__title">
+                  {parseFeedTitle(card.feed, card.title).displayTitle}
+                </h1>
+              ) : null}
+              <div key={page} className={`note-sheet__page${slide}`}>
+                <FeedReaderBody
+                  card={card}
+                  content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
+                  preserveLineBreaks={preserveLineBreaks}
+                />
+              </div>
+              {!onLaterPage && isDcardArticleCard(card) && Array.isArray(card.feed?.dcardQuotedPosts) && card.feed.dcardQuotedPosts.length > 0 && (
+                <div className="dcard-quoted-list" aria-label="Referenced posts">
+                  {card.feed.dcardQuotedPosts.map((q) => {
+                    const safeUrl = parseDcardPostUrl(q.url)?.canonicalUrl ?? null;
+                    let syncedMatch: NoteCard | TodoCard | null = null;
+                    for (const candidate of index.byId.values()) {
+                      if (
+                        candidate.type !== 'tag' &&
+                        !candidate.deleted &&
+                        candidate.vaultId === card.vaultId &&
+                        candidate.feed?.externalId === `dcard:${q.postId}`
+                      ) {
+                        syncedMatch = candidate;
+                        break;
+                      }
+                    }
+                    const qLikes = formatDcardLikeLabel(q.likeCount);
+                    const qComments = formatDcardCountLabel(q.commentCount);
+                    const inner = (
+                      <>
+                        <div className="dcard-quoted-post__head">
+                          {(q.author || q.gender) && (
+                            <FeedAvatar
+                              name={q.author || q.forumName || 'Dcard'}
+                              seed={q.author || q.forum || 'dcard'}
+                              gender={q.gender}
+                              className="dcard-quoted-post__avatar"
+                            />
+                          )}
+                          <span className="dcard-quoted-post__meta">
+                            {q.author ? <strong>{q.author}</strong> : null}
+                            {q.forumName ? (
+                              <span className="dcard-quoted-post__forum">
+                                {q.author ? ' › ' : ''}
+                                {q.forumName}
+                              </span>
+                            ) : null}
+                          </span>
+                          <span className="dcard-quoted-post__badge">
+                            {syncedMatch ? 'In Space' : 'Dcard ↗'}
+                          </span>
+                        </div>
+                        <div className="dcard-quoted-post__title">{q.title}</div>
+                        {q.excerpt && <p className="dcard-quoted-post__excerpt">{q.excerpt}</p>}
+                        {(qLikes || qComments) && (
+                          <div className="dcard-quoted-post__stats">
+                            {qLikes && (
+                              <span className="dcard-quoted-post__stat">
+                                <Icon name="heart" size={11} />
+                                <span>{qLikes}</span>
+                              </span>
+                            )}
+                            {qComments && (
+                              <span className="dcard-quoted-post__stat">
+                                <Icon name="comment" size={11} />
+                                <span>{qComments}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    );
+                    if (syncedMatch) {
+                      const target = syncedMatch;
+                      return (
+                        <button
+                          key={q.postId}
+                          type="button"
+                          className="dcard-quoted-post"
+                          onClick={() => void navigate(cardPath(target), { state: sheetState(location, target) })}
+                        >
+                          {inner}
+                        </button>
+                      );
+                    }
+                    if (!safeUrl) return null;
+                    return (
+                      <a
+                        key={q.postId}
+                        className="dcard-quoted-post"
+                        href={safeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {inner}
+                      </a>
+                    );
+                  })}
+                </div>
+              )}
+              {!onLaterPage && isDcardArticleCard(card) && Array.isArray(card.feed?.dcardTopics) && card.feed.dcardTopics.length > 0 && (
+                <div className="dcard-topics" aria-label="Post tags">
+                  {card.feed.dcardTopics.map((topic) => (
+                    <a
+                      key={topic}
+                      className="dcard-topic-chip"
+                      href={`https://www.dcard.tw/topics/${encodeURIComponent(topic)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      #{topic}
+                    </a>
+                  ))}
+                </div>
+              )}
+              {!onLaterPage && isDcardArticleCard(card) && (() => {
                 const likeLabel = formatDcardLikeLabel(card.feed?.dcardLikeCount);
                 const commentTotal = effectiveFeedCommentCount(card.feed);
                 const commentLabel = formatDcardCountLabel(commentTotal);
@@ -573,10 +693,12 @@ function EntryDetail({
                   <div className="note-sheet__feed-stats" aria-label="Post engagement">
                     {likeLabel && (
                       <span
-                        className={`bubble__feed-heat bubble__feed-heat--${dcardLikeTone(card.feed?.dcardLikeCount)}`}
+                        className="bubble__feed-stat"
+                        aria-label={`Likes ${likeLabel}`}
                         title={`${card.feed?.dcardLikeCount ?? 0} likes`}
                       >
-                        ♥ {likeLabel}
+                        <Icon name="heart" size={12} />
+                        <span>{likeLabel}</span>
                       </span>
                     )}
                     {commentLabel && (
@@ -599,18 +721,6 @@ function EntryDetail({
                   </div>
                 );
               })()}
-              {card.title.trim() ? (
-                <h1 className="note-sheet__feed-title feed-post-page__title">
-                  {parseFeedTitle(card.feed, card.title).displayTitle}
-                </h1>
-              ) : null}
-              <div key={page} className={`note-sheet__page${slide}`}>
-                <FeedReaderBody
-                  card={card}
-                  content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
-                  preserveLineBreaks={preserveLineBreaks}
-                />
-              </div>
               {isStack(card) && !onLaterPage && <StackList stack={card} />}
               <div className="feed-post-page__actions">
                 <div className="feed-post-page__actions-left">

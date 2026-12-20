@@ -30,25 +30,28 @@ export interface FeedHeaderDisplay {
 }
 
 const GENERIC_ANON_AUTHORS = new Set(['匿名', '匿名用戶', 'anonymous', 'dcard', 'dcard卡友', '卡友']);
+const OBJECT_TOSTRING_RE = /^\[object\s+\w+\]$/i;
+const DCARD_IMPRESSION_AUTHOR_RE =
+  /^\d+(?:[.,]\d+)?\s*[kKmM萬億]?\+?\s*(?:次(?:曝光|瀏覽|觀看|閱讀|點擊|查看)|人(?:看過|瀏覽|觀看)|views?|impressions?)$/i;
 
-/** True when a feed author string is a generic anonymous placeholder that must never be muted or learned as a person. */
+/** True when a feed author string is a generic anonymous placeholder (or corrupted `[object Object]` / impression mark) that must never be muted or learned as a person. */
 export function isGenericAnonymousAuthor(raw: string | undefined | null): boolean {
   if (!raw) return true;
-  const norm = raw.trim().replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
+  const trimmed = raw.trim();
+  if (!trimmed || OBJECT_TOSTRING_RE.test(trimmed) || DCARD_IMPRESSION_AUTHOR_RE.test(trimmed)) return true;
+  const norm = trimmed.replace(/^@+/, '').replace(/\s+/g, '').toLowerCase();
   return !norm || GENERIC_ANON_AUTHORS.has(norm);
 }
 
 const PTT_FILTER_SUFFIX_RE = /\s*\((?:爆|≥\d+推)\)\s*$/u;
 const PTT_TITLE_CATEGORY_RE = /^((?:(?:Re|Fw)\s*:\s*)*)(?:\[([^\]\r\n]{1,12})\]|［([^］\r\n]{1,12})］)\s*(.*)$/iu;
-const DCARD_HASH_CATEGORY_RE = /^[#＃]([^\s#＃/\r\n]{1,12})\s+(.+)$/u;
-const DCARD_BRACKET_CATEGORY_RE = /^(?:\[([^\]\r\n]{1,12})\]|［([^］\r\n]{1,12})］)\s*(.+)$/u;
 const PURE_NUMERIC_TAG_RE = /^[\d,/\-.:]+(?:st|nd|rd|th)?$/i;
-const HAS_LETTER_RE = /\p{L}/u;
 
 /**
  * Extracts a platform subgroup/category tag from a feed post title:
  * - PTT: `[問卦] 標題` -> category `問卦`, displayTitle `標題` (`Re: [請益] 標題` -> `請益`, `Re: 標題`)
- * - Dcard: `#請益 標題` or `[分享] 標題` -> category `請益` / `分享`, displayTitle `標題`
+ * - Dcard & other platforms: keep titles verbatim (`[xxx]` in Dcard titles is normal title text, not a PTT board subgroup;
+ *   Dcard's native topic tags live in `card.feed.dcardTopics`).
  */
 export function parseFeedTitle(
   feed: CardFeedSource | undefined | null,
@@ -73,19 +76,6 @@ export function parseFeedTitle(
       displayTitle: prefix ? `${prefix} ${rest}` : rest,
     };
   }
-  if (feed.platform === 'dcard') {
-    const hashMatch = original.match(DCARD_HASH_CATEGORY_RE);
-    const bracketMatch = hashMatch ? null : original.match(DCARD_BRACKET_CATEGORY_RE);
-    const category = (hashMatch?.[1] ?? bracketMatch?.[1] ?? bracketMatch?.[2] ?? '').trim();
-    const rest = (hashMatch?.[2] ?? bracketMatch?.[3] ?? '').trim();
-    if (!category || !rest || PURE_NUMERIC_TAG_RE.test(category) || !HAS_LETTER_RE.test(category)) {
-      return { category: null, displayTitle: original };
-    }
-    return {
-      category,
-      displayTitle: rest,
-    };
-  }
   return { category: null, displayTitle: original };
 }
 
@@ -104,6 +94,9 @@ function normalizeMatchKey(raw: string | undefined | null): string {
 export function formatFeedAuthor(feed: CardFeedSource): { label: string; full?: string } {
   const raw = (feed.author ?? '').replace(/\s+/g, ' ').trim();
   if (!raw) return { label: '' };
+  if (OBJECT_TOSTRING_RE.test(raw) || DCARD_IMPRESSION_AUTHOR_RE.test(raw)) {
+    return { label: feed.platform === 'dcard' ? '匿名' : '' };
+  }
   if (feed.platform === 'ptt') {
     const id = extractPttAuthorId(raw);
     if (id && id !== raw) return { label: id, full: raw };
@@ -617,6 +610,121 @@ export function mergePttComments(
   return out;
 }
 
+/**
+ * Computes a canonical deduplication key for a feed image URL so CDN size/format variants
+ * of the exact same photo (e.g. Dcard `megapx-assets.dcard.tw/images/<uuid>/orig.jpeg` vs
+ * `/full.jpeg` vs `/1280.webp` vs `/640.jpeg`, or `imgur.dcard.tw/<id>.jpg` vs `i.imgur.com/<id>.jpg`)
+ * are never rendered twice (inline inside the body AND again at the end of the post).
+ */
+export function feedImageDedupeKey(raw: string): string {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return '';
+  const norm = normalizePttImageUrl(trimmed) ?? safeHttpHref(trimmed) ?? trimmed;
+  try {
+    const u = new URL(norm);
+    const host = u.hostname.toLowerCase();
+    const path = u.pathname;
+    if (host === 'megapx-assets.dcard.tw' || host === 'megapx.dcard.tw') {
+      const m = path.match(/\/images\/([a-z0-9_-]{8,80})(?:\/|$)/i);
+      if (m?.[1]) return `dcard-megapx:${m[1].toLowerCase()}`;
+      return `${host}${path.toLowerCase()}`;
+    }
+    if (host === 'imgur.dcard.tw' || host === 'i.imgur.com' || host === 'imgur.com' || host === 'm.imgur.com') {
+      const m = path.match(/^\/([A-Za-z0-9]{7}|[A-Za-z0-9]{5})[sbtmlh]?(?:\.[a-z0-9]+)?$/i);
+      if (m?.[1]) return `imgur:${m[1]}`;
+      return `imgur:${path}`;
+    }
+    if (host === 'i.ytimg.com' || host === 'img.youtube.com') {
+      const m = path.match(/^\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+      if (m?.[1]) return `ytimg:${m[1]}`;
+    }
+    if (host === 'sticker-assets.dcard.tw' || host === 'i.redd.it' || host === 'pbs.twimg.com') {
+      return `${host}${path.toLowerCase()}`;
+    }
+    return `${host}${path}${u.search}`;
+  } catch {
+    return norm.toLowerCase();
+  }
+}
+
+export interface YouTubeEmbedInfo {
+  videoId: string;
+  startSeconds?: number;
+  isShort?: boolean;
+  canonicalUrl: string;
+  thumbnailUrl: string;
+  embedUrl: string;
+}
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+function parseYouTubeTimestamp(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return undefined;
+  if (/^\d+$/.test(clean)) {
+    const secs = Number(clean);
+    return Number.isFinite(secs) && secs > 0 && secs <= 86_400 ? secs : undefined;
+  }
+  const m = clean.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  if (!m || (!m[1] && !m[2] && !m[3])) return undefined;
+  const secs = Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0);
+  return Number.isFinite(secs) && secs > 0 && secs <= 86_400 ? secs : undefined;
+}
+
+/**
+ * Parses a safe public YouTube video link (`youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`)
+ * into a privacy-enhanced embed descriptor (`youtube-nocookie.com`) for inline rendering in entries and comments.
+ */
+export function parseYouTubeEmbed(raw: string | undefined | null): YouTubeEmbedInfo | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/[.,;:!?)】」）。，、]+$/, '');
+  const safe = safeHttpHref(trimmed);
+  if (!safe) return null;
+  try {
+    const u = new URL(safe);
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    let videoId = '';
+    let isShort = false;
+    if (host === 'youtu.be') {
+      const seg = u.pathname.split('/').filter(Boolean)[0] ?? '';
+      if (YOUTUBE_ID_RE.test(seg)) videoId = seg;
+    } else if (
+      host === 'youtube.com' ||
+      host === 'm.youtube.com' ||
+      host === 'music.youtube.com' ||
+      host === 'youtube-nocookie.com'
+    ) {
+      const parts = u.pathname.split('/').filter(Boolean);
+      if (parts[0] === 'watch') {
+        const v = u.searchParams.get('v') ?? '';
+        if (YOUTUBE_ID_RE.test(v)) videoId = v;
+      } else if (parts[0] === 'shorts' && parts[1] && YOUTUBE_ID_RE.test(parts[1])) {
+        videoId = parts[1];
+        isShort = true;
+      } else if ((parts[0] === 'embed' || parts[0] === 'live' || parts[0] === 'v') && parts[1] && YOUTUBE_ID_RE.test(parts[1])) {
+        videoId = parts[1];
+      }
+    }
+    if (!videoId) return null;
+    const startSeconds = parseYouTubeTimestamp(u.searchParams.get('t') ?? u.searchParams.get('start'));
+    const canonicalUrl = startSeconds
+      ? `https://www.youtube.com/watch?v=${videoId}&t=${startSeconds}s`
+      : `https://www.youtube.com/watch?v=${videoId}`;
+    const embedUrl = `https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0${startSeconds ? `&start=${startSeconds}` : ''}`;
+    return {
+      videoId,
+      ...(startSeconds ? { startSeconds } : {}),
+      ...(isShort ? { isShort: true } : {}),
+      canonicalUrl,
+      thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+      embedUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Normalizes any feed image or inline URL to its canonical safe HTTP(S) image URL (or null if unsafe/not an image). */
 export function canonicalFeedImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   if (typeof raw !== 'string') return null;
@@ -636,18 +744,29 @@ export function collectFeedEntryPhotoUrls(card: Pick<NoteCard | TodoCard, 'conte
     rawFeedImages.map((u) => normalizePttImageUrl(u) ?? u).filter((u): u is string => typeof u === 'string' && u.length > 0),
   );
   const archivedSet = new Set<string>();
+  const archivedKeys = new Set<string>();
   for (const raw of card.feed?.archivedImages ?? []) {
     if (typeof raw !== 'string' || !raw) continue;
     archivedSet.add(raw);
+    const k = feedImageDedupeKey(raw);
+    if (k) archivedKeys.add(k);
     const norm = canonicalFeedImageUrl(raw, feedImageSet);
-    if (norm) archivedSet.add(norm);
+    if (norm) {
+      archivedSet.add(norm);
+      const nk = feedImageDedupeKey(norm);
+      if (nk) archivedKeys.add(nk);
+    }
   }
 
   const out: string[] = [];
   const seen = new Set<string>();
+  const seenKeys = new Set<string>();
   const add = (url: string | null) => {
     if (!url || (!url.startsWith('https://') && !url.startsWith('http://')) || seen.has(url) || archivedSet.has(url)) return;
+    const key = feedImageDedupeKey(url);
+    if (key && (seenKeys.has(key) || archivedKeys.has(key))) return;
     seen.add(url);
+    if (key) seenKeys.add(key);
     out.push(url);
   };
 

@@ -1,6 +1,6 @@
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
-import { diaryVault, quickNotesVault } from '../../domain/access';
+import { canWriteIn, diaryVault, quickNotesVault } from '../../domain/access';
 import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
 import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
 import { parseFeedTitle } from '../../domain/feedDisplay';
@@ -8,7 +8,7 @@ import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { vaultAllowsCloudTranslate } from '../../domain/privacyTiers';
 import { AiSessionBadge, useEndAiSessionOnLock } from '../AiSession';
-import { entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
+import { effectiveType, entryMatcher, isFiltered, isNarrowed, parseFilter, sortGroup, STATUS_LABEL, streamItems, whenLabel, type StreamFilter, type StreamItem, type StreamSort } from '../../domain/stream';
 import { FEED_PLATFORMS, feedPlatformLabel, isFeedPlatform } from '../../domain/feedParser';
 import type { FeedPlatform, NoteCard, TodoCard, Vault } from '../../domain/types';
 import { useCardsSelect, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
@@ -139,7 +139,7 @@ function LiveLocationBanner({ vaultId }: { vaultId: string }) {
 import { foldStacks, stacksOf } from '../../domain/stacks';
 import { groupMediaBatches } from '../../domain/mediaEntry';
 import type { ShowState } from '../showInJournal';
-import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, ViewOnlyBar } from '../bubbles';
+import { EntryBubble, MediaBatchBubble, OneOnOneProvider, PickCircle, StreamChatProvider, TemplateCard, ViewOnlyBar } from '../bubbles';
 import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen';
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
@@ -280,7 +280,7 @@ function JournalStream() {
   const vaults = useCardsSelect((v) => v.vaults);
   const locked = useCardsSelect((v) => v.locked);
   const sharedInto = useCardsSelect((v) => v.sharedInto);
-  const { locks, accountId, keyring, engine } = useServices();
+  const { locks, accountId, keyring, engine, repo } = useServices();
   const toast = useToast();
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const viewOnly = useViewOnly();
@@ -836,7 +836,7 @@ function JournalStream() {
       ) : undefined,
     [scheduleView, visibleScheduled, chatRoom, filter.vaultId],
   );
-  const hideComposer = !!filter.archived || !!filter.feeds || feedSpace;
+  const hideComposer = !!filter.archived || !!filter.feeds || feedSpace || !!filter.template;
   const chatActions = useMemo(
     () => ({
       reply: hideComposer ? undefined : (card: NoteCard | TodoCard, quote?: string) => setReplyingTo({ card, quote: normalizeReplyQuote(quote) }),
@@ -852,7 +852,7 @@ function JournalStream() {
     setNotifyOpen(false);
   }, [openReadableVaultId, selecting, filter.archived, filter.template]);
   // The list of entries, which keeps its own place once it has any, rather than the board or a vault's lock.
-  const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && !inNewsroomPanel && (items.length > 0 || visibleScheduled.length > 0);
+  const streamShown = !(vault && vaultLocked) && !vault?.withheld && !filter.board && !filter.template && !inNewsroomPanel && (items.length > 0 || visibleScheduled.length > 0);
   // How many entries are on screen, beside the title; while picking, the title says how many are picked.
   const shown = vaultLocked ? 0 : selecting ? order.length : order.length + visibleScheduled.length;
   const count = shown > 0 && (
@@ -928,8 +928,25 @@ function JournalStream() {
     }
   }, [openReadableVaultId, syncingFeeds, viewOnly, engine, toast]);
 
+  const newTemplate = useCallback(async () => {
+    if (viewOnly) return;
+    const space = vault && canWriteIn(vault, locked) ? vault.id : quickNotesVault(vaults, accountId)?.id;
+    const tags = filter.tagId ? [filter.tagId] : [];
+    const card =
+      effectiveType(filter) === 'todo'
+        ? await repo.createTodo({ title: '', template: true, vaultId: space, tags })
+        : await repo.createNote({ template: true, vaultId: space, tags });
+    void navigate(entryPath(card.id), { state: sheetState(location, card, { fresh: true }) });
+  }, [viewOnly, vault, locked, vaults, accountId, filter, repo, navigate, location]);
+
   const actions = (
     <>
+      {filter.template && !viewOnly && !selecting && !vaultLocked && (!vault || canWriteIn(vault, locked)) && (
+        <button type="button" className="btn btn--primary template-new-btn" onClick={() => void newTemplate()}>
+          <Icon name="plus" size={16} />
+          <span>New template</span>
+        </button>
+      )}
       {inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) && (
         <button
           type="button"
@@ -1198,6 +1215,27 @@ function JournalStream() {
             {board ? <Board kind={board} filter={filter} /> : <BoardSetup filter={filter} />}
             <FloatDock open={selecting}>
               <BatchBar selection={selection} />
+            </FloatDock>
+          </>
+        ) : filter.template ? (
+          <>
+            <div className="template-gallery-wrap">
+              {items.length === 0 ? (
+                <Empty>
+                  {words
+                    ? `Nothing here has “${words}” in it.`
+                    : 'No templates yet. Create one with New template above, or choose Save as template in any entry’s menu. {date} in a template becomes the day it’s used.'}
+                </Empty>
+              ) : (
+                <div className="template-gallery" aria-label="Templates">
+                  {items.map((item) => (
+                    <TemplateCard key={item.card.id} card={item.card} showSpace={!filter.vaultId} />
+                  ))}
+                </div>
+              )}
+            </div>
+            <FloatDock open={selecting || viewOnly}>
+              {viewOnly && !selecting ? <ViewOnlyBar to="top" /> : <BatchBar selection={selection} />}
             </FloatDock>
           </>
         ) : showFeedNewsroom ? (

@@ -15,6 +15,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -234,7 +236,11 @@ private fun <T> HeldList(
                 m
             }
             KeepPlace("${model.accountId} $title", list) { rowOf[it as? String] }
-            LazyColumn(Modifier.fillMaxSize(), list, contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)) {
+            LazyColumn(
+                Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter),
+                list,
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+            ) {
                 item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${all.size} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
                 for (day in shown) {
                     item(key = "day:${day.day}") {
@@ -245,7 +251,7 @@ private fun <T> HeldList(
                         )
                     }
                     for ((t, card) in day.items) item(key = keyOf(t, card)) {
-                        Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             row(t, card)
                             Row(Modifier.clickable { model.openEntry = card.id }.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(card.displayTitle.ifEmpty { "Untitled" }, fontSize = 12.sp, color = Theme.muted, maxLines = 1)
@@ -280,7 +286,7 @@ fun LinksPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
     }
     HeldList("Links", "link" to "links", days, filter, { filter = it }, filter.isNarrowed, { it },
         "No links yet. Paste or type a web address into an entry and it shows here.", "No links here match. Take a filter off above, or pick another.", openDrawer, id = { it },
-    ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true) }
+    ) { url, card -> LinkCard(url, compact = false, preview = model.vault(card.vaultId)?.isEncrypted == false, address = true, fullWidth = true) }
 }
 
 /** What sort of file one is, for the Files page's switch, as the web's `fileKind`. */
@@ -377,7 +383,7 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
                 }
             }
         },
-    ) { file, card -> FileChip(file, card.vaultId) }
+    ) { file, card -> FileChip(file, card.vaultId, fullWidth = true) }
 }
 
 /** Each photo's width over its height, once it's been shown, kept while the app runs, so the Photos page lays out at once next time. */

@@ -272,6 +272,104 @@ import Testing
         #expect(CardSearch.tokenize("買菜 and C#") == ["買", "菜", "and", "C"])
     }
 
+    @Test func searchSnippetsSnapToWordBoundariesSafely() {
+        let prose = "Introductory paragraph with several ordinary words before botanical gardens appear right in the middle of the sentence followed by concluding remarks"
+        let snapped = CardSearch.snippet(prose, ["botanical"], width: 55)
+        #expect(snapped.hasPrefix("…"))
+        #expect(snapped.hasSuffix("…"))
+        #expect(snapped.contains("botanical"))
+        // Should not start or end mid-word ("…tory" / "…senten…").
+        let inner = String(snapped.dropFirst().dropLast())
+        #expect(!inner.hasPrefix(" "))
+        #expect(!inner.hasSuffix(" "))
+        let firstWord = inner.split(separator: " ").first.map(String.init) ?? ""
+        let lastWord = inner.split(separator: " ").last.map(String.init) ?? ""
+        #expect(prose.split(separator: " ").map(String.init).contains(firstWord))
+        #expect(prose.split(separator: " ").map(String.init).contains(lastWord))
+
+        // Spaceless CJK text never skips the matched term.
+        let cjk = String(repeating: "漢", count: 50) + "目標詞" + String(repeating: "字", count: 50)
+        let cjkSnippet = CardSearch.snippet(cjk, ["目", "標"], width: 60)
+        #expect(cjkSnippet.contains("目標詞"))
+
+        // Long spaceless token keeps the match intact instead of jumping past it.
+        let longToken = String(repeating: "a", count: 55) + "needle" + String(repeating: "b", count: 55)
+        let tokenSnippet = CardSearch.snippet(longToken, ["needle"], width: 60)
+        #expect(tokenSnippet.contains("needle"))
+
+        // Narrow width <= 40 clamps lead-in so the matched term stays visible.
+        let narrow = CardSearch.snippet(prose, ["botanical"], width: 30)
+        #expect(narrow.contains("botanical"))
+        #expect(narrow.hasPrefix("…"))
+        #expect(narrow.hasSuffix("…"))
+    }
+
+    @Test func searchAvoidsRepeatingUntitledFirstLineWhenBodyHasMoreLines() {
+        let multiLine = Self.card("u1", ["content": Doc.fromText("Weekly sync notes\nReview Q4 roadmap with design")])
+        let singleLine = Self.card("u2", ["content": Doc.fromText("Single line reminder")])
+        let titled = Self.card("t1", ["title": "Project plan", "content": Doc.fromText("Weekly sync notes\nSecond line")])
+        let search = CardSearch(CardIndex([multiLine, singleLine, titled]))
+
+        let hitTitle = search.search("sync").first { $0.card.id == "u1" }
+        #expect(hitTitle?.snippet == "Review Q4 roadmap with design")
+
+        let hitBody = search.search("roadmap").first { $0.card.id == "u1" }
+        #expect(hitBody?.snippet == "Review Q4 roadmap with design")
+
+        let hitSingle = search.search("Single").first { $0.card.id == "u2" }
+        #expect(hitSingle?.snippet == "Single line reminder")
+
+        let hitTitled = search.search("sync").first { $0.card.id == "t1" }
+        #expect(hitTitled?.snippet.contains("Weekly sync notes") == true)
+    }
+
+    @Test func searchFallsBackToFullTextForMatchInTruncatedUntitledFirstLine() {
+        let firstLine = "Opening notes " + String(repeating: "context ", count: 10) + "constellation sighting"
+        #expect(firstLine.count > Doc.firstLineMax)
+        let card = Self.card("u-long", ["content": Doc.fromText("\(firstLine)\nSecond line follow-up")])
+        #expect(!card.displayTitle.contains("constellation"))
+        let search = CardSearch(CardIndex([card]))
+
+        // Match sits deep in line 1 past displayTitle's truncation limit: must fall back to full text so the match isn't lost.
+        let hitDeep = search.search("constellation").first { $0.card.id == "u-long" }
+        #expect(hitDeep?.snippet.contains("constellation") == true)
+
+        // Match in the visible start of line 1 still deduplicates to line 2.
+        let hitHead = search.search("Opening").first { $0.card.id == "u-long" }
+        #expect(hitHead?.snippet == "Second line follow-up")
+
+        // Match in line 2 also stays on line 2.
+        let hitBody = search.search("follow").first { $0.card.id == "u-long" }
+        #expect(hitBody?.snippet == "Second line follow-up")
+    }
+
+    @Test func searchFallsBackToFullTextForUntitledMultiLineVoiceTranscriptMatch() {
+        let voiceContent: JSONValue = [
+            "type": "doc",
+            "content": [
+                EntryTests.para(EntryTests.t("Voice memo")),
+                EntryTests.para(EntryTests.t("Meeting follow-up")),
+                Doc.fileNode(
+                    id: "voice-1",
+                    name: "memo.m4a",
+                    mime: "audio/mp4",
+                    size: 2048,
+                    extra: ["transcript": "Remember to book Kyoto flights before Friday"]
+                ),
+            ],
+        ]
+        let card = Self.card("u-voice", ["content": voiceContent])
+        let search = CardSearch(CardIndex([card]))
+
+        // Match lives in attached voice transcript (omitted from previewLines): must surface from full text.
+        let hitTranscript = search.search("Kyoto").first { $0.card.id == "u-voice" }
+        #expect(hitTranscript?.snippet.contains("Kyoto") == true)
+
+        // Match in visible first line still deduplicates to line 2 instead of repeating the title.
+        let hitFirstLine = search.search("Voice").first { $0.card.id == "u-voice" }
+        #expect(hitFirstLine?.snippet == "Meeting follow-up")
+    }
+
     @Test func retypeAndTemplates() {
         var note = Self.card("n", ["content": Doc.fromText("buy milk")])
         note.retype(.todo)

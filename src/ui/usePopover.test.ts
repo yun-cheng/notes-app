@@ -17,6 +17,7 @@ describe('computePopoverStyle', () => {
     // Anchor at top=480 -> bottom = 844 - 480 + 6 = 370 (well above keyboard bottom inset 844 - 508 + 8 = 344).
     expect(style.bottom).toBe(370);
     expect(style.top).toBe('auto');
+    expect(style.right).toBe('auto');
     expect(style['--popover-max-h']).toBe('466px');
   });
 

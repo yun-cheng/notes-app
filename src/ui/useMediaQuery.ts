@@ -1,5 +1,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
+/** Matches `spec/tokens.json` `breakpoints.web.phoneMaxPx` and `breakpoints.web.wideMinPx`. */
+export const PHONE_QUERY = '(max-width: 859px)';
+export const WIDE_QUERY = '(min-width: 860px)';
+
 /**
  * Whether a CSS media query matches now, redrawn as it starts or stops matching. `fallback` is the answer where
  * there's no window to ask (prerendering and tests without one).

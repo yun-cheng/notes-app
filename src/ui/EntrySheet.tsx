@@ -278,7 +278,7 @@ function EntryDetail({
       {card.template && <TemplateNote card={card} />}
       {card.feed && (
         <div className="note-sheet__feed">
-          <FeedSourceHead card={card} alwaysShowSource />
+          <FeedSourceHead card={card} alwaysShowSource hideOpenLink />
         </div>
       )}
       {isFeedReader ? (
@@ -432,7 +432,7 @@ function EntryDetail({
             </div>
             {safeFeedUrl && (
               <a className="btn btn--quiet" href={safeFeedUrl} target="_blank" rel="noopener noreferrer">
-                Original ↗
+                Open original ↗
               </a>
             )}
           </div>

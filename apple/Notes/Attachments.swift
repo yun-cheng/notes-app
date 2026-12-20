@@ -1025,6 +1025,8 @@ struct FileChip: View {
     @Environment(WindowState.self) private var window
     let file: Doc.FileInfo
     let vaultId: String
+    /// On the Files page, stretches across the full reading column with right-aligned action buttons.
+    var fullWidth = false
     @State private var opening = false
 
     var body: some View {
@@ -1043,8 +1045,10 @@ struct FileChip: View {
                             Text(Self.detail(file)).font(.caption).foregroundStyle(Theme.muted)
                         }
                         if opening { ProgressView().controlSize(.small) }
+                        if fullWidth { Spacer(minLength: 8) }
                     }
                     .padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 6)
+                    .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1060,8 +1064,8 @@ struct FileChip: View {
                     .help("Download")
                     .accessibilityLabel("Download \(file.name)")
             }
-            .frame(maxWidth: 360, alignment: .leading)
-            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: fullWidth ? .infinity : 360, alignment: .leading)
+            .fixedSize(horizontal: !fullWidth, vertical: false)
             .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
         }

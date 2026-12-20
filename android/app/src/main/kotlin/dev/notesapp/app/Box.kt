@@ -1120,6 +1120,23 @@ fun JournalBox(
                     textStyle = TextStyle(color = Theme.text, fontSize = 16.sp),
                     cursorBrush = SolidColor(Theme.accent),
                     lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 8),
+                    decorator = { inner ->
+                        val placeholder = targetVaultObj?.let { v ->
+                            if (v.isChatSpace && !v.isSavedMessages) "Message ${v.resolveLockedDisplay(v.id in model.lockedVaults).name}…" else null
+                        } ?: "Write a note…"
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (text.isEmpty()) {
+                                Text(
+                                    placeholder,
+                                    color = Theme.muted.copy(alpha = 0.65f),
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
                 )
                 Box(
                     Modifier.size(34.dp).clip(CircleShape)

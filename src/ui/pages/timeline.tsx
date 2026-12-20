@@ -79,14 +79,25 @@ export function TimelinePage() {
         const date = parseDateKey(d);
         return {
           key: d,
+          monthKey: d.slice(0, 7),
           dayNum: date.getDate(),
-          monthShort: date.getDate() === 1 || d === from ? formatDate(date, { month: 'short' }) : null,
+          monthLabel: formatDate(date, { month: 'short' }),
           weekday: formatDate(date, { weekday: 'narrow' }),
           weekend: date.getDay() === 0 || date.getDay() === 6,
         };
       }),
-    [days, from],
+    [days],
   );
+  // Group contiguous days by month so each month's abbreviation sticks visibly at the left edge when scrolling.
+  const monthRuns = useMemo(() => {
+    const runs: { key: string; label: string; cells: typeof dayCells }[] = [];
+    for (const cell of dayCells) {
+      const last = runs.at(-1);
+      if (last && last.key === cell.monthKey) last.cells.push(cell);
+      else runs.push({ key: cell.monthKey, label: cell.monthLabel, cells: [cell] });
+    }
+    return runs;
+  }, [dayCells]);
   const todayIndex = useMemo(() => days.indexOf(today), [days, today]);
   const placed = useMemo(
     () =>
@@ -216,11 +227,17 @@ export function TimelinePage() {
         <div className="timeline__inner" style={{ width: `calc(var(--names) + ${LENGTH * dayWidth}px)` }}>
           <div className="timeline__head" aria-hidden="true">
             <span className="timeline__corner" />
-            {dayCells.map((cell) => (
-              <span key={cell.key} className={`timeline__day${cell.weekend ? ' is-weekend' : ''}${cell.key === today ? ' is-today' : ''}`}>
-                {cell.monthShort && <span className="timeline__month">{cell.monthShort}</span>}
-                <span className="timeline__wd">{cell.weekday}</span>
-                <span className="timeline__day-num">{cell.dayNum}</span>
+            {monthRuns.map((run) => (
+              <span key={run.key} className="timeline__month-group" style={{ width: run.cells.length * dayWidth }}>
+                <span className="timeline__month">{run.label}</span>
+                <span className="timeline__month-days">
+                  {run.cells.map((cell) => (
+                    <span key={cell.key} className={`timeline__day${cell.weekend ? ' is-weekend' : ''}${cell.key === today ? ' is-today' : ''}`}>
+                      <span className="timeline__wd">{cell.weekday}</span>
+                      <span className="timeline__day-num">{cell.dayNum}</span>
+                    </span>
+                  ))}
+                </span>
               </span>
             ))}
           </div>

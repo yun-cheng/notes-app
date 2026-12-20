@@ -27,6 +27,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,9 +40,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FileCopy
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
@@ -70,14 +76,19 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import dev.notesapp.core.Board
 import dev.notesapp.core.CardType
 import dev.notesapp.core.DateKey
+import dev.notesapp.core.Doc
 import dev.notesapp.core.MediaEntry
 import dev.notesapp.core.MediaEntry.StreamUnit
 import dev.notesapp.core.SpaceEvents
@@ -89,6 +100,8 @@ import dev.notesapp.core.StreamItem
 import dev.notesapp.core.StreamLabels
 import dev.notesapp.core.UnreadDivider
 import dev.notesapp.core.VaultSeen
+import dev.notesapp.core.j
+import dev.notesapp.core.jobj
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -470,6 +483,28 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             }
             SyncBadge()
             if (locked == null) ViewOnlyIndicator()
+            if (filter.template && locked == null && !model.viewOnly && (openVault == null || (!openVault.isWithheld && openVault.canPost))) {
+                Row(
+                    Modifier
+                        .padding(end = 4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Theme.accentSoft)
+                        .then(if (compact) Modifier.semantics { contentDescription = "New template" } else Modifier)
+                        .clickable(role = Role.Button) { createTemplate(model, filter) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Add, null, Modifier.size(15.dp), tint = Theme.accent)
+                    Text(
+                        if (compact) "New" else "New template",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Theme.accent,
+                        maxLines = 1,
+                    )
+                }
+            }
             val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly
             val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
             if (canCall && (!compact || hasActiveCall)) {
@@ -519,7 +554,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 end = {
                     Row(Modifier.padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         SortOrColumnsMenu(filter, setFilter, compact = compact)
-                        LayoutMenu(if (filter.board != null) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template || filter.reminder)
+                        LayoutMenu(if (filter.board != null && !filter.template) SpaceLayout.Board else SpaceLayout.List, filter, compact = compact, onlyLists = filter.archived || filter.template || filter.reminder)
                     }
                 },
             )
@@ -597,6 +632,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             // A search, a filter or a board needs every card: it waits for them, rather than showing too few.
             partial && (searching || filter.isFiltered || filter.board != null) -> LoadingNotes(Modifier.weight(1f))
             searching && query.isNotBlank() && model.readySearch == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Searching…", color = Theme.muted) }
+            filter.template -> TemplateGallery(
+                items = all,
+                filter = filter,
+                searching = searching,
+                picked = picked,
+                onPickedChange = { picked = it },
+                modifier = Modifier.weight(1f),
+            )
             fBoard != null -> Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { BoardView(f, fBoard) }
             else -> {
                 val list = rememberLazyListState()
@@ -1153,7 +1196,7 @@ private fun UnreadDividerBar(label: String) {
 /** A quiet line in a list, saying what's still being read. */
 @Composable
 private fun LoadingLine(text: String) {
-    Text(text, Modifier.fillMaxWidth().padding(vertical = 10.dp), color = Theme.muted, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    Text(text, Modifier.fillMaxWidth().padding(vertical = 10.dp), color = Theme.muted, fontSize = 13.sp, textAlign = TextAlign.Center)
 }
 
 /** In place of what needs every card, while they're read at launch. */
@@ -1161,6 +1204,93 @@ private fun LoadingLine(text: String) {
 fun LoadingNotes(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().padding(top = 60.dp), contentAlignment = Alignment.TopCenter) {
         Text("Loading your notes…", color = Theme.muted)
+    }
+}
+
+private fun createTemplate(model: AppModel, filter: StreamFilter) {
+    val targetVault = filter.vaultId ?: model.quickNotesVault?.id ?: model.mainVault?.id
+    val targetVaultObj = targetVault?.let { model.vault(it) }
+    when {
+        targetVault != null && targetVault in model.lockedVaults -> model.say("Unlock the space first.")
+        targetVaultObj?.isWithheld == true || targetVaultObj?.canPost == false -> model.say("You can't post in this space.")
+        else -> model.perform { repo ->
+            val created = repo.createEntry(
+                todo = false,
+                title = "",
+                content = Doc.empty,
+                tags = listOfNotNull(filter.tagId),
+                vaultId = targetVault,
+                extra = jobj("template" to j(true)),
+            )
+            model.openEntry = created.id
+        }
+    }
+}
+
+@Composable
+private fun TemplateGallery(
+    items: List<StreamItem>,
+    filter: StreamFilter,
+    searching: Boolean,
+    picked: Set<String>,
+    onPickedChange: (Set<String>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val model = LocalModel.current
+    val galleryColumns = if (LocalCompactLayout.current) 1 else 2
+    Column(modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(galleryColumns),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = 840.dp)
+                    .fillMaxWidth()
+                    .then(if (picked.isEmpty() && !model.viewOnly) Modifier.navigationBarsPadding().imePadding() else Modifier),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (items.isEmpty() && model.loaded) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyTemplates(filter, searching)
+                    }
+                } else {
+                    gridItems(items, key = { it.card.id }) { item ->
+                        TemplateCard(
+                            card = item.card,
+                            picked = item.card.id in picked,
+                            picking = picked.isNotEmpty(),
+                        ) {
+                            onPickedChange(if (item.card.id in picked) picked - item.card.id else picked + item.card.id)
+                        }
+                    }
+                }
+            }
+        }
+        when {
+            picked.isNotEmpty() -> BatchBar(picked, items.map { it.card.id }, onPickedChange)
+            model.viewOnly -> ViewOnlyBar()
+        }
+    }
+}
+
+@Composable
+private fun EmptyTemplates(filter: StreamFilter, searching: Boolean) {
+    Column(Modifier.fillMaxWidth().padding(top = 60.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(if (searching) Icons.Outlined.Search else Icons.Outlined.FileCopy, null, Modifier.size(40.dp), tint = Theme.muted)
+        val heading = when {
+            searching -> "Nothing found"
+            filter.copy(template = false).isNarrowed -> "No matching templates"
+            else -> "No templates yet"
+        }
+        val hint = when {
+            searching -> "Try other words."
+            filter.copy(template = false).isNarrowed -> "No templates match this filter."
+            else -> "Create a template above or save any entry as a template from its menu."
+        }
+        Text(heading, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text)
+        Text(hint, color = Theme.muted, textAlign = TextAlign.Center)
     }
 }
 

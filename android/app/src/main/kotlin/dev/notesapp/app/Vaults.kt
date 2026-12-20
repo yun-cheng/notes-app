@@ -381,7 +381,7 @@ private fun vaultState(model: AppModel, v: Vault, count: Int = model.index.live.
         v.isWithheld -> if (v.isEncrypted && v.isMemberCopy) "Waiting to be let in" else "Needs your PIN"
         v.id in model.lockedVaults -> "Locked"
         count == 1 -> "1 card"
-        else -> "$count cards"
+        else -> "${formatCount(count)} cards"
     }
     val parts = mutableListOf(first)
     if (v.isEncrypted) parts.add("Encrypted")

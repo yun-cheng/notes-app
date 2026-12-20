@@ -1530,6 +1530,12 @@ private fun AppModel.saveAsTemplate(source: Card) {
 
 /** A new entry from a template: its words with the date filled in and its checklists unticked. */
 fun AppModel.startFrom(template: Card) {
+    if (viewOnly || template.deleted) return
+    val targetVault = vault(template.vaultId)
+    if (targetVault == null || targetVault.id in lockedVaults || targetVault.isWithheld || !targetVault.canPost) {
+        say(if (targetVault != null && targetVault.id in lockedVaults) "Unlock the space first." else "You can't post in this space.")
+        return
+    }
     val fields = template.fromTemplate(today)
     perform { repo ->
         val tags = fields["tags"].arr?.mapNotNull { it.str } ?: emptyList()

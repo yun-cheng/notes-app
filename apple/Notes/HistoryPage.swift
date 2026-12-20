@@ -109,11 +109,6 @@ struct HistoryPage: View {
             placeholder: "Search \(pageTitle)"
         )
         .toolbar {
-            #if os(macOS)
-            if let vaultId = inSpace {
-                ToolbarItem(placement: .navigation) { SpaceBackButton(vaultId: vaultId) }
-            }
-            #endif
             ToolbarItemGroup(placement: .primaryAction) {
                 if !showSettings {
                     if !searching {
@@ -138,7 +133,7 @@ struct HistoryPage: View {
                 PhoneTail()
             }
         }
-        .macSerifTitle(pageTitle, inlineOnIOS: true)
+        .macSerifTitle(pageTitle, inlineOnIOS: true, backVaultId: inSpace)
         .placesPhoneTail()
         .task(id: model.cardsVersion) { await load() }
     }

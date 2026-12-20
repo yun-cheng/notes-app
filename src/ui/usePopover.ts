@@ -37,7 +37,7 @@ export function computePopoverStyle(
     overflowY: 'auto',
     ...(end
       ? { right: Math.max(EDGE_GAP, vv.width - anchor.right), left: 'auto' }
-      : { left: Math.max(EDGE_GAP, Math.min(anchor.left, vv.width - width - EDGE_GAP)) }),
+      : { left: Math.max(EDGE_GAP, Math.min(anchor.left, vv.width - width - EDGE_GAP)), right: 'auto' }),
     ...(openUp ? { top: 'auto', bottom } : { top, bottom: 'auto' }),
   };
 }

@@ -193,7 +193,7 @@ const SAFE_HTTPS_URL = /^https:\/\//i;
 const FeedRemuteContext = createContext<(() => void) | null>(null);
 
 /** Threads-style unified feed attribution bar (`author` or `author › Source`, hiding redundant source inside its own Space). */
-export function FeedSourceHead({ card, alwaysShowSource = false }: { card: NoteCard | TodoCard; alwaysShowSource?: boolean }) {
+export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = false }: { card: NoteCard | TodoCard; alwaysShowSource?: boolean; hideOpenLink?: boolean }) {
   const feed = card.feed;
   const onRemute = useContext(FeedRemuteContext);
   const quickFilter = useFeedQuickFilter();
@@ -202,7 +202,7 @@ export function FeedSourceHead({ card, alwaysShowSource = false }: { card: NoteC
     filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined,
   );
   if (!feed) return null;
-  const safeUrl = feed.url ? safeHttpHref(feed.url) ?? undefined : undefined;
+  const safeUrl = !hideOpenLink && feed.url ? safeHttpHref(feed.url) ?? undefined : undefined;
   const header = formatFeedHeader(feed, { currentSpaceName, alwaysShowSource, title: card.title });
   const srcKey = !alwaysShowSource ? feedSourceKey(feed) : '';
   return (
@@ -470,13 +470,13 @@ export const ScheduledBubbleContext = createContext<ScheduledBubbleActionCtx | n
  * names, the titles it links to, its vault, its comments): each reads those with `useCardsSelect`, not the cards
  * context, as one tick would otherwise redraw every bubble on screen.
  */
-export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
+export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped, hideWaiting }: { card: NoteCard | TodoCard; at: number; mine?: boolean; grouped?: boolean; hideWaiting?: boolean }) {
   const renderBody = () => {
     if (card.viewOnce) return <ViewOnceBubble card={card} at={at} mine={mine} grouped={grouped} />;
     if (card.liveLocation && card.location) return <LiveLocationBubble card={card} at={at} mine={mine} grouped={grouped} />;
     if (card.type === 'note' && card.call) return <CallBubble note={card} at={at} mine={mine} />;
     if (card.service && card.type === 'note') return isEventLine(card.id) ? <EventLine note={card} at={at} /> : <ServiceLine note={card} at={at} />;
-    if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} />;
+    if (card.type === 'todo') return <TodoBubble todo={card} at={at} mine={mine} grouped={grouped} hideWaiting={hideWaiting} />;
     const coming = card.telegram?.coming ? comingMedia(card) : null;
     if (coming) return <ComingBubble card={card} at={at} mine={mine} grouped={grouped} {...coming} />;
     if (isStack(card)) return <StackEntry stack={card} at={at} mine={mine} grouped={grouped} />;
@@ -493,7 +493,7 @@ export const EntryBubble = memo(function EntryBubble({ card, at, mine, grouped }
   return renderBody();
 });
 
-function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: NoteCard | TodoCard; at: number; fold: Fold; pager: Pager; lead?: ReactNode; translateBadge?: ReactNode }) {
+function BubbleMeta({ card, at, fold, pager, lead, translateBadge, hideWaiting }: { card: NoteCard | TodoCard; at: number; fold: Fold; pager: Pager; lead?: ReactNode; translateBadge?: ReactNode; hideWaiting?: boolean }) {
   const sched = useContext(ScheduledBubbleContext);
   const may = usePermissions();
   const editable = !sched && may(card).edit;
@@ -501,7 +501,7 @@ function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: Not
   // first of either is added from the entry's menu, so nothing waits on hover for them.
   const tagged = useCardsSelect((v) => resolveTags(v.index, card.tags).length > 0);
   const dated = card.type === 'todo' && !!(card.due || card.start);
-  const waiting = card.type === 'todo' && card.waiting && card.status === 'open';
+  const waiting = !hideWaiting && card.type === 'todo' && card.waiting && card.status === 'open';
   if (sched) {
     return (
       <>
@@ -628,7 +628,7 @@ function BubbleMeta({ card, at, fold, pager, lead, translateBadge }: { card: Not
           )}
           <DisappearingMark card={card} />
           {translateBadge}
-          <time dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
+          <time className="bubble__time" dateTime={new Date(at).toISOString()}>{formatClock(at)}</time>
           <ReadReceiptMark card={card} />
         </span>
       </span>
@@ -962,6 +962,113 @@ function UseTemplate({ card }: { card: NoteCard | TodoCard }) {
     </button>
   );
 }
+
+/**
+ * Editorial card for the Templates gallery: clean title, multi-line body preview (with tidy checklist rows),
+ * tags + checklist count + space footer, and a pine-tinted `Use` button — no chat chrome or timestamps.
+ */
+export const TemplateCard = memo(function TemplateCard({ card, showSpace }: { card: NoteCard | TodoCard; showSpace: boolean }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const startFrom = useStartFromTemplate();
+  const trashed = useInTrash();
+  const viewOnly = useViewOnly() || trashed;
+  const selection = useSelection();
+  const spaceName = useCardsSelect((v) => (showSpace ? v.vaults.find((x) => x.id === card.vaultId)?.name : undefined));
+  const index = useCardsSelect((v) => v.index);
+  const open = () => void navigate(cardPath(card), { state: sheetState(location, card) });
+  const menu = useEntryMenu(card, {});
+  const { selected, handlers } = useSelectable(card.id, open, menu.onContextMenu, { singleClickOpen: true });
+
+  const title = displayTitle(card);
+  const rawParts = useMemo(() => previewParts(card.content, (id, label) => linkTitle(index, id, label), { hidden: 'mask' }), [card.content, index]);
+  const parts = useMemo(() => (card.title.trim() ? rawParts : withoutLeadLine(rawParts)), [card.title, rawParts]);
+  const previewLines = useMemo(() => {
+    const out: string[] = [];
+    for (const part of parts) {
+      if (part.kind === 'text') {
+        for (const l of part.lines) if (l.trim()) out.push(l);
+      } else if (part.text.trim()) {
+        for (const l of part.text.split('\n')) if (l.trim()) out.push(l);
+      }
+      if (out.length >= 5) break;
+    }
+    return out.slice(0, 5);
+  }, [parts]);
+  const checklist = useMemo(() => checklistProgress(card.content), [card.content]);
+  const hasTags = useMemo(() => resolveTags(index, card.tags).length > 0, [index, card.tags]);
+  const showUse = !viewOnly && !selection?.selecting;
+  const showFoot = hasTags || !!checklist || !!spaceName || showUse;
+
+  return (
+    <article
+      className={`template-card${colorClass(card)}${selected ? ' is-selected' : ''}`}
+      data-entry-id={card.id}
+      aria-current={selected || undefined}
+      {...handlers}
+    >
+      <div className="template-card__head">
+        {selection?.selecting && <PickCircle id={card.id} />}
+        <h3 className="template-card__title">{title}</h3>
+      </div>
+      {previewLines.length > 0 && (
+        <div className="template-card__preview">
+          {previewLines.map((line, i) => {
+            const unchecked = line.startsWith('☐ ');
+            const checked = line.startsWith('☑ ');
+            if (unchecked || checked) {
+              return (
+                <div key={i} className={`template-card__line template-card__check${checked ? ' is-checked' : ''}`}>
+                  <span className="template-card__box" aria-hidden="true">
+                    {checked && <Icon name="check" size={10} />}
+                  </span>
+                  <span>{line.slice(2)}</span>
+                </div>
+              );
+            }
+            return (
+              <div key={i} className="template-card__line">
+                {line}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {showFoot && (
+        <footer className="template-card__foot">
+          <div className="template-card__meta">
+            <TagChips tagIds={card.tags} />
+            {checklist && (
+              <span className="template-card__badge" title={`${checklist.total} checklist ${checklist.total === 1 ? 'item' : 'items'}`}>
+                <Icon name="checklist" size={12} />
+                {checklist.total}
+              </span>
+            )}
+            {spaceName && (
+              <span className="template-card__badge" title={`Space: ${spaceName}`}>
+                {spaceName}
+              </span>
+            )}
+          </div>
+          {showUse && (
+            <button
+              type="button"
+              className="template-card__use"
+              title="Start a new entry from this template"
+              onClick={(e) => {
+                e.stopPropagation();
+                void startFrom(card);
+              }}
+            >
+              Use
+            </button>
+          )}
+        </footer>
+      )}
+      {menu.view}
+    </article>
+  );
+});
 
 /**
  * One shared ResizeObserver for every visible bubble's fold check: avoids 150 separate observers and 150 synchronous
@@ -2836,7 +2943,7 @@ export function AddToStack({ stack }: { stack: NoteCard }) {
   );
 }
 
-function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; mine?: boolean; grouped?: boolean }) {
+function TodoBubble({ todo, at, mine, grouped, hideWaiting }: { todo: TodoCard; at: number; mine?: boolean; grouped?: boolean; hideWaiting?: boolean }) {
   const sched = useContext(ScheduledBubbleContext);
   const may = usePermissions();
   const tick = useTickTodo();
@@ -2871,7 +2978,7 @@ function TodoBubble({ todo, at, mine, grouped }: { todo: TodoCard; at: number; m
         <AttachedPhotos card={todo} />
         <FeedMedia card={todo} />
         <AttachedFiles card={todo} />
-        <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
+        <BubbleMeta card={todo} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} hideWaiting={hideWaiting} />
       </div>
       <PageEdges pager={pager} />
       <BubbleCopy card={todo} />

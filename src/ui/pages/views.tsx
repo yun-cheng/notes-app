@@ -21,7 +21,8 @@ import type { Vault } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { useFeature } from '../../state/features';
 import { trackEvent } from '../../state/telemetry';
-import { CardRow, Empty, Page } from '../components';
+import { CardRow, Empty, HighlightText, Page } from '../components';
+import { matchCommands, usePaletteCommands } from '../CommandPalette';
 import { BUILTIN_ALL } from '../../domain/chatFolders';
 import { pickFolder, useFolderScope } from '../folderScope';
 import { Icon, type IconName } from '../Icon';
@@ -103,6 +104,13 @@ export function SearchPage() {
   }, [trimmed, accountId]);
 
   const engine = useMemo(() => buildSearch(index, vision), [index, vision]);
+  const allCommands = usePaletteCommands({ enabled: !!trimmed });
+  const matchedCommands = useMemo(() => {
+    if (!trimmed) return [];
+    // Spaces have their own section above, and we're already on /search.
+    const candidates = allCommands.filter((c) => c.id !== 'go-search' && !c.id.startsWith('vault-'));
+    return matchCommands(candidates, trimmed).slice(0, 6);
+  }, [allCommands, trimmed]);
   const semanticHits = useSemanticPhotoMatches(query);
   const personHits = useMemo(() => (trimmed ? photosMatchingPersonQuery(peopleData, unlockedVaults, query) : new Set<string>()), [peopleData, unlockedVaults, query, trimmed]);
   // Kept to the folder picked above the list of spaces, as the other views across spaces are.
@@ -191,6 +199,7 @@ export function SearchPage() {
   const pinnedTags = useMemo(() => index.tags.filter((t) => t.pinned).slice(0, 8), [index.tags]);
   const setQuery = (next: string) => setParams(next ? { q: next } : {}, { replace: true });
   const showingSpaces = matchedSpaces.length > 0 && kind === 'all';
+  const showingCommands = matchedCommands.length > 0 && kind === 'all';
   const spacePills = (list: Vault[]) => (
     <div className="search-pills">
       {list.map((v) => {
@@ -343,7 +352,33 @@ export function SearchPage() {
         </div>
       )}
 
-      {trimmed && !hits.length && !showingSpaces && (
+      {trimmed && showingCommands && (
+        <div className="search-section">
+          <h2 className="search-discover__title">Commands</h2>
+          <div className="list search-results search-commands">
+            {matchedCommands.map((cmd) => (
+              <button key={cmd.id} type="button" className="row row--link search-command-row" onClick={cmd.run}>
+                <span className="row__icon">
+                  <Icon name={cmd.icon ?? 'search'} size={18} />
+                </span>
+                <span className="row__body">
+                  <span className="row__head">
+                    <span className="row__title">
+                      <HighlightText text={cmd.label} query={trimmed} />
+                    </span>
+                    <span className="row__meta">{cmd.group}</span>
+                  </span>
+                </span>
+                <span className="row__chevron" aria-hidden="true">
+                  <Icon name="right" size={16} />
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {trimmed && !hits.length && !showingSpaces && !showingCommands && (
         <Empty>
           No results for “{trimmed}”
           {kind !== 'all' ? ` in ${KIND_LABEL[kind].toLowerCase()}` : ''}.
@@ -351,13 +386,16 @@ export function SearchPage() {
       )}
 
       {hits.length > 0 && (
-        <div className="list search-results">
-          {hits.slice(0, shown).map((h) => {
-            const spaceName = vaultById.get(h.card.vaultId)?.name;
-            const dateStr = relativeDay(toDateKey(new Date(h.card.createdAt)), today);
-            const meta = [spaceName, h.card.type !== 'tag' && h.card.archived ? 'Archived' : null, dateStr].filter(Boolean).join(' · ');
-            return <CardRow key={h.card.id} card={h.card} detail={h.snippet} meta={meta} />;
-          })}
+        <div className="search-section">
+          {(showingCommands || showingSpaces) && <h2 className="search-discover__title">Entries</h2>}
+          <div className="list search-results">
+            {hits.slice(0, shown).map((h) => {
+              const spaceName = vaultById.get(h.card.vaultId)?.name;
+              const dateStr = relativeDay(toDateKey(new Date(h.card.createdAt)), today);
+              const meta = [spaceName, h.card.type !== 'tag' && h.card.archived ? 'Archived' : null, dateStr].filter(Boolean).join(' · ');
+              return <CardRow key={h.card.id} card={h.card} detail={h.snippet} meta={meta} highlight={trimmed} />;
+            })}
+          </div>
         </div>
       )}
 

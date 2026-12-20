@@ -102,6 +102,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Download
@@ -706,26 +707,36 @@ private fun shareFile(context: android.content.Context, file: File, mime: String
  * to Downloads. A sound plays where it is instead.
  */
 @Composable
-fun FileChip(file: Doc.FileInfo, vaultId: String) {
+fun FileChip(file: Doc.FileInfo, vaultId: String, fullWidth: Boolean = false) {
     val model = LocalModel.current
     val context = LocalContext.current
     var opening by remember { mutableStateOf(false) }
-    if (file.isAudio) { VoicePlayer(file, vaultId); return }
+    if (file.isAudio) {
+        if (fullWidth) {
+            Box(Modifier.fillMaxWidth().testTag("file-chip-full")) {
+                VoicePlayer(file, vaultId, fullWidth = true)
+            }
+        } else {
+            VoicePlayer(file, vaultId)
+        }
+        return
+    }
     val shape = RoundedCornerShape(12.dp)
-    Row(Modifier.widthIn(max = 360.dp).clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape), verticalAlignment = Alignment.CenterVertically) {
+    val outerMod = if (fullWidth) Modifier.fillMaxWidth().testTag("file-chip-full") else Modifier.widthIn(max = 360.dp)
+    Row(outerMod.clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape), verticalAlignment = Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f, fill = false).clickable {
+            Modifier.weight(1f, fill = fullWidth).clickable {
                 opening = true
                 model.scope.launch {
                     val f = Attachments.fileFor(file.id, file.name, model)
                     opening = false
                     if (f == null) model.say("That file can't be fetched now.") else Attachments.open(context, f, file.mime)
                 }
-            }.padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            }.padding(start = if (fullWidth) 12.dp else 8.dp, end = 4.dp, top = if (fullWidth) 9.dp else 6.dp, bottom = if (fullWidth) 9.dp else 6.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken), contentAlignment = Alignment.Center) { Icon(fileIcon(file.mime), null, Modifier.size(16.dp), tint = Theme.muted) }
-            Column {
+            Column(Modifier.weight(1f, fill = false)) {
                 Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Text(fileDetail(file.size, file.name), color = Theme.muted, fontSize = 12.sp)
             }

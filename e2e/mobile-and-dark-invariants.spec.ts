@@ -103,6 +103,38 @@ async function verifyPhoneSuite(page: Page, vaults: DemoVaults, mode: 'light' | 
   await expect(moreMenu).toHaveCount(0);
   await expect(entryMenu).toHaveCount(0);
 
+  // Open mobile DueSheet via EntryMenu -> Due date… (verify Done) and via DueMenu (verify Escape).
+  const todoBubble = page.locator('.bubble--todo:has(.due-menu__label)').last();
+  await expect(todoBubble).toBeVisible({ timeout: 15_000 });
+  await todoBubble.scrollIntoViewIfNeeded();
+  await todoBubble.click({ button: 'right' });
+  const todoEntryMenu = page.getByRole('menu', { name: 'Entry' });
+  await expect(todoEntryMenu).toBeVisible();
+  await todoEntryMenu.getByRole('menuitem', { name: 'Due date…' }).click();
+  const dueSheet = page.locator('.due-sheet[role="dialog"][aria-label="Due date"]');
+  await expect(dueSheet).toBeVisible();
+  await assertLayoutInvariants(page, `${prefix}: personal space DueSheet`, { expectDark });
+  await dueSheet.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(dueSheet).toHaveCount(0);
+
+  await todoBubble.locator('.due-menu__label').click();
+  await expect(dueSheet).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dueSheet).toHaveCount(0);
+
+  // Open Todo in EntrySheet -> tap DueMenu in bottom bar -> verify Escape closes only DueSheet (LIFO).
+  await todoBubble.locator('.bubble__title').dblclick();
+  const entrySheet = page.locator('.note-sheet[role="dialog"][aria-label="Todo"]');
+  await expect(entrySheet).toBeVisible({ timeout: 15_000 });
+  await entrySheet.locator('.due-menu__btn').click();
+  await expect(dueSheet).toBeVisible();
+  await assertLayoutInvariants(page, `${prefix}: EntrySheet nested DueSheet`, { expectDark });
+  await page.keyboard.press('Escape');
+  await expect(dueSheet).toHaveCount(0);
+  await expect(entrySheet).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(entrySheet).toHaveCount(0);
+
   const personalMoreBtn = page.getByRole('button', { name: `More in ${vaults.personal.name}` });
   await expect(personalMoreBtn).toBeVisible();
   await personalMoreBtn.click();
@@ -114,6 +146,10 @@ async function verifyPhoneSuite(page: Page, vaults: DemoVaults, mode: 'light' | 
 
   await verifySharedSpaceCompactMenu(page, vaults.shared, prefix, { expectDark });
 
+  await visitRoute(page, `/journal?vault=${encodeURIComponent(vaults.personal.id)}&board=state`);
+  await expect(page.locator('.board')).toBeVisible({ timeout: 15_000 });
+  await assertLayoutInvariants(page, `${prefix}: personal space board`, { expectDark });
+
   await visitRoute(page, '/timeline');
   await expect(page.locator('.timeline').first()).toBeVisible({ timeout: 15_000 });
   await assertLayoutInvariants(page, `${prefix}: /timeline`, { expectDark });
@@ -121,6 +157,28 @@ async function verifyPhoneSuite(page: Page, vaults: DemoVaults, mode: 'light' | 
   await visitRoute(page, '/calendar');
   await expect(page.locator('.month[role="grid"]')).toBeVisible({ timeout: 15_000 });
   await assertLayoutInvariants(page, `${prefix}: /calendar`, { expectDark });
+
+  await visitRoute(page, '/journal?template=1');
+  await expect(page.locator('.template-gallery-wrap')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.template-card').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.composer')).toHaveCount(0);
+  await assertLayoutInvariants(page, `${prefix}: /journal?template=1 (Templates gallery)`, { expectDark });
+
+  await visitRoute(page, '/search?q=plan');
+  await expect(page.locator('.search-box')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('mark.search-hit').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.search-commands')).toBeVisible();
+  await assertLayoutInvariants(page, `${prefix}: /search?q=plan`, { expectDark });
+  await page.getByRole('group', { name: 'Filter search results' }).getByRole('button', { name: /^Notes\b/ }).click();
+  await expect(page.locator('.search-commands')).toHaveCount(0);
+
+  await visitRoute(page, '/links');
+  await expect(page.locator('.page__head h1')).toContainText('Links', { timeout: 15_000 });
+  await assertLayoutInvariants(page, `${prefix}: /links`, { expectDark });
+
+  await visitRoute(page, '/files');
+  await expect(page.locator('.page__head h1')).toContainText('Files', { timeout: 15_000 });
+  await assertLayoutInvariants(page, `${prefix}: /files`, { expectDark });
 
   await visitRoute(page, '/photos');
   await expect(page.locator('.photo-tile__open').first()).toBeVisible({ timeout: 15_000 });
@@ -132,8 +190,8 @@ async function verifyPhoneSuite(page: Page, vaults: DemoVaults, mode: 'light' | 
 }
 
 test('compound: mobile, tablet seam, and dark-mode layout invariants across core screens', async ({ browser }) => {
-  // 21 full route visits on a 2-vCPU CI runner need headroom beyond the default 60s timeout.
-  test.setTimeout(120_000);
+  // 24+ route visits and overlay checks on a 2-vCPU CI runner need headroom beyond the default 60s timeout.
+  test.setTimeout(180_000);
   // Reuse one signed-in context across viewports and themes so demo bootstrap + IndexedDB sync run only once.
   const ctx = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -153,6 +211,21 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
     await test.step('tablet (768x1024) light — 640-859px compact seam', async () => {
       await page.setViewportSize({ width: 768, height: 1024 });
       await verifySharedSpaceCompactMenu(page, vaults.shared, 'tablet-768x1024-light', { expectDark: false });
+
+      await visitRoute(page, '/calendar');
+      await expect(page.locator('.month[role="grid"]')).toBeVisible({ timeout: 15_000 });
+      await assertLayoutInvariants(page, 'tablet-768x1024-light: /calendar', { expectDark: false });
+
+      await visitRoute(page, '/journal?template=1');
+      await expect(page.locator('.template-gallery-wrap')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('.template-card').first()).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('.composer')).toHaveCount(0);
+      await assertLayoutInvariants(page, 'tablet-768x1024-light: /journal?template=1 (Templates gallery)', { expectDark: false });
+
+      await visitRoute(page, '/search?q=plan');
+      await expect(page.locator('.search-box')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('mark.search-hit').first()).toBeVisible({ timeout: 15_000 });
+      await assertLayoutInvariants(page, 'tablet-768x1024-light: /search?q=plan', { expectDark: false });
     });
 
     await test.step('desktop (1280x800) system dark (prefers-color-scheme)', async () => {
@@ -165,6 +238,16 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
       await expect(page.getByRole('article').last()).toBeVisible({ timeout: 15_000 });
       await assertLayoutInvariants(page, 'desktop-1280x800-dark: personal space', { expectDark: true });
 
+      const desktopTodoDue = page.locator('.bubble--todo .due-menu__label').last();
+      await expect(desktopTodoDue).toBeVisible({ timeout: 15_000 });
+      await desktopTodoDue.scrollIntoViewIfNeeded();
+      await desktopTodoDue.click();
+      const duePopover = page.locator('.due-menu__panel[role="dialog"][aria-label="Due date"]');
+      await expect(duePopover).toBeVisible();
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: personal space DueMenu popover', { expectDark: true });
+      await page.keyboard.press('Escape');
+      await expect(duePopover).toHaveCount(0);
+
       await visitRoute(page, `/journal?vault=${encodeURIComponent(vaults.shared.id)}`);
       await expect(page.locator('.page__head h1')).toContainText(vaults.shared.name, { timeout: 15_000 });
       await expect(page.locator('.page__head .vault-notify-btn')).toBeVisible();
@@ -172,9 +255,36 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
         expectDark: true,
       });
 
+      await visitRoute(page, `/journal?vault=${encodeURIComponent(vaults.personal.id)}&board=state`);
+      await expect(page.locator('.board')).toBeVisible({ timeout: 15_000 });
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: personal space board', { expectDark: true });
+
       await visitRoute(page, '/timeline');
       await expect(page.locator('[aria-label="Timeline zoom"]')).toBeVisible({ timeout: 15_000 });
       await assertLayoutInvariants(page, 'desktop-1280x800-dark: /timeline', { expectDark: true });
+
+      await visitRoute(page, '/calendar');
+      await expect(page.locator('.month[role="grid"]')).toBeVisible({ timeout: 15_000 });
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: /calendar', { expectDark: true });
+
+      await visitRoute(page, '/journal?template=1');
+      await expect(page.locator('.template-gallery-wrap')).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('.template-card').first()).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('.composer')).toHaveCount(0);
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: /journal?template=1 (Templates gallery)', { expectDark: true });
+
+      await visitRoute(page, '/search?q=plan');
+      await expect(page.locator('mark.search-hit').first()).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator('.search-commands')).toBeVisible();
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: /search?q=plan', { expectDark: true });
+
+      await visitRoute(page, '/links');
+      await expect(page.locator('.page__head h1')).toContainText('Links', { timeout: 15_000 });
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: /links', { expectDark: true });
+
+      await visitRoute(page, '/files');
+      await expect(page.locator('.page__head h1')).toContainText('Files', { timeout: 15_000 });
+      await assertLayoutInvariants(page, 'desktop-1280x800-dark: /files', { expectDark: true });
 
       await visitRoute(page, '/settings');
       await expect(page.locator('.settings-groups').first()).toBeVisible({ timeout: 15_000 });

@@ -342,8 +342,7 @@ object Doc {
     private val headingLineRx = Regex("(#{1,3}) (.+)")
     private fun stripMarker(line: String) = line.replace(marker, "").trim()
 
-    /** The first line of text in the body, shortened to fit a title. Hidden words stay hidden. */
-    fun firstLine(content: JsonElement): String {
+    private fun findFirstLine(content: JsonElement, titleOf: TitleOf? = null, hidden: Hidden = Hidden.mask): String? {
         fun find(node: JsonElement, prefix: String): String? {
             val children = node["content"].arr.orEmpty()
             return when (type(node)) {
@@ -376,10 +375,21 @@ object Doc {
                     val blank = prefix.map { if (it.isWhitespace()) it else ' ' }.joinToString("")
                     text.lineSequence().mapIndexed { i, l -> (if (i == 0) prefix else blank) + l }.firstOrNull { it.isNotBlank() }
                 }
-                else -> (prefix + inlineText(node, hidden = Hidden.mask)).lineSequence().firstOrNull { it.isNotBlank() }
+                else -> (prefix + inlineText(node, titleOf = titleOf, hidden = hidden)).lineSequence().firstOrNull { it.isNotBlank() }
             }
         }
-        val line = find(content, "") ?: return ""
+        return find(content, "")
+    }
+
+    /** The first non-blank line of text in the body without 80-char truncation, resolving card links via `titleOf`. */
+    fun firstLineRaw(content: JsonElement, titleOf: TitleOf? = null): String {
+        val line = findFirstLine(content, titleOf = titleOf, hidden = Hidden.show) ?: return ""
+        return stripMarker(line)
+    }
+
+    /** The first line of text in the body, shortened to fit a title. Hidden words stay hidden. */
+    fun firstLine(content: JsonElement): String {
+        val line = findFirstLine(content, titleOf = null, hidden = Hidden.mask) ?: return ""
         return shortened(stripMarker(line))
     }
 

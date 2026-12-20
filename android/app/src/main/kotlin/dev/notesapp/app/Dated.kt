@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,6 +76,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +85,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.notesapp.core.Card
@@ -95,6 +99,7 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /** A todo on the calendar and the timeline, from its start to its due date, as the web's `Span`. */
@@ -259,11 +264,13 @@ private fun MonthWeek(
     pick: (String) -> Unit,
 ) {
     val model = LocalModel.current
+    val density = LocalDensity.current
     val rows = remember(week, all) { Span.lanes(week, all) }
     val shown = rows.take(SHOWN_LANES)
-    val head = 28.dp
+    val dayCircleSize = maxOf(24.dp, with(density) { 15.sp.toDp() + 6.dp })
+    val head = maxOf(28.dp, dayCircleSize + 4.dp)
     val lane = 22.dp
-    val height = if (narrow) 52.dp else maxOf(96.dp, head + lane * shown.size + (if (rows.size > shown.size) 18.dp else 0.dp) + 8.dp)
+    val height = if (narrow) maxOf(52.dp, with(density) { dayCircleSize + 13.sp.toDp() + 12.dp }) else maxOf(96.dp, head + lane * shown.size + (if (rows.size > shown.size) 18.dp else 0.dp) + 8.dp)
     val latestOnDragUpdate by rememberUpdatedState(onDragUpdate)
     val latestOnDrop by rememberUpdatedState(onDrop)
     BoxWithConstraints(Modifier.fillMaxWidth().height(height)) {
@@ -281,24 +288,77 @@ private fun MonthWeek(
                         .fillMaxHeight()
                         .then(if (!narrow) Modifier.onGloballyPositioned { dayBounds[d] = it.boundsInRoot() } else Modifier),
                 ) {
-                    val cellBg = when {
+                    val baseBg = when {
                         isDropTarget -> Theme.accentSoft
                         DateKey.monthKey(d) == month -> Theme.surface
                         else -> Theme.surface.copy(alpha = 0.45f)
                     }
+                    // Give Today a subtle pine wash over its surface and soften the picked border so multi-day bars aren't visually sliced.
+                    val borderMod = when {
+                        isDropTarget -> Modifier.border(2.dp, Theme.accent, RoundedCornerShape(9.dp))
+                        d == picked -> Modifier.border(1.5.dp, Theme.accent.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                        else -> Modifier
+                    }
                     Column(
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(cellBg)
-                            .then(if (d == picked || isDropTarget) Modifier.border(2.dp, Theme.accent, RoundedCornerShape(9.dp)) else Modifier)
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(9.dp)).background(baseBg)
+                            .then(if (today && !isDropTarget) Modifier.background(Theme.accent.copy(alpha = 0.08f)) else Modifier)
+                            .then(borderMod)
                             .combinedClickable(onClick = { pick(d) }, onLongClick = { menu = true }).padding(top = 4.dp),
                         horizontalAlignment = if (narrow) Alignment.CenterHorizontally else Alignment.Start,
                     ) {
-                        Row(Modifier.padding(horizontal = if (narrow) 0.dp else 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("${d.takeLast(2).toInt()}", Modifier.size(24.dp).clip(CircleShape).background(if (today) Theme.accent else Color.Transparent).padding(top = 3.dp), fontSize = 13.sp,
-                                fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal, textAlign = TextAlign.Center,
-                                color = if (today) Theme.onAccent else if (DateKey.monthKey(d) == month) Theme.text else Theme.muted)
-                            if (d in diaryDays) Box(Modifier.size(5.dp).clip(CircleShape).background(Theme.accent))
+                        val dayCircle: @Composable () -> Unit = {
+                            Box(
+                                Modifier
+                                    .size(dayCircleSize)
+                                    .clip(CircleShape)
+                                    .background(if (today) Theme.accent else Color.Transparent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "${d.takeLast(2).toInt()}",
+                                    fontSize = 13.sp,
+                                    lineHeight = 15.sp,
+                                    fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    color = if (today) Theme.onAccent else if (DateKey.monthKey(d) == month) Theme.text else Theme.muted,
+                                )
+                            }
                         }
-                        if (narrow && count > 0) Text("$count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                        if (narrow) {
+                            // Keep the Today circle dead-center on phones by anchoring the diary dot in the corner rather than beside it.
+                            Box(Modifier.fillMaxWidth()) {
+                                Box(Modifier.align(Alignment.Center)) { dayCircle() }
+                                if (d in diaryDays) Box(Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp).size(5.dp).clip(CircleShape).background(Theme.accent))
+                            }
+                        } else {
+                            Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                dayCircle()
+                                if (d in diaryDays) Box(Modifier.size(5.dp).clip(CircleShape).background(Theme.accent))
+                            }
+                        }
+                        if (narrow && count > 0) {
+                            Box(
+                                Modifier
+                                    .padding(top = 2.dp)
+                                    .testTag("calendar-day-pill-$d")
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Theme.accentSoft)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "$count",
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Theme.accent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         Spacer(Modifier.weight(1f))
                         if (!narrow && more > 0) Text("+$more more", Modifier.padding(start = 6.dp, bottom = 4.dp), fontSize = 11.sp, color = Theme.muted)
                     }
@@ -434,11 +494,13 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     val dayCells = remember(days) {
         days.mapIndexed { i, d ->
             val date = LocalDate.parse(d)
+            val shortMonth = date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault())
             TimelineDayCell(
                 key = d,
                 dayOfMonth = date.dayOfMonth.toString(),
                 weekdayLetter = date.dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()),
-                monthShort = if (i == 0 || d.endsWith("-01")) date.month.getDisplayName(TextStyle.SHORT, Locale.getDefault()) else null,
+                monthShort = if (i == 0 || d.endsWith("-01")) shortMonth else null,
+                monthName = shortMonth,
                 isWeekend = date.dayOfWeek.value >= 6,
             )
         }
@@ -535,48 +597,17 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
             // horizontalScroll clips only along x and leaves room above and below for shadows; clip y too so nothing in
             // the day strip can spill past the card's rounded border.
             Column(Modifier.weight(1f).clipToBounds().horizontalScroll(hScroll)) {
-                Row {
-                    for (cell in dayCells) {
-                        val today = cell.key == model.today
-                        Column(
-                            Modifier.width(dayWidth).height(headHeight).background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(Modifier.height(monthBand).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
-                                cell.monthShort?.let { month ->
-                                    Text(
-                                        month,
-                                        Modifier.padding(start = 4.dp),
-                                        fontSize = 11.sp,
-                                        lineHeight = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Theme.text,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            }
-                            Text(cell.weekdayLetter, fontSize = 10.sp, lineHeight = weekdayLine, maxLines = 1, softWrap = false, color = if (today) Theme.accent else Theme.muted)
-                            Box(
-                                Modifier
-                                    .defaultMinSize(minWidth = 22.dp, minHeight = dayPillMinHeight)
-                                    .background(if (today) Theme.accent else Color.Transparent, CircleShape)
-                                    .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    cell.dayOfMonth,
-                                    fontSize = 12.sp,
-                                    lineHeight = dayLine,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (today) Theme.onAccent else Theme.muted,
-                                )
-                            }
-                        }
-                    }
-                }
+                TimelineHeaderRow(
+                    dayCells = dayCells,
+                    todayKey = model.today,
+                    hScroll = hScroll,
+                    dayWidth = dayWidth,
+                    headHeight = headHeight,
+                    monthBand = monthBand,
+                    weekdayLine = weekdayLine,
+                    dayLine = dayLine,
+                    dayPillMinHeight = dayPillMinHeight,
+                )
                 HorizontalDivider(Modifier.width(dayWidth * days.size), color = Theme.line)
                 Box(Modifier.width(dayWidth * days.size).height(34.dp * rows.size + 8.dp).clipToBounds()) {
                     Row(Modifier.fillMaxHeight()) { for (cell in dayCells) Box(Modifier.width(dayWidth).fillMaxHeight().background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent)) }
@@ -588,11 +619,81 @@ fun TimelinePage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = Stream
     }
 }
 
+// Ignore up to 10% left-edge scroll jitter so a nearly full column keeps its month label.
+private const val PARTIAL_COL_TOLERANCE = 0.1f
+
+@Composable
+private fun TimelineHeaderRow(
+    dayCells: List<TimelineDayCell>,
+    todayKey: String,
+    hScroll: ScrollState,
+    dayWidth: Dp,
+    headHeight: Dp,
+    monthBand: Dp,
+    weekdayLine: TextUnit,
+    dayLine: TextUnit,
+    dayPillMinHeight: Dp,
+) {
+    val density = LocalDensity.current
+    val dayWidthPx = with(density) { dayWidth.toPx() }.coerceAtLeast(1f)
+    val firstVisibleCol by remember(hScroll, dayWidthPx, dayCells.size) {
+        derivedStateOf {
+            ceil(hScroll.value / dayWidthPx - PARTIAL_COL_TOLERANCE).toInt().coerceIn(0, maxOf(0, dayCells.lastIndex))
+        }
+    }
+    Row {
+        dayCells.forEachIndexed { idx, cell ->
+            val today = cell.key == todayKey
+            // Always label column 0 and the 1st of each month, and also label the leftmost visible column
+            // after auto-scrolling to today (unless the next column starts a new month) so the starting month is never missing.
+            val shownMonth = cell.monthShort ?: if (idx == firstVisibleCol && dayCells.getOrNull(idx + 1)?.monthShort == null) cell.monthName else null
+            Column(
+                Modifier.width(dayWidth).height(headHeight).background(if (cell.isWeekend) Theme.sunken.copy(alpha = 0.6f) else Color.Transparent),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(Modifier.height(monthBand).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                    shownMonth?.let { month ->
+                        Text(
+                            month,
+                            Modifier.padding(start = 4.dp),
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Theme.text,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                Text(cell.weekdayLetter, fontSize = 10.sp, lineHeight = weekdayLine, maxLines = 1, softWrap = false, color = if (today) Theme.accent else Theme.muted)
+                Box(
+                    Modifier
+                        .defaultMinSize(minWidth = 22.dp, minHeight = dayPillMinHeight)
+                        .background(if (today) Theme.accent else Color.Transparent, CircleShape)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        cell.dayOfMonth,
+                        fontSize = 12.sp,
+                        lineHeight = dayLine,
+                        maxLines = 1,
+                        softWrap = false,
+                        fontWeight = if (today) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (today) Theme.onAccent else Theme.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
 private data class TimelineDayCell(
     val key: String,
     val dayOfMonth: String,
     val weekdayLetter: String,
     val monthShort: String?,
+    val monthName: String,
     val isWeekend: Boolean,
 )
 

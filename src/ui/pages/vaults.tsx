@@ -224,7 +224,7 @@ function SpacesListContent() {
           const state = isLocked
             ? [display.preview]
             : [
-                v.withheld ? (waitingIn ? 'Waiting to be let in' : 'Needs your PIN') : `${plural(count, 'card')}`,
+                v.withheld ? (waitingIn ? 'Waiting to be let in' : 'Needs your PIN') : `${count.toLocaleString()} ${count === 1 ? 'card' : 'cards'}`,
                 v.encryption && 'Encrypted',
                 v.waiting && `${v.waiting} waiting to be let in`,
               ];
@@ -236,6 +236,9 @@ function SpacesListContent() {
               <span className="row__body">
                 <span className="row__title">{display.name}</span>
                 {state.filter(Boolean).length > 0 && <span className="row__preview">{state.filter(Boolean).join(' · ')}</span>}
+              </span>
+              <span className="row__chevron" aria-hidden="true">
+                <Icon name="right" size={16} />
               </span>
             </Link>
           );

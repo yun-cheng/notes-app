@@ -80,6 +80,15 @@ struct JournalBox: View {
     /// What the box starts with: a checkbox where the journal shows todos, as the web's.
     private var start: String { filter.effectiveType == .todo ? TodoLines.box : "" }
 
+    /// Quiet prompt shown only while the composer is empty.
+    private var placeholderText: String {
+        if let vaultId = filter.vaultId, let vault = model.vault(vaultId),
+           vault.isChatSpace && !vault.isSavedMessages {
+            return "Message \(vault.name)…"
+        }
+        return "Write a note…"
+    }
+
     #if os(macOS)
     /// What's typing in the box: changes made through it keep the cursor and can be undone. (A `TextSelection`'s places
     /// are in another copy of the text, and crash when used in this one.)
@@ -436,7 +445,7 @@ struct JournalBox: View {
                 .help(todo ? "Add · writing todos" : "Add")
                 .accessibilityLabel("Add")
                 #if os(macOS)
-                TextField("", text: $text, axis: .vertical)
+                TextField("", text: $text, prompt: Text(placeholderText).foregroundStyle(Theme.muted.opacity(0.65)), axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...8)
                     .focused($focused)
@@ -472,6 +481,16 @@ struct JournalBox: View {
                         }
                     }
                 )
+                .background(alignment: .leading) {
+                    if text.isEmpty {
+                        Text(placeholderText)
+                            .font(.body)
+                            .foregroundStyle(Theme.muted.opacity(0.65))
+                            .lineLimit(1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .padding(.vertical, 2)
                 #endif
                 Button {

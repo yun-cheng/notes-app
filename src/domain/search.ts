@@ -1,6 +1,6 @@
 import MiniSearch from 'minisearch';
 import { cardText, pagesText, resolveTags, type CardIndex } from './cardIndex';
-import { mediaItems, storedPages, walk } from './content';
+import { displayTitle, mediaItems, storedPages, walk } from './content';
 import { feedPlatformLabel } from './feedParser';
 import { onEveryPage } from './library';
 import type { PhotoVision } from './photoVision';
@@ -104,19 +104,104 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
         const body = texts.get(card.id) ?? '';
         const vis = visions.get(card.id) ?? '';
         const matchedVision = !!vis && Object.values(r.match).some((fields) => fields.includes('vision')) && !Object.values(r.match).some((fields) => fields.includes('text'));
-        return [{ card, snippet: matchedVision ? `In photo: ${snippet(vis, r.terms)}` : snippet(body, r.terms) }];
+        const previewBody = matchedVision ? vis : dedupLeadingTitle(card, body);
+        return [{ card, snippet: matchedVision ? `In photo: ${snippet(previewBody, r.terms)}` : snippet(previewBody, r.terms) }];
       });
     },
   };
 }
 
-function snippet(text: string, terms: string[], width = 140): string {
-  const lower = text.toLowerCase();
-  const positions = terms.map((t) => lower.indexOf(t.toLowerCase())).filter((p) => p >= 0);
-  const at = positions.length ? Math.min(...positions) : 0;
-  const start = Math.max(0, at - 40);
-  const body = text.slice(start, start + width);
-  return `${start > 0 ? '…' : ''}${body}${start + width < text.length ? '…' : ''}`;
+/**
+ * Strips the leading line from an untitled card's body preview when `displayTitle` already shows it in full,
+ * avoiding verbatim line-1 repetition underneath the title in search and card rows.
+ */
+export function dedupLeadingTitle(card: Card, body: string): string {
+  if (!body || card.title.trim()) return body;
+  const lead = displayTitle(card);
+  if (!lead || lead.endsWith('…')) return body;
+  if (body === lead) return '';
+  if (body.startsWith(lead) && /\s/.test(body[lead.length])) {
+    return body.slice(lead.length).trimStart();
+  }
+  return body;
+}
+
+const SNAP_WINDOW = 20;
+const REGEX_META = /[.*+?^${}()|[\]\\]/g;
+
+/**
+ * Extracts a readable excerpt around the earliest matched term, snapping left and right edges to nearby
+ * whitespace so words aren't sliced mid-word while keeping CJK / spaceless text safe.
+ */
+export function snippet(text: string, terms: string[], width = 140): string {
+  if (!text) return '';
+  // Match directly against `text` via case-insensitive RegExp so case-folding expansions
+  // (e.g. Turkish `İ` -> `i\u0307`) never shift slice indices past `text.length`.
+  let at = -1;
+  let matchLen = 0;
+  for (const term of terms) {
+    if (!term) continue;
+    const match = new RegExp(term.replace(REGEX_META, '\\$&'), 'i').exec(text);
+    if (match && (at < 0 || match.index < at)) {
+      at = match.index;
+      matchLen = match[0].length;
+    }
+  }
+  const hasMatch = at >= 0;
+  const anchor = hasMatch ? at : 0;
+  const leadIn = Math.min(40, Math.floor(width / 3));
+
+  let start = Math.max(0, anchor - leadIn);
+  if (start > 0) {
+    if (!/\s/.test(text[start - 1])) {
+      // Mid-word cut on the left: step forward to the next whitespace within SNAP_WINDOW without crossing the match.
+      const limit = Math.min(start + SNAP_WINDOW, anchor);
+      let ws = -1;
+      for (let i = start; i < limit; i++) {
+        if (/\s/.test(text[i])) {
+          ws = i;
+          break;
+        }
+      }
+      if (ws >= 0) {
+        let next = ws;
+        while (next < anchor && /\s/.test(text[next])) next++;
+        if (next <= anchor) start = next;
+      }
+    } else {
+      while (start < anchor && /\s/.test(text[start])) start++;
+    }
+  }
+
+  let end = Math.min(text.length, start + width);
+  if (end < text.length) {
+    const minEnd = hasMatch ? Math.min(end, anchor + matchLen) : start;
+    if (end > minEnd && !/\s/.test(text[end - 1]) && !/\s/.test(text[end])) {
+      // Mid-word cut on the right: step back to the last whitespace within SNAP_WINDOW without chopping the match.
+      const floor = Math.max(minEnd, end - SNAP_WINDOW);
+      for (let i = end - 1; i >= floor; i--) {
+        if (/\s/.test(text[i])) {
+          end = i;
+          break;
+        }
+      }
+    }
+    while (end > minEnd && /\s/.test(text[end - 1])) end--;
+  }
+
+  // Avoid splitting UTF-16 surrogate pairs at slice boundaries.
+  if (start > 0 && start < text.length) {
+    const code = text.charCodeAt(start);
+    if (code >= 0xdc00 && code <= 0xdfff) start--;
+  }
+  if (end > start && end < text.length) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end--;
+  }
+
+  const body = text.slice(start, end).trim();
+  if (!body) return '';
+  return `${start > 0 ? '…' : ''}${body}${end < text.length ? '…' : ''}`;
 }
 
 export type SearchKind = 'all' | 'note' | 'todo' | 'photo' | 'link' | 'file' | 'tag';

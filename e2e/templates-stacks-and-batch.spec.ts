@@ -7,11 +7,28 @@ test('compound: template creation & instantiation ({date} substitution) + multi-
 
   const stamp = Date.now();
   const tplMarker = `e2e-tpl-${stamp}`;
+  const newTplMarker = `e2e-new-tpl-${stamp}`;
   const batchA = `e2e-batch-a-${stamp}`;
   const batchB = `e2e-batch-b-${stamp}`;
   const since = await latestSeq(page);
 
   try {
+    // 0. Open Templates gallery directly and verify "+ New template" creates a template and opens EntrySheet.
+    await page.goto('/journal?template=1');
+    await expect(page.locator('.template-gallery-wrap')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.template-card').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.composer')).toHaveCount(0);
+    await page.getByRole('button', { name: 'New template' }).click();
+    const newTplSheet = page.getByRole('dialog');
+    await expect(newTplSheet).toBeVisible({ timeout: 15_000 });
+    const newTplEditor = newTplSheet.locator('.ProseMirror').first();
+    await expect(newTplEditor).toBeVisible();
+    await newTplEditor.click();
+    await page.keyboard.type(newTplMarker);
+    await page.keyboard.press('Escape');
+    await expect(newTplSheet).toHaveCount(0);
+    await expect(page.locator('.template-card', { hasText: newTplMarker })).toBeVisible({ timeout: 15_000 });
+
     // 1. Create a note containing `{date}` in Quick notes, save it as a template, and instantiate a fresh entry from it.
     await page.goto('/journal?vault=notes-u-demo');
     const composer = page.locator('.ProseMirror').first();
@@ -122,6 +139,7 @@ test('compound: template creation & instantiation ({date} substitution) + multi-
     await expect(page.locator('.bubble__lines', { hasText: batchA })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.bubble__lines', { hasText: batchB })).toBeVisible({ timeout: 15_000 });
   } finally {
+    await cleanupDemoCardsContaining(page, newTplMarker, since).catch(() => {});
     await cleanupDemoCardsContaining(page, tplMarker, since).catch(() => {});
     await cleanupDemoCardsContaining(page, batchA, since).catch(() => {});
     await cleanupDemoCardsContaining(page, batchB, since).catch(() => {});

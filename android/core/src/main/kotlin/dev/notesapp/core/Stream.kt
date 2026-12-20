@@ -343,10 +343,10 @@ class CardSearch private constructor(
     private constructor(docs: List<SearchDoc>, built: Pair<HashMap<String, IntArray>, Array<String>>) : this(docs, built.first, built.second)
 
     data class Hit(val card: Card, val snippet: String)
-    private class SearchDoc(val card: Card, val text: String, val title: Set<String>, val body: Set<String>, val tags: Set<String>)
+    private class SearchDoc(val card: Card, val text: String, val firstLine: String, val title: Set<String>, val body: Set<String>, val tags: Set<String>)
 
     fun search(query: String): List<Hit> {
-        val words = tokenize(query).map { it.lowercase() }
+        val words = tokenize(query, lowercase = true)
         if (words.isEmpty() || docs.isEmpty()) return emptyList()
         var candidates: HashSet<Int>? = null
         val matchedPerWord = ArrayList<Map<String, Double>>(words.size)
@@ -376,7 +376,7 @@ class CardSearch private constructor(
                 if (s == 0.0) { all = false; break }
                 score += s
             }
-            if (all) scored.add(Hit(d.card, snippet(d.text, words)) to score)
+            if (all) scored.add(Hit(d.card, snippet(snippetText(d.card, d.text, words, d.firstLine), words)) to score)
         }
         scored.sortByDescending { it.second }
         return scored.map { it.first }
@@ -446,7 +446,8 @@ class CardSearch private constructor(
                 for (tag in index.resolveTags(card.tags)) addTerms(tag.title, set)
                 set
             }
-            return SearchDoc(card, text, titleSet, bodySet, tagSet)
+            val firstLine = if (card.title.isBlank()) Doc.firstLineRaw(card.content, index.titleOf) else ""
+            return SearchDoc(card, text, firstLine, titleSet, bodySet, tagSet)
         }
 
         private fun buildPostings(docs: List<SearchDoc>): Pair<HashMap<String, IntArray>, Array<String>> {
@@ -522,7 +523,7 @@ class CardSearch private constructor(
         }
 
         /** Splits on punctuation without regex overhead, treating each CJK character as its own term. */
-        fun tokenize(text: String): List<String> = ArrayList<String>().also { addTokens(text, lowercase = false, it) }
+        fun tokenize(text: String, lowercase: Boolean = false): List<String> = ArrayList<String>().also { addTokens(text, lowercase = lowercase, it) }
 
         private fun termsOf(text: String): Set<String> {
             if (text.isEmpty()) return emptySet()
@@ -571,12 +572,88 @@ class CardSearch private constructor(
             return best
         }
 
-        private fun snippet(text: String, terms: List<String>, width: Int = 140): String {
-            val lower = text.lowercase()
-            val at = terms.mapNotNull { lower.indexOf(it).takeIf { i -> i >= 0 } }.minOrNull() ?: 0
-            val start = maxOf(0, at - 40)
-            val end = minOf(text.length, start + width)
-            return (if (start > 0) "…" else "") + text.substring(minOf(start, text.length), end) + if (end < text.length) "…" else ""
+        private val LIST_MARKER_PREFIX = Regex("""^(?:[•☐☑]\s+|\d+\.\s+)""")
+        private val WHITESPACE_RUN = Regex("""\s+""")
+        private const val SNIPPET_LEAD_IN = 40
+        private const val SNIPPET_SNAP_WINDOW = 20
+        // Single-line titles ellipsize near ~60 chars on narrow phones, so matches deeper in line 1 keep line 1 in the snippet.
+        private const val LONG_FIRST_LINE_OFFSET = 60
+
+        /**
+         * For an untitled note whose first line is already rendered as `displayTitle`, skip that leading line when the
+         * body has more text so search results don't repeat the title verbatim (unless the only match sits deep inside
+         * a very long first line that the single-line title would truncate).
+         */
+        internal fun snippetText(
+            card: Card,
+            text: String,
+            terms: List<String>,
+            firstLine: String = Doc.firstLineRaw(card.content),
+        ): String {
+            if (card.title.isNotBlank() || text.isEmpty()) return text
+            val rawLead = firstLine.replace(LIST_MARKER_PREFIX, "").trim()
+            val lead = rawLead.replace(WHITESPACE_RUN, " ")
+            if (lead.isEmpty() || !text.startsWith(lead) || (text.length > lead.length && !text[lead.length].isWhitespace())) return text
+            val rest = text.substring(lead.length).trimStart()
+            if (rest.isEmpty()) return text
+            if (terms.any { t -> t.isNotEmpty() && rest.contains(t, ignoreCase = true) }) return rest
+            val at = terms.mapNotNull { t -> t.takeIf { it.isNotEmpty() }?.let { text.indexOf(it, ignoreCase = true) }?.takeIf { it >= 0 } }.minOrNull() ?: 0
+            return if (at >= LONG_FIRST_LINE_OFFSET) text else rest
+        }
+
+        internal fun snippet(text: String, terms: List<String>, width: Int = 140): String {
+            if (text.isEmpty()) return ""
+            var foundAt = -1
+            var matchedLen = 0
+            for (t in terms) {
+                if (t.isEmpty()) continue
+                val idx = text.indexOf(t, ignoreCase = true)
+                if (idx >= 0 && (foundAt < 0 || idx < foundAt || (idx == foundAt && t.length > matchedLen))) {
+                    foundAt = idx
+                    matchedLen = t.length
+                }
+            }
+            val at = if (foundAt >= 0) foundAt else 0
+            var start = maxOf(0, at - SNIPPET_LEAD_IN)
+            if (start > 0 && start < text.length && Character.isLowSurrogate(text[start])) start++
+            if (start > 0 && start < text.length) {
+                // Snap start forward to the next word boundary within SNIPPET_SNAP_WINDOW chars without ever crossing
+                // the match, so spaceless CJK text or long tokens stay anchored on the hit.
+                val limit = minOf(at, start + SNIPPET_SNAP_WINDOW, text.length)
+                if (!text[start - 1].isWhitespace()) {
+                    var ws = start
+                    while (ws < limit && !text[ws].isWhitespace()) ws++
+                    if (ws < limit) {
+                        while (ws < limit && text[ws].isWhitespace()) ws++
+                        if (ws <= at) start = ws
+                    }
+                } else {
+                    val bound = minOf(at, text.length)
+                    while (start < bound && text[start].isWhitespace()) start++
+                }
+            }
+            var end = minOf(text.length, start + width)
+            if (end > start && end < text.length && Character.isLowSurrogate(text[end])) end--
+            if (end < text.length) {
+                // Snap end backward to a word boundary within SNIPPET_SNAP_WINDOW chars without retreating into the match itself.
+                val matchEnd = if (foundAt >= 0) minOf(text.length, foundAt + matchedLen) else start
+                val floor = maxOf(start + 1, minOf(end, matchEnd), end - SNIPPET_SNAP_WINDOW)
+                if (!text[end].isWhitespace()) {
+                    var ws = end
+                    while (ws > floor && !text[ws - 1].isWhitespace()) ws--
+                    if (ws > floor) {
+                        while (ws > floor && text[ws - 1].isWhitespace()) ws--
+                        if (ws >= floor) end = ws
+                    }
+                } else {
+                    while (end > floor && text[end - 1].isWhitespace()) end--
+                }
+            }
+            val safeStart = minOf(start, text.length)
+            val safeEnd = maxOf(safeStart, minOf(end, text.length))
+            val body = text.substring(safeStart, safeEnd).trim()
+            if (body.isEmpty()) return ""
+            return (if (safeStart > 0) "…" else "") + body + if (safeEnd < text.length) "…" else ""
         }
     }
 }

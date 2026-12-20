@@ -37,6 +37,7 @@ struct BubbleView: View {
     let card: Card
     var fullWidth = false
     var compact = false
+    var hideWaiting = false
     var mine = false
     var grouped = false
     var hideSender = false
@@ -154,8 +155,16 @@ struct BubbleView: View {
                     if page == 0 && card.feed?.isPttArticle == true {
                         PttBubbleCommentsToggle(card: card)
                     }
-                    BubbleTags(card: card)
-                    BubbleMeta(card: card, page: page, pages: pages.count, fold: fold, translateMark: translateMarkView)
+                    BubbleTags(card: card, hideWaiting: hideWaiting)
+                    BubbleMeta(
+                        card: card,
+                        page: page,
+                        pages: pages.count,
+                        fold: fold,
+                        translateMark: translateMarkView,
+                        compact: compact,
+                        hideWaiting: hideWaiting
+                    )
                 }
                 .font(Theme.bodyFont)
                 .padding(.leading, pages.count > 1 ? (card.type == .todo ? 22 : 24) : 12)
@@ -1795,6 +1804,8 @@ struct BubbleTags: View {
     let card: Card
     /// In the entry's sheet, the dates show in its bar instead.
     var dates = true
+    /// Suppresses the redundant Waiting badge when the card is already inside the Board's Waiting column.
+    var hideWaiting = false
 
     var body: some View {
         let tags = model.index.resolveTags(model.index.tagGroups.order(card.tags))
@@ -1805,7 +1816,7 @@ struct BubbleTags: View {
                 ForEach(tags) { tag in TagChip(tag: tag) }
                 if dated {
                     Spacer(minLength: 12).layoutPriority(-1)
-                    if card.waiting && !card.isDone { WaitingMark() }
+                    if !hideWaiting && card.waiting && !card.isDone { WaitingMark() }
                     DueLabel(card: card)
                 }
             }
@@ -1872,6 +1883,10 @@ struct BubbleMeta: View {
     let pages: Int
     let fold: BubbleFold
     var translateMark: AnyView? = nil
+    /// Compact board cards hide chat-style timestamps and reaction/comment/reply triggers.
+    var compact = false
+    /// Suppresses the redundant Waiting badge inside the Board's Waiting column.
+    var hideWaiting = false
 
     var body: some View {
         if let sched {
@@ -1956,17 +1971,17 @@ struct BubbleMeta: View {
                 .help(expanded ? "Close the stack" : "Open the stack")
             }
             if card.viewOnly { Image(systemName: "eye").foregroundStyle(Theme.accent).help("View only").accessibilityLabel("View only") }
-            Reactions(card: card)
+            Reactions(card: card, showPicker: !compact)
             // Beside the smiley, as the web's: on an entry others can comment on that has no open comments yet (one
             // that has some shows their count instead).
-            if !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
+            if !compact, !card.deleted, model.canComment(card), (model.commentCounts[card.id] ?? 0) == 0 {
                 Button { window.openEntry = card.id } label: { Image(systemName: "bubble.left").font(.system(size: 12)) }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.muted)
                     .help("Comment")
                     .accessibilityLabel("Comment")
             }
-            if !card.deleted && !card.archived && !model.viewOnly {
+            if !compact && !card.deleted && !card.archived && !model.viewOnly {
                 Button {
                     window.startReply(to: card)
                 } label: { Image(systemName: "arrowshape.turn.up.left").font(.system(size: 11)) }
@@ -2000,7 +2015,7 @@ struct BubbleMeta: View {
                 }
                 .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
             }
-            if card.type != .todo || (card.due == nil && card.start == nil), card.waiting && !card.isDone { WaitingMark() }
+            if !hideWaiting, card.type != .todo || (card.due == nil && card.start == nil), card.waiting && !card.isDone { WaitingMark() }
             VaultLabel(card: card)
             if model.unsynced.contains(card.id) { SyncMark() }
             if let loc = card.location, card.liveLocation == nil { BubblePlace(cardId: card.id, location: loc) }
@@ -2015,13 +2030,15 @@ struct BubbleMeta: View {
                     .foregroundStyle(Theme.muted)
                     .help("Sent silently")
             }
-            if card.editedAt != nil { Text("edited").italic() }
-            Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
-            ReadReceiptMark(card: card)
+            if !compact {
+                if card.editedAt != nil { Text("edited").italic() }
+                Text(Date(ms: card.createdAt), format: .dateTime.hour().minute()).padding(.leading, 4)
+                ReadReceiptMark(card: card)
+            }
         }
         .font(.system(size: 11))
         .foregroundStyle(Theme.muted)
-        .frame(minHeight: 20)
+        .frame(minHeight: compact ? 0 : 20)
         }
     }
 }
@@ -2179,6 +2196,7 @@ struct Reactions: View {
     #endif
     let card: Card
     var large = false
+    var showPicker = true
     @State private var picking = false
     #if os(iOS)
     @State private var pickingMore = false
@@ -2247,7 +2265,7 @@ struct Reactions: View {
                 inspectingEmoji = emoji
             }
         }
-        if canReact {
+        if canReact && showPicker {
             Button { picking = true } label: {
                 SmileyIcon(size: large ? 16 : 13)
                     .frame(width: large ? 28 : 20, height: large ? 28 : 20)

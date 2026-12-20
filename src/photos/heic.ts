@@ -64,40 +64,103 @@ export function heicMime(file: Blob, head?: Uint8Array): 'image/heic' | 'image/h
   return null;
 }
 
-/** The worker didn't start, or died: not the photo's fault. */
+/** The worker could not be started on this browser: safe to fall back to main thread. */
 class NoWorker extends Error {}
 
 /** Let go of when it's had nothing to do this long, with the memory its WASM took. */
 const IDLE_MS = 30_000;
+const JOB_TIMEOUT_MS = 30_000;
+interface QueuedHeicJob {
+  id: number;
+  file: Blob;
+  maxEdge: number | null;
+  quality: number;
+  resolve: (done: RenderedHeic) => void;
+  reject: (err: Error) => void;
+}
 let worker: Worker | null = null;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let jobs = 0;
-const waiting = new Map<number, { resolve: (done: RenderedHeic) => void; reject: (err: Error) => void }>();
+let active: (QueuedHeicJob & { timer: ReturnType<typeof setTimeout> }) | null = null;
+const queue: QueuedHeicJob[] = [];
 
-function stopWorker() {
+function killWorker() {
+  clearTimeout(idle);
   worker?.terminate();
   worker = null;
-  for (const job of waiting.values()) job.reject(new NoWorker());
-  waiting.clear();
+}
+
+function failActiveAndNext(err: Error) {
+  const cur = active;
+  active = null;
+  if (cur) clearTimeout(cur.timer);
+  killWorker();
+  cur?.reject(err);
+  pumpQueue();
+}
+
+function ensureWorker(): Worker {
+  if (worker) return worker;
+  let created: Worker;
+  try {
+    created = new Worker(new URL('./heic.worker.ts', import.meta.url), { type: 'module' });
+  } catch {
+    throw new NoWorker();
+  }
+  worker = created;
+  // A mid-job worker crash (e.g. corrupt/OOM HEIC) must fail the active job rather than retry on the main UI thread.
+  const crash = () => failActiveAndNext(new Error('That HEIC photo couldn’t be decoded.'));
+  worker.onerror = crash;
+  worker.onmessageerror = crash;
+  worker.onmessage = ({ data }: MessageEvent<HeicAnswer>) => {
+    const cur = active;
+    if (!cur || cur.id !== data.id) return;
+    active = null;
+    clearTimeout(cur.timer);
+    if (data.done) cur.resolve(data.done);
+    else cur.reject(new Error(data.error));
+    pumpQueue();
+  };
+  return worker;
+}
+
+function pumpQueue() {
+  if (active) return;
+  const next = queue.shift();
+  if (!next) {
+    idle = setTimeout(() => killWorker(), IDLE_MS);
+    return;
+  }
+  clearTimeout(idle);
+  let w: Worker;
+  try {
+    w = ensureWorker();
+  } catch (err) {
+    next.reject(err instanceof Error ? err : new NoWorker());
+    pumpQueue();
+    return;
+  }
+  // Start the per-job timeout only when this job actually begins decoding in the worker.
+  const timer = setTimeout(() => {
+    if (active?.id !== next.id) return;
+    failActiveAndNext(new Error('That HEIC photo took too long to decode.'));
+  }, JOB_TIMEOUT_MS);
+  active = { ...next, timer };
+  try {
+    w.postMessage({ id: next.id, file: next.file, maxEdge: next.maxEdge, quality: next.quality } satisfies HeicJob);
+  } catch (err) {
+    active = null;
+    clearTimeout(timer);
+    next.reject(err instanceof Error ? err : new Error('That HEIC photo couldn’t be decoded.'));
+    pumpQueue();
+  }
 }
 
 function inWorker(file: Blob, maxEdge: number | null, quality: number): Promise<RenderedHeic> {
-  clearTimeout(idle);
-  if (!worker) {
-    worker = new Worker(new URL('./heic.worker.ts', import.meta.url), { type: 'module' });
-    worker.onerror = stopWorker;
-    worker.onmessage = ({ data }: MessageEvent<HeicAnswer>) => {
-      const job = waiting.get(data.id);
-      waiting.delete(data.id);
-      if (data.done) job?.resolve(data.done);
-      else job?.reject(new Error(data.error));
-      if (!waiting.size) idle = setTimeout(stopWorker, IDLE_MS);
-    };
-  }
   const id = ++jobs;
   return new Promise((resolve, reject) => {
-    waiting.set(id, { resolve, reject });
-    worker!.postMessage({ id, file, maxEdge, quality } satisfies HeicJob);
+    queue.push({ id, file, maxEdge, quality, resolve, reject });
+    pumpQueue();
   });
 }
 

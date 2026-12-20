@@ -1,5 +1,6 @@
 import { heldBy, planSweep, type Holder, type StoredAttachment } from '../domain/attachments';
 import type { Card } from '../domain/types';
+import { isSealed } from '../storage/repository';
 import { SyncOffline } from '../sync/engine';
 import type { DeleteResult } from '../sync/http';
 
@@ -110,9 +111,9 @@ export class AttachmentKeeper {
   sweep(now = false): Promise<void> {
     if (this.running) return this.running;
     if (!this.view || (!now && this.now() - this.last < EVERY_MS)) return Promise.resolve();
-    const view = this.view();
-    if (view.ready) this.last = this.now();
-    this.running = this.run(view).finally(() => (this.running = null));
+    const initial = this.view();
+    if (initial.ready) this.last = this.now();
+    this.running = this.run().finally(() => (this.running = null));
     return this.running;
   }
 
@@ -136,6 +137,16 @@ export class AttachmentKeeper {
    * place: once the copy is on the server, and no entry here holds the old one. One an entry here still holds (a
    * template's copy in another vault) is left to the usual sweep. Answers whether any went.
    */
+  /** Reads every card freshly and verifies no encrypted vault locked mid-sweep; returns null if deletion isn't safe. */
+  private async safeFreshHeld(view: SweepView): Promise<Set<string> | null> {
+    if (!view.mayDelete) return null;
+    const cards = [...(await view.fresh())];
+    // Re-check view after async IDB read: if an encrypted vault locked mid-read, `cards` may hold sealed stubs.
+    const after = this.view?.();
+    if (!after?.mayDelete || cards.some((c) => isSealed(c))) return null;
+    return new Set(cards.flatMap((c) => heldBy(c).map((h) => h.id)));
+  }
+
   private async dropReplaced(view: SweepView, stored: StoredAttachment[]): Promise<boolean> {
     const pairs = await this.pendingReplaced();
     if (!pairs.length || !view.mayDelete) return false;
@@ -143,7 +154,8 @@ export class AttachmentKeeper {
     const ready = pairs.filter((p) => !p.by || there.has(p.by));
     // Reading every card is for those whose copies are up, not for every sweep while one waits.
     if (!ready.length) return false;
-    const held = new Set([...(await view.fresh())].flatMap((c) => heldBy(c).map((h) => h.id)));
+    const held = await this.safeFreshHeld(view);
+    if (!held) return false;
     const done = new Set(ready.filter((p) => held.has(p.id) || !there.has(p.id)).map((p) => p.id));
     const going = ready.filter((p) => !done.has(p.id)).map((p) => p.id);
     const toTrash = going.filter((id) => there.get(id)!.trashed_at === null);
@@ -159,19 +171,30 @@ export class AttachmentKeeper {
     return going.length > 0;
   }
 
-  private async run(view: SweepView) {
+  private async run() {
     try {
       let stored = await this.api.list();
+      // Re-read view AFTER async network fetch so vault lock/sync state is never stale.
+      let view = this.view?.();
+      if (!view) return;
       if (!view.ready) return this.show(stored);
-      if (await this.dropReplaced(view, stored)) stored = await this.api.list();
+      if (await this.dropReplaced(view, stored)) {
+        stored = await this.api.list();
+        view = this.view?.();
+        if (!view?.ready) return this.show(stored);
+      }
       const kept = await this.meta.get(HOLDERS);
       const holders = new Map<string, Holder>(kept && typeof kept === 'object' ? (Object.entries(kept) as [string, Holder][]) : []);
       const plan = planSweep({ stored, cards: view.cards(), judges: view.judges, mayDelete: view.mayDelete, holders, now: this.now() });
       if (plan.remove.length) {
         // The entries drawn may be a moment behind what the sync just brought; deleting for good waits for none.
-        const held = new Set([...(await view.fresh())].flatMap((c) => heldBy(c).map((h) => h.id)));
-        plan.keep.push(...plan.remove.filter((id) => held.has(id)));
-        plan.remove = plan.remove.filter((id) => !held.has(id));
+        const held = await this.safeFreshHeld(view);
+        if (!held) {
+          plan.remove = [];
+        } else {
+          plan.keep.push(...plan.remove.filter((id) => held.has(id)));
+          plan.remove = plan.remove.filter((id) => !held.has(id));
+        }
       }
       // A sealed one's name stays on the device: the server keeps none for it.
       const sealed = new Set(stored.filter((a) => a.sealed).map((a) => a.id));

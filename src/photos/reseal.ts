@@ -167,9 +167,9 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     const states = await Promise.all(parts.map((p) => wrong(p.id)));
     // One of its files left as it was while the rest were copied (by the native apps, until 2026-12-08) has them all copied again.
     if (!needs && !states.some(Boolean)) continue;
-    // One that's nowhere may still be on its way up from the device that added it; after a while, it's gone for good.
+    // One that's nowhere may still be on its way up from the device that added it; unknown created_at is treated as fresh.
     const since = stored.get(id)?.created_at;
-    if (states.includes(null) && since !== undefined && now() - since < MISSING_AFTER_MS) {
+    if (states.includes(null) && (since === undefined || now() - since < MISSING_AFTER_MS)) {
       left.unknown++;
       continue;
     }
@@ -202,6 +202,12 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     for (const from of gone) renamed.set(from, null);
   }
   if (!renamed.size) return left;
+  // Decrypting a vault is all-or-nothing: if any attachment failed or was unknown, the vault stays encrypted on the
+  // server, so roll back any unsealed copies instead of leaving plaintext blobs in IDB or unuploadable card IDs.
+  if (!seal && (left.failed > 0 || left.unknown > 0)) {
+    for (const to of renamed.values()) if (to) await deps.forget(to);
+    return left;
+  }
   // Copying can take minutes (a long video), so each card changes from what it holds then, with any edit made meanwhile.
   for (const { id } of cards) await deps.rewrite(id, (card) => withCopiesIn(card, renamed));
   await deps.replaced([...renamed].map(([id, by]) => ({ id, by })));

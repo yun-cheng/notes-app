@@ -13,23 +13,29 @@ async function drawBitmap(bitmap: ImageBitmap, orientation = 1): Promise<{ blob:
   const fullW = swapped ? bitmap.height : bitmap.width;
   const fullH = swapped ? bitmap.width : bitmap.height;
   const scale = Math.min(1, MAX_EDGE / Math.max(fullW, fullH));
-  const w = Math.round(fullW * scale);
-  const h = Math.round(fullH * scale);
+  const w = Math.max(1, Math.round(fullW * scale));
+  const h = Math.max(1, Math.round(fullH * scale));
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  // Standard EXIF orientation transforms when the container carries orientation but the preview JPEG doesn't.
-  if (orientation === 2) ctx.setTransform(-1, 0, 0, 1, w, 0);
-  else if (orientation === 3) ctx.setTransform(-1, 0, 0, -1, w, h);
-  else if (orientation === 4) ctx.setTransform(1, 0, 0, -1, 0, h);
-  else if (orientation === 5) ctx.setTransform(0, 1, 1, 0, 0, 0);
-  else if (orientation === 6) ctx.setTransform(0, 1, -1, 0, w, 0);
-  else if (orientation === 7) ctx.setTransform(0, -1, -1, 0, w, h);
-  else if (orientation === 8) ctx.setTransform(0, -1, 1, 0, 0, h);
-  ctx.drawImage(bitmap, 0, 0, swapped ? h : w, swapped ? w : h);
-  bitmap.close();
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error("That photo couldn't be prepared.");
+    // Standard EXIF orientation transforms when the container carries orientation but the preview JPEG doesn't.
+    if (orientation === 2) ctx.setTransform(-1, 0, 0, 1, w, 0);
+    else if (orientation === 3) ctx.setTransform(-1, 0, 0, -1, w, h);
+    else if (orientation === 4) ctx.setTransform(1, 0, 0, -1, 0, h);
+    else if (orientation === 5) ctx.setTransform(0, 1, 1, 0, 0, 0);
+    else if (orientation === 6) ctx.setTransform(0, 1, -1, 0, w, 0);
+    else if (orientation === 7) ctx.setTransform(0, -1, -1, 0, w, h);
+    else if (orientation === 8) ctx.setTransform(0, -1, 1, 0, 0, h);
+    ctx.drawImage(bitmap, 0, 0, swapped ? h : w, swapped ? w : h);
+  } finally {
+    bitmap.close();
+  }
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', QUALITY));
+  canvas.width = 0;
+  canvas.height = 0;
   if (!blob) throw new Error("That photo couldn't be prepared.");
   return { blob, width: w, height: h, source: { width: fullW, height: fullH } };
 }
@@ -62,13 +68,19 @@ export async function preparePhoto(file: Blob): Promise<PreparedPhoto> {
       }
       // Apply the RAW container's orientation only when the preview JPEG has none of its own and wasn't already rotated.
       let orientation = 1;
-      if (preview.orientation && preview.orientation > 1 && !jpegHasOrientation(preview.jpeg)) {
-        const swaps = preview.orientation >= 5 && preview.orientation <= 8;
-        const alreadyRotated =
-          swaps && preview.source && ((preview.source.width > preview.source.height && previewBitmap.width < previewBitmap.height) || (preview.source.width < preview.source.height && previewBitmap.width > previewBitmap.height));
-        if (!alreadyRotated) orientation = preview.orientation;
+      let rendered: { blob: Blob; width: number; height: number; source: { width: number; height: number } };
+      try {
+        if (preview.orientation && preview.orientation > 1 && !jpegHasOrientation(preview.jpeg)) {
+          const swaps = preview.orientation >= 5 && preview.orientation <= 8;
+          const alreadyRotated =
+            swaps && preview.source && ((preview.source.width > preview.source.height && previewBitmap.width < previewBitmap.height) || (preview.source.width < preview.source.height && previewBitmap.width > previewBitmap.height));
+          if (!alreadyRotated) orientation = preview.orientation;
+        }
+        rendered = await drawBitmap(previewBitmap, orientation);
+      } catch (err) {
+        previewBitmap.close();
+        throw err;
       }
-      const rendered = await drawBitmap(previewBitmap, orientation);
       const rawSwaps = !!preview.orientation && preview.orientation >= 5 && preview.orientation <= 8;
       const source = preview.source
         ? { width: rawSwaps ? preview.source.height : preview.source.width, height: rawSwaps ? preview.source.width : preview.source.height }

@@ -82,25 +82,40 @@ export class PhotoPeopleStore {
     return (id) => this.scannedIn[id] ?? spaces.get(id);
   }
 
-  /** Brings in what's kept of spaces opened since, and lets go of those locked. */
+  /** Brings in what's kept of spaces opened since, and lets go of those locked (including newly encrypted ones). */
   private async matchKeys() {
     const { sealer } = this;
     if (!sealer) return;
     let data = this.data;
+    const toEvict = new Set<string>();
     for (const id of [...this.opened]) {
-      if (sealer.isOpen(id)) continue;
-      this.opened.delete(id);
+      if (!sealer.isOpen(id)) {
+        this.opened.delete(id);
+        toEvict.add(id);
+      }
+    }
+    // Also evict faces/scanned entries for spaces that became encrypted & locked before being migrated into `bundles`.
+    const spaceOfInitial = this.spacesOf(data.faces);
+    for (const f of data.faces) if (sealer.isEncrypted(f.vaultId) && !sealer.isOpen(f.vaultId)) toEvict.add(f.vaultId);
+    for (const p of data.scanned) {
+      const v = spaceOfInitial(p);
+      if (v && sealer.isEncrypted(v) && !sealer.isOpen(v)) toEvict.add(v);
+    }
+    let needsPlaintextPurge = false;
+    for (const id of toEvict) {
       const faces = data.faces.filter((f) => f.vaultId !== id);
       const left = new Set(faces.map((f) => f.personId));
       const gone = new Set(data.faces.filter((f) => f.vaultId === id && !left.has(f.personId)).map((f) => f.personId));
       const spaceOf = this.spacesOf(data.faces);
-      data = { scanned: data.scanned.filter((p) => spaceOf(p) !== id), faces, people: data.people.filter((p) => !gone.has(p.id)) };
+      const scanned = data.scanned.filter((p) => spaceOf(p) !== id);
+      if (faces.length !== data.faces.length || scanned.length !== data.scanned.length) needsPlaintextPurge = true;
+      data = { scanned, faces, people: data.people.filter((p) => !gone.has(p.id)) };
       for (const [p, v] of Object.entries(this.scannedIn)) if (v === id) delete this.scannedIn[p];
     }
     for (const [id, bundle] of Object.entries(this.bundles)) {
       if (this.opened.has(id) || !sealer.isOpen(id)) continue;
       const text = await sealer.open(id, bundle).catch(() => null);
-      if (!text) continue;
+      if (!text || !sealer.isOpen(id)) continue;
       this.opened.add(id);
       const kept = JSON.parse(text) as PeopleData;
       const people = new Map(data.people.map((p) => [p.id, p]));
@@ -109,37 +124,46 @@ export class PhotoPeopleStore {
       data = { scanned: [...new Set([...data.scanned, ...kept.scanned])], faces: [...data.faces, ...kept.faces.filter((f) => !had.has(f.id))], people: [...people.values()] };
       for (const p of kept.scanned) this.scannedIn[p] = id;
     }
-    if (data === this.data) return;
-    this.data = data;
-    this.emit();
+    // Check if an open space just became encrypted and has unsealed faces in memory that must migrate out of CACHE.
+    const unsealedOpenEncrypted = data.faces.some((f) => sealer.isEncrypted(f.vaultId) && sealer.isOpen(f.vaultId) && !this.bundles[f.vaultId]);
+    if (data !== this.data) {
+      this.data = data;
+      this.emit();
+    }
+    if (needsPlaintextPurge || unsealedOpenEncrypted) {
+      await this.persistNow();
+    }
+  }
+
+  /** Persists current state without re-entering `this.serial` (must be called inside `serial`). */
+  private async persistNow(): Promise<void> {
+    const { sealer, data } = this;
+    const parts = new Map<string, PeopleData>();
+    const open: PeopleData = { scanned: [], faces: [], people: [] };
+    const partOf = (vaultId: string | undefined) => {
+      if (!vaultId || !sealer?.isEncrypted(vaultId)) return open;
+      return parts.get(vaultId) ?? parts.set(vaultId, { scanned: [], faces: [], people: [] }).get(vaultId)!;
+    };
+    const spaceOf = this.spacesOf(data.faces);
+    for (const p of data.scanned) partOf(spaceOf(p)).scanned.push(p);
+    for (const f of data.faces) partOf(f.vaultId).faces.push(f);
+    for (const part of [open, ...parts.values()]) {
+      const here = new Set(part.faces.map((f) => f.personId));
+      part.people = data.people.filter((p) => here.has(p.id));
+    }
+    for (const [id, part] of parts) {
+      const sealed = await sealer!.seal(id, JSON.stringify(part)).catch(() => null);
+      if (!sealed) continue;
+      this.bundles[id] = sealed;
+      this.opened.add(id);
+    }
+    await this.meta.set(CACHE, open).catch(() => undefined);
+    if (sealer) await this.meta.set(SEALED, this.bundles).catch(() => undefined);
   }
 
   /** Keeps it all: the open spaces' as it is, each encrypted space's sealed, and never one's without its key. */
   private save(): Promise<void> {
-    return this.serial(async () => {
-      const { sealer, data } = this;
-      const parts = new Map<string, PeopleData>();
-      const open: PeopleData = { scanned: [], faces: [], people: [] };
-      const partOf = (vaultId: string | undefined) => {
-        if (!vaultId || !sealer?.isEncrypted(vaultId)) return open;
-        return parts.get(vaultId) ?? parts.set(vaultId, { scanned: [], faces: [], people: [] }).get(vaultId)!;
-      };
-      const spaceOf = this.spacesOf(data.faces);
-      for (const p of data.scanned) partOf(spaceOf(p)).scanned.push(p);
-      for (const f of data.faces) partOf(f.vaultId).faces.push(f);
-      for (const part of [open, ...parts.values()]) {
-        const here = new Set(part.faces.map((f) => f.personId));
-        part.people = data.people.filter((p) => here.has(p.id));
-      }
-      for (const [id, part] of parts) {
-        const sealed = await sealer!.seal(id, JSON.stringify(part)).catch(() => null);
-        if (!sealed) continue;
-        this.bundles[id] = sealed;
-        this.opened.add(id);
-      }
-      await this.meta.set(CACHE, open).catch(() => undefined);
-      if (sealer) await this.meta.set(SEALED, this.bundles).catch(() => undefined);
-    });
+    return this.serial(() => this.persistNow());
   }
 
   getState = (): PeopleData => this.data;
@@ -247,21 +271,23 @@ export class PhotoPeopleStore {
           descriptor: f.descriptor,
           avatar: f.avatar,
         }));
-        // The space locked while it was looked at: nothing of it is kept.
-        if (this.sealer?.isEncrypted(item.vaultId) && !this.sealer.isOpen(item.vaultId)) continue;
-        if (this.sealer?.isEncrypted(item.vaultId)) {
-          this.scannedIn[item.id] = item.vaultId;
-          // Let go of if it locks before it's kept; one with something kept already is opened by `matchKeys`.
-          if (!this.bundles[item.vaultId]) this.opened.add(item.vaultId);
-        }
-        const next = assignFacesToPeople(this.data, detected, [item.id], this.now(), () => `person-${this.newId()}`);
-        this.data = next;
-        done++;
-        this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
-        if (this.now() - saved >= SAVE_MS) {
-          await this.save();
-          saved = this.now();
-        }
+        await this.serial(async () => {
+          // The space locked while it was looked at: nothing of it is kept.
+          if (this.sealer?.isEncrypted(item.vaultId) && !this.sealer.isOpen(item.vaultId)) return;
+          if (this.sealer?.isEncrypted(item.vaultId)) {
+            this.scannedIn[item.id] = item.vaultId;
+            // Let go of if it locks before it's kept; one with something kept already is opened by `matchKeys`.
+            if (!this.bundles[item.vaultId]) this.opened.add(item.vaultId);
+          }
+          const next = assignFacesToPeople(this.data, detected, [item.id], this.now(), () => `person-${this.newId()}`);
+          this.data = next;
+          done++;
+          this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
+          if (this.now() - saved >= SAVE_MS) {
+            await this.persistNow();
+            saved = this.now();
+          }
+        });
       }
       await this.save();
     } finally {

@@ -1004,7 +1004,8 @@ export function SpaceMenu({
   const fromSpace = !!(state as { fromSpace?: boolean } | null)?.fromSpace;
   // Where in the space this is: one of its places is ticked.
   const settingsPath = `/vault/${encodeURIComponent(vault.id)}`;
-  const here = pathname === ARCHIVE_PATH ? 'archive' : pathname === TRASH_PATH ? 'trash' : pathname === '/history' ? 'history' : pathname === settingsPath ? 'settings' : null;
+  const isSettingsRoute = pathname === settingsPath || pathname.startsWith(`${settingsPath}/`);
+  const here = pathname === ARCHIVE_PATH ? 'archive' : pathname === TRASH_PATH ? 'trash' : pathname === '/history' ? 'history' : isSettingsRoute ? 'settings' : null;
   const popover = usePopover<HTMLSpanElement>();
   const [sheet, setSheet] = useState(false);
   const shown = !!popover.open || sheet;

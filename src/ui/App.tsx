@@ -53,6 +53,7 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ de
 const SettingsGroupPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsGroupPage })));
 const VaultsPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.VaultsPage })));
 const VaultPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.VaultPage })));
+const VaultSectionPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.VaultSectionPage })));
 const NewSpacePage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.NewSpacePage })));
 const HiddenSpacePage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.HiddenSpacePage })));
 const SpacesListPage = lazy(() => import('./pages/vaults').then((m) => ({ default: m.SpacesListPage })));
@@ -344,6 +345,7 @@ function SignedInApp() {
             <Route path="tags" element={<TagsPage />} />
             <Route path="vaults" element={<VaultsPage />} />
             <Route path="vault/:id" element={<VaultPage />} />
+            <Route path="vault/:id/:section" element={<VaultSectionPage />} />
             <Route path="join/:token" element={<JoinPage />} />
             <Route path="join-folder/:token" element={<JoinFolderPage />} />
             <Route path="vaults/new" element={<NewSpacePage />} />

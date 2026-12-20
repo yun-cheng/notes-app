@@ -22,6 +22,8 @@ describe('focusedVaultForRoute', () => {
     expect(focusedVaultForRoute('/trash', '?vault=v-secret', cardVault)).toBe('v-secret');
     expect(focusedVaultForRoute('/history', '?vault=v-secret', cardVault)).toBe('v-secret');
     expect(focusedVaultForRoute('/vault/v-secret', '', cardVault)).toBe('v-secret');
+    expect(focusedVaultForRoute('/vault/v-secret/privacy', '', cardVault)).toBe('v-secret');
+    expect(focusedVaultForRoute('/vault/v-secret/feeds', '', cardVault)).toBe('v-secret');
     expect(focusedVaultForRoute('/card/c1', '', cardVault)).toBe('v-secret');
     expect(focusedVaultForRoute('/card/c1/history', '', cardVault)).toBe('v-secret');
     expect(focusedVaultForRoute('/journal/c1', '', cardVault)).toBe('v-secret');

@@ -599,7 +599,7 @@ test('Browser extension DOM extractors parse Instagram, Threads, X, and Facebook
   });
 });
 
-test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO comments, Refresh, and AI 整理推文', async ({ page }) => {
+test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO comments, Refresh, and AI 整理推文', async ({ page, context }) => {
   const guard = watchPageErrors(page);
   const stamp = Date.now().toString(36);
   const spaceName = `PTT Soft_Job ${stamp}`;
@@ -607,6 +607,12 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
 
   try {
     await signInDemo(page);
+    // Ensure automation flags start disabled even if a prior run aborted before cleanup.
+    await context.request
+      .put('/api/feeds/taste', {
+        data: { autoDigest: false, autoDigestSources: [], autoSummarizeComments: false, autoSummarizeSources: [] },
+      })
+      .catch(() => undefined);
 
     // Start from a clean taste profile (clears any leftover checkinDismissedAt cooldown on shared local D1).
     await page.evaluate(async () => {
@@ -779,9 +785,13 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     });
 
     let summarizeCardId = '';
+    let summarizeCallCount = 0;
+    let lastSummarizeForce = false;
     await page.route('**/api/feeds/ptt/comments/summarize', async (route) => {
-      const body = (route.request().postDataJSON() ?? {}) as { cardId?: string };
+      const body = (route.request().postDataJSON() ?? {}) as { cardId?: string; force?: boolean };
       summarizeCardId = body.cardId ?? '';
+      summarizeCallCount++;
+      lastSummarizeForce = body.force === true;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -790,6 +800,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
           highlights: ['alice 大讚整理詳盡', 'opdev 補充底薪不含股票'],
           contrarian: 'bob 質疑薪資水準偏低。',
           commentCount: 7,
+          cached: summarizeCallCount > 1 && !lastSummarizeForce,
           usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
         }),
       });
@@ -964,7 +975,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).toContainText('補充一下底薪不含股票，而且今年分紅是看團隊績效跟公司整體獲利來算的');
 
     await pickMenu(commentsBox, /^Filter comments/, /All comments/);
-    await commentsBox.getByRole('button', { name: 'Refresh' }).click();
+    await commentsBox.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(commentsBox).toContainText('剛刷新看到的最新推文！');
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(7);
 
@@ -1016,14 +1027,56 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(postPage).toBeVisible({ timeout: 10_000 });
     await expect(postPage.getByRole('region', { name: 'Comments' })).toBeVisible();
 
+    // 5. Configure per-board Auto-Digest & Auto-Summarize Comments in Feed algorithm settings -> verify persistence across reload
+    //    and automatic on-open comment summary (showing `Cached` + `Refresh comment summary` sending `force: true`).
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/algorithm`);
+    await expect(page.getByRole('heading', { name: 'Feed algorithm', exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeEnabled({ timeout: 15_000 });
+    await page.getByLabel('Background AI auto-digest').check();
+    const digestBoards = page.getByRole('group', { name: 'Auto-digest boards' });
+    await expect(digestBoards).toBeVisible();
+    await digestBoards.getByRole('button', { name: 'PTT Soft_Job' }).click();
+    await page.getByLabel('Auto-summarize comments on open').check();
+    const summarizeBoards = page.getByRole('group', { name: 'Auto-summarize comment boards' });
+    await expect(summarizeBoards).toBeVisible();
+    await summarizeBoards.getByRole('button', { name: 'PTT Soft_Job' }).click();
+    await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
+    await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByLabel('Auto-summarize comments on open')).toBeChecked({ timeout: 15_000 });
+    await expect(page.getByRole('group', { name: 'Auto-digest boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('group', { name: 'Auto-summarize comment boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
+    await assertLayoutInvariants(page, 'Feed Algorithm Per-Board Automation Desktop');
+
+    // Return to PTT space and open the unread `Re:` post -> comments auto-summarize on open without clicking Summarize, showing Cached + Refresh!
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const replyCard = page.locator('.bubble--feed', { hasText: `Re: ${postCleanTitle}` });
+    await expect(replyCard).toBeVisible({ timeout: 15_000 });
+    await replyCard.click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    const autoSummary = postPage.getByRole('region', { name: 'AI comment summary' });
+    await expect(autoSummary).toBeVisible({ timeout: 10_000 });
+    await expect(autoSummary).toContainText('Cached');
+    await autoSummary.getByRole('button', { name: 'Refresh comment summary' }).click();
+    await expect.poll(() => lastSummarizeForce).toBe(true);
+    await expect(autoSummary).not.toContainText('Cached');
+
     guard.assertClean();
   } finally {
+    // Reset auto-summarize & auto-digest taste flags via API context so cleanup runs even if the page timed out.
+    await context.request
+      .put('/api/feeds/taste', {
+        data: {
+          autoDigest: false,
+          autoDigestSources: [],
+          autoSummarizeComments: false,
+          autoSummarizeSources: [],
+        },
+      })
+      .catch(() => undefined);
     if (vaultId) {
-      await page
-        .evaluate(async (id) => {
-          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
-        }, vaultId)
-        .catch(() => undefined);
+      await context.request.delete(`/api/vaults/${encodeURIComponent(vaultId)}`).catch(() => undefined);
     }
   }
 });

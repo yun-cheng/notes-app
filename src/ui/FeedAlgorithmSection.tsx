@@ -13,14 +13,16 @@ import {
   FEED_KIND_LABELS,
   feedAuthorKey,
   feedLabelKey,
+  sanitizeSourceKeyList,
   type FeedCardAi,
   type FeedContentKind,
   type FeedTasteProfile,
 } from '../domain/feedDigest';
-import { useCardsSelect } from '../state/CardsContext';
+import { useCardsSelect, useServices } from '../state/CardsContext';
 import { fetchFeedDigestState, saveFeedTasteProfile } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { Section } from './components';
+import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { useToast } from './Toast';
 import { TRANSLATE_LANGUAGES } from './translate';
 import { resetFeedSignalsSession } from './useFeedSignals';
@@ -94,6 +96,63 @@ function WeightChipGroup({
   );
 }
 
+function BoardScopeChips({
+  groupLabel,
+  items,
+  selected,
+  disabled,
+  onChange,
+}: {
+  groupLabel: string;
+  items: readonly { key: string; label: string }[];
+  selected: readonly string[];
+  disabled: boolean;
+  onChange: (next: string[]) => void;
+}) {
+  if (!items.length) return null;
+  const allSelected = selected.length === 0;
+  const toggleKey = (key: string) => {
+    if (selected.includes(key)) {
+      onChange(selected.filter((k) => k !== key));
+    } else {
+      onChange([...selected, key]);
+    }
+  };
+  return (
+    <div className="newsroom-taste__board-scope" role="group" aria-label={groupLabel}>
+      <span className="prose-note">
+        {allSelected ? 'Applies to all boards & sources (click boards to limit):' : `Selected (${selected.length}):`}
+      </span>
+      <div className="newsroom-weight-chips">
+        <button
+          type="button"
+          disabled={disabled}
+          aria-pressed={allSelected}
+          className={`newsroom-weight-chip${allSelected ? ' is-boost' : ''}`}
+          onClick={() => onChange([])}
+        >
+          All boards
+        </button>
+        {items.map(({ key, label }) => {
+          const on = selected.includes(key);
+          return (
+            <button
+              key={key}
+              type="button"
+              disabled={disabled}
+              aria-pressed={on}
+              className={`newsroom-weight-chip${on ? ' is-boost' : ''}`}
+              onClick={() => toggleKey(key)}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Personal Feed Algorithm & AI Digest preferences section, mounted in Feed Space Settings and App Settings
  * so the reading screen stays distraction-free.
@@ -101,6 +160,7 @@ function WeightChipGroup({
 export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?: string; standalone?: boolean }) {
   const viewOnly = useViewOnly();
   const toast = useToast();
+  const { accountId } = useServices();
   const liveCards = useCardsSelect((v) => v.index.live);
 
   const mountedRef = useRef(true);
@@ -127,21 +187,31 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const [langDraft, setLangDraft] = useState('');
   const [serendipityDraft, setSerendipityDraft] = useState(0.15);
   const [autoDigestDraft, setAutoDigestDraft] = useState(false);
+  const [autoDigestSourcesDraft, setAutoDigestSourcesDraft] = useState<string[]>([]);
+  const [autoSummarizeDraft, setAutoSummarizeDraft] = useState(false);
+  const [autoSummarizeSourcesDraft, setAutoSummarizeSourcesDraft] = useState<string[]>([]);
   const [morningHourDraft, setMorningHourDraft] = useState('');
   const [morningPushDraft, setMorningPushDraft] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const syncDraftsFromProfile = useCallback((raw: FeedTasteProfile) => {
-    const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
-    profileRef.current = p;
-    setProfile(p);
-    setPromptDraft(p.interestPrompt);
-    setLangDraft(p.lang);
-    setSerendipityDraft(p.serendipity);
-    setAutoDigestDraft(Boolean(p.autoDigest));
-    setMorningHourDraft(p.morningBriefingHour != null ? String(p.morningBriefingHour) : '');
-    setMorningPushDraft(Boolean(p.morningBriefingPush));
-  }, []);
+  const syncDraftsFromProfile = useCallback(
+    (raw: FeedTasteProfile) => {
+      const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+      profileRef.current = p;
+      setProfile(p);
+      setPromptDraft(p.interestPrompt);
+      setLangDraft(p.lang);
+      setSerendipityDraft(p.serendipity);
+      setAutoDigestDraft(Boolean(p.autoDigest));
+      setAutoDigestSourcesDraft(sanitizeSourceKeyList(p.autoDigestSources));
+      setAutoSummarizeDraft(Boolean(p.autoSummarizeComments));
+      setAutoSummarizeSourcesDraft(sanitizeSourceKeyList(p.autoSummarizeSources));
+      setMorningHourDraft(p.morningBriefingHour != null ? String(p.morningBriefingHour) : '');
+      setMorningPushDraft(Boolean(p.morningBriefingPush));
+      updateFeedAutoSummarizePrefs(accountId, p);
+    },
+    [accountId],
+  );
 
   const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number) => {
     if (!mountedRef.current || seq !== profileSeqRef.current) return;
@@ -217,6 +287,10 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     const keys = new Set<string>([
       ...Object.keys(profile.sourceWeights ?? {}),
       ...Object.keys(profile.sourceStats ?? {}),
+      ...(profile.autoDigestSources ?? []),
+      ...(profile.autoSummarizeSources ?? []),
+      ...autoDigestSourcesDraft,
+      ...autoSummarizeSourcesDraft,
     ]);
     for (const c of feedCards) {
       if (c.type === 'tag') continue;
@@ -231,9 +305,17 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (Math.abs(s) >= 0.08) scores[k] = s;
       }
     }
-    const items = [...keys].slice(0, 18).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
+    const items = [...keys].slice(0, 24).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
     return { knownSources: items, learnedSourceScores: scores };
-  }, [profile.sourceWeights, profile.sourceStats, feedCards]);
+  }, [
+    profile.sourceWeights,
+    profile.sourceStats,
+    profile.autoDigestSources,
+    profile.autoSummarizeSources,
+    autoDigestSourcesDraft,
+    autoSummarizeSourcesDraft,
+    feedCards,
+  ]);
 
   const readingPace = useMemo(
     () => computeAdaptiveReadingPace(profile.readingBudget ?? DEFAULT_FEED_READING_BUDGET),
@@ -272,6 +354,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         ...(aiAvailable
           ? {
               autoDigest: autoDigestDraft,
+              autoDigestSources: autoDigestSourcesDraft,
+              autoSummarizeComments: autoSummarizeDraft,
+              autoSummarizeSources: autoSummarizeSourcesDraft,
               morningBriefingHour: parsedHour,
               tzOffsetMinutes,
               ...(tz ? { timeZone: tz } : {}),
@@ -432,20 +517,56 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
                 <input
                   type="checkbox"
                   aria-label="Background AI auto-digest"
+                  disabled={!canMutate || saving}
                   checked={autoDigestDraft}
                   onChange={(e) => setAutoDigestDraft(e.target.checked)}
                 />
                 <span>
                   Auto-digest new feed posts in the background{' '}
-                  <small className="prose-note">(pauses automatically when 20 daily calls remain for interactive use)</small>
+                  <small className="prose-note">(reuses shared public cache for 0 quota; pauses at 20 calls remaining)</small>
                 </span>
               </label>
+
+              {autoDigestDraft && (
+                <BoardScopeChips
+                  groupLabel="Auto-digest boards"
+                  items={knownSources}
+                  selected={autoDigestSourcesDraft}
+                  disabled={!canMutate || saving}
+                  onChange={setAutoDigestSourcesDraft}
+                />
+              )}
+
+              <label className="newsroom-toggle-row">
+                <input
+                  type="checkbox"
+                  aria-label="Auto-summarize comments on open"
+                  disabled={!canMutate || saving}
+                  checked={autoSummarizeDraft}
+                  onChange={(e) => setAutoSummarizeDraft(e.target.checked)}
+                />
+                <span>
+                  Auto-summarize comments when opening a post{' '}
+                  <small className="prose-note">(5+ comments · reuses shared cache for 0 quota when available)</small>
+                </span>
+              </label>
+
+              {autoSummarizeDraft && (
+                <BoardScopeChips
+                  groupLabel="Auto-summarize comment boards"
+                  items={knownSources}
+                  selected={autoSummarizeSourcesDraft}
+                  disabled={!canMutate || saving}
+                  onChange={setAutoSummarizeSourcesDraft}
+                />
+              )}
 
               <div className="newsroom-taste__row">
                 <label className="feed-cfg__mute-field">
                   <span>Scheduled Morning Briefing (local time)</span>
                   <select
                     aria-label="Morning briefing hour"
+                    disabled={!canMutate || saving}
                     value={morningHourDraft}
                     onChange={(e) => {
                       setMorningHourDraft(e.target.value);
@@ -467,7 +588,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
                   <input
                     type="checkbox"
                     aria-label="Morning briefing push notification"
-                    disabled={morningHourDraft === ''}
+                    disabled={!canMutate || saving || morningHourDraft === ''}
                     checked={morningHourDraft !== '' && morningPushDraft}
                     onChange={(e) => setMorningPushDraft(e.target.checked)}
                   />

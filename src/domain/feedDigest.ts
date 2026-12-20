@@ -7,6 +7,7 @@ import {
   extractFeedKeywords,
   feedSourceKey,
   formatFeedSourceKeyLabel,
+  normalizeSourceKey,
   scoreKeywordAffinity,
   scoreSemanticAffinity,
   scoreSourceBandit,
@@ -20,7 +21,7 @@ import { isGenericAnonymousAuthor } from './feedDisplay';
 import { isFeedPlatform } from './feedParser';
 import { decodeEmbedding } from './photoVision';
 import { normalizePttSeriesKey } from './pttParser';
-import type { FeedPlatform, NoteCard, TodoCard } from './types';
+import type { CardFeedSource, FeedPlatform, NoteCard, TodoCard } from './types';
 
 export const FEED_CONTENT_KINDS = [
   'news',
@@ -90,6 +91,12 @@ export interface FeedTasteProfile {
   serendipity: number;
   /** Opt-in hands-free background Gemma 4 enrichment when new feed posts arrive. */
   autoDigest: boolean;
+  /** Optional list of normalized board/source keys (`ptt:stock`, `dcard:tech_job`) for auto-digest; empty = all boards. */
+  autoDigestSources?: string[];
+  /** Opt-in automatic comment summary when opening a PTT/Dcard post with enough comments. */
+  autoSummarizeComments?: boolean;
+  /** Optional list of normalized board/source keys for auto-summarizing comments; empty = all boards. */
+  autoSummarizeSources?: string[];
   /** Local hour (0-23) to auto-generate daily 24h Morning Briefing, or `null` when disabled. */
   morningBriefingHour: number | null;
   /** Signed UTC offset in minutes (e.g. `+480` for UTC+8, `-420` for UTC-7), used as SQL pre-filter & fallback. */
@@ -204,6 +211,9 @@ export const DEFAULT_FEED_TASTE_PROFILE: FeedTasteProfile = {
   readingBudget: { ...DEFAULT_FEED_READING_BUDGET },
   serendipity: 0.15,
   autoDigest: false,
+  autoDigestSources: [],
+  autoSummarizeComments: false,
+  autoSummarizeSources: [],
   morningBriefingHour: null,
   tzOffsetMinutes: 0,
   timeZone: '',
@@ -215,6 +225,46 @@ export const DEFAULT_FEED_TASTE_PROFILE: FeedTasteProfile = {
 
 export const TASTE_CHECKIN_COOLDOWN_MS = 7 * 86_400_000;
 const TASTE_CHECKIN_THRESHOLD = 0.75;
+/** Minimum comments on a post before auto-summarizing on open (avoids wasting AI on 1-2 comment threads). */
+export const AUTO_SUMMARIZE_MIN_COMMENTS = 5;
+
+/** Sanitizes and deduplicates a list of normalized feed source/board keys (e.g. `ptt:stock`, `dcard:tech_job`). */
+export function sanitizeSourceKeyList(raw: unknown, max = 40): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const key = normalizeSourceKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** Returns true when `feed` matches the user's selected board/source list (`[]` = all boards/sources). */
+export function matchesAutoSourceFilter(
+  feed: CardFeedSource | undefined | null,
+  selectedSources?: readonly string[] | null,
+): boolean {
+  if (!selectedSources || selectedSources.length === 0) return true;
+  const key = feedSourceKey(feed);
+  if (!key) return false;
+  return selectedSources.includes(key);
+}
+
+/** Returns true when a post should automatically summarize comments on open according to user preferences. */
+export function shouldAutoSummarizeComments(
+  profile: Pick<FeedTasteProfile, 'autoSummarizeComments' | 'autoSummarizeSources'> | undefined | null,
+  feed: CardFeedSource | undefined | null,
+  commentCount: number,
+): boolean {
+  if (!profile?.autoSummarizeComments) return false;
+  if (!Number.isFinite(commentCount) || commentCount < AUTO_SUMMARIZE_MIN_COMMENTS) return false;
+  return matchesAutoSourceFilter(feed, profile.autoSummarizeSources);
+}
 
 /** Clamps a Morning Briefing hour to an integer in `0..23`, or returns `null` when disabled/invalid. */
 export function clampBriefingHour(raw: unknown): number | null {

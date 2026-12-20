@@ -10,11 +10,14 @@ import {
   groupAndRankFeedCards,
   hasVisualFeedMedia,
   localDateAndHour,
+  matchesAutoSourceFilter,
   normalizeClusterKey,
   normalizeFeedLabel,
   parseInterestPromptTerms,
+  sanitizeSourceKeyList,
   sanitizeTimeZone,
   scoreFeedCard,
+  shouldAutoSummarizeComments,
   TASTE_CHECKIN_COOLDOWN_MS,
   tzOffsetMinutesForZone,
   VOTE_WEIGHT,
@@ -321,5 +324,37 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(tzOffsetMinutesForZone('Asia/Taipei', NOW)).toBe(480);
     expect(tzOffsetMinutesForZone('America/Los_Angeles', Date.parse('2026-07-15T12:00:00Z'))).toBe(-420);
     expect(tzOffsetMinutesForZone('America/Los_Angeles', Date.parse('2026-12-17T12:00:00Z'))).toBe(-480);
+  });
+
+  it('sanitizes per-board automation lists and evaluates auto-digest & auto-summarize comment filters', () => {
+    expect(sanitizeSourceKeyList(['PTT:Stock', 'ptt:stock', '  Dcard:Tech_Job  ', '', 123])).toEqual([
+      'ptt:stock',
+      'dcard:tech_job',
+    ]);
+    const stockFeed = {
+      platform: 'ptt' as const,
+      source: 'PTT Stock',
+      pttBoard: 'Stock',
+      url: 'https://www.ptt.cc/bbs/Stock/M.1766000000.A.001.html',
+    };
+    const gossipFeed = {
+      platform: 'ptt' as const,
+      source: 'PTT Gossiping',
+      pttBoard: 'Gossiping',
+      url: 'https://www.ptt.cc/bbs/Gossiping/M.1766000000.A.002.html',
+    };
+    expect(matchesAutoSourceFilter(stockFeed, [])).toBe(true);
+    expect(matchesAutoSourceFilter(stockFeed, ['ptt:stock'])).toBe(true);
+    expect(matchesAutoSourceFilter(gossipFeed, ['ptt:stock'])).toBe(false);
+
+    const autoProfile = {
+      autoSummarizeComments: true,
+      autoSummarizeSources: ['ptt:stock'],
+    };
+    expect(shouldAutoSummarizeComments(autoProfile, stockFeed, 5)).toBe(true);
+    expect(shouldAutoSummarizeComments(autoProfile, stockFeed, 4)).toBe(false);
+    expect(shouldAutoSummarizeComments(autoProfile, gossipFeed, 50)).toBe(false);
+    expect(shouldAutoSummarizeComments({ autoSummarizeComments: true, autoSummarizeSources: [] }, gossipFeed, 10)).toBe(true);
+    expect(shouldAutoSummarizeComments({ autoSummarizeComments: false, autoSummarizeSources: [] }, stockFeed, 50)).toBe(false);
   });
 });

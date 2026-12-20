@@ -5,6 +5,7 @@ import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../sta
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
+import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
 import type { Account, SessionInfo } from '../sync/protocol';
 import { SignInScreen } from './SignInScreen';
 
@@ -136,6 +137,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setSignedIn(rest);
     open(rest[0] ?? null);
     // Once its notes are closed, which opening another account does.
+    if (leaving) clearFeedAutoSummarizePrefsCache(leaving);
     if (leaving && !keep) await forgetAccountStorage(leaving).catch(() => undefined);
   }, [account, signedIn, open]);
 
@@ -148,6 +150,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       open(rest[0] ?? null);
       // Once its notes are closed, which opening another account does.
       forgetFeaturesCache(account.id);
+      clearFeedAutoSummarizePrefsCache(account.id);
       await forgetAccountStorage(account.id);
     },
     [account, open],

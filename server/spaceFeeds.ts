@@ -2561,7 +2561,16 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     cardId: string,
     requireCloudAi: boolean,
   ): Promise<
-    | { ok: true; cardId: string; vaultId: string; articleUrl: string; externalId: string; cardTitle: string; canWrite: boolean }
+    | {
+        ok: true;
+        cardId: string;
+        vaultId: string;
+        articleUrl: string;
+        externalId: string;
+        cardTitle: string;
+        canWrite: boolean;
+        allowSharedCache: boolean;
+      }
     | { ok: false; status: 400 | 403 | 404 | 409; error: string }
   > {
     if (!cardId || cardId.length > 128) {
@@ -2569,19 +2578,39 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     }
     const row = await db
       .prepare(
-        `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate, ${CAN_WRITE_ACCESS('m')} AS can_write
+        `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate, v.lock, v.hidden,
+                vm.pin_hash, coalesce(vm.hidden, 0) AS member_hidden, ${CAN_WRITE_ACCESS('m')} AS can_write
          FROM cards c
          JOIN vaults v ON v.id = c.vault_id
          JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
+         LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
          WHERE c.id = ? AND c.deleted = 0`,
       )
-      .bind(userId, cardId)
-      .first<{ id: string; vault_id: string; payload: string; encryption: string | null; cloud_translate: number; can_write: number }>();
+      .bind(userId, userId, cardId)
+      .first<{
+        id: string;
+        vault_id: string;
+        payload: string;
+        encryption: string | null;
+        cloud_translate: number;
+        lock: string;
+        hidden: number;
+        pin_hash: string | null;
+        member_hidden: number;
+        can_write: number;
+      }>();
     if (!row) return { ok: false, status: 404, error: 'Card not found' };
     if (row.encryption) return { ok: false, status: 409, error: 'PTT comments are not available for encrypted spaces' };
     if (requireCloudAi && row.cloud_translate !== 1) {
       return { ok: false, status: 403, error: 'Enable cloud AI for this space to summarize PTT comments' };
     }
+    const allowSharedCache =
+      row.encryption === null &&
+      row.cloud_translate === 1 &&
+      row.lock === 'none' &&
+      row.hidden === 0 &&
+      !row.pin_hash &&
+      row.member_hidden === 0;
     let payload: { title?: unknown; feed?: { url?: unknown; externalId?: unknown } } | null = null;
     try {
       payload = JSON.parse(row.payload) as { title?: unknown; feed?: { url?: unknown; externalId?: unknown } };
@@ -2605,6 +2634,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       externalId,
       cardTitle: typeof payload?.title === 'string' ? payload.title : '',
       canWrite: row.can_write === 1,
+      allowSharedCache,
     };
   }
 
@@ -2807,37 +2837,35 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
   app.post('/feeds/ptt/comments/summarize', async (c) => {
     const userId = c.get('user').id;
     const body = await c.req
-      .json<{ cardId?: unknown; lang?: unknown; refresh?: unknown }>()
+      .json<{ cardId?: unknown; lang?: unknown; refresh?: unknown; force?: unknown }>()
       .catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
 
     const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
     const lang = typeof body.lang === 'string' ? body.lang.trim() : undefined;
     const refresh = body.refresh === true;
+    const force = body.force === true || refresh;
 
     const auth = await loadAuthorizedPttCard(c.env.DB, userId, cardId, true);
     if (!auth.ok) return c.json({ error: auth.error }, auth.status);
     if (!c.env.AI) return c.json({ error: 'Cloud AI is not configured on this server' }, 501);
 
     const at = now();
-    const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
-    if (currentUsage.remaining <= 0) {
-      return c.json(
-        { error: `Daily AI digest limit reached (${currentUsage.limit}/day)`, usage: currentUsage },
-        429,
-      );
-    }
-
     const fetched = await fetchLivePttComments(c.env.DB, auth, at, refresh);
     if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
 
     const summary = await summarizePttCommentsWithAi(c.env.DB, c.env.AI, userId, {
+      cardId: auth.cardId,
       board: fetched.data.board,
       title: fetched.data.title || auth.cardTitle,
       pushCount: fetched.data.pushCount,
       booCount: fetched.data.booCount,
       arrowCount: fetched.data.arrowCount,
       comments: fetched.data.comments,
+      articleUrl: auth.articleUrl,
+      allowSharedCache: auth.allowSharedCache,
+      trustedWebSource: fetched.data.source === 'web',
+      force,
       lang,
       at,
     });
@@ -2849,24 +2877,37 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
 
   app.post('/feeds/dcard/comments/summarize', async (c) => {
     const userId = c.get('user').id;
-    const body = await c.req.json<{ cardId?: unknown; lang?: unknown }>().catch(() => null);
+    const body = await c.req.json<{ cardId?: unknown; lang?: unknown; force?: unknown }>().catch(() => null);
     if (!body) return c.json({ error: 'Invalid JSON body' }, 400);
 
     const cardId = typeof body.cardId === 'string' ? body.cardId.trim() : '';
     const lang = typeof body.lang === 'string' ? body.lang.trim() : undefined;
+    const force = body.force === true;
     if (!cardId || cardId.length > 128) {
       return c.json({ error: 'Missing or invalid cardId' }, 400);
     }
 
     const row = await c.env.DB.prepare(
-      `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate
+      `SELECT c.id, c.vault_id, c.payload, v.encryption, v.cloud_translate, v.lock, v.hidden,
+              vm.pin_hash, coalesce(vm.hidden, 0) AS member_hidden
        FROM cards c
        JOIN vaults v ON v.id = c.vault_id
        JOIN vault_access m ON m.vault_id = v.id AND m.user_id = ?
+       LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
        WHERE c.id = ? AND c.deleted = 0`,
     )
-      .bind(userId, cardId)
-      .first<{ id: string; vault_id: string; payload: string; encryption: string | null; cloud_translate: number }>();
+      .bind(userId, userId, cardId)
+      .first<{
+        id: string;
+        vault_id: string;
+        payload: string;
+        encryption: string | null;
+        cloud_translate: number;
+        lock: string;
+        hidden: number;
+        pin_hash: string | null;
+        member_hidden: number;
+      }>();
     if (!row) return c.json({ error: 'Card not found' }, 404);
     if (row.encryption) return c.json({ error: 'Dcard comments are not available for encrypted spaces' }, 409);
     if (row.cloud_translate !== 1) {
@@ -2886,8 +2927,8 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     }
     const comments = sanitizeDcardComments(feed.dcardComments);
     const at = now();
-    const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
     if (comments.length === 0) {
+      const currentUsage = await getFeedAiUsageForAt(c.env.DB, userId, at);
       return c.json<PttCommentsSummaryResponse>({
         summary: 'No synced comments yet. Open this post on Dcard with the browser extension to capture replies.',
         highlights: [],
@@ -2896,19 +2937,27 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
         usage: currentUsage,
       });
     }
-    if (currentUsage.remaining <= 0) {
-      return c.json(
-        { error: `Daily AI digest limit reached (${currentUsage.limit}/day)`, usage: currentUsage },
-        429,
-      );
-    }
+
+    const parsedDcard = parseDcardPostUrl(feed.url);
+    const allowSharedCache =
+      !!parsedDcard &&
+      row.encryption === null &&
+      row.cloud_translate === 1 &&
+      row.lock === 'none' &&
+      row.hidden === 0 &&
+      !row.pin_hash &&
+      row.member_hidden === 0;
 
     const summary = await summarizeDcardCommentsWithAi(c.env.DB, c.env.AI, userId, {
+      cardId: row.id,
       forum: dcardForumDisplayName(feed.dcardForum, feed.dcardForumName) || 'Dcard',
       title: typeof payload?.title === 'string' ? payload.title : '',
       likeCount: typeof feed.dcardLikeCount === 'number' ? feed.dcardLikeCount : 0,
       commentCount: typeof feed.dcardCommentCount === 'number' ? feed.dcardCommentCount : comments.length,
       comments,
+      articleUrl: parsedDcard?.canonicalUrl,
+      allowSharedCache,
+      force,
       lang,
       at,
     });

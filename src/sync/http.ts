@@ -1383,6 +1383,9 @@ export const saveFeedTasteProfile = (
       | 'sourceWeights'
       | 'serendipity'
       | 'autoDigest'
+      | 'autoDigestSources'
+      | 'autoSummarizeComments'
+      | 'autoSummarizeSources'
       | 'morningBriefingHour'
       | 'tzOffsetMinutes'
       | 'timeZone'
@@ -1443,13 +1446,13 @@ export const fetchPttComments = (cardId: string, refresh = false) =>
     `/feeds/ptt/comments?cardId=${encodeURIComponent(cardId)}${refresh ? '&refresh=1' : ''}`,
   );
 
-export const summarizePttComments = (cardId: string, opts: { lang?: string; refresh?: boolean } = {}) =>
+export const summarizePttComments = (cardId: string, opts: { lang?: string; refresh?: boolean; force?: boolean } = {}) =>
   jsonApiRequest<PttCommentsSummaryResponse>('/feeds/ptt/comments/summarize', {
     method: 'POST',
     body: JSON.stringify({ cardId, ...opts }),
   });
 
-export const summarizeDcardComments = (cardId: string, opts: { lang?: string } = {}) =>
+export const summarizeDcardComments = (cardId: string, opts: { lang?: string; force?: boolean } = {}) =>
   jsonApiRequest<PttCommentsSummaryResponse>('/feeds/dcard/comments/summarize', {
     method: 'POST',
     body: JSON.stringify({ cardId, ...opts }),

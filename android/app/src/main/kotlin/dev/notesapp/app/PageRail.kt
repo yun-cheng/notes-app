@@ -36,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -159,13 +161,55 @@ private fun RailView(keys: List<String>, name: (String) -> String, x: Double, mo
 }
 
 /**
+ * Serializes pre-layout waits and multi-step programmatic scrolls on a [LazyListState] so at most one coroutine
+ * ever suspends inside Compose Foundation's `AwaitFirstLayoutModifier` (avoiding Foundation 1.9's concurrent
+ * continuation `IndexOutOfBoundsException` when multiple effects scroll before first layout).
+ */
+class LazyListScrollGate(private val list: LazyListState) {
+    private val mutex = Mutex()
+    @Volatile private var firstLayoutDone = false
+
+    /** Ensures the first layout pass has completed via a single serialized waiter before unserialized animations. */
+    suspend fun awaitFirstLayout() {
+        if (firstLayoutDone) return
+        mutex.withLock {
+            if (!firstLayoutDone) {
+                list.scroll {}
+                firstLayoutDone = true
+            }
+        }
+    }
+
+    /** Runs a programmatic scroll (including two-step `scrollToItem` + `scrollBy`) serially. */
+    suspend fun <T> withLock(block: suspend () -> T): T = mutex.withLock {
+        if (!firstLayoutDone) {
+            list.scroll {}
+            firstLayoutDone = true
+        }
+        block()
+    }
+}
+
+@Composable
+fun rememberLazyListScrollGate(list: LazyListState): LazyListScrollGate = remember(list) { LazyListScrollGate(list) }
+
+/**
  * The rail for a lazy list (the journal, the Trash, Links and Files): `keys` is each item's day and `ids` its key in
  * the list, in order; `rowOf` gives an item's row in the list, and `reveal` draws an item that isn't yet (the journal
  * draws only some at a time). Where the page is goes by the item at the reading line, as the web's; a place on the rail
  * goes to its item, as far down the view as the place is down the rail.
  */
 @Composable
-fun LazyRail(state: LazyListState, keys: List<String>, ids: List<String>, name: (String) -> String, rowOf: (String) -> Int?, modifier: Modifier, reveal: (Int) -> Unit = {}) {
+fun LazyRail(
+    state: LazyListState,
+    keys: List<String>,
+    ids: List<String>,
+    name: (String) -> String,
+    rowOf: (String) -> Int?,
+    modifier: Modifier,
+    scrollGate: LazyListScrollGate? = null,
+    reveal: (Int) -> Unit = {},
+) {
     val indexOf = remember(ids) { ids.withIndex().associate { it.value to it.index } }
     val n = ids.size
     val place by remember(state, indexOf) {
@@ -207,12 +251,18 @@ fun LazyRail(state: LazyListState, keys: List<String>, ids: List<String>, name: 
                 reveal(index)
                 repeat(20) { if (row == null) { withFrameNanos {}; row = latestRowOf(id) } }
             }
-            val r = row ?: return@launch
-            state.scrollToItem(r)
-            val info = state.layoutInfo
-            val size = info.visibleItemsInfo.firstOrNull { it.index == r }?.size ?: 0
-            val viewport = info.viewportEndOffset - info.viewportStartOffset
-            state.scrollBy((into * size - viewport * to).toFloat())
+            if (row == null) return@launch
+            val performScroll: suspend () -> Unit = {
+                val r = latestRowOf(id)
+                if (r != null) {
+                    state.scrollToItem(r)
+                    val info = state.layoutInfo
+                    val size = info.visibleItemsInfo.firstOrNull { it.index == r }?.size ?: 0
+                    val viewport = info.viewportEndOffset - info.viewportStartOffset
+                    state.scrollBy((into * size - viewport * to).toFloat())
+                }
+            }
+            if (scrollGate != null) scrollGate.withLock { performScroll() } else performScroll()
         }
     }
 }
@@ -308,6 +358,11 @@ object KeptPlaces {
         list.scrollToItem(row)
         list.scrollBy(-place.offset.toFloat())
     }
+
+    internal fun clearForTest() {
+        places.clear()
+        pixels.clear()
+    }
 }
 
 /**
@@ -315,10 +370,17 @@ object KeptPlaces {
  * as it's scrolled: `rowOf` finds the row of an item's key, null for rows that aren't items.
  */
 @Composable
-fun KeepPlace(key: String, list: LazyListState, rowOf: (Any) -> Int?) {
+fun KeepPlace(key: String, list: LazyListState, scrollGate: LazyListScrollGate? = null, rowOf: (Any) -> Int?) {
     val latestRowOf by rememberUpdatedState(rowOf)
     LaunchedEffect(key) {
-        KeptPlaces.place(key)?.let { kept -> latestRowOf(kept.key)?.let { KeptPlaces.goTo(list, it, kept) } }
+        KeptPlaces.place(key)?.let { kept ->
+            if (latestRowOf(kept.key) != null) {
+                val perform: suspend () -> Unit = {
+                    latestRowOf(kept.key)?.let { KeptPlaces.goTo(list, it, kept) }
+                }
+                if (scrollGate != null) scrollGate.withLock { perform() } else perform()
+            }
+        }
         KeptPlaces.follow(key, list, chat = false) { latestRowOf(it) != null }
     }
 }

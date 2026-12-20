@@ -338,9 +338,10 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     // Extension vault-binding guard prevents cross-space/cross-account contamination.
     const boundExt: DcardExtensionStatus = {
       installed: true,
-      version: '0.2.0',
+      version: '0.3.0',
       hasDcardToken: true,
       dcardVaultId: 'vault-a',
+      dcardSpaceName: 'Dcard',
       dcardBoards: ['tech_job'],
       postsPerBoard: 20,
       autoSyncMinutes: 0,
@@ -426,5 +427,204 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         createdAt: Date.parse('2026-12-20T03:30:00.000Z'),
       },
     ]);
+  });
+
+  it('extracts real authors and counts from single-wrapper styled-components DOM and __NEXT_DATA__ JSON', () => {
+    const src = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+    const sandbox: Record<string, unknown> = { URL, Date, Math, Number, String, Array, Set, Map, RegExp, Object, module: { exports: {} } };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    vm.runInNewContext(src, sandbox);
+    const ext = sandbox.NotesFeedExtractors as {
+      formatDcardApiAuthor: (obj: Record<string, unknown>) => string;
+      extractDcardNextDataPosts: (doc: unknown, fallbackForum: string) => Array<Record<string, unknown>>;
+      extractDcardPosts: (doc: unknown, pageUrl: string) => Array<Record<string, unknown>>;
+    };
+
+    // Expanded author fields: string persona, nickname, displayName, author; generic anonymous tokens stay `匿名`
+    expect(ext.formatDcardApiAuthor({ persona: '軟體工程師' })).toBe('軟體工程師');
+    expect(ext.formatDcardApiAuthor({ nickname: '股市老司機' })).toBe('股市老司機');
+    expect(ext.formatDcardApiAuthor({ displayName: '國立陽明交通大學' })).toBe('國立陽明交通大學');
+    expect(ext.formatDcardApiAuthor({ author: '前端小菜雞' })).toBe('前端小菜雞');
+    expect(ext.formatDcardApiAuthor({ anonymousSchool: true, anonymousDepartment: true, persona: 'anonymous' })).toBe('匿名');
+    expect(ext.formatDcardApiAuthor({ anonymousSchool: true, anonymousDepartment: true, author: '匿名使用者' })).toBe('匿名');
+
+    // Layer 2: __NEXT_DATA__ hydration JSON extraction
+    const nextPayload = {
+      props: {
+        pageProps: {
+          initialState: {
+            posts: {
+              '257001234': {
+                id: 257001234,
+                title: '台積電面試分享',
+                excerpt: '分享一面到二面的過程…',
+                forumAlias: 'tech_job',
+                forumName: '科技業',
+                school: '國立清華大學',
+                department: '電機工程學系',
+                anonymousSchool: false,
+                anonymousDepartment: false,
+                likeCount: 145,
+                commentCount: 29,
+                collectionCount: 64,
+                createdAt: '2026-12-20T05:00:00.000Z',
+              },
+            },
+          },
+        },
+      },
+    };
+    const nextDoc = {
+      getElementById: (id: string) =>
+        id === '__NEXT_DATA__' ? { textContent: JSON.stringify(nextPayload) } : null,
+      querySelectorAll: () => [],
+    };
+    const fromNext = ext.extractDcardNextDataPosts(nextDoc, 'tech_job');
+    expect(fromNext).toHaveLength(1);
+    expect(fromNext[0]).toMatchObject({
+      externalId: 'dcard:257001234',
+      author: '國立清華大學 電機工程學系',
+      title: '台積電面試分享',
+      dcardLikeCount: 145,
+      dcardCommentCount: 29,
+      dcardCollectionCount: 64,
+    });
+
+    // Layer 3 DOM: single-wrapper <div> inside <article> (real Dcard styled-components card!)
+    type FakeEl = {
+      tagName: string;
+      textContent: string;
+      children: FakeEl[];
+      parentElement: FakeEl | null;
+      firstElementChild: FakeEl | null;
+      previousElementSibling: FakeEl | null;
+      nextElementSibling: FakeEl | null;
+      getAttribute: (name: string) => string | null;
+      hasAttribute: (name: string) => boolean;
+      closest: (sel: string) => FakeEl | null;
+      querySelector: (sel: string) => FakeEl | null;
+      querySelectorAll: (sel: string) => FakeEl[];
+    };
+    const makeEl = (tag: string, attrs: Record<string, string> = {}, text = '', children: FakeEl[] = []): FakeEl => {
+      const el: FakeEl = {
+        tagName: tag.toUpperCase(),
+        textContent: text,
+        children,
+        parentElement: null,
+        firstElementChild: children[0] ?? null,
+        previousElementSibling: null,
+        nextElementSibling: null,
+        getAttribute: (name) => attrs[name] ?? null,
+        hasAttribute: (name) => name in attrs,
+        closest(sel: string) {
+          const tags = sel.split(',').map((s) => s.trim().toUpperCase());
+          let cur: FakeEl | null = this;
+          while (cur) {
+            if (tags.includes(cur.tagName)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelector(sel: string) {
+          return this.querySelectorAll(sel)[0] ?? null;
+        },
+        querySelectorAll(sel: string) {
+          const out: FakeEl[] = [];
+          const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+          const matchesPart = (node: FakeEl, part: string): boolean => {
+            if (part === 'a[href*="/p/"]') {
+              return node.tagName === 'A' && (node.getAttribute('href') || '').includes('/p/');
+            }
+            if (part === '[aria-label]') {
+              return node.getAttribute('aria-label') !== null;
+            }
+            if (part.startsWith('[data-')) return false;
+            const cleanTag = part.replace(/\[.*\]/, '').trim().toUpperCase();
+            return cleanTag ? node.tagName === cleanTag : false;
+          };
+          const walk = (node: FakeEl) => {
+            for (const c of node.children) {
+              if (parts.some((p) => matchesPart(c, p))) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        },
+      };
+      for (let i = 0; i < children.length; i++) {
+        children[i].parentElement = el;
+        children[i].previousElementSibling = i > 0 ? children[i - 1] : null;
+        children[i].nextElementSibling = i + 1 < children.length ? children[i + 1] : null;
+      }
+      if (!text && children.length) {
+        el.textContent = children.map((c) => c.textContent).join(' ');
+      }
+      return el;
+    };
+
+    const headerMeta = makeEl('div', {}, '', [
+      makeEl('span', {}, '科技業'),
+      makeEl('span', {}, '國立成功大學'),
+      makeEl('span', {}, '2 小時前'),
+    ]);
+    const headingLink = makeEl('a', { href: '/f/tech_job/p/257009999' }, '#請益 聯發科部門選擇');
+    const heading = makeEl('h2', {}, '#請益 聯發科部門選擇', [headingLink]);
+    const excerpt = makeEl('p', {}, '想請問大家兩個部門的風氣與工時差別。');
+    const footerBar = makeEl('div', {}, '', [
+      makeEl('div', { 'aria-label': '心情 88' }, '88'),
+      makeEl('div', { 'aria-label': '留言 19' }, '19'),
+      makeEl('div', { 'aria-label': '收藏 33' }, '33'),
+    ]);
+    // Wrap everything in a single styled-components inner <div> inside <article> — previously broke author & counts!
+    const singleInnerWrapper = makeEl('div', {}, '', [headerMeta, heading, excerpt, footerBar]);
+    const article = makeEl('article', {}, '', [singleInnerWrapper]);
+
+    const domDoc = {
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => (sel.includes('article') ? [article] : []),
+    };
+    const domItems = ext.extractDcardPosts(domDoc, 'https://www.dcard.tw/f/tech_job');
+    expect(domItems).toHaveLength(1);
+    expect(domItems[0]).toMatchObject({
+      externalId: 'dcard:257009999',
+      author: '國立成功大學',
+      title: '#請益 聯發科部門選擇',
+      dcardLikeCount: 88,
+      dcardCommentCount: 19,
+      dcardCollectionCount: 33,
+    });
+    expect(article.children).toHaveLength(1);
+  });
+
+  it('validates app-managed dcardPostsPerBoard and dcardAutoSyncMinutes in vault chat settings', async () => {
+    const { parseVaultChatSettings } = await import('./chatSettings');
+    const parsed = parseVaultChatSettings({
+      feed: {
+        enabled: true,
+        dcardBoards: ['tech_job', 'stock'],
+        dcardPostsPerBoard: 30,
+        dcardAutoSyncMinutes: 60,
+      },
+    });
+    expect(parsed?.feed).toMatchObject({
+      enabled: true,
+      dcardBoards: ['tech_job', 'stock'],
+      dcardPostsPerBoard: 30,
+      dcardAutoSyncMinutes: 60,
+    });
+
+    // Invalid numbers are stripped safely rather than breaking settings parsing
+    const cleaned = parseVaultChatSettings({
+      feed: {
+        enabled: true,
+        dcardPostsPerBoard: 999,
+        dcardAutoSyncMinutes: 17,
+      },
+    });
+    expect(cleaned?.feed?.dcardPostsPerBoard).toBeUndefined();
+    expect(cleaned?.feed?.dcardAutoSyncMinutes).toBeUndefined();
   });
 });

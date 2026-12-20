@@ -6,8 +6,10 @@
   const ALLOWED_ACTIONS = new Set([
     'PING',
     'CONFIGURE_DCARD',
+    'SYNC_DCARD_CONFIG',
     'SYNC_DCARD_BOARDS',
     'SYNC_DCARD_POST',
+    'SYNC_DCARD_POSTS_BATCH',
   ]);
 
   window.addEventListener('message', (event) => {

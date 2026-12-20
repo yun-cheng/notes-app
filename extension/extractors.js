@@ -522,14 +522,20 @@
   function formatDcardApiAuthor(obj) {
     if (!obj || typeof obj !== 'object') return '匿名';
     const persona = obj.persona && typeof obj.persona === 'object' ? obj.persona : null;
+    const personaStr = typeof obj.persona === 'string' ? cleanDcardIdentityPart(obj.persona) : '';
     const identity = obj.identity && typeof obj.identity === 'object' ? obj.identity : null;
     const school = cleanDcardIdentityPart(obj.school);
     const department = cleanDcardIdentityPart(obj.department);
 
     // 1. Custom nickname (卡稱)
-    const explicitNick = cleanDcardIdentityPart(obj.personaNickname || persona?.nickname || identity?.nickname);
+    const explicitNick = cleanDcardIdentityPart(
+      obj.personaNickname || obj.nickname || obj.displayName || persona?.nickname || identity?.nickname,
+    );
     const uid = cleanDcardIdentityPart(
-      obj.personaUid || persona?.uid || (obj.withNickname && department && /^[a-z0-9_.-]{2,40}$/i.test(department) ? department : ''),
+      obj.personaUid ||
+        persona?.uid ||
+        personaStr ||
+        (obj.withNickname && department && /^[a-z0-9_.-]{2,40}$/i.test(department) ? department : ''),
     );
     if (obj.withNickname === true || explicitNick) {
       const nick = explicitNick || (school && school !== '匿名' ? school : '');
@@ -555,9 +561,17 @@
       return school.slice(0, 120);
     }
 
-    // 4. Department-only if school is hidden but department is explicitly shown
+    // 4. Department-only or string persona / explicit author if school is hidden
     if (obj.anonymousDepartment !== true && department) {
       return department.slice(0, 120);
+    }
+    const GENERIC_PERSONA_RE = /^(?:anonymous|anon|user|none|null|undefined|匿名|匿名使用者)$/i;
+    if (personaStr && !GENERIC_PERSONA_RE.test(personaStr)) {
+      return (/^[a-z0-9_.-]{2,40}$/i.test(personaStr) ? `@${personaStr}` : personaStr).slice(0, 120);
+    }
+    const explicitAuthor = cleanDcardIdentityPart(obj.author);
+    if (explicitAuthor && !GENERIC_PERSONA_RE.test(explicitAuthor)) {
+      return explicitAuthor.slice(0, 120);
     }
 
     return '匿名';
@@ -682,6 +696,70 @@
     return normalized[0] || null;
   }
 
+  /**
+   * Extracts structured Dcard post objects embedded inside Next.js `<script id="__NEXT_DATA__">` hydration JSON.
+   * Gives exact school/job/nickname authors and like/comment/saved counts even when DOM classes change or API returns 403.
+   */
+  function extractDcardNextDataPosts(doc, fallbackForum = '') {
+    const scriptEl = doc?.getElementById?.('__NEXT_DATA__') || doc?.querySelector?.('script#__NEXT_DATA__');
+    if (!scriptEl || !scriptEl.textContent) return [];
+    let parsed;
+    try {
+      parsed = JSON.parse(scriptEl.textContent);
+    } catch {
+      return [];
+    }
+    const scoreNextItem = (it) =>
+      (it.author && it.author !== '匿名' ? 4 : 0) +
+      (it.dcardCollectionCount !== undefined ? 2 : 0) +
+      (it.dcardComments?.length ? 3 : 0) +
+      Math.min(4, Math.floor((it.text || '').length / 80));
+    const foundById = new Map();
+    const stack = [{ node: parsed, depth: 0 }];
+    let visited = 0;
+    const normFallback = fallbackForum ? fallbackForum.toLowerCase() : '';
+    while (stack.length && visited < 2000 && foundById.size < MAX_ITEMS_PER_SCAN * 2) {
+      const { node, depth } = stack.pop();
+      if (!node || typeof node !== 'object' || depth > 14) continue;
+      visited++;
+      if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i--) {
+          if (node[i] && typeof node[i] === 'object') stack.push({ node: node[i], depth: depth + 1 });
+        }
+        continue;
+      }
+      const idStr = node.id !== undefined && node.id !== null ? String(node.id).trim() : '';
+      if (
+        /^\d{6,15}$/.test(idStr) &&
+        !node.isSponsored &&
+        !node.sponsored &&
+        typeof node.title === 'string' &&
+        node.title.trim() &&
+        (typeof node.forumAlias === 'string' ||
+          typeof node.likeCount === 'number' ||
+          typeof node.commentCount === 'number' ||
+          typeof node.anonymousSchool === 'boolean')
+      ) {
+        const nodeForum = typeof node.forumAlias === 'string' ? node.forumAlias.trim().toLowerCase() : '';
+        if (normFallback && normFallback !== 'trending' && nodeForum && nodeForum !== normFallback) {
+          continue;
+        }
+        const item = extractDcardApiPost(node, Array.isArray(node.comments) ? node.comments : null, fallbackForum);
+        if (item) {
+          const prev = foundById.get(idStr);
+          if (!prev || scoreNextItem(item) > scoreNextItem(prev)) {
+            foundById.set(idStr, item);
+          }
+        }
+        continue;
+      }
+      for (const val of Object.values(node)) {
+        if (val && typeof val === 'object') stack.push({ node: val, depth: depth + 1 });
+      }
+    }
+    return [...foundById.values()].slice(0, MAX_ITEMS_PER_SCAN);
+  }
+
   function extractDcardAuthorFromContainer(container, forumName, title, rootContainer) {
     const scope = rootContainer || container;
     const explicit = container.querySelector('[data-key="post-author"], [data-author]');
@@ -690,20 +768,27 @@
       if (val && val !== forumName && val !== title) return val.slice(0, 120);
     }
 
-    // Collect metadata roots FIRST: `<header>` if present, plus any sibling blocks preceding `<h1>`/`<h2>`/`<h3>` (styled-components DOM).
+    // Collect metadata roots FIRST: `<header>` if present, plus preceding sibling blocks at every ancestor level
+    // from heading up to `container` (so both single-wrapper styled-components cards AND headings with an inline
+    // badge sibling still include the outer `.meta` header!).
     const metaRoots = [];
     const header = container.querySelector('header');
     if (header && !isInsideDcardComment(header, scope)) metaRoots.push(header);
     const heading = container.querySelector('h1, h2, h3');
     if (heading && !isInsideDcardComment(heading, scope)) {
+      const levelRoots = [];
       let cur = heading;
-      while (cur && cur.parentElement && cur.parentElement !== container) {
-        cur = cur.parentElement;
-      }
-      if (cur && cur.parentElement === container) {
-        for (let sib = container.firstElementChild; sib && sib !== cur; sib = sib.nextElementSibling) {
-          if (!isInsideDcardComment(sib, scope) && !metaRoots.includes(sib)) metaRoots.push(sib);
+      while (cur && cur !== container && cur.parentElement) {
+        const parent = cur.parentElement;
+        const sibs = [];
+        for (let sib = parent.firstElementChild; sib && sib !== cur; sib = sib.nextElementSibling) {
+          if (!isInsideDcardComment(sib, scope)) sibs.push(sib);
         }
+        if (sibs.length) levelRoots.unshift(...sibs);
+        cur = parent;
+      }
+      for (const sib of levelRoots) {
+        if (!metaRoots.includes(sib)) metaRoots.push(sib);
       }
     }
 
@@ -838,11 +923,15 @@
       }
     }
 
-    // Real Dcard styled-components fallback: bottom action bar often renders [icon + number] triplets in order:
-    // likes (心情), comments (留言), saved (收藏), without semantic text labels.
+    // Real Dcard styled-components fallback: unwrap single-child wrappers before inspecting the bottom action bar,
+    // which renders [icon + number] triplets in order: likes (心情), comments (留言), saved (收藏).
     if (likeCount === undefined && commentCount === undefined && collectionCount === undefined) {
-      const bottomBar = container.querySelector('footer') || container.lastElementChild;
-      if (bottomBar && !isInsideDcardComment(bottomBar, container) && bottomBar.querySelector('svg')) {
+      let unwrapped = container;
+      for (let depth = 0; depth < 6 && unwrapped.children.length === 1 && !unwrapped.querySelector('footer'); depth++) {
+        unwrapped = unwrapped.firstElementChild;
+      }
+      const bottomBar = container.querySelector('footer') || unwrapped.lastElementChild;
+      if (bottomBar && bottomBar !== unwrapped && !isInsideDcardComment(bottomBar, container) && bottomBar.querySelector('svg')) {
         const statNums = [];
         for (const el of bottomBar.querySelectorAll('span, div, button')) {
           if (el.querySelector('span, div, button')) continue;
@@ -976,23 +1065,29 @@
     const pageForum = extractDcardPageForum(baseUrl);
     const pagePost = parseDcardPostHref(baseUrl, baseUrl);
 
+    const nextDataItems = extractDcardNextDataPosts(doc, pageForum);
+    const nextDataById = new Map(nextDataItems.map((it) => [it.externalId, it]));
+
     // 1. Single Dcard article page (/f/<forum>/p/<postId> or /p/<postId>) — always extracts full body,
     //    inline images in DOM order, fresher counts, and B1/B2 comments (content.js deduplicates by signature).
     if (pagePost) {
       const forum = pagePost.forum || pageForum;
       const externalId = `dcard:${pagePost.postId}`;
+      const hydrated = nextDataById.get(externalId);
       const modalRoot = doc.querySelector('[role="dialog"]');
       const commentScope = modalRoot && modalRoot.querySelector('h1, article') ? modalRoot : doc;
       const comments = extractDcardCommentsFromDoc(commentScope);
       const article = findDcardArticleRoot(doc);
       const title = cleanText(
-        article.querySelector('h1')?.textContent || doc.querySelector('h1')?.textContent || '',
+        article.querySelector('h1')?.textContent || doc.querySelector('h1')?.textContent || hydrated?.title || '',
       ).slice(0, 240);
       const forumName = cleanText(
         article.querySelector('[data-key="post-forum"], header a[href^="/f/"], a[href^="/f/"]:not([href*="/p/"])')?.textContent ||
+          hydrated?.dcardForumName ||
           (forum ? DCARD_FORUM_LABELS[forum] || '' : ''),
       ).slice(0, 40);
-      const author = extractDcardAuthorFromContainer(article, forumName, title, article);
+      const domAuthor = extractDcardAuthorFromContainer(article, forumName, title, article);
+      const author = domAuthor !== '匿名' ? domAuthor : hydrated?.author || domAuthor;
       const explicitContent = article.querySelector('[data-key="post-content"]');
       const bodyScope = explicitContent || article;
       const bodySelector = explicitContent ? 'p, div, img' : 'p, img';
@@ -1010,10 +1105,16 @@
         if (!t || t === title || t === author) continue;
         if (!bodyParts.includes(t)) bodyParts.push(t);
       }
-      const text = cleanText(bodyParts.join('\n\n'));
-      const images = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
-      const { likeCount, commentCount, collectionCount } = extractDcardCounts(article);
-      const publishedAt = parseTimeEl(article);
+      const domText = cleanText(bodyParts.join('\n\n'));
+      const text = domText || hydrated?.text || '';
+      const domImages = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
+      const images = domImages.length ? domImages : hydrated?.images || [];
+      const counts = extractDcardCounts(article);
+      const likeCount = counts.likeCount ?? hydrated?.dcardLikeCount;
+      const commentCount = counts.commentCount ?? hydrated?.dcardCommentCount;
+      const collectionCount = counts.collectionCount ?? hydrated?.dcardCollectionCount;
+      const publishedAt = parseTimeEl(article) ?? hydrated?.publishedAt;
+      const mergedComments = comments.length ? comments : hydrated?.dcardComments || [];
       if (title || text || images.length) {
         items.push({
           externalId,
@@ -1027,11 +1128,11 @@
           ...(forum ? { dcardForum: forum } : {}),
           ...(forumName ? { dcardForumName: forumName } : {}),
           ...(likeCount !== undefined ? { dcardLikeCount: likeCount } : {}),
-          ...(commentCount !== undefined || comments.length > 0
-            ? { dcardCommentCount: Math.max(commentCount ?? 0, comments.length) }
+          ...(commentCount !== undefined || mergedComments.length > 0
+            ? { dcardCommentCount: Math.max(commentCount ?? 0, mergedComments.length) }
             : {}),
           ...(collectionCount !== undefined ? { dcardCollectionCount: collectionCount } : {}),
-          ...(comments.length ? { dcardComments: comments } : {}),
+          ...(mergedComments.length ? { dcardComments: mergedComments } : {}),
         });
       }
       return normalizeExtractedItems(items);
@@ -1040,6 +1141,7 @@
     // 2. Dcard forum / trending feed list page (/f, /f/<forum>).
     const cards = doc.querySelectorAll('article, [data-key^="post-"]');
     const seenCards = new Set();
+    let sawDomCard = 0;
     for (const card of cards) {
       if (items.length >= MAX_ITEMS_PER_SCAN) break;
       const key = (card.getAttribute('data-key') || '').toLowerCase();
@@ -1060,18 +1162,22 @@
       const postLink = card.querySelector('a[href*="/p/"]');
       const parsed = postLink ? parseDcardPostHref(postLink.getAttribute('href'), baseUrl) : null;
       if (!parsed) continue;
+      sawDomCard++;
       const forum = parsed.forum || pageForum;
       const externalId = `dcard:${parsed.postId}`;
       if (skipIds && skipIds.has(externalId)) continue;
 
+      const hydrated = nextDataById.get(externalId);
       const title = cleanText(
-        card.querySelector('h2, h3')?.textContent || postLink.textContent || '',
+        card.querySelector('h2, h3')?.textContent || postLink.textContent || hydrated?.title || '',
       ).slice(0, 240);
       const forumName = cleanText(
         card.querySelector('[data-key="post-forum"], a[href^="/f/"]:not([href*="/p/"])')?.textContent ||
+          hydrated?.dcardForumName ||
           (forum ? DCARD_FORUM_LABELS[forum] || '' : ''),
       ).slice(0, 40);
-      const author = extractDcardAuthorFromContainer(card, forumName, title, card);
+      const domAuthor = extractDcardAuthorFromContainer(card, forumName, title, card);
+      const author = domAuthor !== '匿名' ? domAuthor : hydrated?.author || domAuthor;
 
       const excerptParts = [];
       for (const el of card.querySelectorAll('[data-key="post-excerpt"], p, [dir="auto"]')) {
@@ -1084,10 +1190,15 @@
           if (excerptParts.length >= 3) break;
         }
       }
-      const text = cleanText(excerptParts.join('\n\n'));
-      const images = collectImages(card, 'img');
-      const { likeCount, commentCount, collectionCount } = extractDcardCounts(card);
-      const publishedAt = parseTimeEl(card);
+      const domText = cleanText(excerptParts.join('\n\n'));
+      const text = domText || hydrated?.text || '';
+      const domImages = collectImages(card, 'img');
+      const images = domImages.length ? domImages : hydrated?.images || [];
+      const counts = extractDcardCounts(card);
+      const likeCount = counts.likeCount ?? hydrated?.dcardLikeCount;
+      const commentCount = counts.commentCount ?? hydrated?.dcardCommentCount;
+      const collectionCount = counts.collectionCount ?? hydrated?.dcardCollectionCount;
+      const publishedAt = parseTimeEl(card) ?? hydrated?.publishedAt;
 
       if (!title && !text && !images.length) continue;
       items.push({
@@ -1105,6 +1216,13 @@
         ...(commentCount !== undefined ? { dcardCommentCount: commentCount } : {}),
         ...(collectionCount !== undefined ? { dcardCollectionCount: collectionCount } : {}),
       });
+    }
+    if (sawDomCard === 0 && items.length === 0 && nextDataItems.length > 0) {
+      for (const it of nextDataItems) {
+        if (skipIds && skipIds.has(it.externalId)) continue;
+        items.push(it);
+        if (items.length >= MAX_ITEMS_PER_SCAN) break;
+      }
     }
     return normalizeExtractedItems(items);
   }
@@ -1165,6 +1283,7 @@
     extractXPosts,
     extractFacebookPosts,
     extractDcardPosts,
+    extractDcardNextDataPosts,
     extractDcardApiPost,
     extractDcardApiComment,
     formatDcardApiAuthor,

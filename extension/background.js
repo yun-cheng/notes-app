@@ -21,6 +21,7 @@ const TRUSTED_WEB_ORIGINS = new Set([
 
 let statsQueue = Promise.resolve();
 let activeBoardSyncPromise = null;
+let activeBatchSyncPromise = null;
 const inFlightPostSyncs = new Map();
 
 function normalizeBoardList(raw) {
@@ -57,6 +58,7 @@ async function getConfig() {
       sort: dc.sort === 'latest' ? 'latest' : 'popular',
       autoSyncMinutes,
       vaultId: typeof dc.vaultId === 'string' && dc.vaultId.trim() ? dc.vaultId.trim().slice(0, 64) : null,
+      spaceName: typeof dc.spaceName === 'string' && dc.spaceName.trim() ? dc.spaceName.trim().slice(0, 80) : null,
       pushUrl: typeof dc.pushUrl === 'string' && dc.pushUrl.trim() ? dc.pushUrl.trim() : null,
     },
   };
@@ -426,6 +428,13 @@ async function syncDcardBoardsBackground(opts = {}) {
       };
     }
 
+    const latestCfg = await getConfig();
+    if (
+      (opts.vaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== opts.vaultId) ||
+      latestCfg.tokens.dcard !== tokens.dcard
+    ) {
+      return { ok: false, error: 'Dcard extension pairing changed while syncing; please retry.' };
+    }
     const pushRes = await pushPlatformItems('dcard', allItems);
     if (pushRes.error) {
       return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
@@ -516,6 +525,13 @@ async function syncDcardPostBackground(opts = {}) {
       }
     }
 
+    const latestCfg = await getConfig();
+    if (
+      (opts.vaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== opts.vaultId) ||
+      latestCfg.tokens.dcard !== tokens.dcard
+    ) {
+      return { ok: false, error: 'Dcard extension pairing changed while syncing this post; please retry.' };
+    }
     const pushRes = await pushPlatformItems('dcard', [fetched.item]);
     if (pushRes.error) {
       return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
@@ -537,6 +553,137 @@ async function syncDcardPostBackground(opts = {}) {
 
   inFlightPostSyncs.set(target.postId, task);
   return task;
+}
+
+/**
+ * Batch-refreshes up to 15 existing Dcard posts (e.g. upgrading older `匿名` cards or missing saved counts)
+ * while reusing a single Dcard tab and stopping immediately if Cloudflare verification is requested.
+ */
+async function syncDcardPostsBatchBackground(opts = {}) {
+  if (activeBatchSyncPromise) return activeBatchSyncPromise;
+
+  const rawPosts = Array.isArray(opts.posts) ? opts.posts : [];
+  const targets = [];
+  const seenIds = new Set();
+  for (const p of rawPosts) {
+    const parsed = parseDcardPostTarget(p);
+    if (!parsed || seenIds.has(parsed.postId)) continue;
+    seenIds.add(parsed.postId);
+    targets.push(parsed);
+    if (targets.length >= 15) break;
+  }
+  if (!targets.length) {
+    return { ok: true, refreshed: 0, updated: 0, skipped: 0 };
+  }
+
+  activeBatchSyncPromise = (async () => {
+    const { tokens, dcardConfig } = await getConfig();
+    const startToken = (tokens.dcard || '').trim();
+    if (!startToken) {
+      return { ok: false, missingToken: true, error: 'No Dcard Push Bridge token configured in the extension yet.' };
+    }
+    const reqVaultId = typeof opts.vaultId === 'string' ? opts.vaultId.trim() : '';
+    if (dcardConfig.vaultId && dcardConfig.vaultId !== reqVaultId) {
+      return { ok: false, error: 'Extension is paired to a different Dcard space.' };
+    }
+
+    const fetchedItems = [];
+    const pendingTargets = [];
+    const reusableTab = await findReusableDcardTab();
+    if (reusableTab && typeof reusableTab.id === 'number') {
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i];
+        const res = await sendTabMessageWithRetry(
+          reusableTab.id,
+          {
+            type: 'NOTES_DCARD_FETCH_POST',
+            postId: target.postId,
+            forum: target.forum,
+            allowDomFallback: false,
+          },
+          2,
+        );
+        if (res?.needsVerification) {
+          return { ok: false, needsVerification: true, error: res.error };
+        }
+        if (res?.ok && res.item) {
+          fetchedItems.push(res.item);
+        } else if (res?.blocked) {
+          pendingTargets.push(...targets.slice(i));
+          break;
+        } else {
+          pendingTargets.push(target);
+        }
+        if (i < targets.length - 1) await sleep(150);
+      }
+    } else {
+      pendingTargets.push(...targets);
+    }
+
+    let tempTabId = null;
+    try {
+      for (const target of pendingTargets) {
+        let loaded = false;
+        if (tempTabId === null) {
+          const created = await chrome.tabs.create({ url: target.canonicalUrl, active: false });
+          if (typeof created?.id !== 'number') break;
+          tempTabId = created.id;
+          loaded = await waitForTabComplete(tempTabId);
+        } else {
+          const waiter = prepareTabLoadWaiter(tempTabId, { waitForLoading: true });
+          try {
+            await chrome.tabs.update(tempTabId, { url: target.canonicalUrl });
+          } catch {
+            waiter.cancel();
+            tempTabId = null;
+            break;
+          }
+          loaded = await waiter.promise;
+        }
+        if (!loaded) break;
+        const res = await sendTabMessageWithRetry(tempTabId, {
+          type: 'NOTES_DCARD_FETCH_POST',
+          postId: target.postId,
+          forum: target.forum,
+          allowDomFallback: true,
+        });
+        if (res?.needsVerification) {
+          return { ok: false, needsVerification: true, error: res.error };
+        }
+        if (res?.ok && res.item) fetchedItems.push(res.item);
+      }
+    } finally {
+      if (tempTabId !== null) {
+        chrome.tabs.remove(tempTabId).catch(() => undefined);
+      }
+    }
+
+    if (!fetchedItems.length) {
+      return { ok: false, error: 'Could not refetch Dcard posts.' };
+    }
+    const latestCfg = await getConfig();
+    if (
+      (dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== dcardConfig.vaultId) ||
+      (latestCfg.tokens.dcard || '').trim() !== startToken
+    ) {
+      return { ok: false, error: 'Dcard extension pairing changed while refreshing; please retry.' };
+    }
+    const pushRes = await pushPlatformItems('dcard', fetchedItems);
+    if (pushRes.error) {
+      return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
+    }
+    return {
+      ok: true,
+      refreshed: fetchedItems.length,
+      imported: pushRes.imported || 0,
+      updated: pushRes.updated || 0,
+      skipped: pushRes.skipped || 0,
+    };
+  })().finally(() => {
+    activeBatchSyncPromise = null;
+  });
+
+  return activeBatchSyncPromise;
 }
 
 async function syncDcardAlarm(minutes) {
@@ -582,9 +729,10 @@ async function handleWebBridgeMessage(msg, sender) {
     return {
       ok: true,
       installed: true,
-      version: chrome.runtime.getManifest?.().version || '0.2.0',
+      version: chrome.runtime.getManifest?.().version || '0.3.0',
       hasDcardToken: !!(tokens.dcard || '').trim(),
       dcardVaultId: dcardConfig.vaultId,
+      dcardSpaceName: dcardConfig.spaceName,
       dcardBoards: dcardConfig.boards,
       postsPerBoard: dcardConfig.postsPerBoard,
       autoSyncMinutes: dcardConfig.autoSyncMinutes,
@@ -596,6 +744,7 @@ async function handleWebBridgeMessage(msg, sender) {
     const token = typeof payload.token === 'string' ? payload.token.trim() : '';
     const pushUrl = typeof payload.pushUrl === 'string' ? payload.pushUrl.trim() : '';
     const vaultId = typeof payload.vaultId === 'string' ? payload.vaultId.trim().slice(0, 64) : '';
+    const spaceName = typeof payload.spaceName === 'string' ? payload.spaceName.trim().slice(0, 80) : '';
     if (token.length < 16 || token.length > 256) {
       return { ok: false, error: 'Invalid Dcard bridge token.' };
     }
@@ -618,30 +767,102 @@ async function handleWebBridgeMessage(msg, sender) {
     const { tokens, dcardConfig } = await getConfig();
     const nextTokens = { ...tokens, dcard: token };
     const nextBoards = normalizeBoardList(payload.boards);
+    const sameVault = !!vaultId && vaultId === dcardConfig.vaultId;
+    const nextPostsPerBoard =
+      typeof payload.postsPerBoard === 'number' && Number.isFinite(payload.postsPerBoard)
+        ? Math.max(5, Math.min(40, Math.round(payload.postsPerBoard)))
+        : sameVault
+          ? dcardConfig.postsPerBoard
+          : 20;
+    const nextAutoSync =
+      typeof payload.autoSyncMinutes === 'number' && [0, 30, 60, 180].includes(payload.autoSyncMinutes)
+        ? payload.autoSyncMinutes
+        : sameVault
+          ? dcardConfig.autoSyncMinutes
+          : 0;
     const nextDcardConfig = {
       ...dcardConfig,
-      boards: nextBoards.length ? nextBoards : dcardConfig.boards,
+      boards: nextBoards.length ? nextBoards : sameVault ? dcardConfig.boards : [...DEFAULT_DCARD_BOARDS],
+      postsPerBoard: nextPostsPerBoard,
+      autoSyncMinutes: nextAutoSync,
       vaultId: vaultId || null,
+      spaceName: spaceName || (sameVault ? dcardConfig.spaceName : null),
       pushUrl: parsedPush.href,
     };
     await chrome.storage.local.set({
       tokens: nextTokens,
       dcardConfig: nextDcardConfig,
     });
+    await syncDcardAlarm(nextDcardConfig.autoSyncMinutes);
     return {
       ok: true,
       configured: true,
       dcardVaultId: nextDcardConfig.vaultId,
+      dcardSpaceName: nextDcardConfig.spaceName,
       dcardBoards: nextDcardConfig.boards,
+      postsPerBoard: nextDcardConfig.postsPerBoard,
+      autoSyncMinutes: nextDcardConfig.autoSyncMinutes,
+    };
+  }
+
+  if (action === 'SYNC_DCARD_CONFIG') {
+    const { tokens, dcardConfig } = await getConfig();
+    if (!(tokens.dcard || '').trim()) {
+      return { ok: false, missingToken: true, error: 'Dcard extension is not paired yet.' };
+    }
+    const vaultId = typeof payload.vaultId === 'string' ? payload.vaultId.trim().slice(0, 64) : '';
+    if (dcardConfig.vaultId && dcardConfig.vaultId !== vaultId) {
+      return { ok: false, error: 'Extension is paired to a different Dcard space.' };
+    }
+    const nextBoards = normalizeBoardList(payload.boards);
+    const nextPostsPerBoard =
+      typeof payload.postsPerBoard === 'number' && Number.isFinite(payload.postsPerBoard)
+        ? Math.max(5, Math.min(40, Math.round(payload.postsPerBoard)))
+        : dcardConfig.postsPerBoard;
+    const nextAutoSync =
+      typeof payload.autoSyncMinutes === 'number' && [0, 30, 60, 180].includes(payload.autoSyncMinutes)
+        ? payload.autoSyncMinutes
+        : dcardConfig.autoSyncMinutes;
+    const spaceName = typeof payload.spaceName === 'string' && payload.spaceName.trim() ? payload.spaceName.trim().slice(0, 80) : dcardConfig.spaceName;
+    const nextDcardConfig = {
+      ...dcardConfig,
+      boards: nextBoards.length ? nextBoards : dcardConfig.boards,
+      postsPerBoard: nextPostsPerBoard,
+      autoSyncMinutes: nextAutoSync,
+      spaceName: spaceName || null,
+    };
+    await chrome.storage.local.set({ dcardConfig: nextDcardConfig });
+    await syncDcardAlarm(nextDcardConfig.autoSyncMinutes);
+    return {
+      ok: true,
+      dcardVaultId: nextDcardConfig.vaultId,
+      dcardSpaceName: nextDcardConfig.spaceName,
+      dcardBoards: nextDcardConfig.boards,
+      postsPerBoard: nextDcardConfig.postsPerBoard,
+      autoSyncMinutes: nextDcardConfig.autoSyncMinutes,
     };
   }
 
   if (action === 'SYNC_DCARD_BOARDS') {
-    return syncDcardBoardsBackground(payload);
+    const { dcardConfig } = await getConfig();
+    const reqVaultId = typeof payload.vaultId === 'string' ? payload.vaultId.trim() : '';
+    if (dcardConfig.vaultId && dcardConfig.vaultId !== reqVaultId) {
+      return { ok: false, error: 'Extension is paired to a different Dcard space.' };
+    }
+    return syncDcardBoardsBackground({ ...payload, vaultId: reqVaultId });
   }
 
   if (action === 'SYNC_DCARD_POST') {
-    return syncDcardPostBackground(payload);
+    const { dcardConfig } = await getConfig();
+    const reqVaultId = typeof payload.vaultId === 'string' ? payload.vaultId.trim() : '';
+    if (dcardConfig.vaultId && dcardConfig.vaultId !== reqVaultId) {
+      return { ok: false, error: 'Extension is paired to a different Dcard space.' };
+    }
+    return syncDcardPostBackground({ ...payload, vaultId: reqVaultId });
+  }
+
+  if (action === 'SYNC_DCARD_POSTS_BATCH') {
+    return syncDcardPostsBatchBackground(payload);
   }
 
   return { ok: false, error: 'Unsupported bridge action.' };

@@ -10,14 +10,30 @@
     <header class="head">
       <div class="head__title">
         <strong>Notes Feed Bridge</strong>
-        <span id="platformBadge" class="badge">No social tab</span>
+        <span id="platformBadge" class="badge">Ready</span>
       </div>
-      <button id="toggleSettings" type="button" class="btn btn--quiet">Settings</button>
+      <button id="toggleSettings" type="button" class="btn btn--quiet">Manual setup</button>
     </header>
 
     <div id="syncPanel" class="stack">
-      <section class="card">
-        <p id="tabStatus" class="muted">Open Instagram, Threads, X, Facebook, or Dcard to sync visible posts into your Notes Space.</p>
+      <section id="dcardBgCard" class="card">
+        <div class="card__head">
+          <strong id="dcardSpaceTitle">Dcard sync</strong>
+          <span id="dcardBgBadge" class="badge">Not connected</span>
+        </div>
+        <p id="dcardBgSummary" class="muted">
+          Connect from your Dcard Space in Notes — boards, schedule, and tokens sync automatically.
+        </p>
+        <div id="dcardBoardChips" class="chips" hidden></div>
+        <div class="actions">
+          <button id="syncDcardBgBtn" type="button" class="btn btn--primary" hidden>Sync Dcard now</button>
+          <button id="openNotesBtn" type="button" class="btn">Manage in Notes ↗</button>
+        </div>
+        <p id="dcardBgMsg" class="status" hidden></p>
+      </section>
+
+      <section id="tabSyncCard" class="card">
+        <p id="tabStatus" class="muted">Open Instagram, Threads, X, Facebook, or Dcard to sync visible posts from this tab.</p>
         <div class="actions">
           <button id="syncBtn" type="button" class="btn btn--primary" disabled>Sync visible posts</button>
         </div>
@@ -27,50 +43,17 @@
         </label>
         <p id="resultMsg" class="status" hidden></p>
       </section>
-
-      <section id="dcardBgCard" class="card">
-        <div class="card__head">
-          <strong>Dcard background sync</strong>
-          <span id="dcardBgBadge" class="badge">Not linked</span>
-        </div>
-        <p class="hint">Fetches your followed Dcard boards in the background — no need to manually open and scroll tabs.</p>
-        <label class="field">
-          <span>Boards (aliases, comma-separated)</span>
-          <input id="dcardBoardsInput" type="text" placeholder="trending, tech_job, stock" />
-        </label>
-        <div class="row-2">
-          <label class="field">
-            <span>Posts / board</span>
-            <select id="dcardLimitSelect">
-              <option value="10">10 posts</option>
-              <option value="20" selected>20 posts</option>
-              <option value="30">30 posts</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>Auto-sync</span>
-            <select id="dcardAutoSelect">
-              <option value="0">Off</option>
-              <option value="30">Every 30m</option>
-              <option value="60">Every 1h</option>
-              <option value="180">Every 3h</option>
-            </select>
-          </label>
-        </div>
-        <div class="actions">
-          <button id="syncDcardBgBtn" type="button" class="btn btn--primary" disabled>Sync Dcard boards now</button>
-        </div>
-        <p id="dcardBgMsg" class="status" hidden></p>
-      </section>
     </div>
 
     <section id="settingsPanel" class="card" hidden>
       <form id="settingsForm" class="form">
+        <p class="hint">
+          Dcard connects automatically from your Notes Space (no copy-paste needed). Use these fields only for Instagram, Threads, X, Facebook, or manual self-hosted setup:
+        </p>
         <label class="field">
           <span>Notes Push URL</span>
           <input id="pushUrl" type="url" placeholder="https://notes-app.yuncheng-dev.workers.dev/api/feeds/push" required />
         </label>
-        <p class="hint">Create a Push bridge token in <strong>Space → Settings → Feed sources</strong> (or click <strong>Connect Extension</strong> in Notes):</p>
         <label class="field">
           <span>Instagram token</span>
           <input id="tok-instagram" type="password" autocomplete="off" placeholder="Paste Instagram Space token" />
@@ -88,8 +71,8 @@
           <input id="tok-facebook" type="password" autocomplete="off" placeholder="Paste Facebook Space token" />
         </label>
         <label class="field">
-          <span>Dcard token</span>
-          <input id="tok-dcard" type="password" autocomplete="off" placeholder="Paste Dcard Space token" />
+          <span>Dcard token (auto-filled by Notes)</span>
+          <input id="tok-dcard" type="password" autocomplete="off" placeholder="Auto-filled when paired from Notes" />
         </label>
         <div class="actions">
           <button type="submit" class="btn btn--primary">Save settings</button>

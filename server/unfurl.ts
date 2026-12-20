@@ -12,8 +12,81 @@ const TIMEOUT_MS = 5000;
 const CACHE_SECONDS = 86_400;
 const MAX_TEXT = 300;
 
-/** IPv4 ranges that aren't the public internet: this machine, private networks, link-local, and so on. */
-const PRIVATE_V4 = [/^0\./, /^10\./, /^127\./, /^169\.254\./, /^172\.(1[6-9]|2\d|3[01])\./, /^192\.168\./, /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^22[4-9]\./, /^2[3-5]\d\./];
+/** IPv4 ranges that aren't the public internet: this machine, private networks, link-local, documentation, benchmarking, multicast, and reserved. */
+const PRIVATE_V4 = [
+  /^0\./,
+  /^10\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+  /^127\./,
+  /^169\.254\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^192\.0\.0\./,
+  /^192\.0\.2\./,
+  /^192\.88\.99\./,
+  /^192\.168\./,
+  /^198\.1[89]\./,
+  /^198\.51\.100\./,
+  /^203\.0\.113\./,
+  /^22[4-9]\./,
+  /^2[3-5]\d\./,
+];
+
+/**
+ * Strictly parses an IPv6 literal and allows only publicly routable Global Unicast (`2000::/3`),
+ * excluding IANA special-purpose/non-routable allocations inside `2000::/3`.
+ */
+function isPublicIpv6(raw: string): boolean {
+  if (!raw || raw.includes('%')) return false;
+  const halves = raw.split('::');
+  if (halves.length > 2) return false;
+  const parsePart = (part: string, allowV4Tail: boolean): number[] | null => {
+    if (!part) return [];
+    const segs = part.split(':');
+    const out: number[] = [];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (allowV4Tail && i === segs.length - 1 && seg.includes('.')) {
+        const octets = seg.split('.');
+        if (octets.length !== 4) return null;
+        const nums: number[] = [];
+        for (const o of octets) {
+          if (!/^\d{1,3}$/.test(o)) return null;
+          const n = Number(o);
+          if (n < 0 || n > 255) return null;
+          nums.push(n);
+        }
+        out.push((nums[0] << 8) | nums[1], (nums[2] << 8) | nums[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
+        out.push(parseInt(seg, 16));
+      }
+    }
+    return out;
+  };
+  const left = parsePart(halves[0], halves.length === 1);
+  const right = halves.length === 2 ? parsePart(halves[1], true) : [];
+  if (!left || !right) return false;
+  let h: number[];
+  if (halves.length === 1) {
+    if (left.length !== 8) return false;
+    h = left;
+  } else {
+    const missing = 8 - (left.length + right.length);
+    if (missing < 1) return false;
+    h = [...left, ...new Array<number>(missing).fill(0), ...right];
+  }
+  // Must be within Global Unicast 2000::/3 (blocks ::, ::1, ::ffff:*, 64:ff9b::, 100::, fc00::/7, fe80::/10, fec0::/10, ff00::/8, etc.)
+  if ((h[0] & 0xe000) !== 0x2000) return false;
+  // Exclude IANA non-routable / special-purpose ranges inside 2000::/3
+  if (h[0] === 0x2001 && h[1] === 0x0000) return false; // 2001::/32 Teredo
+  if (h[0] === 0x2001 && h[1] === 0x0002 && h[2] === 0x0000) return false; // 2001:2::/48 Benchmarking
+  if (h[0] === 0x2001 && (h[1] & 0xfff0) === 0x0010) return false; // 2001:10::/28 ORCHID
+  if (h[0] === 0x2001 && (h[1] & 0xfff0) === 0x0020) return false; // 2001:20::/28 ORCHIDv2
+  if (h[0] === 0x2001 && h[1] === 0x0db8) return false; // 2001:db8::/32 Documentation
+  if (h[0] === 0x2002) return false; // 2002::/16 6to4
+  if (h[0] === 0x3fff && (h[1] & 0xf000) === 0x0000) return false; // 3fff::/20 Documentation (RFC 9637)
+  return true;
+}
 
 /**
  * Only plain web addresses on the public internet are fetched, never this machine or a private network, so a
@@ -32,21 +105,23 @@ export function isPublicWebUrl(raw: string): boolean {
   if (url.port && url.port !== '80' && url.port !== '443') return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host.includes('.') && !host.includes(':')) return false;
-  if (host === 'localhost' || /\.(localhost|local|internal|lan|home|arpa)$/.test(host)) return false;
+  if (host === 'localhost' || host === 'metadata.goog' || /\.(localhost|local|localdomain|internal|intranet|corp|lan|home|private|arpa)$/.test(host)) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
-  if (host.includes(':')) return !/^(::|::1|fc|fd|fe[89ab]|ff|::ffff:|64:ff9b:|100:|2001:db8:|2001:0?0?0?0?:|2002:)/.test(host);
+  if (host.includes(':')) return isPublicIpv6(host);
   return true;
 }
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
-const fromCode = (m: string, cp: number) => (Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m);
+const fromCode = (m: string, cp: number) =>
+  Number.isInteger(cp) && cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : m;
 
 function decode(text: string): string {
-  return text
-    .replace(/&#x([0-9a-f]+);/gi, (m, h: string) => fromCode(m, parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (m, d: string) => fromCode(m, Number(d)))
-    .replace(/&([a-z]+);/gi, (m, name: string) => ENTITIES[name.toLowerCase()] ?? m);
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (m, hex?: string, dec?: string, name?: string) => {
+    if (hex) return fromCode(m, parseInt(hex, 16));
+    if (dec) return fromCode(m, Number(dec));
+    return name ? (ENTITIES[name.toLowerCase()] ?? m) : m;
+  });
 }
 
 const tidy = (text: string | undefined) => {
@@ -58,14 +133,14 @@ const tidy = (text: string | undefined) => {
 /** Reads a page's title, description, image and site name from its Open Graph tags, falling back to `<title>`. */
 export function parsePreview(html: string, pageUrl: string): LinkPreview {
   const meta = new Map<string, string>();
-  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const tag of html.matchAll(/<meta\b[^<>]*>/gi)) {
     const attrs = new Map<string, string>();
-    for (const a of tag[0].matchAll(/([a-z:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/gi)) attrs.set(a[1].toLowerCase(), a[3] ?? a[4] ?? a[5] ?? '');
+    for (const a of tag[0].matchAll(/([a-z:-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s<>]+))/gi)) attrs.set(a[1].toLowerCase(), a[3] ?? a[4] ?? a[5] ?? '');
     const key = (attrs.get('property') ?? attrs.get('name'))?.toLowerCase();
     const content = attrs.get('content');
     if (key && content !== undefined && !meta.has(key)) meta.set(key, content);
   }
-  const title = meta.get('og:title') ?? meta.get('twitter:title') ?? html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1];
+  const title = meta.get('og:title') ?? meta.get('twitter:title') ?? html.match(/<title\b[^<>]*>([^<]*)<\/title\s*>/i)?.[1];
   const description = meta.get('og:description') ?? meta.get('twitter:description') ?? meta.get('description');
   let image = meta.get('og:image') ?? meta.get('og:image:url') ?? meta.get('twitter:image');
   try {
@@ -83,23 +158,27 @@ export function parsePreview(html: string, pageUrl: string): LinkPreview {
 }
 
 /** A response body up to `limit` bytes, and whether there was more. */
-async function readUpTo(res: Response, limit: number): Promise<{ bytes: Uint8Array<ArrayBuffer>; more: boolean }> {
+async function readUpTo(res: Response, limit: number, discardOnExceed = false): Promise<{ bytes: Uint8Array<ArrayBuffer>; more: boolean }> {
   if (!res.body) return { bytes: new Uint8Array(), more: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
   let more = false;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-    if (size > limit) {
-      more = true;
-      break;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+      if (size > limit) {
+        more = true;
+        break;
+      }
     }
+  } finally {
+    await reader.cancel().catch(() => undefined);
   }
-  await reader.cancel().catch(() => undefined);
+  if (more && discardOnExceed) return { bytes: new Uint8Array(), more: true };
   const capped = Math.min(size, limit);
   const bytes = new Uint8Array(capped);
   let at = 0;
@@ -117,13 +196,14 @@ async function readUpTo(res: Response, limit: number): Promise<{ bytes: Uint8Arr
  * follow them anywhere. Null for an address that isn't public, or a response that failed or isn't of `type`.
  */
 async function fetchPublic(url: string, fetcher: WebFetch, accept: string, type: RegExp, timeout: number): Promise<{ res: Response; url: string } | null> {
+  const signal = AbortSignal.timeout(timeout);
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isPublicWebUrl(current)) return null;
     const res = await fetcher(current, {
       redirect: 'manual',
       headers: { accept, 'user-agent': 'Mozilla/5.0 (compatible; notes-app link preview)' },
-      signal: AbortSignal.timeout(timeout),
+      signal,
     });
     const next = res.headers.get('location');
     if (res.status >= 300 && res.status < 400 && next) {
@@ -165,86 +245,212 @@ export interface ClippedArticle extends LinkPreview {
 
 function resolveHref(raw: string, baseUrl: string): string | null {
   try {
-    const resolved = new URL(decode(raw.trim()), baseUrl).href;
-    return /^https?:\/\//i.test(resolved) ? resolved : null;
+    const resolved = new URL(decode(raw.trim()), baseUrl);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null;
+    if (resolved.username || resolved.password) return null;
+    return resolved.href;
   } catch {
     return null;
   }
 }
 
-const STRIP_SELF_CLOSING_IN_ARTICLE = /<(?:script|style|noscript|svg|template|nav|footer|aside|form|button|iframe)\b[^>]*\/>/gi;
-const STRIP_PAIRED_IN_ARTICLE = /<(script|style|noscript|svg|template|nav|footer|aside|form|button|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
-const STRIP_SELF_CLOSING_FULL = /<(?:script|style|noscript|svg|template|nav|footer|aside|header|form|button|iframe)\b[^>]*\/>/gi;
-const STRIP_PAIRED_FULL = /<(script|style|noscript|svg|template|nav|footer|aside|header|form|button|iframe)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi;
+const BOILERPLATE_IN_ARTICLE = ['script', 'style', 'noscript', 'svg', 'template', 'nav', 'footer', 'aside', 'form', 'button', 'iframe'] as const;
+const BOILERPLATE_FULL = [...BOILERPLATE_IN_ARTICLE, 'header'] as const;
+
+const stripTags = (s: string) => s.replace(/<[^<>]+>/g, '');
+
+/** Removes HTML comments in strict O(N) time without regex backtracking. */
+function stripHtmlComments(src: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < src.length) {
+    const start = src.indexOf('<!--', pos);
+    if (start === -1) {
+      out += src.slice(pos);
+      break;
+    }
+    out += src.slice(pos, start);
+    const end = src.indexOf('-->', start + 4);
+    if (end === -1) break;
+    pos = end + 3;
+  }
+  return out;
+}
+
+/** Finds the closing `</tag ...>` starting at or after `from` in a lowercased HTML string. */
+function findCloseTag(lower: string, tag: string, from: number): { start: number; end: number } | null {
+  const needle = `</${tag}`;
+  let idx = from;
+  while (true) {
+    const start = lower.indexOf(needle, idx);
+    if (start === -1) return null;
+    let end = start + needle.length;
+    while (end < lower.length && (lower[end] === ' ' || lower[end] === '\t' || lower[end] === '\n' || lower[end] === '\r')) end++;
+    if (lower[end] === '>') return { start, end: end + 1 };
+    idx = start + needle.length;
+  }
+}
+
+/** Strictly 1-to-1 ASCII lowercasing so UTF-16 indices never shift on Unicode case expansions (e.g. Turkish `İ`). */
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+
+/**
+ * Replaces paired HTML elements in strict O(N) time (even on adversarial unclosed tags):
+ * - Open tags use `[^<>]*>` so no backtracking occurs across `<`.
+ * - If a closing tag is absent anywhere in the remainder, `noClose` prevents O(N^2) rescanning.
+ */
+function replacePairedTags(
+  src: string,
+  tags: readonly string[],
+  replacer: (tag: string, openTag: string, inner: string) => string,
+  options: { consumeUnclosed?: boolean; replaceSelfClosing?: string } = {},
+): string {
+  const lower = asciiLower(src);
+  const openRe = new RegExp(`<(${tags.join('|')})(?=[\\s/>])[^<>]*>`, 'gi');
+  const noClose = new Set<string>();
+  let out = '';
+  let pos = 0;
+  let match: RegExpExecArray | null;
+  while ((match = openRe.exec(src)) !== null) {
+    const openStart = match.index;
+    const openTag = match[0];
+    const openEnd = openStart + openTag.length;
+    const tag = match[1].toLowerCase();
+    out += src.slice(pos, openStart);
+    if (openTag.endsWith('/>')) {
+      out += options.replaceSelfClosing !== undefined ? options.replaceSelfClosing : openTag;
+      pos = openEnd;
+      continue;
+    }
+    if (noClose.has(tag)) {
+      if (options.consumeUnclosed) {
+        out += replacer(tag, openTag, src.slice(openEnd));
+        pos = src.length;
+        break;
+      }
+      out += openTag;
+      pos = openEnd;
+      continue;
+    }
+    const close = findCloseTag(lower, tag, openEnd);
+    if (!close) {
+      noClose.add(tag);
+      if (options.consumeUnclosed) {
+        out += replacer(tag, openTag, src.slice(openEnd));
+        pos = src.length;
+        break;
+      }
+      out += openTag;
+      pos = openEnd;
+      continue;
+    }
+    out += replacer(tag, openTag, src.slice(openEnd, close.start));
+    pos = close.end;
+    openRe.lastIndex = close.end;
+  }
+  if (pos < src.length) out += src.slice(pos);
+  return out;
+}
+
+/** Extracts the inner HTML of the first matched `<tag>...</tag>` in O(N) time. */
+function extractTagBody(html: string, tag: string): string | null {
+  const openRe = new RegExp(`<${tag}(?=[\\s/>])[^<>]*>`, 'i');
+  const m = openRe.exec(html);
+  if (!m || m[0].endsWith('/>')) return null;
+  const start = m.index + m[0].length;
+  const close = findCloseTag(asciiLower(html), tag.toLowerCase(), start);
+  return close ? html.slice(start, close.start) : null;
+}
+
+function extractHrefAttr(openTag: string): string | null {
+  const m = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+))/i.exec(openTag);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? '') : null;
+}
 
 /** Extracts readable Markdown from an HTML document, preferring `<article>` / `<main>` and stripping boilerplate. */
 export function htmlToReadableMarkdown(html: string, pageUrl: string): string {
-  const articleMatch = /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(html);
-  const articleBody = articleMatch?.[1] && articleMatch[1].length > 200 ? articleMatch[1] : null;
-  const mainMatch = articleBody ? null : /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(html);
-  const mainBody = mainMatch?.[1] && mainMatch[1].length > 200 ? mainMatch[1] : null;
-  const bodyMatch = articleBody || mainBody ? null : /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
-  let src = articleBody ?? mainBody ?? bodyMatch?.[1] ?? html;
+  const rawArticle = extractTagBody(html, 'article');
+  const articleBody = rawArticle && rawArticle.length > 200 ? rawArticle : null;
+  const rawMain = articleBody ? null : extractTagBody(html, 'main');
+  const mainBody = rawMain && rawMain.length > 200 ? rawMain : null;
+  const rawBody = articleBody || mainBody ? null : extractTagBody(html, 'body');
+  // Strip NUL bytes up front so untrusted HTML can never forge internal placeholder sentinels.
+  let src = (articleBody ?? mainBody ?? rawBody ?? html).replace(/\u0000/g, '');
 
-  // Strip non-content boilerplate (self-closing tags first so `<svg ... />` cannot eat the rest of the doc).
-  // Keep <header> inside <article> so article titles/bylines survive.
-  src = src
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(articleBody ? STRIP_SELF_CLOSING_IN_ARTICLE : STRIP_SELF_CLOSING_FULL, ' ')
-    .replace(articleBody ? STRIP_PAIRED_IN_ARTICLE : STRIP_PAIRED_FULL, '\n');
+  // Strip non-content boilerplate in strict O(N) time. Keep <header> inside <article> so titles/bylines survive.
+  src = stripHtmlComments(src);
+  src = replacePairedTags(src, articleBody ? BOILERPLATE_IN_ARTICLE : BOILERPLATE_FULL, () => '\n', {
+    consumeUnclosed: true,
+    replaceSelfClosing: ' ',
+  });
 
   // Stash <pre> code blocks behind placeholders so subsequent tag-stripping and whitespace collapsing preserve code verbatim.
   const codeBlocks: string[] = [];
-  src = src.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi, (_, inner: string) => {
-    const code = decode(inner.replace(/<[^>]+>/g, '')).replace(/^\n+|\n+$/g, '');
+  src = replacePairedTags(src, ['pre'], (_tag, _open, inner) => {
+    const code = decode(stripTags(inner)).replace(/^\n+|\n+$/g, '');
     if (!code) return '\n';
-    const fence = code.includes('```') ? '~~~' : '```';
+    let fence: string;
+    if (!code.includes('```')) {
+      fence = '```';
+    } else if (!code.includes('~~~')) {
+      fence = '~~~';
+    } else {
+      let maxRun = 2;
+      for (const m of code.matchAll(/`+/g)) {
+        if (m[0].length > maxRun) maxRun = m[0].length;
+      }
+      fence = '`'.repeat(maxRun + 1);
+    }
     const token = `\u0000CODEBLOCK_${codeBlocks.length}\u0000`;
     codeBlocks.push(`${fence}\n${code}\n${fence}`);
     return `\n\n${token}\n\n`;
   });
 
-  // Inline links & formatting (bounded inner match prevents ReDoS or spanning across unclosed <a> tags;
-  // single-pass entity decode happens once at the end to avoid double-decoding).
-  src = src
-    .replace(/<a\b[^>]*href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([^<]{0,500}(?:<(?!\/a\b)[^>]*>[^<]{0,500})*)<\/a\s*>/gi, (_, a, b, c, inner: string) => {
-      const href = resolveHref(a ?? b ?? c ?? '', pageUrl);
-      const label = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/[\[\]]/g, '');
-      if (!label) return '';
-      if (!href) return label;
-      const safeUrl = href.replace(/\(/g, '%28').replace(/\)/g, '%29');
-      return `[${label}](${safeUrl})`;
-    })
-    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_, __, inner: string) => {
-      const t = inner.replace(/<[^>]+>/g, '').trim();
-      return t ? `**${t}**` : '';
-    })
-    .replace(/<(em|i)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi, (_, __, inner: string) => {
-      const t = inner.replace(/<[^>]+>/g, '').trim();
-      return t ? `*${t}*` : '';
-    })
-    .replace(/<code\b[^>]*>([\s\S]*?)<\/code\s*>/gi, (_, inner: string) => {
-      const t = inner.replace(/<[^>]+>/g, '').trim();
-      return t ? `\`${t}\`` : '';
-    });
+  // Stash resolved Markdown links behind placeholders so the final entity decode never double-decodes URLs or labels.
+  const links: string[] = [];
+  src = replacePairedTags(src, ['a'], (_tag, open, inner) => {
+    const rawHref = extractHrefAttr(open);
+    if (rawHref === null) return inner;
+    const href = resolveHref(rawHref, pageUrl);
+    const label = decode(stripTags(inner)).replace(/\s+/g, ' ').trim().replace(/[\[\]]/g, '');
+    if (!label) return '';
+    if (!href) return label;
+    const safeUrl = href.replace(/\(/g, '%28').replace(/\)/g, '%29');
+    const token = `\u0000LINK_${links.length}\u0000`;
+    links.push(`[${label}](${safeUrl})`);
+    return token;
+  });
+
+  src = replacePairedTags(src, ['strong', 'b'], (_tag, _open, inner) => {
+    const t = stripTags(inner).trim();
+    return t ? `**${t}**` : '';
+  });
+  src = replacePairedTags(src, ['em', 'i'], (_tag, _open, inner) => {
+    const t = stripTags(inner).trim();
+    return t ? `*${t}*` : '';
+  });
+  src = replacePairedTags(src, ['code'], (_tag, _open, inner) => {
+    const t = stripTags(inner).trim();
+    return t ? `\`${t}\`` : '';
+  });
 
   // Block structure: headings, blockquotes, list items, paragraphs, line breaks.
+  src = replacePairedTags(src, ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'], (tag, _open, inner) => {
+    const text = stripTags(inner).replace(/\s+/g, ' ').trim();
+    return text ? `\n\n${'#'.repeat(Number(tag[1]))} ${text}\n\n` : '\n';
+  });
+  src = replacePairedTags(src, ['blockquote'], (_tag, _open, inner) => {
+    const text = stripTags(inner).replace(/\s+/g, ' ').trim();
+    return text ? `\n\n> ${text}\n\n` : '\n';
+  });
+  src = replacePairedTags(src, ['li'], (_tag, _open, inner) => {
+    const text = stripTags(inner).replace(/\s+/g, ' ').trim();
+    return text ? `\n- ${text}` : '';
+  });
   src = src
-    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi, (_, lvl: string, inner: string) => {
-      const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-      return text ? `\n\n${'#'.repeat(Number(lvl))} ${text}\n\n` : '\n';
-    })
-    .replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote\s*>/gi, (_, inner: string) => {
-      const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-      return text ? `\n\n> ${text}\n\n` : '\n';
-    })
-    .replace(/<li\b[^>]*>([\s\S]*?)<\/li\s*>/gi, (_, inner: string) => {
-      const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-      return text ? `\n- ${text}` : '';
-    })
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|section|tr|h[1-6]|ul|ol|figure|figcaption)\s*>/gi, '\n\n')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<[^<>]+>/g, ' ');
 
   let cleaned = decode(src)
     .replace(/\r\n|\r/g, '\n')
@@ -254,7 +460,10 @@ export function htmlToReadableMarkdown(html: string, pageUrl: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  // Restore stashed <pre> blocks verbatim after whitespace normalization (preserving blank lines inside code).
+  // Restore stashed links and <pre> blocks verbatim after entity decoding and whitespace normalization.
+  if (links.length > 0) {
+    cleaned = cleaned.replace(/\u0000LINK_(\d+)\u0000/g, (_, idx: string) => links[Number(idx)] ?? '');
+  }
   if (codeBlocks.length > 0) {
     cleaned = cleaned
       .replace(/\n*\u0000CODEBLOCK_(\d+)\u0000\n*/g, (_, idx: string) => `\n\n${codeBlocks[Number(idx)] ?? ''}\n\n`)
@@ -345,7 +554,12 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     try {
       const image = await fetchPublic(url, fetcher, 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8', RASTER, IMAGE_TIMEOUT_MS);
       if (!image) return c.json({ error: 'There’s no picture this app can keep at that address.' }, 422);
-      const { bytes, more } = await readUpTo(image.res, MAX_IMAGE_BYTES);
+      const declaredLen = Number(image.res.headers.get('content-length'));
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_IMAGE_BYTES) {
+        await image.res.body?.cancel().catch(() => undefined);
+        return c.json({ error: 'That picture is larger than 10 MB.' }, 413);
+      }
+      const { bytes, more } = await readUpTo(image.res, MAX_IMAGE_BYTES, true);
       if (more) return c.json({ error: 'That picture is larger than 10 MB.' }, 413);
       return new Response(bytes, {
         headers: {

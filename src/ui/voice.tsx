@@ -133,14 +133,64 @@ const setJob = (id: string, job: Job | null) => {
 };
 const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.delete(l));
 
+const SPEED_KEY = 'voice-speed';
+const VALID_SPEEDS = [1, 1.5, 2] as const;
+let voiceSpeed: number = (() => {
+  try {
+    const raw = Number(localStorage.getItem(SPEED_KEY));
+    return VALID_SPEEDS.includes(raw as (typeof VALID_SPEEDS)[number]) ? raw : 1;
+  } catch {
+    return 1;
+  }
+})();
+const speedListeners = new Set<() => void>();
+function setVoiceSpeed(next: number) {
+  voiceSpeed = next;
+  try {
+    localStorage.setItem(SPEED_KEY, String(next));
+  } catch {
+    // Kept for this visit only.
+  }
+  speedListeners.forEach((l) => l());
+}
+const useVoiceSpeed = () =>
+  useSyncExternalStore(
+    (l) => (speedListeners.add(l), () => void speedListeners.delete(l)),
+    () => voiceSpeed,
+  );
+
+/** Bounded map so orphaned recorded audio buffers never accumulate unbounded RAM. */
+class BoundedVoiceMap extends Map<string, Float32Array | null> {
+  private readonly max = 5;
+  override set(key: string, value: Float32Array | null): this {
+    this.delete(key);
+    super.set(key, value);
+    while (this.size > this.max) {
+      const oldest = this.keys().next().value;
+      if (oldest === undefined) break;
+      this.delete(oldest);
+    }
+    return this;
+  }
+}
+
 /**
  * Voice messages recorded on this device this visit, transcribed as soon as a view of them that can change them
  * shows, each with its sound as decoded when it was added (null if it couldn't be), so it isn't decoded again.
  */
-export const recordedHere = new Map<string, Float32Array | null>();
+export const recordedHere: Map<string, Float32Array | null> = new BoundedVoiceMap();
 
-/** Clears in-memory recorded audio buffers and transient transcription results when private spaces lock. */
+/** Monotonic lock/sign-out epoch so in-flight transcriptions abort immediately when private spaces lock. */
+let voiceEpoch = 0;
+
+/** Clears in-memory recorded audio buffers, pauses active players, hides VoiceBar, and aborts in-flight transcriptions when private spaces lock. */
 export function forgetVoiceMemory() {
+  voiceEpoch++;
+  for (const p of players.values()) p.pause();
+  if (owner || now) {
+    owner = null;
+    setNow(null);
+  }
   if (!recordedHere.size && !jobs.size) return;
   recordedHere.clear();
   jobs.clear();
@@ -158,23 +208,40 @@ const PROBLEM: Record<Exclude<TranscribeResult, { text: string }>['error'], stri
 /** Transcribes a voice message on the server, a piece of up to two minutes at a time, cut between words. */
 async function transcribe(id: string, vaultId: string, photos: PhotoService, decoded: Float32Array | null = null): Promise<void> {
   if (jobs.get(id)?.state === 'working') return;
+  const myEpoch = voiceEpoch;
   setJob(id, { state: 'working' });
   try {
     const blob = decoded ? null : await photos.blob(id).catch(() => null);
+    if (myEpoch !== voiceEpoch) return;
     if (!decoded && !blob) return setJob(id, { state: 'failed', message: 'This recording isn’t here yet: it hasn’t been uploaded from its device.' });
     const samples = decoded ?? (await decodeVoice(blob!).catch(() => null));
-    if (!samples) return setJob(id, { state: 'failed', message: 'This browser can’t read this recording to transcribe it.' });
+    if (myEpoch !== voiceEpoch) return;
+    if (!samples || !samples.length) return setJob(id, { state: 'failed', message: 'This browser can’t read this recording to transcribe it.' });
     const bounds = [0, ...cutPoints(samples), samples.length];
     const pieces = [];
     for (let i = 0; i + 1 < bounds.length; i++) {
+      if (myEpoch !== voiceEpoch) return;
       const got = await transcribePiece(vaultId, wavBytes(samples.subarray(bounds[i], bounds[i + 1])));
+      if (myEpoch !== voiceEpoch) return;
       if ('error' in got) return setJob(id, { state: 'failed', message: PROBLEM[got.error] });
       pieces.push({ offset: bounds[i] / VOICE_RATE, ...got });
     }
+    if (myEpoch !== voiceEpoch) return;
     setJob(id, { state: 'done', words: joinTranscripts(pieces) });
   } catch {
+    if (myEpoch !== voiceEpoch) return;
     setJob(id, { state: 'failed', message: PROBLEM.failed });
   }
+}
+
+/** Reads a finite playable duration from an `<audio>` element, falling back to `seekable` for WebM streams with `Infinity` duration. */
+function readDuration(el: HTMLAudioElement): number | null {
+  if (Number.isFinite(el.duration) && el.duration > 0) return el.duration;
+  if (el.seekable.length > 0) {
+    const end = el.seekable.end(el.seekable.length - 1);
+    if (Number.isFinite(end) && end > 0) return end;
+  }
+  return null;
 }
 
 /**
@@ -189,10 +256,12 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   const toast = useToast();
   const { address, failed, unreadable } = useVideoAddress(file.id);
   const audio = useRef<HTMLAudioElement>(null);
+  const pendingSeek = useRef<number | null>(null);
+  const scrubbing = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
   const [length, setLength] = useState<number | null>(file.duration ?? null);
-  const [speed, setSpeed] = useState(1);
+  const speed = useVoiceSpeed();
   const [broken, setBroken] = useState(false);
   const job = useSyncExternalStore(subscribe, () => jobs.get(file.id));
   // Its own menu, from a right-click on it: what's done with its transcript now and then. Under the transcript is no row of
@@ -202,6 +271,35 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   const latest = useRef(onTranscript);
   latest.current = onTranscript;
 
+  // Reset per-file playback state whenever the rendered file changes (without interrupting active playback on duration updates).
+  useEffect(() => {
+    setPlaying(false);
+    setTime(0);
+    setLength(file.duration ?? null);
+    setBroken(false);
+    setMenuAt(null);
+    pendingSeek.current = null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [file.id]);
+
+  // Sync updated metadata duration for the same file without resetting active playback.
+  useEffect(() => {
+    if (file.duration != null) setLength(file.duration);
+  }, [file.id, file.duration]);
+
+  // Recover from an earlier playback error once a fresh address loads.
+  useEffect(() => {
+    if (address) setBroken(false);
+  }, [address]);
+
+  // Keep this player's rate in sync with the shared voice playback speed.
+  useEffect(() => {
+    const el = audio.current;
+    if (!el) return;
+    el.defaultPlaybackRate = speed;
+    el.playbackRate = speed;
+  }, [speed, address]);
+
   // One recorded here is transcribed at once; one transcribed while no view could save it is saved now.
   useEffect(() => {
     if (!can || !vaultId) return;
@@ -210,14 +308,15 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
       recordedHere.delete(file.id);
       void transcribe(file.id, vaultId, photos, decoded);
     }
-  }, [can, vaultId, file.id]);
+  }, [can, vaultId, file.id, file.transcript, photos]);
   useEffect(() => {
+    if (!can || !latest.current) return;
     // Read again, not `job`: with the entry open in the journal too, the first view to get here saves it, alone.
-    const now = jobs.get(file.id);
-    if (now?.state !== 'done' || !latest.current) return;
+    const cur = jobs.get(file.id);
+    if (cur?.state !== 'done') return;
     setJob(file.id, null);
-    latest.current(now.words);
-  }, [job]);
+    latest.current(cur.words);
+  }, [job, file.id, can]);
 
   useEffect(() => {
     const el = audio.current;
@@ -231,7 +330,6 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
       play: () => {
         const el = audio.current;
         if (!el || broken) return false;
-        owner = me;
         start(el);
         return true;
       },
@@ -245,8 +343,19 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   }, []);
 
   const total = length ?? file.duration ?? 0;
-  /** Starts it, saying so only if this browser can't play it at all (not when it was only stopped or not allowed yet). */
-  const start = (el: HTMLAudioElement) => (readySound(el), void el.play().catch((err: { name?: string }) => err?.name === 'NotSupportedError' && setBroken(true)));
+  /** Starts it, pausing any other playing voice note first and flagging only genuine format errors. */
+  const start = (el: HTMLAudioElement) => {
+    for (const [r, p] of players) if (r !== root.current) p.pause();
+    el.defaultPlaybackRate = speed;
+    el.playbackRate = speed;
+    readySound(el);
+    void el.play().catch((err: { name?: string }) => {
+      if (err?.name === 'NotSupportedError') {
+        setBroken(true);
+        letGo(root.current);
+      }
+    });
+  };
   const play = (e?: MouseEvent) => {
     e?.stopPropagation();
     const el = audio.current;
@@ -256,18 +365,47 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   };
   const seek = (to: number, andPlay = false) => {
     const el = audio.current;
-    if (!el || !total) return;
-    el.currentTime = Math.max(0, Math.min(total, to));
+    if (!el || !Number.isFinite(to)) return;
+    if (!total && !andPlay) return;
+    const target = total > 0 ? Math.max(0, Math.min(total, to)) : Math.max(0, to);
+    if (el.readyState === 0) {
+      const shouldLoad = pendingSeek.current === null;
+      pendingSeek.current = target;
+      setTime(target);
+      if (andPlay) start(el);
+      else if (shouldLoad) el.load();
+      return;
+    }
+    pendingSeek.current = null;
+    el.currentTime = target;
     setTime(el.currentTime);
     if (andPlay && el.paused) start(el);
+  };
+  const seekFromPointer = (el: HTMLElement, clientX: number) => {
+    const box = el.getBoundingClientRect();
+    // Not laid out (a hidden page): no place to point at.
+    if (box.width && total > 0) {
+      const ratio = Math.max(0, Math.min(1, (clientX - box.left) / box.width));
+      seek(ratio * total);
+    }
   };
   const seekAt = (e: PointerEvent<HTMLElement>) => {
     e.stopPropagation();
     // Only the main button: a right-click opens the menu, and leaves where it's playing alone.
     if (e.button !== 0) return;
-    const box = e.currentTarget.getBoundingClientRect();
-    // Not laid out (a hidden page): no place to point at.
-    if (box.width) seek(((e.clientX - box.left) / box.width) * total);
+    scrubbing.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    seekFromPointer(e.currentTarget, e.clientX);
+  };
+  const scrubMove = (e: PointerEvent<HTMLElement>) => {
+    if (!scrubbing.current) return;
+    e.stopPropagation();
+    seekFromPointer(e.currentTarget, e.clientX);
+  };
+  const scrubEnd = (e: PointerEvent<HTMLElement>) => {
+    if (!scrubbing.current) return;
+    scrubbing.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
   const keys = (e: KeyboardEvent) => {
     const step = e.key === 'ArrowRight' ? 5 : e.key === 'ArrowLeft' ? -5 : 0;
@@ -279,8 +417,11 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
   const faster = (e?: MouseEvent) => {
     e?.stopPropagation();
     const next = speed === 1 ? 1.5 : speed === 1.5 ? 2 : 1;
-    setSpeed(next);
-    if (audio.current) audio.current.playbackRate = next;
+    setVoiceSpeed(next);
+    if (audio.current) {
+      audio.current.defaultPlaybackRate = next;
+      audio.current.playbackRate = next;
+    }
   };
 
   const bars = file.peaks?.length ? file.peaks : Array.from({ length: PEAK_BARS }, () => 30);
@@ -323,6 +464,9 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
           aria-valuenow={Math.round(time)}
           aria-valuetext={`${clipLength(time)} of ${clipLength(total)}`}
           onPointerDown={seekAt}
+          onPointerMove={scrubMove}
+          onPointerUp={scrubEnd}
+          onPointerCancel={scrubEnd}
           onKeyDown={keys}
         >
           {bars.map((p, i) => (
@@ -357,10 +501,21 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
             preload="none"
             onLoadedMetadata={(e) => {
               const el = e.currentTarget;
+              el.defaultPlaybackRate = speed;
               el.playbackRate = speed;
-              if (Number.isFinite(el.duration) && el.duration > 0) setLength(el.duration);
+              const dur = readDuration(el);
+              if (dur !== null) setLength(dur);
+              if (pendingSeek.current !== null) {
+                const target = dur !== null ? Math.max(0, Math.min(dur, pendingSeek.current)) : Math.max(0, pendingSeek.current);
+                pendingSeek.current = null;
+                el.currentTime = target;
+                setTime(el.currentTime);
+              }
             }}
-            onDurationChange={(e) => Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0 && setLength(e.currentTarget.duration)}
+            onDurationChange={(e) => {
+              const dur = readDuration(e.currentTarget);
+              if (dur !== null) setLength(dur);
+            }}
             onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
             onPlay={() => {
               owner = root.current;
@@ -369,13 +524,20 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
             }}
             onPause={() => setPlaying(false)}
             onEnded={(e) => {
+              const el = e.currentTarget;
+              const dur = readDuration(el) ?? (Number.isFinite(el.currentTime) && el.currentTime > 0 ? el.currentTime : null);
+              if (dur !== null && length === null) setLength(dur);
               setPlaying(false);
               setTime(0);
               // Back to the start, for one that ends short of the length it gives, which would play on from there.
-              e.currentTarget.currentTime = 0;
+              el.currentTime = 0;
               if (root.current && !playAfter(root.current)) letGo(root.current);
             }}
-            onError={() => setBroken(true)}
+            onError={() => {
+              setPlaying(false);
+              setBroken(true);
+              letGo(root.current);
+            }}
           />
         )}
       </div>
@@ -525,6 +687,7 @@ export function VoiceBar() {
     () => now,
   );
   const bar = useRef<HTMLDivElement>(null);
+  const scrubbing = useRef(false);
   const tall = useRef(0);
   // Where the page was before it came or went: once it's gone, the page is shorter, and at its foot already moved.
   const was = useRef(0);
@@ -541,9 +704,33 @@ export function VoiceBar() {
   }, [shown]);
   if (!current) return null;
   const { root, name, saying, playing, time, total, speed } = current;
+  const seekFromPointer = (el: HTMLElement, clientX: number) => {
+    const box = el.getBoundingClientRect();
+    if (box.width && total > 0) {
+      const ratio = Math.max(0, Math.min(1, (clientX - box.left) / box.width));
+      current.seek(ratio * total);
+    }
+  };
   const seekAt = (e: PointerEvent<HTMLElement>) => {
-    const box = e.currentTarget.getBoundingClientRect();
-    if (box.width) current.seek(((e.clientX - box.left) / box.width) * total);
+    if (e.button !== 0) return;
+    scrubbing.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    seekFromPointer(e.currentTarget, e.clientX);
+  };
+  const scrubMove = (e: PointerEvent<HTMLElement>) => {
+    if (!scrubbing.current) return;
+    seekFromPointer(e.currentTarget, e.clientX);
+  };
+  const scrubEnd = (e: PointerEvent<HTMLElement>) => {
+    if (!scrubbing.current) return;
+    scrubbing.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+  };
+  const seekKeys = (e: KeyboardEvent) => {
+    const step = e.key === 'ArrowRight' ? 5 : e.key === 'ArrowLeft' ? -5 : 0;
+    if (!step) return;
+    e.preventDefault();
+    current.seek(time + step);
   };
   return (
     <div ref={bar} className="voice-bar" role="region" aria-label="Voice message playing">
@@ -585,12 +772,17 @@ export function VoiceBar() {
       <span
         className="voice-bar__line"
         role="slider"
+        tabIndex={0}
         aria-label="Position"
         aria-valuemin={0}
         aria-valuemax={Math.round(total)}
         aria-valuenow={Math.round(time)}
         aria-valuetext={`${clipLength(time)} of ${clipLength(total)}`}
         onPointerDown={seekAt}
+        onPointerMove={scrubMove}
+        onPointerUp={scrubEnd}
+        onPointerCancel={scrubEnd}
+        onKeyDown={seekKeys}
       >
         <span style={{ width: `${total ? Math.min(100, (time / total) * 100) : 0}%` }} />
       </span>
@@ -628,6 +820,8 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
     accumulatedMs: number;
     segmentStart: number;
     togglePause: () => void;
+    cleanup: () => void;
+    emitIfKept: () => void;
   } | null>(null);
   // Asking for the microphone, so a second press meanwhile doesn't start a second recording.
   const asking = useRef(false);
@@ -635,12 +829,31 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
   const latest = useRef(onRecorded);
   latest.current = onRecorded;
 
-  /** Stops it, keeping what was recorded or not. The recorder's stop event does the rest, once its last piece is in. */
+  /** Stops recording, keeping what was recorded or discarding & releasing mic/AudioContext synchronously. */
   const finish = (keep: boolean) => {
-    const now = live.current;
-    if (!now) return;
-    now.keep = keep;
-    if (now.recorder.state !== 'inactive') now.recorder.stop();
+    const cur = live.current;
+    if (!cur) return;
+    cur.keep = keep;
+    if (!keep) {
+      cur.recorder.onstop = null;
+      cur.recorder.onerror = null;
+      try {
+        if (cur.recorder.state !== 'inactive') cur.recorder.stop();
+      } catch {
+        // Ignore browser errors when tearing down a discarded recorder.
+      }
+      cur.cleanup();
+      return;
+    }
+    try {
+      if (cur.recorder.state !== 'inactive') {
+        cur.recorder.stop();
+        return;
+      }
+    } catch {
+      // Fall through to synchronous cleanup + emit so tracks never leak.
+    }
+    cur.emitIfKept();
   };
   useEffect(() => {
     mounted.current = true;
@@ -665,13 +878,46 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
     }
     // Gone while the browser asked: nothing to record into.
     if (!mounted.current) return stream.getTracks().forEach((t) => t.stop());
+
+    let tick: ReturnType<typeof setInterval> | null = null;
+    let context: AudioContext | null = null;
+    let cleaned = false;
+    const onTrackEnded = () => finish(true);
+    const tracks = stream.getTracks();
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (tick !== null) {
+        clearInterval(tick);
+        tick = null;
+      }
+      for (const t of tracks) {
+        t.removeEventListener('ended', onTrackEnded);
+        t.stop();
+      }
+      if (context) {
+        const ctx = context;
+        context = null;
+        void ctx.close().catch(() => undefined);
+      }
+      live.current = null;
+      if (mounted.current) setShown(null);
+    };
+
     const type = RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
-    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    let recorder: MediaRecorder;
+    try {
+      recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    } catch {
+      cleanup();
+      return toast('This browser can’t start recording sound.');
+    }
+
     const canPause = typeof recorder.pause === 'function' && typeof recorder.resume === 'function';
     const chunks: Blob[] = [];
     const startedAt = Date.now();
     // How loud it is now, from the microphone itself.
-    let context: AudioContext | null = null;
     let analyser: AnalyserNode | null = null;
     try {
       context = new AudioContext();
@@ -682,6 +928,10 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
       // may hold it suspended, the levels flat, until it's resumed.
       void context.resume().catch(() => undefined);
     } catch {
+      if (context) {
+        void context.close().catch(() => undefined);
+        context = null;
+      }
       analyser = null;
     }
     const data = new Uint8Array(1024);
@@ -714,7 +964,16 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
       }
     };
 
-    const tick = setInterval(() => {
+    const emitIfKept = () => {
+      const finalSeconds = elapsedSeconds();
+      const was = live.current;
+      cleanup();
+      if (!was?.keep || !chunks.length) return;
+      latest.current({ blob: new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' }), startedAt, seconds: finalSeconds });
+    };
+
+    for (const t of tracks) t.addEventListener('ended', onTrackEnded);
+    tick = setInterval(() => {
       const cur = live.current;
       if (!cur || cur.paused) return;
       const seconds = elapsedSeconds();
@@ -726,26 +985,28 @@ export function useVoiceRecorder(onRecorded: (recording: Recording) => void) {
       }
       setShown({ seconds, levels, paused: false, canPause });
       if (seconds >= MAX_RECORDING_SECONDS) {
-        clearInterval(tick);
+        if (tick !== null) {
+          clearInterval(tick);
+          tick = null;
+        }
         finish(true);
       }
     }, 100);
-    const stop = () => {
-      clearInterval(tick);
-      const finalSeconds = elapsedSeconds();
-      stream.getTracks().forEach((t) => t.stop());
-      void context?.close().catch(() => undefined);
-      const was = live.current;
-      live.current = null;
-      setShown(null);
-      if (!was?.keep || !chunks.length) return;
-      latest.current({ blob: new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' }), startedAt, seconds: finalSeconds });
-    };
     recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-    recorder.onstop = stop;
-    live.current = { recorder, keep: true, paused: false, accumulatedMs: 0, segmentStart: startedAt, togglePause };
+    recorder.onstop = emitIfKept;
+    recorder.onerror = () => {
+      const keep = live.current?.keep;
+      emitIfKept();
+      if (keep && !chunks.length && mounted.current) toast('Recording stopped unexpectedly.');
+    };
+    live.current = { recorder, keep: true, paused: false, accumulatedMs: 0, segmentStart: startedAt, togglePause, cleanup, emitIfKept };
     setShown({ seconds: 0, levels, paused: false, canPause });
-    recorder.start(1000);
+    try {
+      recorder.start(1000);
+    } catch {
+      cleanup();
+      toast('This browser can’t start recording sound.');
+    }
   };
 
   const view = shown

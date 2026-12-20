@@ -166,6 +166,15 @@ test('compound: multi-page note + inline checklist + ||spoiler|| + link preview 
     // Give the UI a moment to settle and confirm /api/unfurl was never called with the secret URL.
     await page.waitForTimeout(1500);
     expect(unfurledUrls).not.toContain(secretUrl);
+
+    // Even a previously cached public URL pasted into an encrypted space must NOT render a cached rich preview.
+    await encComposer.click();
+    await page.keyboard.type(`Cached link in enc ${publicUrl}`);
+    await page.keyboard.press('Enter');
+    const encCachedBubble = page.getByRole('article').filter({ hasText: 'Cached link in enc' }).first();
+    await expect(encCachedBubble).toBeVisible({ timeout: 15_000 });
+    await expect(encCachedBubble.locator('.link-card--rich')).toHaveCount(0);
+    await expect(encCachedBubble).not.toContainText(`Preview Title ${stamp}`);
   } finally {
     await cleanupDemoCardsContaining(page, marker, since);
     if (encVaultId) {

@@ -106,4 +106,31 @@ describe('voice messages', () => {
     expect(view.getUint32(40, true)).toBe(8);
     expect([0, 1, 2, 3].map((i) => view.getInt16(44 + i * 2, true))).toEqual([0, 32767, -32768, 32767]);
   });
+
+  it('handles edge-case cutPoints, non-finite samples/levels, and unsorted cues safely', () => {
+    // most <= 15 must always make forward progress and terminate.
+    const cuts = cutPoints(new Float32Array(16_000 * 30).fill(0.5), 16_000, 10);
+    expect(cuts.length).toBeGreaterThanOrEqual(2);
+    expect(cuts.every((c, i) => i === 0 || c > cuts[i - 1])).toBe(true);
+    expect(cutPoints(new Float32Array(100), 0, 10)).toEqual([]);
+    expect(cutPoints(new Float32Array(100), 16_000, 0)).toEqual([]);
+
+    // Non-finite inputs never corrupt loudness, leveler, or peaks.
+    expect(nextLevel(null, Infinity)).toBeNull();
+    expect(nextLevel(-20, NaN)).toBe(-20);
+    expect(levelGain(Infinity)).toBe(1);
+    expect(levelGain(NaN)).toBe(1);
+    expect(peaksOf(new Float32Array([NaN, 0.5, Infinity, 0.25]), 2)).toEqual([100, 50]);
+
+    // joinTranscripts ignores whitespace-only languages and sorts cues chronologically.
+    const joined = joinTranscripts([
+      { offset: 10, text: 'Two', language: '  ', cues: [{ start: 2, text: 'Two' }] },
+      { offset: 0, text: 'One', language: ' en ', cues: [{ start: 1, text: 'One' }] },
+    ]);
+    expect(joined.language).toBe('en');
+    expect(joined.cues).toEqual([
+      { start: 1, text: 'One' },
+      { start: 12, text: 'Two' },
+    ]);
+  });
 });

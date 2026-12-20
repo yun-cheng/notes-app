@@ -212,8 +212,9 @@ describe('handleIncomingTelegramCard', () => {
     });
     expect(shown).toHaveLength(1);
 
-    // Locked hidden spaces stay completely silent (never notify or expose /vaults/hidden).
+    // Locked hidden spaces stay completely silent (never notify or expose /vaults/hidden) AND never fire translateBatch.
     shown.length = 0;
+    translateBatch.mockClear();
     resetIncomingNotifyState();
     await handleIncomingTelegramCard(makeCard('secret'), makeVault({ lock: 'pin', hidden: true }), {
       drafts,
@@ -225,6 +226,60 @@ describe('handleIncomingTelegramCard', () => {
       showNotification: (p) => void shown.push(p),
       translateBatch,
     });
+    expect(shown).toHaveLength(0);
+    expect(translateBatch).not.toHaveBeenCalled();
+  });
+
+  it('never translates or leaks viewOnce messages, locked PIN spaces, or expired disappearing messages', async () => {
+    const drafts = makeDrafts();
+    saveSpaceTranslate(drafts, 'v-tg', { enabled: true, to: 'en', mode: 'bilingual', sendEnabled: false, sendTo: 'ja' });
+
+    const translateBatch = vi.fn(async () => ({ kind: 'ok' as const, translated: 1, same: 0 }));
+    const shown: IncomingNotificationPayload[] = [];
+
+    // 1. View-once message skips translateBatch and redacts notification body.
+    await handleIncomingTelegramCard(makeCard('Secret one-time code 9999', { viewOnce: true, media: 'photo' }), makeVault(), {
+      drafts,
+      isEncrypted: () => false,
+      notifyDefault: 'all',
+      isSpaceFocused: () => false,
+      canNotify: () => true,
+      showNotification: (p) => void shown.push(p),
+      translateBatch,
+    });
+    expect(translateBatch).not.toHaveBeenCalled();
+    expect(shown[0]?.body).toBe('View-once photo');
+
+    // 2. Locked PIN space never triggers eager translateBatch while locked.
+    shown.length = 0;
+    resetIncomingNotifyState();
+    await handleIncomingTelegramCard(makeCard('おはよう'), makeVault({ lock: 'pin' }), {
+      drafts,
+      isEncrypted: () => false,
+      isLocked: () => true,
+      notifyDefault: 'all',
+      isSpaceFocused: () => false,
+      canNotify: () => true,
+      showNotification: (p) => void shown.push(p),
+      translateBatch,
+    });
+    expect(translateBatch).not.toHaveBeenCalled();
+    expect(shown[0]?.body).toBe('New message');
+
+    // 3. Expired disappearing message is skipped completely.
+    shown.length = 0;
+    resetIncomingNotifyState();
+    await handleIncomingTelegramCard(makeCard('Expired secret', { expiresAt: 500 }), makeVault(), {
+      drafts,
+      isEncrypted: () => false,
+      notifyDefault: 'all',
+      now: () => 1000,
+      isSpaceFocused: () => false,
+      canNotify: () => true,
+      showNotification: (p) => void shown.push(p),
+      translateBatch,
+    });
+    expect(translateBatch).not.toHaveBeenCalled();
     expect(shown).toHaveLength(0);
   });
 });

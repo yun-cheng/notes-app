@@ -67,4 +67,27 @@ describe('translateDoc', () => {
     expect(out[1].content.content![0].content![0].text).toBe('今夜会いましょう');
     expect(out[0].tags).toEqual(['errands']);
   });
+
+  it('skips hidden/spoiler marks so ||spoiler|| text is never extracted or sent to cloud translate', () => {
+    const doc: JSONNode = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Visible ' },
+            { type: 'text', text: 'top secret', marks: [{ type: 'hidden' }] },
+            { type: 'text', text: ' end' },
+          ],
+        },
+      ],
+    };
+    const pieces = extractDocPieces(doc);
+    expect(pieces).toEqual(['Visible ', ' end']);
+    const next = applyDocPieces(doc, ['見える', '終わり']);
+    const p = next.content![0].content!;
+    expect(p[0].text).toBe('見える ');
+    expect(p[1].text).toBe('top secret');
+    expect(p[2].text).toBe(' 終わり');
+  });
 });

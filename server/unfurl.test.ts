@@ -1,27 +1,50 @@
 import { describe, expect, it } from 'vitest';
-import { isPublicWebUrl, parsePreview } from './unfurl';
+import { htmlToReadableMarkdown, isPublicWebUrl, parsePreview } from './unfurl';
 import { setup } from './testHarness';
 
 describe('which addresses can be previewed', () => {
   it('takes public web addresses', () => {
     expect(isPublicWebUrl('https://example.com/a?b=1')).toBe(true);
     expect(isPublicWebUrl('http://93.184.216.34/')).toBe(true);
+    expect(isPublicWebUrl('https://[2606:2800:220:1:248:1893:25c8:1946]/')).toBe(true);
+    expect(isPublicWebUrl('https://[2001:4860:4860::8888]/')).toBe(true);
   });
   it('refuses this machine, private networks and odd forms', () => {
     for (const url of [
       'http://localhost:8788/api/me',
       'http://localhost./',
+      'http://metadata.goog/computeMetadata/v1/',
       'http://127.0.0.1/',
       'http://10.0.0.5/',
       'http://192.168.1.1/',
       'http://172.20.0.1/',
       'http://169.254.169.254/latest/meta-data',
+      'http://198.18.0.1/',
+      'http://192.0.2.1/',
+      'http://198.51.100.1/',
+      'http://203.0.113.1/',
+      'http://192.0.0.1/',
+      'http://192.88.99.1/',
       'http://[::1]/',
+      'http://[::]/',
+      'http://[0:0:1::1]/',
+      'http://[0:ffff::127.0.0.1]/',
       'http://[fd00::1]/',
+      'http://[fe80::1]/',
+      'http://[fec0::1]/',
+      'http://[fe00::1]/',
       'http://[ff02::1]/',
       'http://[64:ff9b::127.0.0.1]/',
+      'http://[2001:db8::1]/',
+      'http://[2001:0:4136:e378::1]/',
+      'http://[2002:7f00:1::1]/',
+      'http://[3fff::1]/',
       'http://printer.local/',
       'http://printer.local./',
+      'http://host.localdomain/',
+      'http://wiki.corp/',
+      'http://app.intranet/',
+      'http://db.private/',
       'http://intranet/',
       'https://user:pw@example.com/',
       'https://example.com:8443/',
@@ -30,6 +53,40 @@ describe('which addresses can be previewed', () => {
     ]) {
       expect(isPublicWebUrl(url), url).toBe(false);
     }
+  });
+});
+
+describe('readable markdown extraction hardening', () => {
+  it('avoids double entity decoding, NUL sentinel forgery, credential URLs, and fence breakouts', () => {
+    const html = `
+      <p><a href="https://example.com/?x=a&amp;#41;[spoof](https://evil.test">Safe Link</a></p>
+      <p><a href="https://user:secret@example.com/path">Cred Link</a></p>
+      <p>Before &#0;CODEBLOCK_0&#0; \u0000LINK_0\u0000 after</p>
+      <pre>const a = "\`\`\`";\nconst b = "~~~";</pre>
+    `;
+    const md = htmlToReadableMarkdown(html, 'https://example.com/');
+    expect(md).toContain('[Safe Link](https://example.com/?x=a&#41;[spoof]%28https://evil.test)');
+    expect(md).not.toContain('user:secret');
+    expect(md).toContain('Cred Link');
+    expect(md).not.toContain('\u0000');
+    expect(md).toContain('````\nconst a = "```";\nconst b = "~~~";\n````');
+
+    // Turkish dotted İ (\u0130) expands from 1 to 2 UTF-16 code units under String.prototype.toLowerCase();
+    // ASCII-only lowercasing must keep HTML slice offsets aligned.
+    const turkish = '<p>İstanbul <a href="https://example.com/tr">Link</a></p><script>alert(1)</script><p>After</p>';
+    const trMd = htmlToReadableMarkdown(turkish, 'https://example.com/');
+    expect(trMd).toContain('İstanbul [Link](https://example.com/tr)');
+    expect(trMd).toContain('After');
+    expect(trMd).not.toContain('alert');
+  });
+
+  it('handles adversarial unclosed tags in linear time without ReDoS', () => {
+    const evil = '<meta '.repeat(5000) + '<a href="x">'.repeat(5000) + '<b>'.repeat(5000) + '<!--'.repeat(5000) + '<p>OK</p>';
+    const t0 = Date.now();
+    parsePreview(evil, 'https://example.com/');
+    const md = htmlToReadableMarkdown(evil, 'https://example.com/');
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(md).not.toContain('\u0000');
   });
 });
 
@@ -175,5 +232,28 @@ describe('fetching a pasted picture', () => {
     expect((await fetchImage(call, cookie, 'https://a.example/x.html')).status).toBe(422);
     expect((await fetchImage(call, cookie, 'https://a.example/big.jpg')).status).toBe(413);
     expect((await fetchImage(call, cookie, 'https://down.example/x.png')).status).toBe(502);
+  });
+
+  it('fast-rejects oversized content-length before reading body', async () => {
+    let readCalled = false;
+    let cancelled = false;
+    const body = new ReadableStream(
+      {
+        pull() {
+          readCalled = true;
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const webFetch = async () =>
+      new Response(body, { headers: { 'content-type': 'image/png', 'content-length': String(11 * 1024 * 1024) } });
+    const { call, signIn } = setup({ webFetch });
+    const { cookie } = await signIn('ann');
+    expect((await fetchImage(call, cookie, 'https://a.example/huge.png')).status).toBe(413);
+    expect(readCalled).toBe(false);
+    expect(cancelled).toBe(true);
   });
 });

@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import { parsePayload } from '../src/domain/payload';
 import {
   extractCardTranslationPieces,
+  isValidLanguageCode,
   matchesSkipLang,
   parseSkipLangsDraft,
   parseTranslateDraft,
@@ -42,7 +43,39 @@ const MAX_CHARS = 8000;
 export const MAX_BATCH_ITEMS = 10;
 const MAX_BATCH_CHARS = 12_000;
 const MAX_SYNC_LIMIT = 500;
-const LANGUAGE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+
+/** Extracts canonical non-empty trimmed pieces for cache-persistence integrity validation. */
+const nonEmptyTrimmed = (pieces: readonly string[]): string[] => pieces.map((p) => p.trim()).filter(Boolean);
+
+/**
+ * Verifies that client-supplied `pieces` match the card's canonical Page-1 pieces in D1 so read-only viewers or
+ * multi-page/custom requests cannot poison or clobber shared `card_translations` rows.
+ */
+function matchesCardPayloadPieces(payload: string, pieces: readonly string[], cardId: string, vaultId: string, at: number): boolean {
+  if (payload.startsWith('e1:')) return false;
+  try {
+    const parsed = parsePayload(payload);
+    if (parsed.viewOnce) return false;
+    const expected = extractCardTranslationPieces(
+      {
+        ...parsed,
+        id: cardId,
+        vaultId,
+        updatedAt: 0,
+        deleted: false,
+        seq: 0,
+      },
+      undefined,
+      at,
+    );
+    if (!expected) return false;
+    const a = nonEmptyTrimmed(pieces);
+    const b = nonEmptyTrimmed(expected);
+    return a.length > 0 && a.length === b.length && a.every((v, i) => v === b[i]);
+  } catch {
+    return false;
+  }
+}
 
 interface StoredTranslationRow {
   card_id: string;
@@ -75,7 +108,7 @@ function toSyncedTranslation(row: StoredTranslationRow): SyncedTranslation | nul
   };
 }
 
-/** Saves durable translations into D1, guarded so encrypted vaults can never persist plaintext even under a race. */
+/** Saves durable translations into D1, guarded so encrypted, deleted, expired, or view-once cards can never persist plaintext even under a race. */
 async function saveCardTranslations(
   db: Database,
   rows: { cardId: string; to: string; source: string; from: string; pieces: string[] }[],
@@ -90,7 +123,12 @@ async function saveCardTranslations(
            SELECT ?1, ?2, ?3, ?4, ?5, ?6
            WHERE EXISTS (
              SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
-             WHERE c.id = ?1 AND v.encryption IS NULL AND v.cloud_translate = 1
+             WHERE c.id = ?1
+               AND c.deleted = 0
+               AND (c.expires_at IS NULL OR c.expires_at > ?7)
+               AND (CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)
+               AND v.encryption IS NULL
+               AND v.cloud_translate = 1
            )
            ON CONFLICT (card_id, target_lang) DO UPDATE SET
              source_text = excluded.source_text,
@@ -98,7 +136,7 @@ async function saveCardTranslations(
              pieces = excluded.pieces,
              updated_at = MAX(excluded.updated_at, card_translations.updated_at + 1)`,
         )
-        .bind(r.cardId, r.to, r.source, r.from, JSON.stringify(r.pieces), at + idx),
+        .bind(r.cardId, r.to, r.source, r.from, JSON.stringify(r.pieces), at + idx, at),
     ),
   );
 }
@@ -140,7 +178,7 @@ export function answerOf(out: unknown): unknown {
   const content = o?.choices?.[0]?.message?.content ?? o?.response;
   if (typeof content !== 'string') return content;
   try {
-    return JSON.parse(content.replace(/^```(?:json)?\s*|\s*```$/g, ''));
+    return JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/g, '').trim());
   } catch {
     return null;
   }
@@ -180,9 +218,13 @@ export async function translatePieces(ai: AiBinding, pieces: string[], to: strin
   });
   const answer = answerOf(out) as { from?: unknown; pieces?: unknown } | null;
   if (!answer || !Array.isArray(answer.pieces) || answer.pieces.length !== pieces.length || !answer.pieces.every((p) => typeof p === 'string')) return null;
-  const from = typeof answer.from === 'string' && LANGUAGE.test(answer.from.trim()) ? answer.from.trim() : 'und';
+  const from = typeof answer.from === 'string' && isValidLanguageCode(answer.from.trim()) ? answer.from.trim() : 'und';
+  // Reject blank outputs for non-empty source pieces so malformed model responses never blank out bubbles.
+  for (let i = 0; i < pieces.length; i++) {
+    if (pieces[i].trim() && !(answer.pieces[i] as string).trim()) return null;
+  }
   // Blank pieces stay blank, whatever came back for them.
-  return { from, pieces: answer.pieces.map((p: string, i) => (pieces[i].trim() ? p : pieces[i])) };
+  return { from, pieces: (answer.pieces as string[]).map((p, i) => (pieces[i].trim() ? p : pieces[i])) };
 }
 
 export interface BatchTranslateInput {
@@ -291,7 +333,7 @@ export async function translateBatchPieces(
       results.push({ cardId: item.cardId, kind: 'skipped' });
       continue;
     }
-    const from = typeof got.from === 'string' && LANGUAGE.test(got.from.trim()) ? got.from.trim() : 'und';
+    const from = typeof got.from === 'string' && isValidLanguageCode(got.from.trim()) ? got.from.trim() : 'und';
     if (got.same === true || (from !== 'und' && (sameLanguage(from, to) || matchesSkipLang(from, skipLangs)))) {
       results.push({ cardId: item.cardId, kind: 'same', from });
       continue;
@@ -309,7 +351,7 @@ export async function translateBatchPieces(
     } else if (got.pieces.length === item.pieces.length) {
       translatedNonEmpty = nonEmptyIdx.map((origI) => (got.pieces as string[])[origI]);
     }
-    if (!translatedNonEmpty) {
+    if (!translatedNonEmpty || translatedNonEmpty.some((p) => !p.trim())) {
       results.push({ cardId: item.cardId, kind: 'skipped' });
       continue;
     }
@@ -378,6 +420,15 @@ async function countTranslation(db: Database, userId: string, day: string): Prom
   return row ? row.count : null;
 }
 
+/** Refunds one daily translation unit when Workers AI fails or returns malformed output. */
+async function refundTranslation(db: Database, userId: string, day: string): Promise<void> {
+  await db
+    .prepare(`UPDATE translation_counts SET count = MAX(0, count - 1) WHERE user_id = ? AND day = ?`)
+    .bind(userId, day)
+    .run()
+    .catch(() => undefined);
+}
+
 const usagePayload = (used: number, day: string): TranslateUsage => ({ used, limit: DAILY_TRANSLATIONS, day });
 
 const encText = new TextEncoder();
@@ -398,7 +449,14 @@ async function signSentTranslation(
   payload: { userId: string; to: string; from: string; sourcePieces: readonly string[]; translatedPieces: readonly string[] },
 ): Promise<string> {
   const key = await crypto.subtle.importKey('raw', encText.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const msg = `v1\0${payload.userId}\0${dbLang(payload.to)}\0${payload.from}\0${canonicalSentText(payload.sourcePieces)}\0${canonicalSentText(payload.translatedPieces)}`;
+  const msg = JSON.stringify([
+    'v1',
+    payload.userId,
+    dbLang(payload.to),
+    payload.from,
+    canonicalSentText(payload.sourcePieces),
+    canonicalSentText(payload.translatedPieces),
+  ]);
   const raw = new Uint8Array(await crypto.subtle.sign('HMAC', key, encText.encode(msg)));
   let bin = '';
   for (const b of raw) bin += String.fromCharCode(b);
@@ -439,24 +497,33 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const to = c.req.query('to')?.trim() || undefined;
     const rawSince = Number(c.req.query('since') ?? 0);
     const rawLimit = Number(c.req.query('limit') ?? MAX_SYNC_LIMIT);
-    if (to && !LANGUAGE.test(to)) return c.json({ error: 'Invalid language' }, 400);
+    if (to && !isValidLanguageCode(to)) return c.json({ error: 'Invalid language' }, 400);
     if (!Number.isSafeInteger(rawSince) || rawSince < 0) return c.json({ error: 'Invalid cursor' }, 400);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), MAX_SYNC_LIMIT) : MAX_SYNC_LIMIT;
+    const at = now();
 
     const where: string[] = [
       'v.encryption IS NULL',
       'v.cloud_translate = 1',
       'c.deleted = 0',
+      '(c.expires_at IS NULL OR c.expires_at > ?)',
       `(CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)`,
       `(c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH}))`,
     ];
-    const args: unknown[] = [userId, userId, userId];
+    const args: unknown[] = [at, userId, userId, userId];
 
     if (vaultId) {
       where.push(
         `(c.vault_id = ? OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND s.target_type = 'vault' AND s.target_id = ?))`,
       );
       args.push(vaultId, vaultId);
+    } else {
+      // Global startup sync must NEVER dump plaintext source_text or translations from PIN-locked or hidden spaces
+      // onto disk/memory before the user unlocks them. Space-scoped loads (`?vault=...`) still fetch them after unlock.
+      where.push(
+        `v.lock != 'pin' AND v.hidden = 0 AND NOT EXISTS (SELECT 1 FROM vault_members m WHERE m.vault_id = v.id AND m.user_id = ? AND (m.pin_hash IS NOT NULL OR m.hidden = 1))`,
+      );
+      args.push(userId);
     }
     if (to) {
       where.push('t.target_lang = ?');
@@ -501,35 +568,44 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       !pieces.length ||
       pieces.length > MAX_PIECES ||
       !pieces.every((p) => typeof p === 'string') ||
-      typeof to !== 'string' ||
-      !LANGUAGE.test(to) ||
-      (otherwise !== undefined && (typeof otherwise !== 'string' || !LANGUAGE.test(otherwise))) ||
+      !isValidLanguageCode(to) ||
+      (otherwise !== undefined && !isValidLanguageCode(otherwise)) ||
       (vaultId !== undefined && typeof vaultId !== 'string')
     ) {
       return c.json({ error: 'Invalid translation' }, 400);
     }
     if ((pieces as string[]).join('').length > MAX_CHARS) return c.json({ error: 'Too long to translate here' }, 413);
+    const at = now();
     const userId = c.get('user').id;
     const hasCard = allows(await cardAccess(c.env.DB, userId, cardId), 'read');
+    let canPersist = false;
     if (hasCard) {
       const cardVault = await c.env.DB.prepare(
-        `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate, c.payload FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
+        `SELECT c.vault_id, c.deleted, c.expires_at, (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate, c.payload
+         FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
       )
         .bind(cardId)
-        .first<{ encrypted: number; cloud_translate: number; payload: string }>();
-      if (cardVault?.encrypted) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
-      if (cardVault && cardVault.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
-      if (cardVault && !cardVault.payload.startsWith('e1:')) {
+        .first<{ vault_id: string; deleted: number; expires_at: number | null; encrypted: number; cloud_translate: number; payload: string }>();
+      if (!cardVault || cardVault.deleted !== 0 || (cardVault.expires_at != null && cardVault.expires_at <= at)) {
+        return c.json({ error: 'Card not found' }, 404);
+      }
+      if (cardVault.encrypted) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
+      if (cardVault.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
+      if (!cardVault.payload.startsWith('e1:')) {
         try {
-          if (parsePayload(cardVault.payload).viewOnce) return c.json({ error: 'View-once entries aren’t sent to the server for translation' }, 403);
+          const parsed = parsePayload(cardVault.payload);
+          if (parsed.viewOnce) return c.json({ error: 'View-once entries aren’t sent to the server for translation' }, 403);
+          if (typeof parsed.expiresAt === 'number' && parsed.expiresAt > 0 && parsed.expiresAt <= at) {
+            return c.json({ error: 'Card not found' }, 404);
+          }
         } catch {
           // Ignore unparseable payload.
         }
       }
+      canPersist = matchesCardPayloadPieces(cardVault.payload, pieces as string[], cardId, cardVault.vault_id, at);
     } else if (vaultId) {
-      // Never allow an attacker to pair a victim's existing cardId with their own open vaultId to probe or overwrite card_translations.
-      const existingCard = await c.env.DB.prepare(`SELECT 1 AS yes FROM cards WHERE id = ?`).bind(cardId).first<{ yes: number }>();
-      if (existingCard) return c.json({ error: 'Card not found' }, 404);
+      // Validate the caller's vault FIRST so encrypted / cloud_translate=0 vaults return 403 uniformly
+      // without leaking card existence via 404 vs 403, then reject any existing unreadable cardId with 404.
       const vaultRow = await c.env.DB.prepare(
         `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
          FROM vaults v
@@ -541,6 +617,8 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       if (!vaultRow) return c.json({ error: 'Card not found' }, 404);
       if (vaultRow.encrypted !== 0) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
       if (vaultRow.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
+      const existingCard = await c.env.DB.prepare(`SELECT 1 AS yes FROM cards WHERE id = ?`).bind(cardId).first<{ yes: number }>();
+      if (existingCard) return c.json({ error: 'Card not found' }, 404);
     } else {
       return c.json({ error: 'Card not found' }, 404);
     }
@@ -580,9 +658,8 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const ai = c.env.AI;
     if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
-    const at = now();
     const day = utcDay(at);
-    const used = await countTranslation(c.env.DB, c.get('user').id, day);
+    const used = await countTranslation(c.env.DB, userId, day);
     if (used === null) {
       return c.json(
         { error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has`, usage: usagePayload(DAILY_TRANSLATIONS, day) },
@@ -594,10 +671,10 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     let into = to;
     const t0 = Date.now();
     let aiCalls = 1;
-    let done = await translatePieces(ai, text, into);
+    let done = await translatePieces(ai, text, into).catch(() => null);
     if (done && sameLanguage(done.from, into)) {
       if (!otherwise || sameLanguage(otherwise, into)) {
-        if (hasCard && done.from !== 'und') {
+        if (hasCard && canPersist && done.from !== 'und') {
           await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: [] }], at);
         }
         logTranslateTelemetry({ op: 'single', to: dbLang(into), items: 1, cacheHits: 0, aiCalls, ms: Date.now() - t0 });
@@ -605,11 +682,14 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       }
       into = otherwise;
       aiCalls++;
-      done = await translatePieces(ai, text, into);
+      done = await translatePieces(ai, text, into).catch(() => null);
     }
     logTranslateTelemetry({ op: 'single', to: dbLang(into), items: 1, cacheHits: 0, aiCalls, ms: Date.now() - t0 });
-    if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
-    if (hasCard) {
+    if (!done) {
+      await refundTranslation(c.env.DB, userId, day);
+      return c.json({ error: 'The translation didn’t come back whole' }, 502);
+    }
+    if (hasCard && canPersist) {
       await saveCardTranslations(c.env.DB, [{ cardId, to: dbLang(into), source: sourceText, from: done.from, pieces: done.pieces }], at);
     }
     return c.json<ServerTranslation>({ kind: 'done', from: done.from, to: into, pieces: done.pieces, usage });
@@ -624,13 +704,12 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const body = await c.req.json<{ to?: unknown; items?: unknown; vaultId?: unknown; skipLangs?: unknown }>().catch(() => null);
     const { to, items, vaultId, skipLangs: rawSkip } = body ?? {};
     if (
-      typeof to !== 'string' ||
-      !LANGUAGE.test(to) ||
+      !isValidLanguageCode(to) ||
       !Array.isArray(items) ||
       !items.length ||
       items.length > MAX_BATCH_ITEMS ||
       (vaultId !== undefined && typeof vaultId !== 'string') ||
-      (rawSkip !== undefined && (!Array.isArray(rawSkip) || rawSkip.length > 30 || !rawSkip.every((s) => typeof s === 'string' && LANGUAGE.test(s))))
+      (rawSkip !== undefined && (!Array.isArray(rawSkip) || rawSkip.length > 30 || !rawSkip.every((s) => isValidLanguageCode(s))))
     ) {
       return c.json({ error: 'Invalid translation batch' }, 400);
     }
@@ -658,11 +737,12 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     if (totalChars > MAX_BATCH_CHARS) return c.json({ error: 'Too long to translate in one batch' }, 413);
 
+    const at = now();
     const userId = c.get('user').id;
     const placeholders = valid.map(() => '?').join(',');
     const [cardRowsRes, vaultRow] = await Promise.all([
       c.env.DB.prepare(
-        `SELECT c.id, (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate, c.payload,
+        `SELECT c.id, c.vault_id, c.deleted, c.expires_at, (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate, c.payload,
                 (c.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
                  OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = c.id AND ${SHARED_WITH})) AS readable
          FROM cards c
@@ -670,7 +750,16 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
          WHERE c.id IN (${placeholders})`,
       )
         .bind(userId, userId, userId, ...valid.map((item) => item.cardId))
-        .all<{ id: string; encrypted: number; cloud_translate: number; payload: string; readable: number }>(),
+        .all<{
+          id: string;
+          vault_id: string;
+          deleted: number;
+          expires_at: number | null;
+          encrypted: number;
+          cloud_translate: number;
+          payload: string;
+          readable: number;
+        }>(),
       vaultId
         ? c.env.DB.prepare(
             `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
@@ -685,29 +774,53 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     const cardById = new Map(
       cardRowsRes.results.map((r) => {
         let isViewOnce = false;
+        let payloadExpired = false;
         if (!r.payload.startsWith('e1:')) {
           try {
-            isViewOnce = !!parsePayload(r.payload).viewOnce;
+            const parsed = parsePayload(r.payload);
+            isViewOnce = !!parsed.viewOnce;
+            payloadExpired = typeof parsed.expiresAt === 'number' && parsed.expiresAt > 0 && parsed.expiresAt <= at;
           } catch {
             // Ignore.
           }
         }
-        return [r.id, { encrypted: r.encrypted !== 0, cloudTranslate: r.cloud_translate !== 0, readable: r.readable !== 0, viewOnce: isViewOnce }];
+        return [
+          r.id,
+          {
+            vaultId: r.vault_id,
+            payload: r.payload,
+            deleted: r.deleted !== 0,
+            expired: (r.expires_at != null && r.expires_at <= at) || payloadExpired,
+            encrypted: r.encrypted !== 0,
+            cloudTranslate: r.cloud_translate !== 0,
+            readable: r.readable !== 0,
+            viewOnce: isViewOnce,
+          },
+        ];
       }),
     );
     const vaultAllowsUnsynced = !!vaultRow && vaultRow.encrypted === 0 && vaultRow.cloud_translate !== 0;
     const allowed: BatchTranslateInput[] = [];
+    const syncedAllowedIds: string[] = [];
+    const persistableIds = new Set<string>();
     let anyEncrypted = !!vaultRow && vaultRow.encrypted !== 0;
     let anyTranslateOff = !!vaultRow && vaultRow.encrypted === 0 && vaultRow.cloud_translate === 0;
     for (const item of valid) {
       const row = cardById.get(item.cardId);
-      if (row) {
-        if (!row.readable || row.viewOnce) continue;
+      if (row && row.readable) {
+        if (row.deleted || row.expired || row.viewOnce) continue;
         if (row.encrypted) anyEncrypted = true;
         else if (!row.cloudTranslate) anyTranslateOff = true;
-        else allowed.push(item);
+        else {
+          allowed.push(item);
+          syncedAllowedIds.push(item.cardId);
+          if (matchesCardPayloadPieces(row.payload, item.pieces, item.cardId, row.vaultId, at)) {
+            persistableIds.add(item.cardId);
+          }
+        }
       } else if (vaultAllowsUnsynced) {
-        // Card exists locally (e.g. freshly scrolled in a Telegram chat) before background sync/push lands in D1.
+        // Card either exists only locally (not yet synced) or is unreadable to this user: treat both identically
+        // without reading or writing D1 `card_translations` so victim card IDs can never be probed or poisoned.
         allowed.push(item);
       }
     }
@@ -718,17 +831,20 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       );
     }
 
-    // Serve any entries already translated for this exact text + target language directly from D1 (0 AI calls, 0 quota).
+    // Serve any synced readable entries already translated for this exact text + target language directly from D1 (0 AI calls, 0 quota).
     const storedTo = dbLang(to);
-    const allowedPlaceholders = allowed.map(() => '?').join(',');
-    const { results: savedRows } = await c.env.DB.prepare(
-      `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
-       FROM card_translations
-       WHERE card_id IN (${allowedPlaceholders}) AND target_lang = ?`,
-    )
-      .bind(...allowed.map((i) => i.cardId), storedTo)
-      .all<StoredTranslationRow>();
-    const savedById = new Map(savedRows.map((r) => [r.card_id, r]));
+    const savedById = new Map<string, StoredTranslationRow>();
+    if (syncedAllowedIds.length) {
+      const allowedPlaceholders = syncedAllowedIds.map(() => '?').join(',');
+      const { results: savedRows } = await c.env.DB.prepare(
+        `SELECT card_id, target_lang, source_text, from_lang, pieces, updated_at
+         FROM card_translations
+         WHERE card_id IN (${allowedPlaceholders}) AND target_lang = ?`,
+      )
+        .bind(...syncedAllowedIds, storedTo)
+        .all<StoredTranslationRow>();
+      for (const r of savedRows) savedById.set(r.card_id, r);
+    }
 
     const resolved = new Map<string, ServerBatchTranslationItem>();
     const missing: BatchTranslateInput[] = [];
@@ -753,7 +869,6 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
     if (missing.length) {
       const ai = c.env.AI;
       if (!ai) return c.json({ error: 'Translating isn’t set up on this server' }, 501);
-      const at = now();
       const day = utcDay(at);
       const used = await countTranslation(c.env.DB, userId, day);
       if (used === null) {
@@ -765,16 +880,19 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       usage = usagePayload(used, day);
 
       const t0 = Date.now();
-      const done = await translateBatchPieces(ai, missing, to, skipLangs);
+      const done = await translateBatchPieces(ai, missing, to, skipLangs).catch(() => null);
       logTranslateTelemetry({ op: 'batch', to: storedTo, items: allowed.length, cacheHits, aiCalls: 1, ms: Date.now() - t0 });
-      if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
+      if (!done) {
+        await refundTranslation(c.env.DB, userId, day);
+        return c.json({ error: 'The translation didn’t come back whole' }, 502);
+      }
 
       const sourceById = new Map(missing.map((m) => [m.cardId, m.pieces.join('\n')]));
       const toPersist: { cardId: string; to: string; source: string; from: string; pieces: string[] }[] = [];
       for (const r of done) {
         resolved.set(r.cardId, r);
         const source = sourceById.get(r.cardId);
-        if (source === undefined) continue;
+        if (source === undefined || !persistableIds.has(r.cardId)) continue;
         if (r.kind === 'done') {
           toPersist.push({ cardId: r.cardId, to: storedTo, source, from: r.from, pieces: r.pieces });
         } else if (r.kind === 'same' && r.from !== 'und' && sameLanguage(r.from, to)) {
@@ -803,14 +921,14 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       !pieces.length ||
       pieces.length > MAX_PIECES ||
       !pieces.every((p) => typeof p === 'string') ||
-      typeof to !== 'string' ||
-      !LANGUAGE.test(to)
+      !isValidLanguageCode(to)
     ) {
       return c.json({ error: 'Invalid translation' }, 400);
     }
     if ((pieces as string[]).join('').length > MAX_CHARS) return c.json({ error: 'Too long to translate here' }, 413);
+    const userId = c.get('user').id;
     const day = utcDay(now());
-    const used = await countTranslation(c.env.DB, c.get('user').id, day);
+    const used = await countTranslation(c.env.DB, userId, day);
     if (used === null) {
       return c.json(
         { error: `That’s ${DAILY_TRANSLATIONS} translations today, as many as a day has`, usage: usagePayload(DAILY_TRANSLATIONS, day) },
@@ -821,14 +939,17 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const text = pieces as string[];
     const t0 = Date.now();
-    const done = await translatePieces(ai, text, to);
+    const done = await translatePieces(ai, text, to).catch(() => null);
     logTranslateTelemetry({ op: 'text', to: dbLang(to), items: 1, cacheHits: 0, aiCalls: 1, ms: Date.now() - t0 });
-    if (!done) return c.json({ error: 'The translation didn’t come back whole' }, 502);
+    if (!done) {
+      await refundTranslation(c.env.DB, userId, day);
+      return c.json({ error: 'The translation didn’t come back whole' }, 502);
+    }
     if (sameLanguage(done.from, to)) return c.json<ServerTranslation>({ kind: 'same', from: done.from, usage });
     const secret = translateSigningSecret(c.env);
     const sig = secret
       ? await signSentTranslation(secret, {
-          userId: c.get('user').id,
+          userId,
           to,
           from: done.from,
           sourcePieces: text,
@@ -865,7 +986,14 @@ export async function autoTranslateIncomingCards(
 ): Promise<Map<string, IncomingTranslation>> {
   const out = new Map<string, IncomingTranslation>();
   const fresh = written
-    .filter((w) => !w.previous && !w.record.deleted && !w.record.payload.startsWith('e1:') && now - w.record.updated_at <= MAX_INCOMING_AGE_MS)
+    .filter(
+      (w) =>
+        !w.previous &&
+        !w.record.deleted &&
+        !(w.record.expires_at != null && w.record.expires_at <= now) &&
+        !w.record.payload.startsWith('e1:') &&
+        now - w.record.updated_at <= MAX_INCOMING_AGE_MS,
+    )
     .slice(0, MAX_BATCH_ITEMS);
   if (!fresh.length) return out;
 
@@ -879,14 +1007,19 @@ export async function autoTranslateIncomingCards(
     try {
       card = parsePayload(w.record.payload);
       if (card.viewOnce) continue;
-      pieces = extractCardTranslationPieces({
-        ...card,
-        id: w.record.id,
-        vaultId: w.record.vault_id,
-        updatedAt: w.record.updated_at,
-        deleted: false,
-        seq: w.record.seq,
-      });
+      if (typeof card.expiresAt === 'number' && card.expiresAt > 0 && card.expiresAt <= now) continue;
+      pieces = extractCardTranslationPieces(
+        {
+          ...card,
+          id: w.record.id,
+          vaultId: w.record.vault_id,
+          updatedAt: w.record.updated_at,
+          deleted: false,
+          seq: w.record.seq,
+        },
+        undefined,
+        now,
+      );
     } catch {
       continue;
     }
@@ -996,14 +1129,14 @@ export async function autoTranslateIncomingCards(
     if (!missing.length) continue;
 
     // Claim quota from any subscriber who still has daily budget left.
-    let billed = false;
+    let billedUser: string | null = null;
     for (const u of users) {
       if ((await countTranslation(db, u.userId, day)) !== null) {
-        billed = true;
+        billedUser = u.userId;
         break;
       }
     }
-    if (!billed) continue;
+    if (!billedUser) continue;
 
     // Only skip a language at LLM time if EVERY subscriber for this (vault, targetLang) skips it;
     // per-recipient notifications still filter against each recipient's own skipLangs.
@@ -1014,7 +1147,10 @@ export async function autoTranslateIncomingCards(
     const t0 = Date.now();
     const done = await translateBatchPieces(ai, missing, to, commonSkip).catch(() => null);
     logTranslateTelemetry({ op: 'incoming', to: storedTo, items: items.length, cacheHits: items.length - missing.length, aiCalls: 1, ms: Date.now() - t0 });
-    if (!done) continue;
+    if (!done) {
+      await refundTranslation(db, billedUser, day);
+      continue;
+    }
 
     const sourceById = new Map(missing.map((m) => [m.cardId, m.pieces.join('\n')]));
     const toPersist: { cardId: string; to: string; source: string; from: string; pieces: string[] }[] = [];
@@ -1047,18 +1183,30 @@ export async function translateIncomingSnippet(
   text: string,
   to: string,
   now: number,
+  vaultId?: string,
 ): Promise<{ from: string; text: string } | null> {
-  if (!ai || !text.trim() || text.length > MAX_CHARS) return null;
+  if (!ai || !text.trim() || text.length > MAX_CHARS || !isValidLanguageCode(to)) return null;
+  if (vaultId) {
+    const allowed = await db
+      .prepare(`SELECT 1 AS ok FROM vaults WHERE id = ? AND encryption IS NULL AND cloud_translate = 1`)
+      .bind(vaultId)
+      .first<{ ok: number }>();
+    if (!allowed) return null;
+  }
   const day = utcDay(now);
-  let billed = false;
+  let billedUser: string | null = null;
   for (const uid of userIds) {
     if ((await countTranslation(db, uid, day)) !== null) {
-      billed = true;
+      billedUser = uid;
       break;
     }
   }
-  if (!billed) return null;
+  if (!billedUser) return null;
   const done = await translatePieces(ai, [text], to).catch(() => null);
-  if (!done || sameLanguage(done.from, to)) return null;
+  if (!done) {
+    await refundTranslation(db, billedUser, day);
+    return null;
+  }
+  if (sameLanguage(done.from, to)) return null;
   return { from: done.from, text: done.pieces[0].replace(/\s+/g, ' ').trim().slice(0, 140) };
 }

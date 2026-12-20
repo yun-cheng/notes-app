@@ -1,9 +1,10 @@
 import { toBase64 } from '../src/domain/base64';
 import type { Hono } from 'hono';
 import type { ServerTranscript } from '../src/sync/protocol';
-import { utcDay } from './translate';
 import { writableVault } from './access';
 import type { AppEnv, Database } from './db';
+import { readBoundedBody } from './photos';
+import { utcDay } from './translate';
 
 /**
  * The model that turns speech into words: OpenAI's Whisper (large v3, turbo), which knows many languages and names
@@ -21,21 +22,30 @@ export const DAILY_SECONDS = 60 * 60;
 export const PIECE_SECONDS = 120;
 const BYTES_PER_SECOND = 16_000 * 2;
 const HEADER = 44;
-const MAX_BYTES = HEADER + (PIECE_SECONDS + 5) * BYTES_PER_SECOND;
+const MAX_PIECE_SECONDS = PIECE_SECONDS + 5;
+const MAX_BYTES = HEADER + MAX_PIECE_SECONDS * BYTES_PER_SECOND;
+const MAX_CUES = 500;
 
-/** Whether the bytes are a WAV of the kind sent: RIFF, PCM, one channel, 16 kHz, 16 bits. */
+/** Whether the bytes are a canonical 44-byte PCM WAV: RIFF, WAVE, fmt (16), PCM, 1 ch, 16 kHz, 16-bit, data. */
 export function isPieceWav(bytes: Uint8Array): boolean {
-  if (bytes.length <= HEADER) return false;
+  const dataSize = bytes.length - HEADER;
+  if (dataSize < 2 || dataSize % 2 !== 0) return false;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const tag = (at: number) => String.fromCharCode(...bytes.subarray(at, at + 4));
+  const tag = (at: number) => String.fromCharCode(bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]);
   return (
     tag(0) === 'RIFF' &&
+    view.getUint32(4, true) === 36 + dataSize &&
     tag(8) === 'WAVE' &&
     tag(12) === 'fmt ' &&
+    view.getUint32(16, true) === 16 &&
     view.getUint16(20, true) === 1 &&
     view.getUint16(22, true) === 1 &&
     view.getUint32(24, true) === 16_000 &&
-    view.getUint16(34, true) === 16
+    view.getUint32(28, true) === BYTES_PER_SECOND &&
+    view.getUint16(32, true) === 2 &&
+    view.getUint16(34, true) === 16 &&
+    tag(36) === 'data' &&
+    view.getUint32(40, true) === dataSize
   );
 }
 
@@ -53,6 +63,15 @@ async function countSeconds(db: Database, userId: string, day: string, seconds: 
     .bind(userId, day, seconds, seconds, DAILY_SECONDS, DAILY_SECONDS)
     .first<{ seconds: number }>();
   return !!row;
+}
+
+/** Refunds daily transcription seconds when Workers AI fails or returns malformed output. */
+async function refundSeconds(db: Database, userId: string, day: string, seconds: number): Promise<void> {
+  await db
+    .prepare(`UPDATE transcription_seconds SET seconds = MAX(0, seconds - ?) WHERE user_id = ? AND day = ?`)
+    .bind(seconds, userId, day)
+    .run()
+    .catch(() => undefined);
 }
 
 interface WhisperAnswer {
@@ -75,19 +94,36 @@ export function transcribeRoutes(app: Hono<AppEnv>, now: () => number) {
     const vault = await writableVault(c.env.DB, c.req.query('vault') ?? '', user);
     if (!vault) return c.json({ error: 'Space not found' }, 404);
     if (vault.encrypted) return c.json({ error: 'Voice in an encrypted space isn’t sent to the server' }, 403);
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
-    if (bytes.length > MAX_BYTES) return c.json({ error: 'Too long to transcribe at once' }, 413);
+    const raw = await readBoundedBody(c.req.raw, MAX_BYTES);
+    if (!raw) return c.json({ error: 'Too long to transcribe at once' }, 413);
+    const bytes = new Uint8Array(raw);
     if (!isPieceWav(bytes)) return c.json({ error: 'Invalid sound' }, 400);
+    const day = utcDay(now());
     const seconds = Math.max(1, Math.ceil((bytes.length - HEADER) / BYTES_PER_SECOND));
-    if (!(await countSeconds(c.env.DB, user, utcDay(now()), seconds))) {
+    if (!(await countSeconds(c.env.DB, user, day, seconds))) {
       return c.json({ error: `That’s ${DAILY_SECONDS / 60} minutes of voice transcribed today, as much as a day has` }, 429);
     }
-    const out = (await ai.run(TRANSCRIBE_MODEL, { audio: toBase64(bytes), vad_filter: true, condition_on_previous_text: false })) as WhisperAnswer;
-    if (typeof out?.text !== 'string') return c.json({ error: 'The transcript didn’t come back' }, 502);
-    const language = typeof out.transcription_info?.language === 'string' ? out.transcription_info.language : null;
-    const cues = (Array.isArray(out.segments) ? out.segments : []).flatMap((s) =>
-      typeof s?.start === 'number' && Number.isFinite(s.start) && typeof s.text === 'string' && s.text.trim() ? [{ start: Math.max(0, s.start), text: s.text.trim() }] : [],
-    );
+    let out: WhisperAnswer;
+    try {
+      out = (await ai.run(TRANSCRIBE_MODEL, { audio: toBase64(bytes), vad_filter: true, condition_on_previous_text: false })) as WhisperAnswer;
+    } catch {
+      await refundSeconds(c.env.DB, user, day, seconds);
+      return c.json({ error: 'The transcript didn’t come back' }, 502);
+    }
+    if (typeof out?.text !== 'string') {
+      await refundSeconds(c.env.DB, user, day, seconds);
+      return c.json({ error: 'The transcript didn’t come back' }, 502);
+    }
+    const rawLang = typeof out.transcription_info?.language === 'string' ? out.transcription_info.language.trim() : '';
+    const language = rawLang || null;
+    const cues = (Array.isArray(out.segments) ? out.segments : [])
+      .flatMap((s) =>
+        typeof s?.start === 'number' && Number.isFinite(s.start) && typeof s.text === 'string' && s.text.trim()
+          ? [{ start: Math.min(MAX_PIECE_SECONDS, Math.max(0, s.start)), text: s.text.trim() }]
+          : [],
+      )
+      .sort((a, b) => a.start - b.start)
+      .slice(0, MAX_CUES);
     return c.json<ServerTranscript>({ text: out.text.trim(), language, cues });
   });
 }

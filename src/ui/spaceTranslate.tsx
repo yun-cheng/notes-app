@@ -1,6 +1,15 @@
 import { useCallback, useContext, createContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { inferSendLanguage, type InferredSendLanguage } from '../domain/detectLanguage';
-import { extractCardTranslationPieces, matchesSkipLang, parseSkipLangsDraft, TRANSLATE_PREFS_KEY, translatedSnippet, validSentTranslation } from '../domain/translatePieces';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import {
+  extractCardTranslationPieces,
+  isValidLanguageCode,
+  matchesSkipLang,
+  parseSkipLangsDraft,
+  TRANSLATE_PREFS_KEY,
+  translatedSnippet,
+  validSentTranslation,
+} from '../domain/translatePieces';
 import type { Card } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import type { Drafts } from '../state/drafts';
@@ -47,7 +56,6 @@ export interface SpaceTranslateConfig {
   sendTo: string;
 }
 
-const VALID_LANG = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
 const localListeners = new Set<() => void>();
 const notifyLocal = () => localListeners.forEach((l) => l());
 
@@ -67,13 +75,10 @@ export function parseSpaceTranslate(raw: unknown): SpaceTranslateConfig {
   if (!raw || typeof raw !== 'object') return def;
   const o = raw as Partial<SpaceTranslateConfig>;
   const enabled = o.enabled === true;
-  const to = typeof o.to === 'string' && VALID_LANG.test(o.to) ? o.to : def.to;
+  const to = isValidLanguageCode(o.to) ? o.to : def.to;
   const mode: TranslateDisplayMode = o.mode === 'replace' ? 'replace' : 'bilingual';
   const sendEnabled = o.sendEnabled === true;
-  const sendTo =
-    o.sendTo === SEND_LANG_AUTO || (typeof o.sendTo === 'string' && VALID_LANG.test(o.sendTo))
-      ? o.sendTo
-      : SEND_LANG_AUTO;
+  const sendTo = o.sendTo === SEND_LANG_AUTO || isValidLanguageCode(o.sendTo) ? o.sendTo : SEND_LANG_AUTO;
   return { enabled, to, mode, sendEnabled, sendTo };
 }
 
@@ -130,20 +135,14 @@ export function useSkipLangs() {
   return { skipLangs, toggleSkipLang };
 }
 
-/** Reads and updates this user's synced whole-space translation preference for `vaultId`. */
+/** Reads and updates this user's synced whole-space translation preference for `vaultId` synchronously across space switches. */
 export function useSpaceTranslateConfig(vaultId: string | null | undefined) {
   const { drafts } = useCards();
-  const [config, setConfig] = useState<SpaceTranslateConfig>(() =>
-    vaultId ? readSpaceTranslate(drafts, vaultId) : parseSpaceTranslate(undefined),
-  );
+  const [, setRev] = useState(0);
 
   useEffect(() => {
-    if (!vaultId) {
-      setConfig(parseSpaceTranslate(undefined));
-      return;
-    }
-    const refresh = () => setConfig(readSpaceTranslate(drafts, vaultId));
-    refresh();
+    if (!vaultId) return;
+    const refresh = () => setRev((n) => n + 1);
     const unsubDrafts = drafts.subscribe((kind, key) => {
       if (kind === 'translate' && key === vaultId) refresh();
     });
@@ -153,6 +152,14 @@ export function useSpaceTranslateConfig(vaultId: string | null | undefined) {
       localListeners.delete(refresh);
     };
   }, [drafts, vaultId]);
+
+  const raw = vaultId ? readSpaceTranslate(drafts, vaultId) : parseSpaceTranslate(undefined);
+  const config = useMemo(
+    () => raw,
+    // Keep object identity stable while updating synchronously whenever `vaultId` or persisted fields change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [raw.enabled, raw.to, raw.mode, raw.sendEnabled, raw.sendTo],
+  );
 
   const update = useCallback(
     (patch: Partial<SpaceTranslateConfig>) => {
@@ -212,6 +219,8 @@ export interface SpaceTranslateContextValue {
   translateAll: () => void;
   stopTranslateAll: () => void;
   requestAutoTranslate: (cardId: string, pieces: string[], opts?: AutoTranslateRequestOptions) => void;
+  /** Checks whether a specific card's owning space permits cloud translation (prevents shared private cards leaking). */
+  canTranslateCardOnCloud?: (card: Card) => boolean;
 }
 
 const EMPTY_CARDS: readonly Card[] = [];
@@ -303,10 +312,12 @@ export function useTranslatedSnippet({
     return null;
   }, [card, customText]);
   const translation = useTranslation(targetId);
+  const cardCloudOk = !card || !spaceTranslate?.allowCloud || (spaceTranslate.canTranslateCardOnCloud?.(card) ?? true);
   const autoOn =
     !!spaceTranslate?.enabled &&
     !!targetId &&
     !!pieces &&
+    cardCloudOk &&
     (!vaultId || spaceTranslate.vaultId === vaultId);
   const targetTo = autoOn ? spaceTranslate!.to : '';
   const sourceKey = pieces ? pieces.join('\n') : '';
@@ -543,7 +554,20 @@ export function SpaceTranslateProvider({
   allCards?: readonly Card[];
   children: ReactNode;
 }) {
-  const allowCloud = cloudTranslate ?? !encrypted;
+  // Encrypted spaces NEVER allow cloud translation, even if a caller passes `cloudTranslate: true`.
+  const allowCloud = !encrypted && (cloudTranslate ?? true);
+  const { vaults, keyring } = useCards();
+  const vaultsRef = useRef(vaults);
+  vaultsRef.current = vaults;
+  const canTranslateCardOnCloud = useCallback(
+    (card: Card): boolean => {
+      if (keyring.isEncrypted(card.vaultId)) return false;
+      const ownerVault = vaultsRef.current.find((v) => v.id === card.vaultId);
+      if (!ownerVault) return card.vaultId === vaultId ? allowCloud : false;
+      return !ownerVault.encryption && vaultAllowsCloudTranslate(ownerVault);
+    },
+    [keyring, vaultId, allowCloud],
+  );
   const { config, update } = useSpaceTranslateConfig(vaultId);
   const { skipLangs, toggleSkipLang } = useSkipLangs();
   const skipLangsKey = skipLangs.join(',');
@@ -564,6 +588,7 @@ export function SpaceTranslateProvider({
   const openedAtRef = useRef(openedAt);
   openedAtRef.current = openedAt;
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const drainingRef = useRef(false);
   const haltedRef = useRef(false);
   const hydratingRef = useRef(false);
@@ -604,6 +629,7 @@ export function SpaceTranslateProvider({
           vaultId,
           skipLangs: skipLangsRef.current,
           upgradeDevice: hasUpgrade,
+          signal: abortRef.current?.signal,
         });
         if (genRef.current !== myGen) return;
 
@@ -630,7 +656,8 @@ export function SpaceTranslateProvider({
       if (genRef.current === myGen && !haltedRef.current) {
         setWorkingCount(0);
         setTranslatingAll(false);
-        setStatus('idle');
+        // Preserve `'failed'` status if an earlier batch failed so Retry remains visible.
+        setStatus(failedRef.current.size > 0 ? 'failed' : 'idle');
       }
     } finally {
       if (genRef.current === myGen) drainingRef.current = false;
@@ -647,6 +674,9 @@ export function SpaceTranslateProvider({
   // Reset queue and pre-fetch any durable D1 translations for this space + target language before draining new batches.
   useEffect(() => {
     const myGen = ++genRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     pendingRef.current.clear();
     failedRef.current.clear();
     drainingRef.current = false;
@@ -679,6 +709,7 @@ export function SpaceTranslateProvider({
     }
     return () => {
       genRef.current += 1;
+      controller.abort();
       hydratingRef.current = false;
       if (timerRef.current) {
         clearTimeout(timerRef.current);
@@ -703,6 +734,7 @@ export function SpaceTranslateProvider({
           let added = 0;
           for (const card of allCardsRef.current) {
             if (card.type === 'tag') continue;
+            if (!canTranslateCardOnCloud(card)) continue;
             const existing = translationOf(card.id);
             if (!existing || existing === 'working' || existing.via !== 'device') continue;
             if (!sameLanguageCode(existing.to, config.to)) continue;
@@ -730,7 +762,7 @@ export function SpaceTranslateProvider({
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
-  }, [allowCloud, config.enabled, config.to, vaultId, drain]);
+  }, [allowCloud, config.enabled, config.to, vaultId, drain, canTranslateCardOnCloud]);
 
   const isUnread = useCallback((cardId: string) => unreadRef.current.has(cardId), []);
 
@@ -789,6 +821,8 @@ export function SpaceTranslateProvider({
     let added = 0;
     for (const card of allCardsRef.current) {
       if (card.type === 'tag') continue;
+      // Never send shared cards originating from an encrypted or cloud_translate=false space to cloud translate.
+      if (allowCloud && !canTranslateCardOnCloud(card)) continue;
       const pieces = extractCardTranslationPieces(card);
       if (!pieces || pieces.length > MAX_ENTRY_PIECES || pieces.join('').length > MAX_ENTRY_CHARS) continue;
       const source = pieces.join('\n');
@@ -818,7 +852,7 @@ export function SpaceTranslateProvider({
       }
       void drain();
     }
-  }, [vaultId, config.enabled, config.to, drain]);
+  }, [vaultId, config.enabled, config.to, drain, allowCloud, canTranslateCardOnCloud]);
 
   const stopTranslateAll = useCallback(() => {
     for (const [id, item] of pendingRef.current) {
@@ -868,9 +902,10 @@ export function SpaceTranslateProvider({
             translateAll,
             stopTranslateAll,
             requestAutoTranslate,
+            canTranslateCardOnCloud,
           }
         : null,
-    [vaultId, config.enabled, allowCloud, encrypted, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate],
+    [vaultId, config.enabled, allowCloud, encrypted, config.to, config.mode, config.sendEnabled, config.sendTo, skipLangs, openedAt, isUnread, enable, disable, setTarget, setMode, setSendEnabled, setSendTo, toggleSkipLang, translateAll, stopTranslateAll, requestAutoTranslate, canTranslateCardOnCloud],
   );
 
   const statusValue = useMemo<SpaceTranslateStatusValue>(

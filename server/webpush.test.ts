@@ -78,4 +78,40 @@ describe('VAPID', () => {
     expect(await send(target, { title: 'Hi' })).toBe('sent');
     expect(cancelled).toBe(true);
   });
+
+  it('rejects private/non-HTTPS endpoints and corrupt subscription keys as gone without calling fetch, and bounds payload size', async () => {
+    const { keys } = await testKeys();
+    const badPrefix = new Uint8Array(65);
+    badPrefix[0] = 0x02;
+    expect(validVapidKeys({ publicKey: b64url.encode(badPrefix), privateKey: keys.privateKey })).toBe(false);
+    expect(validVapidKeys({ publicKey: `${keys.publicKey}=`, privateKey: keys.privateKey })).toBe(false);
+    await expect(vapidAuthorization('http://push.example.com/send/abc', keys, 'https://notes.example', 1_800_000_000_000)).rejects.toThrow();
+    await expect(vapidAuthorization('https://127.0.0.1/send/abc', keys, 'https://notes.example', 1_800_000_000_000)).rejects.toThrow();
+
+    const browser = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const validP256dh = b64url.encode(new Uint8Array((await crypto.subtle.exportKey('raw', browser.publicKey)) as ArrayBuffer));
+    const validAuth = b64url.encode(new Uint8Array(16));
+
+    let fetched = 0;
+    const fetcher = (async () => {
+      fetched++;
+      return new Response(null, { status: 201 });
+    }) as unknown as typeof fetch;
+    const send = webPushSender(keys, 'https://notes.example', () => 1_800_000_000_000, fetcher);
+
+    // Invalid endpoints -> 'gone'
+    expect(await send({ endpoint: 'http://push.example.com/a', p256dh: validP256dh, auth: validAuth }, { title: 'Hi' })).toBe('gone');
+    expect(await send({ endpoint: 'https://169.254.169.254/latest', p256dh: validP256dh, auth: validAuth }, { title: 'Hi' })).toBe('gone');
+    // Corrupt p256dh or wrong-length auth -> 'gone' (pruned instead of retried forever)
+    expect(await send({ endpoint: 'https://push.example.com/a', p256dh: 'not-a-key', auth: validAuth }, { title: 'Hi' })).toBe('gone');
+    expect(await send({ endpoint: 'https://push.example.com/a', p256dh: validP256dh, auth: b64url.encode(new Uint8Array(1)) }, { title: 'Hi' })).toBe('gone');
+    const offCurve = new Uint8Array(65);
+    offCurve[0] = 0x04;
+    expect(await send({ endpoint: 'https://push.example.com/a', p256dh: b64url.encode(offCurve), auth: validAuth }, { title: 'Hi' })).toBe('gone');
+    // Oversized plaintext or invalid sealed byte length -> 'failed' (doesn't prune valid subscription)
+    expect(await send({ endpoint: 'https://push.example.com/a', p256dh: validP256dh, auth: validAuth }, { body: 'x'.repeat(4000) })).toBe('failed');
+    expect(await send({ endpoint: 'https://push.example.com/a', p256dh: validP256dh, auth: validAuth }, new Uint8Array(50))).toBe('failed');
+    expect(await send({ endpoint: 'https://push.example.com/a', p256dh: validP256dh, auth: validAuth }, new Uint8Array(4097))).toBe('failed');
+    expect(fetched).toBe(0);
+  });
 });

@@ -115,19 +115,23 @@ export async function handleIncomingTelegramCard(
 ): Promise<void> {
   if (card.type === 'tag' || card.deleted || card.archived || card.template || card.service) return;
 
+  const now = (deps.now ?? Date.now)();
+  if (typeof card.expiresAt === 'number' && card.expiresAt > 0 && card.expiresAt <= now) return;
+
   const config = readSpaceTranslate(deps.drafts, vault.id);
   const skipLangs = readSkipLangs(deps.drafts);
   const encrypted = !!vault.encryption || deps.isEncrypted(vault.id);
-  const pieces = extractCardTranslationPieces(card);
+  const isVaultLocked = deps.isLocked ? deps.isLocked(vault.id) : vault.lock === 'pin';
+  const pieces = card.viewOnce ? null : extractCardTranslationPieces(card, undefined, now);
   const translateBatch = deps.translateBatch ?? translateEntriesBatch;
   const getTranslation = deps.getTranslation ?? translationOf;
 
   const isPrivate = encrypted || vault.lock === 'pin';
-  // 1. Eagerly translate on arrival whenever space translation is enabled (on the server only where the space allows
-  // Cloud translation; kept on disk only outside private spaces).
+  // 1. Eagerly translate on arrival whenever space translation is enabled — NEVER for locked/withheld/view-once cards,
+  // so locked PIN & hidden spaces never fire network requests or populate un-wiped caches while locked.
   const server = !encrypted && vaultAllowsCloudTranslate(vault);
   let translateWork: Promise<unknown> | null = null;
-  if (config.enabled && pieces && (server || translatesOnDevice())) {
+  if (config.enabled && pieces && !isVaultLocked && !vault.withheld && !card.viewOnce && (server || translatesOnDevice())) {
     translateWork = translateBatch([{ cardId: card.id, pieces }], {
       to: config.to,
       server,
@@ -140,14 +144,12 @@ export async function handleIncomingTelegramCard(
   // 2. Check whether we should show a notification for this incoming message.
   const canNotify = deps.canNotify ?? defaultCanNotify;
   const isFocused = deps.isSpaceFocused ?? defaultIsSpaceFocused;
-  const isVaultLocked = deps.isLocked ? deps.isLocked(vault.id) : vault.lock === 'pin';
   // Locked hidden spaces stay completely silent (no notifications or deep links to /vaults/hidden).
   if ((vault.hidden && isVaultLocked) || !canNotify() || isFocused(vault.id)) {
     if (translateWork) await translateWork;
     return;
   }
 
-  const now = (deps.now ?? Date.now)();
   const notify = effectiveNotify(vault.notify, deps.notifyDefault);
   const lastNotifiedAt = lastNotifiedByVault.get(vault.id) ?? null;
   const timeZone =
@@ -173,6 +175,13 @@ export async function handleIncomingTelegramCard(
     } else {
       body = 'New message';
     }
+  } else if (card.viewOnce) {
+    body =
+      card.type === 'note' && card.media === 'photo'
+        ? 'View-once photo'
+        : card.type === 'note' && card.media === 'video'
+          ? 'View-once video'
+          : 'View-once message';
   } else {
     if (translateWork) {
       await withTimeout(translateWork, TRANSLATE_NOTIFY_TIMEOUT_MS);

@@ -100,4 +100,20 @@ describe('inferSendLanguage', () => {
     });
     expect(res).toEqual({ code: 'zh-Hans', inferred: false, source: 'fallback' });
   });
+
+  it('ignores viewOnce cards and stale sentTranslation / detectedFrom values after edits', () => {
+    const edited = note('m-edit', 'Hello now in English', { authorId: 'bob', createdAt: 2000 });
+    edited.sentTranslation = { from: 'fr', to: 'en', pieces: ['', 'Old'], source: '\nBonjour avant' };
+    const secretViewOnce = note('m-vo', 'おはようございます', { authorId: 'bob', createdAt: 3000 });
+    secretViewOnce.viewOnce = true;
+
+    const res = inferSendLanguage({
+      cards: [edited, secretViewOnce],
+      accountId: 'me',
+      readingTo: 'en',
+      detectedFrom: (_id, source) => (source === '\nBonjour avant' ? 'fr' : undefined),
+      fallback: 'zh-Hans',
+    });
+    expect(res).toEqual({ code: 'zh-Hans', inferred: false, source: 'fallback' });
+  });
 });

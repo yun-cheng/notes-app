@@ -20,8 +20,10 @@ export function hasTranslatablePieces(pieces: readonly string[]): boolean {
 export function extractCardTranslationPieces(
   card: Card,
   titleOf: (id: string, label: string) => string = (_id, label) => label,
+  now = Date.now(),
 ): string[] | null {
-  if (card.type === 'tag' || card.deleted || card.archived || card.template || card.service) return null;
+  if (card.type === 'tag' || card.deleted || card.archived || card.template || card.service || card.viewOnce) return null;
+  if (typeof card.expiresAt === 'number' && card.expiresAt > 0 && card.expiresAt <= now) return null;
   if (card.type === 'note') {
     const note: NoteCard = card;
     if (note.call) return null;
@@ -72,8 +74,8 @@ export function validSentTranslation(
 ): SentTranslation | null {
   if (!raw || typeof raw !== 'object' || !pieces || !pieces.length) return null;
   const s = raw as Partial<SentTranslation>;
-  if (typeof s.to !== 'string' || !VALID_LANG_CODE.test(s.to)) return null;
-  if (typeof s.from !== 'string' || (s.from !== 'und' && !VALID_LANG_CODE.test(s.from))) return null;
+  if (!isValidLanguageCode(s.to)) return null;
+  if (typeof s.from !== 'string' || (s.from !== 'und' && !isValidLanguageCode(s.from))) return null;
   if (s.from !== 'und' && sameLanguageTag(s.from, s.to)) return null;
   if (!Array.isArray(s.pieces) || s.pieces.length !== pieces.length || !s.pieces.every((p) => typeof p === 'string')) return null;
   const source = pieces.join('\n');
@@ -88,7 +90,13 @@ export function validSentTranslation(
 /** Draft key under `kind: 'translate'` for account-wide translation preferences (e.g. Do-Not-Translate languages). */
 export const TRANSLATE_PREFS_KEY = '_prefs';
 
-const VALID_LANG_CODE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
+const VALID_LANG_CODE = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8}){0,4}$/;
+const MAX_LANG_CODE_LEN = 35;
+
+/** Strict, length-bounded BCP 47 language tag validator (prevents prompt/D1 key inflation). */
+export function isValidLanguageCode(code: unknown): code is string {
+  return typeof code === 'string' && code.length <= MAX_LANG_CODE_LEN && VALID_LANG_CODE.test(code);
+}
 
 /** Canonical language key: distinguishes Simplified vs Traditional Chinese, collapses other regional variants. */
 export function canonicalLang(code: string): string {
@@ -112,7 +120,7 @@ export function parseTranslateDraft(raw: string | null | undefined): { enabled: 
   try {
     const obj = JSON.parse(raw) as { enabled?: unknown; to?: unknown };
     if (obj?.enabled !== true) return null;
-    if (typeof obj.to !== 'string' || !VALID_LANG_CODE.test(obj.to)) return null;
+    if (!isValidLanguageCode(obj.to)) return null;
     return { enabled: true, to: obj.to };
   } catch {
     return null;
@@ -135,7 +143,7 @@ export function parseSkipLangsDraft(raw: unknown): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of list) {
-    if (typeof item !== 'string' || !VALID_LANG_CODE.test(item)) continue;
+    if (!isValidLanguageCode(item)) continue;
     const key = canonicalLang(item);
     if (!key || seen.has(key)) continue;
     seen.add(key);

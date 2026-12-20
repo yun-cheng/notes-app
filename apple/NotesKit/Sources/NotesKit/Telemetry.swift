@@ -142,6 +142,39 @@ public enum TelemetryScrubber {
         return limited.isEmpty ? "Error" : limited
     }
 
+    /// Replaces single-quoted spans (closed or unclosed to end-of-line) without matching word apostrophes (e.g. `Couldn't`).
+    internal static func scrubSingleQuotes(_ text: String, sentinel: String) -> String {
+        let chars = Array(text)
+        let n = chars.count
+        var out = String()
+        out.reserveCapacity(n)
+        func isAsciiAlnum(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
+        var i = 0
+        while i < n {
+            let c = chars[i]
+            if c == "'" && (i == 0 || !isAsciiAlnum(chars[i - 1])) {
+                var j = i + 1
+                var closed = false
+                while j < n && chars[j] != "\n" && chars[j] != "\r" {
+                    if chars[j] == "'" && (j + 1 >= n || !isAsciiAlnum(chars[j + 1])) {
+                        j += 1
+                        closed = true
+                        break
+                    }
+                    j += 1
+                }
+                if closed || i == 0 || " \t=:(,".contains(chars[i - 1]) {
+                    out.append(sentinel)
+                    i = j
+                    continue
+                }
+            }
+            out.append(c)
+            i += 1
+        }
+        return out
+    }
+
     /// Strips quoted text, URLs, query strings, emails, UUIDs, and long tokens from an error message.
     public static func scrubMessage(_ raw: String?) -> String {
         guard let raw else { return "Unknown error" }
@@ -149,12 +182,11 @@ public enum TelemetryScrubber {
         let firstLineRaw = String(capped.prefix { $0 != "\n" && $0 != "\r" })
         let firstLine = firstLineRaw.replacing(/[\x00-\x1F\x7F]/, with: " ")
         let quoteSentinel = "\u{E000}"
-        let stripped = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: firstLine))
+        let preQuotes = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: firstLine))
             .replacing((/JSON input:.*/).ignoresCase(), with: "JSON input: …")
             .replacing(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/, with: quoteSentinel)
-            .replacing(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/, with: quoteSentinel)
             .replacing(/"[^"\n]*$|“[^”\n]*$|`[^`\n]*$/, with: quoteSentinel)
-            .replacing(/(?:^|(?<=[\s=:(,]))'[^'\n]*$/, with: quoteSentinel)
+        let stripped = scrubSingleQuotes(preQuotes, sentinel: quoteSentinel)
             .replacingOccurrences(of: quoteSentinel, with: "\"…\"")
             .replacing((/\bBearer\s+[A-Za-z0-9._~+\/=-]+/).ignoresCase(), with: "Bearer [redacted]")
             .replacing((/\b(?:access_token|refresh_token|id_token|client_secret|authorization|auth_token|api_key|secret|password|passwd|token|pin|code)\s*[:=]\s*[^\s,;&}"']+/).ignoresCase(), with: "[redacted]")

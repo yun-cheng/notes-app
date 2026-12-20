@@ -318,12 +318,11 @@ public final class Trail: @unchecked Sendable {
     public static func plainWords(_ words: String) -> String {
         let capped = String(words.prefix(2048))
         let quoteSentinel = "\u{E000}"
-        return Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: capped))
+        let preQuotes = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: capped))
             .replacing((/JSON input:.*/).ignoresCase().dotMatchesNewlines(), with: "JSON input: …")
             .replacing(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/, with: quoteSentinel)
-            .replacing(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/, with: quoteSentinel)
             .replacing((/"[^"\n]*$|“[^”\n]*$|`[^`\n]*$/).anchorsMatchLineEndings(), with: quoteSentinel)
-            .replacing((/(?:^|(?<=[\s=:(,]))'[^'\n]*$/).anchorsMatchLineEndings(), with: quoteSentinel)
+        return TelemetryScrubber.scrubSingleQuotes(preQuotes, sentinel: quoteSentinel)
             .replacingOccurrences(of: quoteSentinel, with: "\"…\"")
             .replacing((/\bBearer\s+[A-Za-z0-9._~+\/=-]+/).ignoresCase(), with: "Bearer [redacted]")
             .replacing((/\b(?:access_token|refresh_token|id_token|client_secret|authorization|auth_token|api_key|secret|password|passwd|token|pin|code)\s*[:=]\s*[^\s,;&}"']+/).ignoresCase(), with: "[redacted]")

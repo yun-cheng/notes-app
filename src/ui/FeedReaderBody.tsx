@@ -12,12 +12,14 @@ import { safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
+import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
+import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useFeedImageSrc } from './useFeedImageSrc';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
@@ -110,15 +112,18 @@ interface ExtractedInline {
   images: { src: string; rawHref: string }[];
   videos: YouTubeEmbedInfo[];
   quotedPosts: DcardQuotedPost[];
+  shortMedia: ParsedShortMediaLink[];
   hasVisibleText: boolean;
 }
 
 interface RenderContext {
   vaultId: string;
+  postCreatedAt: number;
   feedImageSet: ReadonlySet<string>;
   seenImages: Set<string>;
   seenImageKeys: Set<string>;
   seenVideoIds: Set<string>;
+  seenShortMediaUrls: Set<string>;
   quotedPostById: ReadonlyMap<string, DcardQuotedPost>;
   seenQuotedIds: Set<string>;
   title: string;
@@ -134,9 +139,16 @@ function renderInlineChildren(
   const images: { src: string; rawHref: string }[] = [];
   const videos: YouTubeEmbedInfo[] = [];
   const quotedPosts: DcardQuotedPost[] = [];
+  const shortMedia: ParsedShortMediaLink[] = [];
   let hasVisibleText = false;
 
-  if (!children?.length) return { nodes, images, videos, quotedPosts, hasVisibleText };
+  if (!children?.length) return { nodes, images, videos, quotedPosts, shortMedia, hasVisibleText };
+
+  const pushShortMedia = (sm: ParsedShortMediaLink) => {
+    if (ctx.seenShortMediaUrls.has(sm.canonicalUrl)) return;
+    ctx.seenShortMediaUrls.add(sm.canonicalUrl);
+    shortMedia.push(sm);
+  };
 
   const pushImage = (src: string, rawHref: string) => {
     const key = feedImageDedupeKey(src);
@@ -204,6 +216,16 @@ function renderInlineChildren(
           !labelTrim || labelTrim === rawHref || parseDcardPostUrl(labelTrim)?.postId === quoted.postId;
         if (labelIsQuotedUrl) return;
       }
+      const sm = !imgSrc && !yt && !quoted ? parseShortMediaLink(rawHref) : null;
+      if (sm) {
+        pushShortMedia(sm);
+        const labelIsShortUrl =
+          !labelTrim ||
+          labelTrim === rawHref ||
+          labelTrim === sm.canonicalUrl ||
+          parseShortMediaLink(labelTrim)?.canonicalUrl === sm.canonicalUrl;
+        if (labelIsShortUrl) return;
+      }
 
       const safe = safeHttpHref(rawHref);
       if (labelTrim) hasVisibleText = true;
@@ -262,6 +284,11 @@ function renderInlineChildren(
           pushQuotedPost(quoted);
           return;
         }
+        const sm = parseShortMediaLink(part.href);
+        if (sm) {
+          pushShortMedia(sm);
+          return;
+        }
         const safe = safeHttpHref(part.href);
         hasVisibleText = true;
         renderedParts.push(
@@ -300,7 +327,7 @@ function renderInlineChildren(
     nodes.push(wrapped);
   });
 
-  return { nodes, images, videos, quotedPosts, hasVisibleText };
+  return { nodes, images, videos, quotedPosts, shortMedia, hasVisibleText };
 }
 
 function splitInlineLines(children: readonly JSONNode[] | undefined): JSONNode[][] {
@@ -343,7 +370,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
       };
 
       lines.forEach((line, lIdx) => {
-        const { nodes, images, videos, quotedPosts, hasVisibleText } = renderInlineChildren(
+        const { nodes, images, videos, quotedPosts, shortMedia, hasVisibleText } = renderInlineChildren(
           line,
           ctx,
           `${key}-l${lIdx}`,
@@ -351,7 +378,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
         if (hasVisibleText) {
           pendingLines.push(<Fragment key={`ln-${lIdx}`}>{nodes}</Fragment>);
         }
-        if (images.length || videos.length || quotedPosts.length) {
+        if (images.length || videos.length || quotedPosts.length || shortMedia.length) {
           flushPending();
           images.forEach((img, i) => {
             segments.push(
@@ -372,6 +399,15 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
               <DcardQuotedPostCard key={`${key}-l${lIdx}-q-${q.postId}`} quoted={q} vaultId={ctx.vaultId} inline />,
             );
           });
+          shortMedia.forEach((sm) => {
+            segments.push(
+              <ShortMediaLinkCard
+                key={`${key}-l${lIdx}-sm-${sm.canonicalUrl}`}
+                link={sm}
+                postCreatedAt={ctx.postCreatedAt}
+              />,
+            );
+          });
         }
       });
       flushPending();
@@ -380,7 +416,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
     }
     case 'heading': {
       const level = Number(node.attrs?.level ?? 3);
-      const { nodes, images, videos, quotedPosts } = renderInlineChildren(node.content, ctx, key);
+      const { nodes, images, videos, quotedPosts, shortMedia } = renderInlineChildren(node.content, ctx, key);
       const headingEl = level <= 2 ? <h3>{nodes}</h3> : <h4>{nodes}</h4>;
       return (
         <Fragment key={key}>
@@ -399,6 +435,13 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
           ))}
           {quotedPosts.map((q) => (
             <DcardQuotedPostCard key={`${key}-q-${q.postId}`} quoted={q} vaultId={ctx.vaultId} inline />
+          ))}
+          {shortMedia.map((sm) => (
+            <ShortMediaLinkCard
+              key={`${key}-sm-${sm.canonicalUrl}`}
+              link={sm}
+              postCreatedAt={ctx.postCreatedAt}
+            />
           ))}
         </Fragment>
       );
@@ -439,6 +482,12 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
       return <hr key={key} />;
     case 'image': {
       const rawSrc = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
+      const sm = parseShortMediaLink(rawSrc);
+      if (sm) {
+        if (ctx.seenShortMediaUrls.has(sm.canonicalUrl)) return null;
+        ctx.seenShortMediaUrls.add(sm.canonicalUrl);
+        return <ShortMediaLinkCard key={key} link={sm} postCreatedAt={ctx.postCreatedAt} />;
+      }
       const imgSrc = resolveInlineImageUrl(rawSrc, ctx.feedImageSet) ?? safeHttpHref(rawSrc);
       const dedupeKey = imgSrc ? feedImageDedupeKey(imgSrc) : '';
       if (!imgSrc || ctx.seenImages.has(imgSrc) || (dedupeKey && ctx.seenImageKeys.has(dedupeKey))) return null;
@@ -502,10 +551,12 @@ export function FeedReaderBody({
     }
     const ctx: RenderContext = {
       vaultId: card.vaultId,
+      postCreatedAt: card.createdAt,
       feedImageSet,
       seenImages: seen,
       seenImageKeys: seenKeys,
       seenVideoIds: new Set<string>(),
+      seenShortMediaUrls: new Set<string>(),
       quotedPostById,
       seenQuotedIds: new Set<string>(),
       title: card.title,
@@ -525,6 +576,7 @@ export function FeedReaderBody({
   }, [
     content,
     card.vaultId,
+    card.createdAt,
     card.feed?.platform,
     card.feed?.images,
     card.feed?.archivedImages,

@@ -16,12 +16,15 @@ export function FeedPhotoLightbox({
   card,
   urls,
   startUrl,
+  proxyOnError = false,
   onClose,
 }: {
   card?: NoteCard | TodoCard;
   /** Explicit URL list (e.g. comment thumbnails); when omitted, collects all photos in `card`. */
   urls?: readonly string[];
   startUrl: string;
+  /** Allow falling back to `POST /api/fetch-image` when direct `https://` image load fails (e.g. Referer-protected short-media images). */
+  proxyOnError?: boolean;
   onClose: () => void;
 }) {
   const saveHook = useSaveFeedImagesToDrive(card);
@@ -65,6 +68,7 @@ export function FeedPhotoLightbox({
         facts={facts}
         cardFor={!urls && card ? () => card : undefined}
         externalUrls={externalUrls}
+        proxyExternalOnError={proxyOnError}
         replaceIds={remappedIds}
         start={startIndex}
         onClose={onClose}

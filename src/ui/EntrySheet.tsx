@@ -431,7 +431,7 @@ function EntryDetail({
       const bodyLen = plainText(targetCard.content).trim().length;
       const needsSync =
         (targetCard.feed?.dcardComments?.length ?? 0) === 0 ||
-        bodyLen <= 320 ||
+        bodyLen <= 420 ||
         isGenericAnonymousAuthor(targetCard.feed?.author) ||
         targetCard.feed?.dcardCollectionCount === undefined;
       if (needsSync) {
@@ -467,7 +467,7 @@ function EntryDetail({
             const bodyLen = plainText(cur.content).trim().length;
             const needsSync =
               (cur.feed?.dcardComments?.length ?? 0) === 0 ||
-              bodyLen <= 320 ||
+              bodyLen <= 420 ||
               isGenericAnonymousAuthor(cur.feed?.author) ||
               cur.feed?.dcardCollectionCount === undefined;
             if (needsSync) void runDcardPostSync(cur, false);

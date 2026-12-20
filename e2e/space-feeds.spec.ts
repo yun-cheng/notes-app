@@ -2857,3 +2857,267 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     }
   }
 });
+
+test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-load with date password & manual unlock, Light/Dark/768px/Mobile invariants', async ({ page }) => {
+  const guard = watchPageErrors(page, {
+    allowHttp: (url, status) => status === 403 && url.endsWith('demo-date-unlocked.png'),
+    allowConsole: (text) => text.includes('status of 403'),
+  });
+  const stamp = Date.now().toString(36).slice(-5);
+  const spaceName = `Dcard ShortMedia ${stamp}`;
+  const postTitle = `隨拍心得與連結整理 ${stamp}`;
+  let vaultId = '';
+
+  // 1x1 valid PNG (synthetic local fixture — zero real external URLs touched).
+  const TINY_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+
+  try {
+    await signInDemo(page);
+
+    // Intercept synthetic resolved image URLs locally so the browser never hits any real external host.
+    // Simulate `demo-date-unlocked.png` being Referer-protected (direct <img> gets 403 -> falls back to POST /api/fetch-image -> works in BOTH card & PhotoViewer!).
+    let proxiedShortImgCount = 0;
+    await page.route(/^https:\/\/img\.(?:lurl|myppt)\.cc\/demo-.*\.png$/i, async (route) => {
+      if (route.request().url().endsWith('demo-date-unlocked.png')) {
+        await route.fulfill({ status: 403, body: 'Forbidden' });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+    });
+    await page.route('**/api/fetch-image', async (route) => {
+      const body = (route.request().postDataJSON() ?? {}) as { url?: string };
+      if (body.url === 'https://img.lurl.cc/demo-date-unlocked.png') {
+        proxiedShortImgCount++;
+        await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+        return;
+      }
+      await route.continue();
+    });
+
+    const resolveCalls: Array<{ url?: string; password?: string; candidatePasswords?: string[] }> = [];
+    await page.route('**/api/feeds/resolve-short-media', async (route) => {
+      const body = (route.request().postDataJSON() ?? {}) as {
+        url?: string;
+        password?: string;
+        candidatePasswords?: string[];
+      };
+      resolveCalls.push(body);
+      if (body.url === 'https://lurl.cc/Demo01') {
+        const pickedDate = body.candidatePasswords?.[0] ?? '1221';
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            url: 'https://lurl.cc/Demo01',
+            host: 'lurl.cc',
+            images: ['https://img.lurl.cc/demo-date-unlocked.png'],
+            unlockedWith: pickedDate,
+            title: 'Demo Photo 1',
+          }),
+        });
+        return;
+      }
+      if (body.url === 'https://myppt.cc/Demo02') {
+        if (body.password === 'custom88') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              status: 'ok',
+              url: 'https://myppt.cc/Demo02',
+              host: 'myppt.cc',
+              images: ['https://img.myppt.cc/demo-manual-unlocked.png'],
+              unlockedWith: 'custom88',
+              title: 'Demo Photo 2',
+            }),
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'password_required',
+            url: 'https://myppt.cc/Demo02',
+            host: 'myppt.cc',
+            triedPasswords: body.candidatePasswords ?? ['1221'],
+            wrongPassword: Boolean(body.password),
+            message: `Tried date password (${(body.candidatePasswords ?? ['1221']).join(', ')}) — enter the password to unlock.`,
+          }),
+        });
+        return;
+      }
+      await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Unexpected URL' }) });
+    });
+
+    vaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name,
+          chat: { feed: { enabled: true, retentionDays: 14, defaultView: 'for-you', dcardBoards: ['talk'] } },
+        }),
+      });
+      if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+      return ((await res.json()) as { id: string }).id;
+    }, spaceName);
+
+    // Push a Dcard post whose excerpt was first truncated, then upgraded with lurl.cc + myppt.cc links & a polluted `images` entry.
+    await page.evaluate(
+      async ({ vid, title, s }) => {
+        const createRes = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard ShortMedia Bridge' }),
+        });
+        if (!createRes.ok) throw new Error(`bridge create failed: ${createRes.status}`);
+        const { token } = (await createRes.json()) as { token: string };
+        const push1 = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:262990${s}`,
+                platform: 'dcard',
+                dcardForum: 'talk',
+                dcardForumName: '閒聊',
+                author: '國立臺灣大學',
+                title,
+                text: '第一段心得分享...',
+                url: 'https://www.dcard.tw/f/talk/p/262990111',
+                publishedAt: Date.now() - 60_000,
+                images: ['https://lurl.cc/Demo01'],
+                dcardLikeCount: 42,
+                dcardCommentCount: 1,
+                dcardCollectionCount: 10,
+              },
+            ],
+          }),
+        });
+        if (!push1.ok) throw new Error(`push1 failed: ${push1.status}`);
+        const push2 = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:262990${s}`,
+                platform: 'dcard',
+                dcardForum: 'talk',
+                dcardForumName: '閒聊',
+                author: '國立臺灣大學',
+                title,
+                text: '第一段心得分享，照片放在下面連結（密碼今天日期）：\nhttps://lurl.cc/Demo01\n\n另外一張有設自訂密碼：\nhttps://myppt.cc/Demo02，密碼在留言區',
+                url: 'https://www.dcard.tw/f/talk/p/262990111',
+                publishedAt: Date.now() - 60_000,
+                dcardLikeCount: 42,
+                dcardCommentCount: 1,
+                dcardCollectionCount: 10,
+                dcardComments: [
+                  {
+                    floor: 1,
+                    author: '原PO',
+                    isHost: true,
+                    content: '第二張密碼是 custom88',
+                    likeCount: 5,
+                    createdAt: Date.now() - 30_000,
+                  },
+                ],
+              },
+            ],
+          }),
+        });
+        if (!push2.ok) throw new Error(`push2 failed: ${push2.status}`);
+      },
+      { vid: vaultId, title: postTitle, s: stamp },
+    );
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const card = page.locator('.newsroom-card', { hasText: postTitle });
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await card.click();
+
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    // 1. All surrounding prose content is present (never dropped when post contains lurl.cc links!)
+    await expect(postPage).toContainText('第一段心得分享，照片放在下面連結（密碼今天日期）：');
+    await expect(postPage).toContainText('另外一張有設自訂密碼：');
+    await expect(postPage).toContainText('，密碼在留言區');
+    // 2. Zero automatic fetches before user clicks!
+    const shortCards = postPage.locator('.short-media-card');
+    await expect(shortCards).toHaveCount(2);
+    expect(resolveCalls).toHaveLength(0);
+
+    // 3. Click "Load image" on lurl.cc -> sends Taiwan MMDD date candidate, falls back via /api/fetch-image on simulated 403 hotlink block,
+    //    opens cleanly in PhotoViewer using the cached blob, and supports Hide/Show with 0 extra network calls.
+    const lurlCard = shortCards.nth(0);
+    await lurlCard.getByRole('button', { name: 'Load image' }).click();
+    const lurlImg = lurlCard.locator('.short-media-card__img');
+    await expect(lurlImg).toBeVisible({ timeout: 10_000 });
+    await expect(lurlImg).toHaveAttribute('src', /^blob:/, { timeout: 10_000 });
+    expect(proxiedShortImgCount).toBe(1);
+    expect(resolveCalls).toHaveLength(1);
+    expect(resolveCalls[0].url).toBe('https://lurl.cc/Demo01');
+    expect(resolveCalls[0].candidatePasswords?.[0]).toMatch(/^\d{4}$/);
+    await expect(lurlCard.locator('.short-media-card__badge')).toContainText(/^Unlocked · \d{4}$/);
+
+    // Clicking the proxied image opens PhotoViewer cleanly using the cached blob (0 extra proxy requests!).
+    await lurlCard.locator('.short-media-card__img-btn').click();
+    const viewer = page.locator('.viewer[role="dialog"]');
+    await expect(viewer).toBeVisible({ timeout: 10_000 });
+    await expect(viewer.locator('.viewer__img')).toHaveAttribute('src', /^blob:/);
+    expect(proxiedShortImgCount).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(viewer).toHaveCount(0);
+
+    // Hide & Show without triggering another network call or redundant direct-image failure.
+    await lurlCard.getByRole('button', { name: 'Hide' }).click();
+    await expect(lurlCard.locator('.short-media-card__img')).toHaveCount(0);
+    await lurlCard.getByRole('button', { name: 'Show image' }).click();
+    await expect(lurlCard.locator('.short-media-card__img')).toHaveAttribute('src', /^blob:/);
+    expect(resolveCalls).toHaveLength(1);
+    expect(proxiedShortImgCount).toBe(1);
+
+    // 4. Click "Load image" on myppt.cc -> date hint fails -> prompts with plain text input (never type="password"!) -> manual unlock succeeds.
+    const mypptCard = shortCards.nth(1);
+    await mypptCard.getByRole('button', { name: 'Load image' }).click();
+    const pwdInput = mypptCard.getByLabel('Password for myppt.cc/Demo02');
+    await expect(pwdInput).toBeVisible({ timeout: 10_000 });
+    await expect(pwdInput).toHaveAttribute('type', 'text');
+
+    await assertLayoutInvariants(page, 'ShortMedia Post Desktop Light');
+
+    // Switch to Dark theme, check invariants, unlock myppt.cc manually, then check 768px seam & Mobile 390px Dark!
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+    });
+    await assertLayoutInvariants(page, 'ShortMedia Post Desktop Dark');
+
+    await pwdInput.fill('custom88');
+    await mypptCard.getByRole('button', { name: 'Unlock' }).click();
+    await expect(mypptCard.locator('.short-media-card__img')).toBeVisible({ timeout: 10_000 });
+    expect(resolveCalls.at(-1)).toMatchObject({ url: 'https://myppt.cc/Demo02', password: 'custom88' });
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'ShortMedia Post 768px Dark');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'ShortMedia Post Mobile 390px Dark');
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (id) => {
+          await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});

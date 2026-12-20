@@ -35,6 +35,7 @@ import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { isFeedQuickCategoryActive, isFeedQuickSourceActive, isFeedQuickTopicActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useIsFeedCardRead } from './feedReadState';
 import { formatPttPushLabel, normalizePttImageUrl } from '../domain/pttParser';
+import { isShortMediaLinkUrl } from '../domain/shortMediaLink';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { isPttArticleCard, pttPushTone } from './PttComments';
 import { useFeedImageSrc } from './useFeedImageSrc';
@@ -358,7 +359,7 @@ export function FeedMedia({
     const seenKeys = new Set<string>();
     for (const raw of rawImages) {
       const src = typeof raw === 'string' ? (safeHttpHref(raw) ?? '') : '';
-      if (!src || excludeUrls?.has(src)) continue;
+      if (!src || isShortMediaLinkUrl(src) || excludeUrls?.has(src)) continue;
       const key = feedImageDedupeKey(src);
       if (key && (excludeKeys?.has(key) || seenKeys.has(key))) continue;
       if (key) seenKeys.add(key);

@@ -136,6 +136,7 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
     });
     await page.goto(`/oauth/authorize?${authParams.toString()}`);
     await expect(page.getByRole('heading', { name: `Connect ${clientName}?` })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(/demo@demo\.test/)).toBeVisible();
     await page.getByRole('button', { name: 'Allow' }).click();
     await expect.poll(() => capturedRedirect, { timeout: 15_000 }).toContain('code=');
     await page.unroute(`${REDIRECT}*`);
@@ -224,6 +225,14 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
     const resourcesText = JSON.stringify(await resourcesRes.json());
     expect(resourcesText).toContain(`notes://vault/${encodeURIComponent(openVaultId!)}`);
     expect(resourcesText).not.toContain(secretVaultName);
+
+    // Verify JSON-RPC rejects explicit null arguments with -32602 rather than silently coercing to {}.
+    const nullArgsRes = await page.request.post('/api/mcp', {
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      data: { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'list_vaults', arguments: null } },
+    });
+    expect(nullArgsRes.status()).toBe(200);
+    expect(((await nullArgsRes.json()) as { error?: { code?: number } }).error?.code).toBe(-32602);
 
     await page.goto('/settings/privacy');
     await page.getByRole('link', { name: /^AI apps/ }).click();

@@ -176,7 +176,7 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     const scope = await loadScope(db, caller.user.id, false, now);
     const openVaultIds = [...scope.vaults.keys()];
     const [reminders, scheduled] = await Promise.all([
-      loadOpenReminders(db, caller.user.id, openVaultIds, { max: 50 }),
+      loadOpenReminders(db, caller.user.id, openVaultIds, { max: 50, nowMs: now() }),
       loadOpenScheduled(db, caller.user.id, openVaultIds, { max: 50 }),
     ]);
     const lines = [
@@ -218,8 +218,8 @@ export async function readResource(db: Database, caller: AiCaller, uri: string, 
     const card = scope.index.byId.get(id);
     if (!card) throw new ResourceNotFoundError('Resource not found.');
     const [comments, reminders] = await Promise.all([
-      loadCardComments(db, card.id),
-      loadCardReminders(db, caller.user.id, card.id, card.vaultId),
+      loadCardComments(db, caller.user.id, card.id),
+      loadCardReminders(db, caller.user.id, card.id, card.vaultId, scope.vaults.has(card.vaultId)),
     ]);
     return [{ uri, mimeType: 'text/markdown', text: renderCard(scope, card, comments, reminders) }];
   }

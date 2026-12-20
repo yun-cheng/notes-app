@@ -55,6 +55,12 @@ test('desktop: timed AI session from the space ⋯ menu shows a header countdown
     await expect(pill).toContainText(/AI [0-5]:\d\d/);
     expect(await tempAccess(vaultId!)).toBe('write');
 
+    // 2b. Extending by +5 min updates the countdown beyond 5 minutes.
+    await pill.click();
+    await page.getByRole('menuitem', { name: '+5 min' }).click();
+    await expect(page.getByText('Added 5 min to temporary AI access')).toBeVisible();
+    await expect(pill).toContainText(/AI (?:[5-9]|10):\d\d/, { timeout: 15_000 });
+
     // 3. Revoke it from the pill's menu: the pill goes, and so does the server's session.
     await pill.click();
     await page.getByRole('menuitem', { name: 'Revoke now' }).click();

@@ -94,6 +94,81 @@ describe('OAuth for AI apps', () => {
     expect(allowedRedirect('http://example.com/cb')).toBe(false);
     expect(allowedRedirect('javascript:alert(1)')).toBe(false);
     expect(allowedRedirect('https://claude.ai/cb#frag')).toBe(false);
+    expect(allowedRedirect('https://claude.ai/cb#')).toBe(false);
+    expect(allowedRedirect('https://user:pass@claude.ai/cb')).toBe(false);
+    expect(allowedRedirect('https://claude.ai/cb/../evil')).toBe(false);
+    expect(allowedRedirect('https://claude.ai/cb/%2e%2e/evil')).toBe(false);
+    expect(allowedRedirect(' https://claude.ai/cb ')).toBe(false);
+    expect(allowedRedirect('https://claude.ai/\ncb')).toBe(false);
+    expect(allowedRedirect('about:blank')).toBe(false);
+    expect(allowedRedirect('mailto:user@example.com')).toBe(false);
+    expect(allowedRedirect('intent://evil#Intent')).toBe(false);
+    expect(allowedRedirect('chrome-extension://abcdef/cb')).toBe(false);
+  });
+  it('sanitizes control/bidi chars in client_name, enforces RFC 7636 code_verifier, and purges pending codes on revoke', async () => {
+    const { call, signIn } = setup();
+    const { cookie } = await signIn('ann');
+
+    // Control and Unicode bidi override chars are stripped from client_name.
+    const regRes = await call('/api/oauth/register', {
+      method: 'POST',
+      body: JSON.stringify({ client_name: 'Claude\u202Eevil\u0007', redirect_uris: [REDIRECT] }),
+    });
+    const reg = (await regRes.json()) as { client_id: string; client_name: string };
+    expect(reg.client_name).toBe('Claudeevil');
+
+    // Short code_verifier (<43 chars) is rejected even when its SHA-256 matches code_challenge.
+    const shortVerifier = 'too-short-verifier';
+    const shortAuth = await call(
+      '/api/oauth/authorize',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          client_id: reg.client_id,
+          redirect_uri: REDIRECT,
+          code_challenge: await challengeFor(shortVerifier),
+          code_challenge_method: 'S256',
+          approve: true,
+        }),
+      },
+      cookie,
+    );
+    const shortCode = new URL(((await shortAuth.json()) as { redirect: string }).redirect).searchParams.get('code')!;
+    const shortToken = await call(
+      '/api/oauth/token',
+      form({ grant_type: 'authorization_code', code: shortCode, client_id: reg.client_id, redirect_uri: REDIRECT, code_verifier: shortVerifier }),
+    );
+    expect(shortToken.status).toBe(400);
+    expect(await shortToken.json()).toMatchObject({ error: 'invalid_grant' });
+
+    // Revoking an app also purges pending unexchanged authorization codes so they cannot resurrect the grant.
+    const ai = await connectAi(call, cookie, 'PendingApp');
+    const pendingVerifier = 'p'.repeat(20) + crypto.randomUUID();
+    const pendingAuth = await call(
+      '/api/oauth/authorize',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          client_id: ai.clientId,
+          redirect_uri: REDIRECT,
+          code_challenge: await challengeFor(pendingVerifier),
+          code_challenge_method: 'S256',
+          approve: true,
+        }),
+      },
+      cookie,
+    );
+    const pendingCode = new URL(((await pendingAuth.json()) as { redirect: string }).redirect).searchParams.get('code')!;
+    const { apps } = (await (await call('/api/ai/apps', {}, cookie)).json()) as { apps: { id: string; name: string }[] };
+    const grantId = apps.find((a) => a.name === 'PendingApp')!.id;
+    expect((await call(`/api/ai/apps/${grantId}`, { method: 'DELETE' }, cookie)).status).toBe(200);
+
+    const redeemAfterRevoke = await call(
+      '/api/oauth/token',
+      form({ grant_type: 'authorization_code', code: pendingCode, client_id: ai.clientId, redirect_uri: REDIRECT, code_verifier: pendingVerifier }),
+    );
+    expect(redeemAfterRevoke.status).toBe(400);
+    expect(await redeemAfterRevoke.json()).toMatchObject({ error: 'invalid_grant' });
   });
   it('validates all AI settings fields before mutating state', async () => {
     const { call, signIn } = setup();

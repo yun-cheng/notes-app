@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   AI_ACCESS_LABEL,
   AI_SESSION_DURATIONS,
@@ -24,15 +24,31 @@ import { Icon } from './Icon';
 import { usePopover } from './usePopover';
 import { useToast } from './Toast';
 
-const useRedraw = () => useReducer((n: number) => n + 1, 0)[1];
+/** Fires `onWake` when a backgrounded tab returns or the device wakes from sleep so timers never stay stale. */
+function useWakeRefresh(onWake: () => void) {
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') onWake();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onWake);
+    window.addEventListener('pageshow', onWake);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onWake);
+      window.removeEventListener('pageshow', onWake);
+    };
+  }, [onWake]);
+}
 
 /**
  * The timed AI sessions running or ending on `vaults` (keep the array's identity between renders). Redraws only when one
  * of them changes phase, with one timer at a time: never every second, and not at all once none is left.
  */
 export function useAiSessions(vaults: readonly Vault[]): { vault: Vault; session: AiSession }[] {
-  const redraw = useRedraw();
-  useEffect(() => watchAiSessions(vaults, redraw), [vaults, redraw]);
+  const [tick, redraw] = useReducer((n: number) => n + 1, 0);
+  useWakeRefresh(redraw);
+  useEffect(() => watchAiSessions(vaults, redraw), [vaults, redraw, tick]);
   const now = Date.now();
   return vaults.flatMap((vault) => {
     const session = aiSessionState(vault, now);
@@ -48,8 +64,9 @@ export function useAiSession(vault: Vault | null | undefined): AiSession | null 
 
 /** The time left until `until`, as `4:32`: the only part redrawn each second, and only until then. */
 export function AiCountdown({ until }: { until: number }) {
-  const redraw = useRedraw();
-  useEffect(() => startCountdown(until, redraw), [until, redraw]);
+  const [tick, redraw] = useReducer((n: number) => n + 1, 0);
+  useWakeRefresh(redraw);
+  useEffect(() => startCountdown(until, redraw), [until, redraw, tick]);
   return <>{formatRemainingCountdown(until - Date.now())}</>;
 }
 
@@ -77,7 +94,10 @@ export function useAiSessionActions() {
   const { repo, engine } = useServices();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const run = async (vaultId: string, call: () => Promise<Vault>, done: string): Promise<boolean> => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(true);
     try {
       await repo.setTempAiLocal(vaultId, await call());
@@ -88,6 +108,7 @@ export function useAiSessionActions() {
       toast(err instanceof SyncOffline ? AI_SESSION_OFFLINE : AI_SESSION_FAILED);
       return false;
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   };
@@ -101,15 +122,18 @@ export function useAiSessionActions() {
   };
 }
 
-/** A manual "Lock now" also ends the space's timed AI session, if one's running: best effort, in the background. */
+/** A manual "Lock now" also ends the space's timed AI session, if one's running; warns if offline so the user knows. */
 export function useEndAiSessionOnLock() {
   const { repo, engine } = useServices();
+  const toast = useToast();
   return (vault: Vault) => {
     if (!aiSessionState(vault)) return;
     void revokeAiSession(vault.id)
       .then((v) => repo.setTempAiLocal(vault.id, v))
       .then(() => engine.sync())
-      .catch(() => undefined);
+      .catch(() => {
+        toast("Space locked, but temporary AI access couldn't be revoked offline. Unlock and revoke once online.");
+      });
   };
 }
 

@@ -1,10 +1,11 @@
-import { cardPages, displayTitle, linkUrls, photoIds, plainText, walk } from '../src/domain/content';
+import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import { cardPages, linkUrls, photoIds, plainText, walk } from '../src/domain/content';
 import { addDays, toDateKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
 import { decodeEmbedding, SEMANTIC_MIN_SCORE, semanticPhotoMatches } from '../src/domain/photoVision';
 import { isStack } from '../src/domain/stacks';
 import { offeredIn } from '../src/domain/tagScope';
-import type { Card, TagCard, TodoCard } from '../src/domain/types';
+import type { Card, CardPayload, TagCard, TodoCard } from '../src/domain/types';
 import { downloadFile, DriveFailed, DriveNotConnected } from './drive';
 import { formatReminderLine, formatScheduledLine, loadOpenReminders, loadOpenScheduled } from './mcpRemindersTools';
 import { ToolError } from './mcpRpc';
@@ -22,11 +23,13 @@ import {
   filterTagIds,
   findVault,
   intArg,
+  isCardEphemeralHidden,
   limit,
   loadCardComments,
   loadCardReminders,
+  parseVisibleCardRow,
   renderCard,
-  rowToCard,
+  safeDisplayTitle,
   searchFor,
   serverToday,
   str,
@@ -86,12 +89,15 @@ async function findAttachmentSpace(w: Writer, attachmentId: string, attachmentVa
   const { db, scope } = w;
   const openIds = [...scope.vaults.keys()];
   if (!openIds.length) return null;
+  const nowMs = w.now();
   const { results: holders } = await db
     .prepare(
-      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload
+      `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings
        FROM cards c
        JOIN vaults v ON v.id = c.vault_id
+       JOIN users o ON o.id = v.owner_id
        WHERE c.deleted = 0 AND c.vault_id = ? AND c.payload NOT LIKE 'e1:%' AND instr(c.payload, ?) > 0
+         AND (c.expires_at IS NULL OR c.expires_at > ?)
          AND v.encryption IS NULL
          AND (
            c.vault_id IN ${IN_JSON}
@@ -106,18 +112,22 @@ async function findAttachmentSpace(w: Writer, attachmentId: string, attachmentVa
          )
        LIMIT 20`,
     )
-    .bind(attachmentVaultId, attachmentId, JSON.stringify(openIds), w.caller.user.id, w.now(), JSON.stringify(closedVaultIds(scope)), JSON.stringify(openIds))
-    .all<RawCardRow>();
+    .bind(
+      attachmentVaultId,
+      attachmentId,
+      nowMs,
+      JSON.stringify(openIds),
+      w.caller.user.id,
+      nowMs,
+      JSON.stringify(closedVaultIds(scope)),
+      JSON.stringify(openIds),
+    )
+    .all<RawCardRow & { chat_settings: string | null }>();
 
   for (const row of holders) {
-    let card: Card;
-    try {
-      card = rowToCard(row).card;
-    } catch {
-      // A payload that isn't JSON holds no attachment.
-      continue;
-    }
-    if (attachesFile(card, attachmentId)) return scope.vaults.get(card.vaultId)?.name ?? 'a space shared with AI';
+    const parsed = parseVisibleCardRow(row, nowMs, parseVaultChatSettings(row.chat_settings));
+    if (!parsed) continue;
+    if (attachesFile(parsed.card, attachmentId)) return scope.vaults.get(parsed.card.vaultId)?.name ?? 'a space shared with AI';
   }
   return null;
 }
@@ -134,7 +144,8 @@ export const READ_TOOLS: Tool[] = [
         (v) =>
           `- ${v.name} (id: ${v.id}, ${v.write ? 'read and write' : 'read only'}${v.shared ? ', shared' : ''}${v.tempUntil ? `, temporary until ${when(v.tempUntil)}` : ''})`,
       );
-      const closed = scope.all.length - scope.vaults.size;
+      // Hidden closed spaces are excluded from the count so AI cannot infer their existence.
+      const closed = scope.all.filter((v) => !scope.vaults.has(v.id) && !v.hidden).length;
       if (closed) lines.push(`${closed} other ${closed === 1 ? 'space is' : 'spaces are'} closed to AI.`);
       return lines.join('\n') || 'No space is open to AI. The user can open one in the app, under Settings → Privacy and security → AI apps.';
     },
@@ -262,10 +273,10 @@ export const READ_TOOLS: Tool[] = [
     description: 'Reads one card as Markdown, with its fields, tags, pages, stack info, comments, reactions and backlinks.',
     inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
     run: async (args, { scope, db, caller }) => {
-      const card = visibleCard(scope, str(args, 'id'));
+      const card = visibleCard(scope, str(args, 'id', { max: 200 }));
       const [comments, reminders] = await Promise.all([
-        loadCardComments(db, card.id),
-        loadCardReminders(db, caller.user.id, card.id, card.vaultId),
+        loadCardComments(db, caller.user.id, card.id),
+        loadCardReminders(db, caller.user.id, card.id, card.vaultId, scope.vaults.has(card.vaultId)),
       ]);
       return renderCard(scope, card, comments, reminders);
     },
@@ -358,22 +369,31 @@ export const READ_TOOLS: Tool[] = [
       },
       required: ['id'],
     },
-    run: async (args, { scope, db }) => {
-      const card = visibleCard(scope, str(args, 'id'));
+    run: async (args, { scope, db, caller }) => {
+      const card = visibleCard(scope, str(args, 'id', { max: 200 }));
       const max = limit(args, 20, 100);
       const { results } = await db
         .prepare(
-          `SELECT v.id, v.started_at, v.saved_at, COALESCE(m.alias, u.name) AS author, v.via, v.deleted
+          `SELECT v.id, v.started_at, v.saved_at,
+             CASE
+               WHEN v.author_id IS NULL THEN NULL
+               WHEN m.user_id IS NOT NULL THEN COALESCE(m.alias, u.name)
+               WHEN v.author_id = ? THEN u.name
+               WHEN EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = ? AND cs.target_type = 'user' AND cs.target_id = v.author_id) THEN u.name
+               ELSE 'Former member'
+             END AS author,
+             v.via, v.deleted
            FROM card_versions v
            LEFT JOIN users u ON u.id = v.author_id
            LEFT JOIN vault_members m ON m.vault_id = ? AND m.user_id = v.author_id
            WHERE v.card_id = ? AND v.payload NOT LIKE 'e1:%'
            ORDER BY v.id DESC LIMIT ?`,
         )
-        .bind(card.vaultId, card.id, max)
+        .bind(caller.user.id, card.id, card.vaultId, card.id, max)
         .all<{ id: number; started_at: number; saved_at: number; author: string | null; via: string | null; deleted: number | null }>();
-      if (!results.length) return `No version history is stored yet for "${displayTitle(card)}".`;
-      const lines = [`# History of "${displayTitle(card)}" (id: ${card.id})`, ''];
+      const title = safeDisplayTitle(scope, card);
+      if (!results.length) return `No version history is stored yet for "${title}".`;
+      const lines = [`# History of "${title}" (id: ${card.id})`, ''];
       for (const v of results) {
         const who = [v.author ?? 'Unknown', v.via ? `via ${v.via}` : null, v.deleted ? 'trashed' : null].filter(Boolean).join(', ');
         lines.push(`- version_id: ${v.id} · saved ${when(v.saved_at)} (${who})`);
@@ -393,24 +413,40 @@ export const READ_TOOLS: Tool[] = [
       },
       required: ['id', 'version_id'],
     },
-    run: async (args, { scope, db }) => {
-      const card = visibleCard(scope, str(args, 'id'));
+    run: async (args, { scope, db, caller, now }) => {
+      const card = visibleCard(scope, str(args, 'id', { max: 200 }));
       const versionId = intArg(args, 'version_id', { min: 1 });
       const row = await db
         .prepare(
-          `SELECT v.id, v.saved_at, v.payload, v.via, v.deleted, COALESCE(m.alias, u.name) AS author
+          `SELECT v.id, v.saved_at, v.payload, v.via, v.deleted,
+             CASE
+               WHEN v.author_id IS NULL THEN NULL
+               WHEN m.user_id IS NOT NULL THEN COALESCE(m.alias, u.name)
+               WHEN v.author_id = ? THEN u.name
+               WHEN EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = ? AND cs.target_type = 'user' AND cs.target_id = v.author_id) THEN u.name
+               ELSE 'Former member'
+             END AS author
            FROM card_versions v
            LEFT JOIN users u ON u.id = v.author_id
            LEFT JOIN vault_members m ON m.vault_id = ? AND m.user_id = v.author_id
            WHERE v.card_id = ? AND v.id = ? AND v.payload NOT LIKE 'e1:%'`,
         )
-        .bind(card.vaultId, card.id, versionId)
+        .bind(caller.user.id, card.id, card.vaultId, card.id, versionId)
         .first<{ id: number; saved_at: number; payload: string; via: string | null; deleted: number | null; author: string | null }>();
-      if (!row) throw new ToolError(`No version ${versionId} was found for "${displayTitle(card)}".`);
-      const payload = parsePayload(row.payload);
+      const cardLabel = safeDisplayTitle(scope, card);
+      if (!row) throw new ToolError(`No version ${versionId} was found for "${cardLabel}".`);
+      let payload: CardPayload;
+      try {
+        payload = parsePayload(row.payload);
+      } catch {
+        throw new ToolError(`Version ${versionId} of "${cardLabel}" could not be read.`);
+      }
+      if (isCardEphemeralHidden(payload, null, now())) {
+        throw new ToolError(`No version ${versionId} was found for "${cardLabel}".`);
+      }
       const snapshot = { ...payload, id: card.id, vaultId: card.vaultId, updatedAt: row.saved_at, deleted: !!row.deleted, seq: 0 } as Card;
       const lines = [
-        `# ${displayTitle(snapshot)} (version ${row.id})`,
+        `# ${safeDisplayTitle(scope, snapshot)} (version ${row.id})`,
         `Saved: ${when(row.saved_at)} · Author: ${row.author ?? 'Unknown'}${row.via ? ` (via ${row.via})` : ''}${row.deleted ? ' · Trashed' : ''}`,
         '',
         body(scope, snapshot.content),
@@ -447,7 +483,7 @@ export const READ_TOOLS: Tool[] = [
         if (tagIdsWanted && !card.tags.some((id) => tagIdsWanted.has(id))) continue;
         const urls = [...new Set([card.content, ...cardPages(card)].flatMap(linkUrls))];
         if (!urls.length) continue;
-        const cardTitle = displayTitle(card);
+        const cardTitle = safeDisplayTitle(scope, card);
         const vaultLabel = cardVaultNames(scope, card).join(', ');
         for (const url of urls) {
           if (q && !url.toLowerCase().includes(q) && !cardTitle.toLowerCase().includes(q)) continue;
@@ -499,7 +535,7 @@ export const READ_TOOLS: Tool[] = [
           `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at
            FROM photo_vision pv
            JOIN vaults v ON v.id = pv.vault_id
-           WHERE pv.vault_id IN ${IN_JSON} AND v.encryption IS NULL AND v.lock = 'none'
+           WHERE pv.vault_id IN ${IN_JSON} AND v.encryption IS NULL AND v.lock = 'none' AND v.photo_ocr = 1
            ORDER BY pv.updated_at DESC
            LIMIT 500`,
         )
@@ -555,28 +591,27 @@ export const READ_TOOLS: Tool[] = [
       const matched = [...keywordHits, ...semanticHits].slice(0, max);
       if (!matched.length) return rawQuery ? `No indexed photos match "${rawQuery}".` : 'No indexed photos found in open spaces.';
 
-      // Map each matched photo ID back to its parent card with one targeted query (no full-account scan).
+      // Map each matched photo ID back to its live, non-viewOnce, non-expired parent card (never surface trashed/expired photo OCR).
+      const nowMs = w.now();
       const wantedIds = [...new Set(matched.map((m) => m.photo_id))];
       const wantedSet = new Set(wantedIds);
       const cardByPhoto = new Map<string, Card>();
       const { results: candidateRows } = await db
         .prepare(
-          `SELECT id, vault_id, updated_at, deleted, seq, payload
-           FROM cards
-           WHERE deleted = 0 AND vault_id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'
-             AND EXISTS (SELECT 1 FROM json_each(?) WHERE instr(payload, value) > 0)
+          `SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, c.expires_at, v.chat_settings
+           FROM cards c
+           JOIN vaults v ON v.id = c.vault_id
+           WHERE c.deleted = 0 AND c.vault_id IN ${IN_JSON} AND c.payload NOT LIKE 'e1:%'
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND EXISTS (SELECT 1 FROM json_each(?) WHERE instr(c.payload, value) > 0)
            LIMIT 200`,
         )
-        .bind(JSON.stringify(targetVaultIds), JSON.stringify(wantedIds))
-        .all<RawCardRow>();
+        .bind(JSON.stringify(targetVaultIds), nowMs, JSON.stringify(wantedIds))
+        .all<RawCardRow & { chat_settings: string | null }>();
       for (const r of candidateRows) {
-        let card: Card;
-        try {
-          card = rowToCard(r).card;
-        } catch {
-          // A payload that isn't JSON holds no photo.
-          continue;
-        }
+        const parsed = parseVisibleCardRow(r, nowMs, parseVaultChatSettings(r.chat_settings));
+        if (!parsed) continue;
+        const { card } = parsed;
         for (const doc of [card.content, ...cardPages(card)]) {
           for (const pid of photoIds(doc)) {
             if (wantedSet.has(pid) && !cardByPhoto.has(pid)) cardByPhoto.set(pid, card);
@@ -584,16 +619,19 @@ export const READ_TOOLS: Tool[] = [
         }
       }
 
-      return matched
+      const liveMatched = matched.filter((m) => cardByPhoto.has(m.photo_id));
+      if (!liveMatched.length) return rawQuery ? `No indexed photos match "${rawQuery}".` : 'No indexed photos found in open spaces.';
+
+      return liveMatched
         .map((m) => {
-          const card = cardByPhoto.get(m.photo_id);
+          const card = cardByPhoto.get(m.photo_id)!;
           const space = scope.vaults.get(m.vault_id)?.name ?? m.vault_id;
           const semScore = semanticScores.get(m.photo_id);
           const parts = [
             `photo: ${m.photo_id}`,
             `vault: ${space}`,
             semScore !== undefined ? `similar: ${Math.round(semScore * 100)}%` : null,
-            card ? `card: "${displayTitle(card)}" (id: ${card.id}, ${toDateKey(new Date(card.createdAt))})` : null,
+            `card: "${safeDisplayTitle(scope, card)}" (id: ${card.id}, ${toDateKey(new Date(card.createdAt))})`,
           ].filter(Boolean);
           const details = [m.summary, m.labels ? `labels: ${m.labels}` : '', m.ocr ? `text: ${m.ocr.slice(0, 120)}` : ''].filter(Boolean).join(' · ');
           return `- ${details || '(no description)'} (${parts.join(', ')})`;
@@ -721,7 +759,7 @@ export const READ_TOOLS: Tool[] = [
               .all<{ card_id: string; open: number }>()
               .then((r) => r.results)
           : Promise.resolve([] as { card_id: string; open: number }[]),
-        loadOpenReminders(db, w.caller.user.id, openVaultIds, { beforeMs: horizonMs, max: 20 }),
+        loadOpenReminders(db, w.caller.user.id, openVaultIds, { beforeMs: horizonMs, max: 20, nowMs: w.now() }),
         loadOpenScheduled(db, w.caller.user.id, openVaultIds, { beforeMs: horizonMs, max: 15 }),
       ]);
       const openComments = commentResults.filter((r) => visibleIds.has(r.card_id));

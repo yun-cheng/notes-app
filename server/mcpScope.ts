@@ -1,4 +1,5 @@
 import { buildIndex, updateIndex, type CardIndex } from '../src/domain/cardIndex';
+import { parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
 import { cardPages, linkedCardIds } from '../src/domain/content';
 import { isDateKey } from '../src/domain/dates';
 import type { AiAccess, Card, CardRecord, Vault } from '../src/domain/types';
@@ -7,7 +8,7 @@ import {
   AI_READABLE_HOME,
   filterTagIds,
   lockedPlaceholder,
-  rowToCard,
+  parseVisibleCardRow,
   type RawCardRow,
   type Scope,
   type ScopeVault,
@@ -17,8 +18,10 @@ import {
 import type { Json } from './mcpRpc';
 
 const IN_JSON = '(SELECT value FROM json_each(?))';
-const jsonField = (path: string) => `CASE WHEN substr(payload, 1, 1) = '{' THEN json_extract(payload, '${path}') END`;
+const CARD_COLS = 'id, vault_id, updated_at, deleted, seq, payload, expires_at';
+const jsonField = (path: string) => `CASE WHEN substr(payload, 1, 1) = '{' AND json_valid(payload) THEN json_extract(payload, '${path}') END`;
 const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+const MAX_SCAN_TEXT = 200_000;
 
 const AI_RANK: Record<AiAccess, number> = { off: 0, read: 1, write: 2 };
 
@@ -39,6 +42,8 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
               ELSE COALESCE(v.ai_access_override, o.ai_default_access) END AS ai_access,
          CASE WHEN m.role = 'owner' AND v.encryption IS NULL AND v.ai_access_until > ? THEN v.ai_temp_access END AS temp_access,
          CASE WHEN m.role = 'owner' AND v.encryption IS NULL AND v.ai_access_until > ? THEN v.ai_access_until END AS temp_until,
+         CASE WHEN m.role = 'owner' THEN v.hidden ELSE m.hidden END AS hidden,
+         v.chat_settings,
          v.owner_id, m.role
        FROM vaults v
        JOIN vault_members m ON m.vault_id = v.id
@@ -46,15 +51,26 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
        WHERE m.user_id = ? ORDER BY v.created_at, v.id`,
     )
     .bind(nowMs, nowMs, userId)
-    .all<Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & { role: string; temp_access: AiAccess | null; temp_until: number | null }>();
+    .all<
+      Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & {
+        role: string;
+        temp_access: AiAccess | null;
+        temp_until: number | null;
+        hidden: number;
+        chat_settings: string | null;
+      }
+    >();
   // The higher of the vault's permanent access and its owner's timed session, if one is running.
   const tempUntilById = new Map<string, number>();
-  const all = rows.map(({ temp_access, temp_until, ...v }) => {
+  const chatByVault = new Map<string, VaultChatSettings | null | undefined>();
+  const all = rows.map(({ temp_access, temp_until, hidden, chat_settings, ...v }) => {
+    chatByVault.set(v.id, parseVaultChatSettings(chat_settings));
+    const base = { ...v, hidden: !!hidden };
     if (temp_access && temp_until && AI_RANK[temp_access] > AI_RANK[v.ai_access]) {
       tempUntilById.set(v.id, temp_until);
-      return { ...v, ai_access: temp_access };
+      return { ...base, ai_access: temp_access };
     }
-    return v;
+    return base;
   });
   const vaults = new Map<string, ScopeVault>();
   for (const v of all) {
@@ -65,7 +81,7 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
   }
   const open = [...vaults.keys()];
   const closed = all.map((v) => v.id).filter((id) => !vaults.has(id));
-  return { vaults, all, open, closed, closedSet: new Set(closed) };
+  return { vaults, all, open, closed, closedSet: new Set(closed), chatByVault };
 }
 
 async function loadOpenShares(
@@ -74,24 +90,26 @@ async function loadOpenShares(
   open: string[],
   closedSet: Set<string>,
   nowMs: number,
-): Promise<{ sharedInto: Map<string, string[]>; sharedCardIds: string[] }> {
-  if (!open.length) return { sharedInto: new Map(), sharedCardIds: [] };
+): Promise<{ sharedInto: Map<string, string[]>; sharedCardIds: string[]; sharedHomeChats: Map<string, VaultChatSettings | null | undefined> }> {
+  if (!open.length) return { sharedInto: new Map(), sharedCardIds: [], sharedHomeChats: new Map() };
   const { results } = await db
     .prepare(
       // Cards shared into an open vault: only from a home vault AI may read (`AI_READABLE_HOME`: never encrypted, and a
       // locked one only when opted in or in this account's own timed session), and never from this account's closed vaults.
-      `SELECT s.card_id, s.target_id AS vault_id, c.vault_id AS home_vault_id
+      `SELECT s.card_id, s.target_id AS vault_id, c.vault_id AS home_vault_id, v.chat_settings
        FROM card_shares s
        JOIN cards c ON c.id = s.card_id
        JOIN vaults v ON v.id = c.vault_id
+       JOIN users o ON o.id = v.owner_id
        WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}
          AND ${AI_READABLE_HOME}
        ORDER BY s.card_id, s.target_id`,
     )
     .bind(JSON.stringify(open), userId, nowMs)
-    .all<{ card_id: string; vault_id: string; home_vault_id: string }>();
+    .all<{ card_id: string; vault_id: string; home_vault_id: string; chat_settings: string | null }>();
   const sharedInto = new Map<string, string[]>();
   const sharedCardIds: string[] = [];
+  const sharedHomeChats = new Map<string, VaultChatSettings | null | undefined>();
   const openSet = new Set(open);
   const seenExtra = new Set<string>();
   for (const share of results) {
@@ -99,12 +117,15 @@ async function loadOpenShares(
     const list = sharedInto.get(share.card_id);
     if (list) list.push(share.vault_id);
     else sharedInto.set(share.card_id, [share.vault_id]);
+    if (!sharedHomeChats.has(share.home_vault_id)) {
+      sharedHomeChats.set(share.home_vault_id, parseVaultChatSettings(share.chat_settings));
+    }
     if (!openSet.has(share.home_vault_id) && !seenExtra.has(share.card_id)) {
       seenExtra.add(share.card_id);
       sharedCardIds.push(share.card_id);
     }
   }
-  return { sharedInto, sharedCardIds };
+  return { sharedInto, sharedCardIds, sharedHomeChats };
 }
 
 /** The most cards the AI cache keeps across accounts: about 20,000 parsed cards is tens of MB of a Worker's 128. */
@@ -125,6 +146,9 @@ interface CachedScope {
    * account's reach, or is deleted for good, while another arrives leaves `rowCount` as it was but changes this.
    */
   uncounted: number;
+  /** Earliest future expiration timestamp among cached disappearing cards; cache rebuilds once `nowMs >= earliestExpiry`. */
+  earliestExpiry: number | null;
+  chatByVault: Map<string, VaultChatSettings | null | undefined>;
   closedSet: Set<string>;
   cardsById: Map<string, Card>;
   /** The same cards sorted by ID, which `updateIndex` compares to work out the index from the last one. */
@@ -182,18 +206,26 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
             `SELECT COUNT(*) AS n, MAX(s.created_at) AS at,
                SUM(CASE WHEN ${AI_READABLE_HOME} THEN 1 ELSE 0 END) AS readable,
                GROUP_CONCAT(DISTINCT c.vault_id) AS homes
-             FROM card_shares s JOIN cards c ON c.id = s.card_id JOIN vaults v ON v.id = c.vault_id
+             FROM card_shares s JOIN cards c ON c.id = s.card_id JOIN vaults v ON v.id = c.vault_id JOIN users o ON o.id = v.owner_id
              WHERE s.target_type = 'vault' AND s.target_id IN ${IN_JSON}`,
           )
           .bind(userId, nowMs, JSON.stringify(open))
           .first<{ n: number; at: number | null; readable: number | null; homes: string | null }>()
       : Promise.resolve(null),
   ]);
-  const vaultsKey = JSON.stringify([all, sharesMeta?.n ?? 0, sharesMeta?.at ?? 0, sharesMeta?.readable ?? 0, sharesMeta?.homes ?? '']);
+  const vaultsKey = JSON.stringify([
+    all,
+    [...meta.chatByVault.entries()].map(([vid, ch]) => [vid, ch?.autoDeleteSeconds ?? null]),
+    sharesMeta?.n ?? 0,
+    sharesMeta?.at ?? 0,
+    sharesMeta?.readable ?? 0,
+    sharesMeta?.homes ?? '',
+  ]);
   const liveMark = mark?.live_mark ?? 0;
   const kept = scopes.get(userId);
   const checkedAt = nowMs;
-  if (kept && kept.vaultsKey === vaultsKey && kept.liveMark === liveMark && checkedAt - kept.checkedAt < FULL_CHECK_MS) {
+  const expiryPassed = !!kept && kept.earliestExpiry !== null && nowMs >= kept.earliestExpiry;
+  if (kept && !expiryPassed && kept.vaultsKey === vaultsKey && kept.liveMark === liveMark && checkedAt - kept.checkedAt < FULL_CHECK_MS) {
     return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
   }
   const latest = ids.length
@@ -210,14 +242,14 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
     : null;
   const latestSeq = latest?.seq ?? 0;
   const latestCount = latest?.n ?? 0;
-  if (kept && kept.vaultsKey === vaultsKey && kept.maxSeq === latestSeq && kept.rowCount === latestCount) {
+  if (kept && !expiryPassed && kept.vaultsKey === vaultsKey && kept.maxSeq === latestSeq && kept.rowCount === latestCount) {
     kept.liveMark = liveMark;
     kept.checkedAt = checkedAt;
     return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
   }
 
-  // Incremental delta refresh when the vault/share layout didn't change and no cards were hard-deleted.
-  if (kept && kept.vaultsKey === vaultsKey && latestSeq > kept.maxSeq && latestCount >= kept.rowCount) {
+  // Incremental delta refresh when the vault/share layout didn't change, no disappearing cards expired, and no cards were hard-deleted.
+  if (kept && !expiryPassed && kept.vaultsKey === vaultsKey && latestSeq > kept.maxSeq && latestCount >= kept.rowCount) {
     const sharedIds = [...kept.sharedInto.keys()];
     const clauses: string[] = [];
     const binds: unknown[] = [kept.maxSeq];
@@ -231,40 +263,56 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
     }
     const { results: delta } = clauses.length
       ? await db
-          .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE seq > ? AND (${clauses.join(' OR ')})`)
+          .prepare(`SELECT ${CARD_COLS} FROM cards WHERE seq > ? AND (${clauses.join(' OR ')})`)
           .bind(...binds)
           .all<RawCardRow>()
       : { results: [] as RawCardRow[] };
     const openSet = new Set(open);
     const changed: Card[] = [];
+    let needsFullRebuild = false;
+    let nextEarliestExpiry = kept.earliestExpiry;
     for (const row of delta) {
       if (closedSet.has(row.vault_id)) {
         kept.records.delete(row.id);
         changed.push(lockedPlaceholder(row.id, row.vault_id));
-      } else if ((openSet.has(row.vault_id) || kept.sharedInto.has(row.id)) && !row.payload.startsWith('e1:')) {
-        const { record, card } = rowToCard(row);
-        kept.records.set(row.id, record);
-        changed.push(card);
+      } else if (openSet.has(row.vault_id) || kept.sharedInto.has(row.id)) {
+        const parsed = parseVisibleCardRow(row, nowMs, kept.chatByVault.get(row.vault_id) ?? meta.chatByVault.get(row.vault_id));
+        if (!parsed) {
+          // A card transitioned in-place to `e1:`, view-once, expired, or unreadable: rebuild cleanly so stale plaintext cannot linger.
+          if (kept.cardsById.has(row.id)) {
+            needsFullRebuild = true;
+            break;
+          }
+          continue;
+        }
+        kept.records.set(row.id, parsed.record);
+        changed.push(parsed.card);
+        if (!parsed.card.deleted && parsed.expiresAt !== null) {
+          nextEarliestExpiry = nextEarliestExpiry === null ? parsed.expiresAt : Math.min(nextEarliestExpiry, parsed.expiresAt);
+        }
       }
     }
-    for (const card of changed) kept.cardsById.set(card.id, card);
-    if (latestCount - kept.cardsById.size === kept.uncounted) {
-      kept.maxSeq = latestSeq;
-      kept.rowCount = latestCount;
-      kept.liveMark = liveMark;
-      kept.checkedAt = checkedAt;
-      const sorted = withChanged(kept.sorted, changed);
-      kept.index = updateIndex(kept.index, kept.sorted, sorted, closedSet);
-      kept.sorted = sorted;
-      scopes.delete(userId);
-      scopes.set(userId, kept);
-      return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
+    if (!needsFullRebuild) {
+      for (const card of changed) kept.cardsById.set(card.id, card);
+      if (latestCount - kept.cardsById.size === kept.uncounted) {
+        kept.maxSeq = latestSeq;
+        kept.rowCount = latestCount;
+        kept.liveMark = liveMark;
+        kept.checkedAt = checkedAt;
+        kept.earliestExpiry = nextEarliestExpiry;
+        const sorted = withChanged(kept.sorted, changed);
+        kept.index = updateIndex(kept.index, kept.sorted, sorted, closedSet);
+        kept.sorted = sorted;
+        scopes.delete(userId);
+        scopes.set(userId, kept);
+        return { vaults, all, index: kept.index, records: kept.records, sharedInto: kept.sharedInto };
+      }
     }
   }
 
-  const [{ results: rows }, { results: hidden }, { sharedInto, sharedCardIds }] = await Promise.all([
+  const [{ results: rows }, { results: hidden }, { sharedInto, sharedCardIds, sharedHomeChats }] = await Promise.all([
     open.length
-      ? db.prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE vault_id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'`).bind(JSON.stringify(open)).all<RawCardRow>()
+      ? db.prepare(`SELECT ${CARD_COLS} FROM cards WHERE vault_id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'`).bind(JSON.stringify(open)).all<RawCardRow>()
       : Promise.resolve({ results: [] as RawCardRow[] }),
     closed.length
       ? db.prepare(`SELECT id, vault_id FROM cards WHERE vault_id IN ${IN_JSON}`).bind(JSON.stringify(closed)).all<{ id: string; vault_id: string }>()
@@ -275,19 +323,26 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
   const extraRows = sharedCardIds.length
     ? (
         await db
-          .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'`)
+          .prepare(`SELECT ${CARD_COLS} FROM cards WHERE id IN ${IN_JSON} AND payload NOT LIKE 'e1:%'`)
           .bind(JSON.stringify(sharedCardIds))
           .all<RawCardRow>()
       ).results
     : [];
 
+  const chatByVault = new Map(meta.chatByVault);
+  for (const [vid, ch] of sharedHomeChats) if (!chatByVault.has(vid)) chatByVault.set(vid, ch);
+
   const records = new Map<string, CardRecord>();
   const cardsById = new Map<string, Card>();
+  let earliestExpiry: number | null = null;
   for (const row of [...rows, ...extraRows]) {
-    if (row.payload.startsWith('e1:')) continue;
-    const { record, card } = rowToCard(row);
-    records.set(row.id, record);
-    cardsById.set(row.id, card);
+    const parsed = parseVisibleCardRow(row, nowMs, chatByVault.get(row.vault_id));
+    if (!parsed) continue;
+    records.set(row.id, parsed.record);
+    cardsById.set(row.id, parsed.card);
+    if (!parsed.card.deleted && parsed.expiresAt !== null) {
+      earliestExpiry = earliestExpiry === null ? parsed.expiresAt : Math.min(earliestExpiry, parsed.expiresAt);
+    }
   }
   for (const { id, vault_id } of hidden) {
     if (records.has(id)) continue;
@@ -296,7 +351,22 @@ export async function loadScope(db: Database, userId: string, withCards = true, 
   const sorted = [...cardsById.values()].sort(byId);
   const index = buildIndex(sorted, closedSet);
   scopes.delete(userId);
-  scopes.set(userId, { vaultsKey, liveMark, checkedAt, maxSeq: latestSeq, rowCount: latestCount, uncounted: latestCount - cardsById.size, closedSet, cardsById, sorted, records, sharedInto, index });
+  scopes.set(userId, {
+    vaultsKey,
+    liveMark,
+    checkedAt,
+    maxSeq: latestSeq,
+    rowCount: latestCount,
+    uncounted: latestCount - cardsById.size,
+    earliestExpiry,
+    chatByVault,
+    closedSet,
+    cardsById,
+    sorted,
+    records,
+    sharedInto,
+    index,
+  });
   let held = 0;
   for (const scope of scopes.values()) held += scope.cardsById.size;
   while (scopes.size > 1 && (scopes.size > 20 || held > MAX_CACHED_CARDS)) {
@@ -313,14 +383,18 @@ function buildTargetedScope(
   sharedInto: Map<string, string[]>,
   visibleRows: RawCardRow[],
   lockedRows: { id: string; vault_id: string }[] = [],
+  nowMs = Date.now(),
+  extraChats?: Map<string, VaultChatSettings | null | undefined>,
 ): Scope {
   const records = new Map<string, CardRecord>();
   const cardsById = new Map<string, Card>();
   for (const row of visibleRows) {
-    if (records.has(row.id) || row.payload.startsWith('e1:')) continue;
-    const { record, card } = rowToCard(row);
-    records.set(row.id, record);
-    cardsById.set(row.id, card);
+    if (records.has(row.id)) continue;
+    const chat = meta.chatByVault.get(row.vault_id) ?? extraChats?.get(row.vault_id);
+    const parsed = parseVisibleCardRow(row, nowMs, chat);
+    if (!parsed) continue;
+    records.set(row.id, parsed.record);
+    cardsById.set(row.id, parsed.card);
   }
   for (const { id, vault_id } of lockedRows) {
     if (!cardsById.has(id)) cardsById.set(id, lockedPlaceholder(id, vault_id));
@@ -346,28 +420,43 @@ function visibleWhere(open: string[], sharedCardIds: string[]): { sql: string; b
 function extractWikiTitles(texts: (string | undefined)[]): string[] {
   const titles = new Set<string>();
   for (const text of texts) {
-    if (!text || !text.includes('[[')) continue;
+    if (!text || text.length > MAX_SCAN_TEXT || !text.includes('[[')) continue;
     for (const m of text.matchAll(/\[\[([^\]\n]+?)\]\]/g)) {
       const t = m[1].trim().toLowerCase();
-      if (t) titles.add(t);
+      if (t) {
+        titles.add(t);
+        if (titles.size >= 100) return [...titles];
+      }
     }
   }
   return [...titles];
 }
 
+function boundedIds(raw: unknown, max = 100): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item === 'string' && item.length > 0 && item.length <= 200) {
+      out.push(item);
+      if (out.length >= max) break;
+    }
+  }
+  return out;
+}
+
 async function fetchVisibleByIds(db: Database, ids: string[], open: string[], sharedCardIds: string[]): Promise<RawCardRow[]> {
-  const unique = [...new Set(ids.filter(Boolean))];
+  const unique = [...new Set(ids.filter((id) => id.length > 0 && id.length <= 200))].slice(0, 200);
   if (!unique.length || (!open.length && !sharedCardIds.length)) return [];
   const vis = visibleWhere(open, sharedCardIds);
   const { results } = await db
-    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id IN ${IN_JSON} AND ${vis.sql}`)
+    .prepare(`SELECT ${CARD_COLS} FROM cards WHERE id IN ${IN_JSON} AND ${vis.sql}`)
     .bind(JSON.stringify(unique), ...vis.binds)
     .all<RawCardRow>();
   return results;
 }
 
 async function fetchLockedByIds(db: Database, ids: string[], closed: string[]): Promise<{ id: string; vault_id: string }[]> {
-  const unique = [...new Set(ids.filter(Boolean))];
+  const unique = [...new Set(ids.filter((id) => id.length > 0 && id.length <= 200))].slice(0, 200);
   if (!unique.length || !closed.length) return [];
   const { results } = await db
     .prepare(`SELECT id, vault_id FROM cards WHERE id IN ${IN_JSON} AND vault_id IN ${IN_JSON}`)
@@ -380,7 +469,7 @@ async function fetchVisibleTags(db: Database, open: string[], sharedCardIds: str
   if (!open.length && !sharedCardIds.length) return [];
   const vis = visibleWhere(open, sharedCardIds);
   const { results } = await db
-    .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE deleted = 0 AND ${jsonField('$.type')} = 'tag' AND ${vis.sql}`)
+    .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 0 AND ${jsonField('$.type')} = 'tag' AND ${vis.sql}`)
     .bind(...vis.binds)
     .all<RawCardRow>();
   return results;
@@ -397,12 +486,25 @@ async function fetchWikiTargets(db: Database, titles: string[], open: string[], 
   const vis = visibleWhere(open, sharedCardIds);
   const { results } = await db
     .prepare(
-      `SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards
+      `SELECT ${CARD_COLS} FROM cards
        WHERE deleted = 0 AND LOWER(TRIM(COALESCE(${jsonField('$.title')}, ''))) IN ${IN_JSON} AND ${vis.sql}`,
     )
     .bind(JSON.stringify(titles), ...vis.binds)
     .all<RawCardRow>();
   return results;
+}
+
+/** Collects linked card IDs and reply targets referenced by a set of visible rows so locked/deleted titles resolve cleanly. */
+function collectRefIds(rows: RawCardRow[], nowMs: number, meta: VaultMeta, extraChats?: Map<string, VaultChatSettings | null | undefined>): string[] {
+  const refs: string[] = [];
+  for (const r of rows) {
+    const parsed = parseVisibleCardRow(r, nowMs, meta.chatByVault.get(r.vault_id) ?? extraChats?.get(r.vault_id));
+    if (!parsed) continue;
+    const { card } = parsed;
+    for (const id of linkedCardIds(card.content)) refs.push(id);
+    if (card.replyTo?.id) refs.push(card.replyTo.id);
+  }
+  return refs;
 }
 
 /**
@@ -420,19 +522,24 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
   const nowMs = now();
   const meta = await loadVaultMeta(db, userId, nowMs);
   const { open, closed, closedSet } = meta;
-  if (!open.length) return buildTargetedScope(meta, new Map(), []);
-  const { sharedInto, sharedCardIds } = await loadOpenShares(db, userId, open, closedSet, nowMs);
+  if (!open.length) return buildTargetedScope(meta, new Map(), [], [], nowMs);
+  const { sharedInto, sharedCardIds, sharedHomeChats } = await loadOpenShares(db, userId, open, closedSet, nowMs);
+  const targetScope = (visibleRows: RawCardRow[], lockedRows: { id: string; vault_id: string }[] = []) =>
+    buildTargetedScope(meta, sharedInto, visibleRows, lockedRows, nowMs, sharedHomeChats);
 
   if (tool.name === 'get_card') {
-    const id = typeof args.id === 'string' ? args.id : '';
-    if (!id) return buildTargetedScope(meta, sharedInto, []);
+    const id = typeof args.id === 'string' && args.id.length <= 200 ? args.id : '';
+    if (!id) return targetScope([]);
     const primary = await fetchVisibleByIds(db, [id], open, sharedCardIds);
-    if (!primary.length) return buildTargetedScope(meta, sharedInto, []);
-    const { card } = rowToCard(primary[0]);
+    if (!primary.length) return targetScope([]);
+    const parsedPrimary = parseVisibleCardRow(primary[0], nowMs, meta.chatByVault.get(primary[0].vault_id) ?? sharedHomeChats.get(primary[0].vault_id));
+    if (!parsedPrimary) return targetScope([]);
+    const { card } = parsedPrimary;
     const outgoing = [
       ...card.tags,
       ...linkedCardIds(card.content),
       ...cardPages(card).flatMap(linkedCardIds),
+      ...(card.replyTo?.id ? [card.replyTo.id] : []),
       ...(card.type === 'note' && Array.isArray(card.stack) ? card.stack : []),
       ...(card.type === 'tag' && Array.isArray(card.members) ? card.members : []),
     ];
@@ -442,42 +549,50 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       fetchVisibleByIds(db, outgoing, open, sharedCardIds),
       fetchLockedByIds(db, outgoing, closed),
       db
-        .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE deleted = 0 AND payload LIKE ? ESCAPE '\\' AND ${vis.sql}`)
+        .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 0 AND payload LIKE ? ESCAPE '\\' AND ${vis.sql}`)
         .bind(refPattern, ...vis.binds)
         .all<RawCardRow>()
         .then((r) => r.results),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...primary, ...related, ...backlinkRows], lockedRefs);
+    return targetScope([...primary, ...related, ...backlinkRows], lockedRefs);
   }
 
   if (tool.name === 'get_card_history' || tool.name === 'trash_card' || tool.name === 'pin_card' || tool.name === 'add_comment' || tool.name === 'resolve_comment') {
-    const id = typeof args.id === 'string' ? args.id : '';
+    const id = typeof args.id === 'string' && args.id.length <= 200 ? args.id : '';
     const primary = await fetchVisibleByIds(db, id ? [id] : [], open, sharedCardIds);
-    return buildTargetedScope(meta, sharedInto, primary);
+    const refs = collectRefIds(primary, nowMs, meta, sharedHomeChats);
+    const [related, lockedRefs] = refs.length
+      ? await Promise.all([fetchVisibleByIds(db, refs, open, sharedCardIds), fetchLockedByIds(db, refs, closed)])
+      : [[], []];
+    return targetScope([...primary, ...related], lockedRefs);
   }
 
   if (tool.name === 'get_card_version') {
     // Load full scope so locked/visible links inside any historical version render accurately.
-    return loadScope(db, userId, true);
+    return loadScope(db, userId, true, now);
   }
 
   if (tool.name === 'list_trash') {
     const vis = visibleWhere(open, sharedCardIds);
     const { results } = await db
-      .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE deleted = 1 AND ${vis.sql} ORDER BY updated_at DESC LIMIT 200`)
+      .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 1 AND ${vis.sql} ORDER BY updated_at DESC LIMIT 200`)
       .bind(...vis.binds)
       .all<RawCardRow>();
-    return buildTargetedScope(meta, sharedInto, results);
+    const refs = collectRefIds(results, nowMs, meta, sharedHomeChats);
+    const [linked, lockedRefs] = refs.length
+      ? await Promise.all([fetchVisibleByIds(db, refs, open, sharedCardIds), fetchLockedByIds(db, refs, closed)])
+      : [[], []];
+    return targetScope([...results, ...linked], lockedRefs);
   }
 
   if (tool.name === 'complete_todo') {
-    const id = typeof args.id === 'string' ? args.id : '';
+    const id = typeof args.id === 'string' && args.id.length <= 200 ? args.id : '';
     const [target, tags] = await Promise.all([fetchVisibleByIds(db, id ? [id] : [], open, sharedCardIds), fetchVisibleTags(db, open, sharedCardIds)]);
-    return buildTargetedScope(meta, sharedInto, [...target, ...tags]);
+    return targetScope([...target, ...tags]);
   }
 
   if (tool.name === 'batch_edit_cards') {
-    const ids = Array.isArray(args.ids) ? args.ids.filter((x): x is string => typeof x === 'string') : [];
+    const ids = boundedIds(args.ids, 100);
     const needTags =
       (Array.isArray(args.add_tags) && args.add_tags.length > 0) ||
       (Array.isArray(args.remove_tags) && args.remove_tags.length > 0);
@@ -485,20 +600,20 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       fetchVisibleByIds(db, ids, open, sharedCardIds),
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...targets, ...tags]);
+    return targetScope([...targets, ...tags]);
   }
 
   if (tool.name === 'manage_tag') {
     const tags = await fetchVisibleTags(db, open, sharedCardIds);
-    return buildTargetedScope(meta, sharedInto, tags);
+    return targetScope(tags);
   }
 
   if (tool.name === 'create_note' || tool.name === 'add_todo' || tool.name === 'schedule_card') {
     const needTags = Array.isArray(args.tags) && args.tags.length > 0;
-    const tplId = typeof args.from_template === 'string' ? args.from_template : '';
+    const tplId = typeof args.from_template === 'string' && args.from_template.length <= 200 ? args.from_template : '';
     const mdTexts = [
       typeof args.markdown === 'string' ? args.markdown : undefined,
-      ...(Array.isArray(args.pages) ? args.pages.filter((p): p is string => typeof p === 'string') : []),
+      ...(Array.isArray(args.pages) ? args.pages.slice(0, 20).filter((p): p is string => typeof p === 'string') : []),
     ];
     const wikiTitles = extractWikiTitles(mdTexts);
     if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
@@ -507,7 +622,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       tplId ? fetchVisibleByIds(db, [tplId], open, sharedCardIds) : Promise.resolve([]),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...tags, ...tpl, ...links]);
+    return targetScope([...tags, ...tpl, ...links]);
   }
 
   if (tool.name === 'clip_url') {
@@ -518,11 +633,11 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...tags, ...links]);
+    return targetScope([...tags, ...links]);
   }
 
   if (tool.name === 'batch_create_cards') {
-    const items = Array.isArray(args.cards) ? args.cards : [];
+    const items = Array.isArray(args.cards) ? args.cards.slice(0, 25) : [];
     const needTags = items.some((it) => it && typeof it === 'object' && Array.isArray((it as { tags?: unknown }).tags) && (it as { tags: unknown[] }).tags.length > 0);
     const mdTexts = items.map((it) => (it && typeof it === 'object' && typeof (it as { markdown?: unknown }).markdown === 'string' ? (it as { markdown: string }).markdown : undefined));
     const wikiTitles = extractWikiTitles(mdTexts);
@@ -531,11 +646,11 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...tags, ...links]);
+    return targetScope([...tags, ...links]);
   }
 
   if (tool.name === 'edit_card') {
-    const id = typeof args.id === 'string' ? args.id : '';
+    const id = typeof args.id === 'string' && args.id.length <= 200 ? args.id : '';
     const needTags =
       (Array.isArray(args.tags) && args.tags.length > 0) ||
       (Array.isArray(args.add_tags) && args.add_tags.length > 0) ||
@@ -551,29 +666,29 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...target, ...tags, ...links]);
+    return targetScope([...target, ...tags, ...links]);
   }
 
   if (tool.name === 'manage_stack') {
     const vis = visibleWhere(open, sharedCardIds);
     const ids = [
-      typeof args.stack_id === 'string' ? args.stack_id : '',
-      ...(Array.isArray(args.card_ids) ? args.card_ids.filter((x): x is string => typeof x === 'string') : []),
-      ...(Array.isArray(args.add_card_ids) ? args.add_card_ids.filter((x): x is string => typeof x === 'string') : []),
-      ...(Array.isArray(args.remove_card_ids) ? args.remove_card_ids.filter((x): x is string => typeof x === 'string') : []),
+      typeof args.stack_id === 'string' && args.stack_id.length <= 200 ? args.stack_id : '',
+      ...boundedIds(args.card_ids, 100),
+      ...boundedIds(args.add_card_ids, 100),
+      ...boundedIds(args.remove_card_ids, 100),
     ];
     const wikiTitles = extractWikiTitles([typeof args.markdown === 'string' ? args.markdown : undefined]);
     if (!sqlFindsTitles(wikiTitles)) return loadScope(db, userId, true, now);
     const [stacks, targets, links] = await Promise.all([
       db
-        .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE deleted = 0 AND ${jsonField('$.stack')} IS NOT NULL AND ${vis.sql}`)
+        .prepare(`SELECT ${CARD_COLS} FROM cards WHERE deleted = 0 AND ${jsonField('$.stack')} IS NOT NULL AND ${vis.sql}`)
         .bind(...vis.binds)
         .all<RawCardRow>()
         .then((r) => r.results),
       fetchVisibleByIds(db, ids, open, sharedCardIds),
       fetchWikiTargets(db, wikiTitles, open, sharedCardIds),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...stacks, ...targets, ...links]);
+    return targetScope([...stacks, ...targets, ...links]);
   }
 
   if (tool.name === 'list_todos') {
@@ -582,7 +697,7 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     const [todos, tags] = await Promise.all([
       db
         .prepare(
-          `SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards
+          `SELECT ${CARD_COLS} FROM cards
            WHERE deleted = 0 AND ${jsonField('$.type')} = 'todo'
              AND COALESCE(${jsonField('$.archived')}, 0) = 0
              AND COALESCE(${jsonField('$.template')}, 0) = 0
@@ -593,7 +708,11 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
         .then((r) => r.results),
       needTags ? fetchVisibleTags(db, open, sharedCardIds) : Promise.resolve([]),
     ]);
-    return buildTargetedScope(meta, sharedInto, [...todos, ...tags]);
+    const refs = collectRefIds(todos, nowMs, meta, sharedHomeChats);
+    const [linked, lockedRefs] = refs.length
+      ? await Promise.all([fetchVisibleByIds(db, refs, open, sharedCardIds), fetchLockedByIds(db, refs, closed)])
+      : [[], []];
+    return targetScope([...todos, ...tags, ...linked], lockedRefs);
   }
 
   if (tool.name === 'search_cards') {
@@ -649,11 +768,11 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     const tagRef = typeof args.tag === 'string' && args.tag.trim() ? args.tag.trim() : '';
     const tagRows = tagRef ? await fetchVisibleTags(db, open, sharedCardIds) : [];
     if (tagRef) {
-      const tempScope = buildTargetedScope(meta, sharedInto, tagRows);
+      const tempScope = targetScope(tagRows);
       if (!tagRows.length) return tempScope;
       try {
         const wanted = [...filterTagIds(tempScope, tagRef, matchedVault)];
-        where.push(`substr(payload, 1, 1) = '{' AND EXISTS (SELECT 1 FROM json_each(payload, '$.tags') WHERE value IN ${IN_JSON})`);
+        where.push(`substr(payload, 1, 1) = '{' AND json_valid(payload) AND EXISTS (SELECT 1 FROM json_each(payload, '$.tags') WHERE value IN ${IN_JSON})`);
         binds.push(JSON.stringify(wanted));
       } catch {
         return tempScope;
@@ -663,18 +782,14 @@ export async function loadScopeForTool(db: Database, userId: string, tool: Tool,
     const sort = args.sort === 'created' ? `COALESCE(${jsonField('$.createdAt')}, 0) DESC` : 'updated_at DESC';
     const max = typeof args.limit === 'number' && Number.isInteger(args.limit) && args.limit >= 1 ? Math.min(args.limit, 50) : 20;
     const { results: listed } = await db
-      .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE ${where.join(' AND ')} ORDER BY ${sort} LIMIT ?`)
+      .prepare(`SELECT ${CARD_COLS} FROM cards WHERE ${where.join(' AND ')} ORDER BY ${sort} LIMIT ?`)
       .bind(...binds, max * 2 + 10)
       .all<RawCardRow>();
-    const linkIds = listed.flatMap((r) => {
-      const { card } = rowToCard(r);
-      return linkedCardIds(card.content);
-    });
-    const [linked, lockedRefs] = await Promise.all([
-      fetchVisibleByIds(db, linkIds, open, sharedCardIds),
-      fetchLockedByIds(db, linkIds, closed),
-    ]);
-    return buildTargetedScope(meta, sharedInto, [...listed, ...tagRows, ...linked], lockedRefs);
+    const linkIds = collectRefIds(listed, nowMs, meta, sharedHomeChats);
+    const [linked, lockedRefs] = linkIds.length
+      ? await Promise.all([fetchVisibleByIds(db, linkIds, open, sharedCardIds), fetchLockedByIds(db, linkIds, closed)])
+      : [[], []];
+    return targetScope([...listed, ...tagRows, ...linked], lockedRefs);
   }
 
   return loadScope(db, userId, true, now);

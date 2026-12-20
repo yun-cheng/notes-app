@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { changeTitle, describeChange, syncedChange, versionEntry, type Change } from '../domain/changes';
 import { formatMoment } from '../domain/dates';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from '../domain/settingsChanges';
 import type { Vault } from '../domain/types';
-import { useCards } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { fetchAiActivity } from '../sync/http';
 import type { AiActivityItem, AiCardAction, AiCardActivityItem, RecentVersion } from '../sync/protocol';
 import { revertSettingsChange } from './revertSettings';
@@ -50,6 +50,7 @@ export function AiActivityFeed({
   onCounts: (counts: Record<string, number>) => void;
 }) {
   const { index, repo, engine, vaults, accountId } = useCards();
+  const { latest } = useServices();
   const canRevert = useCanRevert();
   const { undoAction } = useUndo();
   const toast = useToast();
@@ -57,8 +58,11 @@ export function AiActivityFeed({
   const [failed, setFailed] = useState(false);
   const [round, setRound] = useState(0);
   const [decoded, setDecoded] = useState<Map<string, Change>>(() => new Map());
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+  const busyRef = useRef<Set<string>>(new Set());
   const [undoneIds, setUndoneIds] = useState<Set<string>>(() => new Set());
+  const itemsRef = useRef<AiActivityItem[] | null>(null);
+  itemsRef.current = items;
 
   // Make sure newly created/edited AI entries are synced locally so inline Undo can match current state.
   useEffect(() => {
@@ -77,13 +81,21 @@ export function AiActivityFeed({
         onCounts(res.counts_7d);
       },
       () => {
-        if (live) setFailed(true);
+        // Keep already-loaded activity visible when a background refresh fails offline.
+        if (live && itemsRef.current === null) setFailed(true);
       },
     );
     return () => {
       live = false;
     };
   }, [appName, round, onCounts]);
+
+  useEffect(() => {
+    if (!failed) return;
+    const onOnline = () => setRound((n) => n + 1);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [failed]);
 
   useEffect(() => {
     let live = true;
@@ -116,10 +128,33 @@ export function AiActivityFeed({
 
   const reload = () => setRound((n) => n + 1);
 
+  const setItemBusy = (id: string, on: boolean) => {
+    if (on) busyRef.current.add(id);
+    else busyRef.current.delete(id);
+    setBusyIds(new Set(busyRef.current));
+  };
+
   const undoCard = async (item: AiCardActivityItem, change: Change) => {
-    setBusyId(item.id);
+    if (busyRef.current.has(item.id)) return;
+    if (locked.has(item.vault_id)) {
+      toast('Unlock this space first to undo this change.');
+      return;
+    }
+    setItemBusy(item.id, true);
     try {
-      const current = index.byId.get(change.cardId);
+      // Pull any newer remote/human edits before reverting so an offline/stale local copy never clobbers them.
+      await engine.sync().catch(() => undefined);
+      const fresh = latest();
+      if (fresh.locked.has(item.vault_id)) {
+        toast('Unlock this space first to undo this change.');
+        return;
+      }
+      const current = fresh.index.byId.get(change.cardId);
+      if (!canRevert(change, current, 'undo')) {
+        toast("That change can't be undone any more: the entry was changed again.");
+        reload();
+        return;
+      }
       const said = `${describeChange(change)} “${changeTitle(change, current)}”`;
       const action = await repo.takeBack(change);
       if (!action) {
@@ -144,14 +179,17 @@ export function AiActivityFeed({
         },
       });
       void engine.sync().then(reload, reload);
+    } catch {
+      toast("That change couldn't be undone right now.");
     } finally {
-      setBusyId(null);
+      setItemBusy(item.id, false);
     }
   };
 
   const undoSetting = async (itemId: string, c: SettingsChange) => {
+    if (busyRef.current.has(itemId)) return;
     if (c.vault_id && locked.has(c.vault_id)) return;
-    setBusyId(itemId);
+    setItemBusy(itemId, true);
     try {
       await revertSettingsChange(c, { repo, engine, vaults, locked, accountId });
       setUndoneIds((prev) => new Set(prev).add(itemId));
@@ -160,7 +198,7 @@ export function AiActivityFeed({
     } catch {
       toast("That couldn't be changed back here. Change it in the settings it belongs to.");
     } finally {
-      setBusyId(null);
+      setItemBusy(itemId, false);
     }
   };
 
@@ -168,6 +206,9 @@ export function AiActivityFeed({
     return (
       <div className="ai-activity">
         <p className="prose-note">Connect to the internet to see recent activity for {appName}.</p>
+        <button type="button" className="btn btn--quiet" onClick={reload}>
+          Try again
+        </button>
       </div>
     );
   }
@@ -225,7 +266,7 @@ export function AiActivityFeed({
                   <button
                     type="button"
                     className="btn btn--quiet ai-activity__undo"
-                    disabled={busyId === item.id}
+                    disabled={busyIds.has(item.id)}
                     aria-label={`Undo ${desc.what}`}
                     onClick={() => void undoSetting(item.id, item.change)}
                   >
@@ -264,7 +305,7 @@ export function AiActivityFeed({
                 <button
                   type="button"
                   className="btn btn--quiet ai-activity__undo"
-                  disabled={busyId === item.id}
+                  disabled={busyIds.has(item.id)}
                   aria-label={`Undo ${ACTION_LABEL[item.action].toLowerCase()} ${label}`}
                   onClick={() => void undoCard(item, change)}
                 >

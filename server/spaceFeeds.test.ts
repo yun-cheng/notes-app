@@ -1446,4 +1446,171 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     );
     expect(encClear.status).toBe(409);
   });
+
+  it('upgrades Dcard cards in-place with gender, topics, quoted posts, pinned/multiline comments, subcomments, and CDN image variant dedupe', async () => {
+    const { call, signIn, pull } = setup({ startAt: Date.parse('2026-12-20T12:00:00Z') });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name: 'Dcard Rich Upgrade', chat: { feed: { enabled: true } } }) },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    const bridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Rich' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+
+    // Initial forum-list push with low-res 640px image variant, flat comment, and corrupted impression-badge author
+    const push1 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:257999123',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: '10萬+次曝光',
+              title: '[心得] 2026 轉職面試整理',
+              text: '簡短預覽…',
+              url: 'https://www.dcard.tw/f/tech_job/p/257999123',
+              images: ['https://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/640.jpeg'],
+              dcardLikeCount: 50,
+              dcardComments: [{ floor: 1, author: '國立臺灣大學', content: '第一行 第二行', likeCount: 8 }],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; cardIds: string[] };
+    expect(push1.imported).toBe(1);
+
+    // Rich detail push upgrades author, gender, topics, quoted posts, high-res orig image (deduped against 640.jpeg!), multiline & pinned comments + subcomments
+    const push2 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:257999123',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: '國立臺灣大學 資訊工程學系',
+              dcardAuthorGender: 'M',
+              dcardTopics: ['台積電', '面試'],
+              dcardQuotedPosts: [
+                {
+                  postId: '257999000',
+                  url: 'https://www.dcard.tw/f/tech_job/p/257999000',
+                  title: '去年面試紀錄',
+                  forum: 'tech_job',
+                  forumName: '科技業',
+                  likeCount: 40,
+                },
+              ],
+              title: '[心得] 2026 轉職面試整理',
+              text: '完整文章內容，包含系統設計與演算法刷題整理。\n\nhttps://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/orig.jpeg',
+              url: 'https://www.dcard.tw/f/tech_job/p/257999123',
+              images: ['https://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/orig.jpeg'],
+              dcardLikeCount: 120,
+              dcardComments: [
+                {
+                  floor: 1,
+                  author: '國立臺灣大學',
+                  content: '第一行\n第二行',
+                  likeCount: 12,
+                  isPopular: true,
+                  gender: 'F',
+                  subCommentCount: 1,
+                  subComments: [{ subFloor: 1, author: '原PO', content: '感謝補充！', isHost: true, gender: 'M' }],
+                },
+                {
+                  floor: 2,
+                  author: '原PO',
+                  content: '置頂補充連結',
+                  isHost: true,
+                  isPinned: true,
+                  gender: 'M',
+                },
+              ],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number };
+    expect(push2.imported).toBe(0);
+    expect(push2.updated).toBe(1);
+
+    const pulled = (await pull(ann.cookie, 0)) as PullResponse;
+    const upgraded = pulled.records.find((r) => r.id === push1.cardIds[0]);
+    expect(upgraded).toBeDefined();
+    const feed = JSON.parse(upgraded!.payload).feed;
+    expect(feed).toMatchObject({
+      author: '國立臺灣大學 資訊工程學系',
+      dcardAuthorGender: 'M',
+      dcardTopics: ['台積電', '面試'],
+      images: ['https://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/orig.jpeg'],
+      dcardQuotedPosts: [{ postId: '257999000', title: '去年面試紀錄', forum: 'tech_job', forumName: '科技業', likeCount: 40 }],
+    });
+    expect(feed.dcardComments).toEqual([
+      {
+        floor: 1,
+        author: '國立臺灣大學',
+        content: '第一行\n第二行',
+        likeCount: 12,
+        isPopular: true,
+        gender: 'F',
+        subCommentCount: 1,
+        subComments: [{ subFloor: 1, author: '原PO', content: '感謝補充！', isHost: true, gender: 'M', authorKey: 'op' }],
+      },
+      {
+        floor: 2,
+        author: '原PO',
+        content: '置頂補充連結',
+        isHost: true,
+        isPinned: true,
+        gender: 'M',
+        authorKey: 'op',
+      },
+    ]);
+
+    // Pushing 50 more comments + an OP-pinned comment at B180 and a popular comment at B120 preserves both >B50 highlights!
+    const bulkComments = Array.from({ length: 50 }, (_, i) => ({
+      floor: i + 1,
+      author: '匿名',
+      content: `留言 ${i + 1}`,
+    }));
+    bulkComments.push(
+      { floor: 120, author: '熱門樓', content: '超過 B50 的熱門留言', isPopular: true, likeCount: 200 } as never,
+      { floor: 180, author: '原PO', content: '超過 B50 的置頂留言', isHost: true, isPinned: true, likeCount: 99 } as never,
+    );
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'dcard:257999123',
+            platform: 'dcard',
+            dcardForum: 'tech_job',
+            title: '[心得] 2026 轉職面試整理',
+            url: 'https://www.dcard.tw/f/tech_job/p/257999123',
+            dcardComments: bulkComments,
+          },
+        ],
+      }),
+    });
+    const pulledBulk = (await pull(ann.cookie, 0)) as PullResponse;
+    const bulkCard = pulledBulk.records.find((r) => r.id === push1.cardIds[0]);
+    const bulkFloors = (JSON.parse(bulkCard!.payload).feed.dcardComments as Array<{ floor: number }>).map((c) => c.floor);
+    expect(bulkFloors).toHaveLength(50);
+    expect(bulkFloors).toContain(120);
+    expect(bulkFloors).toContain(180);
+  });
 });

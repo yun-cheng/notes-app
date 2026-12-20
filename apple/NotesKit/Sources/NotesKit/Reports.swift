@@ -293,10 +293,10 @@ public final class Trail: @unchecked Sendable {
         let stripped = String(path.prefix { $0 != "?" && $0 != "#" })
         let redacted = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: stripped))
             .replacing((/\/vaults\/hidden\b/).ignoresCase(), with: "/vaults")
-            .replacing((/\/(?:invite-links|folder-invites|invites|shares|links|s|join|join-folder|call)\/[^\/]+/).ignoresCase(), with: "/[token]")
-            .replacing((/\/public\/(?:calls|calendar)\/[^\/]+/).ignoresCase(), with: "/public/[token]")
-            .replacing((/\/public\/[^\/]+/).ignoresCase(), with: "/public/[token]")
-            .replacing((/\/telegram\/links\/[^\/]+/).ignoresCase(), with: "/telegram/links/[token]")
+            .replacing((/(\/(?:invite-links|folder-invites|invites|shares|links|s|join-folder))\/[^\/]+/).ignoresCase()) { "\($0.output.1)/…" }
+            .replacing((/(\/public\/(?:calls|calendar))\/[^\/]+/).ignoresCase()) { "\($0.output.1)/…" }
+            .replacing((/(\/public)\/[^\/]+/).ignoresCase()) { "\($0.output.1)/…" }
+            .replacing((/(\/telegram\/links)\/[^\/]+/).ignoresCase()) { "\($0.output.1)/…" }
             .replacing((/[^\s@%\/]+(?:@|%40)[^\s@%\/]+\.[^\s@%\/]+/).ignoresCase(), with: "…@…")
         return redacted.split(separator: "/", omittingEmptySubsequences: false).map { short(String($0)) }.joined(separator: "/")
     }
@@ -320,7 +320,9 @@ public final class Trail: @unchecked Sendable {
         let quoteSentinel = "\u{E000}"
         let preQuotes = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: capped))
             .replacing((/JSON input:.*/).ignoresCase().dotMatchesNewlines(), with: "JSON input: …")
-            .replacing(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/, with: quoteSentinel)
+            // Scrub curly quotes first so nested straight quotes inside CocoaError messages ("The file “"secret"” …") don't split the outer quote.
+            .replacing(/“[^”\n]*”/, with: quoteSentinel)
+            .replacing(/"(?:\\.|[^"\\\n])*"|`[^`\n]*`/, with: quoteSentinel)
             .replacing((/"[^"\n]*$|“[^”\n]*$|`[^`\n]*$/).anchorsMatchLineEndings(), with: quoteSentinel)
         return TelemetryScrubber.scrubSingleQuotes(preQuotes, sentinel: quoteSentinel)
             .replacingOccurrences(of: quoteSentinel, with: "\"…\"")
@@ -329,9 +331,9 @@ public final class Trail: @unchecked Sendable {
             .replacing(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/, with: "[jwt]")
             .replacing((/\b(?:wss?|file|notesapp(?:-dev)?):\/\/[^\s)"']+/).ignoresCase(), with: "url://…")
             .replacing(/(?:\/(?:Users|home)\/[^\s)"']+|[A-Za-z]:\\Users\\[^\s)"']+)/, with: "/path/…")
-            .replacing((/\/(?:s|join|join-folder|call|invite-links|folder-invites|invites|shares|links)\/[^\s?#\/"')]+/).ignoresCase(), with: "/[redacted]")
-            .replacing((/\/public\/(?:calls|calendar)\/[^\s?#\/"')]+/).ignoresCase(), with: "/public/[redacted]")
-            .replacing((/\/telegram\/links\/[^\s?#\/"')]+/).ignoresCase(), with: "/telegram/links/[redacted]")
+            .replacing((/(\/(?:s|join-folder|invite-links|folder-invites|invites|shares|links))\/[^\s?#\/"')]+/).ignoresCase()) { "\($0.output.1)/…" }
+            .replacing((/(\/public\/(?:calls|calendar))\/[^\s?#\/"')]+/).ignoresCase()) { "\($0.output.1)/…" }
+            .replacing((/(\/telegram\/links)\/[^\s?#\/"')]+/).ignoresCase()) { "\($0.output.1)/…" }
             .replacing((/\/vaults\/hidden\b/).ignoresCase(), with: "/vaults")
             .replacing(/\?\S+/, with: "?…")
             .replacing(/#\S+/, with: "#…")

@@ -184,7 +184,8 @@ public enum TelemetryScrubber {
         let quoteSentinel = "\u{E000}"
         let preQuotes = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: firstLine))
             .replacing((/JSON input:.*/).ignoresCase(), with: "JSON input: …")
-            .replacing(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/, with: quoteSentinel)
+            .replacing(/“[^”\n]*”/, with: quoteSentinel)
+            .replacing(/"(?:\\.|[^"\\\n])*"|`[^`\n]*`/, with: quoteSentinel)
             .replacing(/"[^"\n]*$|“[^”\n]*$|`[^`\n]*$/, with: quoteSentinel)
         let stripped = scrubSingleQuotes(preQuotes, sentinel: quoteSentinel)
             .replacingOccurrences(of: quoteSentinel, with: "\"…\"")

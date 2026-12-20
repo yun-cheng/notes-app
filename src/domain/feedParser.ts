@@ -1,5 +1,5 @@
 import { canonicalDcardExternalId, dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
-import type { DcardComment, FeedPlatform, JSONNode } from './types';
+import type { DcardComment, DcardGender, DcardQuotedPost, FeedPlatform, JSONNode } from './types';
 
 export interface ParsedFeedItem {
   externalId: string;
@@ -20,6 +20,9 @@ export interface ParsedFeedItem {
   dcardLikeCount?: number;
   dcardCommentCount?: number;
   dcardCollectionCount?: number;
+  dcardAuthorGender?: DcardGender;
+  dcardTopics?: string[];
+  dcardQuotedPosts?: DcardQuotedPost[];
   dcardComments?: DcardComment[];
 }
 

@@ -6,12 +6,17 @@ import {
   dcardForumDisplayName,
   isDirectDcardHost,
   MAX_DCARD_COMMENTS,
+  MAX_DCARD_SUBCOMMENTS_PER_COMMENT,
+  MAX_DCARD_SUBCOMMENTS_TOTAL,
   normalizeDcardForumAlias,
+  normalizeDcardGender,
   parseDcardPostUrl,
   parseDcardRssHubForum,
   sanitizeDcardComments,
+  sanitizeDcardQuotedPosts,
+  sanitizeDcardTopics,
 } from '../src/domain/dcardParser';
-import { canonicalFeedImageUrl, isGenericAnonymousAuthor } from '../src/domain/feedDisplay';
+import { feedImageDedupeKey, isGenericAnonymousAuthor } from '../src/domain/feedDisplay';
 import {
   computeAdaptivePollMinutes,
   feedSourceKey,
@@ -48,7 +53,7 @@ import {
   type PttCommentTag,
 } from '../src/domain/pttParser';
 import { docHasPttStyle, docHasUserEdits, hasPttAnsiCodes, parsePttAnsiText } from '../src/domain/pttStyle';
-import type { CardFeedSource, CardRecord, DcardComment, FeedPlatform, NoteCard } from '../src/domain/types';
+import type { CardFeedSource, CardRecord, DcardComment, DcardGender, DcardQuotedPost, DcardSubComment, FeedPlatform, NoteCard } from '../src/domain/types';
 import {
   MAX_PAYLOAD_BYTES,
   PUSH_LIMIT,
@@ -404,6 +409,9 @@ function buildFeedCardPayload(
     ...(typeof item.dcardLikeCount === 'number' ? { dcardLikeCount: item.dcardLikeCount } : {}),
     ...(typeof item.dcardCommentCount === 'number' ? { dcardCommentCount: item.dcardCommentCount } : {}),
     ...(typeof item.dcardCollectionCount === 'number' ? { dcardCollectionCount: item.dcardCollectionCount } : {}),
+    ...(item.dcardAuthorGender ? { dcardAuthorGender: item.dcardAuthorGender } : {}),
+    ...(item.dcardTopics?.length ? { dcardTopics: item.dcardTopics } : {}),
+    ...(item.dcardQuotedPosts?.length ? { dcardQuotedPosts: item.dcardQuotedPosts } : {}),
     ...(item.dcardComments?.length ? { dcardComments: item.dcardComments } : {}),
     externalId: item.externalId,
   };
@@ -415,9 +423,21 @@ function buildFeedCardPayload(
     createdAt,
     feed: feedMeta,
   };
-  const encoded = JSON.stringify(payload);
+  let currentPayload = payload;
+  let encoded = JSON.stringify(currentPayload);
   if (item.contentDoc && new TextEncoder().encode(encoded).byteLength > MAX_PAYLOAD_BYTES) {
-    return JSON.stringify({ ...payload, content: fromMarkdown(safeBodyMd) });
+    currentPayload = { ...currentPayload, content: fromMarkdown(safeBodyMd) };
+    encoded = JSON.stringify(currentPayload);
+  }
+  if (feedMeta.dcardComments?.length && new TextEncoder().encode(encoded).byteLength > MAX_PAYLOAD_BYTES) {
+    const trimmedSubs = feedMeta.dcardComments.map((c) =>
+      c.subComments?.length ? { ...c, subComments: c.subComments.slice(0, 3) } : c,
+    );
+    encoded = JSON.stringify({ ...currentPayload, feed: { ...feedMeta, dcardComments: trimmedSubs } });
+    if (new TextEncoder().encode(encoded).byteLength > MAX_PAYLOAD_BYTES) {
+      const noSubs = trimmedSubs.map(({ subComments: _drop, ...rest }) => rest);
+      encoded = JSON.stringify({ ...currentPayload, feed: { ...feedMeta, dcardComments: noSubs } });
+    }
   }
   return encoded;
 }
@@ -908,7 +928,48 @@ interface DcardMetricUpdate {
   dcardLikeCount?: number;
   dcardCommentCount?: number;
   dcardCollectionCount?: number;
+  dcardAuthorGender?: DcardGender;
+  dcardTopics?: string[];
+  dcardQuotedPosts?: DcardQuotedPost[];
   dcardComments?: DcardComment[];
+}
+
+function mergeDcardSubComments(
+  prevSubs: readonly DcardSubComment[] | undefined,
+  nextSubs: readonly DcardSubComment[] | undefined,
+): DcardSubComment[] | undefined {
+  const bySub = new Map<number, DcardSubComment>();
+  for (const s of prevSubs ?? []) bySub.set(s.subFloor, s);
+  for (const s of nextSubs ?? []) {
+    const existing = bySub.get(s.subFloor);
+    if (!existing) {
+      bySub.set(s.subFloor, s);
+    } else {
+      const upgradedContent =
+        s.content.includes('\n') && !existing.content.includes('\n')
+          ? s.content
+          : s.content.length >= existing.content.length
+            ? s.content
+            : existing.content;
+      bySub.set(s.subFloor, {
+        ...existing,
+        ...s,
+        content: upgradedContent,
+        author: !isGenericAnonymousAuthor(s.author)
+          ? s.author
+          : !isGenericAnonymousAuthor(existing.author)
+            ? existing.author
+            : s.author,
+        gender: s.gender ?? existing.gender,
+        authorKey: s.authorKey ?? existing.authorKey,
+        createdAt: s.createdAt ?? existing.createdAt,
+        likeCount: Math.max(existing.likeCount ?? 0, s.likeCount ?? 0) || undefined,
+        isHost: existing.isHost || s.isHost ? true : undefined,
+      });
+    }
+  }
+  const merged = [...bySub.values()].sort((a, b) => a.subFloor - b.subFloor).slice(0, MAX_DCARD_SUBCOMMENTS_PER_COMMENT);
+  return merged.length ? merged : undefined;
 }
 
 function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly DcardComment[]): DcardComment[] {
@@ -921,21 +982,59 @@ function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly Dcar
     if (!existing) {
       byFloor.set(c.floor, c);
     } else {
+      const upgradedContent =
+        c.content.includes('\n') && !existing.content.includes('\n')
+          ? c.content
+          : c.content.length >= existing.content.length
+            ? c.content
+            : existing.content;
+      const mergedSubs = mergeDcardSubComments(existing.subComments, c.subComments);
+      const mergedSubCount =
+        Math.max(existing.subCommentCount ?? 0, c.subCommentCount ?? 0, mergedSubs?.length ?? 0) || undefined;
       byFloor.set(c.floor, {
         ...existing,
         ...c,
+        content: upgradedContent,
         author: !isGenericAnonymousAuthor(c.author)
           ? c.author
           : !isGenericAnonymousAuthor(existing.author)
             ? existing.author
             : c.author,
+        gender: c.gender ?? existing.gender,
+        authorKey: c.authorKey ?? existing.authorKey,
+        isPinned: existing.isPinned || c.isPinned ? true : undefined,
+        isPopular: existing.isPopular || c.isPopular ? true : undefined,
         createdAt: c.createdAt ?? existing.createdAt,
         likeCount: Math.max(existing.likeCount ?? 0, c.likeCount ?? 0) || undefined,
         isHost: existing.isHost || c.isHost ? true : undefined,
+        subCommentCount: mergedSubCount,
+        ...(mergedSubs ? { subComments: mergedSubs } : {}),
       });
     }
   }
-  return [...byFloor.values()].sort((a, b) => a.floor - b.floor).slice(0, MAX_DCARD_COMMENTS);
+  // Preserve OP-pinned and popular comments even beyond floor 50, filling remaining slots by lowest floor,
+  // and enforce the same total subcomment budget (`MAX_DCARD_SUBCOMMENTS_TOTAL`) as `sanitizeDcardComments`.
+  const prioritized = [...byFloor.values()]
+    .sort((a, b) => {
+      const pA = a.isPinned ? 2 : a.isPopular ? 1 : 0;
+      const pB = b.isPinned ? 2 : b.isPopular ? 1 : 0;
+      if (pA !== pB) return pB - pA;
+      return a.floor - b.floor;
+    })
+    .slice(0, MAX_DCARD_COMMENTS)
+    .sort((a, b) => a.floor - b.floor);
+
+  let remainingSubs = MAX_DCARD_SUBCOMMENTS_TOTAL;
+  return prioritized.map((c) => {
+    if (!c.subComments?.length) return c;
+    if (remainingSubs <= 0) {
+      const { subComments: _drop, ...rest } = c;
+      return rest;
+    }
+    const kept = c.subComments.slice(0, remainingSubs);
+    remainingSubs -= kept.length;
+    return kept.length === c.subComments.length ? c : { ...c, subComments: kept };
+  });
 }
 
 function collectSavedAttachmentBlocks(doc: NoteCard['content'] | undefined): NoteCard['content'][] {
@@ -1049,25 +1148,44 @@ async function refreshExistingDcardCardMetrics(
       }
     }
     if (upd.images && upd.images.length > 0) {
-      const archivedSet = new Set<string>();
+      const archivedKeys = new Set<string>();
       if (Array.isArray(feedObj.archivedImages)) {
         for (const raw of feedObj.archivedImages) {
           if (typeof raw !== 'string' || !raw) continue;
-          archivedSet.add(raw);
-          const canon = canonicalFeedImageUrl(raw);
-          if (canon) archivedSet.add(canon);
+          const k = feedImageDedupeKey(raw);
+          if (k) archivedKeys.add(k);
         }
       }
       const prevImgs = Array.isArray(feedObj.images)
         ? feedObj.images.filter((u): u is string => typeof u === 'string')
         : [];
-      const freshImgs = upd.images.filter((img) => {
-        if (archivedSet.has(img)) return false;
-        const canon = canonicalFeedImageUrl(img);
-        return !(canon && archivedSet.has(canon));
-      });
-      const mergedImgs = [...new Set([...prevImgs, ...freshImgs])].slice(0, 6);
-      if (mergedImgs.length > prevImgs.length) {
+      const rankDcardVariant = (url: string): number => {
+        if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return 4;
+        if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;
+        if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return 2;
+        if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return 1;
+        return 2;
+      };
+      const byKey = new Map<string, string>();
+      const order: string[] = [];
+      const pushImg = (img: string) => {
+        const key = feedImageDedupeKey(img) || img;
+        if (archivedKeys.has(key)) return;
+        const existing = byKey.get(key);
+        if (!existing) {
+          byKey.set(key, img);
+          order.push(key);
+        } else if (rankDcardVariant(img) > rankDcardVariant(existing)) {
+          byKey.set(key, img);
+        }
+      };
+      for (const img of prevImgs) pushImg(img);
+      for (const img of upd.images) pushImg(img);
+      const mergedImgs = order.map((k) => byKey.get(k)!).slice(0, 6);
+      if (
+        mergedImgs.length !== prevImgs.length ||
+        mergedImgs.some((img, idx) => img !== prevImgs[idx])
+      ) {
         nextFeed.images = mergedImgs;
         changed = true;
       }
@@ -1093,6 +1211,28 @@ async function refreshExistingDcardCardMetrics(
         changed = true;
       }
     }
+    if (upd.dcardAuthorGender && !feedObj.dcardAuthorGender) {
+      nextFeed.dcardAuthorGender = upd.dcardAuthorGender;
+      changed = true;
+    }
+    if (upd.dcardTopics && upd.dcardTopics.length > 0) {
+      const prevTopics = sanitizeDcardTopics(feedObj.dcardTopics);
+      if (JSON.stringify(prevTopics) !== JSON.stringify(upd.dcardTopics)) {
+        nextFeed.dcardTopics = upd.dcardTopics;
+        changed = true;
+      }
+    }
+    if (upd.dcardQuotedPosts && upd.dcardQuotedPosts.length > 0) {
+      const prevQuoted = sanitizeDcardQuotedPosts(feedObj.dcardQuotedPosts);
+      const byId = new Map<string, DcardQuotedPost>();
+      for (const q of prevQuoted) byId.set(q.postId, q);
+      for (const q of upd.dcardQuotedPosts) byId.set(q.postId, { ...(byId.get(q.postId) ?? {}), ...q });
+      const mergedQuoted = [...byId.values()].slice(0, 3);
+      if (JSON.stringify(prevQuoted) !== JSON.stringify(mergedQuoted)) {
+        nextFeed.dcardQuotedPosts = mergedQuoted;
+        changed = true;
+      }
+    }
     if (upd.dcardComments && upd.dcardComments.length > 0) {
       const prevComments = sanitizeDcardComments(feedObj.dcardComments);
       const mergedComments = mergeDcardCommentsByFloor(prevComments, upd.dcardComments);
@@ -1102,7 +1242,19 @@ async function refreshExistingDcardCardMetrics(
       }
     }
     if (!changed) continue;
-    const nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
+    let nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
+    // If rich subcomments pushed the card payload past MAX_PAYLOAD_BYTES, trim nested replies gracefully instead of dropping the update.
+    if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES && Array.isArray(nextFeed.dcardComments)) {
+      const trimmedSubs = (nextFeed.dcardComments as DcardComment[]).map((c) =>
+        c.subComments?.length ? { ...c, subComments: c.subComments.slice(0, 3) } : c,
+      );
+      nextFeed.dcardComments = trimmedSubs;
+      nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
+      if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) {
+        nextFeed.dcardComments = trimmedSubs.map(({ subComments: _drop, ...rest }) => rest);
+        nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
+      }
+    }
     if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) continue;
     toApply.push({ id: r.id, seq: r.seq, payload: nextPayload });
   }
@@ -1952,7 +2104,13 @@ function normalizePushedItem(
         })()
       : undefined;
   const markdown = rawMd ? rawMd.trim().slice(0, 8_000) : rawHtml ? feedHtmlToMarkdown(rawHtml, url) : '';
-  const author = typeof o.author === 'string' ? o.author.replace(/\s+/g, ' ').trim().slice(0, 120) : undefined;
+  const rawAuthor = typeof o.author === 'string' ? o.author.replace(/\s+/g, ' ').trim().slice(0, 120) : undefined;
+  const author =
+    rawAuthor &&
+    !/^\[object\s+\w+\]$/i.test(rawAuthor) &&
+    !/^\d+(?:[.,]\d+)?\s*[kKmM萬億]?\+?\s*(?:次(?:曝光|瀏覽|觀看|閱讀|點擊|查看)|人(?:看過|瀏覽|觀看)|views?|impressions?)$/i.test(rawAuthor)
+      ? rawAuthor
+      : undefined;
 
   let publishedAt = now;
   if (typeof o.publishedAt === 'number' && Number.isFinite(o.publishedAt) && o.publishedAt > 0) {
@@ -1965,7 +2123,7 @@ function normalizePushedItem(
 
   const images: string[] = [];
   if (Array.isArray(o.images)) {
-    const seen = new Set<string>();
+    const seenKeys = new Set<string>();
     for (const img of o.images) {
       if (typeof img !== 'string') continue;
       const trimmed = img.trim();
@@ -1976,8 +2134,9 @@ function normalizePushedItem(
       } catch {
         continue;
       }
-      if ((normalizedImg.startsWith('https://') || normalizedImg.startsWith('http://')) && !seen.has(normalizedImg)) {
-        seen.add(normalizedImg);
+      const dedupeKey = feedImageDedupeKey(normalizedImg) || normalizedImg;
+      if ((normalizedImg.startsWith('https://') || normalizedImg.startsWith('http://')) && !seenKeys.has(dedupeKey)) {
+        seenKeys.add(dedupeKey);
         images.push(normalizedImg);
         if (images.length >= 6) break;
       }
@@ -2015,6 +2174,9 @@ function normalizePushedItem(
     typeof o.dcardCollectionCount === 'number' && Number.isFinite(o.dcardCollectionCount) && o.dcardCollectionCount >= 0
       ? Math.min(1_000_000, Math.round(o.dcardCollectionCount))
       : undefined;
+  const dcardAuthorGender = normalizeDcardGender(o.dcardAuthorGender);
+  const dcardTopics = sanitizeDcardTopics(o.dcardTopics);
+  const dcardQuotedPosts = sanitizeDcardQuotedPosts(o.dcardQuotedPosts);
   const dcardComments = sanitizeDcardComments(o.dcardComments);
   const rawDcardCommentCount =
     typeof o.dcardCommentCount === 'number' && Number.isFinite(o.dcardCommentCount) && o.dcardCommentCount >= 0
@@ -2139,6 +2301,9 @@ function normalizePushedItem(
       ...(dcardLikeCount !== undefined ? { dcardLikeCount } : {}),
       ...(dcardCommentCount !== undefined ? { dcardCommentCount } : {}),
       ...(dcardCollectionCount !== undefined ? { dcardCollectionCount } : {}),
+      ...(dcardAuthorGender ? { dcardAuthorGender } : {}),
+      ...(dcardTopics.length ? { dcardTopics } : {}),
+      ...(dcardQuotedPosts.length ? { dcardQuotedPosts } : {}),
       ...(dcardComments.length ? { dcardComments } : {}),
     },
     platform,
@@ -2263,6 +2428,9 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
           (n.item.dcardLikeCount !== undefined ||
             n.item.dcardCommentCount !== undefined ||
             n.item.dcardCollectionCount !== undefined ||
+            !!n.item.dcardAuthorGender ||
+            (n.item.dcardTopics && n.item.dcardTopics.length > 0) ||
+            (n.item.dcardQuotedPosts && n.item.dcardQuotedPosts.length > 0) ||
             (n.item.dcardComments && n.item.dcardComments.length > 0) ||
             (!!n.item.author && !isGenericAnonymousAuthor(n.item.author)) ||
             !!n.item.dcardForum ||
@@ -2280,6 +2448,9 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
         dcardLikeCount: n.item.dcardLikeCount,
         dcardCommentCount: n.item.dcardCommentCount,
         dcardCollectionCount: n.item.dcardCollectionCount,
+        dcardAuthorGender: n.item.dcardAuthorGender,
+        dcardTopics: n.item.dcardTopics,
+        dcardQuotedPosts: n.item.dcardQuotedPosts,
         dcardComments: n.item.dcardComments,
       }));
     const dcardRefreshed =

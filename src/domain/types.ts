@@ -176,6 +176,36 @@ export interface SentTranslation {
 /** Supported social / feed platforms for Feed-Linked Spaces. */
 export type FeedPlatform = 'instagram' | 'threads' | 'x' | 'facebook' | 'youtube' | 'reddit' | 'bluesky' | 'mastodon' | 'ptt' | 'dcard' | 'rss' | 'web';
 
+/** Dcard poster/commenter gender icon indicator (`M` = male blue, `F` = female pink, `D` = neutral/Dcard). */
+export type DcardGender = 'M' | 'F' | 'D';
+
+/** Sanitized nested reply (`B{floor}-{subFloor}`) inside a Dcard comment thread. */
+export interface DcardSubComment {
+  subFloor: number;
+  author: string;
+  content: string;
+  likeCount?: number;
+  isHost?: boolean;
+  gender?: DcardGender;
+  /** Verified unique commenter identity (`'op'` or `'persona:<handle>'`); omitted for non-unique school/department/anonymous commenters. */
+  authorKey?: string;
+  createdAt?: number;
+}
+
+/** Sanitized embedded/quoted Dcard post referenced inside another Dcard post. */
+export interface DcardQuotedPost {
+  postId: string;
+  url: string;
+  title: string;
+  excerpt?: string;
+  forum?: string;
+  forumName?: string;
+  author?: string;
+  gender?: DcardGender;
+  likeCount?: number;
+  commentCount?: number;
+}
+
 /** Sanitized B1/B2 comment snapshot captured from a Dcard article. */
 export interface DcardComment {
   floor: number;
@@ -183,7 +213,18 @@ export interface DcardComment {
   content: string;
   likeCount?: number;
   isHost?: boolean;
+  /** True when the post author (OP) pinned this comment to the top of the thread (`置頂留言`). */
+  isPinned?: boolean;
+  /** True when Dcard's popular-comments endpoint (`popular=true`) featured this comment. */
+  isPopular?: boolean;
+  gender?: DcardGender;
+  /** Verified unique commenter identity (`'op'` or `'persona:<handle>'`); omitted for non-unique school/department/anonymous commenters. */
+  authorKey?: string;
   createdAt?: number;
+  /** Total nested reply count reported by Dcard (may exceed cached `subComments.length`). */
+  subCommentCount?: number;
+  /** Sanitized nested replies (`B{floor}-{subFloor}`) rendered in Threads style. */
+  subComments?: DcardSubComment[];
 }
 
 /** Origin metadata stored on entries imported from a connected RSS / RSSHub / social push feed. */
@@ -219,6 +260,12 @@ export interface CardFeedSource {
   dcardCommentCount?: number;
   /** Taiwan Dcard bookmark / saved (收藏) count at import/sync time. */
   dcardCollectionCount?: number;
+  /** Taiwan Dcard post author gender icon indicator (`M` / `F` / `D`). */
+  dcardAuthorGender?: DcardGender;
+  /** Native Dcard topic tags attached to the post (e.g. `["台積電", "面試", "請益"]`). */
+  dcardTopics?: string[];
+  /** Embedded or referenced Dcard posts quoted inside this post. */
+  dcardQuotedPosts?: DcardQuotedPost[];
   /** Up to 50 sanitized B1/B2 Dcard comments captured via extension or bridge. */
   dcardComments?: DcardComment[];
 }

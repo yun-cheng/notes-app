@@ -9,7 +9,7 @@
 const CHANNEL = 'notes-feed-bridge';
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 200;
-export const DCARD_PARSER_VERSION = 3;
+export const DCARD_PARSER_VERSION = 4;
 
 export interface DcardExtensionStatus {
   installed: true;

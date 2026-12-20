@@ -91,6 +91,7 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     // 3. Demo shares the encrypted space with Sam (editor) via Space settings UI (accepting first-share confirm dialog).
     await demoPage.getByRole('button', { name: `More in ${vaultName}` }).click();
     await demoPage.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await demoPage.getByRole('link', { name: /People & sharing/ }).click();
     await demoPage.getByRole('button', { name: 'Share with someone' }).click();
     await demoPage.getByLabel('Email address to share with').fill('sam@demo.test');
     demoPage.once('dialog', (d) => d.accept());
@@ -167,6 +168,7 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
     // 8. Demo removes Sam from the encrypted space and verifies Sam loses server access.
     await demoPage.getByRole('button', { name: `More in ${vaultName}` }).click();
     await demoPage.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await demoPage.getByRole('link', { name: /People & sharing/ }).click();
     samRemoved = true;
     await demoPage.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(demoPage.getByText(/sam@demo\.test/)).toHaveCount(0, { timeout: 15_000 });

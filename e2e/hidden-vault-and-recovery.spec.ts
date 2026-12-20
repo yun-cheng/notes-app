@@ -78,6 +78,7 @@ test('compound: hidden encrypted space vanishes when locked, opens via /vaults/h
     // 3. Mark the space Hidden and lock it -> verify it disappears from both sidebar and /vaults/spaces.
     await page.getByRole('button', { name: `More in ${vaultName}` }).click();
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await page.getByRole('link', { name: /Privacy & AI/ }).click();
     const hideBox = page.getByLabel('Hide this space until it is unlocked');
     await hideBox.click();
     await expect(hideBox).toBeChecked();

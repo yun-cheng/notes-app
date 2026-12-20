@@ -343,6 +343,7 @@ function EntryDetail({
     markDcardPostAutoSynced(cooldownKey);
     try {
       const res = await syncDcardPostViaExtension({
+        vaultId: targetCard.vaultId,
         url: targetCard.feed.url,
         forum: targetCard.feed.dcardForum,
       });

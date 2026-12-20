@@ -149,8 +149,17 @@ import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
 import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
+import { isGenericAnonymousAuthor } from '../../domain/feedDisplay';
 import { listSpaceFeeds, reportVaultRead, syncSpaceFeedNow } from '../../sync/http';
-import { isDcardExtensionLinkedToVault, pingDcardExtension, syncDcardBoardsViaExtension } from '../dcardExtensionBridge';
+import {
+  isDcardExtensionLinkedToVault,
+  markDcardParserAutoUpgraded,
+  needsDcardParserAutoUpgrade,
+  pingDcardExtension,
+  syncDcardBoardsViaExtension,
+  syncDcardConfigToExtension,
+  syncDcardPostsBatchViaExtension,
+} from '../dcardExtensionBridge';
 import { useToast } from '../Toast';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import {
@@ -891,6 +900,95 @@ function JournalStream() {
     const rect = titleRef.current?.getBoundingClientRect();
     if (rect) setRoomInfoAnchor(rect);
   };
+  // Automatically keep the paired Chrome extension in sync with this Dcard Space's app-managed boards/schedule,
+  // and run a single silent background upgrade pass per parser version when older `匿名` / no-saved-count cards exist.
+  const dcardAutoConfigKeyRef = useRef<string>('');
+  const attemptedDcardUpgradeRef = useRef<Set<string>>(new Set());
+  const staleDcardTargetsRef = useRef<{ url?: string; forum?: string }[]>([]);
+  const staleDcardTargets = useMemo(() => {
+    if (!openReadableVaultId || !inFeedSpace) return [];
+    return [...index.byId.values()]
+      .filter(
+        (c) =>
+          c.type !== 'tag' &&
+          c.vaultId === openReadableVaultId &&
+          !c.deleted &&
+          c.feed?.platform === 'dcard' &&
+          !!c.feed.url &&
+          (isGenericAnonymousAuthor(c.feed.author) || c.feed.dcardCollectionCount === undefined),
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 10)
+      .map((c) => ({
+        url: c.type !== 'tag' ? c.feed?.url : undefined,
+        forum: c.type !== 'tag' ? c.feed?.dcardForum : undefined,
+      }));
+  }, [index, openReadableVaultId, inFeedSpace]);
+  staleDcardTargetsRef.current = staleDcardTargets;
+  const hasStaleDcard = staleDcardTargets.length > 0;
+  const dcardBoardsKey = (vault?.chat?.feed?.dcardBoards ?? []).join(',');
+  const dcardPostsPerBoardCfg = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
+  const dcardAutoSyncCfg = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
+
+  useEffect(() => {
+    if (!openReadableVaultId || !inFeedSpace || viewOnly || !vault || !isVaultAdmin(vault.role) || vault.encryption) return;
+    const boards = dcardBoardsKey ? dcardBoardsKey.split(',') : [];
+    if (!boards.length && !hasStaleDcard) return;
+    const configKey = `${openReadableVaultId}|${vault.name}|${dcardBoardsKey}|${dcardPostsPerBoardCfg}|${dcardAutoSyncCfg}|${hasStaleDcard ? 'stale' : 'ok'}`;
+    if (dcardAutoConfigKeyRef.current === configKey) return;
+    dcardAutoConfigKeyRef.current = configKey;
+    let cancelled = false;
+    const targetVaultId = openReadableVaultId;
+    const spaceName = vault.name;
+    void pingDcardExtension().then(async (ext) => {
+      if (cancelled || !isDcardExtensionLinkedToVault(ext, targetVaultId)) return;
+      if (boards.length) {
+        await syncDcardConfigToExtension({
+          vaultId: targetVaultId,
+          spaceName,
+          boards,
+          postsPerBoard: dcardPostsPerBoardCfg,
+          autoSyncMinutes: dcardAutoSyncCfg,
+        });
+      }
+      const targets = staleDcardTargetsRef.current;
+      if (
+        cancelled ||
+        !targets.length ||
+        attemptedDcardUpgradeRef.current.has(targetVaultId) ||
+        !needsDcardParserAutoUpgrade(targetVaultId)
+      ) {
+        return;
+      }
+      attemptedDcardUpgradeRef.current.add(targetVaultId);
+      const batchRes = await syncDcardPostsBatchViaExtension(targets, { vaultId: targetVaultId });
+      if (cancelled) return;
+      // Persist parser upgrade completion only once the batch actually succeeded (so Cloudflare/network failures retry next session).
+      if (batchRes.ok) {
+        markDcardParserAutoUpgraded(targetVaultId);
+        if (batchRes.updated || batchRes.imported) {
+          await engine.sync().catch(() => undefined);
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    openReadableVaultId,
+    inFeedSpace,
+    viewOnly,
+    vault?.id,
+    vault?.name,
+    vault?.role,
+    vault?.encryption,
+    dcardBoardsKey,
+    dcardPostsPerBoardCfg,
+    dcardAutoSyncCfg,
+    hasStaleDcard,
+    engine,
+  ]);
+
   const handleSyncFeedSpace = useCallback(async () => {
     if (!openReadableVaultId || syncingFeeds || viewOnly) return;
     const targetVaultId = openReadableVaultId;
@@ -932,8 +1030,19 @@ function JournalStream() {
                     .filter(Boolean),
                 ),
               ].slice(0, 8);
-          const boards = observedBoards.length ? observedBoards : ext.dcardBoards;
-          const res = await syncDcardBoardsViaExtension({ boards });
+          const boards = observedBoards.length ? observedBoards : (ext?.dcardBoards ?? []);
+          const postsPerBoard = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
+          const autoSyncMinutes = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
+          if (configuredBoards.length) {
+            void syncDcardConfigToExtension({
+              vaultId: targetVaultId,
+              spaceName: vault?.name,
+              boards: configuredBoards,
+              postsPerBoard,
+              autoSyncMinutes,
+            });
+          }
+          const res = await syncDcardBoardsViaExtension({ vaultId: targetVaultId, boards, postsPerBoard });
           if (isStale()) return;
           if (res.ok) {
             dcardBoardsCount = res.boardsSynced ?? boards.length;

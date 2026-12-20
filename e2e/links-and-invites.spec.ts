@@ -68,7 +68,7 @@ test('invite links for shared spaces and Copy direct link to an entry', async ({
       .toBe(true);
 
     // 3. Demo opens Space settings → People and creates a 1-person invite link.
-    await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    await demoPage.goto(`/vault/${encodeURIComponent(vaultId)}/people`);
     await expect(demoPage.getByRole('heading', { name: 'Invite links' })).toBeVisible({ timeout: 10_000 });
     await demoPage.getByRole('button', { name: 'Create invite link' }).click();
     await demoPage.getByLabel('Invite link limit').selectOption('1');

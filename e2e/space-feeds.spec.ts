@@ -67,8 +67,8 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
       return data.id;
     }, spaceName);
 
-    // 1. Open Space Settings -> Feed sources -> create an Instagram Push bridge & configure a soft-mute muffler.
-    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    // 1. Open Space Settings → Sources & sync -> create an Instagram Push bridge, then Reader -> configure a soft-mute muffler.
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: '+ Add feed source' }).click();
     await page.getByRole('tab', { name: 'Advanced / Import' }).click();
@@ -81,7 +81,8 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     const token = (await tokenBox.getByTestId('feed-bridge-token').textContent())?.trim() ?? '';
     expect(token.length).toBeGreaterThan(16);
 
-    // Configure Tapestry soft-mute keyword "spoilers" + Calm mode.
+    // Configure Tapestry soft-mute keyword "spoilers" + Calm mode in Space Settings → Reader.
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/reader`);
     await page.getByLabel('Calm mode').check();
     await page.getByLabel('Muted keywords').fill('spoilers');
     await page.getByRole('button', { name: 'Save mufflers' }).click();
@@ -419,7 +420,7 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
       .toBe(true);
 
     // 5. Verify Rotate token shows inline confirmation before rotating.
-    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
     await expect(page.getByText('My IG Home Feed')).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: 'Rotate token' }).click();
     await expect(page.getByRole('button', { name: 'Replace old token' })).toBeVisible();
@@ -650,8 +651,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       await route.continue();
     });
 
-    // 1. Add a PTT board using preset chip + minPush filter in Space Settings.
-    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
+    // 1. Add a PTT board using preset chip + minPush filter in Space Settings → Sources & sync.
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
     await page.getByRole('button', { name: '+ Add feed source' }).click();
     await page.getByRole('tab', { name: 'PTT Board' }).click();
@@ -1257,8 +1258,8 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
     await expect(discover).toBeVisible({ timeout: 15_000 });
     await expect(discover).toContainText('Stock');
 
-    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
-    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible({ timeout: 15_000 });
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/algorithm`);
+    await expect(page.getByRole('heading', { name: 'Feed algorithm', exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.newsroom-pace-pill')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.newsroom-taste')).toContainText('Boards & sources');
     await expect(page.locator('.newsroom-taste')).toContainText('PTT Soft_Job');
@@ -1316,18 +1317,23 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     feedVaultId = created.feedId;
     normalVaultId = created.normalId;
 
-    // 1. Normal Space Settings does NOT show Feed sources or Feed algorithm (clean Feed-Space-only separation).
+    // 1. Normal Space Settings Hub groups settings like Global Settings and does NOT show Feeds group.
     await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
     await expect(page.getByRole('heading', { level: 1 })).toContainText(normalSpaceName, { timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: 'Feed sources' })).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toHaveCount(0);
-    await expect(page.getByLabel('Default layout')).toBeVisible();
+    await expect(page.getByRole('link', { name: /Sources & sync/ })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Feed algorithm/ })).toHaveCount(0);
+    await page.getByRole('link', { name: /General/ }).click();
+    await expect(page.getByLabel('Default layout')).toBeVisible({ timeout: 15_000 });
 
-    // 2. Feed Space Settings promotes Feed sources + Feed algorithm, offers Default feed view, and hides todo/auto-delete/E2EE noise.
+    // 2. Feed Space Settings Hub promotes the Feeds group (Sources & sync, Reader, Feed algorithm), offers Default feed view, and hides todo/auto-delete noise.
     await page.goto(`/vault/${encodeURIComponent(feedVaultId)}`);
-    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible();
-    await expect(page.getByLabel('Default feed view')).toHaveValue('for-you');
+    const hubMain = page.getByRole('main');
+    await expect(hubMain.getByRole('link', { name: /Sources & sync/ })).toBeVisible({ timeout: 15_000 });
+    await expect(hubMain.getByRole('link', { name: /Reader/ })).toBeVisible();
+    await expect(hubMain.getByRole('link', { name: /Feed algorithm/ })).toBeVisible();
+    await hubMain.getByRole('link', { name: /Reader/ }).click();
+    await expect(page.getByLabel('Default feed view')).toHaveValue('for-you', { timeout: 15_000 });
+    await page.goto(`/vault/${encodeURIComponent(feedVaultId)}/general`);
     await expect(page.getByLabel('Default layout')).toHaveCount(0);
     await expect(page.getByLabel('Archive done todos')).toHaveCount(0);
     await expect(page.getByLabel('Auto-delete')).toHaveCount(0);
@@ -1535,7 +1541,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(savedSheet.getByRole('button', { name: 'Formatting' })).toBeVisible();
     await page.getByRole('button', { name: 'Done' }).click();
     await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);
-    await expect(page.getByRole('heading', { name: 'Feed sources' })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /Sources & sync/ })).toHaveCount(0);
 
     // 6. Back to Feed Space -> switch Read status to All posts (postSoft moved to Read after Step 4!) -> Latest mode -> right-click EntryMenu shows clean feed actions and Hide posts from sysdev collapses the post.
     await page.goto(`/journal?vault=${encodeURIComponent(feedVaultId)}`);
@@ -1700,8 +1706,8 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
       await route.continue();
     });
 
-    await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
-    await expect(page.getByRole('heading', { name: 'Feed algorithm' })).toBeVisible({ timeout: 15_000 });
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/algorithm`);
+    await expect(page.getByRole('heading', { name: 'Feed algorithm', exact: true })).toBeVisible({ timeout: 15_000 });
     const algoError = page.locator('#feed-algorithm [role="alert"]', { hasText: /Simulated digest outage|Could not load|500/i });
     await expect(algoError).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeDisabled();
@@ -1774,9 +1780,12 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
     await assertLayoutInvariants(page, 'Hardened Feed Space 390px Dark');
 
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
-    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('link', { name: /Sources & sync/ })).toBeVisible({ timeout: 15_000 });
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
-    await assertLayoutInvariants(page, 'FeedSourcesSection + FeedAlgorithmSection 390px Dark');
+    await assertLayoutInvariants(page, 'Grouped Space Settings Hub 390px Dark');
+    await page.getByRole('link', { name: /Sources & sync/ }).click();
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await assertLayoutInvariants(page, 'FeedSourcesSection 390px Dark');
 
     guard.assertClean();
   } finally {
@@ -2207,26 +2216,37 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.setViewportSize({ width: 390, height: 844 });
     await assertLayoutInvariants(page, 'Dcard Space Mobile 390px Dark');
 
-    // 5. Verify Space Settings (`/vault/:id`) has the dedicated Dcard tab, 1-click Extension Connect, background board sync, and click-to-sync on post open!
+    // 5. Verify grouped Space Settings Hub (`/vault/:id` -> `Sources & sync`), zero-copy-paste extension pairing,
+    //    app-managed Dcard boards/schedule pushing `SYNC_DCARD_CONFIG`, background board sync, click-to-sync on post open,
+    //    `Refetch & update posts` (`SYNC_DCARD_POSTS_BATCH`), and `Clear feed posts` (`keepPinned: true`)!
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
-    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('main').getByRole('link', { name: /Sources & sync/ })).toBeVisible({ timeout: 15_000 });
+    await assertLayoutInvariants(page, 'Dcard Grouped Space Settings Hub Desktop Dark');
 
-    // Install a test double for `extension/notes-bridge.js` backed by real `/api/feeds/push`!
+    // Install a test double for `extension/notes-bridge.js` (v0.3.0) backed by real `/api/feeds/push` BEFORE entering Sources & sync!
     const bgPostTitle = `自動背景同步文章 ${stamp}`;
     await page.evaluate(
-      ({ initialToken, titleText }) => {
+      ({ initialToken, titleText, stockTitleText }) => {
         const state = {
-          token: initialToken,
+          token: '',
+          initialToken,
           pushUrl: `${window.location.origin}/api/feeds/push`,
           vaultId: null as string | null,
+          spaceName: null as string | null,
           boards: ['tech_job', 'stock'],
+          postsPerBoard: 20,
+          autoSyncMinutes: 0,
           configuredCount: 0,
+          configSyncCount: 0,
           boardSyncCount: 0,
           postSyncCount: 0,
+          batchSyncCount: 0,
           lastConfigurePayload: null as Record<string, unknown> | null,
+          lastConfigSyncPayload: null as Record<string, unknown> | null,
           lastBoardSyncPayload: null as Record<string, unknown> | null,
           lastPostSyncPayload: null as Record<string, unknown> | null,
+          lastBatchSyncPayload: null as Record<string, unknown> | null,
         };
         (window as unknown as { __dcardExtMock: typeof state }).__dcardExtMock = state;
         window.addEventListener('message', (event) => {
@@ -2243,25 +2263,70 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
             reply({
               ok: true,
               installed: true,
-              version: '0.2.0',
+              version: '0.3.0',
               hasDcardToken: !!state.token,
               dcardVaultId: state.vaultId,
+              dcardSpaceName: state.spaceName,
               dcardBoards: state.boards,
-              postsPerBoard: 20,
-              autoSyncMinutes: 0,
+              postsPerBoard: state.postsPerBoard,
+              autoSyncMinutes: state.autoSyncMinutes,
               lastSyncedAt: Date.now(),
             });
             return;
           }
           if (msg.action === 'CONFIGURE_DCARD') {
-            const p = (msg.payload || {}) as { token?: string; pushUrl?: string; vaultId?: string; boards?: string[] };
+            const p = (msg.payload || {}) as {
+              token?: string;
+              pushUrl?: string;
+              vaultId?: string;
+              spaceName?: string;
+              boards?: string[];
+              postsPerBoard?: number;
+              autoSyncMinutes?: number;
+            };
             state.lastConfigurePayload = p as Record<string, unknown>;
             if (p.token) state.token = p.token;
             if (p.pushUrl) state.pushUrl = p.pushUrl;
             if (p.vaultId) state.vaultId = p.vaultId;
+            if (p.spaceName) state.spaceName = p.spaceName;
             if (Array.isArray(p.boards) && p.boards.length) state.boards = p.boards;
+            if (typeof p.postsPerBoard === 'number') state.postsPerBoard = p.postsPerBoard;
+            if (typeof p.autoSyncMinutes === 'number') state.autoSyncMinutes = p.autoSyncMinutes;
             state.configuredCount++;
-            reply({ ok: true, configured: true, dcardVaultId: state.vaultId, dcardBoards: state.boards });
+            reply({
+              ok: true,
+              configured: true,
+              dcardVaultId: state.vaultId,
+              dcardSpaceName: state.spaceName,
+              dcardBoards: state.boards,
+              postsPerBoard: state.postsPerBoard,
+              autoSyncMinutes: state.autoSyncMinutes,
+            });
+            return;
+          }
+          if (msg.action === 'SYNC_DCARD_CONFIG') {
+            const p = (msg.payload || {}) as {
+              vaultId?: string;
+              spaceName?: string;
+              boards?: string[];
+              postsPerBoard?: number;
+              autoSyncMinutes?: number;
+            };
+            state.lastConfigSyncPayload = p as Record<string, unknown>;
+            if (p.spaceName) state.spaceName = p.spaceName;
+            if (Array.isArray(p.boards) && p.boards.length) state.boards = p.boards;
+            if (typeof p.postsPerBoard === 'number') state.postsPerBoard = p.postsPerBoard;
+            if (typeof p.autoSyncMinutes === 'number') state.autoSyncMinutes = p.autoSyncMinutes;
+            state.configSyncCount++;
+            reply({
+              ok: true,
+              configured: true,
+              dcardVaultId: state.vaultId,
+              dcardSpaceName: state.spaceName,
+              dcardBoards: state.boards,
+              postsPerBoard: state.postsPerBoard,
+              autoSyncMinutes: state.autoSyncMinutes,
+            });
             return;
           }
           if (msg.action === 'SYNC_DCARD_BOARDS') {
@@ -2269,7 +2334,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
             state.boardSyncCount++;
             void fetch(state.pushUrl, {
               method: 'POST',
-              headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
+              headers: { Authorization: `Bearer ${state.token || state.initialToken}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 items: [
                   {
@@ -2306,7 +2371,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
             state.postSyncCount++;
             void fetch(state.pushUrl, {
               method: 'POST',
-              headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
+              headers: { Authorization: `Bearer ${state.token || state.initialToken}`, 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 items: [
                   {
@@ -2343,28 +2408,84 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
                 });
               })
               .catch((err: unknown) => reply({ ok: false, error: String(err) }));
+            return;
+          }
+          if (msg.action === 'SYNC_DCARD_POSTS_BATCH') {
+            state.lastBatchSyncPayload = (msg.payload || {}) as Record<string, unknown>;
+            state.batchSyncCount++;
+            void fetch(state.pushUrl, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${state.token || state.initialToken}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                items: [
+                  {
+                    externalId: 'dcard:256789902',
+                    platform: 'dcard',
+                    dcardForum: 'stock',
+                    author: '證券分析師',
+                    title: stockTitleText,
+                    text: '更新後補回真實作者與收藏數！',
+                    url: 'https://www.dcard.tw/f/stock/p/256789902',
+                    publishedAt: Date.now() - 60_000,
+                    dcardLikeCount: 1280,
+                    dcardCommentCount: 245,
+                    dcardCollectionCount: 55,
+                  },
+                ],
+              }),
+            })
+              .then((r) => r.json())
+              .then((body: { imported?: number; updated?: number; skipped?: number }) => {
+                reply({
+                  ok: true,
+                  refreshed: 1,
+                  imported: body.imported ?? 0,
+                  updated: body.updated ?? 0,
+                  skipped: body.skipped ?? 0,
+                });
+              })
+              .catch((err: unknown) => reply({ ok: false, error: String(err) }));
           }
         });
       },
-      { initialToken: token, titleText: bgPostTitle },
+      { initialToken: token, titleText: bgPostTitle, stockTitleText: stockTitle },
     );
 
-    await page.getByRole('button', { name: '+ Add feed source' }).click();
-    await page.getByRole('tab', { name: 'Dcard' }).click();
-    const settingsForums = page.getByRole('group', { name: 'Popular Dcard forums' });
-    await expect(settingsForums).toBeVisible();
-    await settingsForums.getByRole('button', { name: /科技業/ }).click();
-    await page.getByRole('button', { name: 'Create bridge' }).click();
-    const settingsTokenRegion = page.getByRole('region', { name: 'Bridge token' });
-    await expect(settingsTokenRegion).toBeVisible({ timeout: 10_000 });
-    await expect(settingsTokenRegion.getByRole('link', { name: /Dcard 科技業/ })).toHaveAttribute('href', 'https://www.dcard.tw/f/tech_job');
-    await settingsTokenRegion.getByRole('button', { name: 'Connect Chrome Extension (1-click)' }).click();
+    // Enter Sources & sync via SPA so `FeedSourcesSection` detects the installed mock extension on mount!
+    await page.getByRole('main').getByRole('link', { name: /Sources & sync/ }).click();
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByRole('heading', { name: 'Dcard boards & extension' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Refetch & clear' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Connect Chrome Extension' })).toBeVisible({ timeout: 10_000 });
+
+    // 1-click zero-copy-paste pairing for existing Dcard bridge (no token box shown!).
+    await page.getByRole('button', { name: 'Connect Chrome Extension' }).click();
+    await expect(page.getByText('Chrome extension connected', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('region', { name: 'Bridge token' })).toHaveCount(0);
     await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { configuredCount: number } }).__dcardExtMock.configuredCount)).toBe(1);
     const configurePayload = await page.evaluate(
       () => (window as unknown as { __dcardExtMock: { lastConfigurePayload: Record<string, unknown> } }).__dcardExtMock.lastConfigurePayload,
     );
-    expect(configurePayload).toMatchObject({ vaultId, boards: expect.arrayContaining(['tech_job']) });
+    expect(configurePayload).toMatchObject({ vaultId, spaceName, boards: expect.arrayContaining(['tech_job']) });
     expect(String(configurePayload.pushUrl)).toMatch(/\/api\/feeds\/push$/);
+
+    // Update app-managed Dcard boards, posts/board, and background auto-sync -> pushes SYNC_DCARD_CONFIG to extension!
+    const managedBoards = page.getByRole('group', { name: 'Dcard boards to sync' });
+    await managedBoards.getByRole('button', { name: /感情/ }).click();
+    await page.getByLabel('Dcard posts per board').selectOption('30');
+    await page.getByLabel('Dcard background auto-sync').selectOption('60');
+    await page.getByRole('button', { name: 'Save Dcard settings' }).click();
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { configSyncCount: number } }).__dcardExtMock.configSyncCount)).toBeGreaterThanOrEqual(1);
+    const configSyncPayload = await page.evaluate(
+      () => (window as unknown as { __dcardExtMock: { lastConfigSyncPayload: Record<string, unknown> } }).__dcardExtMock.lastConfigSyncPayload,
+    );
+    expect(configSyncPayload).toMatchObject({
+      vaultId,
+      spaceName,
+      boards: expect.arrayContaining(['tech_job', 'relationship']),
+      postsPerBoard: 30,
+      autoSyncMinutes: 60,
+    });
     await assertLayoutInvariants(page, 'Dcard FeedSourcesSection Desktop Dark');
 
     // Navigate back to the Dcard space via SPA back link (keeps our in-page bridge mock listener alive!),
@@ -2373,11 +2494,11 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 10_000 });
     await page.getByRole('button', { name: 'Sync feeds' }).click();
     await expect(page.locator('.newsroom-card', { hasText: bgPostTitle })).toBeVisible({ timeout: 15_000 });
-    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { boardSyncCount: number } }).__dcardExtMock.boardSyncCount)).toBe(1);
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { boardSyncCount: number } }).__dcardExtMock.boardSyncCount)).toBeGreaterThanOrEqual(1);
     const boardPayload = await page.evaluate(
       () => (window as unknown as { __dcardExtMock: { lastBoardSyncPayload: Record<string, unknown> } }).__dcardExtMock.lastBoardSyncPayload,
     );
-    expect(boardPayload).toMatchObject({ boards: expect.arrayContaining(['tech_job']) });
+    expect(boardPayload).toMatchObject({ boards: expect.arrayContaining(['tech_job', 'relationship']), postsPerBoard: 30 });
 
     // Click the newly synced excerpt post -> automatically triggers SYNC_DCARD_POST in background and live-updates open full-page post view!
     await page.locator('.newsroom-card', { hasText: bgPostTitle }).click();
@@ -2394,6 +2515,23 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(upgradedSheet.getByRole('button', { name: 'Refresh' })).toBeVisible();
     await page.getByRole('button', { name: 'Back' }).click();
     await expect(upgradedSheet).toHaveCount(0);
+
+    // 6. Verify Refetch & update posts (batch-upgrades older 匿名 stock post) and Clear feed posts (with keepPinned)!
+    await page.getByRole('button', { name: `More in ${spaceName}` }).click();
+    await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
+    await page.getByRole('link', { name: /Sources & sync/ }).click();
+    await expect(page.getByRole('button', { name: 'Refetch & update posts' })).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Refetch & update posts' }).click();
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { batchSyncCount: number } }).__dcardExtMock.batchSyncCount)).toBeGreaterThanOrEqual(1);
+
+    // Clear feed posts with inline confirmation (Keep pinned posts checked by default).
+    await page.getByRole('button', { name: 'Clear feed posts…' }).click();
+    const clearConfirm = page.getByRole('region', { name: 'Confirm clear feed posts' });
+    await expect(clearConfirm).toBeVisible();
+    await expect(clearConfirm.getByLabel('Keep pinned posts')).toBeChecked();
+    await clearConfirm.getByRole('button', { name: 'Clear posts' }).click();
+    await expect(clearConfirm).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.locator('.toast')).toContainText(/Cleared \d+ feed post/, { timeout: 10_000 });
 
     guard.assertClean();
   } finally {

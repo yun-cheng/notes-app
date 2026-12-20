@@ -61,7 +61,7 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
       .toBe(true);
 
     // Ensure openVault starts with AI access explicitly set to "off".
-    await page.goto(`/vault/${encodeURIComponent(openVaultId!)}`);
+    await page.goto(`/vault/${encodeURIComponent(openVaultId!)}/privacy`);
     await page.getByLabel(`AI access for ${openVaultName}`).selectOption('off');
 
     // Write a note into the open space and into the encrypted space.
@@ -176,7 +176,7 @@ test('compound: OAuth PKCE AI connection + MCP read/write/off/E2EE boundaries + 
     expect(writeOff.body.result?.isError).toBe(true);
 
     // 4. Switch openVault to AI "read" via Space settings UI -> search finds openMarker, write still refused, E2EE still hidden.
-    await page.goto(`/vault/${encodeURIComponent(openVaultId!)}`);
+    await page.goto(`/vault/${encodeURIComponent(openVaultId!)}/privacy`);
     await page.getByLabel(`AI access for ${openVaultName}`).selectOption('read');
     await expect
       .poll(

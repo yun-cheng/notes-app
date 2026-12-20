@@ -1,11 +1,11 @@
-import { BUILTIN_ALL, BUILTIN_PERSONAL, BUILTIN_SHARED, parseChatFolders, type ChatFolder } from '../src/domain/chatFolders';
+import { BUILTIN_ALL, BUILTIN_FEEDS, BUILTIN_PERSONAL, BUILTIN_SHARED, parseChatFolders, type ChatFolder } from '../src/domain/chatFolders';
 import { isVaultAdmin, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { NOTIFY_MODES, parseVaultNotify } from '../src/domain/notifications';
 import { ToolError, type Json } from './mcpRpc';
 import { aiMayChangeSettings, bool, closedVaultIds, findVault, idList, requiredEnumArg, SETTINGS_REFUSED, settingsVault, str, type Scope, type Tool } from './mcpHelpers';
 import { getChatFolders, setChatFolders, setNotifyDefault, updateVault } from './vaults';
 
-const RESERVED_FOLDER_IDS = new Set([BUILTIN_ALL, BUILTIN_SHARED, BUILTIN_PERSONAL]);
+const RESERVED_FOLDER_IDS = new Set([BUILTIN_ALL, BUILTIN_FEEDS, BUILTIN_SHARED, BUILTIN_PERSONAL]);
 
 function makeFolderId(name: string, existing: readonly ChatFolder[]): string {
   const taken = new Set(existing.map((f) => f.id));

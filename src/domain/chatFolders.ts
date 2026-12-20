@@ -1,5 +1,5 @@
 import { displayTitle, pinLine } from './content';
-import { effectiveExpiresAt, isChatSpace, isOneOnOne, isSavedMessages } from './chatSettings';
+import { effectiveExpiresAt, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages } from './chatSettings';
 import { resolveLockedDisplay } from './lockedDisplay';
 import { sortVaults } from './locks';
 import type { Card, Vault } from './types';
@@ -12,6 +12,7 @@ export interface ChatFolder {
 }
 
 export const BUILTIN_ALL = 'all';
+export const BUILTIN_FEEDS = 'feeds';
 export const BUILTIN_SHARED = 'shared';
 export const BUILTIN_PERSONAL = 'personal';
 
@@ -43,7 +44,7 @@ export function parseChatFolders(raw: unknown): ChatFolder[] | undefined {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
     const obj = item as Record<string, unknown>;
     if (typeof obj.id !== 'string' || !FOLDER_ID.test(obj.id) || seen.has(obj.id)) return undefined;
-    if (obj.id === BUILTIN_ALL || obj.id === BUILTIN_SHARED || obj.id === BUILTIN_PERSONAL) return undefined;
+    if (obj.id === BUILTIN_ALL || obj.id === BUILTIN_FEEDS || obj.id === BUILTIN_SHARED || obj.id === BUILTIN_PERSONAL) return undefined;
     if (typeof obj.name !== 'string') return undefined;
     const name = obj.name.trim();
     if (!name || name.length > MAX_FOLDER_NAME) return undefined;
@@ -57,6 +58,33 @@ export function parseChatFolders(raw: unknown): ChatFolder[] | undefined {
     out.push({ id: obj.id, name, vaultIds });
   }
   return out;
+}
+
+/**
+ * Lenient reader for persisted `users.chat_folders` rows: remaps any legacy
+ * custom folder whose ID collides with the built-in `feeds` tab instead of
+ * rejecting and dropping the entire folders array for existing users.
+ */
+export function parseStoredChatFolders(raw: unknown): ChatFolder[] | undefined {
+  if (!Array.isArray(raw) || raw.length > MAX_FOLDERS) return undefined;
+  const existingIds = new Set<string>();
+  for (const item of raw) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const id = (item as Record<string, unknown>).id;
+      if (typeof id === 'string') existingIds.add(id);
+    }
+  }
+  const normalized = raw.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+    const obj = item as Record<string, unknown>;
+    if (obj.id !== BUILTIN_FEEDS) return item;
+    let candidate = 'feeds-custom';
+    let n = 2;
+    while (existingIds.has(candidate)) candidate = `feeds-custom-${n++}`;
+    existingIds.add(candidate);
+    return { ...obj, id: candidate };
+  });
+  return parseChatFolders(normalized);
 }
 
 export interface VaultActivity {
@@ -185,11 +213,12 @@ export function sortVaultsByActivity(vaults: readonly Vault[], activity: Readonl
   });
 }
 
-/** Filters vaults by either a built-in tab (`all`, `shared`, `personal`) or a custom `ChatFolder` ID. */
+/** Filters vaults by either a built-in tab (`all`, `feeds`, `shared`, `personal`) or a custom `ChatFolder` ID. */
 export function filterVaultsByFolder(vaults: readonly Vault[], folderId: string, folders: readonly ChatFolder[]): Vault[] {
   if (folderId === BUILTIN_ALL) return [...vaults];
+  if (folderId === BUILTIN_FEEDS) return vaults.filter((v) => isFeedSpace(v));
   if (folderId === BUILTIN_SHARED) return vaults.filter((v) => (v.members ?? 1) > 1);
-  if (folderId === BUILTIN_PERSONAL) return vaults.filter((v) => (v.members ?? 1) <= 1);
+  if (folderId === BUILTIN_PERSONAL) return vaults.filter((v) => (v.members ?? 1) <= 1 && !isFeedSpace(v));
   const custom = folders.find((f) => f.id === folderId);
   if (!custom) return [...vaults];
   const ids = new Set(custom.vaultIds);

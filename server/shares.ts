@@ -1,6 +1,6 @@
 import type { Context, Hono } from 'hono';
 import { openCommentCounts } from './comments';
-import { parseChatFolders } from '../src/domain/chatFolders';
+import { parseStoredChatFolders } from '../src/domain/chatFolders';
 import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { parseNotifyMode } from '../src/domain/notifications';
 import { cardPages, fileAttachments, isOriginal, shownPhotoIds } from '../src/domain/content';
@@ -325,7 +325,7 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
     }
     const cards = rawCards.filter((r) => allowedIds.has(r.card_id));
     const vaults = rawVaults.filter((r) => allowedIds.has(r.card_id));
-    const folders = jsonColumn(folderRow?.chat_folders, parseChatFolders) ?? [];
+    const folders = jsonColumn(folderRow?.chat_folders, parseStoredChatFolders) ?? [];
     const notify_default = parseNotifyMode(folderRow?.notify_default ?? null) ?? null;
     return c.json({ cards, vaults, comments, folders, notify_default } satisfies SharedResponse);
   });

@@ -2,8 +2,10 @@
 // Supports 1-click "Sync visible posts", optional passive auto-capture while scrolling,
 // and background same-origin Dcard API / scroll-fallback sync requested by background.js.
 (() => {
+  if (globalThis.__notesFeedContentLoaded) return;
   const api = globalThis.NotesFeedExtractors;
   if (!api) return;
+  globalThis.__notesFeedContentLoaded = true;
 
   const sentIds = new Set();
   const sentDcardMeta = new Map();
@@ -89,24 +91,21 @@
   }
 
   function isCloudflareChallengePage(doc) {
-    const title = String(doc?.title || '').toLowerCase();
-    if (
-      title.includes('just a moment') ||
-      title.includes('attention required') ||
-      title.includes('請稍候') ||
-      title.includes('確認您是人類') ||
-      title.includes('正在驗證')
-    ) {
-      return true;
+    return typeof api.isCloudflareChallengeDocument === 'function'
+      ? api.isCloudflareChallengeDocument(doc)
+      : false;
+  }
+
+  function currentDcardBoardAlias() {
+    try {
+      const path = location.pathname || '';
+      const forumMatch = path.match(/^\/f\/([a-z0-9_]{1,40})(?:\/(?:p\/\d+.*)?)?\/?$/i);
+      if (forumMatch && !path.includes('/p/')) return forumMatch[1].toLowerCase();
+      if (path === '/f' || path === '/f/' || path === '/') return 'trending';
+    } catch {
+      // ignore
     }
-    if (
-      doc?.querySelector(
-        '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, .cf-turnstile, [name="cf-turnstile-response"], form#challenge-form, script[src*="/cdn-cgi/challenge-platform"], iframe[src*="challenges.cloudflare.com"]',
-      )
-    ) {
-      return true;
-    }
-    return false;
+    return '';
   }
 
   async function fetchDcardApiJson(path) {
@@ -178,6 +177,15 @@
     }
 
     if (!allowScrollFallback) {
+      // If this open tab is already showing the requested board, read its loaded DOM/__NEXT_DATA__ directly
+      // without scrolling the user's tab or opening a background tab.
+      const requestedBoard = forum || 'trending';
+      if (currentDcardBoardAlias() === requestedBoard) {
+        const { items } = api.extractPostsForDocument(document, location.href);
+        if (items.length > 0) {
+          return { ok: true, source: 'dom', items: items.slice(0, limit) };
+        }
+      }
       return {
         ok: false,
         blocked: !!apiRes.blocked,
@@ -257,6 +265,15 @@
     }
 
     if (!allowDomFallback) {
+      // If this open tab is already viewing this exact post, read its loaded DOM/__NEXT_DATA__ directly.
+      const pagePost =
+        typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+      if (pagePost?.postId === postId) {
+        const { items } = api.extractPostsForDocument(document, location.href);
+        if (items.length > 0) {
+          return { ok: true, source: 'dom', item: items[0] };
+        }
+      }
       return {
         ok: false,
         blocked: !!postRes.blocked,

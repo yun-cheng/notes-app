@@ -109,10 +109,15 @@ export function allowlistedShortMediaReferer(imageUrl: string): string | null {
   }
 }
 
+/** 1-to-1 ASCII-only lowercasing so UTF-16 code-unit offsets stay exact even when HTML contains expanding chars like `\u0130`. */
+function asciiLower(s: string): string {
+  return s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
 /** Linear-time (`O(N)`) removal of paired tag blocks (`<script>`, `<style>`, `<form>`, etc.), safe against unclosed tags. */
 function stripPairedTagBlocks(html: string, tagNames: readonly string[]): string {
-  const lower = html.toLowerCase();
-  const tagSet = new Set(tagNames.map((t) => t.toLowerCase()));
+  const lower = asciiLower(html);
+  const tagSet = new Set(tagNames.map((t) => asciiLower(t)));
   let out = '';
   let cursor = 0;
   const len = html.length;
@@ -163,8 +168,8 @@ function stripPairedTagBlocks(html: string, tagNames: readonly string[]): string
 
 /** Linear-time (`O(N)`) extractor of paired `<tag attrs>inner</tag>` blocks, safe against unclosed tags. */
 function extractPairedTagBlocks(html: string, tagName: string): { openAttrs: string; inner: string }[] {
-  const lower = html.toLowerCase();
-  const tag = tagName.toLowerCase();
+  const lower = asciiLower(html);
+  const tag = asciiLower(tagName);
   const closeToken = `</${tag}`;
   const blocks: { openAttrs: string; inner: string }[] = [];
   let cursor = 0;
@@ -270,9 +275,10 @@ async function fetchAllowlistedStep(
     body?: string;
     referer?: string;
     contentType?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<FetchStepResult | null> {
-  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  const signal = opts.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   let current = targetUrl;
   let method: 'GET' | 'POST' = opts.method ?? 'GET';
   let body = opts.body;
@@ -415,9 +421,30 @@ function isEditablePasswordCandidate(attrs: Map<string, string>): boolean {
   return PASSWORD_HINT_NAME_RE.test(hay);
 }
 
+/** Linear-time (`O(N)`) HTML comment stripper, safe against unclosed `<!--` tokens (avoids quadratic regex backtracking). */
+function stripHtmlComments(html: string): string {
+  let out = '';
+  let cursor = 0;
+  while (cursor < html.length) {
+    const open = html.indexOf('<!--', cursor);
+    if (open < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    out += html.slice(cursor, open);
+    const close = html.indexOf('-->', open + 4);
+    if (close < 0) break;
+    out += ' ';
+    cursor = close + 3;
+  }
+  return out;
+}
+
 /** Detects a password unlock `<form>` (or standalone editable password `<input>`) on a short-media page. */
 export function parsePasswordForm(html: string, pageUrl: string, hostFamily: ShortMediaHost): ParsedPasswordForm | null {
-  const forms = extractPairedTagBlocks(html, 'form');
+  // Strip comments and inert/script blocks first in O(N) so `<form><input type="password">` inside scripts/comments never triggers a false gate.
+  const cleaned = stripPairedTagBlocks(stripHtmlComments(html), ['script', 'style', 'noscript', 'template']);
+  const forms = extractPairedTagBlocks(cleaned, 'form');
   for (const fm of forms) {
     const formAttrs = parseTagAttrs(fm.openAttrs);
     const inputs = [...fm.inner.matchAll(/<input\b[^>]*>/gi)].map((m) => parseTagAttrs(m[0]));
@@ -471,7 +498,7 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
   }
 
   // Fallback for JS-driven lock pages with a bare editable password `<input>` strictly outside any `<form>`.
-  const withoutForms = stripPairedTagBlocks(html, ['form', 'script', 'style', 'noscript', 'template']);
+  const withoutForms = stripPairedTagBlocks(cleaned, ['form']);
   for (const m of withoutForms.matchAll(/<input\b[^>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     if (isEditablePasswordCandidate(attrs)) {
@@ -645,9 +672,13 @@ export async function resolveShortMediaLink(
   if (!parsed) return null;
 
   const jar = new Map<string, string>();
+  const sharedDeadline = AbortSignal.timeout(12_000);
   let initial: FetchStepResult | null;
   try {
-    initial = await fetchAllowlistedStep(parsed.canonicalUrl, parsed.host, fetcher, jar, { method: 'GET' });
+    initial = await fetchAllowlistedStep(parsed.canonicalUrl, parsed.host, fetcher, jar, {
+      method: 'GET',
+      signal: sharedDeadline,
+    });
   } catch {
     return {
       status: 'external_only',
@@ -785,6 +816,7 @@ export async function resolveShortMediaLink(
         step = await fetchAllowlistedStep(u.href, parsed.host, fetcher, attemptJar, {
           method: 'GET',
           referer: initial.url,
+          signal: sharedDeadline,
         });
       } else {
         const params = new URLSearchParams();
@@ -799,9 +831,19 @@ export async function resolveShortMediaLink(
           body: params.toString(),
           contentType: 'application/x-www-form-urlencoded',
           referer: initial.url,
+          signal: sharedDeadline,
         });
       }
     } catch {
+      if (sharedDeadline.aborted) {
+        return {
+          status: 'external_only',
+          url: parsed.canonicalUrl,
+          host: parsed.host,
+          reason: 'unreachable',
+          message: `Could not reach ${parsed.label} right now.`,
+        };
+      }
       continue;
     }
 

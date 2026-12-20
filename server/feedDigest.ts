@@ -63,10 +63,12 @@ import type { AppEnv, Bindings, Database } from './db';
 import {
   canonicalPublicFeedUrl,
   ensureFeedEmbeddings,
-  feedEmbeddingTextHash,
+  feedIngestSourceHash,
   loadEmbeddingsForCards,
   loadRecentPublicPttItems,
   pruneStaleFeedUrlEmbeddings,
+  sha256Hex,
+  trustedRssOriginHost,
 } from './feedEmbeddings';
 import { pushSubject, vapidKeys } from './reminders';
 import { answerOf, dbLang, languageName, TRANSLATE_MODEL, utcDay, type AiBinding } from './translate';
@@ -256,15 +258,17 @@ function hashSource(title: string, body: string): string {
   return hashString(`${title}\n${body.slice(0, 1200)}`);
 }
 
+const SHARED_AI_CACHE_VERSION = `v2:${TRANSLATE_MODEL}`;
+const MAX_HYDRATE_BATCH = 40;
+
 /**
- * Full prompt-input fingerprint used for cross-user `feed_url_ai` matching so all fields passed to
- * `runBatchEnrichModel` (platform, author/source, hasImages, title, body) must match verbatim.
+ * Cryptographic SHA-256 fingerprint for cross-user `feed_url_ai` matching: binds the exact server-ingested
+ * content hash (platform, author without custom `space_feeds.title`, hasImages, title, 1200-char body) to the
+ * active LLM model & cache schema version so upgrades auto-isolate and edits never hit or poison shared rows.
  */
-function sharedSourceHash(card: Pick<NoteCard | TodoCard, 'title' | 'feed'>, body: string): string {
-  const platform = card.feed?.platform ?? 'web';
-  const author = scrubPromptText(card.feed?.author || card.feed?.source || '', 80);
-  const hasImages = card.feed?.images?.length ? '1' : '0';
-  return hashString(`${platform}\n${author}\n${hasImages}\n${card.title}\n${body.slice(0, 1200)}`);
+async function sharedSourceHashFromIngest(ingestHash: string): Promise<string> {
+  if (!ingestHash) return '';
+  return sha256Hex(`${SHARED_AI_CACHE_VERSION}\n${ingestHash}`);
 }
 
 /**
@@ -426,7 +430,7 @@ function rowToTasteProfile(row: StoredTasteRow): FeedTasteProfile {
   };
 }
 
-async function loadTasteProfile(db: Database, userId: string): Promise<FeedTasteProfile> {
+export async function loadTasteProfile(db: Database, userId: string): Promise<FeedTasteProfile> {
   const row = await db
     .prepare(`SELECT * FROM feed_taste_profiles WHERE user_id = ?`)
     .bind(userId)
@@ -581,7 +585,7 @@ async function persistTasteProfileWithStatus(
   return { profile: await loadTasteProfile(db, userId), casMissed: true };
 }
 
-async function persistTasteProfile(
+export async function persistTasteProfile(
   db: Database,
   userId: string,
   profile: FeedTasteProfile,
@@ -663,6 +667,7 @@ async function loadUserFeedCards(
     `v.encryption IS NULL`,
     `v.cloud_translate = 1`,
     `substr(c.payload, 1, 1) = '{'`,
+    `json_valid(c.payload)`,
     `json_type(c.payload, '$.feed') = 'object'`,
     `coalesce(json_extract(c.payload, '$.archived'), 0) = 0`,
     `coalesce(json_extract(c.payload, '$.template'), 0) = 0`,
@@ -785,6 +790,7 @@ async function runBatchEnrichModel(
   items: { idx: number; card: NoteCard | TodoCard; body: string }[],
   lang: string,
   existingLabels: string[],
+  omitCustomSource = false,
 ): Promise<EnrichModelItem[] | null> {
   const targetLang = `${languageName(lang)} (${lang})`;
   const payload = {
@@ -792,7 +798,12 @@ async function runBatchEnrichModel(
     posts: items.map(({ idx, card, body }) => ({
       id: idx,
       platform: card.feed?.platform ?? 'web',
-      author: scrubPromptText(card.feed?.author || card.feed?.source || '', 80),
+      author: scrubPromptText(
+        omitCustomSource
+          ? card.feed?.author || (card.feed?.pttBoard ? `PTT ${card.feed.pttBoard}` : '')
+          : card.feed?.author || card.feed?.source || '',
+        80,
+      ),
       title: scrubPromptText(card.title, 180),
       text: scrubPromptText(body, 700),
       hasImages: !!(card.feed?.images?.length),
@@ -1320,25 +1331,23 @@ async function loadTrustedFeedMetadataByHash(
   return out;
 }
 
-/** Checks that a server-polled `kind = 'rss'` card's URL genuinely matches its subscription origin (prevents cross-domain RSS spoofing). */
-function isTrustedSharedFeedOrigin(card: Pick<NoteCard | TodoCard, 'feed'>, feedOriginUrl: string): boolean {
+/**
+ * Checks that a server-polled `kind = 'rss'` card's URL genuinely matches its public, non-token-gated,
+ * single-tenant subscription origin and returns the canonical origin host (or null if untrusted).
+ * Prevents cross-domain RSS spoofing, parent-domain spoofing, and multi-tenant host forgery.
+ */
+function trustedSharedFeedOriginHost(card: Pick<NoteCard | TodoCard, 'feed'>, feedOriginUrl: string): string | null {
   const itemUrl = card.feed?.url;
-  if (!itemUrl) return false;
+  if (!itemUrl) return null;
+  if (!canonicalPublicFeedUrl(feedOriginUrl)) return null;
   const platform = card.feed?.platform ?? 'web';
   // Dcard is never RSS-polled; reject any forged RSS feed claiming a Dcard URL.
-  if (platform === 'dcard' || parseDcardPostUrl(itemUrl) !== null) return false;
+  if (platform === 'dcard' || parseDcardPostUrl(itemUrl) !== null) return null;
   // PTT items (or any www.ptt.cc URL) may only write from genuine www.ptt.cc board RSS subscriptions.
   if (platform === 'ptt' || parsePttArticleUrl(itemUrl) !== null) {
-    return parsePttBoardUrl(feedOriginUrl) !== null && parsePttArticleUrl(itemUrl) !== null;
+    return parsePttBoardUrl(feedOriginUrl) !== null && parsePttArticleUrl(itemUrl) !== null ? 'www.ptt.cc' : null;
   }
-  try {
-    const feedHost = new URL(feedOriginUrl).hostname.toLowerCase();
-    const itemHost = new URL(itemUrl).hostname.toLowerCase();
-    if (!feedHost || !itemHost) return false;
-    return itemHost === feedHost || itemHost.endsWith(`.${feedHost}`) || feedHost.endsWith(`.${itemHost}`);
-  } catch {
-    return false;
-  }
+  return trustedRssOriginHost(feedOriginUrl, itemUrl);
 }
 
 type EnrichOutcome =
@@ -1411,9 +1420,11 @@ async function enrichFeedCardsForUser(
     card: NoteCard | TodoCard;
     body: string;
     hash: string;
+    ingestHash: string;
     sharedHash: string;
     urlHash: string | null;
     canWriteSharedUrlAi: boolean;
+    trustedOriginHost: string | null;
   }[] = [];
   const eligibleVaults = await loadSharedCacheEligibleVaults(
     db,
@@ -1433,13 +1444,17 @@ async function enrichFeedCardsForUser(
     }
     const canShare = eligibleVaults.has(card.vaultId);
     const canonical = canShare ? canonicalPublicFeedUrl(card.feed?.url) : null;
+    const ingestHash = canonical ? await feedIngestSourceHash(card, text) : '';
+    const sharedHash = ingestHash ? await sharedSourceHashFromIngest(ingestHash) : '';
     needEnrich.push({
       card,
       body: text,
       hash,
-      sharedHash: sharedSourceHash(card, text),
+      ingestHash,
+      sharedHash,
       urlHash: canonical?.urlHash ?? null,
       canWriteSharedUrlAi: false,
+      trustedOriginHost: null,
     });
   }
 
@@ -1474,10 +1489,15 @@ async function enrichFeedCardsForUser(
   const hydrated: FeedCardAi[] = [];
   const hydrateStmts = [];
   const needModel: typeof needEnrich = [];
+  let deferredHydrateCount = 0;
   for (const entry of needEnrich) {
     const cached = entry.urlHash ? sharedCacheByUrl.get(entry.urlHash) : undefined;
-    // Exact full-prompt `sharedHash` match prevents cross-user cache poisoning and guarantees summary matches actual card text & metadata.
-    if (cached && cached.source_hash === entry.sharedHash && cached.summary) {
+    // Exact full-prompt cryptographic `sharedHash` match prevents cross-user cache poisoning and guarantees summary matches actual card text & metadata.
+    if (cached && entry.sharedHash && cached.source_hash === entry.sharedHash && cached.summary) {
+      if (hydrateStmts.length >= MAX_HYDRATE_BATCH) {
+        deferredHydrateCount++;
+        continue;
+      }
       const labels = parseJsonStringArray(cached.labels, 4);
       const entities = parseJsonStringArray(cached.entities, 6);
       const kind: FeedContentKind = isFeedContentKind(cached.kind) ? cached.kind : 'news';
@@ -1540,7 +1560,7 @@ async function enrichFeedCardsForUser(
     await db.batch(hydrateStmts);
   }
 
-  // If every candidate was satisfied from the shared URL cache, return immediately with 0 quota consumed!
+  // If every candidate was satisfied from the shared URL cache (or hit hydration cap with no model work needed), return immediately with 0 quota consumed!
   if (!needModel.length) {
     const usage = await readFeedAiUsage(db, userId, day);
     const embMap = await ensureFeedEmbeddings(
@@ -1557,14 +1577,16 @@ async function enrichFeedCardsForUser(
       enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...hydrated] : hydrated,
       cacheHits: hydrated.length + alreadyFreshCount,
       freshCount: 0,
-      remainingUnenriched: 0,
+      remainingUnenriched: deferredHydrateCount,
       usage,
       ...(Object.keys(embeddings).length ? { embeddings } : {}),
     };
   }
 
-  // Verify which `needModel` cards are unedited server-polled `kind = 'rss'` public cards eligible to populate `feed_url_ai`.
-  const batch = needModel.slice(0, maxItems);
+  // Security invariant: NEVER mix cards from different vaults in a single LLM batch (prevents prompt-injection
+  // exfiltration from personal spaces into shared spaces' `feed_card_ai` rows and scopes taxonomy strictly per vault).
+  const batchVaultId = opts.vaultId ?? needModel[0].card.vaultId;
+  const batch = needModel.filter((b) => b.card.vaultId === batchVaultId).slice(0, maxItems);
   const batchUrlHashes = [...new Set(batch.map((b) => b.urlHash).filter((h): h is string => !!h))];
   if (batchUrlHashes.length > 0) {
     const [trustedOrigins, trustedMeta] = await Promise.all([
@@ -1576,53 +1598,43 @@ async function enrichFeedCardsForUser(
       loadTrustedFeedMetadataByHash(db, batchUrlHashes),
     ]);
     for (const entry of batch) {
-      if (!entry.urlHash) continue;
+      if (!entry.urlHash || !entry.ingestHash || !entry.sharedHash) continue;
       const feedOrigin = trustedOrigins.get(entry.card.id);
-      if (!feedOrigin || !isTrustedSharedFeedOrigin(entry.card, feedOrigin)) continue;
+      if (!feedOrigin) continue;
+      const originHost = trustedSharedFeedOriginHost(entry.card, feedOrigin);
+      if (!originHost) continue;
       const meta = trustedMeta.get(entry.urlHash);
       const platform = (entry.card.feed?.platform ?? 'web').slice(0, 24);
       if (!meta || meta.platform !== platform) continue;
       if (entry.card.title.trim().slice(0, 180) !== meta.title) continue;
-      const embTextHash = feedEmbeddingTextHash(entry.card);
-      if (meta.sourceHash && meta.sourceHash !== embTextHash) continue;
+      // Reject empty/legacy `meta.sourceHash` and any post-ingest edits across author, images, title, or body.
+      if (!meta.sourceHash || meta.sourceHash !== entry.ingestHash) continue;
       entry.canWriteSharedUrlAi = true;
+      entry.trustedOriginHost = originHost;
     }
   }
   // Only populate cross-user `feed_url_ai` when EVERY card in the LLM batch is a verified unedited server-polled RSS card
-  // (prevents sibling-card prompt injection from untrusted push cards) AND omit caller-specific `preferredTaxonomy`.
-  const batchSafeForSharedWrite = batch.length > 0 && batch.every((b) => b.canWriteSharedUrlAi);
+  // from the SAME single trusted origin host (prevents attacker-RSS sibling prompt injection into another site's shared cache)
+  // AND omit caller-specific `preferredTaxonomy` and custom `space_feeds.title`.
+  const batchOriginHosts = new Set(batch.map((b) => b.trustedOriginHost).filter((h): h is string => !!h));
+  const batchSafeForSharedWrite =
+    batch.length > 0 && batch.every((b) => b.canWriteSharedUrlAi) && batchOriginHosts.size === 1;
 
-  // Scope preferred taxonomy to the target vault when set (so personal/private-space labels never leak into shared spaces),
-  // and for global enrichment exclude encrypted, cloud_translate=0, hidden, and PIN-locked spaces.
+  // Always scope `preferredTaxonomy` strictly to `batchVaultId` so personal-space labels never leak into shared spaces.
   const existingLabelCounts = new Map<string, { display: string; count: number }>();
   if (!batchSafeForSharedWrite) {
-    const { results: taxRows } = opts.vaultId
-      ? await db
-          .prepare(
-            `SELECT fa.labels
-             FROM feed_card_ai fa
-             JOIN vault_access va ON va.vault_id = fa.vault_id AND va.user_id = ?
-             JOIN vaults v ON v.id = fa.vault_id
-             WHERE fa.vault_id = ? AND fa.lang = ? AND v.encryption IS NULL AND v.cloud_translate = 1
-             ORDER BY fa.updated_at DESC
-             LIMIT 80`,
-          )
-          .bind(userId, opts.vaultId, lang)
-          .all<{ labels: string }>()
-      : await db
-          .prepare(
-            `SELECT fa.labels
-             FROM feed_card_ai fa
-             JOIN vault_access va ON va.vault_id = fa.vault_id AND va.user_id = ?
-             JOIN vaults v ON v.id = fa.vault_id
-             LEFT JOIN vault_members vm ON vm.vault_id = fa.vault_id AND vm.user_id = ?
-             WHERE fa.lang = ? AND v.encryption IS NULL AND v.cloud_translate = 1
-               AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0
-             ORDER BY fa.updated_at DESC
-             LIMIT 80`,
-          )
-          .bind(userId, userId, lang)
-          .all<{ labels: string }>();
+    const { results: taxRows } = await db
+      .prepare(
+        `SELECT fa.labels
+         FROM feed_card_ai fa
+         JOIN vault_access va ON va.vault_id = fa.vault_id AND va.user_id = ?
+         JOIN vaults v ON v.id = fa.vault_id
+         WHERE fa.vault_id = ? AND fa.lang = ? AND v.encryption IS NULL AND v.cloud_translate = 1
+         ORDER BY fa.updated_at DESC
+         LIMIT 80`,
+      )
+      .bind(userId, batchVaultId, lang)
+      .all<{ labels: string }>();
     for (const r of taxRows) {
       for (const lbl of parseJsonStringArray(r.labels, 4)) {
         const k = feedLabelKey(lbl);
@@ -1644,7 +1656,7 @@ async function enrichFeedCardsForUser(
         enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...hydrated] : hydrated,
         cacheHits: hydrated.length + alreadyFreshCount,
         freshCount: 0,
-        remainingUnenriched: needModel.length,
+        remainingUnenriched: needModel.length + deferredHydrateCount,
         usage,
       };
     }
@@ -1668,6 +1680,7 @@ async function enrichFeedCardsForUser(
     batch.map((b, idx) => ({ idx, card: b.card, body: b.body })),
     lang,
     topExistingLabels,
+    batchSafeForSharedWrite,
   );
   if (!modelItems) {
     await refundFeedAiUnit(db, userId, day);
@@ -1678,7 +1691,7 @@ async function enrichFeedCardsForUser(
         enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...hydrated] : hydrated,
         cacheHits: hydrated.length + alreadyFreshCount,
         freshCount: 0,
-        remainingUnenriched: needModel.length,
+        remainingUnenriched: needModel.length + deferredHydrateCount,
         usage,
       };
     }
@@ -1743,8 +1756,8 @@ async function enrichFeedCardsForUser(
           opts.at,
         ),
     );
-    // Populate shared public-URL cache ONLY for clean server-polled `kind = 'rss'` batches; re-verify open-space flags in SQL
-    // to defeat TOCTOU races and use `ON CONFLICT DO NOTHING` to prevent cache-eviction DoS.
+    // Populate shared public-URL cache ONLY for clean server-polled `kind = 'rss'` single-origin batches; re-verify
+    // open-space flags in SQL to defeat TOCTOU races and only update on `source_hash` upgrade (idempotent otherwise).
     if (batchSafeForSharedWrite && canWriteSharedUrlAi && urlHash) {
       stmts.push(
         db
@@ -1767,7 +1780,17 @@ async function enrichFeedCardsForUser(
                AND vm.pin_hash IS NULL
                AND coalesce(vm.hidden, 0) = 0
              LIMIT 1
-             ON CONFLICT (url_hash, lang) DO NOTHING`,
+             ON CONFLICT (url_hash, lang) DO UPDATE SET
+               source_hash = excluded.source_hash,
+               labels = excluded.labels,
+               summary = excluded.summary,
+               cluster_key = excluded.cluster_key,
+               cluster_title = excluded.cluster_title,
+               kind = excluded.kind,
+               quality = excluded.quality,
+               entities = excluded.entities,
+               updated_at = excluded.updated_at
+             WHERE feed_url_ai.source_hash != excluded.source_hash`,
           )
           .bind(
             urlHash,
@@ -1797,7 +1820,7 @@ async function enrichFeedCardsForUser(
         enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...hydrated] : hydrated,
         cacheHits: hydrated.length + alreadyFreshCount,
         freshCount: 0,
-        remainingUnenriched: needModel.length,
+        remainingUnenriched: needModel.length + deferredHydrateCount,
         usage,
       };
     }
@@ -1822,7 +1845,7 @@ async function enrichFeedCardsForUser(
     enriched: opts.includeAlreadyFresh ? [...alreadyFresh, ...combined] : combined,
     cacheHits: hydrated.length + alreadyFreshCount,
     freshCount: saved.length,
-    remainingUnenriched: Math.max(0, needModel.length - saved.length),
+    remainingUnenriched: Math.max(0, needModel.length - saved.length) + deferredHydrateCount,
     usage: usagePayload(used, day),
     ...(Object.keys(embeddings).length ? { embeddings } : {}),
   };
@@ -2209,6 +2232,7 @@ export async function runScheduledFeedAi(
          LEFT JOIN feed_card_ai fa ON fa.card_id = cd.id AND fa.lang = CASE WHEN tp.lang != '' THEN tp.lang ELSE 'en' END
          WHERE cd.deleted = 0
            AND substr(cd.payload, 1, 1) = '{'
+           AND json_valid(cd.payload)
            AND json_type(cd.payload, '$.feed') = 'object'
            AND json_extract(cd.payload, '$.type') IN ('note', 'todo')
            AND coalesce(json_extract(cd.payload, '$.archived'), 0) = 0
@@ -2376,21 +2400,56 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
             .bind(userId, morningScopeKey, at - 86_400_000)
             .first<StoredBriefingRow>()
         : Promise.resolve(null),
-      c.env.DB.prepare(
-        `SELECT sf.vault_id, sf.url, sf.title
-         FROM space_feeds sf
-         JOIN vault_access va ON va.vault_id = sf.vault_id AND va.user_id = ?
-         WHERE sf.platform = 'ptt' AND sf.paused = 0`,
-      )
-        .bind(userId)
-        .all<{ vault_id: string; url: string | null; title: string }>(),
+      vaultId
+        ? c.env.DB.prepare(
+            `SELECT sf.vault_id, sf.url, sf.title
+             FROM space_feeds sf
+             JOIN vault_access va ON va.vault_id = sf.vault_id AND va.user_id = ?
+             JOIN vaults v ON v.id = sf.vault_id
+             WHERE sf.vault_id = ? AND sf.platform = 'ptt' AND sf.paused = 0
+               AND v.encryption IS NULL AND v.cloud_translate = 1`,
+          )
+            .bind(userId, vaultId)
+            .all<{ vault_id: string; url: string | null; title: string }>()
+        : c.env.DB.prepare(
+            `SELECT sf.vault_id, sf.url, sf.title
+             FROM space_feeds sf
+             JOIN vault_access va ON va.vault_id = sf.vault_id AND va.user_id = ?
+             JOIN vaults v ON v.id = sf.vault_id
+             LEFT JOIN vault_members vm ON vm.vault_id = sf.vault_id AND vm.user_id = ?
+             WHERE sf.platform = 'ptt' AND sf.paused = 0
+               AND v.encryption IS NULL AND v.cloud_translate = 1
+               AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+          )
+            .bind(userId, userId)
+            .all<{ vault_id: string; url: string | null; title: string }>(),
     ]);
 
-    // Validate that every card referenced by the cached morning briefing is still currently readable (guards against hidden/locked/deleted leaks).
+    // Validate that every card referenced by the cached morning briefing is still readable in an open, unlocked,
+    // visible space (targeted query avoids falsely dropping valid briefings on high-volume feeds > `limit`).
     let latestMorningBriefing: FeedBriefing | null = null;
     if (latestMorningRow) {
       const candidate = toFeedBriefing(latestMorningRow, '24h', true);
-      const allCitedReadable = candidate.highlights.every((h) => h.cardIds.every((id) => readableSet.has(id)));
+      const citedIds = [...new Set(candidate.highlights.flatMap((h) => h.cardIds))];
+      const missingFromPage = citedIds.filter((id) => !readableSet.has(id));
+      let allCitedReadable = true;
+      if (missingFromPage.length > 0) {
+        const { results: citedRows } = await c.env.DB.prepare(
+          `SELECT c.id
+           FROM cards c
+           JOIN vault_access va ON va.vault_id = c.vault_id AND va.user_id = ?
+           JOIN vaults v ON v.id = c.vault_id
+           LEFT JOIN vault_members vm ON vm.vault_id = v.id AND vm.user_id = ?
+           WHERE c.id IN (SELECT value FROM json_each(?))
+             AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND v.encryption IS NULL AND v.cloud_translate = 1
+             AND v.lock = 'none' AND v.hidden = 0 AND vm.pin_hash IS NULL AND coalesce(vm.hidden, 0) = 0`,
+        )
+          .bind(userId, userId, JSON.stringify(missingFromPage), at)
+          .all<{ id: string }>();
+        allCitedReadable = citedRows.length === missingFromPage.length;
+      }
       if (allCitedReadable) latestMorningBriefing = candidate;
     }
 
@@ -2796,7 +2855,14 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (user_id, card_id) DO UPDATE SET
-           signals = excluded.signals,
+           signals = COALESCE(
+             (SELECT json_group_array(value) FROM (
+               SELECT value FROM json_each(CASE WHEN json_valid(feed_feedback.signals) THEN feed_feedback.signals ELSE '[]' END)
+               UNION
+               SELECT value FROM json_each(excluded.signals)
+             )),
+             excluded.signals
+           ),
            updated_at = excluded.updated_at`,
       )
         .bind(userId, cardId, nextVote, JSON.stringify([...appliedSignals]), at)
@@ -2968,13 +3034,20 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const fbStmts = [];
     for (const [cardId, state] of fbByCard) {
       if (!state.dirty) continue;
-      // Never overwrite `vote` on conflict — implicit batch flushes only maintain `signals`.
+      // Never overwrite `vote` on conflict, and merge `signals` atomically in SQL so concurrent events never lose history.
       fbStmts.push(
         c.env.DB.prepare(
           `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT (user_id, card_id) DO UPDATE SET
-             signals = excluded.signals,
+             signals = COALESCE(
+               (SELECT json_group_array(value) FROM (
+                 SELECT value FROM json_each(CASE WHEN json_valid(feed_feedback.signals) THEN feed_feedback.signals ELSE '[]' END)
+                 UNION
+                 SELECT value FROM json_each(excluded.signals)
+               )),
+               excluded.signals
+             ),
              updated_at = excluded.updated_at`,
         ).bind(userId, cardId, state.vote, JSON.stringify([...state.signals]), at),
       );
@@ -3185,8 +3258,8 @@ export async function summarizePttCommentsWithAi(
   const formattedComments = sampled.map((c) => `${c.tag} ${scrubPromptText(c.userId, 32)}: ${scrubPromptText(c.content, 120)}`);
   const scrubbedBoard = scrubPromptText(opts.board, 48);
   const scrubbedTitle = scrubPromptText(opts.title, 180);
-  const contentHash = hashString(
-    `ptt\n${scrubbedBoard}\n${scrubbedTitle}\n${opts.pushCount}:${opts.booCount}:${opts.arrowCount}:${opts.comments.length}\n${formattedComments.join('\n')}`,
+  const contentHash = await sha256Hex(
+    `${SHARED_AI_CACHE_VERSION}\nptt\n${scrubbedBoard}\n${scrubbedTitle}\n${opts.pushCount}:${opts.booCount}:${opts.arrowCount}:${opts.comments.length}\n${formattedComments.join('\n')}`,
   );
   const parsedPtt = opts.articleUrl ? parsePttArticleUrl(opts.articleUrl) : null;
   const canonical = opts.allowSharedCache && parsedPtt ? canonicalPublicFeedUrl(parsedPtt.canonicalUrl) : null;
@@ -3415,18 +3488,22 @@ export async function summarizeDcardCommentsWithAi(
   const scrubbedForum = scrubPromptText(opts.forum, 48);
   const scrubbedTitle = scrubPromptText(opts.title, 180);
   const effectiveCommentCount = opts.commentCount || opts.comments.length;
-  const contentHash = hashString(
-    `dcard\n${scrubbedForum}\n${scrubbedTitle}\n${opts.likeCount}:${effectiveCommentCount}\n${formattedComments.join('\n')}`,
+  const contentHash = await sha256Hex(
+    `${SHARED_AI_CACHE_VERSION}\ndcard\n${scrubbedForum}\n${scrubbedTitle}\n${opts.likeCount}:${effectiveCommentCount}\n${formattedComments.join('\n')}`,
   );
-  // Defense-in-depth: strictly validate `dcard.tw` post URL so forged Dcard cards can never collide with PTT/other URLs.
+  // Defense-in-depth: strictly validate `dcard.tw` post URL and key by `(postId, contentHash)` so `/p/<id>` and
+  // `/f/<forum>/p/<id>` share cache hits while forged dummy-comment cards can NEVER evict another user's summary.
   const parsedDcard = opts.articleUrl ? parseDcardPostUrl(opts.articleUrl) : null;
-  const canonical = opts.allowSharedCache && parsedDcard ? canonicalPublicFeedUrl(parsedDcard.canonicalUrl) : null;
+  const dcardCacheKey =
+    opts.allowSharedCache && parsedDcard && canonicalPublicFeedUrl(parsedDcard.canonicalUrl)
+      ? await sha256Hex(`dcard-comments:${SHARED_AI_CACHE_VERSION}:${parsedDcard.postId}:${contentHash}`)
+      : null;
 
   // Dcard comments arrive via browser extension push, so require exact full-prompt `content_hash` + `platform = 'dcard'` match.
-  if (canonical && !opts.force) {
+  if (dcardCacheKey && !opts.force) {
     const cached = await db
       .prepare(`SELECT * FROM feed_comment_summaries WHERE url_hash = ? AND lang = ? AND platform = 'dcard'`)
-      .bind(canonical.urlHash, lang)
+      .bind(dcardCacheKey, lang)
       .first<StoredCommentSummaryRow>();
     if (
       cached &&
@@ -3513,7 +3590,7 @@ export async function summarizeDcardCommentsWithAi(
     : [];
   const contrarian = typeof parsed?.contrarian === 'string' ? scrubPromptText(parsed.contrarian, 400) : '';
 
-  if (canonical) {
+  if (dcardCacheKey) {
     const stmt = opts.cardId
       ? db
           .prepare(
@@ -3542,7 +3619,7 @@ export async function summarizeDcardCommentsWithAi(
              WHERE feed_comment_summaries.platform IN ('', 'dcard') AND feed_comment_summaries.trusted = 0`,
           )
           .bind(
-            canonical.urlHash,
+            dcardCacheKey,
             lang,
             contentHash,
             opts.comments.length,
@@ -3568,7 +3645,7 @@ export async function summarizeDcardCommentsWithAi(
                generated_at = excluded.generated_at
              WHERE feed_comment_summaries.platform IN ('', 'dcard') AND feed_comment_summaries.trusted = 0`,
           )
-          .bind(canonical.urlHash, lang, contentHash, opts.comments.length, summary, JSON.stringify(highlights), contrarian, opts.at);
+          .bind(dcardCacheKey, lang, contentHash, opts.comments.length, summary, JSON.stringify(highlights), contrarian, opts.at);
     await stmt.run().catch(() => undefined);
   }
 

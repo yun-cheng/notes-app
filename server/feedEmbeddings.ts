@@ -37,7 +37,84 @@ const STRIP_QUERY_PARAMS = new Set([
 /** Rejects token-gated / private signed URLs so secret query params never enter the global cache. */
 const SECRET_QUERY_PARAM_RE = /(?:^|_)(?:token|key|auth|sig|signature|secret|password|passwd|session|cookie|jwt|bearer)$/i;
 
-/** Deterministic 64-bit FNV-1a hex fingerprint for canonical URLs & source text. */
+const SHARED_CACHE_SCHEMA_VERSION = 'v2';
+
+/** Multi-tenant / user-generated hosting domains where an attacker's feed could forge URLs belonging to other authors. */
+const MULTI_TENANT_FEED_HOSTS = new Set([
+  'github.com',
+  'github.io',
+  'gitlab.com',
+  'medium.com',
+  'reddit.com',
+  'youtube.com',
+  'youtu.be',
+  'vocus.cc',
+  'substack.com',
+  'pages.dev',
+  'workers.dev',
+  'vercel.app',
+  'netlify.app',
+  'blogspot.com',
+  'wordpress.com',
+  'tumblr.com',
+  'notion.site',
+  'mirror.xyz',
+  'matters.town',
+  'hackmd.io',
+  'dev.to',
+  'pixnet.net',
+  'bsky.app',
+  'mastodon.social',
+  'facebook.com',
+  'fb.com',
+  'instagram.com',
+  'threads.net',
+  'x.com',
+  'twitter.com',
+]);
+
+export function isMultiTenantHost(host: string): boolean {
+  const normalized = host.toLowerCase().replace(/^www\./, '');
+  if (MULTI_TENANT_FEED_HOSTS.has(normalized)) return true;
+  for (const base of MULTI_TENANT_FEED_HOSTS) {
+    if (normalized.endsWith(`.${base}`)) return true;
+  }
+  return false;
+}
+
+/**
+ * Verifies a non-PTT RSS item host belongs to the same single-tenant feed origin (stripping a leading `www.`
+ * so `www.example.com/rss` and `example.com/post` stay symmetric, while blocking subdomain->parent spoofing
+ * and multi-tenant hosts). Returns the canonical base feed host or null.
+ */
+export function trustedRssOriginHost(feedOriginUrl: string, itemUrl: string): string | null {
+  try {
+    const feedHost = new URL(feedOriginUrl).hostname.toLowerCase();
+    const itemHost = new URL(itemUrl).hostname.toLowerCase();
+    if (!feedHost || !itemHost) return null;
+    if (isMultiTenantHost(feedHost) || isMultiTenantHost(itemHost)) return null;
+    const baseFeed = feedHost.replace(/^www\./, '');
+    const baseItem = itemHost.replace(/^www\./, '');
+    if (!baseFeed || !baseItem) return null;
+    if (baseItem === baseFeed || baseItem.endsWith(`.${baseFeed}`)) {
+      return baseFeed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Cryptographic SHA-256 hex digest for cross-user shared cache keys & anti-poisoning content hashes. */
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  const view = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < view.length; i++) hex += view[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+/** Deterministic 64-bit FNV-1a hex fingerprint for canonical URL lookups. */
 function hash64(input: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -147,7 +224,7 @@ export async function upsertPublicFeedMetadata(
            push_score = COALESCE(excluded.push_score, feed_url_embeddings.push_score),
            comment_count = COALESCE(excluded.comment_count, feed_url_embeddings.comment_count),
            published_at = MAX(feed_url_embeddings.published_at, excluded.published_at),
-           source_hash = CASE WHEN length(feed_url_embeddings.source_hash) = 0 THEN excluded.source_hash ELSE feed_url_embeddings.source_hash END,
+           source_hash = CASE WHEN length(feed_url_embeddings.source_hash) != 64 THEN excluded.source_hash ELSE feed_url_embeddings.source_hash END,
            updated_at = excluded.updated_at
          WHERE feed_url_embeddings.platform = 'ptt'`
       : `INSERT INTO feed_url_embeddings
@@ -269,24 +346,37 @@ async function loadTrustedMetadataByHash(
 
 function embeddingTextForCard(card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>): string {
   const body = plainText(card.content).replace(/\s+/g, ' ').trim().slice(0, 650);
+  // Omit user-editable `card.feed.source` (custom `space_feeds.title`) so private feed names never leak into shared embeddings.
   const board = card.feed?.pttBoard
     ? `PTT ${card.feed.pttBoard}`
     : card.feed?.platform === 'dcard'
       ? `Dcard ${dcardForumDisplayName(card.feed.dcardForum, card.feed.dcardForumName) || ''}`.trim()
-      : (card.feed?.source ?? '');
+      : '';
   return [board, card.title.trim(), body].filter(Boolean).join('\n').slice(0, 900);
 }
 
-/** Deterministic 64-bit hash of the server-ingested embedding text for a public feed card. */
-export function feedEmbeddingTextHash(card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>): string {
-  const text = embeddingTextForCard(card);
-  return text ? hash64(text) : '';
+/**
+ * Cryptographic SHA-256 fingerprint of all server-ingested fields used by shared embeddings & `feed_url_ai`.
+ * Deliberately excludes user-editable `card.feed.source` (`space_feeds.title`) so custom feed names never leak
+ * or split cross-user caches, and covers platform, author, image presence, title, and 1,200 chars of body text.
+ */
+export async function feedIngestSourceHash(
+  card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>,
+  precomputedBody?: string,
+): Promise<string> {
+  const platform = (card.feed?.platform ?? 'web').slice(0, 24);
+  const author = (card.feed?.author || (card.feed?.pttBoard ? `PTT ${card.feed.pttBoard}` : '')).replace(/\s+/g, ' ').trim().slice(0, 80);
+  const hasImages = card.feed?.images?.length ? '1' : '0';
+  const title = card.title.trim().slice(0, 180);
+  const body = (precomputedBody ?? plainText(card.content)).replace(/\s+/g, ' ').trim().slice(0, 1200);
+  if (!title && !body) return '';
+  return sha256Hex(`${SHARED_CACHE_SCHEMA_VERSION}\n${platform}\n${author}\n${hasImages}\n${title}\n${body}`);
 }
 
 /**
  * Ensures up to `maxNew` uncached public server-polled RSS/PTT cards have compact Int8 BGE-M3 embeddings in the shared cache.
- * Strictly attaches embeddings ONLY to pre-existing server-ingested rows in `feed_url_embeddings` whose title still
- * matches the card (never inserting forged/user-edited rows or trusting non-`www.ptt.cc` PTT origins).
+ * Strictly attaches embeddings ONLY to pre-existing server-ingested rows in `feed_url_embeddings` whose title and
+ * full SHA-256 `source_hash` match the card (never inserting forged/user-edited rows or trusting token-gated/non-`www.ptt.cc` origins).
  */
 export async function ensureFeedEmbeddings(
   db: Database,
@@ -311,19 +401,23 @@ export async function ensureFeedEmbeddings(
   const seenHashes = new Set<string>();
   for (const card of candidateCards) {
     const feedOrigin = eligibleOrigins.get(card.id);
-    if (!feedOrigin) continue;
+    if (!feedOrigin || !canonicalPublicFeedUrl(feedOrigin)) continue;
     const canon = canonicalPublicFeedUrl(card.feed?.url);
     if (!canon || seenHashes.has(canon.urlHash)) continue;
     const platform = (card.feed?.platform ?? 'web').slice(0, 24);
     if (!isTrustedPublicRecord(platform, canon.url)) continue;
     // PTT items may only be embedded from genuine www.ptt.cc board subscriptions, never attacker-controlled RSS feeds.
-    if (platform === 'ptt' && !parsePttBoardUrl(feedOrigin)) continue;
+    if (platform === 'ptt') {
+      if (!parsePttBoardUrl(feedOrigin)) continue;
+    } else if (!trustedRssOriginHost(feedOrigin, canon.url)) {
+      continue;
+    }
     seenHashes.add(canon.urlHash);
     preCandidates.push({ card, url: canon.url, urlHash: canon.urlHash, platform });
   }
   if (!preCandidates.length) return cached;
 
-  // Verify each target already exists as a trusted server-ingested metadata row and its title was not altered by a user edit.
+  // Verify each target already exists as a trusted server-ingested metadata row and its title/body were not altered by a user edit.
   const trustedMeta = await loadTrustedMetadataByHash(
     db,
     preCandidates.map((p) => p.urlHash),
@@ -335,7 +429,7 @@ export async function ensureFeedEmbeddings(
     url: string;
     urlHash: string;
     text: string;
-    textHash: string;
+    sourceHash: string;
   }[] = [];
   for (const cand of preCandidates) {
     const meta = trustedMeta.get(cand.urlHash);
@@ -343,10 +437,10 @@ export async function ensureFeedEmbeddings(
     if (cand.card.title.trim().slice(0, 180) !== meta.title) continue;
     const text = embeddingTextForCard(cand.card);
     if (!text) continue;
-    const textHash = hash64(text);
-    // Reject cards whose body was edited after server ingest so user notes never poison the shared embedding cache.
-    if (meta.sourceHash && meta.sourceHash !== textHash) continue;
-    toEmbed.push({ card: cand.card, url: cand.url, urlHash: cand.urlHash, text, textHash });
+    const ingestHash = await feedIngestSourceHash(cand.card);
+    // Reject empty/legacy `source_hash` and any post-ingest edits so user notes can never poison the shared embedding cache.
+    if (!meta.sourceHash || !ingestHash || meta.sourceHash !== ingestHash) continue;
+    toEmbed.push({ card: cand.card, url: cand.url, urlHash: cand.urlHash, text, sourceHash: ingestHash });
     if (toEmbed.length >= maxNew) break;
   }
   if (!toEmbed.length) return cached;
@@ -375,10 +469,10 @@ export async function ensureFeedEmbeddings(
       db
         .prepare(
           `UPDATE feed_url_embeddings
-           SET source_hash = ?, embedding = ?, updated_at = ?
-           WHERE url_hash = ? AND length(embedding) = 0`,
+           SET embedding = ?, updated_at = ?
+           WHERE url_hash = ? AND length(embedding) = 0 AND source_hash = ?`,
         )
-        .bind(item.textHash, b64, now, item.urlHash),
+        .bind(b64, now, item.urlHash, item.sourceHash),
     );
   }
   if (stmts.length) {

@@ -74,7 +74,7 @@ import {
 import { CAN_WRITE_ACCESS } from './access';
 import { hashToken, randomToken } from './auth';
 import type { AppEnv, Bindings, Database } from './db';
-import { feedEmbeddingTextHash, upsertPublicFeedMetadata } from './feedEmbeddings';
+import { canonicalPublicFeedUrl, feedIngestSourceHash, trustedRssOriginHost, upsertPublicFeedMetadata } from './feedEmbeddings';
 import {
   autoDigestVaultCards,
   getFeedAiUsageForAt,
@@ -599,70 +599,62 @@ async function ingestFeedItems(
     }
     const acceptedClaimed = claimed.filter((c) => !rejectedIds.has(c.record.id));
     const accepted = acceptedClaimed.map((c) => c.record.id);
-    // Index strictly public RSS/PTT URL metadata for shared embedding dedup & cross-board discovery (only for open, unlocked, visible Spaces with cloud AI enabled).
-    if (feed.kind === 'rss' && feed.url && acceptedClaimed.length > 0) {
+    // Index strictly public RSS/PTT URL metadata for shared embedding dedup & cross-board discovery
+    // (only for open, unlocked, visible Spaces with cloud AI enabled AND strictly public non-token-gated feed subscription URLs).
+    if (feed.kind === 'rss' && feed.url && canonicalPublicFeedUrl(feed.url) !== null && acceptedClaimed.length > 0) {
       const isTrustedPttBoardFeed = parsePttBoardUrl(feed.url) !== null;
-      let feedHost = '';
-      try {
-        feedHost = new URL(feed.url).hostname.toLowerCase();
-      } catch {
-        feedHost = '';
-      }
       const vaultRow = await db
         .prepare(`SELECT encryption, cloud_translate, lock, hidden FROM vaults WHERE id = ?`)
         .bind(feed.vault_id)
         .first<{ encryption: string | null; cloud_translate: number; lock: string; hidden: number }>()
         .catch(() => null);
       if (vaultRow && !vaultRow.encryption && vaultRow.cloud_translate === 1 && vaultRow.lock === 'none' && vaultRow.hidden === 0) {
-        const publicMeta = acceptedClaimed
-          .map((c) => {
-            try {
-              const p = JSON.parse(c.record.payload) as {
-                title?: string;
-                content?: NoteCard['content'];
-                createdAt?: number;
-                feed?: CardFeedSource;
-              };
-              if (!p.feed?.url || !p.title) return null;
-              // Never allow a non-`www.ptt.cc` RSS feed to inject PTT records into global `feed_url_embeddings`.
-              if (p.feed.platform === 'ptt' && !isTrustedPttBoardFeed) return null;
-              // For non-PTT RSS feeds, require item URL host to match (or be a subdomain of) the feed origin host.
-              if (p.feed.platform !== 'ptt' && feedHost) {
-                try {
-                  const itemHost = new URL(p.feed.url).hostname.toLowerCase();
-                  if (itemHost !== feedHost && !itemHost.endsWith(`.${feedHost}`) && !feedHost.endsWith(`.${itemHost}`)) {
-                    return null;
-                  }
-                } catch {
+        const publicMeta = (
+          await Promise.all(
+            acceptedClaimed.map(async (c) => {
+              try {
+                const p = JSON.parse(c.record.payload) as {
+                  title?: string;
+                  content?: NoteCard['content'];
+                  createdAt?: number;
+                  feed?: CardFeedSource;
+                };
+                if (!p.feed?.url || !p.title) return null;
+                // Never allow a non-`www.ptt.cc` RSS feed to inject PTT records into global `feed_url_embeddings`.
+                if (p.feed.platform === 'ptt') {
+                  if (!isTrustedPttBoardFeed) return null;
+                } else if (!trustedRssOriginHost(feed.url!, p.feed.url)) {
+                  // Blocks cross-domain spoofing, subdomain->parent spoofing, and multi-tenant hosts (e.g. medium.com, github.com).
                   return null;
                 }
-              }
-              return {
-                url: p.feed.url,
-                platform: p.feed.platform,
-                sourceKey: feedSourceKey(p.feed),
-                title: p.title,
-                author: p.feed.author ?? '',
-                pushLabel: p.feed.pttPushLabel ?? '',
-                pushScore: typeof p.feed.pttPushScore === 'number' ? p.feed.pttPushScore : null,
-                commentCount:
-                  typeof p.feed.pttCommentCount === 'number'
-                    ? p.feed.pttCommentCount
-                    : typeof p.feed.dcardCommentCount === 'number'
-                      ? p.feed.dcardCommentCount
-                      : null,
-                publishedAt: typeof p.createdAt === 'number' ? p.createdAt : now,
-                sourceHash: feedEmbeddingTextHash({
+                const sourceHash = await feedIngestSourceHash({
                   title: p.title,
                   content: p.content ?? { type: 'doc', content: [] },
                   feed: p.feed,
-                }),
-              };
-            } catch {
-              return null;
-            }
-          })
-          .filter((x): x is NonNullable<typeof x> => x !== null);
+                });
+                return {
+                  url: p.feed.url,
+                  platform: p.feed.platform,
+                  sourceKey: feedSourceKey(p.feed),
+                  title: p.title,
+                  author: p.feed.author ?? '',
+                  pushLabel: p.feed.pttPushLabel ?? '',
+                  pushScore: typeof p.feed.pttPushScore === 'number' ? p.feed.pttPushScore : null,
+                  commentCount:
+                    typeof p.feed.pttCommentCount === 'number'
+                      ? p.feed.pttCommentCount
+                      : typeof p.feed.dcardCommentCount === 'number'
+                        ? p.feed.dcardCommentCount
+                        : null,
+                  publishedAt: typeof p.createdAt === 'number' ? p.createdAt : now,
+                  sourceHash,
+                };
+              } catch {
+                return null;
+              }
+            }),
+          )
+        ).filter((x): x is NonNullable<typeof x> => x !== null);
         if (publicMeta.length) {
           await upsertPublicFeedMetadata(db, publicMeta, now).catch(() => undefined);
         }
@@ -751,7 +743,9 @@ async function upsertPttCommentsSnapshots(
         `INSERT INTO ptt_comments_snapshots
          (vault_id, external_id, board, article_id, url, author, title, published_at,
           push_count, boo_count, arrow_count, net_score, push_label, total_count, comments_json, source, fetched_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         SELECT v.id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+         FROM vaults v
+         WHERE v.id = ? AND v.encryption IS NULL
          ON CONFLICT(vault_id, external_id) DO UPDATE SET
            board = excluded.board,
            article_id = excluded.article_id,
@@ -771,7 +765,6 @@ async function upsertPttCommentsSnapshots(
          WHERE excluded.fetched_at >= ptt_comments_snapshots.fetched_at`,
       )
       .bind(
-        vaultId,
         s.externalId,
         s.board,
         s.articleId,
@@ -788,6 +781,7 @@ async function upsertPttCommentsSnapshots(
         serializeCappedComments(s.comments),
         s.source,
         now,
+        vaultId,
       ),
   );
   await db.batch(stmts);
@@ -1762,10 +1756,18 @@ export async function syncSpaceFeed(
       const nextTitle = opts.autoTitle && (candParsed.title || candidate.title)
         ? (candParsed.title || candidate.title || feed.title).slice(0, MAX_TITLE_CHARS)
         : feed.title;
-      await db
-        .prepare(`UPDATE space_feeds SET url = ?, platform = ?, title = ?, updated_at = ? WHERE id = ?`)
-        .bind(resolvedUrl, nextPlatform, nextTitle, now, feed.id)
-        .run();
+      try {
+        await db
+          .prepare(`UPDATE space_feeds SET url = ?, platform = ?, title = ?, updated_at = ? WHERE id = ?`)
+          .bind(resolvedUrl, nextPlatform, nextTitle, now, feed.id)
+          .run();
+      } catch (err) {
+        if (/UNIQUE constraint failed/i.test(err instanceof Error ? err.message : String(err))) {
+          dupCandidateUrl = dupCandidateUrl ?? resolvedUrl;
+          continue;
+        }
+        throw err;
+      }
       activeFeed = { ...feed, url: resolvedUrl, platform: nextPlatform, title: nextTitle };
       activeFetched = candFetched;
       parsed = candParsed;
@@ -2903,17 +2905,20 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const fetched = await fetchLivePttComments(c.env.DB, auth, at, refresh);
     if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
 
+    // Only mark `trustedWebSource` when BOTH the comments and article title came directly from `www.ptt.cc`,
+    // never from user-editable `auth.cardTitle` (prevents poisoning `graceHit` on headerless PTT articles).
+    const verifiedWebTitle = fetched.data.title.trim();
     const summary = await summarizePttCommentsWithAi(c.env.DB, c.env.AI, userId, {
       cardId: auth.cardId,
       board: fetched.data.board,
-      title: fetched.data.title || auth.cardTitle,
+      title: verifiedWebTitle || auth.cardTitle,
       pushCount: fetched.data.pushCount,
       booCount: fetched.data.booCount,
       arrowCount: fetched.data.arrowCount,
       comments: fetched.data.comments,
       articleUrl: auth.articleUrl,
       allowSharedCache: auth.allowSharedCache,
-      trustedWebSource: fetched.data.source === 'web',
+      trustedWebSource: fetched.data.source === 'web' && verifiedWebTitle.length > 0,
       force,
       lang,
       at,
@@ -3402,27 +3407,41 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const keepPinned = body?.keepPinned !== false;
     const at = now();
 
-    // Filter feed cards strictly in SQL so manual notes and full payloads are never loaded into Worker memory.
-    const { results: feedRows } = await c.env.DB.prepare(
-      `SELECT id, seq, coalesce(json_extract(payload, '$.pinnedAt'), 0) AS pinned_at
-       FROM cards
-       WHERE vault_id = ? AND deleted = 0
-         AND substr(payload, 1, 1) = '{'
-         AND json_valid(payload)
-         AND json_type(payload, '$.feed') = 'object'`,
-    )
-      .bind(vaultId)
-      .all<{ id: string; seq: number; pinned_at: number }>();
+    // Bound each clear call so large spaces (1,500+ feed cards) stay well inside Cloudflare Workers subrequest/CPU limits.
+    // Push the `keepPinned` filter into SQL so pinned cards never starve clearable rows or cause an infinite `hasMore` loop.
+    const CLEAR_LIMIT = 400;
+    const pinnedGuardSql = keepPinned ? `AND coalesce(json_extract(payload, '$.pinnedAt'), 0) <= 0` : '';
+    const [{ results: feedRows }, pinnedRow] = await Promise.all([
+      c.env.DB.prepare(
+        `SELECT id, seq
+         FROM cards
+         WHERE vault_id = ? AND deleted = 0
+           AND substr(payload, 1, 1) = '{'
+           AND json_valid(payload)
+           AND json_type(payload, '$.feed') = 'object'
+           ${pinnedGuardSql}
+         LIMIT ?`,
+      )
+        .bind(vaultId, CLEAR_LIMIT + 1)
+        .all<{ id: string; seq: number }>(),
+      keepPinned
+        ? c.env.DB.prepare(
+            `SELECT COUNT(*) AS n
+             FROM cards
+             WHERE vault_id = ? AND deleted = 0
+               AND substr(payload, 1, 1) = '{'
+               AND json_valid(payload)
+               AND json_type(payload, '$.feed') = 'object'
+               AND coalesce(json_extract(payload, '$.pinnedAt'), 0) > 0`,
+          )
+            .bind(vaultId)
+            .first<{ n: number }>()
+        : Promise.resolve({ n: 0 }),
+    ]);
 
-    const toClear: { id: string; seq: number }[] = [];
-    let keptPinned = 0;
-    for (const row of feedRows) {
-      if (keepPinned && Number(row.pinned_at) > 0) {
-        keptPinned++;
-        continue;
-      }
-      toClear.push({ id: row.id, seq: row.seq });
-    }
+    const hasMore = feedRows.length > CLEAR_LIMIT;
+    const toClear = hasMore ? feedRows.slice(0, CLEAR_LIMIT) : feedRows;
+    const keptPinned = keepPinned ? Number(pinnedRow?.n ?? 0) : 0;
 
     // Soft-delete feed cards in batches guarded by `AND seq = ? RETURNING id` so a card pinned or edited
     // concurrently between SELECT and UPDATE is never silently deleted, and track only actually cleared IDs.
@@ -3477,12 +3496,32 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
          WHERE vault_id = ?`,
       ).bind(at, vaultId),
     ];
+    if (!hasMore && (!keepPinned || keptPinned === 0)) {
+      cleanupStmts.push(
+        c.env.DB.prepare(`DELETE FROM ptt_comments_snapshots WHERE vault_id = ?`).bind(vaultId),
+      );
+    } else if (clearedIds.length > 0) {
+      cleanupStmts.push(
+        c.env.DB.prepare(
+          `DELETE FROM ptt_comments_snapshots
+           WHERE vault_id = ?
+             AND NOT EXISTS (
+               SELECT 1 FROM space_feed_items sfi
+               WHERE sfi.vault_id = ptt_comments_snapshots.vault_id
+                 AND sfi.external_id = ptt_comments_snapshots.external_id
+             )`,
+        ).bind(vaultId),
+      );
+    }
     if (clearedIds.length > 0) {
       cleanupStmts.push(
         c.env.DB.prepare(
           `DELETE FROM feed_briefings
-           WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ?)`,
-        ).bind(vaultId),
+           WHERE user_id IN (
+             SELECT user_id FROM vault_members WHERE vault_id = ?
+             UNION SELECT owner_id FROM vaults WHERE id = ?
+           )`,
+        ).bind(vaultId, vaultId),
       );
     }
     await c.env.DB.batch(cleanupStmts);
@@ -3494,6 +3533,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     return c.json<ClearSpaceFeedsResponse>({
       cleared: clearedIds.length,
       keptPinned,
+      ...(hasMore ? { hasMore: true } : {}),
     });
   });
 

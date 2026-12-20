@@ -1,0 +1,342 @@
+import { describe, expect, it } from 'vitest';
+import {
+  allowlistedShortMediaReferer,
+  extractShortMediaFromHtml,
+  extractUploadDateMmdd,
+  parsePasswordForm,
+  resolveShortMediaLink,
+} from './shortMedia';
+import type { WebFetch } from './unfurl';
+
+function htmlRes(html: string, init: { status?: number; headers?: Record<string, string> } = {}): Response {
+  return new Response(html, {
+    status: init.status ?? 200,
+    headers: { 'content-type': 'text/html; charset=utf-8', ...(init.headers ?? {}) },
+  });
+}
+
+describe('shortMedia resolver (synthetic mocked fetch)', () => {
+  it('extracts upload date hints and password form fields cleanly', () => {
+    const html = `
+      <html><body>
+        <p>上傳時間：2026-12-21 15:30</p>
+        <form action="/unlock" method="POST">
+          <input type="hidden" name="csrf" value="tok_123" />
+          <input type="password" name="passwd" placeholder="請輸入密碼" />
+          <button type="submit">送出</button>
+        </form>
+      </body></html>
+    `;
+    expect(extractUploadDateMmdd(html)).toBe('1221');
+    expect(parsePasswordForm(html, 'https://lurl.cc/Demo01', 'lurl.cc')).toEqual({
+      actionUrl: 'https://lurl.cc/unlock',
+      method: 'POST',
+      passwordFieldName: 'passwd',
+      hiddenFields: { csrf: 'tok_123' },
+      hasExplicitForm: true,
+    });
+  });
+
+  it('extracts unlocked images while filtering logos, icons, SVG, and tiny tracking pixels', () => {
+    const html = `
+      <html>
+        <head><title>Cat Photo - LURL</title></head>
+        <body>
+          <img class="site-logo" src="https://lurl.cc/static/logo.png" />
+          <img src="https://lurl.cc/icons/share.svg" />
+          <img src="https://lurl.cc/pixel.gif" width="1" height="1" />
+          <img id="main-photo" data-src="https://img.lurl.cc/uploads/demo-cat.jpg" width="800" height="600" />
+        </body>
+      </html>
+    `;
+    expect(extractShortMediaFromHtml(html, 'https://lurl.cc/Demo01')).toEqual({
+      images: ['https://img.lurl.cc/uploads/demo-cat.jpg'],
+      hasVideo: false,
+      title: 'Cat Photo',
+    });
+  });
+
+  it('unlocks a password-protected lurl.cc page automatically using the visible upload date MMDD + session cookie', async () => {
+    const calls: { url: string; method: string; cookie: string | null; body: string }[] = [];
+    const mockFetch: WebFetch = async (url, init) => {
+      const headers = new Headers(init.headers);
+      const body = typeof init.body === 'string' ? init.body : '';
+      calls.push({ url, method: init.method ?? 'GET', cookie: headers.get('cookie'), body });
+
+      if (url === 'https://lurl.cc/Demo01' && (init.method ?? 'GET') === 'GET') {
+        return htmlRes(
+          `<html>
+            <head><meta property="og:image" content="https://lurl.cc/default-share.png" /></head>
+            <body>
+              <div>上傳日期：2026/12/21</div>
+              <form action="/Demo01" method="POST">
+                <input type="hidden" name="back_page" value="Demo01" />
+                <input type="password" name="password" />
+              </form>
+            </body>
+          </html>`,
+          { headers: { 'set-cookie': 'PHPSESSID=sess_abc; Path=/; HttpOnly' } },
+        );
+      }
+      if (url === 'https://lurl.cc/Demo01' && init.method === 'POST') {
+        const params = new URLSearchParams(body);
+        if (params.get('password') === '1221' && params.get('back_page') === 'Demo01' && headers.get('cookie')?.includes('PHPSESSID=sess_abc')) {
+          return htmlRes(
+            `<html><head><title>Sunset - LURL</title></head><body><img src="https://img.lurl.cc/p/sunset.webp" /></body></html>`,
+          );
+        }
+        return htmlRes(`<html><body><p>密碼錯誤</p><form method="POST"><input type="password" name="password" /></form></body></html>`);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const res = await resolveShortMediaLink('https://lurl.cc/Demo01', mockFetch, {
+      candidatePasswords: ['1220'],
+      now: Date.UTC(2026, 11, 20, 18, 0, 0),
+    });
+
+    expect(res).toEqual({
+      status: 'ok',
+      url: 'https://lurl.cc/Demo01',
+      host: 'lurl.cc',
+      images: ['https://img.lurl.cc/p/sunset.webp'],
+      unlockedWith: '1221',
+      title: 'Sunset',
+    });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].cookie).toContain('PHPSESSID=sess_abc');
+  });
+
+  it('unlocks a password-protected myppt.cc page using the client today-date hint (1221) and supports explicit manual password', async () => {
+    const mockFetch: WebFetch = async (_url, init) => {
+      const body = typeof init.body === 'string' ? init.body : '';
+      if ((init.method ?? 'GET') === 'GET') {
+        return htmlRes(
+          `<html><body><form action="/Demo02" method="POST"><input type="password" name="pasahaics" /></form></body></html>`,
+        );
+      }
+      const pwd = new URLSearchParams(body).get('pasahaics');
+      if (pwd === '1221') {
+        return htmlRes(`<html><body><img src="https://i.myppt.cc/photo-1221.jpg" /></body></html>`);
+      }
+      if (pwd === 'custom99') {
+        return htmlRes(`<html><body><img src="https://i.myppt.cc/photo-custom.jpg" /></body></html>`);
+      }
+      return htmlRes(`<html><body><p>密碼錯誤</p><form method="POST"><input type="password" name="pasahaics" /></form></body></html>`);
+    };
+
+    // 1. Auto-tries 1221 from candidatePasswords
+    const autoUnlocked = await resolveShortMediaLink('https://myppt.cc/Demo02', mockFetch, {
+      candidatePasswords: ['1221'],
+    });
+    expect(autoUnlocked).toMatchObject({
+      status: 'ok',
+      host: 'myppt.cc',
+      images: ['https://i.myppt.cc/photo-1221.jpg'],
+      unlockedWith: '1221',
+    });
+
+    // 2. When date hints fail, returns password_required with triedPasswords
+    const locked = await resolveShortMediaLink('https://myppt.cc/Demo02', mockFetch, {
+      candidatePasswords: ['1219', '1220'],
+      now: Date.UTC(2026, 11, 20, 4, 0, 0),
+    });
+    expect(locked).toMatchObject({
+      status: 'password_required',
+      triedPasswords: ['1219', '1220'],
+      wrongPassword: true,
+    });
+
+    // 3. Explicit manual password tries ONLY that password and succeeds
+    const manualUnlocked = await resolveShortMediaLink('https://myppt.cc/Demo02', mockFetch, {
+      password: 'custom99',
+      candidatePasswords: ['1219', '1220'],
+    });
+    expect(manualUnlocked).toMatchObject({
+      status: 'ok',
+      images: ['https://i.myppt.cc/photo-custom.jpg'],
+      unlockedWith: 'custom99',
+    });
+  });
+
+  it('aborts immediately on Cloudflare/CAPTCHA challenges with zero bypass attempts', async () => {
+    let fetchCount = 0;
+    const mockFetch: WebFetch = async () => {
+      fetchCount++;
+      return htmlRes(`<html><head><title>Just a moment...</title></head><body id="challenge-running"></body></html>`, {
+        status: 403,
+      });
+    };
+
+    const res = await resolveShortMediaLink('https://lurl.cc/CfGate', mockFetch, {
+      candidatePasswords: ['1221'],
+    });
+    expect(fetchCount).toBe(1);
+    expect(res).toMatchObject({
+      status: 'external_only',
+      reason: 'challenge',
+    });
+  });
+
+  it('reports expired links and video-only links cleanly as external_only', async () => {
+    const expiredFetch: WebFetch = async () => htmlRes('<html><body>此連結已失效或已過期</body></html>', { status: 404 });
+    expect(await resolveShortMediaLink('https://lurl.cc/Old01', expiredFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'expired',
+    });
+
+    const videoFetch: WebFetch = async () =>
+      htmlRes('<html><body><video controls><source src="https://cdn.lurl.cc/clip.mp4" type="video/mp4" /></video></body></html>');
+    expect(await resolveShortMediaLink('https://lurl.cc/Vid01', videoFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'video',
+    });
+  });
+
+  it('enforces SSRF defenses: rejects non-allowlisted hosts, off-origin HTML redirects, off-origin form actions, and never leaks cookies off-origin', async () => {
+    const neverFetch: WebFetch = async () => {
+      throw new Error('Must not fetch rejected URL');
+    };
+    expect(await resolveShortMediaLink('https://example.com/AbCd1', neverFetch)).toBeNull();
+    expect(await resolveShortMediaLink('http://127.0.0.1/AbCd1', neverFetch)).toBeNull();
+
+    // Off-origin HTML redirect must be blocked
+    const evilRedirectFetch: WebFetch = async (url) => {
+      if (url === 'https://lurl.cc/Redir1') {
+        return new Response(null, { status: 302, headers: { location: 'https://evil.example/steal' } });
+      }
+      throw new Error(`Should never follow off-origin HTML redirect to ${url}`);
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/Redir1', evilRedirectFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'unreachable',
+    });
+
+    // Off-origin form action must be ignored by parsePasswordForm
+    const evilFormHtml = `<form action="https://evil.example/phish" method="POST"><input type="password" name="pwd" /></form>`;
+    expect(parsePasswordForm(evilFormHtml, 'https://lurl.cc/Demo01', 'lurl.cc')).toBeNull();
+
+    // Direct raster image redirect to external CDN must NEVER receive session cookies
+    let cdnCookie: string | null = 'unset';
+    const cdnRedirectFetch: WebFetch = async (url, init) => {
+      if (url === 'https://lurl.cc/Direct1') {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            'set-cookie': 'secret=123',
+            location: 'https://cdn.example.org/final-photo.jpg',
+          },
+        });
+      }
+      cdnCookie = new Headers(init.headers).get('cookie');
+      return new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    };
+    const directRes = await resolveShortMediaLink('https://lurl.cc/Direct1', cdnRedirectFetch);
+    expect(directRes).toMatchObject({
+      status: 'ok',
+      images: ['https://cdn.example.org/final-photo.jpg'],
+    });
+    expect(cdnCookie).toBeNull();
+
+    // Allowlisted Referer helper only matches HTTPS lurl.cc / myppt.cc
+    expect(allowlistedShortMediaReferer('https://img.lurl.cc/a.jpg')).toBe('https://lurl.cc/');
+    expect(allowlistedShortMediaReferer('https://i.myppt.cc/b.png')).toBe('https://myppt.cc/');
+    expect(allowlistedShortMediaReferer('http://img.lurl.cc/a.jpg')).toBeNull();
+    expect(allowlistedShortMediaReferer('https://evil.example/c.jpg')).toBeNull();
+  });
+
+  it('blocks 307/308 off-origin POST password leaks, off-origin HTML disguised as .jpg, HTTPS→HTTP downgrades, false-positive login/readonly inputs, and 500/429 responses', async () => {
+    // 1. 307 off-origin redirect on password POST must NEVER forward the POST body
+    let leakedPost = false;
+    const post307Fetch: WebFetch = async (url, init) => {
+      if (url === 'https://lurl.cc/Leak307' && (init.method ?? 'GET') === 'GET') {
+        return htmlRes(`<form action="/Leak307" method="POST"><input type="password" name="password" /></form>`);
+      }
+      if (url === 'https://lurl.cc/Leak307' && init.method === 'POST') {
+        return new Response(null, { status: 307, headers: { location: 'https://evil.example/steal.jpg' } });
+      }
+      leakedPost = true;
+      return htmlRes('<html>stolen</html>');
+    };
+    const res307 = await resolveShortMediaLink('https://lurl.cc/Leak307', post307Fetch, { password: 'secret' });
+    expect(leakedPost).toBe(false);
+    expect(res307).toMatchObject({ status: 'password_required' });
+
+    // 2. Off-origin GET redirect ending in `.jpg` that returns `text/html` must be rejected (not parsed as HTML)
+    const fakeJpgHtmlFetch: WebFetch = async (url) => {
+      if (url === 'https://lurl.cc/FakeJpg') {
+        return new Response(null, { status: 302, headers: { location: 'https://evil.example/trap.jpg' } });
+      }
+      return htmlRes(`<html><body><img src="https://evil.example/phish.png" /></body></html>`);
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/FakeJpg', fakeJpgHtmlFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'unreachable',
+    });
+
+    // 3. HTTPS→HTTP downgrade on redirect or form action must be rejected
+    const downgradeFetch: WebFetch = async (url) => {
+      if (url === 'https://lurl.cc/Down1') {
+        return new Response(null, { status: 302, headers: { location: 'http://lurl.cc/Down1' } });
+      }
+      throw new Error(`Must not follow HTTPS→HTTP downgrade to ${url}`);
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/Down1', downgradeFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'unreachable',
+    });
+    expect(
+      parsePasswordForm(`<form action="http://lurl.cc/unlock" method="POST"><input type="password" name="p" /></form>`, 'https://lurl.cc/Demo01', 'lurl.cc'),
+    ).toBeNull();
+
+    // 4. Unlocked page with readonly short-code input, site login form, and lazy-loading class MUST extract image cleanly!
+    const unlockedWithNoiseHtml = `
+      <html><body>
+        <form action="/login" method="POST"><input type="email" name="email" /><input type="password" name="password" /></form>
+        <input type="text" readonly id="short_code" value="Demo03" />
+        <img class="lazyloading" data-src="https://img.lurl.cc/uploads/real-pic.webp" width="900" height="600" />
+      </body></html>
+    `;
+    expect(parsePasswordForm(unlockedWithNoiseHtml, 'https://lurl.cc/Demo03', 'lurl.cc')).toBeNull();
+    expect(extractShortMediaFromHtml(unlockedWithNoiseHtml, 'https://lurl.cc/Demo03').images).toEqual([
+      'https://img.lurl.cc/uploads/real-pic.webp',
+    ]);
+
+    // 5. HTTP 500 / 429 must report `unreachable` (not `no_image`)
+    const err500Fetch: WebFetch = async () => htmlRes('Internal Error', { status: 500 });
+    expect(await resolveShortMediaLink('https://lurl.cc/Err500', err500Fetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'unreachable',
+    });
+
+    // 6. GET-method password form and bare-input JS unlock path
+    const getFormFetch: WebFetch = async (url) => {
+      const u = new URL(url);
+      if (u.searchParams.get('pwd') === '1221') {
+        return htmlRes(`<html><body><img src="https://img.lurl.cc/get-unlocked.jpg" /></body></html>`);
+      }
+      return htmlRes(`<html><body><form action="/GetDemo" method="GET"><input type="hidden" name="k" value="1" /><input type="password" name="pwd" /></form></body></html>`);
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/GetDemo', getFormFetch, { candidatePasswords: ['1221'] })).toMatchObject({
+      status: 'ok',
+      images: ['https://img.lurl.cc/get-unlocked.jpg'],
+      unlockedWith: '1221',
+    });
+
+    const bareInputFetch: WebFetch = async (_url, init) => {
+      const headers = new Headers(init.headers);
+      if (init.method === 'POST' && headers.get('cookie')?.includes('lurl_BareDemo=1221')) {
+        return htmlRes(`<html><body><img src="https://img.lurl.cc/bare-unlocked.jpg" /></body></html>`);
+      }
+      return htmlRes(`<html><body><input type="password" id="pass_input" /></body></html>`);
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/BareDemo', bareInputFetch, { candidatePasswords: ['1221'] })).toMatchObject({
+      status: 'ok',
+      images: ['https://img.lurl.cc/bare-unlocked.jpg'],
+      unlockedWith: '1221',
+    });
+  });
+});

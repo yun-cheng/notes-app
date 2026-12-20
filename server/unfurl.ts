@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { LinkPreview } from '../src/sync/protocol';
 import type { AppEnv } from './db';
+import { allowlistedShortMediaReferer } from './shortMedia';
 
 /** How a link preview fetches pages, replaced in tests. */
 export type WebFetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -195,14 +196,26 @@ async function readUpTo(res: Response, limit: number, discardOnExceed = false): 
  * Fetches a public address, following a few redirects itself and checking each one, rather than letting fetch
  * follow them anywhere. Null for an address that isn't public, or a response that failed or isn't of `type`.
  */
-async function fetchPublic(url: string, fetcher: WebFetch, accept: string, type: RegExp, timeout: number): Promise<{ res: Response; url: string } | null> {
+async function fetchPublic(
+  url: string,
+  fetcher: WebFetch,
+  accept: string,
+  type: RegExp,
+  timeout: number,
+  opts: { allowShortMediaReferer?: boolean } = {},
+): Promise<{ res: Response; url: string } | null> {
   const signal = AbortSignal.timeout(timeout);
   let current = url;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isPublicWebUrl(current)) return null;
+    const headers: Record<string, string> = { accept, 'user-agent': 'Mozilla/5.0 (compatible; notes-app link preview)' };
+    if (opts.allowShortMediaReferer) {
+      const ref = allowlistedShortMediaReferer(current);
+      if (ref) headers.referer = ref;
+    }
     const res = await fetcher(current, {
       redirect: 'manual',
-      headers: { accept, 'user-agent': 'Mozilla/5.0 (compatible; notes-app link preview)' },
+      headers,
       signal,
     });
     const next = res.headers.get('location');
@@ -552,7 +565,14 @@ export function imageRoutes(app: Hono<AppEnv>, fetcher: WebFetch) {
     const url = typeof body?.url === 'string' ? body.url.trim() : '';
     if (!isPublicWebUrl(url)) return c.json({ error: 'That picture’s address can’t be fetched.' }, 400);
     try {
-      const image = await fetchPublic(url, fetcher, 'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8', RASTER, IMAGE_TIMEOUT_MS);
+      const image = await fetchPublic(
+        url,
+        fetcher,
+        'image/avif,image/webp,image/png,image/jpeg,image/*;q=0.8',
+        RASTER,
+        IMAGE_TIMEOUT_MS,
+        { allowShortMediaReferer: true },
+      );
       if (!image) return c.json({ error: 'There’s no picture this app can keep at that address.' }, 422);
       const declaredLen = Number(image.res.headers.get('content-length'));
       if (Number.isFinite(declaredLen) && declaredLen > MAX_IMAGE_BYTES) {

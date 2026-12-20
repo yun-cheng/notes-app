@@ -56,7 +56,9 @@ import {
   type PttCommentTag,
 } from '../src/domain/pttParser';
 import { docHasPttStyle, docHasUserEdits, hasPttAnsiCodes, parsePttAnsiText } from '../src/domain/pttStyle';
+import { isShortMediaLinkUrl, parseShortMediaLink } from '../src/domain/shortMediaLink';
 import type { CardFeedSource, CardRecord, DcardComment, DcardGender, DcardQuotedPost, DcardSubComment, FeedPlatform, NoteCard } from '../src/domain/types';
+import { resolveShortMediaLink, sanitizeShortMediaPassword } from './shortMedia';
 import {
   MAX_PAYLOAD_BYTES,
   PUSH_LIMIT,
@@ -1143,10 +1145,53 @@ async function refreshExistingDcardCardMetrics(
       const safeBodyMd = incomingMd.replace(/\(attachment:/gi, '(attachment\\:');
       const parsedDoc = fromMarkdown(safeBodyMd);
       const nextPlain = plainText(parsedDoc).trim();
+      const countDocHttpUrls = (doc: NoteCard['content'] | undefined): number => {
+        if (!doc) return 0;
+        const urls = new Set<string>();
+        const visit = (node: NoteCard['content']) => {
+          if (node.type === 'text') {
+            if (Array.isArray(node.marks)) {
+              for (const m of node.marks) {
+                if (m.type === 'link' && typeof m.attrs?.href === 'string' && /^https?:\/\//i.test(m.attrs.href)) {
+                  urls.add(m.attrs.href);
+                }
+              }
+            }
+            if (typeof node.text === 'string') {
+              for (const match of node.text.matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+                urls.add(match[0]);
+              }
+            }
+          }
+          if (Array.isArray(node.content)) {
+            for (const child of node.content) visit(child);
+          }
+        };
+        visit(doc);
+        return urls.size;
+      };
+      const prevUrlCount = countDocHttpUrls(prevDoc);
+      const nextUrlCount = countDocHttpUrls(parsedDoc);
+      const prevCleanPrefix = prevPlain.replace(/(?:\.\.\.|…)+$/, '').trim().slice(0, Math.min(40, prevPlain.length));
+      const untouchedByUser = !docHasUserEdits(prevDoc);
+      const matchesExcerptOrShort =
+        prevPlain.length <= 420 || (prevCleanPrefix.length > 0 && nextPlain.startsWith(prevCleanPrefix));
       const looksLikeExcerptUpgrade =
         (prevPlain.length === 0 && nextPlain.length > 0) ||
-        (nextPlain.length > prevPlain.length + 20 &&
-          (prevPlain.length <= 420 || nextPlain.startsWith(prevPlain.slice(0, Math.min(40, prevPlain.length)))));
+        (untouchedByUser &&
+          matchesExcerptOrShort &&
+          nextUrlCount > prevUrlCount &&
+          nextPlain.length > prevPlain.length) ||
+        (untouchedByUser &&
+          prevPlain.length <= 420 &&
+          nextPlain.length > prevPlain.length &&
+          (nextPlain.length > prevPlain.length + 20 ||
+            nextUrlCount > prevUrlCount ||
+            (prevCleanPrefix.length > 0 && nextPlain.startsWith(prevCleanPrefix)))) ||
+        (untouchedByUser &&
+          nextPlain.length > prevPlain.length + 20 &&
+          prevCleanPrefix.length > 0 &&
+          nextPlain.startsWith(prevCleanPrefix));
       if (looksLikeExcerptUpgrade) {
         const archivedBlocks = collectSavedAttachmentBlocks(prevDoc);
         const candidateDoc = archivedBlocks.length
@@ -2173,7 +2218,11 @@ function normalizePushedItem(
         continue;
       }
       const dedupeKey = feedImageDedupeKey(normalizedImg) || normalizedImg;
-      if ((normalizedImg.startsWith('https://') || normalizedImg.startsWith('http://')) && !seenKeys.has(dedupeKey)) {
+      if (
+        (normalizedImg.startsWith('https://') || normalizedImg.startsWith('http://')) &&
+        !isShortMediaLinkUrl(normalizedImg) &&
+        !seenKeys.has(dedupeKey)
+      ) {
         seenKeys.add(dedupeKey);
         images.push(normalizedImg);
         if (images.length >= 6) break;
@@ -3446,5 +3495,36 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       cleared: clearedIds.length,
       keptPinned,
     });
+  });
+
+  // Click-triggered, SSRF-safe short-media resolver (`lurl.cc` / `myppt.cc`) with optional date/user password unlock.
+  app.post('/feeds/resolve-short-media', async (c) => {
+    const body = await c.req
+      .json<{ url?: unknown; password?: unknown; candidatePasswords?: unknown }>()
+      .catch(() => null);
+    const rawUrl = typeof body?.url === 'string' ? body.url.trim() : '';
+    if (!parseShortMediaLink(rawUrl)) {
+      return c.json({ error: 'Only lurl.cc and myppt.cc links are supported.' }, 400);
+    }
+    let password: string | undefined;
+    if (body?.password !== undefined && body.password !== null) {
+      const cleanPwd = sanitizeShortMediaPassword(body.password);
+      if (!cleanPwd) {
+        return c.json({ error: 'Password must be 1 to 32 printable characters.' }, 400);
+      }
+      password = cleanPwd;
+    }
+    const candidatePasswords = Array.isArray(body?.candidatePasswords)
+      ? body.candidatePasswords.filter((v): v is string => typeof v === 'string').slice(0, 3)
+      : undefined;
+    const result = await resolveShortMediaLink(rawUrl, webFetch, {
+      password,
+      candidatePasswords,
+      now: now(),
+    });
+    if (!result) {
+      return c.json({ error: 'Only lurl.cc and myppt.cc links are supported.' }, 400);
+    }
+    return c.json(result);
   });
 }

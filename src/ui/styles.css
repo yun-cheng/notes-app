@@ -6910,6 +6910,27 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .bubble__feed-category {
   flex-shrink: 0;
 }
+.bubble__feed-crumb {
+  border: 0;
+  background: transparent;
+  padding: 0 3px;
+  margin: 0 -3px;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.bubble__feed-crumb:hover,
+.bubble__feed-crumb:focus-visible {
+  color: var(--text);
+  background: var(--sunken);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.bubble__feed-crumb.is-active {
+  color: var(--accent);
+  font-weight: 550;
+}
 .bubble__feed-link {
   margin-left: auto;
   flex: none;
@@ -9652,11 +9673,19 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   max-width: 640px;
 }
 
-/* Unified 1-row Feed FilterBar */
+/* Unified 1-row Feed FilterBar (pinned inside .page__head > .page__below) */
+.feed-filter-host {
+  min-width: 0;
+}
 .feed-filter-bar {
   padding: 8px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
+}
+.feed-filter-bar--pinned {
+  padding: 0 16px;
+  border-bottom: 0;
+  background: transparent;
 }
 .feed-filter-bar .filter-bar__end {
   gap: 6px;
@@ -9666,6 +9695,14 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   padding: 4px 10px;
   font-size: 13px;
   white-space: nowrap;
+}
+@media (max-width: 859px) {
+  .feed-filter-bar {
+    padding: 8px 0;
+  }
+  .feed-filter-bar--pinned {
+    padding: 0;
+  }
 }
 .newsroom-card__inner,
 .newsroom-related__item,
@@ -9711,11 +9748,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   background: var(--sunken);
   color: var(--text);
 }
-@media (max-width: 859px) {
-  .feed-filter-bar {
-    padding: 8px 0;
-  }
-}
 
 /* Feed Algorithm inside Settings / Space Settings */
 .newsroom-taste--settings {
@@ -9724,15 +9756,18 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   background: transparent;
 }
 
-/* Feed Reader Sheet: stable fixed height prevents any layout shift when async comments load below */
+/* Feed Reader Sheet: spacious, stable height prevents any layout shift when async comments load below */
 .note-sheet--feed {
-  height: calc(var(--vvh, 100dvh) * 0.88);
+  height: calc(var(--vvh, 100dvh) * 0.92);
+  max-height: calc(var(--vvh, 100dvh) * 0.94);
   overflow-anchor: none;
   scroll-padding-top: 56px;
 }
 @media (min-width: 860px) {
   .note-sheet--feed {
-    height: min(calc(var(--vvh, 100dvh) * 0.86), 820px);
+    max-width: min(860px, calc(100vw - 48px));
+    height: min(calc(var(--vvh, 100dvh) * 0.92), 960px);
+    max-height: calc(var(--vvh, 100dvh) * 0.94);
   }
 }
 .note-sheet--feed .note-sheet__reader-bar {
@@ -9824,11 +9859,33 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   border: 1px solid var(--line);
   background: var(--sunken);
 }
+.feed-inline-img__btn,
+.bubble__feed-img-btn,
+.feed-comment__thumb-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  font: inherit;
+  text-align: left;
+}
+.feed-inline-img__btn {
+  width: 100%;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+}
+.bubble__feed-img-btn {
+  width: 100%;
+}
+.feed-comment__thumb-btn {
+  border: 1px solid var(--line);
+  background: var(--sunken);
+}
 .feed-inline-img__img {
   display: block;
   max-width: 100%;
   width: auto;
-  max-height: 520px;
+  max-height: 620px;
   height: auto;
   margin: 0 auto;
   object-fit: contain;
@@ -9932,7 +9989,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .feed-comment__head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 6px 10px;
 }
@@ -9943,25 +10000,79 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   gap: 6px;
   min-width: 0;
 }
+.feed-comment__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .feed-comment__author {
   border: 0;
   background: transparent;
   padding: 0;
   font: inherit;
-  font-weight: 600;
-  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
   cursor: pointer;
   text-align: left;
 }
-.feed-comment__author:hover,
-.feed-comment__author:focus-visible {
+.feed-comment__author--static {
+  cursor: default;
+}
+.feed-comment__author:not(.feed-comment__author--static):hover,
+.feed-comment__author:not(.feed-comment__author--static):focus-visible {
+  color: var(--text);
+  text-decoration: underline;
+}
+.feed-comment__hide {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.feed-comment:hover .feed-comment__hide,
+.feed-comment:focus-within .feed-comment__hide,
+.feed-comment__hide:focus-visible {
+  opacity: 0.8;
+}
+.feed-comment__hide:hover {
+  opacity: 1;
+  color: var(--text);
+  background: var(--sunken);
+}
+@media (hover: none) {
+  .feed-comment__hide {
+    opacity: 0.7;
+  }
+}
+.feed-comments__muted-note {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+.feed-comments__muted-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  cursor: pointer;
   text-decoration: underline;
 }
 .feed-comment__op {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1.5;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 999px;
   background: var(--sunken);
   color: var(--muted);
@@ -9988,9 +10099,10 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   flex-shrink: 0;
 }
 .feed-comment__body {
-  margin: 5px 0 0;
-  font-size: 14px;
+  margin: 4px 0 0;
+  font-size: 14.5px;
   line-height: 1.55;
+  color: var(--text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

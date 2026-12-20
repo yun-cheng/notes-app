@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
 import { formatDcardLikeLabel } from '../domain/dcardParser';
-import { normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
+import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
 import {
   computeLabelTrends,
   computeTasteCheckInSuggestions,
@@ -23,7 +24,7 @@ import {
   type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
-import { formatFeedHeader, parseFeedTitle } from '../domain/feedDisplay';
+import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
@@ -43,6 +44,8 @@ import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
 import { useEntryMenu, type MenuExtras } from './EntryMenu';
+import { useLiveFeedCommentCounts } from './feedCommentCounts';
+import { isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useReadFeedIds } from './feedReadState';
 import { stripImageUrlsFromExcerpt } from './FeedReaderBody';
 import { PickMenu, type PickItem } from './FilterPanel';
@@ -172,10 +175,18 @@ export interface FeedNewsroomProps {
   filtered?: boolean;
   searchWords?: string;
   chronologicalView: ReactNode;
+  /** Optional portal host inside `.page__head > .page__below` so the 1-row filter bar stays pinned on top. */
+  filterBarHost?: HTMLElement | null;
   sourceOptions?: readonly FeedFilterOption[];
   sourceFilter?: string;
   sourceFilterLabel?: string;
   onSourceFilterChange?: (key: string) => void;
+  categoryFilter?: string;
+  onCategoryFilterChange?: (category: string) => void;
+  readFilter?: 'unread' | 'read' | 'all';
+  readCount?: number;
+  readHiddenCount?: number;
+  onReadFilterChange?: (next: 'unread' | 'read' | 'all') => void;
   timeRange?: FeedTimeRange;
   onTimeRangeChange?: (next: FeedTimeRange) => void;
   pinnedOnly?: boolean;
@@ -193,10 +204,17 @@ export default function FeedNewsroom({
   filtered = false,
   searchWords = '',
   chronologicalView,
+  filterBarHost = null,
   sourceOptions = [],
   sourceFilter = '',
   sourceFilterLabel = 'Source',
   onSourceFilterChange,
+  categoryFilter = '',
+  onCategoryFilterChange,
+  readFilter = 'unread',
+  readCount = 0,
+  readHiddenCount = 0,
+  onReadFilterChange,
   timeRange = 'all',
   onTimeRangeChange,
   pinnedOnly = false,
@@ -212,6 +230,8 @@ export default function FeedNewsroom({
   const navigate = useNavigate();
   const location = useLocation();
   const readFeedIds = useReadFeedIds();
+  const liveCommentCounts = useLiveFeedCommentCounts();
+  const quickFilter = useFeedQuickFilter();
   const toast = useToast();
 
   const mountedRef = useRef(true);
@@ -942,13 +962,8 @@ export default function FeedNewsroom({
 
   const renderCardActions = (item: RankedFeedItem) => {
     const { card } = item;
-    const pttCommentCount = isPttArticleCard(card) ? card.feed?.pttCommentCount ?? 0 : null;
-    const dcardCommentCount = isDcardArticleCard(card)
-      ? Math.max(card.feed?.dcardCommentCount ?? 0, card.feed?.dcardComments?.length ?? 0)
-      : null;
-    const externalCommentCount =
-      pttCommentCount !== null ? pttCommentCount : dcardCommentCount !== null && dcardCommentCount > 0 ? dcardCommentCount : null;
-    const hasExternalComments = isPttArticleCard(card) || (dcardCommentCount !== null && dcardCommentCount > 0);
+    const effectiveCount = effectiveFeedCommentCount(card.feed, liveCommentCounts.get(card.id));
+    const hasExternalComments = isPttArticleCard(card) || (isDcardArticleCard(card) && effectiveCount > 0);
     const dcardLikes = isDcardArticleCard(card) ? formatDcardLikeLabel(card.feed?.dcardLikeCount) : '';
 
     if (!hasExternalComments && !dcardLikes) return null;
@@ -959,13 +974,11 @@ export default function FeedNewsroom({
           <button
             type="button"
             className="newsroom-act"
-            aria-label={
-              externalCommentCount && externalCommentCount > 0 ? `Comments (${externalCommentCount})` : 'Comments'
-            }
+            aria-label={effectiveCount > 0 ? `Comments (${effectiveCount})` : 'Comments'}
             onClick={() => handleOpenComments(card)}
           >
             <Icon name="comment" size={13} />
-            <span>{externalCommentCount && externalCommentCount > 0 ? `${externalCommentCount}` : 'Comments'}</span>
+            <span>{effectiveCount > 0 ? `${effectiveCount}` : 'Comments'}</span>
           </button>
         )}
         {dcardLikes && (
@@ -1013,7 +1026,21 @@ export default function FeedNewsroom({
                       <span className="bubble__feed-sep" aria-hidden="true">
                         ›
                       </span>
-                      <span className="bubble__feed-source">{header.destination}</span>
+                      {quickFilter?.onPickSource && card.feed && feedSourceKey(card.feed) ? (
+                        <button
+                          type="button"
+                          className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, feedSourceKey(card.feed)) ? ' is-active' : ''}`}
+                          title={`Filter by ${header.destination}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            quickFilter.onPickSource!(feedSourceKey(card.feed));
+                          }}
+                        >
+                          {header.destination}
+                        </button>
+                      ) : (
+                        <span className="bubble__feed-source">{header.destination}</span>
+                      )}
                     </>
                   )}
                   {header.category && (
@@ -1021,7 +1048,21 @@ export default function FeedNewsroom({
                       <span className="bubble__feed-sep" aria-hidden="true">
                         ›
                       </span>
-                      <span className="bubble__feed-category">{header.category}</span>
+                      {quickFilter?.onPickCategory ? (
+                        <button
+                          type="button"
+                          className={`bubble__feed-category bubble__feed-crumb${quickFilter.activeCategory === header.category ? ' is-active' : ''}`}
+                          title={`Filter by ${header.category}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            quickFilter.onPickCategory!(header.category!);
+                          }}
+                        >
+                          {header.category}
+                        </button>
+                      ) : (
+                        <span className="bubble__feed-category">{header.category}</span>
+                      )}
                     </>
                   )}
                 </span>
@@ -1163,8 +1204,13 @@ export default function FeedNewsroom({
   const activeSourceLabel = useMemo(() => {
     if (!sourceFilter) return undefined;
     const found = sourceOptions.find((o) => o.key === sourceFilter);
-    return found?.label ?? sourceFilter;
-  }, [sourceFilter, sourceOptions]);
+    if (found) return found.label;
+    let label = formatFeedSourceKeyLabel(sourceFilter) || sourceFilter;
+    const spaceLow = (currentSpaceName ?? '').trim().toLowerCase();
+    if (label.toLowerCase().startsWith('ptt ') && spaceLow.startsWith('ptt')) label = label.slice(4);
+    else if (label.toLowerCase().startsWith('dcard ') && spaceLow.startsWith('dcard')) label = label.slice(6);
+    return label;
+  }, [sourceFilter, sourceOptions, currentSpaceName]);
 
   const activeTimeLabel = useMemo(() => {
     if (!timeRange || timeRange === 'all') return undefined;
@@ -1172,7 +1218,26 @@ export default function FeedNewsroom({
   }, [timeRange]);
 
   const hasActiveFilter =
-    !!sourceFilter || (!!onTimeRangeChange && timeRange !== 'all') || !!selectedLabel || (!!onPinnedOnlyChange && pinnedOnly);
+    !!sourceFilter ||
+    !!categoryFilter ||
+    (!!onReadFilterChange && readFilter !== 'unread') ||
+    (!!onTimeRangeChange && timeRange !== 'all') ||
+    !!selectedLabel ||
+    (!!onPinnedOnlyChange && pinnedOnly);
+
+  const readPickItems = (): PickItem[] => [
+    { key: 'unread', label: 'Unread', checked: readFilter === 'unread', onPick: () => onReadFilterChange?.('unread') },
+    {
+      key: 'read',
+      label: 'Read',
+      hint: readCount > 0 ? String(readCount) : undefined,
+      checked: readFilter === 'read',
+      onPick: () => onReadFilterChange?.('read'),
+    },
+    { key: 'all', label: 'All posts', checked: readFilter === 'all', onPick: () => onReadFilterChange?.('all') },
+  ];
+
+  const activeReadLabel = readFilter === 'read' ? 'Read' : readFilter === 'all' ? 'All posts' : undefined;
 
   const viewPickItems = (): PickItem[] =>
     MODE_OPTIONS.map((opt) => ({
@@ -1182,21 +1247,32 @@ export default function FeedNewsroom({
       onPick: () => onModeChange(opt.id),
     }));
 
-  const sourcePickItems = (): PickItem[] => [
-    {
-      key: 'all',
-      label: sourceFilterLabel === 'Platform' ? 'All platforms' : 'All sources',
-      checked: !sourceFilter,
-      onPick: () => onSourceFilterChange?.(''),
-    },
-    ...sourceOptions.map((src) => ({
-      key: src.key,
-      label: src.label,
-      hint: typeof src.count === 'number' && src.count > 0 ? String(src.count) : undefined,
-      checked: sourceFilter === src.key,
-      onPick: () => onSourceFilterChange?.(src.key),
-    })),
-  ];
+  const sourcePickItems = (): PickItem[] => {
+    const out: PickItem[] = [
+      {
+        key: 'all',
+        label: sourceFilterLabel === 'Platform' ? 'All platforms' : 'All sources',
+        checked: !sourceFilter,
+        onPick: () => onSourceFilterChange?.(''),
+      },
+      ...sourceOptions.map((src) => ({
+        key: src.key,
+        label: src.label,
+        hint: typeof src.count === 'number' && src.count > 0 ? String(src.count) : undefined,
+        checked: sourceFilter === src.key,
+        onPick: () => onSourceFilterChange?.(src.key),
+      })),
+    ];
+    if (sourceFilter && !sourceOptions.some((src) => src.key === sourceFilter)) {
+      out.push({
+        key: sourceFilter,
+        label: activeSourceLabel ?? sourceFilter,
+        checked: true,
+        onPick: () => onSourceFilterChange?.(''),
+      });
+    }
+    return out;
+  };
 
   const timePickItems = (): PickItem[] =>
     TIME_OPTIONS.map((opt) => ({
@@ -1243,103 +1319,128 @@ export default function FeedNewsroom({
 
   const clearAllFilters = () => {
     if (sourceFilter && onSourceFilterChange) onSourceFilterChange('');
+    if (categoryFilter && onCategoryFilterChange) onCategoryFilterChange('');
+    if (readFilter !== 'unread' && onReadFilterChange) onReadFilterChange('unread');
     if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
     if (selectedLabel) setSelectedLabel('');
     if (pinnedOnly && onPinnedOnlyChange) onPinnedOnlyChange(false);
   };
 
+  const filterBarNode = (
+    <div className={`filter-bar feed-filter-bar${filterBarHost ? ' feed-filter-bar--pinned' : ''}`}>
+      <div className="filter-bar__chips" role="group" aria-label="Feed filters">
+        <PickMenu
+          name="For You"
+          label="Feed view"
+          title="Feed view"
+          value={mode !== 'for-you' ? MODE_LABELS[mode] : undefined}
+          items={viewPickItems}
+        />
+        {onSourceFilterChange && (sourceOptions.length > 1 || !!sourceFilter) && (
+          <PickMenu
+            name={sourceFilterLabel}
+            label={`Filter by ${sourceFilterLabel.toLowerCase()}`}
+            title={sourceFilterLabel}
+            noun={sourceFilterLabel === 'Platform' ? 'platforms' : 'sources'}
+            value={activeSourceLabel}
+            items={sourcePickItems}
+          />
+        )}
+        {onReadFilterChange && (
+          <PickMenu
+            name="Unread"
+            label="Read status"
+            title="Read status"
+            value={activeReadLabel}
+            items={readPickItems}
+          />
+        )}
+        {onTimeRangeChange && (
+          <PickMenu
+            name="Time"
+            label="Filter by time"
+            title="Time"
+            value={activeTimeLabel}
+            items={timePickItems}
+          />
+        )}
+        {(trends.length > 0 || !!selectedLabel) && (
+          <PickMenu
+            name="Topic"
+            label="Filter by topic"
+            title="Topic"
+            noun="topics"
+            value={selectedLabel ? `#${selectedLabel}` : undefined}
+            items={topicPickItems}
+          />
+        )}
+        {categoryFilter && onCategoryFilterChange && (
+          <button
+            type="button"
+            className="chip filter-chip is-set"
+            aria-label={`Clear category filter: ${categoryFilter}`}
+            onClick={() => onCategoryFilterChange('')}
+          >
+            {categoryFilter} ×
+          </button>
+        )}
+        {onPinnedOnlyChange && (hasPinned || pinnedOnly) && (
+          <button
+            type="button"
+            className={`chip filter-chip filter-chip--toggle${pinnedOnly ? ' is-set' : ''}`}
+            aria-pressed={pinnedOnly}
+            onClick={() => onPinnedOnlyChange(!pinnedOnly)}
+          >
+            Pinned
+          </button>
+        )}
+        {hasActiveFilter && (
+          <button type="button" className="filter-bar__clear" onClick={clearAllFilters}>
+            Clear all
+          </button>
+        )}
+      </div>
+
+      <div className="filter-bar__end">
+        {mode === 'stream' && onStreamSortChange && (
+          <PickMenu
+            name="Sort"
+            label="Sort posts"
+            title="Sort"
+            icon="sort"
+            value={SORT_LABELS[streamSort]}
+            items={sortPickItems}
+          />
+        )}
+        {!viewOnly && cloudAiAllowed && (
+          <button
+            type="button"
+            className="btn btn--quiet newsroom-digest-btn"
+            disabled={enriching || loading || unmutedCards.length === 0}
+            title={
+              usage
+                ? `AI Digest calls today: ${usage.used}/${usage.limit}${profile.autoDigest ? ' · Auto-digest on' : ''}`
+                : 'Label, summarize, and group unread posts with Gemma 4'
+            }
+            onClick={() => void handleEnrich()}
+          >
+            <Icon name="sparkle" size={13} />
+            <span>
+              {enriching
+                ? 'Digesting…'
+                : visibleUnenrichedCount > 0
+                  ? `AI Digest (${visibleUnenrichedCount})`
+                  : 'AI Digest'}
+            </span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div className="newsroom">
-      <div className="filter-bar feed-filter-bar">
-        <div className="filter-bar__chips" role="group" aria-label="Feed filters">
-          <PickMenu
-            name="For You"
-            label="Feed view"
-            title="Feed view"
-            value={mode !== 'for-you' ? MODE_LABELS[mode] : undefined}
-            items={viewPickItems}
-          />
-          {onSourceFilterChange && (sourceOptions.length > 1 || !!sourceFilter) && (
-            <PickMenu
-              name={sourceFilterLabel}
-              label={`Filter by ${sourceFilterLabel.toLowerCase()}`}
-              title={sourceFilterLabel}
-              noun={sourceFilterLabel === 'Platform' ? 'platforms' : 'sources'}
-              value={activeSourceLabel}
-              items={sourcePickItems}
-            />
-          )}
-          {onTimeRangeChange && (
-            <PickMenu
-              name="Time"
-              label="Filter by time"
-              title="Time"
-              value={activeTimeLabel}
-              items={timePickItems}
-            />
-          )}
-          {(trends.length > 0 || !!selectedLabel) && (
-            <PickMenu
-              name="Topic"
-              label="Filter by topic"
-              title="Topic"
-              noun="topics"
-              value={selectedLabel ? `#${selectedLabel}` : undefined}
-              items={topicPickItems}
-            />
-          )}
-          {onPinnedOnlyChange && (hasPinned || pinnedOnly) && (
-            <button
-              type="button"
-              className={`chip filter-chip filter-chip--toggle${pinnedOnly ? ' is-set' : ''}`}
-              aria-pressed={pinnedOnly}
-              onClick={() => onPinnedOnlyChange(!pinnedOnly)}
-            >
-              Pinned
-            </button>
-          )}
-          {hasActiveFilter && (
-            <button type="button" className="filter-bar__clear" onClick={clearAllFilters}>
-              Clear all
-            </button>
-          )}
-        </div>
-
-        <div className="filter-bar__end">
-          {mode === 'stream' && onStreamSortChange && (
-            <PickMenu
-              name="Sort"
-              label="Sort posts"
-              title="Sort"
-              icon="sort"
-              value={SORT_LABELS[streamSort]}
-              items={sortPickItems}
-            />
-          )}
-          {!viewOnly && cloudAiAllowed && (
-            <button
-              type="button"
-              className="btn btn--quiet newsroom-digest-btn"
-              disabled={enriching || loading || unmutedCards.length === 0}
-              title={
-                usage
-                  ? `AI Digest calls today: ${usage.used}/${usage.limit}${profile.autoDigest ? ' · Auto-digest on' : ''}`
-                  : 'Label, summarize, and group unread posts with Gemma 4'
-              }
-              onClick={() => void handleEnrich()}
-            >
-              <Icon name="sparkle" size={13} />
-              <span>
-                {enriching
-                  ? 'Digesting…'
-                  : visibleUnenrichedCount > 0
-                    ? `AI Digest (${visibleUnenrichedCount})`
-                    : 'AI Digest'}
-              </span>
-            </button>
-          )}
-        </div>
-      </div>
+      {filterBarHost ? createPortal(filterBarNode, filterBarHost) : filterBarNode}
 
       {mode === 'stream' ? (
         <div id="newsroom-panel">{chronologicalView}</div>
@@ -1575,11 +1676,20 @@ export default function FeedNewsroom({
               {visualItems.length === 0 ? (
                 <div className="newsroom-empty">
                   <p>
-                    {selectedLabel
-                      ? `No visual posts labeled #${selectedLabel} match your current filters.`
-                      : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
+                    {cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
+                      ? `You’re all caught up (${readHiddenCount} read ${readHiddenCount === 1 ? 'post' : 'posts'}).`
+                      : cards.length === 0 && readFilter === 'read'
+                        ? 'No read posts yet.'
+                        : selectedLabel
+                          ? `No visual posts labeled #${selectedLabel} match your current filters.`
+                          : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
                   </p>
-                  {cards.length === 0 && !filtered && !searchWords && vaultId && canManageCurrentFeedSpace && (
+                  {cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0 && onReadFilterChange && (
+                    <button type="button" className="btn btn--quiet" onClick={() => onReadFilterChange('read')}>
+                      Show read posts
+                    </button>
+                  )}
+                  {cards.length === 0 && !filtered && readHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
                     <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>
@@ -1626,7 +1736,21 @@ export default function FeedNewsroom({
                                         <span className="bubble__feed-sep" aria-hidden="true">
                                           ›
                                         </span>
-                                        <span className="bubble__feed-source">{header.destination}</span>
+                                        {quickFilter?.onPickSource && card.feed && feedSourceKey(card.feed) ? (
+                                          <button
+                                            type="button"
+                                            className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, feedSourceKey(card.feed)) ? ' is-active' : ''}`}
+                                            title={`Filter by ${header.destination}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              quickFilter.onPickSource!(feedSourceKey(card.feed));
+                                            }}
+                                          >
+                                            {header.destination}
+                                          </button>
+                                        ) : (
+                                          <span className="bubble__feed-source">{header.destination}</span>
+                                        )}
                                       </>
                                     )}
                                     {header.category && (
@@ -1634,7 +1758,21 @@ export default function FeedNewsroom({
                                         <span className="bubble__feed-sep" aria-hidden="true">
                                           ›
                                         </span>
-                                        <span className="bubble__feed-category">{header.category}</span>
+                                        {quickFilter?.onPickCategory ? (
+                                          <button
+                                            type="button"
+                                            className={`bubble__feed-category bubble__feed-crumb${quickFilter.activeCategory === header.category ? ' is-active' : ''}`}
+                                            title={`Filter by ${header.category}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              quickFilter.onPickCategory!(header.category!);
+                                            }}
+                                          >
+                                            {header.category}
+                                          </button>
+                                        ) : (
+                                          <span className="bubble__feed-category">{header.category}</span>
+                                        )}
                                       </>
                                     )}
                                   </span>
@@ -1834,22 +1972,33 @@ export default function FeedNewsroom({
                 <div className="newsroom-empty">
                   <p>
                     {searchWords
-                      ? `Nothing in your feeds has “${searchWords}” in it.`
-                      : cards.length === 0 && filtered
-                        ? 'No feed posts match the current filters.'
-                        : cards.length === 0
-                          ? vaultId
-                            ? 'No feed posts yet. Add or sync a feed source in this space’s settings to start reading.'
-                            : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds.'
-                          : mode === 'high-signal'
-                            ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
-                            : mode === 'explore'
-                              ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
-                              : selectedLabel
-                                ? `No posts labeled #${selectedLabel} match your current filters.`
-                                : 'No feed posts match your current filters.'}
+                      ? cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
+                        ? `No unread posts match “${searchWords}” (${readHiddenCount} read ${readHiddenCount === 1 ? 'post matches' : 'posts match'}).`
+                        : `Nothing in your feeds has “${searchWords}” in it.`
+                      : cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
+                        ? `You’re all caught up (${readHiddenCount} read ${readHiddenCount === 1 ? 'post' : 'posts'}).`
+                        : cards.length === 0 && readFilter === 'read'
+                          ? 'No read posts yet.'
+                          : cards.length === 0 && filtered
+                            ? 'No feed posts match the current filters.'
+                            : cards.length === 0
+                              ? vaultId
+                                ? 'No feed posts yet. Add or sync a feed source in this space’s settings to start reading.'
+                                : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds.'
+                              : mode === 'high-signal'
+                                ? 'No high-signal (4–5/5) posts yet. Click AI Digest to score incoming posts, or switch to For You.'
+                                : mode === 'explore'
+                                  ? 'No fresh exploratory stories match right now. Digest more posts or switch back to For You.'
+                                  : selectedLabel
+                                    ? `No posts labeled #${selectedLabel} match your current filters.`
+                                    : 'No feed posts match your current filters.'}
                   </p>
-                  {cards.length === 0 && !filtered && !searchWords && vaultId && canManageCurrentFeedSpace && (
+                  {cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0 && onReadFilterChange && (
+                    <button type="button" className="btn btn--quiet" onClick={() => onReadFilterChange('read')}>
+                      Show read posts
+                    </button>
+                  )}
+                  {cards.length === 0 && !filtered && readHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
                     <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>

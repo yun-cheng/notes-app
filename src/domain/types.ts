@@ -197,6 +197,8 @@ export interface CardFeedSource {
   url?: string;
   /** Up to 6 HTTPS media preview URLs (shown inline when not yet archived to Drive). */
   images?: string[];
+  /** External image URLs already archived to Drive attachments on this card, so they aren't re-rendered or re-saved. */
+  archivedImages?: string[];
   /** Stable deduplication ID from the upstream feed or bridge. */
   externalId?: string;
   /** Taiwan PTT board name (e.g. "Gossiping", "Stock", "Soft_Job"). */

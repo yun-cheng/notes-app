@@ -27,14 +27,15 @@ import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../dom
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
 import { formatDcardLikeLabel } from '../domain/dcardParser';
-import { formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { feedSourceKey } from '../domain/feedAdaptive';
+import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
+import { useLiveFeedCommentCount } from './feedCommentCounts';
+import { FeedPhotoLightbox } from './FeedPhotoLightbox';
+import { isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useIsFeedCardRead } from './feedReadState';
 import { formatPttPushLabel } from '../domain/pttParser';
 import { isPttArticleCard, pttPushTone } from './PttComments';
-import { SyncAuthExpired, SyncOffline } from '../sync/engine';
-import { fetchWebPicture } from '../sync/http';
-import { useKeptHere } from './useKeptHere';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { ScheduledCardItem } from '../sync/protocol';
@@ -186,7 +187,6 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   );
 }
 
-const SAFE_HTTP_URL = /^https?:\/\//i;
 const SAFE_HTTPS_URL = /^https:\/\//i;
 
 /** Set around a peeked muted feed post so its header can offer a quick Hide button to collapse it back. */
@@ -196,6 +196,7 @@ const FeedRemuteContext = createContext<(() => void) | null>(null);
 export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = false }: { card: NoteCard | TodoCard; alwaysShowSource?: boolean; hideOpenLink?: boolean }) {
   const feed = card.feed;
   const onRemute = useContext(FeedRemuteContext);
+  const quickFilter = useFeedQuickFilter();
   const filter = useJournalFilter();
   const currentSpaceName = useCardsSelect((v) =>
     filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined,
@@ -203,6 +204,7 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
   if (!feed) return null;
   const safeUrl = !hideOpenLink && feed.url ? safeHttpHref(feed.url) ?? undefined : undefined;
   const header = formatFeedHeader(feed, { currentSpaceName, alwaysShowSource, title: card.title });
+  const srcKey = !alwaysShowSource ? feedSourceKey(feed) : '';
   return (
     <div className="bubble__feed-head">
       <span className="bubble__feed-trail">
@@ -214,7 +216,21 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
             <span className="bubble__feed-sep" aria-hidden="true">
               ›
             </span>
-            <span className="bubble__feed-source">{header.destination}</span>
+            {!alwaysShowSource && quickFilter?.onPickSource && srcKey ? (
+              <button
+                type="button"
+                className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
+                title={`Filter by ${header.destination}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  quickFilter.onPickSource!(srcKey);
+                }}
+              >
+                {header.destination}
+              </button>
+            ) : (
+              <span className="bubble__feed-source">{header.destination}</span>
+            )}
           </>
         )}
         {header.category && (
@@ -222,7 +238,21 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
             <span className="bubble__feed-sep" aria-hidden="true">
               ›
             </span>
-            <span className="bubble__feed-category">{header.category}</span>
+            {!alwaysShowSource && quickFilter?.onPickCategory ? (
+              <button
+                type="button"
+                className={`bubble__feed-category bubble__feed-crumb${quickFilter.activeCategory === header.category ? ' is-active' : ''}`}
+                title={`Filter by ${header.category}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  quickFilter.onPickCategory!(header.category!);
+                }}
+              >
+                {header.category}
+              </button>
+            ) : (
+              <span className="bubble__feed-category">{header.category}</span>
+            )}
           </>
         )}
       </span>
@@ -255,19 +285,8 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
   );
 }
 
-/** Responsive media strip for external preview images imported from a connected feed, with 1-click Save to Drive. */
+/** Responsive media strip for external preview images imported from a connected feed; clicking opens the app's PhotoViewer. */
 export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; excludeUrls?: ReadonlySet<string> }) {
-  const { photos, repo } = useServices();
-  const may = usePermissions();
-  const toast = useToast();
-  const keptHere = useKeptHere();
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   const rawImages = card.feed?.images;
   const images = useMemo(
     () =>
@@ -280,160 +299,79 @@ export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; ex
   );
   const imagesKey = `${card.id}:${images.join('\n')}`;
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
-  const [saving, setSaving] = useState<{ done: number; total: number } | null>(null);
+  const [viewingUrl, setViewingUrl] = useState<string | null>(null);
   useEffect(() => {
     setBroken(new Set());
   }, [imagesKey]);
 
-  if (!images.length) return null;
-  const safePostUrl = card.feed?.url && SAFE_HTTP_URL.test(card.feed.url) ? card.feed.url : undefined;
+  if (!images.length && !viewingUrl) return null;
+  const safePostUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
   const visible = images.filter((src) => !broken.has(src));
-  const canSave = may(card).edit && !card.deleted && visible.length > 0;
 
-  const saveToDrive = async () => {
-    if (saving || !canSave || !card.feed) return;
-    setSaving({ done: 0, total: visible.length });
-    const savedNodes: JSONNode[] = [];
-    const savedPhotoIds: string[] = [];
-    const savedUrls = new Set<string>();
-    let failed = 0;
-    let fatalMsg: string | null = null;
-
-    try {
-      for (let i = 0; i < visible.length; i++) {
-        const src = visible[i];
-        try {
-          const blob = await fetchWebPicture(src);
-          const { node } = await photos.addBlock('photo', blob, card.vaultId);
-          savedNodes.push(node);
-          if (typeof node.attrs?.id === 'string') savedPhotoIds.push(node.attrs.id);
-          savedUrls.add(src);
-        } catch (err) {
-          if (err instanceof SyncOffline) {
-            fatalMsg = 'You are offline — connect to the internet to download preview photos.';
-            break;
-          }
-          if (err instanceof SyncAuthExpired) {
-            fatalMsg = 'Your session expired — sign in again to save photos.';
-            break;
-          }
-          failed++;
-        }
-        if (mountedRef.current) setSaving({ done: i + 1, total: visible.length });
-      }
-
-      if (savedNodes.length > 0) {
-        // Read the latest stored card inside the repo queue so concurrent edits are never overwritten.
-        const updated = await repo.patchWith(card.id, (latest) => {
-          if (latest.type !== 'note' && latest.type !== 'todo') return null;
-          const existingBlocks = (latest.content.content ?? []).filter(
-            (b) => !(b.type === 'paragraph' && (!b.content || b.content.length === 0)),
-          );
-          const nextContent: JSONNode = {
-            type: 'doc',
-            content: [...savedNodes, ...(existingBlocks.length ? existingBlocks : [{ type: 'paragraph' }])],
-          };
-          const latestImages = latest.feed?.images ?? [];
-          const remainingImages = latestImages.filter((u) => !savedUrls.has(u));
-          if (!latest.feed) return { content: nextContent };
-          const { images: _drop, ...feedRest } = latest.feed;
-          const nextFeed = remainingImages.length ? { ...feedRest, images: remainingImages } : feedRest;
-          return { content: nextContent, feed: nextFeed };
-        });
-
-        if (!updated) {
-          await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
-          toast('Entry was deleted before photos could be saved.');
-          return;
-        }
-
-        await photos.upload().catch(() => undefined);
-        const these = savedNodes.length === 1 ? 'This photo stays' : 'These photos stay';
-        if (!keptHere(these, card.vaultId)) {
-          toast(
-            fatalMsg
-              ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} before stopping: ${fatalMsg}`
-              : failed > 0
-                ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive (${failed} expired/unavailable)`
-                : `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive`,
-          );
-        }
-      } else {
-        toast(fatalMsg ?? 'Could not download preview photos (links may have expired)');
-      }
-    } catch (err) {
-      await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
-      toast(err instanceof Error ? err.message : 'Could not save preview photos.');
-    } finally {
-      if (mountedRef.current) setSaving(null);
+  let mediaEl: ReactNode = null;
+  if (images.length > 0) {
+    if (!visible.length) {
+      mediaEl = (
+        <div className="bubble__feed-expired">
+          <span>Preview image unavailable</span>
+          {safePostUrl && (
+            <a href={safePostUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+              Open original ↗
+            </a>
+          )}
+        </div>
+      );
+    } else {
+      const layoutClass =
+        visible.length === 1
+          ? 'bubble__feed-media--1'
+          : visible.length === 2
+            ? 'bubble__feed-media--2'
+            : 'bubble__feed-media--multi';
+      mediaEl = (
+        <div className="bubble__feed-media-wrap">
+          <div className={`bubble__feed-media ${layoutClass}`}>
+            {visible.map((src, idx) => (
+              <button
+                key={`${idx}-${src}`}
+                type="button"
+                className="bubble__feed-img-link bubble__feed-img-btn"
+                aria-label={card.title ? `View photo ${idx + 1} of ${card.title}` : `View photo ${idx + 1}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setViewingUrl(src);
+                }}
+              >
+                <img
+                  src={src}
+                  alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  className="bubble__feed-img"
+                  onError={() =>
+                    setBroken((cur) => {
+                      if (cur.has(src)) return cur;
+                      const next = new Set(cur);
+                      next.add(src);
+                      return next;
+                    })
+                  }
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+      );
     }
-  };
-
-  if (!visible.length) {
-    return (
-      <div className="bubble__feed-expired">
-        <span>Preview image unavailable</span>
-        {safePostUrl && (
-          <a href={safePostUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-            Open original ↗
-          </a>
-        )}
-      </div>
-    );
   }
-  const layoutClass = visible.length === 1 ? 'bubble__feed-media--1' : visible.length === 2 ? 'bubble__feed-media--2' : 'bubble__feed-media--multi';
+
   return (
-    <div className="bubble__feed-media-wrap">
-      <div className={`bubble__feed-media ${layoutClass}`}>
-        {visible.map((src, idx) => (
-          <a
-            key={`${idx}-${src}`}
-            href={safePostUrl || src}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="bubble__feed-img-link"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <img
-              src={src}
-              alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              className="bubble__feed-img"
-              onError={() =>
-                setBroken((cur) => {
-                  if (cur.has(src)) return cur;
-                  const next = new Set(cur);
-                  next.add(src);
-                  return next;
-                })
-              }
-            />
-          </a>
-        ))}
-      </div>
-      {canSave && (
-        <button
-          type="button"
-          className="bubble__feed-save"
-          disabled={!!saving}
-          title="Download and archive these preview images into your Google Drive so they never expire"
-          onClick={(e) => {
-            e.stopPropagation();
-            void saveToDrive();
-          }}
-        >
-          <Icon name="image" size={12} />
-          <span>
-            {saving
-              ? `Saving ${saving.done}/${saving.total}…`
-              : visible.length === 1
-                ? 'Save photo to Drive'
-                : `Save ${visible.length} photos to Drive`}
-          </span>
-        </button>
-      )}
-    </div>
+    <>
+      {mediaEl}
+      {viewingUrl && <FeedPhotoLightbox card={card} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />}
+    </>
   );
 }
 
@@ -813,21 +751,15 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const navigate = useNavigate();
   const location = useLocation();
   const trashed = useInTrash();
+  const liveCommentCount = useLiveFeedCommentCount(card.id);
   const feed = card.feed;
   if (!feed || trashed || card.deleted || card.seq <= 0) return null;
 
   const isPtt = isPttArticleCard(card);
   const isDcard = feed.platform === 'dcard';
-  const dcardCommentsLen = feed.dcardComments?.length ?? 0;
-  const dcardCount = Math.max(typeof feed.dcardCommentCount === 'number' ? feed.dcardCommentCount : 0, dcardCommentsLen);
-  const hasSourceComments = isPtt || (isDcard && dcardCount > 0);
-  const count = isPtt
-    ? typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0
-      ? feed.pttCommentCount
-      : null
-    : isDcard && dcardCount > 0
-      ? dcardCount
-      : null;
+  const effectiveCount = effectiveFeedCommentCount(feed, liveCommentCount);
+  const hasSourceComments = isPtt || (isDcard && effectiveCount > 0);
+  const count = effectiveCount > 0 ? effectiveCount : null;
   const dcardLikeLabel = isDcard ? formatDcardLikeLabel(feed.dcardLikeCount) : '';
   const heatText = isDcard
     ? dcardLikeLabel

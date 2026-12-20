@@ -89,6 +89,11 @@ export function isFeedCardRead(cardId: string): boolean {
   return loadFromStorage().has(cardId);
 }
 
+/** Returns an immutable snapshot of currently read feed card IDs (for deferred hiding on page refresh). */
+export function getReadFeedIdsSnapshot(): ReadonlySet<string> {
+  return new Set(loadFromStorage());
+}
+
 /** Reactive set of feed card IDs the user has already read. */
 export function useReadFeedIds(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, loadFromStorage, loadFromStorage);

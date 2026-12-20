@@ -6,10 +6,21 @@ import { normalizePttImageUrl } from '../domain/pttParser';
 import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
+import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
 
-function FeedInlineImage({ src, rawHref, alt }: { src: string; rawHref: string; alt: string }) {
+function FeedInlineImage({
+  src,
+  rawHref,
+  alt,
+  onOpen,
+}: {
+  src: string;
+  rawHref: string;
+  alt: string;
+  onOpen: (src: string) => void;
+}) {
   const [broken, setBroken] = useState(false);
   if (broken) {
     const fallback = safeHttpHref(rawHref) ?? src;
@@ -23,7 +34,15 @@ function FeedInlineImage({ src, rawHref, alt }: { src: string; rawHref: string; 
   }
   return (
     <figure className="feed-inline-img">
-      <a href={src} target="_blank" rel="noopener noreferrer" className="feed-inline-img__link">
+      <button
+        type="button"
+        className="feed-inline-img__link feed-inline-img__btn"
+        aria-label={`View ${alt}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpen(src);
+        }}
+      >
         <img
           src={src}
           alt={alt}
@@ -32,7 +51,7 @@ function FeedInlineImage({ src, rawHref, alt }: { src: string; rawHref: string; 
           className="feed-inline-img__img"
           onError={() => setBroken(true)}
         />
-      </a>
+      </button>
     </figure>
   );
 }
@@ -167,6 +186,7 @@ function renderBlock(
   feedImageSet: ReadonlySet<string>,
   seenImages: Set<string>,
   title: string,
+  onOpenImage: (src: string) => void,
 ): ReactNode {
   const key = `b-${idx}`;
   switch (node.type) {
@@ -212,6 +232,7 @@ function renderBlock(
                 src={img.src}
                 rawHref={img.rawHref}
                 alt={title ? `${title} image` : 'Post image'}
+                onOpen={onOpenImage}
               />,
             );
           });
@@ -234,6 +255,7 @@ function renderBlock(
               src={img.src}
               rawHref={img.rawHref}
               alt={title ? `${title} image` : 'Post image'}
+              onOpen={onOpenImage}
             />
           ))}
         </Fragment>
@@ -242,25 +264,25 @@ function renderBlock(
     case 'blockquote':
       return (
         <blockquote key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
         </blockquote>
       );
     case 'bulletList':
       return (
         <ul key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
         </ul>
       );
     case 'orderedList':
       return (
         <ol key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
         </ol>
       );
     case 'listItem':
       return (
         <li key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
         </li>
       );
     case 'codeBlock': {
@@ -276,16 +298,16 @@ function renderBlock(
     case 'image': {
       const rawSrc = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
       const imgSrc = resolveInlineImageUrl(rawSrc, feedImageSet) ?? (safeHttpHref(rawSrc)?.startsWith('https://') ? safeHttpHref(rawSrc) : null);
-      if (!imgSrc) return null;
+      if (!imgSrc || seenImages.has(imgSrc)) return null;
       seenImages.add(imgSrc);
       const alt = typeof node.attrs?.alt === 'string' && node.attrs.alt.trim() ? node.attrs.alt : title ? `${title} image` : 'Post image';
-      return <FeedInlineImage key={key} src={imgSrc} rawHref={rawSrc} alt={alt} />;
+      return <FeedInlineImage key={key} src={imgSrc} rawHref={rawSrc} alt={alt} onOpen={onOpenImage} />;
     }
     default:
       if (node.content?.length) {
         return (
           <Fragment key={key}>
-            {node.content.map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title))}
+            {node.content.map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
           </Fragment>
         );
       }
@@ -295,17 +317,25 @@ function renderBlock(
 
 /**
  * Clean read-only Feed Reader body: renders post prose with images embedded directly inline where their URLs appear,
- * followed by any remaining external enclosure images (not already inline) and Drive-archived attachments.
+ * opening the app's native PhotoViewer across all photos in the entry on click, followed by any remaining external
+ * enclosure images (not already inline) and Drive-archived attachments.
  */
 export function FeedReaderBody({ card, content }: { card: NoteCard | TodoCard; content: JSONNode }) {
+  const [viewingUrl, setViewingUrl] = useState<string | null>(null);
   const { renderedBlocks, embeddedUrls } = useMemo(() => {
     const rawFeedImages = card.feed?.images ?? [];
     const feedImageSet = new Set(
       rawFeedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean),
     );
     const seen = new Set<string>();
+    for (const rawArchived of card.feed?.archivedImages ?? []) {
+      if (typeof rawArchived !== 'string' || !rawArchived) continue;
+      seen.add(rawArchived);
+      const norm = normalizePttImageUrl(rawArchived) ?? rawArchived;
+      seen.add(norm);
+    }
     const blocks = (content.content ?? []).map((node, idx) =>
-      renderBlock(node, idx, feedImageSet, seen, card.title),
+      renderBlock(node, idx, feedImageSet, seen, card.title, setViewingUrl),
     );
     const excluded = new Set<string>(seen);
     for (const raw of rawFeedImages) {
@@ -316,13 +346,14 @@ export function FeedReaderBody({ card, content }: { card: NoteCard | TodoCard; c
       }
     }
     return { renderedBlocks: blocks, embeddedUrls: excluded };
-  }, [content, card.feed?.images, card.title]);
+  }, [content, card.feed?.images, card.feed?.archivedImages, card.title]);
 
   return (
     <div className="note-sheet__feed-body">
       <div className="feed-reader-prose">{renderedBlocks}</div>
       <FeedMedia card={card} excludeUrls={embeddedUrls} />
       <AttachedPhotos card={card} includePureMedia />
+      {viewingUrl && <FeedPhotoLightbox card={card} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />}
     </div>
   );
 }

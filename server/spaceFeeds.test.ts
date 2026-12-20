@@ -930,6 +930,72 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(liveComments2.comments[2].content).toBe('噴爆了');
   });
 
+  it('persists uncapped >500 viral PTT comment totals on live comments fetch without overwriting on viewer/broadcast-restricted reads', async () => {
+    const viralArticleUrl = 'https://www.ptt.cc/bbs/Gossiping/M.1765880999.A.VIR.html';
+    const pushesHtml = Array.from({ length: 525 }, (_, i) =>
+      `<div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u${i}</span><span class="f3 push-content">: comment ${i}</span><span class="push-ipdatetime"> 12/16 10:00</span></div>`,
+    ).join('');
+    const viralArticleHtml = `<!DOCTYPE html><html><body><div id="main-content">
+      <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">viralop (Viral)</span></div>
+      <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[爆卦] 超級熱門文</span></div>
+      <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Tue Dec 16 10:00:00 2025</span></div>
+      超級熱門內容
+      ${pushesHtml}
+    </div></body></html>`;
+
+    const webFetch: WebFetch = async (url) => {
+      if (url === viralArticleUrl) {
+        return new Response(viralArticleHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const { call, signIn, pull } = setup({ webFetch });
+    const ann = await signIn('ann');
+    const bridge = (await (
+      await call(
+        `/api/vaults/${ann.vault}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+
+    const pushRes = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:Gossiping:M.1765880999.A.VIR',
+            platform: 'ptt',
+            pttBoard: 'Gossiping',
+            author: 'viralop (Viral)',
+            title: '[爆卦] 超級熱門文',
+            text: '超級熱門內容',
+            url: viralArticleUrl,
+            pttPushScore: 100,
+            pttPushLabel: '爆',
+            pttCommentCount: 0,
+          },
+        ],
+      }),
+    });
+    expect(pushRes.status).toBe(200);
+    const pushed = (await pushRes.json()) as { cardIds: string[] };
+    const viralCardId = pushed.cardIds[0];
+
+    const commentsRes = (await (
+      await call(`/api/feeds/ptt/comments?cardId=${viralCardId}`, {}, ann.cookie)
+    ).json()) as PttCommentsResponse;
+    expect(commentsRes.comments).toHaveLength(500);
+    expect(commentsRes.pushCount).toBe(525);
+
+    const pulled = (await pull(ann.cookie, 0)) as PullResponse;
+    const rec = pulled.records.find((r) => r.id === viralCardId);
+    expect(rec).toBeDefined();
+    expect(JSON.parse(rec!.payload).feed.pttCommentCount).toBe(525);
+  });
+
   it('reports an age-gate error only when ptt.cc returns an interstitial without board markup', async () => {
     const webFetch: WebFetch = async () =>
       new Response(

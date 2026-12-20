@@ -234,8 +234,8 @@ export function previewLines(content: JSONNode, titleOf?: (id: string, label: st
   return previewParts(content, titleOf, { full, hidden }).flatMap((p) => (p.kind === 'text' ? p.lines : p.text.split('\n').map((l, i) => (i === 0 ? p.prefix : p.prefix.replace(/\S/g, ' ')) + l)));
 }
 
-/** A web address in text. It stops before trailing punctuation, so "see https://a.com." links just the address. */
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"']*[^\s<>"'.,;:!?)\]}]/g;
+/** A web address in text. It stops before trailing punctuation or CJK punctuation, so "see https://a.com." or "https://lurl.cc/x，密碼1221" links just the address. */
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>"'，。、；：！？（）【】「」『』《》]*[^\s<>"'.,;:!?)\]｝}，。、；：！？（）【】「」『』《》]/g;
 
 /** Text cut into plain runs and web addresses, so the addresses can be shown as links. */
 export function splitLinks(text: string): { text: string; href?: string }[] {

@@ -3,6 +3,7 @@ import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
 import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl, type PttComment, type PttCommentTag } from './pttParser';
 import { pttDisplayWidth, reflowPttDoc } from './pttReflow';
+import { isShortMediaLinkUrl } from './shortMediaLink';
 import type { CardFeedSource, JSONNode, NoteCard, TodoCard } from './types';
 
 export { pttDisplayWidth };
@@ -256,7 +257,7 @@ const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
 /** Resolves a raw link/URL into a safe public HTTP(S) image URL if it points to a direct image, Imgur/meee page, or known feed image. */
 export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   const trimmed = raw.trim().replace(/[.,;:!?)】」）。，、]+$/, '');
-  if (!trimmed) return null;
+  if (!trimmed || isShortMediaLinkUrl(trimmed)) return null;
   const pttImg = normalizePttImageUrl(trimmed);
   if (pttImg) return pttImg;
   const safe = safeHttpHref(trimmed);
@@ -727,7 +728,7 @@ export function parseYouTubeEmbed(raw: string | undefined | null): YouTubeEmbedI
 
 /** Normalizes any feed image or inline URL to its canonical safe HTTP(S) image URL (or null if unsafe/not an image). */
 export function canonicalFeedImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
-  if (typeof raw !== 'string') return null;
+  if (typeof raw !== 'string' || isShortMediaLinkUrl(raw)) return null;
   const resolved = resolveInlineImageUrl(raw, feedImageSet);
   if (resolved) return resolved;
   return safeHttpHref(raw);

@@ -939,4 +939,218 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       'https://megapx-assets.dcard.tw/images/comment-avatar.jpg',
     );
   });
+
+  it('preserves full post content and lurl.cc / myppt.cc links across both Dcard API v2 and DOM link preview cards', () => {
+    const src = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+    const sandbox: Record<string, unknown> = { URL, Date, Math, Number, String, Array, Set, Map, RegExp, Object, module: { exports: {} } };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    vm.runInNewContext(src, sandbox);
+    const ext = sandbox.NotesFeedExtractors as {
+      extractDcardApiPost: (
+        post: Record<string, unknown>,
+        comments?: Record<string, unknown>[] | null,
+        fallbackForum?: string,
+      ) => Record<string, unknown> | null;
+      extractDcardPosts: (doc: unknown, baseUrl?: string) => Array<Record<string, unknown>>;
+    };
+
+    // 1. Dcard API v2: excerpt strips external links and mediaMeta includes a `type: "link"` entry for lurl.cc.
+    //    `text` MUST include the lurl.cc link, and `images` MUST NOT be polluted by non-image short links!
+    const apiPost = ext.extractDcardApiPost({
+      id: 262900111,
+      title: '分享一下今天的隨拍',
+      excerpt: '密碼今天日期',
+      forumAlias: 'talk',
+      forumName: '閒聊',
+      links: ['https://lurl.cc/Demo01'],
+      mediaMeta: [
+        { type: 'link', url: 'https://lurl.cc/Demo01', normalizedUrl: 'https://lurl.cc/Demo01' },
+        { type: 'image/jpeg', url: 'https://megapx-assets.dcard.tw/images/11111111-2222-3333-4444-555555555555/orig.jpeg' },
+      ],
+    });
+    expect(apiPost?.text).toContain('密碼今天日期');
+    expect(apiPost?.text).toContain('https://lurl.cc/Demo01');
+    expect(apiPost?.images).toEqual([
+      'https://megapx-assets.dcard.tw/images/11111111-2222-3333-4444-555555555555/orig.jpeg',
+    ]);
+
+    // 2. Dcard DOM article: prose text + nested external link preview card (`<a href="https://lurl.cc/..."><div>...</div></a>`)
+    //    inside a single wrapper `<div>` MUST preserve surrounding prose AND extract both lurl.cc and myppt.cc URLs!
+    type DomNode = {
+      nodeType: number;
+      nodeValue?: string;
+      tagName?: string;
+      textContent: string;
+      childNodes: DomNode[];
+      children: DomNode[];
+      parentElement: DomNode | null;
+      getAttribute: (name: string) => string | null;
+      hasAttribute: (name: string) => boolean;
+      matches: (sel: string) => boolean;
+      closest: (sel: string) => DomNode | null;
+      querySelector: (sel: string) => DomNode | null;
+      querySelectorAll: (sel: string) => DomNode[];
+    };
+    const makeText = (value: string): DomNode => ({
+      nodeType: 3,
+      nodeValue: value,
+      textContent: value,
+      childNodes: [],
+      children: [],
+      parentElement: null,
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      matches: () => false,
+      closest: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    });
+    const matchesSimple = (node: DomNode, sel: string): boolean => {
+      if (node.nodeType !== 1) return false;
+      return sel
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .some((part) => {
+          if (part.startsWith('[') && part.endsWith(']')) {
+            const m = part.match(/^\[([a-z0-9_-]+)(?:="([^"]*)")?\]$/i);
+            if (!m) return false;
+            return m[2] !== undefined ? node.getAttribute(m[1]) === m[2] : node.hasAttribute(m[1]);
+          }
+          if (part === 'a[href*="/p/"]') return node.tagName === 'A' && (node.getAttribute('href') || '').includes('/p/');
+          if (part === 'a[href^="/topics/"]' || part === 'a[href*="/topics/"]') {
+            return node.tagName === 'A' && (node.getAttribute('href') || '').includes('/topics/');
+          }
+          const cleanTag = part.replace(/\[.*\]/, '').trim().toUpperCase();
+          return !!cleanTag && node.tagName === cleanTag;
+        });
+    };
+    const makeNode = (tag: string, attrs: Record<string, string> = {}, childNodes: DomNode[] = []): DomNode => {
+      const children = childNodes.filter((n) => n.nodeType === 1);
+      const el: DomNode = {
+        nodeType: 1,
+        tagName: tag.toUpperCase(),
+        textContent: childNodes.map((n) => n.textContent).join(''),
+        childNodes,
+        children,
+        parentElement: null,
+        getAttribute: (name) => attrs[name] ?? null,
+        hasAttribute: (name) => name in attrs,
+        matches(sel) {
+          return matchesSimple(this, sel);
+        },
+        closest(sel) {
+          let cur: DomNode | null = this;
+          while (cur) {
+            if (matchesSimple(cur, sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelector(sel) {
+          return this.querySelectorAll(sel)[0] ?? null;
+        },
+        querySelectorAll(sel) {
+          const out: DomNode[] = [];
+          const walk = (n: DomNode) => {
+            for (const c of n.children) {
+              if (matchesSimple(c, sel)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(this);
+          return out;
+        },
+      };
+      for (const c of childNodes) c.parentElement = el;
+      return el;
+    };
+
+    const linkPreviewCard = makeNode('a', { href: 'https://lurl.cc/Demo01' }, [
+      makeNode('div', {}, [makeNode('div', {}, [makeText('LURL')]), makeNode('div', {}, [makeText('lurl.cc')])]),
+    ]);
+    const inlineMypptLink = makeNode('a', { href: 'https://myppt.cc/Demo02' }, [makeText('https://myppt.cc/Demo02')]);
+    const bodyWrapper = makeNode('div', {}, [
+      makeText('第一段分享內容'),
+      makeNode('br'),
+      linkPreviewCard,
+      makeNode('span', {}, [makeText('密碼今天日期 1221，備用連結：'), inlineMypptLink]),
+    ]);
+    const h1 = makeNode('h1', {}, [makeText('分享一下今天的隨拍')]);
+    const article = makeNode('article', {}, [h1, bodyWrapper]);
+    const domDoc = {
+      body: makeNode('body', {}, [article]),
+      getElementById: () => null,
+      querySelector: (sel: string) => (sel.includes('article') ? article : sel === 'h1' ? h1 : null),
+      querySelectorAll: (sel: string) => (sel.includes('article') ? [article] : []),
+    };
+
+    const domItems = ext.extractDcardPosts(domDoc, 'https://www.dcard.tw/f/talk/p/262900111');
+    expect(domItems).toHaveLength(1);
+    const bodyText = String(domItems[0].text || '');
+    expect(bodyText).toContain('第一段分享內容');
+    expect(bodyText).toContain('https://lurl.cc/Demo01');
+    expect(bodyText).toContain('密碼今天日期 1221');
+    expect(bodyText).toContain('https://myppt.cc/Demo02');
+
+    // 3. Adjacent CJK text right after bare `<a href="https://myppt.cc/...">` gets a clean space so splitLinks never fuses it!
+    const adjacentEl = makeNode('div', {}, [
+      makeNode('a', { href: 'https://myppt.cc/Demo02' }, [makeText('https://myppt.cc/Demo02')]),
+      makeText('密碼1221'),
+    ]);
+    const adjArticle = makeNode('article', {}, [makeNode('h1', {}, [makeText('相鄰文字測試')]), adjacentEl]);
+    const adjItems = ext.extractDcardPosts(
+      {
+        body: makeNode('body', {}, [adjArticle]),
+        getElementById: () => null,
+        querySelector: (sel: string) => (sel.includes('article') ? adjArticle : null),
+        querySelectorAll: (sel: string) => (sel.includes('article') ? [adjArticle] : []),
+      },
+      'https://www.dcard.tw/f/talk/p/262900112',
+    );
+    expect(adjItems[0]?.text).toBe('https://myppt.cc/Demo02 密碼1221');
+
+    // 4. `mediaMeta` thumbnail entries must NOT leak into `text`, AND short DOM with an `<img>` must NOT clobber long `__NEXT_DATA__` prose!
+    const thumbPost = ext.extractDcardApiPost({
+      id: 262900113,
+      title: '縮圖隔離測試',
+      content: '正文內容',
+      forumAlias: 'talk',
+      mediaMeta: [
+        { type: 'image/thumbnail', url: 'https://megapx-assets.dcard.tw/images/thumb-1/320.jpeg' },
+        { type: 'thumbnail', url: 'https://external-thumb.example/t.jpg' },
+      ],
+    });
+    expect(thumbPost?.text).toBe('正文內容');
+
+    const longProse = '這是一段很長很完整的原PO內文，'.repeat(30);
+    const nextPayload = {
+      props: {
+        pageProps: {
+          post: {
+            id: 262900114,
+            title: '長文保護測試',
+            content: longProse,
+            forumAlias: 'talk',
+            likeCount: 10,
+          },
+        },
+      },
+    };
+    const imgOnlyDom = makeNode('article', {}, [
+      makeNode('h1', {}, [makeText('長文保護測試')]),
+      makeNode('img', { src: 'https://megapx-assets.dcard.tw/images/abc/orig.jpeg', width: '400', height: '300' }),
+    ]);
+    const protectedItems = ext.extractDcardPosts(
+      {
+        body: makeNode('body', {}, [imgOnlyDom]),
+        getElementById: (id: string) => (id === '__NEXT_DATA__' ? { textContent: JSON.stringify(nextPayload) } : null),
+        querySelector: (sel: string) => (sel.includes('article') ? imgOnlyDom : null),
+        querySelectorAll: (sel: string) => (sel.includes('article') ? [imgOnlyDom] : []),
+      },
+      'https://www.dcard.tw/f/talk/p/262900114',
+    );
+    expect(protectedItems[0]?.text).toBe(longProse);
+  });
 });

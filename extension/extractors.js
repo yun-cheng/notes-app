@@ -936,6 +936,33 @@
     return '匿名';
   }
 
+  function isShortMediaOrNonImagePageUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return false;
+    try {
+      const u = new URL(rawUrl.trim());
+      if (/\.(?:jpe?g|png|webp|gif|avif|heic|heif|bmp)(?:$|[?#])/i.test(u.pathname)) return false;
+      const host = u.hostname.toLowerCase();
+      if (
+        host === 'lurl.cc' ||
+        host === 'www.lurl.cc' ||
+        host === 'myppt.cc' ||
+        host === 'www.myppt.cc' ||
+        host === 'youtu.be' ||
+        host === 'youtube.com' ||
+        host === 'www.youtube.com' ||
+        host === 'm.youtube.com'
+      ) {
+        return true;
+      }
+      if ((host === 'dcard.tw' || host === 'www.dcard.tw' || host === 'm.dcard.tw') && /^\/(?:f\/|p\/|@|topics\/)/i.test(u.pathname)) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
   function collectDcardApiMediaUrls(mediaMeta, media) {
     const rawUrls = [];
     const pushUrl = (raw) => {
@@ -943,6 +970,7 @@
       const u = raw.trim();
       if (!u.startsWith('https://')) return;
       if (/\.(?:mp4|m3u8|webm)(?:[?#]|$)/i.test(u)) return;
+      if (isShortMediaOrNonImagePageUrl(u)) return;
       rawUrls.push(u);
     };
     if (Array.isArray(mediaMeta)) {
@@ -950,6 +978,8 @@
         if (!m || typeof m !== 'object') continue;
         const type = String(m.type || '').toLowerCase();
         if (type.includes('video') || type.includes('thumbnail')) continue;
+        // Skip non-image link cards (`type: "link"`, `type: "external"`, etc.) so short-link pages never pollute `images`.
+        if (type && !type.startsWith('image')) continue;
         // Prefer `normalizedUrl` / `orig` over downscaled thumbnails; dedupeImageUrls keeps the highest-res variant per image UUID.
         pushUrl(m.normalizedUrl);
         pushUrl(m.url);
@@ -958,10 +988,74 @@
     if (Array.isArray(media)) {
       for (const m of media) {
         if (!m || typeof m !== 'object') continue;
+        const type = String(m.type || '').toLowerCase();
+        if (type && !type.startsWith('image')) continue;
         pushUrl(m.url);
       }
     }
     return dedupeImageUrls(rawUrls);
+  }
+
+  const DCARD_IMAGE_CDN_HOSTS = new Set([
+    'megapx-assets.dcard.tw',
+    'megapx.dcard.tw',
+    'sticker-assets.dcard.tw',
+    'imgur.dcard.tw',
+  ]);
+
+  /** Collects non-Dcard external URLs (`lurl.cc`, `myppt.cc`, etc.) from `postJson.links` and link-type `mediaMeta`. */
+  function collectDcardApiExternalLinks(postJson, imageUrls = []) {
+    const out = [];
+    const seen = new Set();
+    const imgSet = new Set(imageUrls);
+    const addLink = (raw) => {
+      const candidate =
+        typeof raw === 'string'
+          ? raw.trim()
+          : raw && typeof raw === 'object' && typeof raw.url === 'string'
+            ? raw.url.trim()
+            : '';
+      if (!candidate || (!candidate.startsWith('https://') && !candidate.startsWith('http://'))) return;
+      if (imgSet.has(candidate)) return;
+      try {
+        const u = new URL(candidate);
+        const host = u.hostname.toLowerCase();
+        if (
+          host === 'dcard.tw' ||
+          host === 'www.dcard.tw' ||
+          host === 'm.dcard.tw' ||
+          DCARD_IMAGE_CDN_HOSTS.has(host)
+        ) {
+          return;
+        }
+        const href = u.href;
+        if (seen.has(href)) return;
+        seen.add(href);
+        out.push(href);
+      } catch {
+        // ignore invalid URL
+      }
+    };
+    if (Array.isArray(postJson?.links)) {
+      for (const entry of postJson.links) addLink(entry);
+    }
+    if (Array.isArray(postJson?.mediaMeta)) {
+      for (const m of postJson.mediaMeta) {
+        if (!m || typeof m !== 'object') continue;
+        const type = String(m.type || '').toLowerCase();
+        if (type.includes('thumbnail') || type.includes('video')) continue;
+        const rawUrl =
+          typeof m.normalizedUrl === 'string' && m.normalizedUrl.trim()
+            ? m.normalizedUrl.trim()
+            : typeof m.url === 'string'
+              ? m.url.trim()
+              : '';
+        if ((type && !type.startsWith('image')) || isShortMediaOrNonImagePageUrl(rawUrl)) {
+          addLink(rawUrl);
+        }
+      }
+    }
+    return out.slice(0, 8);
   }
 
   function buildDcardCommentContent(rawText, commentImgs) {
@@ -1084,7 +1178,7 @@
     const forum = String(postJson.forumAlias || fallbackForum || '').trim().toLowerCase();
     const forumName = cleanText(String(postJson.forumName || '')).slice(0, 40);
     const title = cleanText(String(postJson.title || '')).slice(0, 240);
-    const text = cleanText(typeof postJson.content === 'string' && postJson.content.trim() ? postJson.content : String(postJson.excerpt || ''));
+    const rawBodyText = cleanText(typeof postJson.content === 'string' && postJson.content.trim() ? postJson.content : String(postJson.excerpt || ''));
     const author = formatDcardApiAuthor(postJson);
     const authorGender = normalizeDcardGender(postJson.gender);
     const authorAvatar = extractDcardApiAvatar(postJson);
@@ -1093,6 +1187,11 @@
     const createdAtMs = typeof postJson.createdAt === 'string' ? Date.parse(postJson.createdAt) : typeof postJson.createdAt === 'number' ? postJson.createdAt : NaN;
     const publishedAt = Number.isFinite(createdAtMs) && createdAtMs > 0 ? Math.round(createdAtMs) : undefined;
     const images = collectDcardApiMediaUrls(postJson.mediaMeta, postJson.media);
+    // Preserve external links (e.g. `lurl.cc`, `myppt.cc`) from `postJson.links` / link `mediaMeta` when Dcard stripped them from `excerpt`/`content`.
+    const missingLinks = collectDcardApiExternalLinks(postJson, images).filter((href) => !rawBodyText.includes(href));
+    const text = missingLinks.length
+      ? cleanText([rawBodyText, ...missingLinks].filter(Boolean).join('\n\n'))
+      : rawBodyText;
     const likeCount = typeof postJson.likeCount === 'number' && Number.isFinite(postJson.likeCount) ? Math.max(0, Math.round(postJson.likeCount)) : undefined;
     const collectionCount =
       typeof postJson.collectionCount === 'number' && Number.isFinite(postJson.collectionCount)
@@ -1644,70 +1743,230 @@
           return false;
         }
       };
-      const collectArticleBody = (selector) => {
-        const parts = [];
-        const emittedNodes = new Set();
-        let proseLength = 0;
-        const hasEmittedAncestor = (node) => {
-          for (let p = node.parentElement; p && p !== bodyScope; p = p.parentElement) {
-            if (emittedNodes.has(p)) return true;
+      const SKIP_BODY_SELECTOR =
+        'header, footer, nav, aside, form, h1, h2, h3, time, [role="navigation"], [role="complementary"], [role="toolbar"], [role="menu"], [aria-hidden="true"], [id="comment"], [id="comments"], [data-key="comments"], [data-key="comment-list"], [data-key="related-posts"], script, style, noscript, svg, template';
+      const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'FIGURE', 'UL', 'OL']);
+      const COMMENT_HEADER_NOISE_RE = /^(?:熱門留言|所有留言|全部留言|留言區|共\s*\d+\s*則留言|\d+\s*則留言)$/i;
+      const LEADING_SEP_OR_PUNCT_RE = /^[\s.,;:!?)\]）】」』》。，、；：！？]/;
+
+      /**
+       * Recursively walks the article DOM in reading order so posts containing external link preview cards
+       * (e.g. `<a href="https://lurl.cc/..."><div>...</div></a>`) or nested `<div>`/`<span>` wrappers never drop
+       * surrounding prose text or the link's actual `href`.
+       */
+      const collectArticleBodyRecursive = (rootEl) => {
+        const blocks = [];
+        const externalLinks = [];
+        let buf = '';
+        let justEmittedBareUrl = false;
+        const flushBlock = () => {
+          justEmittedBareUrl = false;
+          const cleaned = cleanText(buf);
+          buf = '';
+          if (!cleaned) return;
+          const metaStripped = cleaned.replace(/^[\s·•・|｜/／\-–—]+|[\s·•・|｜/／\-–—]+$/g, '').trim();
+          if (
+            !metaStripped ||
+            metaStripped === title ||
+            metaStripped === author ||
+            metaStripped === forumName ||
+            DCARD_META_NOISE_RE.test(metaStripped) ||
+            COMMENT_HEADER_NOISE_RE.test(metaStripped)
+          ) {
+            return;
+          }
+          if (!blocks.includes(cleaned)) blocks.push(cleaned);
+        };
+        const pushStandalone = (token) => {
+          flushBlock();
+          if (token && !blocks.includes(token)) blocks.push(token);
+        };
+        const walk = (node) => {
+          if (!node) return;
+          if (node.nodeType === 3) {
+            const raw = node.nodeValue || '';
+            if (raw) {
+              if (justEmittedBareUrl && !LEADING_SEP_OR_PUNCT_RE.test(raw)) {
+                buf += ' ';
+              }
+              justEmittedBareUrl = false;
+              buf += raw;
+            }
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          const el = node;
+          if (el !== rootEl) {
+            if (isInsideDcardComment(el, article) || isBeforeHeading(el)) return;
+            if (typeof el.matches === 'function' && el.matches(SKIP_BODY_SELECTOR)) return;
+          }
+          const tag = (el.tagName || '').toUpperCase();
+          if (tag === 'BR') {
+            justEmittedBareUrl = false;
+            buf += '\n';
+            return;
+          }
+          if (tag === 'IMG') {
+            const src = resolveImageSrc(el);
+            if (isContentImage(el, src)) pushStandalone(src);
+            return;
+          }
+          // Skip UI button labels, but preserve clickable lightbox `<button><img .../></button>` content photos.
+          if (tag === 'BUTTON' || (typeof el.matches === 'function' && el.matches('[role="button"]'))) {
+            for (const img of el.querySelectorAll('img')) {
+              const src = resolveImageSrc(img);
+              if (isContentImage(img, src)) pushStandalone(src);
+            }
+            return;
+          }
+          if (tag === 'A') {
+            const rawHref = (el.getAttribute('href') || '').trim();
+            if (!rawHref) return;
+            const parsedQ = parseDcardPostHref(rawHref, baseUrl);
+            if (parsedQ) {
+              if ((explicitContent || el.closest('p, blockquote')) && parsedQ.postId !== pagePost.postId) {
+                pushStandalone(parsedQ.canonicalUrl);
+              }
+              return;
+            }
+            // Skip Dcard internal navigation / topic / board / persona links (already captured separately).
+            if (/^\/(?:topics\/|f\/|@)/i.test(rawHref)) return;
+            const abs = absUrl(rawHref, baseUrl);
+            if (!abs) return;
+            try {
+              const u = new URL(abs);
+              const host = u.hostname.toLowerCase();
+              if (host === 'dcard.tw' || host === 'www.dcard.tw' || host === 'm.dcard.tw') return;
+              if (!DCARD_IMAGE_CDN_HOSTS.has(host) && !/\.(?:jpe?g|png|webp|gif|avif|heic|heif)(?:$|[?#])/i.test(u.pathname)) {
+                if (!externalLinks.includes(abs)) externalLinks.push(abs);
+              }
+              const isCardAnchor = !!el.querySelector('div, p, h1, h2, h3, h4, img, figure, section, article');
+              const label = cleanText(el.textContent || '');
+              const labelIsDomainOrUrl =
+                !label ||
+                label === abs ||
+                label.includes(abs) ||
+                label.toLowerCase() === host ||
+                label.toLowerCase() === host.replace(/^www\./, '') ||
+                /^https?:\/\//i.test(label) ||
+                label.endsWith('...') ||
+                label.endsWith('…');
+              if (isCardAnchor) {
+                pushStandalone(abs);
+              } else if (labelIsDomainOrUrl) {
+                if (buf && !/[\s\n]$/.test(buf)) buf += ' ';
+                buf += abs;
+                justEmittedBareUrl = true;
+              } else {
+                const safeLabel = label.replace(/[\[\]]/g, '');
+                if (buf && !/[\s\n]$/.test(buf)) buf += ' ';
+                buf += `[${safeLabel}](${abs.replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
+                justEmittedBareUrl = false;
+              }
+            } catch {
+              // ignore invalid URL
+            }
+            return;
+          }
+          const isBlock = el !== rootEl && BLOCK_TAGS.has(tag);
+          if (isBlock) flushBlock();
+          for (const child of el.childNodes || []) walk(child);
+          if (isBlock) flushBlock();
+        };
+        walk(rootEl);
+        flushBlock();
+        const textOut = cleanText(blocks.join('\n\n'));
+        return { text: textOut, proseLength: textOut.length, externalLinks };
+      };
+
+      const hasPostParagraphs =
+        !explicitContent &&
+        Array.from(bodyScope.querySelectorAll('p')).some(
+          (p) =>
+            !isInsideDcardComment(p, article) &&
+            !isBeforeHeading(p) &&
+            !p.closest(SKIP_BODY_SELECTOR) &&
+            cleanText(p.textContent || '').length > 0,
+        );
+
+      const collectNarrowParagraphBody = (rootEl) => {
+        const blocks = [];
+        const externalLinks = [];
+        const emitted = new Set();
+        const isSkipped = (el) =>
+          isInsideDcardComment(el, article) || isBeforeHeading(el) || !!el.closest(SKIP_BODY_SELECTOR);
+        const hasEmittedAncestor = (el) => {
+          for (let p = el.parentElement; p && p !== rootEl; p = p.parentElement) {
+            if (emitted.has(p)) return true;
           }
           return false;
         };
-        for (const el of bodyScope.querySelectorAll(selector)) {
-          if (
-            isInsideDcardComment(el, article) ||
-            el.closest(
-              'header, footer, nav, aside, form, h1, h2, h3, time, [role="navigation"], [role="complementary"], [role="toolbar"], [role="menu"], [aria-hidden="true"]',
-            ) ||
-            isBeforeHeading(el)
-          ) {
+        for (const el of rootEl.querySelectorAll('p, blockquote, img, a[href]')) {
+          if (isSkipped(el) || hasEmittedAncestor(el)) continue;
+          const tag = (el.tagName || '').toUpperCase();
+          if (tag === 'IMG') {
+            if (el.closest('a[href]')) continue;
+            const src = resolveImageSrc(el);
+            if (isContentImage(el, src) && !blocks.includes(src)) blocks.push(src);
             continue;
           }
-          if (el.tagName === 'A' && el.getAttribute('href')?.includes('/p/')) {
-            if (hasEmittedAncestor(el)) continue;
-            // Only inline embedded `/p/` cards inside explicit post-content or paragraphs (not related-post lists).
-            if (!explicitContent && !el.closest('p, blockquote')) continue;
-            const parsedQ = parseDcardPostHref(el.getAttribute('href'), baseUrl);
-            if (parsedQ && parsedQ.postId !== pagePost.postId && !parts.includes(parsedQ.canonicalUrl)) {
-              emittedNodes.add(el);
-              parts.push(parsedQ.canonicalUrl);
+          if (tag === 'A') {
+            const rawHref = (el.getAttribute('href') || '').trim();
+            if (!rawHref || /^\/(?:topics\/|f\/|@)/i.test(rawHref)) continue;
+            const parsedQ = parseDcardPostHref(rawHref, baseUrl);
+            if (parsedQ) {
+              if (el.closest('p, blockquote') && parsedQ.postId !== pagePost.postId && !blocks.includes(parsedQ.canonicalUrl)) {
+                emitted.add(el);
+                blocks.push(parsedQ.canonicalUrl);
+              }
+              continue;
+            }
+            const abs = absUrl(rawHref, baseUrl);
+            if (!abs) continue;
+            try {
+              const host = new URL(abs).hostname.toLowerCase();
+              if (host === 'dcard.tw' || host === 'www.dcard.tw' || host === 'm.dcard.tw') continue;
+              if (!DCARD_IMAGE_CDN_HOSTS.has(host) && !/\.(?:jpe?g|png|webp|gif|avif|heic|heif)(?:$|[?#])/i.test(abs)) {
+                if (!externalLinks.includes(abs)) externalLinks.push(abs);
+              }
+              if (!blocks.includes(abs)) {
+                emitted.add(el);
+                blocks.push(abs);
+              }
+            } catch {
+              // ignore
             }
             continue;
           }
-          if (el.closest('a[href*="/p/"]')) continue;
-          if (el.tagName === 'IMG') {
-            const src = resolveImageSrc(el);
-            if (isContentImage(el, src) && !parts.includes(src)) parts.push(src);
-            continue;
+          // Walk `<p>` / `<blockquote>` recursively so inline links, `<br>`, and images inside paragraphs stay intact.
+          emitted.add(el);
+          const sub = collectArticleBodyRecursive(el);
+          for (const lk of sub.externalLinks) {
+            if (!externalLinks.includes(lk)) externalLinks.push(lk);
           }
-          if (el.closest('button, [role="button"]')) continue;
-          if (hasEmittedAncestor(el)) continue;
-          if (el.querySelector('p, div, li, blockquote, article, section, ul, ol, img, a[href*="/p/"]')) continue;
-          const t = cleanText(el.textContent || '');
-          if (!t || t === title || t === author || t === forumName || DCARD_META_NOISE_RE.test(t)) continue;
-          emittedNodes.add(el);
-          if (!parts.includes(t)) {
-            parts.push(t);
-            proseLength += t.length;
-          }
+          if (sub.text && !blocks.includes(sub.text)) blocks.push(sub.text);
         }
-        return { text: cleanText(parts.join('\n\n')), proseLength };
+        const textOut = cleanText(blocks.join('\n\n'));
+        return { text: textOut, proseLength: textOut.length, externalLinks };
       };
-      let extractedBody = collectArticleBody(explicitContent ? 'p, div, img, a[href*="/p/"]' : 'p, img, a[href*="/p/"]');
-      // Real Dcard article pages sometimes render paragraphs purely inside styled <div>/<span> blocks with zero <p> tags
-      // (even when the post has inline <img> photos). Never run broad extraction across the entire `doc.body`.
-      if (!explicitContent && extractedBody.proseLength === 0 && bodyScope !== doc.body) {
-        const broad = collectArticleBody('div, span, li, blockquote, img, a[href*="/p/"]');
-        if (broad.proseLength > 0) extractedBody = broad;
-      }
+
+      const extractedBody =
+        bodyScope !== doc.body || explicitContent
+          ? hasPostParagraphs
+            ? collectNarrowParagraphBody(bodyScope)
+            : collectArticleBodyRecursive(bodyScope)
+          : { text: '', proseLength: 0, externalLinks: [] };
       const hydratedText = hydrated?.text || '';
-      const text =
-        extractedBody.proseLength === 0 && hydratedText
-          ? hydratedText
-          : extractedBody.proseLength >= hydratedText.length
-            ? extractedBody.text
-            : hydratedText;
+      let text;
+      if (!extractedBody.text && hydratedText) {
+        text = hydratedText;
+      } else if (extractedBody.text.length >= hydratedText.length) {
+        text = extractedBody.text;
+      } else {
+        // Keep full hydrated prose while preserving any non-image external links (e.g. `lurl.cc`) only found in DOM.
+        const missingDomLinks = extractedBody.externalLinks.filter((href) => !hydratedText.includes(href));
+        text = missingDomLinks.length ? cleanText([hydratedText, ...missingDomLinks].join('\n\n')) : hydratedText;
+      }
       const domImages = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
       const images = domImages.length ? domImages : hydrated?.images || [];
       const domGender = detectDcardGenderFromEl(article, article);

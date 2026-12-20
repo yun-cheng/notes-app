@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useSearchParams } from 'react-router';
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router';
 import { cardText, linkTitle } from '../../domain/cardIndex';
 import { holdsWords, usePageSearch } from '../PageSearch';
 import {
@@ -7,12 +7,14 @@ import {
 } from '../../domain/changes';
 import { formatClock, relativeDay, toDateKey } from '../../domain/dates';
 import { cardLines, diffExcerpt, diffLines } from '../../domain/history';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { isFiltered, isNarrowed } from '../../domain/stream';
 import type { Card } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import type { ChangeRow } from '../../storage/repository';
 import { Empty, Page } from '../components';
 import { Diff } from '../Diff';
+import { LockedVault } from '../LockedVault';
 import { ScrollJump } from '../ScrollJump';
 import { FilterBar, PickMenu, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
 import { SettingsHistory } from './settingsHistory';
@@ -40,7 +42,7 @@ const time = formatClock;
  * or a card changes, one read at a time. Null until the first read.
  */
 function useChanges(): ChangeRow[] | null {
-  const { repo } = useCards();
+  const { repo, locked } = useCards();
   const [rows, setRows] = useState<ChangeRow[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -51,19 +53,23 @@ function useChanges(): ChangeRow[] | null {
       reading = true;
       do {
         stale = false;
+        // Wait for pending repository writes / deferred keyring lock wipes before reading decrypted rows.
+        await repo.settled();
         const next = await repo.readChanges();
         if (live) setRows(next);
       } while (stale && live);
       reading = false;
     };
+    // Immediately scrub any previously decoded rows in state when vault locks change.
+    setRows((prev) => (prev ? prev.map((r) => ({ ...r, change: sealLocked(r.change, locked) })) : prev));
     void read();
     const stop = repo.store.subscribeChanges(() => void read());
     return () => {
       live = false;
       stop();
     };
-    // Read again only as the log changes; each card as it is now comes from the index (ChangesPage).
-  }, [repo]);
+    // Re-read on log changes and vault lock/unlock transitions so decrypted entries never linger after lock.
+  }, [repo, locked]);
   return rows;
 }
 
@@ -121,12 +127,20 @@ export function ChangesPage() {
   // A card as it is now, from the index: it can change without the log changing, when another device's edit arrives.
   const currentOf = (change: Change) => index.byId.get(change.cardId);
   const can = (direction: Direction) => (change: Change) => canRevert(change, currentOf(change), direction);
+  const takingBackRef = useRef(new Set<number>());
   /** Undoes a change made elsewhere. That is a change made here, so the way back is to undo it. */
   const takeBack = async (change: Change) => {
-    const said = `${describeChange(change)} “${changeTitle(change, currentOf(change))}”`;
-    const action = await repo.takeBack(change);
-    if (!action) return toast("That change can't be undone any more: the entry was changed again.");
-    toast(`Undid: ${said}`, { action: { label: 'Redo', run: () => void undoAction(action) } });
+    if (takingBackRef.current.has(change.n)) return;
+    if (!canRevert(change, currentOf(change), 'undo')) return;
+    takingBackRef.current.add(change.n);
+    try {
+      const said = `${describeChange(change)} “${changeTitle(change, currentOf(change))}”`;
+      const action = await repo.takeBack(change);
+      if (!action) return toast("That change can't be undone any more: the entry was changed again.");
+      toast(`Undid: ${said}`, { action: { label: 'Redo', run: () => void undoAction(action) } });
+    } finally {
+      takingBackRef.current.delete(change.n);
+    }
   };
   const undoable = nextUndo(changes, can('undo')).length > 0;
   const redoable = nextRedo(changes, can('redo')).length > 0;
@@ -185,6 +199,15 @@ export function ChangesPage() {
     />
   );
   if (settings) {
+    const lockedVault = filter.vaultId && locked.has(filter.vaultId) ? vaults.find((v) => v.id === filter.vaultId) : undefined;
+    if (lockedVault?.hidden) return <Navigate to="/journal" replace />;
+    if (lockedVault) {
+      return (
+        <Page className="page--space" back={back} title={resolveLockedDisplay(lockedVault, true).name} viewOnly={false}>
+          <LockedVault vault={lockedVault} />
+        </Page>
+      );
+    }
     return (
       <Page
         back={back}

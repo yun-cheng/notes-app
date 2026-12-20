@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router';
+import { canWriteIn } from '../../domain/access';
 import {
   boardColumns,
   columnOf,
@@ -191,14 +192,11 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     }
     const move = kind.move(card, kind.columnOf(card), to.key);
     if (!move) return;
-    // Whichever change is made below, its toast's Undo takes back all of it.
-    let action = '';
-    const undo = undoButton(action);
     if (move.next) {
       // A repeating todo is never done: like its box, Done moves it on to its next date, and it stays where it was.
-      action = repo.action();
+      const action = repo.action();
       void repo.update(id, move.patch);
-      toast(`Done for now. “${displayTitle(card)}” is due again ${relativeDayInSentence(move.next, today)}`, { action: undo });
+      toast(`Done for now. “${displayTitle(card)}” is due again ${relativeDayInSentence(move.next, today)}`, { action: undoButton(action) });
       return;
     }
     const others = column.items.map((i) => i.card).filter((c) => c.id !== id);
@@ -206,7 +204,7 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     const changed = Object.keys(move.patch).length > 0;
     if (!positions.size && !changed) return;
     // Asked for together, with no waiting in between, so it's one change to undo.
-    action = repo.action();
+    const action = repo.action();
     if (changed) void repo.update(id, { ...move.patch, ...(positions.has(id) ? { position: positions.get(id) } : {}) });
     for (const [other, position] of positions) {
       if (other === id && changed) continue;
@@ -214,7 +212,7 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
       // Spacing out a column skips what this account can't change; those keep their place by when they were written.
       if (entry && (entry.type === 'note' || entry.type === 'todo') && may(entry).edit) void repo.update(other, { position });
     }
-    if (changed) toast(move.became === 'moved' ? `Moved to ${kind.title(to.key)}` : `${BECAME[move.became]}: ${displayTitle(card)}`, { action: undo });
+    if (changed) toast(move.became === 'moved' ? `Moved to ${kind.title(to.key)}` : `${BECAME[move.became]}: ${displayTitle(card)}`, { action: undoButton(action) });
   };
 
   const drag = useCardDrag(drop);
@@ -271,9 +269,12 @@ interface ColumnProps {
 }
 
 function Column({ column, title, tint, addInto, folded, onFold, dragging, onPointerDown, onMoveKey, filter }: ColumnProps) {
+  const { vaults, locked } = useCards();
   const pageStep = column.key === 'done' ? DONE_COLUMN_PAGE : COLUMN_PAGE;
   const [count, setCount] = useState(pageStep);
   const viewOnly = useViewOnly();
+  const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
+  const canAdd = !viewOnly && !filter.archived && (!filter.vaultId || (!!activeVault && canWriteIn(activeVault, locked)));
   const target = dragging?.to?.key === column.key ? dragging.to.index : null;
   const shown = column.items.slice(0, count);
 
@@ -318,7 +319,7 @@ function Column({ column, title, tint, addInto, folded, onFold, dragging, onPoin
           </button>
         )}
       </div>
-      {!viewOnly && !filter.archived && addInto && <AddCard into={addInto} title={title} filter={filter} />}
+      {canAdd && addInto && <AddCard into={addInto} title={title} filter={filter} />}
     </section>
   );
 }
@@ -396,6 +397,7 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
     const y0 = e.clientY;
     let ghost: HTMLElement | null = null;
     let point = { x: x0, y: y0 };
+    let currentTo: Target | null = null;
     let frame = 0;
     // Holding the grip moves the card, not the page (its `touch-action` keeps the page from scrolling).
     if (grip) e.preventDefault();
@@ -445,29 +447,32 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
         window.getSelection()?.removeAllRanges();
         document.body.classList.add('is-dragging-card');
         frame = requestAnimationFrame(scroll);
-        setDragging({ id, height: rect.height, to: targetAt(ev.clientX, ev.clientY) });
+        currentTo = targetAt(ev.clientX, ev.clientY);
+        setDragging({ id, height: rect.height, to: currentTo });
       }
       ev.preventDefault();
       ghost.style.transform = `translate(${ev.clientX - x0}px, ${ev.clientY - y0}px) rotate(2deg)`;
       const to = targetAt(ev.clientX, ev.clientY);
+      currentTo = to;
       setDragging((d) => (d && (d.to?.key !== to?.key || d.to?.index !== to?.index) ? { ...d, to } : d));
     };
 
     const end = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
-      const was = live.current.dragging;
-      const dropped = ghost && ev.type === 'pointerup';
+      const finalTo = ghost ? (targetAt(ev.clientX, ev.clientY) ?? currentTo ?? live.current.dragging?.to ?? null) : null;
+      const dropped = !!ghost && ev.type === 'pointerup';
       cleanup();
       if (!dropped) return;
       // The click that ends a drag isn't a click on the card.
       const swallow = (c: MouseEvent) => (c.stopPropagation(), c.preventDefault());
       window.addEventListener('click', swallow, { capture: true, once: true });
       setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0);
-      if (was?.to) live.current.onDrop(id, was.to);
+      if (finalTo) live.current.onDrop(id, finalTo);
     };
     const keys = (ev: KeyboardEvent) => {
-      if (ev.key !== 'Escape' || !ghost) return;
+      if (ev.key !== 'Escape' || !ghost || composing(ev)) return;
       ev.preventDefault();
+      ev.stopImmediatePropagation();
       cleanup();
     };
 
@@ -475,10 +480,12 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
       cancelAnimationFrame(frame);
       ghost?.remove();
       ghost = null;
+      currentTo = null;
       document.body.classList.remove('is-dragging-card');
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', end);
       window.removeEventListener('pointercancel', end);
+      window.removeEventListener('blur', cleanup);
       window.removeEventListener('keydown', keys, true);
       stop.current = null;
       setDragging(null);
@@ -489,6 +496,7 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
     window.addEventListener('pointermove', move, { passive: false });
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
+    window.addEventListener('blur', cleanup);
     window.addEventListener('keydown', keys, true);
   };
 
@@ -504,16 +512,22 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
 function AddCard({ into, title, filter }: { into: AddInto; title: string; filter: StreamFilter }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
   const { saveText } = useSaveEntries();
   const today = useToday();
   const toast = useToast();
 
   const save = async () => {
-    if (!text.trim()) return;
-    const defaults = journalDefaults(filter, today);
-    const result = await saveText(text, { ...defaults, tags: into.tags, todo: into.todo, waiting: into.waiting || defaults.waiting });
-    if (result.unlock) toast('Unlock the space first.');
-    else if (result.saved) setText('');
+    if (saving || !text.trim()) return;
+    setSaving(true);
+    try {
+      const defaults = journalDefaults(filter, today);
+      const result = await saveText(text, { ...defaults, tags: into.tags, todo: into.todo, waiting: into.waiting || defaults.waiting });
+      if (result.unlock) toast('Unlock the space first.');
+      else if (result.saved) setText('');
+    } finally {
+      setSaving(false);
+    }
   };
 
   if (!open) {
@@ -536,6 +550,7 @@ function AddCard({ into, title, filter }: { into: AddInto; title: string; filter
         autoFocus
         rows={2}
         value={text}
+        disabled={saving}
         aria-label={`New card in ${title}`}
         placeholder="Write a card, or [] for a todo"
         onFocus={(e) => e.currentTarget.scrollIntoView({ block: 'nearest' })}
@@ -544,7 +559,7 @@ function AddCard({ into, title, filter }: { into: AddInto; title: string; filter
           if (e.key === 'Enter' && !e.shiftKey && !composing(e)) {
             e.preventDefault();
             void save();
-          } else if (e.key === 'Escape') {
+          } else if (e.key === 'Escape' && !composing(e)) {
             e.preventDefault();
             e.stopPropagation();
             setOpen(false);
@@ -553,7 +568,7 @@ function AddCard({ into, title, filter }: { into: AddInto; title: string; filter
         }}
       />
       <div className="board__add-actions">
-        <button type="submit" className="btn btn--primary" disabled={!text.trim()}>
+        <button type="submit" className="btn btn--primary" disabled={saving || !text.trim()}>
           Add
         </button>
         <button type="button" className="btn btn--quiet" onClick={() => (setOpen(false), setText(''))}>

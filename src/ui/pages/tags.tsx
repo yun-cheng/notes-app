@@ -1,7 +1,8 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { count as plural } from '../../domain/plural';
 import { Link } from 'react-router';
 import { displayTitle } from '../../domain/content';
+import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { isGroupName, type TagGroup } from '../../domain/tagGroups';
 import type { TagCard } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
@@ -13,7 +14,7 @@ import { useToast } from '../Toast';
 import { useUndo } from '../useUndo';
 import { usePopover } from '../usePopover';
 import { composing } from '../composing';
-import { usePermissions } from '../viewOnly';
+import { usePermissions, useViewOnly } from '../viewOnly';
 import { canWriteIn, mainVault } from '../../domain/access';
 import { tagNamedIn, tagVaults } from '../../domain/tagScope';
 import { SyncOffline } from '../../sync/engine';
@@ -22,43 +23,88 @@ import type { Vault } from '../../domain/types';
 
 /** Moving tags in and out of groups, and making groups. A tag is in one group at most. */
 function useGroupEdits() {
-  const { index, repo } = useCards();
+  const { index, repo, vaults, locked, accountId } = useCards();
+  const can = usePermissions();
+  const viewOnly = useViewOnly();
+  const toast = useToast();
+  const groupCardOf = (id: string) => {
+    const c = index.byId.get(id);
+    return c?.type === 'tag' && !c.deleted && Array.isArray(c.members) ? c : undefined;
+  };
   const groupCards = () => [...index.byId.values()].filter((c): c is TagCard => c.type === 'tag' && !c.deleted && Array.isArray(c.members));
-  const liveIds = (g: TagGroup) => g.members.map((m) => m.id);
+  /** Stored member IDs including any currently locked or trashed tags so edits never drop them. */
+  const storedIds = (g: TagGroup) => groupCardOf(g.id)?.members ?? g.members.map((m) => m.id);
+  const defaultVaultId = () => {
+    const main = mainVault(vaults, accountId);
+    if (main && canWriteIn(main, locked)) return main.id;
+    return vaults.find((v) => canWriteIn(v, locked))?.id;
+  };
+  const mainWritable = () => {
+    const main = mainVault(vaults, accountId);
+    return !main || canWriteIn(main, locked);
+  };
 
-  /** The tag's ID, made first if no tag has that name. */
-  const tagNamed = (name: string) => {
+  /** The tag's ID, made first if no tag has that name (unscoped so group tags work across all spaces). */
+  const tagNamed = (name: string): string | null => {
     const found = index.tags.find((t) => t.title.toLowerCase() === name.toLowerCase());
     if (found) return found.id;
+    if (viewOnly || isGroupName(name, index.tagGroups.groups)) return null;
+    if (!mainWritable()) {
+      toast('Unlock your main space first to create tags for all spaces.');
+      return null;
+    }
     const id = repo.newId();
     void repo.createTag({ id, title: name });
     return id;
   };
 
   const addTo = (group: TagGroup, tagId: string) => {
+    if (viewOnly) return;
+    const card = groupCardOf(group.id);
+    if (!card || !can(card).edit) return;
     for (const other of groupCards()) {
-      if (other.id !== group.id && other.members?.includes(tagId)) void repo.update(other.id, { members: other.members.filter((m) => m !== tagId) });
+      if (other.id !== group.id && other.members?.includes(tagId) && can(other).edit) {
+        void repo.update(other.id, { members: other.members.filter((m) => m !== tagId) });
+      }
     }
-    void repo.update(group.id, { members: [...liveIds(group).filter((m) => m !== tagId), tagId] });
+    const base = storedIds(group).filter((m) => m !== tagId);
+    void repo.update(group.id, { members: [...base, tagId] });
   };
-  const removeFrom = (group: TagGroup, tagId: string) => void repo.update(group.id, { members: liveIds(group).filter((m) => m !== tagId) });
+  const removeFrom = (group: TagGroup, tagId: string) => {
+    if (viewOnly) return;
+    const card = groupCardOf(group.id);
+    if (!card || !can(card).edit) return;
+    void repo.update(group.id, { members: storedIds(group).filter((m) => m !== tagId) });
+  };
   const move = (group: TagGroup, tagId: string, by: -1 | 1) => {
-    const ids = liveIds(group);
-    const i = ids.indexOf(tagId);
+    if (viewOnly) return;
+    const card = groupCardOf(group.id);
+    if (!card || !can(card).edit) return;
+    const visible = group.members.map((m) => m.id);
+    const i = visible.indexOf(tagId);
     const j = i + by;
-    if (i < 0 || j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
+    if (i < 0 || j < 0 || j >= visible.length) return;
+    const otherId = visible[j];
+    const ids = [...storedIds(group)];
+    const a = ids.indexOf(tagId);
+    const b = ids.indexOf(otherId);
+    if (a < 0 || b < 0) return;
+    [ids[a], ids[b]] = [ids[b], ids[a]];
     void repo.update(group.id, { members: ids });
   };
 
   const createGroup = (title: string, init: { choice?: 'one' | 'many'; ordered?: boolean; tags?: string[] } = {}) => {
-    const members = (init.tags ?? []).map(tagNamed);
-    // Tags already in another group move to this one.
+    if (viewOnly) return;
+    const vaultId = defaultVaultId();
+    if (!vaultId) return;
+    const members = (init.tags ?? []).map(tagNamed).filter((id): id is string => !!id);
+    // Tags already in another editable group move to this one.
     for (const other of groupCards()) {
+      if (!can(other).edit) continue;
       const kept = other.members?.filter((m) => !members.includes(m));
       if (kept && kept.length !== other.members?.length) void repo.update(other.id, { members: kept });
     }
-    void repo.createTag({ title, members, choice: init.choice ?? 'many', ordered: init.ordered ?? false });
+    void repo.createTag({ title, vaultId, members, choice: init.choice ?? 'many', ordered: init.ordered ?? false });
   };
 
   return { tagNamed, addTo, removeFrom, move, createGroup };
@@ -71,26 +117,48 @@ const tagCount = (index: ReturnType<typeof useCards>['index'], id: string) => (i
  * group. Pinned tags show in the sidebar; groups always do.
  */
 export function TagsPage() {
-  const { index, repo, vaults, accountId } = useCards();
+  const { index, repo, vaults, locked, sharedInto, accountId } = useCards();
+  const can = usePermissions();
+  const viewOnly = useViewOnly();
+  const toast = useToast();
   const edits = useGroupEdits();
   const { groups, loose } = index.tagGroups;
   const homes = useTagHomes();
   const [title, setTitle] = useState('');
-  // A new tag is kept to a vault, the account's own unless another is picked; '' is every vault.
-  const [scope, setScope] = useState(() => mainVault(vaults, accountId)?.id ?? '');
+  // A new tag is kept to a writable unlocked vault, the account's own unless another is picked; '' is every vault.
+  const [scope, setScope] = useState(() => {
+    const main = mainVault(vaults, accountId);
+    if (main && canWriteIn(main, locked)) return main.id;
+    return vaults.find((v) => canWriteIn(v, locked))?.id ?? '';
+  });
+  const effectiveScope = scope === '' || homes.some((v) => v.id === scope) ? scope : (homes[0]?.id ?? '');
   const [groupTitle, setGroupTitle] = useState('');
   const isGroup = (name: string) => groups.some((g) => g.title.toLowerCase() === name.toLowerCase());
   const taken = (name: string) => index.tags.some((t) => t.title.toLowerCase() === name.toLowerCase()) || isGroup(name);
+  const canCreate = !viewOnly && homes.length > 0;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     const text = title.trim().replace(/^#/, '');
     if (!text) return;
+    const targetVault = effectiveScope || undefined;
+    if (!targetVault) {
+      const main = mainVault(vaults, accountId);
+      if (main && !canWriteIn(main, locked)) {
+        toast('Unlock your main space first to create a tag for all spaces.');
+        return;
+      }
+    }
     setTitle('');
-    if (!tagNamedIn(index.tags, text, scope || undefined) && !isGroup(text)) void repo.createTag({ title: text, vaultId: scope || undefined });
+    // Omit vaultId when "All spaces" is chosen so createTag keeps the tag unscoped (`scope` omitted).
+    if (!tagNamedIn(index.tags, text, targetVault, sharedInto) && !isGroup(text)) {
+      void repo.createTag({ title: text, vaultId: targetVault });
+    }
   };
   const submitGroup = (e: FormEvent) => {
     e.preventDefault();
+    if (!canCreate) return;
     const text = groupTitle.trim();
     if (!text || taken(text)) return;
     setGroupTitle('');
@@ -106,48 +174,57 @@ export function TagsPage() {
         {groups.map((g) => (
           <GroupBlock key={g.id} group={g} />
         ))}
-        {!groups.some((g) => g.title.toLowerCase() === 'priority') && (
+        {canCreate && !groups.some((g) => g.title.toLowerCase() === 'priority') && (
           <button type="button" className="btn" onClick={() => edits.createGroup('Priority', { choice: 'one', ordered: true, tags: ['High', 'Medium', 'Low'] })}>
             Add Priority: High, Medium, Low
           </button>
         )}
-        <form className="quick-add" onSubmit={submitGroup}>
-          <input value={groupTitle} onChange={(e) => setGroupTitle(e.target.value)} placeholder="New group, like Topics or Area" aria-label="New group" enterKeyHint="done" />
-          <button type="submit" aria-label="Add group" disabled={!groupTitle.trim() || taken(groupTitle.trim())}>
-            <Icon name="plus" size={18} />
-          </button>
-        </form>
+        {canCreate && (
+          <form className="quick-add" onSubmit={submitGroup}>
+            <input value={groupTitle} onChange={(e) => setGroupTitle(e.target.value)} placeholder="New group, like Topics or Area" aria-label="New group" enterKeyHint="done" />
+            <button type="submit" aria-label="Add group" disabled={!groupTitle.trim() || taken(groupTitle.trim())}>
+              <Icon name="plus" size={18} />
+            </button>
+          </form>
+        )}
       </Section>
 
       <Section title={groups.length ? 'Other tags' : 'Tags'}>
         <p className="prose-note">A tag is kept to the spaces you pick: it's offered only on entries there, and everyone in them has it. One for all spaces is offered everywhere, and only you see it.</p>
-        <form className="quick-add" onSubmit={submit}>
-          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New tag" aria-label="New tag" enterKeyHint="done" />
-          {homes.length > 0 && <ScopeSelect value={scope} vaults={homes} label="Where the new tag can go" onChange={setScope} />}
-          <button type="submit" aria-label="Add tag" disabled={!title.trim()}>
-            <Icon name="plus" size={18} />
-          </button>
-        </form>
+        {canCreate && (
+          <form className="quick-add" onSubmit={submit}>
+            <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="New tag" aria-label="New tag" enterKeyHint="done" />
+            {homes.length > 0 && <ScopeSelect value={effectiveScope} vaults={homes} label="Where the new tag can go" onChange={setScope} />}
+            <button type="submit" aria-label="Add tag" disabled={!title.trim()}>
+              <Icon name="plus" size={18} />
+            </button>
+          </form>
+        )}
         {loose.length ? (
           <div className="list">
-            {loose.map((t) => (
-              <div className="row" key={t.id}>
-                <TagColor tag={t} />
-                <TagLink tag={t} />
-                <button
-                  type="button"
-                  className={`icon-btn${t.pinned ? ' is-active' : ''}`}
-                  aria-pressed={t.pinned}
-                  aria-label={`${t.pinned ? 'Unpin' : 'Pin'} ${t.title} as a folder`}
-                  title={t.pinned ? 'Unpin from sidebar' : 'Pin to sidebar as a folder'}
-                  onClick={() => void repo.update(t.id, { pinned: !t.pinned })}
-                >
-                  <Icon name="pin" />
-                </button>
-                <TagScope tag={t} />
-                <TrashTag tag={t} />
-              </div>
-            ))}
+            {loose.map((t) => {
+              const editable = can(t).edit;
+              return (
+                <div className="row" key={t.id}>
+                  <TagColor tag={t} />
+                  <TagLink tag={t} />
+                  {editable && (
+                    <button
+                      type="button"
+                      className={`icon-btn${t.pinned ? ' is-active' : ''}`}
+                      aria-pressed={t.pinned}
+                      aria-label={`${t.pinned ? 'Unpin' : 'Pin'} ${t.title} as a folder`}
+                      title={t.pinned ? 'Unpin from sidebar' : 'Pin to sidebar as a folder'}
+                      onClick={() => void repo.update(t.id, { pinned: !t.pinned })}
+                    >
+                      <Icon name="pin" />
+                    </button>
+                  )}
+                  <TagScope tag={t} />
+                  <TrashTag tag={t} />
+                </div>
+              );
+            })}
           </div>
         ) : (
           <Empty>{index.tags.length ? 'Every tag is in a group.' : 'No tags yet. Pin a tag and it appears as a folder.'}</Empty>
@@ -160,7 +237,10 @@ export function TagsPage() {
 /** A tag's color, shown on its chips: a dot that opens the colors. */
 function TagColor({ tag }: { tag: TagCard }) {
   const { repo } = useCards();
+  const can = usePermissions();
   const { open, root, toggle, close } = usePopover();
+  const editable = can(tag).edit;
+  if (!editable) return <span className={`tag-color__dot${colorClass(tag)}`} aria-hidden="true" />;
   return (
     <div ref={root} className="tag-color">
       <button type="button" className={`tag-color__dot${colorClass(tag)}`} aria-haspopup="menu" aria-expanded={!!open} aria-label={`Color of ${tag.title}`} title="Color" onClick={toggle} />
@@ -207,11 +287,22 @@ const keptAlone = (v: Vault) => !!v.encryption || v.lock === 'pin';
  * connection, and the tag synced first. Undo sets back what it was.
  */
 function useSetTagVaults() {
-  const { index, repo, engine, sharedInto, vaults } = useCards();
+  const { index, repo, engine, sharedInto, vaults, locked } = useCards();
   const toast = useToast();
-  const latest = useRef({ index, sharedInto, vaults });
-  latest.current = { index, sharedInto, vaults };
-  const names = (ids: string[] | null) => (ids ? ids.map((id) => latest.current.vaults.find((v) => v.id === id)?.name ?? 'a space').join(', ') : 'all spaces');
+  const latest = useRef({ index, sharedInto, vaults, locked });
+  latest.current = { index, sharedInto, vaults, locked };
+  const names = (ids: string[] | null) =>
+    ids
+      ? ids
+          .map((id) => {
+            const v = latest.current.vaults.find((x) => x.id === id);
+            if (!v) return 'a space';
+            const isLocked = latest.current.locked.has(v.id);
+            if (v.hidden && isLocked) return 'a hidden space';
+            return isLocked ? resolveLockedDisplay(v, true).name : v.name;
+          })
+          .join(', ')
+      : 'all spaces';
 
   const change = async (id: string, next: string[] | null) => {
     const tag = latest.current.index.byId.get(id);
@@ -244,27 +335,48 @@ function useSetTagVaults() {
 
 /** Which vaults a tag is offered in, ticked in a menu, or all of them. */
 function TagScope({ tag }: { tag: TagCard }) {
-  const { vaults, sharedInto } = useCards();
+  const { vaults, sharedInto, locked } = useCards();
   const can = usePermissions();
   const homes = useTagHomes();
   const setVaults = useSetTagVaults();
   const { open, root, toggle, close } = usePopover();
+  const [busy, setBusy] = useState(false);
   const current = tagVaults(tag, sharedInto);
   const vaultOf = (id: string) => vaults.find((v) => v.id === id);
-  const label = current ? current.map((id) => vaultOf(id)?.name ?? 'a space').join(', ') : 'All spaces';
-  if (!can(tag).manage || !homes.length || current?.some((id) => !homes.some((v) => v.id === id))) return <span className="tag-scope tag-scope--fixed">{label}</span>;
+  const visibleNames = current
+    ? current
+        .flatMap((id) => {
+          const v = vaultOf(id);
+          if (!v) return ['a space'];
+          const isLocked = locked.has(v.id);
+          if (v.hidden && isLocked) return [];
+          return [isLocked ? resolveLockedDisplay(v, true).name : v.name];
+        })
+        .join(', ') || 'a space'
+    : 'All spaces';
+  if (!can(tag).manage || !homes.length || current?.some((id) => !homes.some((v) => v.id === id))) return <span className="tag-scope tag-scope--fixed">{visibleNames}</span>;
 
+  const runSet = async (next: string[] | null) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await setVaults(tag, next);
+    } finally {
+      setBusy(false);
+    }
+  };
   const pick = (v: Vault) => {
+    if (busy) return;
     const on = !!current?.includes(v.id);
     if (on && current!.length === 1) return;
     // A vault whose things are sealed or behind a PIN keeps the tag to itself.
     const alone = keptAlone(v) || !!current?.some((id) => { const c = vaultOf(id); return !!c && keptAlone(c); });
-    void setVaults(tag, on ? current!.filter((id) => id !== v.id) : alone || !current ? [v.id] : [...current, v.id]);
+    void runSet(on ? current!.filter((id) => id !== v.id) : alone || !current ? [v.id] : [...current, v.id]);
   };
   return (
     <div ref={root} className="tag-color tag-scope-menu">
-      <button type="button" className="vault-select tag-scope" aria-haspopup="menu" aria-expanded={!!open} aria-label={`Where ${tag.title} is offered: ${label}`} title="Which spaces offer it" onClick={toggle}>
-        {label}
+      <button type="button" className="vault-select tag-scope" disabled={busy} aria-haspopup="menu" aria-expanded={!!open} aria-label={`Where ${tag.title} is offered: ${visibleNames}`} title="Which spaces offer it" onClick={toggle}>
+        {visibleNames}
       </button>
       {open && (
         <div className={`style-menu tag-color__menu vault-choices${open === 'up' ? ' style-menu--up' : ''}`} role="menu" aria-label={`Where ${tag.title} is offered`}>
@@ -273,7 +385,7 @@ function TagScope({ tag }: { tag: TagCard }) {
             {homes.map((v) => {
               const on = !!current?.includes(v.id);
               return (
-                <button key={v.id} type="button" role="menuitemcheckbox" aria-checked={on} disabled={on && current!.length === 1} onClick={() => pick(v)}>
+                <button key={v.id} type="button" role="menuitemcheckbox" aria-checked={on} disabled={busy || (on && current!.length === 1)} onClick={() => pick(v)}>
                   {on && <Icon name="check" size={14} />}
                   {v.name}
                   {keptAlone(v) && <Icon name="lock" size={12} />}
@@ -282,7 +394,7 @@ function TagScope({ tag }: { tag: TagCard }) {
             })}
           </div>
           <div className="style-menu__group">
-            <button type="button" role="menuitemradio" aria-checked={!current} onClick={() => { if (current) void setVaults(tag, null); close(); }}>
+            <button type="button" role="menuitemradio" aria-checked={!current} disabled={busy} onClick={() => { if (current) void runSet(null); close(); }}>
               All spaces
             </button>
           </div>
@@ -357,7 +469,7 @@ function TagLink({ tag }: { tag: TagCard }) {
             if (e.key === 'Enter' && !composing(e)) {
               e.preventDefault();
               save();
-            } else if (e.key === 'Escape') {
+            } else if (e.key === 'Escape' && !composing(e)) {
               e.preventDefault();
               e.stopPropagation();
               setEditing(null);
@@ -387,24 +499,47 @@ function TagLink({ tag }: { tag: TagCard }) {
 /** One group: its name, its rule, and its tags in order. */
 function GroupBlock({ group }: { group: TagGroup }) {
   const { index, repo } = useCards();
+  const can = usePermissions();
+  const toast = useToast();
   const { said } = useUndo();
   const edits = useGroupEdits();
+  const groupCard = index.byId.get(group.id);
+  const editable = !!groupCard && can(groupCard).edit;
+  const manageable = !!groupCard && can(groupCard).manage;
   const [name, setName] = useState(group.title);
+  const nameFocused = useRef(false);
+  useEffect(() => {
+    if (!nameFocused.current) setName(group.title);
+  }, [group.title]);
   const [adding, setAdding] = useState('');
-  const q = adding.trim().replace(/^#/, '').toLowerCase();
+  const rawAdding = adding.trim().replace(/^#/, '');
+  const q = rawAdding.toLowerCase();
   const options = q ? index.tags.filter((t) => t.title.toLowerCase().includes(q) && !group.members.some((m) => m.id === t.id)).slice(0, 6) : [];
   const exact = index.tags.find((t) => t.title.toLowerCase() === q);
+  const clashesGroup = !!rawAdding && isGroupName(rawAdding, index.tagGroups.groups);
 
   const rename = () => {
+    nameFocused.current = false;
+    if (!editable) return setName(group.title);
     const text = name.trim();
-    if (text && text !== group.title) void repo.update(group.id, { title: text });
-    else setName(group.title);
+    if (!text || text === group.title) return setName(group.title);
+    const lower = text.toLowerCase();
+    const takenByGroup = index.tagGroups.groups.some((g) => g.id !== group.id && g.title.trim().toLowerCase() === lower);
+    const takenByTag = index.tags.some((t) => t.title.trim().toLowerCase() === lower);
+    if (takenByGroup || takenByTag) {
+      toast(`There's already a ${takenByGroup ? 'group' : 'tag'} named “${text}”.`);
+      setName(group.title);
+      return;
+    }
+    void repo.update(group.id, { title: text });
   };
-  const add = (tagId: string) => {
+  const add = (tagId: string | null) => {
+    if (!tagId || !editable) return;
     edits.addTo(group, tagId);
     setAdding('');
   };
   const remove = () => {
+    if (!manageable) return;
     const action = repo.action();
     void repo.setDeleted(group.id, true);
     said(`Removed the ${group.title} group. Its tags stay on entries.`, action);
@@ -413,22 +548,38 @@ function GroupBlock({ group }: { group: TagGroup }) {
   return (
     <div className="tag-group">
       <div className="tag-group__head">
-        <input className="tag-group__name" value={name} aria-label="Group name" onChange={(e) => setName(e.target.value)} onBlur={rename} onKeyDown={(e) => e.key === 'Enter' && !composing(e) && e.currentTarget.blur()} />
-        <button type="button" className="icon-btn" aria-label={`Remove the ${group.title} group`} title="Remove group (its tags stay)" onClick={remove}>
-          <Icon name="trash" />
-        </button>
+        {editable ? (
+          <input
+            className="tag-group__name"
+            value={name}
+            aria-label="Group name"
+            onFocus={() => {
+              nameFocused.current = true;
+            }}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={rename}
+            onKeyDown={(e) => e.key === 'Enter' && !composing(e) && e.currentTarget.blur()}
+          />
+        ) : (
+          <span className="tag-group__name">{group.title}</span>
+        )}
+        {manageable && (
+          <button type="button" className="icon-btn" aria-label={`Remove the ${group.title} group`} title="Remove group (its tags stay)" onClick={remove}>
+            <Icon name="trash" />
+          </button>
+        )}
       </div>
       <div className="tag-group__rules">
         <div className="segmented" role="group" aria-label="How many per entry">
-          <button type="button" aria-pressed={group.choice === 'one'} onClick={() => void repo.update(group.id, { choice: 'one' })}>
+          <button type="button" disabled={!editable} aria-pressed={group.choice === 'one'} onClick={() => editable && void repo.update(group.id, { choice: 'one' })}>
             One per entry
           </button>
-          <button type="button" aria-pressed={group.choice === 'many'} onClick={() => void repo.update(group.id, { choice: 'many' })}>
+          <button type="button" disabled={!editable} aria-pressed={group.choice === 'many'} onClick={() => editable && void repo.update(group.id, { choice: 'many' })}>
             Any number
           </button>
         </div>
         <label className="tag-group__ordered">
-          <input type="checkbox" checked={group.ordered} onChange={(e) => void repo.update(group.id, { ordered: e.target.checked })} />
+          <input type="checkbox" disabled={!editable} checked={group.ordered} onChange={(e) => editable && void repo.update(group.id, { ordered: e.target.checked })} />
           Ordered, to sort the journal by it
         </label>
       </div>
@@ -439,54 +590,62 @@ function GroupBlock({ group }: { group: TagGroup }) {
               {group.ordered && <span className="tag-group__rank">{i + 1}</span>}
               <TagColor tag={t} />
               <TagLink tag={t} />
-              <button type="button" className="icon-btn" aria-label={`Move ${t.title} up`} disabled={i === 0} onClick={() => edits.move(group, t.id, -1)}>
-                <Icon name="up" />
-              </button>
-              <button type="button" className="icon-btn" aria-label={`Move ${t.title} down`} disabled={i === group.members.length - 1} onClick={() => edits.move(group, t.id, 1)}>
-                <Icon name="down" />
-              </button>
-              <button type="button" className="icon-btn" aria-label={`Take ${t.title} out of ${group.title}`} title="Take out of the group (the tag stays)" onClick={() => edits.removeFrom(group, t.id)}>
-                ×
-              </button>
+              {editable && (
+                <>
+                  <button type="button" className="icon-btn" aria-label={`Move ${t.title} up`} disabled={i === 0} onClick={() => edits.move(group, t.id, -1)}>
+                    <Icon name="up" />
+                  </button>
+                  <button type="button" className="icon-btn" aria-label={`Move ${t.title} down`} disabled={i === group.members.length - 1} onClick={() => edits.move(group, t.id, 1)}>
+                    <Icon name="down" />
+                  </button>
+                  <button type="button" className="icon-btn" aria-label={`Take ${t.title} out of ${group.title}`} title="Take out of the group (the tag stays)" onClick={() => edits.removeFrom(group, t.id)}>
+                    ×
+                  </button>
+                </>
+              )}
               <TagScope tag={t} />
               <TrashTag tag={t} />
             </div>
           ))}
         </div>
       )}
-      <div className="tag-picker">
-        <input
-          className="tag-picker__input"
-          value={adding}
-          placeholder={`Add a tag to ${group.title}`}
-          aria-label={`Add a tag to ${group.title}`}
-          enterKeyHint="done"
-          onChange={(e) => setAdding(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== 'Enter' || composing(e) || !q) return;
-            e.preventDefault();
-            add(exact ? exact.id : edits.tagNamed(adding.trim().replace(/^#/, '')));
-          }}
-        />
-        {q && (
-          <div className="tag-picker__options">
-            {options.map((t) => {
-              const from = index.tagGroups.groupOf.get(t.id);
-              return (
-                <button key={t.id} type="button" className="chip chip--option" onClick={() => add(t.id)}>
-                  {t.title}
-                  {from && <span className="batch__of">from {from.title}</span>}
+      {editable && (
+        <div className="tag-picker">
+          <input
+            className="tag-picker__input"
+            value={adding}
+            placeholder={`Add a tag to ${group.title}`}
+            aria-label={`Add a tag to ${group.title}`}
+            enterKeyHint="done"
+            onChange={(e) => setAdding(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || composing(e) || !q) return;
+              e.preventDefault();
+              if (exact) return add(exact.id);
+              if (clashesGroup) return void toast(`${rawAdding} is a group's name.`);
+              add(edits.tagNamed(rawAdding));
+            }}
+          />
+          {q && (
+            <div className="tag-picker__options">
+              {options.map((t) => {
+                const from = index.tagGroups.groupOf.get(t.id);
+                return (
+                  <button key={t.id} type="button" className="chip chip--option" onClick={() => add(t.id)}>
+                    {t.title}
+                    {from && <span className="batch__of">from {from.title}</span>}
+                  </button>
+                );
+              })}
+              {!exact && !clashesGroup && (
+                <button type="button" className="chip chip--option chip--new" onClick={() => add(edits.tagNamed(rawAdding))}>
+                  Create “{rawAdding}”
                 </button>
-              );
-            })}
-            {!exact && (
-              <button type="button" className="chip chip--option chip--new" onClick={() => add(edits.tagNamed(adding.trim().replace(/^#/, '')))}>
-                Create “{adding.trim().replace(/^#/, '')}”
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

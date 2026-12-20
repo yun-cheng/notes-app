@@ -110,6 +110,24 @@ function isConstraintError(err: unknown): boolean {
   return msg.includes('SQLITE_CONSTRAINT') || msg.includes('UNIQUE constraint failed') || msg.includes('PRIMARY KEY');
 }
 
+function isValidPlainScheduledPayload(payload: string): boolean {
+  try {
+    const parsed = parsePayload(payload) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const p = parsed as Record<string, unknown>;
+    return (
+      (p.type === 'note' || p.type === 'todo') &&
+      typeof p.title === 'string' &&
+      Array.isArray(p.tags) &&
+      !!p.content &&
+      typeof p.content === 'object' &&
+      !Array.isArray(p.content)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function titleFromPayload(payload: string): string {
   if (!payload || payload.startsWith('e1:')) return '';
   try {
@@ -504,7 +522,10 @@ export async function sendEntryReminders(
         .first<{ id: string }>();
       if (!claimed) continue;
 
-      if (!send) continue;
+      if (!send) {
+        if (scope === 'everyone') await notifyVaultMembers(db, [row.vault_id]);
+        continue;
+      }
       const title = row.title.trim() || (row.card_payload ? titleFromPayload(row.card_payload) : '') || 'Reminder';
       try {
         const result = await pushToTargets(db, send, {
@@ -808,7 +829,8 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
       }
     }
     stmts.push(
-      c.env.DB.prepare(`UPDATE entry_reminders SET remind_at = ?, scope = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`).bind(
+      c.env.DB.prepare(`UPDATE entry_reminders SET user_id = ?, remind_at = ?, scope = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL RETURNING id`).bind(
+        userId,
         nextRemindAt,
         nextScope,
         at,
@@ -826,7 +848,7 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     }
 
     return c.json<{ reminder: EntryReminderItem }>({
-      reminder: toReminderItem({ ...row, remind_at: nextRemindAt, scope: nextScope, updated_at: at }),
+      reminder: toReminderItem({ ...row, user_id: userId, remind_at: nextRemindAt, scope: nextScope, updated_at: at }),
     });
   });
 
@@ -880,12 +902,8 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const isCipher = payload.startsWith('e1:');
     if (writable.encrypted && !isCipher) return c.json({ error: 'Encrypted spaces require encrypted scheduled messages' }, 400);
     if (!writable.encrypted && isCipher) return c.json({ error: 'Plain spaces cannot store encrypted payloads' }, 400);
-    if (!isCipher) {
-      try {
-        parsePayload(payload);
-      } catch {
-        return c.json({ error: 'Invalid scheduled entry payload' }, 400);
-      }
+    if (!isCipher && !isValidPlainScheduledPayload(payload)) {
+      return c.json({ error: 'Invalid scheduled entry payload' }, 400);
     }
 
     const countRow = await c.env.DB.prepare(`SELECT COUNT(*) AS n FROM scheduled_cards WHERE user_id = ? AND sent_at IS NULL`)
@@ -967,12 +985,8 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const isCipher = nextPayload.startsWith('e1:');
     if (writable.encrypted && !isCipher) return c.json({ error: 'Encrypted spaces require encrypted scheduled messages' }, 400);
     if (!writable.encrypted && isCipher) return c.json({ error: 'Plain spaces cannot store encrypted payloads' }, 400);
-    if (!isCipher) {
-      try {
-        parsePayload(nextPayload);
-      } catch {
-        return c.json({ error: 'Invalid scheduled entry payload' }, 400);
-      }
+    if (!isCipher && !isValidPlainScheduledPayload(nextPayload)) {
+      return c.json({ error: 'Invalid scheduled entry payload' }, 400);
     }
 
     const vault = await vaultPrivacyInfo(c.env.DB, row.vault_id);

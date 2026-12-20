@@ -70,10 +70,18 @@ export function endPatch(span: Span, end: 'start' | 'end', days: number): { star
   if (end === 'start') {
     const start = addDays(span.from, days);
     const from = start > span.to ? span.to : start;
-    return { start: todo.due && from === todo.due ? null : from };
+    // Extending a start-only todo earlier anchors its original day as `due` so the bar grows instead of teleporting.
+    if (!todo.due) return from < span.to ? { start: from, due: span.to } : { start: from };
+    const due = span.to !== todo.due ? span.to : undefined;
+    const effectiveDue = due ?? todo.due;
+    return { start: from === effectiveDue ? null : from, ...(due ? { due } : {}) };
   }
   const due = addDays(span.to, days);
-  return { due: due < span.from ? span.from : due };
+  const to = due < span.from ? span.from : due;
+  if (todo.start && todo.due && todo.start > todo.due) {
+    return { start: span.from === to ? null : span.from, due: to };
+  }
+  return { due: to };
 }
 
 /** The days a span covers within a run of days, as the index of its first and how many. */

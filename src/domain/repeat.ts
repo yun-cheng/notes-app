@@ -1,4 +1,4 @@
-import { addDays, parseDateKey, toDateKey } from './dates';
+import { addDays, daysBetween, isDateKey, parseDateKey, toDateKey } from './dates';
 import type { Repeat, RepeatUnit } from './types';
 
 /**
@@ -57,12 +57,25 @@ export function firstDue(repeat: Repeat, today: string): string {
  * today, keeping its rhythm: a weekly todo due last Monday, ticked on Wednesday, is next due Monday.
  */
 export function nextDue(due: string | null, repeat: Repeat, today: string): string {
-  const from = due ?? today;
-  if (repeat.unit === 'weekday') return step(from > today ? from : today, repeat, 1);
-  let times = 1;
-  let next = step(from, repeat, 1);
+  const baseToday = isDateKey(today) ? today : toDateKey(new Date());
+  if (!isRepeat(repeat)) return addDays(baseToday, 1);
+  const from = due && isDateKey(due) ? due : baseToday;
+  if (repeat.unit === 'weekday') return step(from > baseToday ? from : baseToday, repeat, 1);
+  if (repeat.unit === 'day' || repeat.unit === 'week') {
+    const span = repeat.unit === 'week' ? 7 * repeat.every : repeat.every;
+    const diff = daysBetween(from, baseToday);
+    const times = diff >= 0 ? Math.floor(diff / span) + 1 : 1;
+    return step(from, repeat, times);
+  }
+  const stepMonths = repeat.unit === 'year' ? 12 * repeat.every : repeat.every;
+  const [fy, fm] = from.split('-').map(Number);
+  const [ty, tm] = baseToday.split('-').map(Number);
+  const monthDiff = (ty - fy) * 12 + (tm - fm);
   // Counted from `from` each time, so a month's day isn't worn down by short months on the way.
-  while (next <= today) next = step(from, repeat, ++times);
+  let times = monthDiff >= 0 ? Math.max(1, Math.floor(monthDiff / stepMonths)) : 1;
+  let next = step(from, repeat, times);
+  let guard = 0;
+  while (next <= baseToday && guard++ < 4) next = step(from, repeat, ++times);
   return next;
 }
 

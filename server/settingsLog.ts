@@ -113,7 +113,12 @@ export function settingsLogRoutes(app: Hono<AppEnv>) {
     // Never leak hidden spaces' history in the global settings-history feed; also drop member-scoped rows for vaults the user left.
     const notHidden = `NOT EXISTS (SELECT 1 FROM vault_members hm WHERE hm.vault_id = s.vault_id AND hm.user_id = ? AND ((hm.role = 'owner' AND v.hidden = 1) OR (hm.role != 'owner' AND hm.hidden = 1)))`;
     const { results } = vaultId
-      ? await c.env.DB.prepare(`SELECT ${cols} ${from} WHERE s.vault_id = ? AND ((s.scope = 'space' AND EXISTS (${member})) OR (s.scope = 'member' AND s.user_id = ?)) ORDER BY s.at DESC LIMIT 300`)
+      ? await c.env.DB.prepare(
+          `SELECT ${cols} ${from}
+           WHERE s.vault_id = ? AND EXISTS (${member})
+             AND (s.scope = 'space' OR (s.scope = 'member' AND s.user_id = ?))
+           ORDER BY s.at DESC LIMIT 300`,
+        )
           .bind(me, me, me, vaultId, me, me)
           .all<Record<string, unknown>>()
       : await c.env.DB.prepare(

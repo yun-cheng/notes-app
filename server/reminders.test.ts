@@ -179,4 +179,39 @@ describe('reminders on the server', () => {
     await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify({ ...subscription('https://push.example.com/shared'), timeZone: 'UTC', lead: 0 }) }, ben.cookie);
     expect((await db.prepare(`SELECT COUNT(*) AS n FROM sealed_reminders`).first<{ n: number }>())!.n).toBe(0);
   });
+
+  it('redacts hidden/disguised PIN reminders and excludes non-admin editors in onlyAdminsPost spaces', async () => {
+    const { db, signIn, call, push } = setup();
+    const ann = await signIn('ann');
+    const ben = await signIn('ben');
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify({ ...subscription('https://push.example.com/ann'), timeZone: 'UTC', lead: 0 }) }, ann.cookie);
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify({ ...subscription('https://push.example.com/ben'), timeZone: 'UTC', lead: 0 }) }, ben.cookie);
+
+    const hidden = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Hidden', pin, hidden: true }) }, ann.cookie)).json()) as { id: string };
+    const disguised = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Secret', pin }) }, ann.cookie)).json()) as { id: string };
+    await db
+      .prepare(`UPDATE vaults SET locked_display = ? WHERE id = ?`)
+      .bind(JSON.stringify({ style: 'disguise', name: 'Groceries', preview: 'Check list' }), disguised.id)
+      .run();
+    const adminOnly = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Announce', chat: { onlyAdminsPost: true } }) }, ann.cookie)).json()) as { id: string };
+    await call(`/api/vaults/${adminOnly.id}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+
+    await push(ann.cookie, [
+      rec(hidden.id, 't-hid', { payload: todo({ title: 'Secret hidden task', dueTime: '15:00' }) }),
+      rec(disguised.id, 't-dis', { payload: todo({ title: 'Secret disguised task', dueTime: '15:00' }) }),
+      rec(adminOnly.id, 't-adm', { payload: todo({ title: 'Admin announcement', dueTime: '15:00' }) }),
+    ]);
+
+    const sent: { endpoint: string; msg: unknown }[] = [];
+    await sendReminders(db, async (target, message) => (sent.push({ endpoint: target.endpoint, msg: message }), 'sent'), Date.parse('2026-11-20T15:01:00Z'));
+
+    // Hidden space masks title, body, url, and tag (no card_id or dueTime leak).
+    expect(sent.map((s) => s.msg)).toContainEqual({ title: 'Notes', body: 'Reminder', url: '/vaults/hidden', tag: 'due:private' });
+    // Disguised space uses disguised name and preview.
+    expect(sent.map((s) => s.msg)).toContainEqual({ title: 'Groceries', body: 'Check list', url: '/journal', tag: 'due:private' });
+    // Non-admin editor Ben in onlyAdminsPost space receives no push, while owner Ann does.
+    expect(sent.filter((s) => s.endpoint === 'https://push.example.com/ben')).toEqual([]);
+    expect(sent.some((s) => s.endpoint === 'https://push.example.com/ann' && (s.msg as { title?: string }).title === 'Admin announcement')).toBe(true);
+  });
 });

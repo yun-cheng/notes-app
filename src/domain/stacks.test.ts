@@ -67,4 +67,29 @@ describe('stacks', () => {
       ]),
     );
   });
+
+  it('ignores nested/cyclic stack references, keeps archived items visible in Archive, and handles duplicates safely', () => {
+    // Cyclic stacks A <-> B must never hide either stack.
+    const sA = stack('sA', ['sB', 'a'], 1);
+    const sB = stack('sB', ['sA', 'b'], 2);
+    const cycOf = stackIndex([sA, sB, a, b]);
+    expect(cycOf.has('sA')).toBe(false);
+    expect(cycOf.has('sB')).toBe(false);
+    expect(foldStacks([sA, sB, a, b].map(item), cycOf).map((i) => i.card.id)).toEqual(['sA', 'sB']);
+
+    // Live stack wins ownership over an older archived stack, and archived entries are never folded into an archived stack.
+    const archStack = { ...stack('sOld', ['a'], 0), archived: true };
+    const liveStack = stack('sLive', ['a'], 10);
+    expect(stackIndex([archStack, liveStack, a]).get('a')).toBe('sLive');
+    const archEntry = { ...a, archived: true };
+    const archOf = stackIndex([archStack, archEntry]);
+    expect(foldStacks([archStack, archEntry].map(item), archOf).map((i) => i.card.id)).toEqual(['sOld', 'a']);
+
+    // Duplicate IDs and missing moved IDs never produce duplicates or undefined.
+    const dupStack = stack('sDup', ['a', 'a', 'b']);
+    expect(stackEntries(dupStack, byId([dupStack, a, b]), stackIndex([dupStack, a, b])).map((e) => e.id)).toEqual(['a', 'b']);
+    expect(moveInStack(['a', 'a', 'b', 'c'], ['a', 'b', 'c'], 'c', 0)).toEqual(['c', 'a', 'b']);
+    expect(moveInStack(['a', 'b'], ['a', 'b'], 'missing', 0)).toEqual(['a', 'b']);
+    expect(stackPlan(['c', 'c', 'a'], stack('n', ['a', 'a']), [])).toEqual(new Map([['n', ['a', 'c']]]));
+  });
 });

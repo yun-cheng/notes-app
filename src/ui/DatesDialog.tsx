@@ -8,6 +8,7 @@ import { useCards, useToday } from '../state/CardsContext';
 import { Icon } from './Icon';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 /** The first day of the week where the person is: 0 for Sunday, 1 for Monday. */
 export function firstDayOfWeek(): number {
@@ -90,20 +91,12 @@ export function DatesDialog({
   const written = useMemo(() => new Set(index.live.filter((c) => c.type !== 'tag').map((c) => toDateKey(new Date(c.createdAt)))), [index]);
   const writtenIn = useMemo(() => new Set([...written].flatMap((d) => [d.slice(0, 7), d.slice(0, 4)])), [written]);
 
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      // In the months or years, Escape steps back toward the days; there, it closes.
-      if (view === 'years') setView('months');
-      else if (view === 'months') setView('days');
-      else onClose();
-    };
-    // Before other Escape handlers, so this closes only the dialog, not a sheet under it.
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, view]);
+  useEscapeToClose(() => {
+    // In the months or years, Escape steps back toward the days; there, it closes.
+    if (view === 'years') setView('months');
+    else if (view === 'months') setView('days');
+    else onClose();
+  });
 
   // The quick choice in use is in sight as it opens, on a phone's row that scrolls too.
   const quickRef = useRef<HTMLDivElement>(null);
@@ -185,9 +178,20 @@ export function DatesDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(onClose);
   useDialogFocus(dialogRef);
+  const tabDay = [focusDay, start, today].find((d): d is string => !!d && grid.includes(d)) ?? `${month}-01`;
 
   return createPortal(
-    <div className="dialog-backdrop" {...backdrop}>
+    <div
+      className="dialog-backdrop"
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        backdrop.onPointerDown(e);
+      }}
+      onClick={(e) => {
+        e.stopPropagation();
+        backdrop.onClick(e);
+      }}
+    >
       <div ref={dialogRef} tabIndex={-1} className="dialog dates-dialog" role="dialog" aria-modal="true" aria-labelledby="dates-title">
         <div className="dates__top">
           <h2 id="dates-title">Date</h2>
@@ -306,7 +310,7 @@ export function DatesDialog({
                     aria-pressed={inRange}
                     aria-label={`${parseDateKey(d).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}${written.has(d) ? ', has entries' : ''}`}
                     // Only the day with focus, or the picked one, is a Tab stop; the arrow keys move between days.
-                    tabIndex={d === (focusDay ?? start ?? today) ? 0 : -1}
+                    tabIndex={d === tabDay ? 0 : -1}
                     onClick={() => choose(d)}
                     onMouseEnter={() => setHover(d)}
                   >

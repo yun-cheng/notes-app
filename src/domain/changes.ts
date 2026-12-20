@@ -1,7 +1,7 @@
 import type { RecentVersion, RecentVersionsResponse } from '../sync/protocol';
 import { displayTitle, isBlank } from './content';
 import { effectiveType, entryMatcher, type StreamFilter } from './stream';
-import type { Card, CardRecord } from './types';
+import { EMPTY_DOC, type Card, type CardRecord } from './types';
 
 /**
  * One change this device made to a card, as the change log stores it: the card's record before and after.
@@ -83,7 +83,8 @@ export function changedFields(before: Card, after: Card): string[] {
 export const isTextChange = (fields: string[]) => fields.length > 0 && fields.every((f) => TEXT.has(f));
 
 /** A few words for what a change did. */
-export function describeChange({ before, after, fields, auto }: Pick<Change, 'before' | 'after' | 'fields' | 'auto'>): string {
+export function describeChange({ before, after, fields, auto, sealed }: Pick<Change, 'before' | 'after' | 'fields' | 'auto'> & { sealed?: boolean }): string {
+  if (sealed) return 'Changed';
   if (!before) return 'Created';
   const has = (key: string) => fields.includes(key);
   if (has('deleted')) return after.deleted ? 'Moved to Trash' : 'Restored from Trash';
@@ -123,14 +124,35 @@ export function changeTitle(change: Change, current?: Card): string {
   return displayTitle(current ?? change.after);
 }
 
+function opaqueCard(card: Card): Card {
+  return {
+    id: card.id,
+    vaultId: card.vaultId,
+    updatedAt: card.updatedAt,
+    deleted: false,
+    seq: 0,
+    createdAt: 0,
+    type: 'note',
+    title: '',
+    content: EMPTY_DOC,
+    tags: [],
+  };
+}
+
 /**
  * A change as it may be shown while some vaults are locked: unreadable when its card is in one of them, or was
  * before the change. A vault from before encryption can be locked with its cards still readable in the database.
  */
 export function sealLocked(change: Change, locked: ReadonlySet<string>): Change {
-  if (change.sealed) return change;
-  const shut = locked.has(change.after.vaultId) || (!!change.before && locked.has(change.before.vaultId));
-  return shut ? { ...change, sealed: true } : change;
+  const shut = change.sealed || locked.has(change.after.vaultId) || (!!change.before && locked.has(change.before.vaultId));
+  if (!shut) return change;
+  return {
+    ...change,
+    sealed: true,
+    fields: [],
+    before: change.before ? opaqueCard(change.before) : null,
+    after: opaqueCard(change.after),
+  };
 }
 
 /**

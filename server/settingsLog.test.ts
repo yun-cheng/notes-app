@@ -42,5 +42,12 @@ describe('settings history', () => {
     await send(ann.cookie, 'PUT', '/api/notify-default', { mode: 'off' });
     expect((await history(ann.cookie)).find((c) => c.field === 'notify_default')).toMatchObject({ scope: 'account', before: 'all', after: 'off' });
     expect((await history(ben.cookie)).some((c) => c.field === 'notify_default')).toBe(false);
+
+    // Once Ben is removed from the space (or withheld from vault_access), querying ?vault=<id> returns nothing and never leaks the renamed vault's live name.
+    await send(ann.cookie, 'DELETE', `/api/vaults/${family.id}/members/${ben.user.id}`);
+    await send(ann.cookie, 'PATCH', `/api/vaults/${family.id}`, { name: 'TopSecretRename' });
+    const benAfterRemoval = await history(ben.cookie, family.id);
+    expect(benAfterRemoval).toEqual([]);
+    expect(JSON.stringify(benAfterRemoval)).not.toContain('TopSecretRename');
   });
 });

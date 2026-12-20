@@ -1,3 +1,4 @@
+import { canWriteIn, mainVault } from '../domain/access';
 import { displayTitle } from '../domain/content';
 import { isStack, stackPlan, stacksOf } from '../domain/stacks';
 import type { NoteCard, TodoCard } from '../domain/types';
@@ -5,7 +6,7 @@ import { useCards } from '../state/CardsContext';
 import { entries } from './entryActions';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
-import { usePermissions } from './viewOnly';
+import { usePermissions, useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
 /** Stacks open in the journal, showing their entries: kept while the app is open. */
 export const openStacks = new Set<string>();
@@ -16,38 +17,72 @@ export const openStacks = new Set<string>();
  * undone from its toast. Stacks picked besides the one they go into stay as they are.
  */
 export function useStacking() {
-  const { index, repo } = useCards();
+  const { index, repo, vaults, locked, accountId } = useCards();
   const may = usePermissions();
+  const viewOnly = useViewOnly();
   const toast = useToast();
   const { undoButton } = useUndo();
 
   return async (ids: string[]) => {
-    const picked = ids.map((id) => index.byId.get(id)).filter((c): c is NoteCard | TodoCard => !!c && !c.deleted && (c.type === 'note' || c.type === 'todo'));
+    if (viewOnly) {
+      toast(VIEW_ONLY_NOTE);
+      return;
+    }
+    const picked = ids
+      .map((id) => index.byId.get(id))
+      .filter((c): c is NoteCard | TodoCard => !!c && !c.deleted && !c.archived && !c.template && (c.type === 'note' || c.type === 'todo'));
     const into = picked.find((c): c is NoteCard => isStack(c) && may(c).edit);
-    const stacking = picked.filter((c) => !isStack(c)).sort((a, b) => a.createdAt - b.createdAt);
+    const ownerOf = stacksOf(index);
+    const editableStacks = index.live.filter((c): c is NoteCard => isStack(c) && may(c).edit);
+    const stacking = picked
+      .filter((c) => {
+        if (isStack(c)) return false;
+        const currentStackId = ownerOf.get(c.id);
+        if (currentStackId && currentStackId !== into?.id) {
+          const currentStack = index.byId.get(currentStackId);
+          if (isStack(currentStack) && !may(currentStack).edit) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.createdAt - b.createdAt);
     if (!stacking.length || (!into && stacking.length < 2)) {
       toast('Pick two or more entries to stack, or a stack and the entries to put in it.');
       return;
     }
-    const stacks = index.live.filter((c): c is NoteCard => isStack(c));
-    // Asked for together, with no waiting in between, so it's one change to undo.
-    const action = repo.action();
-    const undo = undoButton(action);
-    if (into) {
-      const lists = stackPlan(stacking.map((c) => c.id), into, stacks);
-      for (const [id, stack] of lists) void repo.update(id, { stack });
-      openStacks.add(into.id);
-      toast(`Added ${entries(stacking.length)} to “${displayTitle(into)}”`, { action: undo });
-      return;
+    try {
+      if (into) {
+        // Queue all writes synchronously in one microtask turn so repo.action() groups them into one Undo.
+        const action = repo.action();
+        const lists = stackPlan(stacking.map((c) => c.id), into, editableStacks);
+        await Promise.all([...lists].map(([id, stack]) => repo.update(id, { stack })));
+        openStacks.add(into.id);
+        toast(`Added ${entries(stacking.length)} to “${displayTitle(into)}”`, { action: undoButton(action) });
+        return;
+      }
+      const first = stacking[0];
+      const preferred = vaults.find((v) => v.id === first.vaultId);
+      const fallback = mainVault(vaults, accountId);
+      const targetVault =
+        (preferred && canWriteIn(preferred, locked) ? preferred : null) ??
+        (fallback && canWriteIn(fallback, locked) ? fallback : null) ??
+        vaults.find((v) => canWriteIn(v, locked)) ??
+        null;
+      if (!targetVault) {
+        toast('Unlock a writable space first.');
+        return;
+      }
+      const action = repo.action();
+      const fresh = { id: repo.newId(), stack: [] } as unknown as NoteCard;
+      const lists = stackPlan(stacking.map((c) => c.id), fresh, editableStacks);
+      await Promise.all([
+        ...[...lists].filter(([id]) => id !== fresh.id).map(([id, stack]) => repo.update(id, { stack })),
+        repo.createNote({ id: fresh.id, stack: lists.get(fresh.id), vaultId: targetVault.id }),
+      ]);
+      openStacks.add(fresh.id);
+      toast(`Stacked ${entries(stacking.length)}`, { action: undoButton(action) });
+    } catch {
+      toast("Couldn't stack those entries right now.");
     }
-    const first = stacking[0];
-    const fresh = { id: repo.newId(), stack: [] } as unknown as NoteCard;
-    const lists = stackPlan(stacking.map((c) => c.id), fresh, stacks);
-    for (const [id, stack] of lists) if (id !== fresh.id) void repo.update(id, { stack });
-    // Made now, in the vault of the first of them where this account can write in it.
-    void repo.createNote({ id: fresh.id, stack: lists.get(fresh.id), vaultId: may(first).edit ? first.vaultId : undefined });
-    openStacks.add(fresh.id);
-    toast(`Stacked ${entries(stacking.length)}`, { action: undo });
   };
 }
 

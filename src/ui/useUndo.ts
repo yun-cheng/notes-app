@@ -1,13 +1,26 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
+import { canWriteIn, permissions } from '../domain/access';
 import { canRedo, canUndo, changeTitle, describeChange, matchesChange, nextRedo, nextUndo, type Change } from '../domain/changes';
 import { isFiltered, parseFilter, type StreamFilter } from '../domain/stream';
 import type { Card } from '../domain/types';
 import { useServices, useToday } from '../state/CardsContext';
-import { usePermissions } from './viewOnly';
+import type { CardRepository } from '../storage/repository';
+import { useViewOnly } from './viewOnly';
 import { useToast } from './Toast';
 
 export type Direction = 'undo' | 'redo';
+
+/** Serializes undo/redo runs per repository so rapid Cmd+Z presses read changes strictly after the prior revert commits. */
+const queues = new WeakMap<CardRepository, Promise<void>>();
+
+function enqueueUndo(repo: CardRepository, task: () => Promise<void>): Promise<void> {
+  const prev = queues.get(repo) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const settled = next.then(() => undefined, () => undefined);
+  queues.set(repo, settled);
+  return next;
+}
 
 /**
  * Whether a change can be undone or redone right now: its card still holds what the change (or its undo) left,
@@ -16,26 +29,33 @@ export type Direction = 'undo' | 'redo';
 export function useCanRevert() {
   // Read when undoing, as they are then: drawing nothing, it needn't redraw when they change.
   const { latest } = useServices();
-  const may = usePermissions();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   return useCallback(
     (change: Change, current: Card | undefined, direction: Direction): boolean => {
+      if (viewOnlyRef.current) return false;
       if (!current || !(direction === 'undo' ? canUndo(change, current) : canRedo(change, current))) return false;
-      const { vaults, locked } = latest();
+      const { vaults, locked, shared } = latest();
       const touched = [change.after.vaultId, change.before?.vaultId, current.vaultId];
       if (touched.some((id) => id && locked.has(id))) return false;
-      const can = may(current);
+      // Do not mutate non-deleted fields on a card that was trashed on another device.
+      if (current.deleted && change.before && !change.fields.includes('deleted')) return false;
+      // Evaluate directly from latest() rather than usePermissions() so Restore -> Undo toasts work inside Trash.
+      const can = permissions(current, vaults, shared);
       if (change.fields.includes('vaultId')) {
         // The vault it goes back to has to be one this account can still write to.
         const target = direction === 'undo' ? change.before?.vaultId : change.after.vaultId;
         const vault = vaults.find((v) => v.id === target);
-        if (!vault || vault.role === 'viewer') return false;
+        if (!vault || !canWriteIn(vault, locked)) return false;
       }
       const managing = !change.before || change.fields.includes('deleted') || change.fields.includes('vaultId');
       // Turning a card's view only on or off is taken back by whoever may turn it.
       if (change.before && change.fields.every((f) => f === 'viewOnly' || f === 'updatedAt')) return can.protect;
+      if (change.fields.includes('pinnedAt') && !can.pin) return false;
       return managing ? can.manage : can.edit;
     },
-    [latest, may],
+    [latest],
   );
 }
 
@@ -73,21 +93,22 @@ export function useUndo() {
   const scope = useUndoScope();
 
   const run = useCallback(
-    async (direction: Direction, pick: Pick): Promise<void> => {
-      const rows = await repo.readChanges();
-      const current = new Map(rows.map((row) => [row.change.n, row.current]));
-      const picked = pick(
-        rows.map((row) => row.change),
-        (change) => canRevert(change, current.get(change.n), direction),
-      );
-      const done = picked.length ? await repo.revert(picked.map((c) => c.n), direction) : [];
-      if (!done.length) return toast(direction === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
-      const changes = picked.filter((c) => done.includes(c.n));
-      const back: Direction = direction === 'undo' ? 'redo' : 'undo';
-      toast(`${direction === 'undo' ? 'Undid' : 'Redid'}: ${summary(changes, (c) => current.get(c.n))}`, {
-        action: { label: back === 'undo' ? 'Undo' : 'Redo', run: () => void run(back, (all, usable) => all.filter((c) => done.includes(c.n) && usable(c))) },
-      });
-    },
+    (direction: Direction, pick: Pick): Promise<void> =>
+      enqueueUndo(repo, async () => {
+        const rows = await repo.readChanges();
+        const current = new Map(rows.map((row) => [row.change.n, row.current]));
+        const picked = pick(
+          rows.map((row) => row.change),
+          (change) => canRevert(change, current.get(change.n), direction),
+        );
+        const done = picked.length ? await repo.revert(picked.map((c) => c.n), direction) : [];
+        if (!done.length) return toast(direction === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
+        const changes = picked.filter((c) => done.includes(c.n));
+        const back: Direction = direction === 'undo' ? 'redo' : 'undo';
+        toast(`${direction === 'undo' ? 'Undid' : 'Redid'}: ${summary(changes, (c) => current.get(c.n))}`, {
+          action: { label: back === 'undo' ? 'Undo' : 'Redo', run: () => void run(back, (all, usable) => all.filter((c) => done.includes(c.n) && usable(c))) },
+        });
+      }),
     [repo, canRevert, toast],
   );
 

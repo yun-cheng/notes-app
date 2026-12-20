@@ -1,5 +1,5 @@
-import { addDays, daysBetween, toTimeKey } from './dates';
-import { nextDue } from './repeat';
+import { addDays, daysBetween, isDateKey, toTimeKey } from './dates';
+import { isRepeat, nextDue } from './repeat';
 import type { TodoCard } from './types';
 
 /** Todos due on a day, in the order they were written. Today and Upcoming are journal filters now, in stream.ts. */
@@ -26,8 +26,11 @@ export interface Completion {
  */
 export function completeTodo(todo: TodoCard, today: string): Completion {
   const wait = todo.waiting ? ({ patch: { waiting: false }, undo: { waiting: true } } as const) : { patch: {}, undo: {} };
-  if (!todo.repeat) return { patch: { status: 'done', ...wait.patch }, undo: { status: 'open', ...wait.undo } };
+  if (!todo.repeat || !isRepeat(todo.repeat)) return { patch: { status: 'done', ...wait.patch }, undo: { status: 'open', ...wait.undo } };
   const next = nextDue(todo.due, todo.repeat, today);
-  const start = todo.start && todo.due ? { patch: { start: addDays(todo.start, daysBetween(todo.due, next)) }, undo: { start: todo.start } } : { patch: {}, undo: {} };
+  const start =
+    todo.start && todo.due && isDateKey(todo.start) && isDateKey(todo.due)
+      ? { patch: { start: addDays(todo.start, daysBetween(todo.due, next)) }, undo: { start: todo.start } }
+      : { patch: {}, undo: {} };
   return { patch: { due: next, ...start.patch, ...wait.patch }, undo: { due: todo.due, ...start.undo, ...wait.undo }, next };
 }

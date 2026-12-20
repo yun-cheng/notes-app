@@ -12,19 +12,29 @@ type Entry = NoteCard | TodoCard;
 
 export const isStack = (card: Card | undefined): card is NoteCard => card?.type === 'note' && Array.isArray(card.stack);
 
-/** Which stack each entry is in, from the live cards: the stack made first, when two list it. */
+/** Which stack each entry is in, from the live cards: non-archived stacks win, then the stack made first. */
 export function stackIndex(cards: Card[]): Map<string, string> {
-  const stacks = cards.filter((c): c is NoteCard => isStack(c) && !c.deleted).sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  const stacks = cards
+    .filter((c): c is NoteCard => isStack(c) && !c.deleted)
+    .sort((a, b) => Number(!!a.archived) - Number(!!b.archived) || a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  const stackIds = new Set(stacks.map((s) => s.id));
   const of = new Map<string, string>();
-  for (const stack of stacks) for (const id of stack.stack!) if (id !== stack.id && !of.has(id)) of.set(id, stack.id);
+  for (const stack of stacks) {
+    for (const id of stack.stack!) {
+      if (id !== stack.id && !stackIds.has(id) && !of.has(id)) of.set(id, stack.id);
+    }
+  }
   return of;
 }
 
 /** The entries in a stack, in its order: the ones this device has and can show, not trashed, archived or stacks. */
 export function stackEntries(stack: NoteCard, byId: ReadonlyMap<string, Card>, of: ReadonlyMap<string, string>): Entry[] {
+  const seen = new Set<string>();
   return (stack.stack ?? []).flatMap((id) => {
+    if (seen.has(id)) return [];
     const card = byId.get(id);
     if (!card || card.deleted || card.archived || card.template || (card.type !== 'note' && card.type !== 'todo') || isStack(card) || of.get(id) !== stack.id) return [];
+    seen.add(id);
     return [card];
   });
 }
@@ -34,6 +44,7 @@ export function foldStacks(items: StreamItem[], of: ReadonlyMap<string, string>)
   if (!of.size) return items;
   const shown = new Set(items.map((i) => i.card.id));
   return items.filter((i) => {
+    if (i.card.archived || i.card.template || isStack(i.card)) return true;
     const stack = of.get(i.card.id);
     return !stack || !shown.has(stack);
   });
@@ -41,13 +52,27 @@ export function foldStacks(items: StreamItem[], of: ReadonlyMap<string, string>)
 
 /** A stack's list with `id` moved to `index` among the entries it shows (`shown`, in order), the rest kept in place. */
 export function moveInStack(list: string[], shown: string[], id: string, index: number): string[] {
-  const others = shown.filter((s) => s !== id);
+  const uniqueShown = [...new Set(shown)];
+  if (!uniqueShown.includes(id)) return list;
+  const others = uniqueShown.filter((s) => s !== id);
   const at = Math.max(0, Math.min(index, others.length));
   const order = [...others.slice(0, at), id, ...others.slice(at)];
   // Entries the stack lists but doesn't show (trashed, archived, not here) keep their places among the rest.
   let next = 0;
-  const visible = new Set(shown);
-  return list.map((s) => (visible.has(s) ? order[next++] : s));
+  const visible = new Set(uniqueShown);
+  const seenVisible = new Set<string>();
+  const out: string[] = [];
+  for (const s of list) {
+    if (!visible.has(s)) {
+      out.push(s);
+      continue;
+    }
+    if (seenVisible.has(s)) continue;
+    seenVisible.add(s);
+    if (next < order.length) out.push(order[next++]);
+  }
+  while (next < order.length) out.push(order[next++]);
+  return out;
 }
 
 /**
@@ -55,15 +80,16 @@ export function moveInStack(list: string[], shown: string[], id: string, index: 
  * order given, and any other stack they were in lets them go. With no stack among them, `into` is a new one.
  */
 export function stackPlan(ids: string[], into: NoteCard, stacks: NoteCard[]): Map<string, string[]> {
-  const moving = ids.filter((id) => id !== into.id);
+  const moving = [...new Set(ids)].filter((id) => id !== into.id);
+  const movingSet = new Set(moving);
   const lists = new Map<string, string[]>();
   for (const stack of stacks) {
     if (stack.id === into.id) continue;
-    const kept = stack.stack!.filter((id) => !moving.includes(id));
+    const kept = stack.stack!.filter((id) => !movingSet.has(id));
     if (kept.length !== stack.stack!.length) lists.set(stack.id, kept);
   }
   // Those already in it keep their places.
-  const current = into.stack ?? [];
+  const current = [...new Set(into.stack ?? [])];
   lists.set(into.id, [...current, ...moving.filter((id) => !current.includes(id))]);
   return lists;
 }

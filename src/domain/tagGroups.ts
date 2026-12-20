@@ -50,10 +50,14 @@ export function buildTagGroups(cards: TagCard[]): TagGroups {
 
 /** An entry's tags with one more. A tag from a one-choice group replaces the group's other tag. */
 export function withTag(tags: string[], tagId: string, groupOf: Map<string, TagGroup>): string[] {
-  if (tags.includes(tagId)) return tags;
   const group = groupOf.get(tagId);
-  const kept = group?.choice === 'one' ? tags.filter((t) => groupOf.get(t) !== group) : tags;
-  return [...kept, tagId];
+  if (group?.choice === 'one') {
+    const kept = tags.filter((t) => groupOf.get(t) !== group);
+    if (tags.includes(tagId) && kept.length === tags.length - 1) return tags;
+    return [...kept, tagId];
+  }
+  if (tags.includes(tagId)) return tags;
+  return [...tags, tagId];
 }
 
 /** Tags in the order they were typed, each one-choice group keeping the last of its tags. */

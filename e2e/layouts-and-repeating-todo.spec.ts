@@ -100,7 +100,13 @@ test('compound: repeating todo advances on tick + URL appears in /links + Board,
 
     // 3. Exercise all remaining major views/layouts with zero console/page/HTTP errors.
     const today = new Date().toISOString().slice(0, 10);
-    for (const route of ['/calendar', '/timeline', '/files', '/journal?vault=notes-u-demo&layout=board', `/day/${today}`]) {
+    // Invalid ?m=2026-99 must fall back cleanly to the current month instead of rolling into 2034.
+    await page.goto('/calendar?m=2026-99');
+    await expect(page.locator('.boot')).toHaveCount(0);
+    await expect(page.locator('.date-nav__label')).toContainText(String(new Date().getFullYear()));
+    await expect(page.locator('.date-nav__label')).not.toContainText('2034');
+
+    for (const route of ['/calendar', '/timeline', '/files', '/journal?vault=notes-u-demo&board=state', `/day/${today}`]) {
       await page.goto(route);
       await expect(page.locator('.boot')).toHaveCount(0);
       await expect(page.getByRole('main')).toBeVisible();
@@ -112,6 +118,18 @@ test('compound: repeating todo advances on tick + URL appears in /links + Board,
         await expect(page.locator('.timeline')).toHaveCSS('--day', '24px');
         await zoom.getByRole('button', { name: 'Wide' }).click();
         await expect(page.locator('.timeline')).toHaveCSS('--day', '48px');
+      }
+      if (route.includes('board=state')) {
+        // Keyboard board move emits a working Undo toast (not "Nothing to undo").
+        const openCol = page.locator('.board__column[data-column="open"]');
+        const grip = openCol.locator('.board__card', { hasText: todoMarker }).locator('.board__grip');
+        await expect(grip).toBeVisible({ timeout: 15_000 });
+        await grip.focus();
+        await page.keyboard.press('ArrowRight');
+        const undoBtn = page.locator('.toast').getByRole('button', { name: 'Undo', exact: true });
+        await expect(undoBtn).toBeVisible({ timeout: 10_000 });
+        await undoBtn.click();
+        await expect(page.locator('.toast')).toContainText(/Undid:/, { timeout: 10_000 });
       }
     }
   } finally {

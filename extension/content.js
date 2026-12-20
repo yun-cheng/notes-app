@@ -195,7 +195,8 @@
         : `/service/api/v2/forums/${encodeURIComponent(forum)}/posts?popular=${popular}&limit=${limit}`;
     const apiRes = await fetchDcardApiJson(apiPath);
     if (apiRes.ok && Array.isArray(apiRes.data)) {
-      await enrichPersonaAvatars(apiRes.data, 6);
+      // Only attach already-cached persona avatars on board listings (0 extra network requests).
+      await enrichPersonaAvatars(apiRes.data, 0);
       const items = apiRes.data
         .map((post) => api.extractDcardApiPost(post, null, forum === 'trending' ? '' : forum))
         .filter(Boolean)
@@ -262,16 +263,21 @@
       }
     }
 
-    return { ok: true, source: 'dom', items: [...collected.values()].slice(0, limit) };
+    return {
+      ok: true,
+      source: 'dom',
+      ...(apiRes.blocked ? { apiBlocked: true } : {}),
+      items: [...collected.values()].slice(0, limit),
+    };
   }
 
   async function resolvePersonaAvatar(uid) {
     const clean = String(uid || '').replace(/^@+/, '').trim().toLowerCase();
-    if (!/^[a-z0-9_.-]{1,50}$/.test(clean)) return '';
-    if (personaAvatarCache.has(clean)) return personaAvatarCache.get(clean);
+    if (!/^[a-z0-9_.-]{1,50}$/.test(clean)) return { url: '', blocked: false };
+    if (personaAvatarCache.has(clean)) return { url: personaAvatarCache.get(clean), blocked: false };
     const res = await fetchDcardApiJson(`/service/api/v2/personas/${encodeURIComponent(clean)}`);
     // Do not poison the negative cache on transient 403/503/network failures.
-    if (!res.ok) return '';
+    if (!res.ok) return { url: '', blocked: !!res.blocked };
     let avatarUrl = '';
     if (res.data && typeof res.data === 'object') {
       const cand = res.data.avatar || res.data.avatarUrl || res.data.photoUrl || '';
@@ -294,7 +300,7 @@
       if (oldest !== undefined) personaAvatarCache.delete(oldest);
     }
     personaAvatarCache.set(clean, avatarUrl);
-    return avatarUrl;
+    return { url: avatarUrl, blocked: false };
   }
 
   function hasExistingApiAvatar(r) {
@@ -322,7 +328,7 @@
     return uid.replace(/^@+/, '').toLowerCase();
   }
 
-  async function enrichPersonaAvatars(records, maxLookups = 6) {
+  async function enrichPersonaAvatars(records, maxLookups = 2) {
     const targets = [];
     const seenUids = new Set();
     for (const r of records) {
@@ -334,13 +340,18 @@
         if (cached) r.avatar = cached;
         continue;
       }
-      if (!seenUids.has(uid) && seenUids.size < maxLookups) {
+      if (maxLookups > 0 && !seenUids.has(uid) && seenUids.size < maxLookups) {
         seenUids.add(uid);
       }
       if (seenUids.has(uid)) targets.push({ record: r, uid });
     }
     if (!seenUids.size) return;
-    await Promise.all([...seenUids].map((uid) => resolvePersonaAvatar(uid)));
+    const uids = [...seenUids];
+    for (let i = 0; i < uids.length; i++) {
+      if (i > 0) await sleep(180);
+      const res = await resolvePersonaAvatar(uids[i]);
+      if (res.blocked) break;
+    }
     for (const { record, uid } of targets) {
       const url = personaAvatarCache.get(uid);
       if (url && !record.avatar) record.avatar = url;
@@ -364,16 +375,17 @@
 
     const encoded = encodeURIComponent(topic);
     let apiRes = await fetchDcardApiJson(`/service/api/v2/topics/${encoded}/posts?limit=${limit}`);
-    if (!apiRes.ok || !Array.isArray(apiRes.data) || apiRes.data.length === 0) {
+    if (!apiRes.blocked && (!apiRes.ok || !Array.isArray(apiRes.data) || apiRes.data.length === 0)) {
+      await sleep(180);
       const searchRes = await fetchDcardApiJson(`/service/api/v2/search/posts?query=${encoded}&limit=${limit}&sort=like`);
       if (searchRes.ok && Array.isArray(searchRes.data)) {
         apiRes = searchRes;
-      } else if (searchRes.blocked && !apiRes.blocked) {
+      } else if (searchRes.blocked) {
         apiRes = searchRes;
       }
     }
     if (apiRes.ok && Array.isArray(apiRes.data)) {
-      await enrichPersonaAvatars(apiRes.data, 6);
+      await enrichPersonaAvatars(apiRes.data, 0);
       const rawItems = apiRes.data
         .map((post) => api.extractDcardApiPost(post, null, ''))
         .filter(Boolean);
@@ -426,14 +438,32 @@
       return { ok: false, error: 'Invalid Dcard post ID.' };
     }
 
-    // 1. Primary path: same-origin Dcard API v2 for full article + popular/pinned/all comments + subcomments + quoted posts.
+    // 1. Primary path: gentle, sequential same-origin Dcard API v2 calls (avoiding bursty Promise.all fan-outs).
     const postRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}`);
     if (postRes.ok && postRes.data && typeof postRes.data === 'object' && !Array.isArray(postRes.data)) {
       const encodedId = encodeURIComponent(postId);
-      const [popularRes, allRes] = await Promise.all([
-        fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?popular=true&limit=10`),
-        fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?limit=50`),
-      ]);
+      const expectedComments =
+        typeof postRes.data.commentCount === 'number' && Number.isFinite(postRes.data.commentCount)
+          ? postRes.data.commentCount
+          : null;
+      let apiThrottled = false;
+
+      let allRes = { ok: false, data: null, blocked: false };
+      let popularRes = { ok: false, data: null, blocked: false };
+      if (expectedComments !== 0) {
+        await sleep(160);
+        allRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?limit=50`);
+        if (allRes.blocked) apiThrottled = true;
+        const shouldFetchPopular =
+          expectedComments !== null
+            ? expectedComments > 10
+            : Array.isArray(allRes.data) && allRes.data.length >= 10;
+        if (!apiThrottled && shouldFetchPopular) {
+          await sleep(160);
+          popularRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?popular=true&limit=10`);
+          if (popularRes.blocked) apiThrottled = true;
+        }
+      }
       const byFloor = new Map();
       const orderedComments = [];
       const addComment = (c, flags = {}) => {
@@ -469,11 +499,13 @@
           existingPinned.__isPinned = true;
         } else if (postRes.data.pinnedComment && typeof postRes.data.pinnedComment === 'object') {
           addComment(postRes.data.pinnedComment, { __isPinned: true });
-        } else {
+        } else if (!apiThrottled) {
+          await sleep(160);
           const pinnedRes = await fetchDcardApiJson(
             `/service/api/v2/posts/${encodedId}/comments/${encodeURIComponent(pinnedId)}`,
           );
-          if (pinnedRes.ok && pinnedRes.data && typeof pinnedRes.data === 'object' && !Array.isArray(pinnedRes.data)) {
+          if (pinnedRes.blocked) apiThrottled = true;
+          else if (pinnedRes.ok && pinnedRes.data && typeof pinnedRes.data === 'object' && !Array.isArray(pinnedRes.data)) {
             addComment(pinnedRes.data, { __isPinned: true });
           }
         }
@@ -486,35 +518,42 @@
         return (Number(a.floor) || 0) - (Number(b.floor) || 0);
       });
 
-      // Fetch nested subcomments (B1-1, B1-2…) for up to 12 comments with replies (pinned/popular first, then chronological).
-      const parentsWithReplies = orderedComments
-        .filter((c) => c.id && typeof c.subCommentCount === 'number' && c.subCommentCount > 0)
-        .sort((a, b) => {
-          const scoreA = (a.__isPinned || a.pinned ? 2 : 0) + (a.__isPopular ? 1 : 0);
-          const scoreB = (b.__isPinned || b.pinned ? 2 : 0) + (b.__isPopular ? 1 : 0);
-          if (scoreA !== scoreB) return scoreB - scoreA;
-          return (Number(a.floor) || 0) - (Number(b.floor) || 0);
-        })
-        .slice(0, 12);
-      for (let i = 0; i < parentsWithReplies.length; i += 4) {
-        const batch = parentsWithReplies.slice(i, i + 4);
-        await Promise.all(
-          batch.map(async (parent) => {
-            const pid = encodeURIComponent(String(parent.id));
-            let subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?parentId=${pid}&limit=15`);
-            if (!subRes.ok || !Array.isArray(subRes.data)) {
-              subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments/${pid}/subComments?limit=15`);
+      // Gently fetch nested subcomments (B1-1, B1-2…) sequentially for top 4 comments with replies, stopping immediately on 403/503.
+      if (!apiThrottled) {
+        const parentsWithReplies = orderedComments
+          .filter((c) => c.id && typeof c.subCommentCount === 'number' && c.subCommentCount > 0)
+          .sort((a, b) => {
+            const scoreA = (a.__isPinned || a.pinned ? 2 : 0) + (a.__isPopular ? 1 : 0);
+            const scoreB = (b.__isPinned || b.pinned ? 2 : 0) + (b.__isPopular ? 1 : 0);
+            if (scoreA !== scoreB) return scoreB - scoreA;
+            return (Number(a.floor) || 0) - (Number(b.floor) || 0);
+          })
+          .slice(0, 4);
+        for (const parent of parentsWithReplies) {
+          await sleep(180);
+          const pid = encodeURIComponent(String(parent.id));
+          let subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?parentId=${pid}&limit=15`);
+          if (subRes.blocked) {
+            apiThrottled = true;
+            break;
+          }
+          if (!subRes.ok || !Array.isArray(subRes.data)) {
+            await sleep(160);
+            subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments/${pid}/subComments?limit=15`);
+            if (subRes.blocked) {
+              apiThrottled = true;
+              break;
             }
-            if (subRes.ok && Array.isArray(subRes.data) && subRes.data.length > 0) {
-              parent.__subComments = subRes.data;
-            }
-          }),
-        );
+          }
+          if (subRes.ok && Array.isArray(subRes.data) && subRes.data.length > 0) {
+            parent.__subComments = subRes.data;
+          }
+        }
       }
 
-      // Resolve up to 2 embedded / referenced Dcard post URLs inside the body or `links` into rich quoted-post cards.
+      // Sequentially resolve up to 2 embedded / referenced Dcard post URLs into rich quoted-post cards.
       const extraQuotedPosts = [];
-      if (typeof api.extractDcardReferencedPostUrls === 'function') {
+      if (!apiThrottled && typeof api.extractDcardReferencedPostUrls === 'function') {
         const existingQuotedIds = new Set([postId]);
         for (const qField of ['quotePost', 'quotedPost', 'replyPost', 'repliedPost']) {
           const qObj = postRes.data[qField];
@@ -526,14 +565,15 @@
           .extractDcardReferencedPostUrls(postRes.data.content || '', postRes.data.links || null, postId)
           .filter((r) => !existingQuotedIds.has(r.postId))
           .slice(0, 2);
-        if (refUrls.length > 0) {
-          const refResults = await Promise.all(
-            refUrls.map((ref) => fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(ref.postId)}`)),
-          );
-          for (const rr of refResults) {
-            if (rr.ok && rr.data && typeof rr.data === 'object' && !Array.isArray(rr.data)) {
-              extraQuotedPosts.push(rr.data);
-            }
+        for (const ref of refUrls) {
+          await sleep(180);
+          const rr = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(ref.postId)}`);
+          if (rr.blocked) {
+            apiThrottled = true;
+            break;
+          }
+          if (rr.ok && rr.data && typeof rr.data === 'object' && !Array.isArray(rr.data)) {
+            extraQuotedPosts.push(rr.data);
           }
         }
       }
@@ -545,7 +585,7 @@
           ...orderedComments.flatMap((c) => (Array.isArray(c.__subComments) ? c.__subComments.slice(0, 3) : [])),
           ...extraQuotedPosts,
         ],
-        6,
+        apiThrottled ? 0 : 2,
       );
       const item = api.extractDcardApiPost(
         postRes.data,

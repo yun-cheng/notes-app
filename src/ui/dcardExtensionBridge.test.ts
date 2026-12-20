@@ -7,6 +7,7 @@ import {
   markDcardPostAutoSynced,
   reportDcardVerificationNeeded,
   shouldAutoSyncDcardPost,
+  syncDcardBoardsViaExtension,
 } from './dcardExtensionBridge';
 
 describe('dcardExtensionBridge verification store & post sync cooldown', () => {
@@ -64,5 +65,45 @@ describe('dcardExtensionBridge verification store & post sync cooldown', () => {
     expect(shouldAutoSyncDcardPost(key, 2000)).toBe(false);
     clearDcardPostAutoSynced(key);
     expect(shouldAutoSyncDcardPost(key, 2000)).toBe(true);
+  });
+
+  it('preserves verification alert when board sync succeeds partially but hot-post prefetch hits needsVerification', async () => {
+    const listeners = new Set<(e: MessageEvent) => void>();
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    let nextReply: Record<string, unknown> = { ok: true, boardsSynced: 2, imported: 5, needsVerification: true };
+    const fakeWin = {
+      location: { origin: 'https://notes.test' },
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      addEventListener: (_t: string, fn: (e: MessageEvent) => void) => void listeners.add(fn),
+      removeEventListener: (_t: string, fn: (e: MessageEvent) => void) => void listeners.delete(fn),
+      postMessage: (data: Record<string, unknown>) => {
+        if (data.direction !== 'web-to-ext') return;
+        const reply = {
+          channel: 'notes-feed-bridge',
+          direction: 'ext-to-web',
+          requestId: data.requestId,
+          ...nextReply,
+        };
+        for (const fn of [...listeners]) {
+          fn({ source: fakeWin, data: reply } as unknown as MessageEvent);
+        }
+      },
+    };
+    (globalThis as unknown as { window: unknown }).window = fakeWin;
+    try {
+      const partialRes = await syncDcardBoardsViaExtension({ vaultId: 'v1', boards: ['tech_job'] });
+      expect(partialRes.ok).toBe(true);
+      expect(partialRes.needsVerification).toBe(true);
+      expect(getDcardVerificationAlert('v1')).not.toBeNull();
+
+      nextReply = { ok: true, boardsSynced: 2, imported: 1 };
+      const cleanRes = await syncDcardBoardsViaExtension({ vaultId: 'v1', boards: ['tech_job'] });
+      expect(cleanRes.ok).toBe(true);
+      expect(getDcardVerificationAlert('v1')).toBeNull();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = prevWindow;
+    }
   });
 });

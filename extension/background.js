@@ -133,7 +133,7 @@ function parseDcardPostTarget(payload) {
   return { postId, forum, canonicalUrl };
 }
 
-async function pushPlatformItems(platform, items) {
+async function pushPlatformItems(platform, items, opts = {}) {
   if (!ALLOWED_PLATFORMS.has(platform)) {
     return { error: 'Unsupported platform.', fatal: true };
   }
@@ -206,8 +206,10 @@ async function pushPlatformItems(platform, items) {
     lastImported: totalImported,
     lastUpdated: totalUpdated,
     totalImported: Number(prev.totalImported || 0) + totalImported,
-    lastError: totalRejected > 0 ? `${totalRejected} item(s) could not be saved` : null,
-    ...(platform === 'dcard' ? { needsVerification: false, needsVerificationAt: null } : {}),
+    lastError: opts.preserveVerification ? prev.lastError : totalRejected > 0 ? `${totalRejected} item(s) could not be saved` : null,
+    ...(platform === 'dcard' && !opts.preserveVerification
+      ? { needsVerification: false, needsVerificationAt: null }
+      : {}),
   }));
   return {
     imported: totalImported,
@@ -333,25 +335,244 @@ function tabMatchesDcardHint(tab, hint) {
   return false;
 }
 
+const DCARD_HOME_URL = 'https://www.dcard.tw/f';
+const DCARD_PACE_FAST_MS = 650;
+const DCARD_PACE_NAV_MS = 900;
+const DCARD_HOT_PREFETCH_LIMIT = 30;
+const DCARD_HOT_PREFETCH_PACE_MS = 2500;
+const DCARD_HOT_PREFETCH_BATCH_SIZE = 5;
+const DCARD_HOT_PREFETCH_TTL_MS = 6 * 60 * 60_000;
+const DCARD_HOT_PREFETCH_CACHE_MAX = 500;
+let hotPrefetchRunId = 0;
+
+async function getDcardPrefetchedMap() {
+  try {
+    const data = await chrome.storage.local.get(['dcardPrefetchedIds']);
+    const raw = data?.dcardPrefetchedIds;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const now = Date.now();
+    const fresh = {};
+    for (const [id, ts] of Object.entries(raw)) {
+      if (typeof ts === 'number' && Number.isFinite(ts) && now - ts < DCARD_HOT_PREFETCH_TTL_MS) {
+        fresh[id] = ts;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
+
+async function markDcardPrefetchedIds(postIds) {
+  if (!Array.isArray(postIds) || !postIds.length) return;
+  try {
+    const map = await getDcardPrefetchedMap();
+    const now = Date.now();
+    for (const id of postIds) {
+      if (typeof id === 'string' && /^\d{6,15}$/.test(id)) map[id] = now;
+    }
+    const entries = Object.entries(map)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, DCARD_HOT_PREFETCH_CACHE_MAX);
+    await chrome.storage.local.set({ dcardPrefetchedIds: Object.fromEntries(entries) });
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function selectHotPostsForPrefetch(items, recentlyPrefetched = {}, maxCount = DCARD_HOT_PREFETCH_LIMIT) {
+  const now = Date.now();
+  return [...items]
+    .filter((it) => {
+      if (!it || !it.externalId) return false;
+      const alreadyFull = Array.isArray(it.dcardComments) && it.dcardComments.length > 0 && (it.text || '').length > 320;
+      if (alreadyFull) return false;
+      const parsed = parseDcardPostTarget({ url: it.url, postId: String(it.externalId).replace(/^dcard:/, '') });
+      if (!parsed) return false;
+      const prevTs = recentlyPrefetched[parsed.postId];
+      if (typeof prevTs === 'number' && now - prevTs < DCARD_HOT_PREFETCH_TTL_MS) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const scoreA =
+        (Number(a.dcardLikeCount) || 0) +
+        (Number(a.dcardCommentCount) || 0) * 2 +
+        ((Number(a.dcardImpressions) || 0) >= 100_000 ? 200 : 0);
+      const scoreB =
+        (Number(b.dcardLikeCount) || 0) +
+        (Number(b.dcardCommentCount) || 0) * 2 +
+        ((Number(b.dcardImpressions) || 0) >= 100_000 ? 200 : 0);
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return (Number(b.publishedAt) || 0) - (Number(a.publishedAt) || 0);
+    })
+    .slice(0, maxCount);
+}
+
+/**
+ * Slowly drips full post bodies + comments for up to top 30 hot posts in the background after a board sync
+ * finishes, so the board listing lands immediately while hot posts arrive progressively in batches of 5.
+ * Never opens extra tabs, paces 2.5s between posts, remembers prefetched IDs for 6h, and stops immediately on 403/verification.
+ */
+function startHotPostsPrefetchDrip(hotTargets, { vaultId = '', startToken = '', handedOffTabId = null } = {}) {
+  const runId = ++hotPrefetchRunId;
+  if (!hotTargets.length || !startToken) {
+    closeWarmDcardTab(handedOffTabId);
+    return;
+  }
+
+  void (async () => {
+    const ownedTabId = typeof handedOffTabId === 'number' ? handedOffTabId : null;
+    const pendingBatch = [];
+    const pendingPostIds = [];
+    let hitVerify = false;
+    let verifyErr = '';
+
+    const flushBatch = async (preserveVerification = false) => {
+      if (!pendingBatch.length) return true;
+      const latestCfg = await getConfig();
+      if (
+        (vaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== vaultId) ||
+        (latestCfg.tokens.dcard || '').trim() !== startToken
+      ) {
+        pendingBatch.length = 0;
+        pendingPostIds.length = 0;
+        return false;
+      }
+      const chunk = pendingBatch.splice(0, pendingBatch.length);
+      const ids = pendingPostIds.splice(0, pendingPostIds.length);
+      const pushRes = await pushPlatformItems('dcard', chunk, { preserveVerification });
+      if (!pushRes.error) {
+        await markDcardPrefetchedIds(ids);
+      }
+      return !pushRes.fatal;
+    };
+
+    try {
+      for (let i = 0; i < hotTargets.length; i++) {
+        if (runId !== hotPrefetchRunId) break;
+        const hot = hotTargets[i];
+        const parsed = parseDcardPostTarget({
+          url: hot.url,
+          postId: String(hot.externalId || '').replace(/^dcard:/, ''),
+          forum: hot.dcardForum,
+        });
+        if (!parsed) continue;
+        await sleep(DCARD_HOT_PREFETCH_PACE_MS);
+        if (runId !== hotPrefetchRunId) break;
+
+        const tabId = ownedTabId !== null ? ownedTabId : (await findReusableDcardTab())?.id ?? null;
+        if (typeof tabId !== 'number') break;
+
+        const preRes = await sendTabMessageWithRetry(
+          tabId,
+          {
+            type: 'NOTES_DCARD_FETCH_POST',
+            postId: parsed.postId,
+            forum: parsed.forum,
+            allowDomFallback: false,
+          },
+          1,
+        );
+        if (runId !== hotPrefetchRunId) break;
+        if (preRes?.needsVerification) {
+          hitVerify = true;
+          verifyErr = preRes.error || '';
+          break;
+        }
+        if (preRes?.blocked || !preRes?.ok || !preRes.item) break;
+        pendingBatch.push(preRes.item);
+        pendingPostIds.push(parsed.postId);
+        if (pendingBatch.length >= DCARD_HOT_PREFETCH_BATCH_SIZE) {
+          const ok = await flushBatch(false);
+          if (!ok) break;
+        }
+      }
+      await flushBatch(hitVerify);
+      if (hitVerify) {
+        await recordDcardVerification(true, verifyErr);
+      }
+    } finally {
+      closeWarmDcardTab(ownedTabId);
+    }
+  })();
+}
+
+const managedTempTabIds = new Set();
+
+/** Prevents Chrome Memory Saver from discarding an open Dcard tab (zero network requests). */
+function keepTabUndiscarded(tabId) {
+  if (typeof tabId !== 'number') return;
+  try {
+    chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => undefined);
+  } catch {
+    // Ignore on browsers/contexts where autoDiscardable isn't supported.
+  }
+}
+
+async function navigateTempTab(tabId, url) {
+  // Register listeners BEFORE calling tabs.update so fast `status: 'loading'` events are never missed.
+  const waiter = prepareTabLoadWaiter(tabId, { waitForLoading: true });
+  try {
+    await chrome.tabs.update(tabId, { url });
+  } catch {
+    waiter.cancel();
+    return false;
+  }
+  return waiter.promise;
+}
+
+/**
+ * Opens ONE quiet background tab starting at `https://www.dcard.tw/f` (normal Dcard entry page rather
+ * than a cold deep-link navigation with `Sec-Fetch-Site: none`) so same-origin fetches can run from a
+ * warm Dcard session before ever falling back to navigating to a specific board/post/topic URL.
+ */
+async function createWarmDcardTab(initialUrl = DCARD_HOME_URL) {
+  let created;
+  try {
+    created = await chrome.tabs.create({ url: initialUrl, active: false });
+  } catch {
+    return null;
+  }
+  if (typeof created?.id !== 'number') return null;
+  const tabId = created.id;
+  managedTempTabIds.add(tabId);
+  keepTabUndiscarded(tabId);
+  const loaded = await waitForTabComplete(tabId);
+  if (!loaded) {
+    closeWarmDcardTab(tabId);
+    return null;
+  }
+  return tabId;
+}
+
+function closeWarmDcardTab(tabId) {
+  if (typeof tabId !== 'number') return;
+  managedTempTabIds.delete(tabId);
+  chrome.tabs.remove(tabId).catch(() => undefined);
+}
+
 async function findReusableDcardTab(hint = null) {
   try {
     const tabs = await chrome.tabs.query({ url: ['https://www.dcard.tw/*', 'https://dcard.tw/*'] });
     const live = tabs.filter((t) => {
-      if (typeof t.id !== 'number' || t.status !== 'complete' || t.discarded) return false;
+      if (typeof t.id !== 'number' || managedTempTabIds.has(t.id) || t.status !== 'complete' || t.discarded) return false;
       const title = String(t.title || '');
       if (!DCARD_TAB_TITLE_SUFFIX_RE.test(title) && CF_TAB_TITLE_RE.test(title)) return false;
       return true;
     });
     if (!live.length) return null;
+    let chosen = null;
     if (hint) {
-      const exact = live.find((t) => tabMatchesDcardHint(t, hint));
-      if (exact) return exact;
+      chosen = live.find((t) => tabMatchesDcardHint(t, hint)) || null;
     }
-    return (
-      live.find((t) => t.active && typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) ||
-      live.find((t) => typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) ||
-      live[0]
-    );
+    if (!chosen) {
+      chosen =
+        live.find((t) => t.active && typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) ||
+        live.find((t) => typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) ||
+        live[0];
+    }
+    if (chosen && typeof chosen.id === 'number') keepTabUndiscarded(chosen.id);
+    return chosen;
   } catch {
     return null;
   }
@@ -371,6 +592,8 @@ async function recordDcardVerification(required, errorMessage = null) {
 
 async function syncDcardBoardsBackground(opts = {}) {
   if (activeBoardSyncPromise) return activeBoardSyncPromise;
+  // Cancel any older background hot-post drip before starting a fresh board sync.
+  hotPrefetchRunId++;
   activeBoardSyncPromise = (async () => {
     const { tokens, dcardConfig } = await getConfig();
     if (!(tokens.dcard || '').trim()) {
@@ -428,46 +651,68 @@ async function syncDcardBoardsBackground(opts = {}) {
         if (res?.error) lastBoardError = res.error;
         pendingBoards.push(board);
       }
+      if (i < boards.length - 1) await sleep(DCARD_PACE_FAST_MS);
     }
 
-    // 2. Background tab path: open ONE inactive tab, navigate through remaining boards (API first, scroll fallback), then close it.
+    // 2. Background tab path: open ONE inactive tab starting at `/f` (warm entry, not a cold deep link),
+    //    try same-origin API first, and only navigate that tab to board URLs if API is blocked.
     let tempTabId = null;
+    let effectiveApiBlocked = apiBlocked;
     try {
-      for (const board of pendingBoards) {
-        const targetUrl = dcardBoardUrl(board);
-        let loaded = false;
+      if (pendingBoards.length > 0) {
+        tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
         if (tempTabId === null) {
-          const created = await chrome.tabs.create({ url: targetUrl, active: false });
-          if (typeof created?.id !== 'number') {
-            return { ok: false, error: 'Could not open background Dcard tab.' };
-          }
-          tempTabId = created.id;
-          loaded = await waitForTabComplete(tempTabId);
-        } else {
-          // Register listeners BEFORE calling tabs.update so fast `status: 'loading'` events are never missed.
-          const waiter = prepareTabLoadWaiter(tempTabId, { waitForLoading: true });
-          try {
-            await chrome.tabs.update(tempTabId, { url: targetUrl });
-          } catch {
-            waiter.cancel();
-            tempTabId = null;
-            return { ok: false, error: 'Background Dcard tab was closed before finishing sync.' };
-          }
-          loaded = await waiter.promise;
+          return { ok: false, error: 'Could not open background Dcard tab.' };
         }
-        if (!loaded) {
-          return { ok: false, error: 'Background Dcard tab was closed before finishing sync.' };
+      }
+      let tempApiBlocked = apiBlocked;
+      let tempTabOnHome = true;
+      for (let i = 0; i < pendingBoards.length; i++) {
+        const board = pendingBoards[i];
+        const targetUrl = dcardBoardUrl(board);
+        const alreadyOnTrending = board === 'trending' && tempTabOnHome;
+        let res = null;
+        // First try same-origin API from the already-loaded tab (avoids extra full-page board navigations).
+        if (!tempApiBlocked) {
+          if (i > 0) await sleep(DCARD_PACE_FAST_MS);
+          res = await sendTabMessageWithRetry(
+            tempTabId,
+            {
+              type: 'NOTES_DCARD_FETCH_BOARD',
+              forum: board,
+              limit: postsPerBoard,
+              sort,
+              allowScrollFallback: alreadyOnTrending,
+            },
+            2,
+          );
+          if (res?.needsVerification) {
+            await recordDcardVerification(true, res.error);
+            return { ok: false, needsVerification: true, error: res.error };
+          }
+          if (res?.blocked || res?.apiBlocked) tempApiBlocked = true;
         }
-        const res = await sendTabMessageWithRetry(tempTabId, {
-          type: 'NOTES_DCARD_FETCH_BOARD',
-          forum: board,
-          limit: postsPerBoard,
-          sort,
-          allowScrollFallback: true,
-        });
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
+        if (!res?.ok || !Array.isArray(res.items)) {
+          if (!alreadyOnTrending) {
+            await sleep(DCARD_PACE_NAV_MS);
+            const loaded = await navigateTempTab(tempTabId, targetUrl);
+            if (!loaded) {
+              return { ok: false, error: 'Background Dcard tab was closed before finishing sync.' };
+            }
+            tempTabOnHome = board === 'trending';
+          }
+          res = await sendTabMessageWithRetry(tempTabId, {
+            type: 'NOTES_DCARD_FETCH_BOARD',
+            forum: board,
+            limit: postsPerBoard,
+            sort,
+            allowScrollFallback: true,
+          });
+          if (res?.needsVerification) {
+            await recordDcardVerification(true, res.error);
+            return { ok: false, needsVerification: true, error: res.error };
+          }
+          if (res?.blocked || res?.apiBlocked) tempApiBlocked = true;
         }
         if (res?.ok && Array.isArray(res.items)) {
           syncedBoards.push(board);
@@ -478,57 +723,78 @@ async function syncDcardBoardsBackground(opts = {}) {
           lastBoardError = res.error;
         }
       }
-    } finally {
-      if (tempTabId !== null) {
-        chrome.tabs.remove(tempTabId).catch(() => undefined);
+      effectiveApiBlocked = pendingBoards.length > 0 ? tempApiBlocked : apiBlocked;
+
+      if (syncedBoards.length === 0 && boards.length > 0) {
+        const errMsg = lastBoardError || 'Could not read posts from Dcard.';
+        await updatePlatformStats('dcard', (prev) => ({ ...prev, lastSyncedAt: Date.now(), lastError: errMsg }));
+        return { ok: false, error: errMsg };
       }
-    }
 
-    if (syncedBoards.length === 0 && boards.length > 0) {
-      const errMsg = lastBoardError || 'Could not read posts from Dcard.';
-      await updatePlatformStats('dcard', (prev) => ({ ...prev, lastSyncedAt: Date.now(), lastError: errMsg }));
-      return { ok: false, error: errMsg };
-    }
+      const allItems = [...collectedById.values()];
+      if (!allItems.length) {
+        await updatePlatformStats('dcard', (prev) => ({
+          ...prev,
+          lastSyncedAt: Date.now(),
+          lastError: null,
+          needsVerification: false,
+          needsVerificationAt: null,
+        }));
+        return {
+          ok: true,
+          boardsSynced: syncedBoards.length,
+          totalFound: 0,
+          imported: 0,
+          updated: 0,
+          skipped: 0,
+        };
+      }
 
-    const allItems = [...collectedById.values()];
-    if (!allItems.length) {
-      await updatePlatformStats('dcard', (prev) => ({
-        ...prev,
-        lastSyncedAt: Date.now(),
-        lastError: null,
-        needsVerification: false,
-        needsVerificationAt: null,
-      }));
+      const latestCfg = await getConfig();
+      if (
+        (opts.vaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== opts.vaultId) ||
+        latestCfg.tokens.dcard !== tokens.dcard
+      ) {
+        return { ok: false, error: 'Dcard extension pairing changed while syncing; please retry.' };
+      }
+      const pushRes = await pushPlatformItems('dcard', allItems);
+      if (pushRes.error) {
+        return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
+      }
+
+      // Phase 2: kick off a non-blocking slow background drip for up to top 30 hot posts (skipping any prefetched within 6h).
+      let prefetchQueued = 0;
+      if (!effectiveApiBlocked) {
+        const prefetchedMap = await getDcardPrefetchedMap();
+        const hotTargets = selectHotPostsForPrefetch(allItems, prefetchedMap, DCARD_HOT_PREFETCH_LIMIT);
+        if (hotTargets.length > 0) {
+          const canUseWarmTab = typeof tempTabId === 'number' || !!(await findReusableDcardTab());
+          if (canUseWarmTab) {
+            prefetchQueued = hotTargets.length;
+            const handedOffTabId = tempTabId;
+            tempTabId = null; // Ownership transferred to startHotPostsPrefetchDrip's finally block.
+            startHotPostsPrefetchDrip(hotTargets, {
+              vaultId: opts.vaultId || '',
+              startToken: (tokens.dcard || '').trim(),
+              handedOffTabId,
+            });
+          }
+        }
+      }
+
       return {
         ok: true,
         boardsSynced: syncedBoards.length,
-        totalFound: 0,
-        imported: 0,
-        updated: 0,
-        skipped: 0,
+        totalFound: allItems.length,
+        prefetchQueued,
+        imported: pushRes.imported || 0,
+        updated: pushRes.updated || 0,
+        skipped: pushRes.skipped || 0,
+        rejected: pushRes.rejected || 0,
       };
+    } finally {
+      closeWarmDcardTab(tempTabId);
     }
-
-    const latestCfg = await getConfig();
-    if (
-      (opts.vaultId && latestCfg.dcardConfig.vaultId && latestCfg.dcardConfig.vaultId !== opts.vaultId) ||
-      latestCfg.tokens.dcard !== tokens.dcard
-    ) {
-      return { ok: false, error: 'Dcard extension pairing changed while syncing; please retry.' };
-    }
-    const pushRes = await pushPlatformItems('dcard', allItems);
-    if (pushRes.error) {
-      return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
-    }
-    return {
-      ok: true,
-      boardsSynced: syncedBoards.length,
-      totalFound: allItems.length,
-      imported: pushRes.imported || 0,
-      updated: pushRes.updated || 0,
-      skipped: pushRes.skipped || 0,
-      rejected: pushRes.rejected || 0,
-    };
   })().finally(() => {
     activeBoardSyncPromise = null;
   });
@@ -577,37 +843,56 @@ async function syncDcardPostBackground(opts = {}) {
       }
     }
 
-    // 2. Fallback path: open ONE inactive background tab to the post URL, extract (API first, DOM fallback), then close it.
+    // 2. Fallback path: open ONE quiet tab at `/f` first (avoiding cold deep-link navigation), try same-origin API,
+    //    and only navigate that warm tab to the post URL if the API is blocked.
     if (!fetched) {
       let tempTabId = null;
       try {
-        const created = await chrome.tabs.create({ url: target.canonicalUrl, active: false });
-        if (typeof created?.id !== 'number') {
+        tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
+        if (tempTabId === null) {
           return { ok: false, error: 'Could not open background Dcard post tab.' };
         }
-        tempTabId = created.id;
-        const loaded = await waitForTabComplete(tempTabId);
-        if (!loaded) {
-          return { ok: false, error: 'Background Dcard tab was closed before finishing sync.' };
+        // If we already tried same-origin API on a live Dcard tab and it was blocked, go straight to navigating the warm tab.
+        let res = null;
+        if (!reusableTab) {
+          res = await sendTabMessageWithRetry(
+            tempTabId,
+            {
+              type: 'NOTES_DCARD_FETCH_POST',
+              postId: target.postId,
+              forum: target.forum,
+              allowDomFallback: false,
+            },
+            2,
+          );
+          if (res?.needsVerification) {
+            await recordDcardVerification(true, res.error);
+            return { ok: false, needsVerification: true, error: res.error };
+          }
         }
-        const res = await sendTabMessageWithRetry(tempTabId, {
-          type: 'NOTES_DCARD_FETCH_POST',
-          postId: target.postId,
-          forum: target.forum,
-          allowDomFallback: true,
-        });
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
+        if (!res?.ok || !res.item) {
+          await sleep(500);
+          const loaded = await navigateTempTab(tempTabId, target.canonicalUrl);
+          if (!loaded) {
+            return { ok: false, error: 'Background Dcard tab was closed before finishing sync.' };
+          }
+          res = await sendTabMessageWithRetry(tempTabId, {
+            type: 'NOTES_DCARD_FETCH_POST',
+            postId: target.postId,
+            forum: target.forum,
+            allowDomFallback: true,
+          });
+          if (res?.needsVerification) {
+            await recordDcardVerification(true, res.error);
+            return { ok: false, needsVerification: true, error: res.error };
+          }
         }
         if (!res?.ok || !res.item) {
           return { ok: false, error: res?.error || 'Could not fetch Dcard post.' };
         }
         fetched = res;
       } finally {
-        if (tempTabId !== null) {
-          chrome.tabs.remove(tempTabId).catch(() => undefined);
-        }
+        closeWarmDcardTab(tempTabId);
       }
     }
 
@@ -622,6 +907,7 @@ async function syncDcardPostBackground(opts = {}) {
     if (pushRes.error) {
       return { ok: false, error: pushRes.error, fatal: !!pushRes.fatal };
     }
+    await markDcardPrefetchedIds([target.postId]);
     return {
       ok: true,
       source: fetched.source || 'api',
@@ -707,46 +993,55 @@ async function syncDcardPostsBatchBackground(opts = {}) {
         if (res?.blocked) apiBlocked = true;
         pendingTargets.push(target);
       }
-      if (i < targets.length - 1) await sleep(150);
+      if (i < targets.length - 1) await sleep(DCARD_PACE_FAST_MS);
     }
 
     let tempTabId = null;
     try {
-      for (const target of pendingTargets) {
-        let loaded = false;
-        if (tempTabId === null) {
-          const created = await chrome.tabs.create({ url: target.canonicalUrl, active: false });
-          if (typeof created?.id !== 'number') break;
-          tempTabId = created.id;
-          loaded = await waitForTabComplete(tempTabId);
-        } else {
-          const waiter = prepareTabLoadWaiter(tempTabId, { waitForLoading: true });
-          try {
-            await chrome.tabs.update(tempTabId, { url: target.canonicalUrl });
-          } catch {
-            waiter.cancel();
-            tempTabId = null;
-            break;
+      if (pendingTargets.length > 0) {
+        tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
+      }
+      let tempApiBlocked = apiBlocked;
+      for (let i = 0; tempTabId !== null && i < pendingTargets.length; i++) {
+        const target = pendingTargets[i];
+        let res = null;
+        if (!tempApiBlocked) {
+          if (i > 0) await sleep(DCARD_PACE_FAST_MS);
+          res = await sendTabMessageWithRetry(
+            tempTabId,
+            {
+              type: 'NOTES_DCARD_FETCH_POST',
+              postId: target.postId,
+              forum: target.forum,
+              allowDomFallback: false,
+            },
+            2,
+          );
+          if (res?.needsVerification) {
+            await recordDcardVerification(true, res.error);
+            return { ok: false, needsVerification: true, error: res.error };
           }
-          loaded = await waiter.promise;
+          if (res?.blocked) tempApiBlocked = true;
         }
-        if (!loaded) break;
-        const res = await sendTabMessageWithRetry(tempTabId, {
-          type: 'NOTES_DCARD_FETCH_POST',
-          postId: target.postId,
-          forum: target.forum,
-          allowDomFallback: true,
-        });
-        if (res?.needsVerification) {
-          await recordDcardVerification(true, res.error);
-          return { ok: false, needsVerification: true, error: res.error };
+        if (!res?.ok || !res.item) {
+          await sleep(DCARD_PACE_NAV_MS);
+          const loaded = await navigateTempTab(tempTabId, target.canonicalUrl);
+          if (!loaded) break;
+          res = await sendTabMessageWithRetry(tempTabId, {
+            type: 'NOTES_DCARD_FETCH_POST',
+            postId: target.postId,
+            forum: target.forum,
+            allowDomFallback: true,
+          });
+          if (res?.needsVerification) {
+            await recordDcardVerification(true, res.error);
+            return { ok: false, needsVerification: true, error: res.error };
+          }
         }
         if (res?.ok && res.item) fetchedItems.push(res.item);
       }
     } finally {
-      if (tempTabId !== null) {
-        chrome.tabs.remove(tempTabId).catch(() => undefined);
-      }
+      closeWarmDcardTab(tempTabId);
     }
 
     if (!fetchedItems.length) {
@@ -844,28 +1139,43 @@ async function fetchDcardTopicBackground(opts = {}) {
       }
     }
 
-    // 2. Fallback: open a quiet background tab to `https://www.dcard.tw/topics/<topic>`, read DOM/__NEXT_DATA__, and close it.
+    // 2. Fallback: open a quiet background tab at `/f` first (warm entry), try same-origin API,
+    //    then navigate to `/topics/<topic>` only if API is blocked.
     let tempTabId = null;
     try {
-      const targetUrl = `https://www.dcard.tw/topics/${encodeURIComponent(topic)}`;
-      const created = await chrome.tabs.create({ url: targetUrl, active: false });
-      if (typeof created?.id !== 'number') {
+      tempTabId = await createWarmDcardTab(DCARD_HOME_URL);
+      if (tempTabId === null) {
         return { ok: false, error: 'Could not open background tab for Dcard topic.' };
       }
-      tempTabId = created.id;
-      const loaded = await waitForTabComplete(tempTabId, { timeoutMs: 18_000 });
-      if (!loaded) {
-        return { ok: false, error: 'Background Dcard topic tab closed before finishing.' };
+      let res = null;
+      if (!openTab) {
+        res = await sendTabMessageWithRetry(
+          tempTabId,
+          { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: false },
+          2,
+        );
+        if (res?.needsVerification) {
+          await recordDcardVerification(true, res.error);
+          return { ok: false, needsVerification: true, error: res.error };
+        }
       }
-      await sleep(600);
-      const res = await sendTabMessageWithRetry(
-        tempTabId,
-        { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: true },
-        3,
-      );
-      if (res?.needsVerification) {
-        await recordDcardVerification(true, res.error);
-        return { ok: false, needsVerification: true, error: res.error };
+      if (!res?.ok || !Array.isArray(res.items)) {
+        await sleep(500);
+        const targetUrl = `https://www.dcard.tw/topics/${encodeURIComponent(topic)}`;
+        const loaded = await navigateTempTab(tempTabId, targetUrl);
+        if (!loaded) {
+          return { ok: false, error: 'Background Dcard topic tab closed before finishing.' };
+        }
+        await sleep(600);
+        res = await sendTabMessageWithRetry(
+          tempTabId,
+          { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: true },
+          3,
+        );
+        if (res?.needsVerification) {
+          await recordDcardVerification(true, res.error);
+          return { ok: false, needsVerification: true, error: res.error };
+        }
       }
       if (!res?.ok || !Array.isArray(res.items)) {
         return { ok: false, error: res?.error || 'Could not load Dcard topic posts.' };
@@ -875,9 +1185,7 @@ async function fetchDcardTopicBackground(opts = {}) {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Topic fetch failed.' };
     } finally {
-      if (typeof tempTabId === 'number') {
-        chrome.tabs.remove(tempTabId).catch(() => undefined);
-      }
+      closeWarmDcardTab(tempTabId);
     }
   })().finally(() => {
     inFlightTopicFetches.delete(dedupeKey);

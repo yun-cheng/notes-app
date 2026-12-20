@@ -6,7 +6,16 @@ import {
   parseVaultChatSettings,
   type SpaceFeedSettings,
 } from '../domain/chatSettings';
+import {
+  DCARD_FORUM_PRESETS,
+  dcardForumDisplayName,
+  dcardForumUrl,
+  isDirectDcardHost,
+  normalizeDcardForumAlias,
+  parseDcardRssHubForum,
+} from '../domain/dcardParser';
 import { detectFeedPlatform, FEED_PLATFORMS, feedPlatformLabel } from '../domain/feedParser';
+import { resolveDcardForumSelection } from '../domain/feedSourcesCatalog';
 import { buildOpml, parseOpml, type OpmlFeedEntry } from '../domain/opml';
 import {
   formatPttFilterSummary,
@@ -68,8 +77,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   // 'advanced' creates a push-bridge feed (kind 'push') and also hosts OPML import/export, hence the tab label.
-  const [mode, setMode] = useState<'rss' | 'ptt' | 'advanced'>('rss');
+  const [mode, setMode] = useState<'rss' | 'ptt' | 'dcard' | 'advanced'>('rss');
   const [url, setUrl] = useState('');
+  const [dcardForums, setDcardForums] = useState<string[]>([]);
+  const [dcardForum, setDcardForum] = useState('');
+  const [dcardRsshubUrl, setDcardRsshubUrl] = useState('');
   const [pttBoard, setPttBoard] = useState('');
   const [pttMinPush, setPttMinPush] = useState(0);
   const [pttSkipAnn, setPttSkipAnn] = useState(true);
@@ -95,13 +107,14 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     platform: FeedPlatform;
     token: string;
     pushUrl: string;
+    dcardForums?: string[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
   // OPML import state
   const opmlInputRef = useRef<HTMLInputElement>(null);
-  const tabRefs = useRef<Partial<Record<'rss' | 'ptt' | 'advanced', HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<'rss' | 'ptt' | 'dcard' | 'advanced', HTMLButtonElement | null>>>({});
   const mountedRef = useRef(true);
   const vaultIdRef = useRef(vault.id);
   const loadSeqRef = useRef(0);
@@ -205,6 +218,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setMode('rss');
     setPlatform('rss');
     setPlatformTouched(false);
+    setDcardForums([]);
+    setDcardForum('');
+    setDcardRsshubUrl('');
     if (opts?.clearError) setError(null);
   }, []);
 
@@ -313,14 +329,28 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     }
   };
 
-  const switchMode = (next: 'rss' | 'ptt' | 'advanced') => {
+  const switchMode = (next: 'rss' | 'ptt' | 'dcard' | 'advanced') => {
     setMode(next);
     setError(null);
     if (!platformTouched) {
       setPlatform(
-        next === 'advanced' ? 'instagram' : next === 'ptt' ? 'ptt' : url.trim() ? detectFeedPlatform(url, title) : 'rss',
+        next === 'advanced'
+          ? 'instagram'
+          : next === 'ptt'
+            ? 'ptt'
+            : next === 'dcard'
+              ? 'dcard'
+              : url.trim()
+                ? detectFeedPlatform(url, title)
+                : 'rss',
       );
     }
+  };
+
+  const toggleDcardForum = (alias: string) => {
+    const low = alias.toLowerCase();
+    setDcardForums((cur) => (cur.some((f) => f.toLowerCase() === low) ? cur.filter((f) => f.toLowerCase() !== low) : [...cur, alias]));
+    setError(null);
   };
 
   const handleAdd = async (e: FormEvent) => {
@@ -328,14 +358,46 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     if (submitting) return;
     setError(null);
     const targetVaultId = vault.id;
-    let cleanUrl = url.trim();
+    let cleanUrl = (mode === 'dcard' ? dcardRsshubUrl : url).trim();
     let resolvedPttBoard: string | null = null;
+    let resolvedDcardForums: string[] = [];
+    let isPushKind = mode === 'advanced';
     if (mode === 'ptt') {
       const raw = pttBoard.trim();
       resolvedPttBoard = normalizePttBoardName(raw) ?? parsePttBoardUrl(raw)?.board ?? null;
       if (!resolvedPttBoard) {
         setError('Enter a PTT board name (e.g. Gossiping, Stock, Soft_Job) or pick one above.');
         return;
+      }
+    } else if (mode === 'dcard') {
+      const rawExtra = dcardForum.trim();
+      if (rawExtra) {
+        const tokens = rawExtra.split(/[,，\s]+/).filter(Boolean);
+        const invalid = tokens.find((t) => !normalizeDcardForumAlias(t));
+        if (invalid) {
+          setError(`“${invalid}” isn't a valid Dcard forum alias or URL (e.g. tech_job, stock, 科技業).`);
+          return;
+        }
+      }
+      resolvedDcardForums = resolveDcardForumSelection(dcardForums, rawExtra);
+      if (cleanUrl) {
+        if (!/^https?:\/\//i.test(cleanUrl)) cleanUrl = `https://${cleanUrl}`;
+        try {
+          const parsed = new URL(cleanUrl);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error();
+          if (isDirectDcardHost(parsed.href)) {
+            setError(
+              'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Leave the RSSHub URL blank to create a Browser Extension Push Bridge instead, or paste your self-hosted RSSHub Dcard URL.',
+            );
+            return;
+          }
+        } catch {
+          setError('Enter a valid public http(s) RSSHub URL.');
+          return;
+        }
+        isPushKind = false;
+      } else {
+        isPushKind = true;
       }
     } else if (mode === 'rss') {
       if (!cleanUrl) {
@@ -348,10 +410,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       try {
         const parsed = new URL(cleanUrl);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error();
-        const host = parsed.hostname.toLowerCase();
-        if (host === 'dcard.tw' || host.endsWith('.dcard.tw')) {
+        if (isDirectDcardHost(parsed.href)) {
           setError(
-            'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Create a Dcard Push Bridge token (in Browser Extension mode) or paste your self-hosted RSSHub Dcard URL instead.',
+            'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Use the Dcard tab to create a Browser Extension Push Bridge or paste your self-hosted RSSHub Dcard URL instead.',
           );
           return;
         }
@@ -362,8 +423,16 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     }
     setSubmitting(true);
     try {
+      const rsshubForum = !isPushKind && mode === 'dcard' ? parseDcardRssHubForum(cleanUrl) : null;
+      const defaultDcardTitle = rsshubForum
+        ? `Dcard ${dcardForumDisplayName(rsshubForum)}`
+        : resolvedDcardForums.length === 1
+          ? `Dcard ${dcardForumDisplayName(resolvedDcardForums[0])}`
+          : isPushKind
+            ? 'Dcard Browser Bridge'
+            : 'Dcard RSSHub';
       const res = await createSpaceFeed(targetVaultId, {
-        kind: mode === 'advanced' ? 'push' : 'rss',
+        kind: isPushKind ? 'push' : 'rss',
         ...(mode === 'ptt' && resolvedPttBoard
           ? {
               pttBoard: resolvedPttBoard,
@@ -375,11 +444,17 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               intervalMinutes,
               platform: 'ptt' as const,
             }
-          : mode === 'rss'
-            ? { url: cleanUrl, intervalMinutes }
-            : {}),
-        ...(title.trim() ? { title: title.trim() } : {}),
-        ...(mode !== 'ptt' && (platformTouched || mode === 'advanced') ? { platform } : {}),
+          : mode === 'dcard'
+            ? {
+                ...(isPushKind ? {} : { url: cleanUrl, intervalMinutes }),
+                platform: 'dcard' as const,
+                title: title.trim() || defaultDcardTitle,
+              }
+            : mode === 'rss'
+              ? { url: cleanUrl, intervalMinutes }
+              : {}),
+        ...(mode !== 'dcard' && title.trim() ? { title: title.trim() } : {}),
+        ...(mode !== 'ptt' && mode !== 'dcard' && (platformTouched || mode === 'advanced') ? { platform } : {}),
       });
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => [res.feed, ...cur]);
@@ -392,13 +467,14 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       setPttAuthorsText('');
       setTitle('');
       setNowTick(Date.now());
-      if (mode === 'advanced' && res.token && res.pushUrl) {
+      if (isPushKind && res.token && res.pushUrl) {
         setRevealedToken({
           feedId: res.feed.id,
           title: res.feed.title,
           platform: res.feed.platform,
           token: res.token,
           pushUrl: res.pushUrl,
+          ...(mode === 'dcard' ? { dcardForums: resolvedDcardForums } : {}),
         });
         toast('Push bridge created — copy your token now');
       } else {
@@ -599,12 +675,14 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setFeeds((cur) => cur.map((f) => (f.id === feed.id ? res.feed : f)));
       if (res.token && res.pushUrl) {
+        const inferredForum = res.feed.platform === 'dcard' ? parseDcardRssHubForum(null, res.feed.title) : null;
         setRevealedToken({
           feedId: res.feed.id,
           title: res.feed.title,
           platform: res.feed.platform,
           token: res.token,
           pushUrl: res.pushUrl,
+          ...(inferredForum ? { dcardForums: [inferredForum] } : {}),
         });
         toast('New bridge token generated');
       }
@@ -648,7 +726,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const curlSnippet = revealedToken
     ? revealedToken.platform === 'ptt'
       ? `pip install PyPtt requests\nNOTES_PUSH_URL="${revealedToken.pushUrl}" \\\nNOTES_FEED_TOKEN="${revealedToken.token}" \\\nPTT_ID="your_ptt_id" PTT_PASSWORD="your_ptt_password" \\\nPTT_BOARDS="Stock,Soft_Job,Lifeismoney" \\\npython3 bridges/ptt_bbs_bridge.py --watch`
-      : `curl -X POST "${revealedToken.pushUrl}" \\\n  -H "Authorization: Bearer ${revealedToken.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"items":[{"externalId":"demo-1","author":"@natgeo","text":"Hello from my social feed!","url":"https://instagram.com/p/demo"}]}'`
+      : revealedToken.platform === 'dcard'
+        ? `curl -X POST "${revealedToken.pushUrl}" \\\n  -H "Authorization: Bearer ${revealedToken.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"items":[{"externalId":"dcard:256789012","platform":"dcard","dcardForum":"tech_job","author":"國立臺灣大學","title":"#請益 面試心得","text":"分享準備流程…","url":"https://www.dcard.tw/f/tech_job/p/256789012","dcardLikeCount":120,"dcardCommentCount":34}]}'`
+        : `curl -X POST "${revealedToken.pushUrl}" \\\n  -H "Authorization: Bearer ${revealedToken.token}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"items":[{"externalId":"demo-1","author":"@natgeo","text":"Hello from my social feed!","url":"https://instagram.com/p/demo"}]}'`
     : '';
 
   const hasRssFeeds = feeds.some((f) => f.kind === 'rss' && f.url);
@@ -677,7 +757,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               role="tablist"
               aria-label="Feed source type"
               onKeyDown={(ev: KeyboardEvent<HTMLDivElement>) => {
-                const order = ['rss', 'ptt', 'advanced'] as const;
+                const order = ['rss', 'ptt', 'dcard', 'advanced'] as const;
                 const idx = order.indexOf(mode);
                 let nextIdx = -1;
                 if (ev.key === 'ArrowRight') nextIdx = (idx + 1) % order.length;
@@ -696,6 +776,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 [
                   ['rss', 'RSS / Web'],
                   ['ptt', 'PTT Board'],
+                  ['dcard', 'Dcard'],
                   ['advanced', 'Advanced / Import'],
                 ] as const
               ).map(([id, label]) => (
@@ -731,6 +812,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
           {mode === 'rss' && (
             <p className="prose-note">Paste a website, blog, or RSS / Atom / JSON feed link. Feeds are auto-discovered from regular site links.</p>
+          )}
+          {mode === 'dcard' && (
+            <p className="prose-note">
+              Dcard blocks direct server fetches via Cloudflare, so this creates a scoped Push Bridge token for our Chrome
+              extension (syncing posts, ❤️ likes, and B1/B2 comments from your open Dcard tabs), or paste a self-hosted RSSHub Dcard URL below.
+            </p>
           )}
           {mode === 'advanced' && (
             <>
@@ -886,6 +973,48 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 </details>
               </div>
             )}
+            {mode === 'dcard' && (
+              <div className="feed-cfg__ptt">
+                <div className="feed-cfg__ptt-presets" role="group" aria-label="Popular Dcard forums">
+                  {DCARD_FORUM_PRESETS.map((f) => {
+                    const active = dcardForums.some((x) => x.toLowerCase() === f.alias.toLowerCase());
+                    return (
+                      <button
+                        key={f.alias}
+                        type="button"
+                        aria-pressed={active}
+                        className={`feed-cfg__ptt-chip${active ? ' is-active' : ''}`}
+                        disabled={submitting}
+                        onClick={() => toggleDcardForum(f.alias)}
+                      >
+                        <strong>{f.label}</strong>
+                        <span>{f.alias}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  className="text-input"
+                  aria-label="Dcard forum alias"
+                  placeholder="Other Dcard forum alias or URL (optional, e.g. tech_job)"
+                  value={dcardForum}
+                  maxLength={120}
+                  disabled={submitting}
+                  onChange={(e) => setDcardForum(e.target.value)}
+                />
+                <input
+                  type="text"
+                  inputMode="url"
+                  className="text-input"
+                  aria-label="Optional self-hosted RSSHub Dcard URL"
+                  placeholder="Optional: paste a self-hosted RSSHub Dcard URL instead"
+                  value={dcardRsshubUrl}
+                  disabled={submitting}
+                  onChange={(e) => setDcardRsshubUrl(e.target.value)}
+                />
+              </div>
+            )}
             <div className="feed-cfg__row">
               <input
                 type="text"
@@ -894,9 +1023,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 placeholder={
                   mode === 'ptt'
                     ? 'Label (optional, e.g. PTT 股板)'
-                    : mode === 'rss'
-                      ? 'Label (optional, e.g. @natgeo)'
-                      : 'Bridge name (e.g. My IG Home Feed)'
+                    : mode === 'dcard'
+                      ? 'Label (optional, e.g. Dcard 科技業)'
+                      : mode === 'rss'
+                        ? 'Label (optional, e.g. @natgeo)'
+                        : 'Bridge name (e.g. My IG Home Feed)'
                 }
                 value={title}
                 maxLength={120}
@@ -909,7 +1040,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                   }
                 }}
               />
-              {mode !== 'ptt' && (
+              {mode !== 'ptt' && mode !== 'dcard' && (
                 <select
                   aria-label="Platform"
                   value={platform}
@@ -926,7 +1057,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                   ))}
                 </select>
               )}
-              {mode !== 'advanced' && (
+              {mode !== 'advanced' && !(mode === 'dcard' && !dcardRsshubUrl.trim()) && (
                 <select
                   aria-label="Poll interval"
                   value={intervalMinutes}
@@ -941,7 +1072,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                 </select>
               )}
               <button type="submit" className="btn btn--primary" disabled={submitting}>
-                {submitting ? 'Adding…' : mode === 'advanced' ? 'Create bridge' : 'Add & sync'}
+                {submitting
+                  ? 'Adding…'
+                  : mode === 'advanced' || (mode === 'dcard' && !dcardRsshubUrl.trim())
+                    ? 'Create bridge'
+                    : 'Add & sync'}
               </button>
             </div>
             {error && (
@@ -1036,6 +1171,27 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               Copy URL
             </button>
           </div>
+          {revealedToken.platform === 'dcard' && (
+            <div className="dcard-quick-links">
+              <p className="prose-note">
+                Paste the token into the <strong>Dcard</strong> field of our Chrome extension (<code>extension/</code>),
+                then open any Dcard board below and click <strong>Sync visible posts</strong> (or enable auto-capture):
+              </p>
+              <div className="dcard-quick-links__row">
+                {(revealedToken.dcardForums?.length ? revealedToken.dcardForums : ['trending', 'tech_job', 'stock']).map((alias) => (
+                  <a
+                    key={alias}
+                    className="btn dcard-quick-links__btn"
+                    href={dcardForumUrl(alias)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Dcard {dcardForumDisplayName(alias)} ↗
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
           <details className="feed-cfg__curl">
             <summary>
               {revealedToken.platform === 'ptt' ? 'Real-time PyPtt BBS bridge command' : 'Example curl request'}

@@ -672,10 +672,10 @@ export function NewSpaceWizard() {
 
           <button type="submit" className="btn btn--primary" disabled={submitting}>
             {submitting
-              ? preset.mode === 'push' || (preset.mode === 'dcard' && !feedUrl.trim())
+              ? preset.mode === 'push' || (preset.mode === 'dcard' && !dcardRsshubUrl.trim())
                 ? 'Creating space & token…'
                 : 'Creating & syncing…'
-              : preset.mode === 'push' || (preset.mode === 'dcard' && !feedUrl.trim())
+              : preset.mode === 'push' || (preset.mode === 'dcard' && !dcardRsshubUrl.trim())
                 ? 'Create space & get token'
                 : 'Create space & sync'}
           </button>

@@ -64,4 +64,14 @@ describe('repeating todos', () => {
       expect(isRepeat(bad)).toBe(false);
     }
   });
+
+  it('handles invalid repeat rules and ancient due dates in O(1) without hanging', () => {
+    expect(nextDue(TODAY, { unit: 'day', every: 0 } as Repeat, TODAY)).toBe('2026-11-13');
+    expect(nextDue(TODAY, { unit: 'week', every: -2 } as Repeat, TODAY)).toBe('2026-11-13');
+    expect(nextDue(TODAY, { unit: 'month', every: Number.NaN } as Repeat, TODAY)).toBe('2026-11-13');
+    expect(nextDue('not-a-date', daily, TODAY)).toBe('2026-11-13');
+    expect(nextDue('1000-01-01', daily, TODAY)).toBe('2026-11-13');
+    expect(nextDue('1000-01-31', monthly, '2026-02-28')).toBe('2026-03-31');
+    expect(nextDue('1000-02-28', { unit: 'year', every: 1 }, '2026-02-28')).toBe('2027-02-28');
+  });
 });

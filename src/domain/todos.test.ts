@@ -33,6 +33,15 @@ describe('ticking a todo', () => {
     const weekly = completeTodo(todo('t', TODAY, { waiting: true, repeat: { unit: 'week', every: 1 } }), TODAY);
     expect([weekly.patch, weekly.undo]).toEqual([{ due: '2026-11-19', waiting: false }, { due: TODAY, waiting: true }]);
   });
+
+  it('treats invalid repeat rules as non-repeating and skips start shift on invalid dates', () => {
+    expect(completeTodo(todo('t', TODAY, { repeat: { unit: 'day', every: 0 } }), TODAY)).toEqual({
+      patch: { status: 'done' },
+      undo: { status: 'open' },
+    });
+    const badDates = completeTodo(todo('t', 'bad-date', { start: '2026-11-01', repeat: { unit: 'day', every: 1 } }), TODAY);
+    expect(badDates.patch).toEqual({ due: '2026-11-13' });
+  });
 });
 
 describe('overdue', () => {

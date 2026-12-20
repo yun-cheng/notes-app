@@ -30,6 +30,8 @@ describe('tag groups', () => {
     expect(withTag(['work', 'hi'], 'lo', groupOf)).toEqual(['work', 'lo']);
     expect(withTag(['work', 'hi'], 'cook', groupOf)).toEqual(['work', 'hi', 'cook']);
     expect(withTag(['hi'], 'hi', groupOf)).toEqual(['hi']);
+    // Re-applying a tag already present on a clashing entry still strips its one-choice siblings.
+    expect(withTag(['hi', 'lo', 'work'], 'hi', groupOf)).toEqual(['work', 'hi']);
     expect(settleTags(['hi', 'work', 'lo'], groupOf)).toEqual(['work', 'lo']);
   });
 

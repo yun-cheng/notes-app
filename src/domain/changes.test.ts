@@ -310,4 +310,18 @@ describe('changes that came by sync', () => {
     const synced = [change(a, a, { n: -1, until: 300, group: 'v:1' }), change(a, a, { n: -2, until: 200, group: 'v:2' })];
     expect(mergeHistory(local, synced).map((g) => [g.group, g.changes.length, g.at])).toEqual([['x', 2, 300], ['v:1', 1, 300], ['v:2', 1, 200], ['y', 1, 100]]);
   });
+
+  it('scrubs fields and plaintext card content when sealing locked changes so activity metadata never leaks', () => {
+    const secretBefore = { ...note('s1', 'Secret title'), vaultId: 'diary', deleted: false };
+    const secretAfter = { ...secretBefore, deleted: true, viewOnce: true };
+    const raw = change(secretBefore, secretAfter, { fields: ['deleted', 'viewOnce'] });
+    const sealed = sealLocked(raw, new Set(['diary']));
+    expect(sealed.sealed).toBe(true);
+    expect(sealed.fields).toEqual([]);
+    expect(sealed.after.title).toBe('');
+    expect(sealed.before?.title).toBe('');
+    expect(sealed.after.deleted).toBe(false);
+    expect(sealed.after.vaultId).toBe('diary');
+    expect(describeChange(sealed)).toBe('Changed');
+  });
 });

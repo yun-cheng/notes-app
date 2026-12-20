@@ -47,5 +47,9 @@ describe('the calendar', () => {
     expect(endPatch(span, 'end', -9)).toEqual({ due: '2026-11-17' });
     expect(endPatch(todoSpan(todo('b', '2026-11-20'))!, 'start', -2)).toEqual({ start: '2026-11-18' });
     expect(endPatch(todoSpan(todo('c', null, { start: '2026-11-18' }))!, 'end', 3)).toEqual({ due: '2026-11-21' });
+    // Extending a start-only todo earlier anchors due to the original day so the span grows instead of teleporting.
+    expect(endPatch(todoSpan(todo('c', null, { start: '2026-11-18' }))!, 'start', -3)).toEqual({ start: '2026-11-15', due: '2026-11-18' });
+    // Inverted start > due normalizes cleanly on either handle.
+    expect(endPatch(todoSpan(todo('d', '2026-11-17', { start: '2026-11-20' }))!, 'end', 1)).toEqual({ start: '2026-11-17', due: '2026-11-21' });
   });
 });

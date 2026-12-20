@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
-import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
 import {
   computeLabelTrends,
@@ -26,7 +26,6 @@ import {
 } from '../domain/feedDigest';
 import {
   effectiveFeedCommentCount,
-  feedAvatarInitial,
   feedPreviewExcerpt,
   formatFeedHeader,
   formatRelativeFeedTime,
@@ -36,7 +35,6 @@ import {
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
-import { senderColor } from '../domain/senderColor';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
@@ -63,6 +61,7 @@ import {
 } from './feedQuickFilter';
 import { useReadFeedIds } from './feedReadState';
 import { PickMenu, type PickItem } from './FilterPanel';
+import { FeedAvatar } from './FeedAvatar';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
 import { isPttArticleCard } from './PttComments';
@@ -988,6 +987,16 @@ export default function FeedNewsroom({
 
     return (
       <div className="newsroom-card__actions">
+        {dcardLikes && (
+          <span
+            className="bubble__feed-stat"
+            aria-label={`Likes ${dcardLikes}`}
+            title={`${card.feed?.dcardLikeCount ?? 0} likes`}
+          >
+            <Icon name="heart" size={12} />
+            <span>{dcardLikes}</span>
+          </span>
+        )}
         {hasExternalComments && (
           <button
             type="button"
@@ -998,15 +1007,6 @@ export default function FeedNewsroom({
             <Icon name="comment" size={13} />
             <span>{effectiveCount > 0 ? `${effectiveCount}` : 'Comments'}</span>
           </button>
-        )}
-        {dcardLikes && (
-          <span
-            className={`bubble__feed-heat bubble__feed-heat--${dcardLikeTone(card.feed?.dcardLikeCount)}`}
-            aria-label={`Engagement ♥ ${dcardLikes}`}
-            title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}
-          >
-            ♥ {dcardLikes}
-          </span>
         )}
         {dcardSaved && (
           <span
@@ -1047,7 +1047,6 @@ export default function FeedNewsroom({
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
     const avatarSeed = (header?.primary || author || 'feed').toLowerCase();
-    const avatarInitial = feedAvatarInitial(header?.primary || author);
     const ageInfo = formatRelativeFeedTime(card.createdAt, nowTick);
 
     return (
@@ -1060,9 +1059,12 @@ export default function FeedNewsroom({
           >
             <div className="feed-post__grid">
               <div className="feed-post__avatar-col" aria-hidden="true">
-                <span className={`feed-post__avatar sender--${senderColor(avatarSeed)}`}>
-                  {avatarInitial}
-                </span>
+                <FeedAvatar
+                  name={header?.primary || author}
+                  seed={avatarSeed}
+                  gender={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
+                  className="feed-post__avatar"
+                />
                 {hasThreadBelow && <span className="feed-post__thread-line" />}
               </div>
               <div className="feed-post__body-col">

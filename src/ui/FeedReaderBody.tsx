@@ -1,6 +1,13 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { splitLinks } from '../domain/content';
-import { resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { parseDcardPostUrl } from '../domain/dcardParser';
+import {
+  feedImageDedupeKey,
+  parseYouTubeEmbed,
+  resolveInlineImageUrl,
+  stripImageUrlsFromExcerpt,
+  type YouTubeEmbedInfo,
+} from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
@@ -9,6 +16,7 @@ import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
+import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { useFeedImageSrc } from './useFeedImageSrc';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
@@ -62,25 +70,53 @@ function FeedInlineImage({
 interface ExtractedInline {
   nodes: ReactNode[];
   images: { src: string; rawHref: string }[];
+  videos: YouTubeEmbedInfo[];
   hasVisibleText: boolean;
+}
+
+interface RenderContext {
+  feedImageSet: ReadonlySet<string>;
+  seenImages: Set<string>;
+  seenImageKeys: Set<string>;
+  seenVideoIds: Set<string>;
+  quotedPostIds: ReadonlySet<string>;
+  title: string;
+  onOpenImage: (src: string) => void;
 }
 
 function renderInlineChildren(
   children: readonly JSONNode[] | undefined,
-  feedImageSet: ReadonlySet<string>,
-  seenImages: Set<string>,
+  ctx: RenderContext,
   keyPrefix: string,
 ): ExtractedInline {
   const nodes: ReactNode[] = [];
   const images: { src: string; rawHref: string }[] = [];
+  const videos: YouTubeEmbedInfo[] = [];
   let hasVisibleText = false;
 
-  if (!children?.length) return { nodes, images, hasVisibleText };
+  if (!children?.length) return { nodes, images, videos, hasVisibleText };
 
   const pushImage = (src: string, rawHref: string) => {
-    if (seenImages.has(src)) return;
-    seenImages.add(src);
+    const key = feedImageDedupeKey(src);
+    if (ctx.seenImages.has(src) || (key && ctx.seenImageKeys.has(key))) return;
+    ctx.seenImages.add(src);
+    if (key) ctx.seenImageKeys.add(key);
     images.push({ src, rawHref });
+  };
+
+  const pushVideo = (yt: YouTubeEmbedInfo) => {
+    if (ctx.seenVideoIds.has(yt.videoId)) return;
+    ctx.seenVideoIds.add(yt.videoId);
+    // Suppress duplicate YouTube thumbnail in bottom FeedMedia strip when the video itself is embedded inline.
+    ctx.seenImageKeys.add(`ytimg:${yt.videoId}`);
+    videos.push(yt);
+  };
+
+  const isSuppressedQuotedPostLink = (rawHref: string, labelTrim: string): boolean => {
+    if (!ctx.quotedPostIds.size) return false;
+    const parsed = parseDcardPostUrl(rawHref);
+    if (!parsed || !ctx.quotedPostIds.has(parsed.postId)) return false;
+    return !labelTrim || labelTrim === rawHref || parseDcardPostUrl(labelTrim)?.postId === parsed.postId;
   };
 
   children.forEach((child, idx) => {
@@ -96,18 +132,25 @@ function renderInlineChildren(
 
     if (linkMark) {
       const rawHref = String(linkMark.attrs?.href ?? '');
-      const imgSrc = resolveInlineImageUrl(rawHref, feedImageSet);
       const labelTrim = text.trim();
+      const imgSrc = resolveInlineImageUrl(rawHref, ctx.feedImageSet);
       const labelIsRawUrl =
         !labelTrim ||
         labelTrim === rawHref ||
         labelTrim === imgSrc ||
-        resolveInlineImageUrl(labelTrim, feedImageSet) === imgSrc;
+        resolveInlineImageUrl(labelTrim, ctx.feedImageSet) === imgSrc;
       if (imgSrc) {
         pushImage(imgSrc, rawHref);
-        // Hide ugly raw image URL text when the image itself is embedded directly below.
         if (labelIsRawUrl) return;
       }
+      const yt = !imgSrc ? parseYouTubeEmbed(rawHref) : null;
+      if (yt) {
+        pushVideo(yt);
+        const labelIsYtUrl = !labelTrim || labelTrim === rawHref || parseYouTubeEmbed(labelTrim)?.videoId === yt.videoId;
+        if (labelIsYtUrl) return;
+      }
+      if (isSuppressedQuotedPostLink(rawHref, labelTrim)) return;
+
       const safe = safeHttpHref(rawHref);
       if (labelTrim) hasVisibleText = true;
       let inner: ReactNode = text;
@@ -145,14 +188,22 @@ function renderInlineChildren(
       return;
     }
 
-    // Plain text node: split out bare links and embed any bare image URLs inline.
+    // Plain text node: split out bare links and embed any bare image or YouTube URLs inline.
     const parts = splitLinks(text);
     const renderedParts: ReactNode[] = [];
     parts.forEach((part, pIdx) => {
       if (part.href) {
-        const imgSrc = resolveInlineImageUrl(part.href, feedImageSet);
+        const imgSrc = resolveInlineImageUrl(part.href, ctx.feedImageSet);
         if (imgSrc) {
           pushImage(imgSrc, part.href);
+          return;
+        }
+        const yt = parseYouTubeEmbed(part.href);
+        if (yt) {
+          pushVideo(yt);
+          return;
+        }
+        if (isSuppressedQuotedPostLink(part.href, part.text.trim())) {
           return;
         }
         const safe = safeHttpHref(part.href);
@@ -193,7 +244,7 @@ function renderInlineChildren(
     nodes.push(wrapped);
   });
 
-  return { nodes, images, hasVisibleText };
+  return { nodes, images, videos, hasVisibleText };
 }
 
 function splitInlineLines(children: readonly JSONNode[] | undefined): JSONNode[][] {
@@ -209,19 +260,12 @@ function splitInlineLines(children: readonly JSONNode[] | undefined): JSONNode[]
   return lines;
 }
 
-function renderBlock(
-  node: JSONNode,
-  idx: number,
-  feedImageSet: ReadonlySet<string>,
-  seenImages: Set<string>,
-  title: string,
-  onOpenImage: (src: string) => void,
-): ReactNode {
+function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode {
   const key = `b-${idx}`;
   switch (node.type) {
     case 'paragraph': {
-      // Split single-newline PTT/Markdown lines on `hardBreak` so inline images appear at their exact line positions
-      // without leaving trailing `<br><br>` gaps around stripped image URLs.
+      // Split single-newline PTT/Markdown lines on `hardBreak` so inline images & YouTube embeds appear at their exact
+      // line positions without leaving trailing `<br><br>` gaps around stripped raw URLs.
       const lines = splitInlineLines(node.content);
       const segments: ReactNode[] = [];
       let pendingLines: ReactNode[] = [];
@@ -243,16 +287,11 @@ function renderBlock(
       };
 
       lines.forEach((line, lIdx) => {
-        const { nodes, images, hasVisibleText } = renderInlineChildren(
-          line,
-          feedImageSet,
-          seenImages,
-          `${key}-l${lIdx}`,
-        );
+        const { nodes, images, videos, hasVisibleText } = renderInlineChildren(line, ctx, `${key}-l${lIdx}`);
         if (hasVisibleText) {
           pendingLines.push(<Fragment key={`ln-${lIdx}`}>{nodes}</Fragment>);
         }
-        if (images.length) {
+        if (images.length || videos.length) {
           flushPending();
           images.forEach((img, i) => {
             segments.push(
@@ -260,10 +299,13 @@ function renderBlock(
                 key={`${key}-l${lIdx}-img-${i}`}
                 src={img.src}
                 rawHref={img.rawHref}
-                alt={title ? `${title} image` : 'Post image'}
-                onOpen={onOpenImage}
+                alt={ctx.title ? `${ctx.title} image` : 'Post image'}
+                onOpen={ctx.onOpenImage}
               />,
             );
+          });
+          videos.forEach((yt) => {
+            segments.push(<FeedYouTubeEmbed key={`${key}-l${lIdx}-yt-${yt.videoId}`} embed={yt} />);
           });
         }
       });
@@ -273,7 +315,7 @@ function renderBlock(
     }
     case 'heading': {
       const level = Number(node.attrs?.level ?? 3);
-      const { nodes, images } = renderInlineChildren(node.content, feedImageSet, seenImages, key);
+      const { nodes, images, videos } = renderInlineChildren(node.content, ctx, key);
       const headingEl = level <= 2 ? <h3>{nodes}</h3> : <h4>{nodes}</h4>;
       return (
         <Fragment key={key}>
@@ -283,9 +325,12 @@ function renderBlock(
               key={`${key}-img-${i}`}
               src={img.src}
               rawHref={img.rawHref}
-              alt={title ? `${title} image` : 'Post image'}
-              onOpen={onOpenImage}
+              alt={ctx.title ? `${ctx.title} image` : 'Post image'}
+              onOpen={ctx.onOpenImage}
             />
+          ))}
+          {videos.map((yt) => (
+            <FeedYouTubeEmbed key={`${key}-yt-${yt.videoId}`} embed={yt} />
           ))}
         </Fragment>
       );
@@ -293,25 +338,25 @@ function renderBlock(
     case 'blockquote':
       return (
         <blockquote key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
         </blockquote>
       );
     case 'bulletList':
       return (
         <ul key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
         </ul>
       );
     case 'orderedList':
       return (
         <ol key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
         </ol>
       );
     case 'listItem':
       return (
         <li key={key}>
-          {(node.content ?? []).map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
+          {(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}
         </li>
       );
     case 'codeBlock': {
@@ -326,28 +371,31 @@ function renderBlock(
       return <hr key={key} />;
     case 'image': {
       const rawSrc = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
-      const imgSrc = resolveInlineImageUrl(rawSrc, feedImageSet) ?? safeHttpHref(rawSrc);
-      if (!imgSrc || seenImages.has(imgSrc)) return null;
-      seenImages.add(imgSrc);
-      const alt = typeof node.attrs?.alt === 'string' && node.attrs.alt.trim() ? node.attrs.alt : title ? `${title} image` : 'Post image';
-      return <FeedInlineImage key={key} src={imgSrc} rawHref={rawSrc} alt={alt} onOpen={onOpenImage} />;
+      const imgSrc = resolveInlineImageUrl(rawSrc, ctx.feedImageSet) ?? safeHttpHref(rawSrc);
+      const dedupeKey = imgSrc ? feedImageDedupeKey(imgSrc) : '';
+      if (!imgSrc || ctx.seenImages.has(imgSrc) || (dedupeKey && ctx.seenImageKeys.has(dedupeKey))) return null;
+      ctx.seenImages.add(imgSrc);
+      if (dedupeKey) ctx.seenImageKeys.add(dedupeKey);
+      const alt =
+        typeof node.attrs?.alt === 'string' && node.attrs.alt.trim()
+          ? node.attrs.alt
+          : ctx.title
+            ? `${ctx.title} image`
+            : 'Post image';
+      return <FeedInlineImage key={key} src={imgSrc} rawHref={rawSrc} alt={alt} onOpen={ctx.onOpenImage} />;
     }
     default:
       if (node.content?.length) {
-        return (
-          <Fragment key={key}>
-            {node.content.map((c, i) => renderBlock(c, i, feedImageSet, seenImages, title, onOpenImage))}
-          </Fragment>
-        );
+        return <Fragment key={key}>{(node.content ?? []).map((c, i) => renderBlock(c, i, ctx))}</Fragment>;
       }
       return null;
   }
 }
 
 /**
- * Clean read-only Feed Reader body: renders post prose with images embedded directly inline where their URLs appear,
- * opening the app's native PhotoViewer across all photos in the entry on click, followed by any remaining external
- * enclosure images (not already inline) and Drive-archived attachments.
+ * Clean read-only Feed Reader body: renders post prose with images & YouTube videos embedded directly inline where
+ * their URLs appear, opening the app's native PhotoViewer across all photos on click, followed by any genuinely
+ * distinct remaining external enclosure images (deduplicated by CDN image ID) and Drive-archived attachments.
  */
 export function FeedReaderBody({
   card,
@@ -359,7 +407,7 @@ export function FeedReaderBody({
   preserveLineBreaks?: boolean;
 }) {
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
-  const { renderedBlocks, embeddedUrls } = useMemo(() => {
+  const { renderedBlocks, embeddedUrls, embeddedKeys } = useMemo(() => {
     const rawFeedImages = card.feed?.images ?? [];
     const feedImageSet = new Set(
       rawFeedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean),
@@ -369,30 +417,52 @@ export function FeedReaderBody({
         ? reflowPttDoc(content, { isImageUrl: (raw) => !!resolveInlineImageUrl(raw, feedImageSet) })
         : content;
     const seen = new Set<string>();
+    const seenKeys = new Set<string>();
     for (const rawArchived of card.feed?.archivedImages ?? []) {
       if (typeof rawArchived !== 'string' || !rawArchived) continue;
       seen.add(rawArchived);
       const norm = normalizePttImageUrl(rawArchived) ?? rawArchived;
       seen.add(norm);
+      const k = feedImageDedupeKey(rawArchived);
+      if (k) seenKeys.add(k);
     }
-    const blocks = (effectiveContent.content ?? []).map((node, idx) =>
-      renderBlock(node, idx, feedImageSet, seen, card.title, setViewingUrl),
+    const quotedPostIds = new Set(
+      (card.feed?.dcardQuotedPosts ?? []).map((q) => q.postId).filter((id): id is string => !!id),
     );
+    const ctx: RenderContext = {
+      feedImageSet,
+      seenImages: seen,
+      seenImageKeys: seenKeys,
+      seenVideoIds: new Set<string>(),
+      quotedPostIds,
+      title: card.title,
+      onOpenImage: setViewingUrl,
+    };
+    const blocks = (effectiveContent.content ?? []).map((node, idx) => renderBlock(node, idx, ctx));
     const excluded = new Set<string>(seen);
     for (const raw of rawFeedImages) {
       const norm = normalizePttImageUrl(raw) ?? raw;
-      if (seen.has(raw) || seen.has(norm)) {
+      const key = feedImageDedupeKey(raw);
+      if (seen.has(raw) || seen.has(norm) || (key && seenKeys.has(key))) {
         excluded.add(raw);
         excluded.add(norm);
       }
     }
-    return { renderedBlocks: blocks, embeddedUrls: excluded };
-  }, [content, card.feed?.platform, card.feed?.images, card.feed?.archivedImages, card.title, preserveLineBreaks]);
+    return { renderedBlocks: blocks, embeddedUrls: excluded, embeddedKeys: seenKeys };
+  }, [
+    content,
+    card.feed?.platform,
+    card.feed?.images,
+    card.feed?.archivedImages,
+    card.feed?.dcardQuotedPosts,
+    card.title,
+    preserveLineBreaks,
+  ]);
 
   return (
     <div className="note-sheet__feed-body">
       <div className="feed-reader-prose">{renderedBlocks}</div>
-      <FeedMedia card={card} excludeUrls={embeddedUrls} />
+      <FeedMedia card={card} excludeUrls={embeddedUrls} excludeKeys={embeddedKeys} />
       <AttachedPhotos card={card} includePureMedia />
       {viewingUrl && <FeedPhotoLightbox card={card} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />}
     </div>

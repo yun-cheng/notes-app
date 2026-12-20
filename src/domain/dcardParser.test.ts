@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { feedMuteReason } from './chatSettings';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import vm from 'node:vm';
+import { feedMuteReason, parseVaultChatSettings } from './chatSettings';
 import {
   canonicalDcardExternalId,
   DCARD_FORUM_PRESETS,
   dcardForumDisplayName,
   dcardForumUrl,
   dcardLikeTone,
+  formatDcardCountLabel,
   formatDcardLikeLabel,
   isDirectDcardHost,
   MAX_DCARD_COMMENTS,
+  normalizeDcardBoardList,
   normalizeDcardForumAlias,
   parseDcardPostUrl,
   parseDcardRssHubForum,
@@ -19,7 +24,8 @@ import { feedAuthorKey } from './feedDigest';
 import { formatFeedHeader, isGenericAnonymousAuthor, parseFeedTitle, resolveInlineImageUrl } from './feedDisplay';
 import { detectFeedPlatform, parseFeedDocument } from './feedParser';
 import { buildFeedSpacePayload, suggestFeedSpaceName } from './feedSourcesCatalog';
-import type { NoteCard } from './types';
+import { isDcardExtensionLinkedToVault, type DcardExtensionStatus } from '../ui/dcardExtensionBridge';
+import type { CardFeedSource, NoteCard } from './types';
 
 describe('dcardParser & first-class Dcard feed integration', () => {
   it('parses canonical Dcard post URLs and rejects non-Dcard, javascript:, or spoofed hosts', () => {
@@ -257,5 +263,168 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         url: 'https://rsshub.example/dcard/forum/stock/popular?format=json',
       });
     }
+  });
+
+  it('normalizes Dcard boards in SpaceFeedSettings and scores saved (collectionCount) in engagement velocity', () => {
+    expect(formatDcardCountLabel(0)).toBe('');
+    expect(formatDcardCountLabel(85)).toBe('85');
+    expect(formatDcardCountLabel(1_500)).toBe('1.5k');
+    expect(normalizeDcardBoardList(['tech_job', '股票', 'TECH_JOB', 'invalid/x', 'https://www.dcard.tw/f/house'])).toEqual([
+      'tech_job',
+      'stock',
+      'house',
+    ]);
+    const parsedChat = parseVaultChatSettings({
+      feed: { enabled: true, dcardBoards: ['tech_job', '股票', 'tech_job'] },
+    });
+    expect(parsedChat?.feed?.dcardBoards).toEqual(['tech_job', 'stock']);
+
+    const withSaves: CardFeedSource = {
+      platform: 'dcard',
+      dcardForum: 'tech_job',
+      dcardLikeCount: 100,
+      dcardCommentCount: 20,
+      dcardCollectionCount: 50,
+    };
+    expect(computeRawEngagement(withSaves)).toBeCloseTo(100 * 0.6 + 20 * 0.9 + 50 * 1.1, 5);
+  });
+
+  it('formats all Dcard API v2 author identity types (nickname, job title, school+dept, anonymous) and extracts saved counts & comments', () => {
+    const src = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+    const sandbox: Record<string, unknown> = { URL, Date, Math, Number, String, Array, Set, Map, RegExp, Object, module: { exports: {} } };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    vm.runInNewContext(src, sandbox);
+    const ext = sandbox.NotesFeedExtractors as {
+      formatDcardApiAuthor: (obj: Record<string, unknown>) => string;
+      extractDcardApiPost: (
+        post: Record<string, unknown>,
+        comments?: Record<string, unknown>[] | null,
+        fallbackForum?: string,
+      ) => Record<string, unknown> | null;
+    };
+
+    expect(ext.formatDcardApiAuthor({ withNickname: true, school: '工程師小明', department: 'ming_dev' })).toBe('工程師小明');
+    expect(ext.formatDcardApiAuthor({ withNickname: true, personaNickname: '科技宅日記', department: 'tech_diary' })).toBe('科技宅日記');
+    expect(ext.formatDcardApiAuthor({ withNickname: true, school: '', department: 'anon_nick' })).toBe('@anon_nick');
+    expect(ext.formatDcardApiAuthor({ company: '台積電', jobTitle: '研發工程師' })).toBe('台積電 · 研發工程師');
+    expect(ext.formatDcardApiAuthor({ jobTitle: '資深前端工程師' })).toBe('資深前端工程師');
+    expect(
+      ext.formatDcardApiAuthor({
+        anonymousSchool: false,
+        anonymousDepartment: false,
+        school: '國立臺灣大學',
+        department: '資訊工程學系',
+      }),
+    ).toBe('國立臺灣大學 資訊工程學系');
+    expect(
+      ext.formatDcardApiAuthor({
+        anonymousSchool: false,
+        anonymousDepartment: true,
+        school: '國立清華大學',
+        department: '電機工程學系',
+      }),
+    ).toBe('國立清華大學');
+    expect(
+      ext.formatDcardApiAuthor({
+        anonymousSchool: false,
+        anonymousDepartment: false,
+        school: '國立臺灣大學',
+        department: 'CSIE',
+      }),
+    ).toBe('國立臺灣大學 CSIE');
+    expect(ext.formatDcardApiAuthor({ anonymousSchool: true, anonymousDepartment: true, gender: 'M' })).toBe('匿名');
+
+    // Extension vault-binding guard prevents cross-space/cross-account contamination.
+    const boundExt: DcardExtensionStatus = {
+      installed: true,
+      version: '0.2.0',
+      hasDcardToken: true,
+      dcardVaultId: 'vault-a',
+      dcardBoards: ['tech_job'],
+      postsPerBoard: 20,
+      autoSyncMinutes: 0,
+      lastSyncedAt: null,
+    };
+    expect(isDcardExtensionLinkedToVault(boundExt, 'vault-a')).toBe(true);
+    expect(isDcardExtensionLinkedToVault(boundExt, 'vault-b')).toBe(false);
+    expect(isDcardExtensionLinkedToVault({ ...boundExt, dcardVaultId: null }, 'vault-b')).toBe(true);
+    expect(isDcardExtensionLinkedToVault({ ...boundExt, hasDcardToken: false }, 'vault-a')).toBe(false);
+
+    const extracted = ext.extractDcardApiPost(
+      {
+        id: 256999001,
+        title: '#請益 2026 外商面試準備',
+        content: '完整分享刷題與系統設計筆記。\nhttps://megapx-assets.dcard.tw/images/chart.jpg',
+        forumAlias: 'tech_job',
+        forumName: '科技業',
+        anonymousSchool: false,
+        anonymousDepartment: false,
+        school: '國立臺灣大學',
+        department: '資訊工程學系',
+        likeCount: 328,
+        commentCount: 42,
+        collectionCount: 95,
+        createdAt: '2026-12-20T03:00:00.000Z',
+        mediaMeta: [
+          { type: 'image/jpeg', url: 'https://megapx-assets.dcard.tw/images/chart.jpg' },
+          { type: 'image/thumbnail', url: 'https://megapx-assets.dcard.tw/images/chart-thumb.jpg' },
+        ],
+      },
+      [
+        {
+          floor: 1,
+          content: '感謝整理，超詳細！',
+          withNickname: true,
+          school: '後端小王子',
+          department: 'backend_king',
+          likeCount: 15,
+          createdAt: '2026-12-20T03:15:00.000Z',
+        },
+        {
+          floor: 2,
+          content: '已被刪除的留言',
+          hidden: true,
+        },
+        {
+          floor: 3,
+          content: '補充：二面會考分散式鎖。',
+          host: true,
+          jobTitle: '軟體工程師',
+          likeCount: 24,
+          createdAt: '2026-12-20T03:30:00.000Z',
+        },
+      ],
+    );
+
+    expect(extracted).toMatchObject({
+      externalId: 'dcard:256999001',
+      platform: 'dcard',
+      author: '國立臺灣大學 資訊工程學系',
+      title: '#請益 2026 外商面試準備',
+      dcardForum: 'tech_job',
+      dcardForumName: '科技業',
+      dcardLikeCount: 328,
+      dcardCommentCount: 42,
+      dcardCollectionCount: 95,
+      images: ['https://megapx-assets.dcard.tw/images/chart.jpg'],
+    });
+    expect(extracted?.dcardComments).toEqual([
+      {
+        floor: 1,
+        author: '後端小王子',
+        content: '感謝整理，超詳細！',
+        likeCount: 15,
+        createdAt: Date.parse('2026-12-20T03:15:00.000Z'),
+      },
+      {
+        floor: 3,
+        author: '軟體工程師',
+        content: '補充：二面會考分散式鎖。',
+        likeCount: 24,
+        isHost: true,
+        createdAt: Date.parse('2026-12-20T03:30:00.000Z'),
+      },
+    ]);
   });
 });

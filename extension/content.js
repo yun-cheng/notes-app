@@ -1,5 +1,6 @@
 // Content script for Instagram, Threads, X, Facebook, and Dcard tabs.
-// Supports both 1-click "Sync current tab" from the popup and optional passive auto-capture while scrolling.
+// Supports 1-click "Sync visible posts", optional passive auto-capture while scrolling,
+// and background same-origin Dcard API / scroll-fallback sync requested by background.js.
 (() => {
   const api = globalThis.NotesFeedExtractors;
   if (!api) return;
@@ -9,6 +10,7 @@
   const MAX_SENT_CACHE = 1000;
   const BASE_FLUSH_MS = 2500;
   const MAX_BACKOFF_MS = 60_000;
+  const API_TIMEOUT_MS = 10_000;
   let autoCapture = false;
   let autoPausedOnFatal = false;
   let errorStreak = 0;
@@ -16,6 +18,11 @@
   let inFlight = false;
   let pendingAutoFlush = false;
   let observer = null;
+
+  function isGenericAnon(author) {
+    const clean = String(author || '').trim().toLowerCase();
+    return !clean || clean === '匿名' || clean === 'anonymous' || clean === 'dcard';
+  }
 
   function remember(id) {
     if (sentIds.size >= MAX_SENT_CACHE) {
@@ -34,16 +41,21 @@
       maxImgLen: 0,
       maxLikes: 0,
       maxCommCount: 0,
+      maxCollections: 0,
+      hasRealAuthor: false,
       seenFloors: new Set(),
     };
     const textLen = typeof it.text === 'string' ? it.text.length : 0;
     const imgLen = Array.isArray(it.images) ? it.images.length : 0;
     const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
+    const collections = typeof it.dcardCollectionCount === 'number' ? it.dcardCollectionCount : 0;
     prev.maxTextLen = Math.max(prev.maxTextLen, textLen);
     prev.maxImgLen = Math.max(prev.maxImgLen, imgLen);
     prev.maxLikes = Math.max(prev.maxLikes, likes);
     prev.maxCommCount = Math.max(prev.maxCommCount, commCount);
+    prev.maxCollections = Math.max(prev.maxCollections, collections);
+    if (!isGenericAnon(it.author)) prev.hasRealAuthor = true;
     if (Array.isArray(it.dcardComments)) {
       for (const c of it.dcardComments) {
         if (typeof c?.floor === 'number') prev.seenFloors.add(c.floor);
@@ -61,10 +73,13 @@
     const imgLen = Array.isArray(it.images) ? it.images.length : 0;
     const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
+    const collections = typeof it.dcardCollectionCount === 'number' ? it.dcardCollectionCount : 0;
+    if (!prev.hasRealAuthor && !isGenericAnon(it.author)) return true;
     if (textLen > prev.maxTextLen + 20) return true;
     if (imgLen > prev.maxImgLen) return true;
     if (likes > prev.maxLikes) return true;
     if (commCount > prev.maxCommCount) return true;
+    if (collections > prev.maxCollections) return true;
     if (Array.isArray(it.dcardComments)) {
       for (const c of it.dcardComments) {
         if (typeof c?.floor === 'number' && !prev.seenFloors.has(c.floor)) return true;
@@ -73,16 +88,257 @@
     return false;
   }
 
-  function scanAndSend(forceAll) {
+  function isCloudflareChallengePage(doc) {
+    const title = String(doc?.title || '').toLowerCase();
+    if (
+      title.includes('just a moment') ||
+      title.includes('attention required') ||
+      title.includes('請稍候') ||
+      title.includes('確認您是人類') ||
+      title.includes('正在驗證')
+    ) {
+      return true;
+    }
+    if (
+      doc?.querySelector(
+        '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, .cf-turnstile, [name="cf-turnstile-response"], form#challenge-form, script[src*="/cdn-cgi/challenge-platform"], iframe[src*="challenges.cloudflare.com"]',
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  async function fetchDcardApiJson(path) {
+    try {
+      const res = await fetch(path, {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+        signal:
+          typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(API_TIMEOUT_MS)
+            : undefined,
+      });
+      if (res.status === 403 || res.status === 503) {
+        return { ok: false, blocked: true, status: res.status };
+      }
+      if (!res.ok) {
+        return { ok: false, status: res.status };
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('json')) {
+        return { ok: false, status: res.status };
+      }
+      const data = await res.json();
+      return { ok: true, data };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Fetch error' };
+    }
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function waitForDomCondition(predicate, timeoutMs = 4500, intervalMs = 250) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (isCloudflareChallengePage(document)) return 'challenge';
+      if (predicate()) return 'ready';
+      await sleep(intervalMs);
+    }
+    return isCloudflareChallengePage(document) ? 'challenge' : predicate() ? 'ready' : 'timeout';
+  }
+
+  async function handleDcardFetchBoard(opts = {}) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const forum = String(opts.forum || '').trim().toLowerCase();
+    const limit = Math.max(5, Math.min(40, Number(opts.limit) || 20));
+    const popular = opts.sort !== 'latest';
+    const allowScrollFallback = opts.allowScrollFallback === true;
+
+    // 1. Primary path: same-origin Dcard v2 JSON API (instant, exact school/job/nickname authors + likes/comments/saved).
+    const apiPath =
+      !forum || forum === 'trending'
+        ? `/service/api/v2/posts?popular=${popular}&limit=${limit}`
+        : `/service/api/v2/forums/${encodeURIComponent(forum)}/posts?popular=${popular}&limit=${limit}`;
+    const apiRes = await fetchDcardApiJson(apiPath);
+    if (apiRes.ok && Array.isArray(apiRes.data)) {
+      const items = apiRes.data
+        .map((post) => api.extractDcardApiPost(post, null, forum === 'trending' ? '' : forum))
+        .filter(Boolean)
+        .slice(0, limit);
+      return { ok: true, source: 'api', items };
+    }
+
+    if (!allowScrollFallback) {
+      return {
+        ok: false,
+        blocked: !!apiRes.blocked,
+        error: apiRes.blocked ? 'Dcard API returned 403/503' : apiRes.error || 'Dcard API unavailable',
+      };
+    }
+
+    // 2. Fallback path: already inside a background tab for this board — check challenge, then scroll to collect posts.
+    const waitState = await waitForDomCondition(() => document.querySelectorAll('article, a[href*="/p/"]').length > 0, 5000);
+    if (waitState === 'challenge') {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+
+    const collected = new Map();
+    const captureCurrent = () => {
+      const { items } = api.extractPostsForDocument(document, location.href);
+      for (const it of items) {
+        if (!collected.has(it.externalId)) collected.set(it.externalId, it);
+      }
+    };
+
+    captureCurrent();
+    let prevHeight = document.documentElement?.scrollHeight || 0;
+    let stagnantSteps = 0;
+    for (let step = 0; step < 6 && collected.size < limit; step++) {
+      if (isCloudflareChallengePage(document)) {
+        return {
+          ok: false,
+          needsVerification: true,
+          error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+        };
+      }
+      window.scrollBy({ top: Math.max(window.innerHeight * 0.85, 700), behavior: 'auto' });
+      await sleep(750);
+      captureCurrent();
+      const nextHeight = document.documentElement?.scrollHeight || 0;
+      if (nextHeight <= prevHeight + 20) {
+        stagnantSteps++;
+        if (stagnantSteps >= 2) break;
+      } else {
+        stagnantSteps = 0;
+        prevHeight = nextHeight;
+      }
+    }
+
+    return { ok: true, source: 'dom', items: [...collected.values()].slice(0, limit) };
+  }
+
+  async function handleDcardFetchPost(opts = {}) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const postId = String(opts.postId || '').trim();
+    const forum = String(opts.forum || '').trim().toLowerCase();
+    const allowDomFallback = opts.allowDomFallback === true;
+    if (!/^\d{6,15}$/.test(postId)) {
+      return { ok: false, error: 'Invalid Dcard post ID.' };
+    }
+
+    // 1. Primary path: same-origin Dcard API v2 for full article + comments + real authors + saved count.
+    const postRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}`);
+    if (postRes.ok && postRes.data && typeof postRes.data === 'object' && !Array.isArray(postRes.data)) {
+      const commentsRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}/comments?limit=50`);
+      const commentsArr = commentsRes.ok && Array.isArray(commentsRes.data) ? commentsRes.data : null;
+      const item = api.extractDcardApiPost(postRes.data, commentsArr, forum);
+      if (item) {
+        return { ok: true, source: 'api', item };
+      }
+    }
+
+    if (!allowDomFallback) {
+      return {
+        ok: false,
+        blocked: !!postRes.blocked,
+        error: postRes.blocked ? 'Dcard API returned 403/503' : postRes.error || 'Dcard post API unavailable',
+      };
+    }
+
+    // 2. Fallback path: inside a background tab navigated to the post URL — wait for article + lazy comments, then extract DOM.
+    const waitState = await waitForDomCondition(() => !!document.querySelector('h1'), 5000);
+    if (waitState === 'challenge') {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+
+    // Gentle scroll to trigger lazy comment rendering below the fold.
+    const scrollTarget = Math.min(document.documentElement?.scrollHeight || 1600, 2200);
+    window.scrollTo({ top: scrollTarget, behavior: 'auto' });
+    await sleep(900);
+
+    const { items } = api.extractPostsForDocument(document, location.href);
+    if (!items.length) {
+      return { ok: false, error: 'Could not read Dcard post content from page.' };
+    }
+    return { ok: true, source: 'dom', item: items[0] };
+  }
+
+  /**
+   * When manually syncing a Dcard tab, enrich DOM items with same-origin API data when available
+   * so real school/job/nickname authors, saved counts, and B1/B2 comments are always captured.
+   */
+  async function extractWithDcardApiEnrichment(skipIds) {
+    const platform = api.detectPlatformFromUrl(location.href);
+    if (platform !== 'dcard') {
+      return api.extractPostsForDocument(document, location.href, skipIds);
+    }
+
+    const pagePost = typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+    if (pagePost) {
+      const apiPost = await handleDcardFetchPost({ postId: pagePost.postId, forum: pagePost.forum, allowDomFallback: false });
+      if (apiPost.ok && apiPost.item) {
+        return { platform: 'dcard', items: [apiPost.item] };
+      }
+      return api.extractPostsForDocument(document, location.href, skipIds);
+    }
+
+    const domResult = api.extractPostsForDocument(document, location.href, skipIds);
+    // On a forum page, if DOM items are mostly missing collectionCount or author, merge in same-origin API data.
+    const needsEnrich =
+      domResult.items.length === 0 ||
+      domResult.items.some((it) => it.dcardCollectionCount === undefined || isGenericAnon(it.author));
+    if (needsEnrich) {
+      const forumMatch = location.pathname.match(/^\/f\/([a-z0-9_]{1,40})(?:\/|$)/i);
+      const forum = forumMatch ? forumMatch[1].toLowerCase() : 'trending';
+      const apiBoard = await handleDcardFetchBoard({ forum, limit: 30, allowScrollFallback: false });
+      if (apiBoard.ok && apiBoard.items.length > 0) {
+        const byId = new Map(apiBoard.items.map((it) => [it.externalId, it]));
+        if (domResult.items.length === 0) {
+          const fresh = skipIds ? apiBoard.items.filter((it) => !skipIds.has(it.externalId)) : apiBoard.items;
+          return { platform: 'dcard', items: fresh };
+        }
+        const merged = domResult.items.map((domItem) => byId.get(domItem.externalId) || domItem);
+        return { platform: 'dcard', items: merged };
+      }
+    }
+    return domResult;
+  }
+
+  async function scanAndSend(forceAll) {
     if (inFlight && !forceAll) {
       pendingAutoFlush = true;
-      return Promise.resolve({ skippedInFlight: true });
+      return { skippedInFlight: true };
     }
     const skipIds = forceAll ? null : sentIds;
-    const { platform, items } = api.extractPostsForDocument(document, location.href, skipIds);
-    if (!platform || !items.length) return Promise.resolve({ platform, found: 0, imported: 0, updated: 0, skipped: 0 });
+    const { platform, items } = forceAll
+      ? await extractWithDcardApiEnrichment(skipIds)
+      : api.extractPostsForDocument(document, location.href, skipIds);
+    if (!platform || !items.length) return { platform, found: 0, imported: 0, updated: 0, skipped: 0 };
     const batch = forceAll ? items : items.filter(shouldSendItem);
-    if (!batch.length) return Promise.resolve({ platform, found: items.length, imported: 0, updated: 0, skipped: items.length });
+    if (!batch.length) return { platform, found: items.length, imported: 0, updated: 0, skipped: items.length };
 
     inFlight = true;
     return new Promise((resolve) => {
@@ -167,6 +423,18 @@
       const { platform, items } = api.extractPostsForDocument(document, location.href);
       sendResponse({ platform, count: items.length });
       return false;
+    }
+    if (msg?.type === 'NOTES_DCARD_FETCH_BOARD') {
+      void handleDcardFetchBoard(msg)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Board fetch error' }));
+      return true;
+    }
+    if (msg?.type === 'NOTES_DCARD_FETCH_POST') {
+      void handleDcardFetchPost(msg)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Post fetch error' }));
+      return true;
     }
     return false;
   });

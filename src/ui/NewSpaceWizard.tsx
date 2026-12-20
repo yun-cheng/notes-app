@@ -3,6 +3,12 @@ import { useNavigate, useSearchParams } from 'react-router';
 import { createVaultKey } from '../crypto/vaultKeys';
 import { DCARD_FORUM_PRESETS, dcardForumDisplayName, dcardForumUrl } from '../domain/dcardParser';
 import {
+  configureDcardExtension,
+  pingDcardExtension,
+  syncDcardBoardsViaExtension,
+  type DcardExtensionStatus,
+} from './dcardExtensionBridge';
+import {
   buildFeedSpacePayload,
   DEFAULT_FEED_SPACE_RETENTION_DAYS,
   FEED_SOURCE_CATALOG,
@@ -85,6 +91,22 @@ export function NewSpaceWizard() {
     pushUrl: string;
     dcardForums?: string[];
   } | null>(null);
+  const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
+  const [extConnected, setExtConnected] = useState(false);
+  const [extBusy, setExtBusy] = useState<'connect' | 'sync' | null>(null);
+
+  useEffect(() => {
+    if (!createdBridge || createdBridge.presetId !== 'dcard') return;
+    let cancelled = false;
+    setExtConnected(false);
+    setExtBusy(null);
+    void pingDcardExtension().then((status) => {
+      if (!cancelled && mountedRef.current) setExtStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [createdBridge]);
 
   const preset = getFeedSourcePreset(presetId);
   const directSources = FEED_SOURCE_CATALOG.filter((s) => s.group === 'direct');
@@ -213,9 +235,16 @@ export function NewSpaceWizard() {
     setSubmitting(true);
     let createdVaultId: string | null = null;
     try {
+      const resolvedDcardBoards = presetId === 'dcard' ? resolveDcardForumSelection(dcardForums, dcardForum) : [];
       const created = await createVault({
         name: built.spaceName,
-        chat: { feed: { enabled: true, retentionDays: DEFAULT_FEED_SPACE_RETENTION_DAYS } },
+        chat: {
+          feed: {
+            enabled: true,
+            retentionDays: DEFAULT_FEED_SPACE_RETENTION_DAYS,
+            ...(resolvedDcardBoards.length ? { dcardBoards: resolvedDcardBoards } : {}),
+          },
+        },
       });
       createdVaultId = created.id;
 
@@ -319,27 +348,97 @@ export function NewSpaceWizard() {
               Copy URL
             </button>
           </div>
-          {createdBridge.presetId === 'dcard' && (
-            <div className="dcard-quick-links">
-              <p className="prose-note">
-                Paste the token into the <strong>Dcard</strong> field of our Chrome extension (<code>extension/</code>),
-                then open any Dcard board below and click <strong>Sync visible posts</strong> (or enable auto-capture):
-              </p>
-              <div className="dcard-quick-links__row">
-                {(createdBridge.dcardForums?.length ? createdBridge.dcardForums : ['trending', 'tech_job', 'stock']).map((alias) => (
-                  <a
-                    key={alias}
-                    className="btn dcard-quick-links__btn"
-                    href={dcardForumUrl(alias)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Dcard {dcardForumDisplayName(alias)} ↗
-                  </a>
-                ))}
+          {createdBridge.presetId === 'dcard' && (() => {
+            const targetBoards = createdBridge.dcardForums?.length ? createdBridge.dcardForums : ['trending', 'tech_job', 'stock'];
+            const handleConnectExt = async () => {
+              if (extBusy) return;
+              setExtBusy('connect');
+              try {
+                const res = await configureDcardExtension({
+                  pushUrl: createdBridge.pushUrl,
+                  token: createdBridge.token,
+                  vaultId: createdBridge.vaultId,
+                  boards: targetBoards,
+                });
+                if (!mountedRef.current) return;
+                if (res.ok) {
+                  setExtConnected(true);
+                  toast('Chrome extension connected to this Dcard space');
+                } else {
+                  toast(res.error || 'Could not connect Chrome extension.');
+                }
+              } finally {
+                if (mountedRef.current) setExtBusy(null);
+              }
+            };
+            const handleSyncExtBoards = async () => {
+              if (extBusy) return;
+              setExtBusy('sync');
+              try {
+                const res = await syncDcardBoardsViaExtension({ boards: targetBoards });
+                if (!mountedRef.current) return;
+                if (res.ok) {
+                  await engine.sync().catch(() => undefined);
+                  if (!mountedRef.current) return;
+                  const count = res.boardsSynced || targetBoards.length;
+                  toast(
+                    res.imported
+                      ? `Synced ${count} Dcard ${count === 1 ? 'board' : 'boards'} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}`
+                      : 'Dcard boards synced',
+                  );
+                } else {
+                  toast(res.error || 'Could not sync Dcard boards.');
+                }
+              } finally {
+                if (mountedRef.current) setExtBusy(null);
+              }
+            };
+            return (
+              <div className="dcard-quick-links">
+                {extStatus?.installed && (
+                  <div className="dcard-ext-bar">
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      disabled={extBusy !== null}
+                      onClick={() => void (extConnected ? handleSyncExtBoards() : handleConnectExt())}
+                    >
+                      {extBusy === 'connect'
+                        ? 'Connecting…'
+                        : extBusy === 'sync'
+                          ? 'Syncing boards…'
+                          : extConnected
+                            ? 'Sync boards now'
+                            : 'Connect Chrome Extension (1-click)'}
+                    </button>
+                    <span className="prose-note">
+                      {extConnected
+                        ? 'Connected — syncs boards in the background and fetches posts when you click them.'
+                        : 'Extension detected — pair token & boards automatically without copy-pasting.'}
+                    </span>
+                  </div>
+                )}
+                <p className="prose-note">
+                  {extStatus?.installed
+                    ? 'Or open any Dcard board below in a tab:'
+                    : 'Paste the token into the Dcard field of our Chrome extension (extension/), then click Sync Dcard boards now (or Sync feeds in this space):'}
+                </p>
+                <div className="dcard-quick-links__row">
+                  {targetBoards.map((alias) => (
+                    <a
+                      key={alias}
+                      className="btn dcard-quick-links__btn"
+                      href={dcardForumUrl(alias)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Dcard {dcardForumDisplayName(alias)} ↗
+                    </a>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
           <details className="feed-cfg__curl" open={createdBridge.presetId === 'ptt-live'}>
             <summary>
               {createdBridge.presetId === 'ptt-live' ? 'Real-time PyPtt BBS bridge command' : 'Example push request'}

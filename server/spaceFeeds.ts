@@ -11,7 +11,7 @@ import {
   parseDcardRssHubForum,
   sanitizeDcardComments,
 } from '../src/domain/dcardParser';
-import { canonicalFeedImageUrl } from '../src/domain/feedDisplay';
+import { canonicalFeedImageUrl, isGenericAnonymousAuthor } from '../src/domain/feedDisplay';
 import {
   computeAdaptivePollMinutes,
   feedSourceKey,
@@ -400,6 +400,7 @@ function buildFeedCardPayload(
     ...(item.dcardForumName ? { dcardForumName: item.dcardForumName } : {}),
     ...(typeof item.dcardLikeCount === 'number' ? { dcardLikeCount: item.dcardLikeCount } : {}),
     ...(typeof item.dcardCommentCount === 'number' ? { dcardCommentCount: item.dcardCommentCount } : {}),
+    ...(typeof item.dcardCollectionCount === 'number' ? { dcardCollectionCount: item.dcardCollectionCount } : {}),
     ...(item.dcardComments?.length ? { dcardComments: item.dcardComments } : {}),
     externalId: item.externalId,
   };
@@ -861,6 +862,7 @@ async function refreshExistingPttCardMetrics(
 
 interface DcardMetricUpdate {
   externalId: string;
+  author?: string;
   url?: string;
   markdown?: string;
   images?: string[];
@@ -868,6 +870,7 @@ interface DcardMetricUpdate {
   dcardForumName?: string;
   dcardLikeCount?: number;
   dcardCommentCount?: number;
+  dcardCollectionCount?: number;
   dcardComments?: DcardComment[];
 }
 
@@ -884,6 +887,12 @@ function mergeDcardCommentsByFloor(prevRaw: unknown, nextComments: readonly Dcar
       byFloor.set(c.floor, {
         ...existing,
         ...c,
+        author: !isGenericAnonymousAuthor(c.author)
+          ? c.author
+          : !isGenericAnonymousAuthor(existing.author)
+            ? existing.author
+            : c.author,
+        createdAt: c.createdAt ?? existing.createdAt,
         likeCount: Math.max(existing.likeCount ?? 0, c.likeCount ?? 0) || undefined,
         isHost: existing.isHost || c.isHost ? true : undefined,
       });
@@ -952,6 +961,15 @@ async function refreshExistingDcardCardMetrics(
     let changed = false;
     const nextObj: Record<string, unknown> = { ...obj };
     const nextFeed: Record<string, unknown> = { ...feedObj };
+    // Upgrade missing or generic "匿名" author when a richer push captures the real school / job / nickname identity.
+    const nextAuthor = typeof upd.author === 'string' ? upd.author.trim() : '';
+    if (nextAuthor && !isGenericAnonymousAuthor(nextAuthor)) {
+      const prevAuthor = typeof feedObj.author === 'string' ? feedObj.author.trim() : '';
+      if (!prevAuthor || isGenericAnonymousAuthor(prevAuthor)) {
+        nextFeed.author = nextAuthor;
+        changed = true;
+      }
+    }
     if (upd.dcardForum && !feedObj.dcardForum) {
       nextFeed.dcardForum = upd.dcardForum;
       changed = true;
@@ -1028,6 +1046,13 @@ async function refreshExistingDcardCardMetrics(
       const prev = typeof feedObj.dcardCommentCount === 'number' ? feedObj.dcardCommentCount : -1;
       if (upd.dcardCommentCount > prev) {
         nextFeed.dcardCommentCount = upd.dcardCommentCount;
+        changed = true;
+      }
+    }
+    if (typeof upd.dcardCollectionCount === 'number' && feedObj.dcardCollectionCount !== upd.dcardCollectionCount) {
+      const prev = typeof feedObj.dcardCollectionCount === 'number' ? feedObj.dcardCollectionCount : -1;
+      if (upd.dcardCollectionCount > prev) {
+        nextFeed.dcardCollectionCount = upd.dcardCollectionCount;
         changed = true;
       }
     }
@@ -1947,6 +1972,10 @@ function normalizePushedItem(
     typeof o.dcardLikeCount === 'number' && Number.isFinite(o.dcardLikeCount) && o.dcardLikeCount >= 0
       ? Math.min(1_000_000, Math.round(o.dcardLikeCount))
       : undefined;
+  const dcardCollectionCount =
+    typeof o.dcardCollectionCount === 'number' && Number.isFinite(o.dcardCollectionCount) && o.dcardCollectionCount >= 0
+      ? Math.min(1_000_000, Math.round(o.dcardCollectionCount))
+      : undefined;
   const dcardComments = sanitizeDcardComments(o.dcardComments);
   const rawDcardCommentCount =
     typeof o.dcardCommentCount === 'number' && Number.isFinite(o.dcardCommentCount) && o.dcardCommentCount >= 0
@@ -2056,6 +2085,7 @@ function normalizePushedItem(
       ...(dcardForumName ? { dcardForumName } : {}),
       ...(dcardLikeCount !== undefined ? { dcardLikeCount } : {}),
       ...(dcardCommentCount !== undefined ? { dcardCommentCount } : {}),
+      ...(dcardCollectionCount !== undefined ? { dcardCollectionCount } : {}),
       ...(dcardComments.length ? { dcardComments } : {}),
     },
     platform,
@@ -2178,13 +2208,16 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
           !rejectedSet.has(n.item.externalId) &&
           (n.item.dcardLikeCount !== undefined ||
             n.item.dcardCommentCount !== undefined ||
+            n.item.dcardCollectionCount !== undefined ||
             (n.item.dcardComments && n.item.dcardComments.length > 0) ||
+            (!!n.item.author && !isGenericAnonymousAuthor(n.item.author)) ||
             !!n.item.dcardForum ||
             !!n.item.markdown ||
             n.item.images.length > 0),
       )
       .map((n) => ({
         externalId: n.item.externalId,
+        author: n.item.author,
         url: n.item.url,
         markdown: n.item.markdown,
         images: n.item.images,
@@ -2192,6 +2225,7 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
         dcardForumName: n.item.dcardForumName,
         dcardLikeCount: n.item.dcardLikeCount,
         dcardCommentCount: n.item.dcardCommentCount,
+        dcardCollectionCount: n.item.dcardCollectionCount,
         dcardComments: n.item.dcardComments,
       }));
     const dcardRefreshed =

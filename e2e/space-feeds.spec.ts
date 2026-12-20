@@ -1875,6 +1875,71 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       text: '這才是真正的文章正文。',
     });
 
+    // 1d. Styled-components real-world Dcard DOM (no <header>, no <footer>, no data-key): extracts school, nickname, and [likes, comments, saved] counts.
+    await page.setContent(`
+      <div class="sc-list">
+        <article class="sc-card-1">
+          <div class="sc-meta"><span>科技業</span><span>·</span><span>國立臺灣大學</span><span>資訊工程學系</span><span>·</span><span>2小時前</span></div>
+          <h2><a href="/f/tech_job/p/256789004">styled-components 校系作者測試</a></h2>
+          <div><p>測試沒有 header 與 data-key 時也能抓取真實作者與收藏數。</p></div>
+          <div class="sc-stats">
+            <button type="button"><svg></svg><span>188</span></button>
+            <button type="button"><svg></svg><span>36</span></button>
+            <button type="button"><svg></svg><span>74</span></button>
+          </div>
+        </article>
+        <article class="sc-card-2">
+          <div class="sc-meta"><span>科技業</span><span>·</span><a href="/@ming_dev">工程師小明</a><span>·</span><span>1小時前</span></div>
+          <h2><a href="/f/tech_job/p/256789005">卡稱作者測試</a></h2>
+          <div><p>卡稱身分應保留暱稱而非匿名。</p></div>
+          <div class="sc-stats">
+            <span aria-label="心情 52">52</span>
+            <span aria-label="留言 9">9</span>
+            <span aria-label="收藏 21">21</span>
+          </div>
+        </article>
+        <article class="sc-card-3">
+          <div class="sc-meta"><span>考試</span><span>·</span><span>匿名</span><span>·</span><span>30分鐘前</span></div>
+          <h2><a href="/p/256789006">熱門頁未知看板匿名測試</a></h2>
+          <div><p>內文提到 <a href="/@someone_else">@someone_else</a> 不應該搶走作者。</p></div>
+          <div class="sc-stats">
+            <button type="button"><svg></svg>77</button>
+            <button type="button"><svg></svg>12</button>
+            <button type="button"><svg></svg>19</button>
+          </div>
+        </article>
+      </div>
+    `);
+    await page.addScriptTag({ path: extractorPath });
+    const styledItems = await page.evaluate(() => {
+      const api = (window as unknown as {
+        NotesFeedExtractors: { extractDcardPosts: (d: Document, u?: string) => unknown[] };
+      }).NotesFeedExtractors;
+      return api.extractDcardPosts(document, 'https://www.dcard.tw/f');
+    });
+    expect(styledItems).toHaveLength(3);
+    expect(styledItems[0]).toMatchObject({
+      externalId: 'dcard:256789004',
+      author: '國立臺灣大學 資訊工程學系',
+      dcardLikeCount: 188,
+      dcardCommentCount: 36,
+      dcardCollectionCount: 74,
+    });
+    expect(styledItems[1]).toMatchObject({
+      externalId: 'dcard:256789005',
+      author: '工程師小明',
+      dcardLikeCount: 52,
+      dcardCommentCount: 9,
+      dcardCollectionCount: 21,
+    });
+    expect(styledItems[2]).toMatchObject({
+      externalId: 'dcard:256789006',
+      author: '匿名',
+      dcardLikeCount: 77,
+      dcardCommentCount: 12,
+      dcardCollectionCount: 19,
+    });
+
     // 2. Create a Dcard Feed Space through + New space -> From a feed source -> Dcard 低卡!
     await signInDemo(page);
     await page.goto('/vaults/new?kind=feed');
@@ -1927,6 +1992,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
                 publishedAt: Date.now() - 180_000,
                 dcardLikeCount: 342,
                 dcardCommentCount: 89,
+                dcardCollectionCount: 85,
                 dcardComments: [
                   {
                     floor: 1,
@@ -2023,6 +2089,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(commentsSection).toContainText('超實用，推整理！');
     await expect(commentsSection).toContainText('OP');
     await expect(commentsSection).toContainText('♥ 28');
+    await expect(postPage.getByLabel('Post engagement')).toContainText('85');
     await expect(commentsSection.locator('.feed-comment__thumb')).toHaveCount(1);
     await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
 
@@ -2062,10 +2129,148 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.setViewportSize({ width: 390, height: 844 });
     await assertLayoutInvariants(page, 'Dcard Space Mobile 390px Dark');
 
-    // 5. Verify Space Settings (`/vault/:id`) has the dedicated Dcard tab, submits cleanly, and reveals Dcard quick-open links!
+    // 5. Verify Space Settings (`/vault/:id`) has the dedicated Dcard tab, 1-click Extension Connect, background board sync, and click-to-sync on post open!
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
     await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+
+    // Install a test double for `extension/notes-bridge.js` backed by real `/api/feeds/push`!
+    const bgPostTitle = `自動背景同步文章 ${stamp}`;
+    await page.evaluate(
+      ({ initialToken, titleText }) => {
+        const state = {
+          token: initialToken,
+          pushUrl: `${window.location.origin}/api/feeds/push`,
+          vaultId: null as string | null,
+          boards: ['tech_job', 'stock'],
+          configuredCount: 0,
+          boardSyncCount: 0,
+          postSyncCount: 0,
+          lastConfigurePayload: null as Record<string, unknown> | null,
+          lastBoardSyncPayload: null as Record<string, unknown> | null,
+          lastPostSyncPayload: null as Record<string, unknown> | null,
+        };
+        (window as unknown as { __dcardExtMock: typeof state }).__dcardExtMock = state;
+        window.addEventListener('message', (event) => {
+          if (event.source !== window) return;
+          const msg = event.data as Record<string, unknown> | null;
+          if (!msg || msg.channel !== 'notes-feed-bridge' || msg.direction !== 'web-to-ext') return;
+          const reply = (payload: Record<string, unknown>) => {
+            window.postMessage(
+              { channel: 'notes-feed-bridge', direction: 'ext-to-web', requestId: msg.requestId, ...payload },
+              window.location.origin,
+            );
+          };
+          if (msg.action === 'PING') {
+            reply({
+              ok: true,
+              installed: true,
+              version: '0.2.0',
+              hasDcardToken: !!state.token,
+              dcardVaultId: state.vaultId,
+              dcardBoards: state.boards,
+              postsPerBoard: 20,
+              autoSyncMinutes: 0,
+              lastSyncedAt: Date.now(),
+            });
+            return;
+          }
+          if (msg.action === 'CONFIGURE_DCARD') {
+            const p = (msg.payload || {}) as { token?: string; pushUrl?: string; vaultId?: string; boards?: string[] };
+            state.lastConfigurePayload = p as Record<string, unknown>;
+            if (p.token) state.token = p.token;
+            if (p.pushUrl) state.pushUrl = p.pushUrl;
+            if (p.vaultId) state.vaultId = p.vaultId;
+            if (Array.isArray(p.boards) && p.boards.length) state.boards = p.boards;
+            state.configuredCount++;
+            reply({ ok: true, configured: true, dcardVaultId: state.vaultId, dcardBoards: state.boards });
+            return;
+          }
+          if (msg.action === 'SYNC_DCARD_BOARDS') {
+            state.lastBoardSyncPayload = (msg.payload || {}) as Record<string, unknown>;
+            state.boardSyncCount++;
+            void fetch(state.pushUrl, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                items: [
+                  {
+                    externalId: 'dcard:256789903',
+                    platform: 'dcard',
+                    dcardForum: 'tech_job',
+                    author: '匿名',
+                    title: titleText,
+                    text: '列表摘要預覽…',
+                    url: 'https://www.dcard.tw/f/tech_job/p/256789903',
+                    publishedAt: Date.now() - 10_000,
+                    dcardLikeCount: 44,
+                    dcardCommentCount: 5,
+                  },
+                ],
+              }),
+            })
+              .then((r) => r.json())
+              .then((body: { imported?: number; updated?: number; skipped?: number }) => {
+                reply({
+                  ok: true,
+                  boardsSynced: state.boards.length,
+                  totalFound: 1,
+                  imported: body.imported ?? 0,
+                  updated: body.updated ?? 0,
+                  skipped: body.skipped ?? 0,
+                });
+              })
+              .catch((err: unknown) => reply({ ok: false, error: String(err) }));
+            return;
+          }
+          if (msg.action === 'SYNC_DCARD_POST') {
+            state.lastPostSyncPayload = (msg.payload || {}) as Record<string, unknown>;
+            state.postSyncCount++;
+            void fetch(state.pushUrl, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                items: [
+                  {
+                    externalId: 'dcard:256789903',
+                    platform: 'dcard',
+                    dcardForum: 'tech_job',
+                    author: '台積電 · 研發工程師',
+                    title: titleText,
+                    text: '列表摘要預覽…點開文章後由擴充套件自動在背景抓回完整全文、真實職場作者、收藏數與 B1 留言。',
+                    url: 'https://www.dcard.tw/f/tech_job/p/256789903',
+                    publishedAt: Date.now() - 10_000,
+                    dcardLikeCount: 68,
+                    dcardCommentCount: 7,
+                    dcardCollectionCount: 92,
+                    dcardComments: [
+                      { floor: 1, author: '清華大學 資工系', content: '點擊自動同步太方便了！', likeCount: 11 },
+                    ],
+                  },
+                ],
+              }),
+            })
+              .then((r) => r.json())
+              .then((body: { imported?: number; updated?: number; skipped?: number }) => {
+                reply({
+                  ok: true,
+                  source: 'api',
+                  imported: body.imported ?? 0,
+                  updated: body.updated ?? 0,
+                  skipped: body.skipped ?? 0,
+                  author: '台積電 · 研發工程師',
+                  commentCount: 1,
+                  likeCount: 68,
+                  collectionCount: 92,
+                });
+              })
+              .catch((err: unknown) => reply({ ok: false, error: String(err) }));
+          }
+        });
+      },
+      { initialToken: token, titleText: bgPostTitle },
+    );
+
     await page.getByRole('button', { name: '+ Add feed source' }).click();
     await page.getByRole('tab', { name: 'Dcard' }).click();
     const settingsForums = page.getByRole('group', { name: 'Popular Dcard forums' });
@@ -2075,7 +2280,42 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     const settingsTokenRegion = page.getByRole('region', { name: 'Bridge token' });
     await expect(settingsTokenRegion).toBeVisible({ timeout: 10_000 });
     await expect(settingsTokenRegion.getByRole('link', { name: /Dcard 科技業/ })).toHaveAttribute('href', 'https://www.dcard.tw/f/tech_job');
+    await settingsTokenRegion.getByRole('button', { name: 'Connect Chrome Extension (1-click)' }).click();
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { configuredCount: number } }).__dcardExtMock.configuredCount)).toBe(1);
+    const configurePayload = await page.evaluate(
+      () => (window as unknown as { __dcardExtMock: { lastConfigurePayload: Record<string, unknown> } }).__dcardExtMock.lastConfigurePayload,
+    );
+    expect(configurePayload).toMatchObject({ vaultId, boards: expect.arrayContaining(['tech_job']) });
+    expect(String(configurePayload.pushUrl)).toMatch(/\/api\/feeds\/push$/);
     await assertLayoutInvariants(page, 'Dcard FeedSourcesSection Desktop Dark');
+
+    // Navigate back to the Dcard space via SPA back link (keeps our in-page bridge mock listener alive!),
+    // click Sync feeds -> triggers SYNC_DCARD_BOARDS in background -> click new post -> triggers SYNC_DCARD_POST on click!
+    await page.getByRole('link', { name: spaceName }).first().click();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText(spaceName, { timeout: 10_000 });
+    await page.getByRole('button', { name: 'Sync feeds' }).click();
+    await expect(page.locator('.newsroom-card', { hasText: bgPostTitle })).toBeVisible({ timeout: 15_000 });
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { boardSyncCount: number } }).__dcardExtMock.boardSyncCount)).toBe(1);
+    const boardPayload = await page.evaluate(
+      () => (window as unknown as { __dcardExtMock: { lastBoardSyncPayload: Record<string, unknown> } }).__dcardExtMock.lastBoardSyncPayload,
+    );
+    expect(boardPayload).toMatchObject({ boards: expect.arrayContaining(['tech_job']) });
+
+    // Click the newly synced excerpt post -> automatically triggers SYNC_DCARD_POST in background and live-updates open full-page post view!
+    await page.locator('.newsroom-card', { hasText: bgPostTitle }).click();
+    const upgradedSheet = page.locator('.feed-post-page');
+    await expect(upgradedSheet).toBeVisible({ timeout: 10_000 });
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { postSyncCount: number } }).__dcardExtMock.postSyncCount)).toBe(1);
+    const postPayload = await page.evaluate(
+      () => (window as unknown as { __dcardExtMock: { lastPostSyncPayload: Record<string, unknown> } }).__dcardExtMock.lastPostSyncPayload,
+    );
+    expect(postPayload).toMatchObject({ url: 'https://www.dcard.tw/f/tech_job/p/256789903', forum: 'tech_job' });
+    await expect(upgradedSheet).toContainText('台積電 · 研發工程師', { timeout: 10_000 });
+    await expect(upgradedSheet).toContainText('點擊自動同步太方便了！', { timeout: 10_000 });
+    await expect(upgradedSheet.getByLabel('Post engagement')).toContainText('92');
+    await expect(upgradedSheet.getByRole('button', { name: 'Refresh' })).toBeVisible();
+    await page.getByRole('button', { name: 'Back' }).click();
+    await expect(upgradedSheet).toHaveCount(0);
 
     guard.assertClean();
   } finally {

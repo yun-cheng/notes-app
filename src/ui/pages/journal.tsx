@@ -150,6 +150,7 @@ import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMemb
 import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
 import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
 import { listSpaceFeeds, reportVaultRead, syncSpaceFeedNow } from '../../sync/http';
+import { isDcardExtensionLinkedToVault, pingDcardExtension, syncDcardBoardsViaExtension } from '../dcardExtensionBridge';
 import { useToast } from '../Toast';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
 import {
@@ -897,6 +898,52 @@ function JournalStream() {
       const feeds = await listSpaceFeeds(targetVaultId);
       if (isStale()) return;
       const activeRss = feeds.filter((f) => f.kind === 'rss' && !f.paused);
+      const hasActiveDcardPush = feeds.some((f) => f.kind === 'push' && !f.paused && f.platform === 'dcard');
+
+      // When a Dcard push bridge is active and our Chrome extension is connected, trigger background board sync directly.
+      let dcardExtSynced = false;
+      let dcardBoardsCount = 0;
+      let dcardImported = 0;
+      let dcardUpdated = 0;
+      let dcardError: string | null = null;
+      if (hasActiveDcardPush) {
+        const ext = await pingDcardExtension();
+        if (isStale()) return;
+        if (isDcardExtensionLinkedToVault(ext, targetVaultId)) {
+          dcardExtSynced = true;
+          const configuredBoards = vault?.chat?.feed?.dcardBoards ?? [];
+          const observedBoards = configuredBoards.length
+            ? configuredBoards
+            : [
+                ...new Set(
+                  [...index.byId.values()]
+                    .filter(
+                      (c) =>
+                        c.type !== 'tag' &&
+                        c.vaultId === targetVaultId &&
+                        !c.deleted &&
+                        c.feed?.platform === 'dcard' &&
+                        !!c.feed.dcardForum,
+                    )
+                    .map((c) => (c.type !== 'tag' ? c.feed?.dcardForum ?? '' : ''))
+                    .filter(Boolean),
+                ),
+              ].slice(0, 8);
+          const boards = observedBoards.length ? observedBoards : ext.dcardBoards;
+          const res = await syncDcardBoardsViaExtension({ boards });
+          if (isStale()) return;
+          if (res.ok) {
+            dcardBoardsCount = res.boardsSynced ?? boards.length;
+            dcardImported = res.imported ?? 0;
+            dcardUpdated = res.updated ?? 0;
+          } else {
+            dcardError = res.needsVerification
+              ? 'Dcard needs browser verification — open www.dcard.tw in a tab once and retry.'
+              : res.error || 'Could not sync Dcard boards via Chrome extension.';
+          }
+        }
+      }
+
       if (!activeRss.length) {
         let syncFailed = false;
         await engine.sync().catch(() => {
@@ -908,16 +955,32 @@ function JournalStream() {
           return;
         }
         setSessionReadSnapshot(getReadFeedIdsSnapshot());
+        if (dcardExtSynced) {
+          if (dcardError) {
+            toast(dcardError);
+          } else if (dcardImported > 0) {
+            toast(
+              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardImported} new ${dcardImported === 1 ? 'post' : 'posts'}`,
+            );
+          } else if (dcardUpdated > 0) {
+            toast(
+              `Synced ${dcardBoardsCount || 1} Dcard ${dcardBoardsCount === 1 ? 'board' : 'boards'} · ${dcardUpdated} updated`,
+            );
+          } else {
+            toast('Dcard boards are up to date');
+          }
+          return;
+        }
         const hasActivePush = feeds.some((f) => f.kind === 'push' && !f.paused);
         toast(
           hasActivePush
-            ? 'Refreshed space · browser push bridges sync from your open tabs'
+            ? 'Refreshed space · connect the Chrome extension for 1-click background sync'
             : 'No active feed sources in this space.',
         );
         return;
       }
-      let imported = 0;
-      let failed = 0;
+      let imported = dcardImported;
+      let failed = dcardError ? 1 : 0;
       for (const feed of activeRss) {
         if (isStale()) return;
         try {
@@ -932,9 +995,13 @@ function JournalStream() {
       if (isStale()) return;
       setSessionReadSnapshot(getReadFeedIdsSnapshot());
       if (failed > 0 && imported === 0) {
-        toast(`Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
+        toast(dcardError || `Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
       } else if (imported > 0) {
-        toast(`Synced ${activeRss.length} ${activeRss.length === 1 ? 'feed' : 'feeds'} · ${imported} new ${imported === 1 ? 'post' : 'posts'}`);
+        const totalSources = activeRss.length + (dcardExtSynced && !dcardError ? 1 : 0);
+        const partialNote = dcardError ? ` · Dcard sync failed` : '';
+        toast(
+          `Synced ${totalSources} ${totalSources === 1 ? 'feed' : 'feeds'} · ${imported} new ${imported === 1 ? 'post' : 'posts'}${partialNote}`,
+        );
       } else {
         toast('Feeds are up to date');
       }
@@ -947,7 +1014,7 @@ function JournalStream() {
         setSyncingFeeds(false);
       }
     }
-  }, [openReadableVaultId, syncingFeeds, viewOnly, engine, toast]);
+  }, [openReadableVaultId, syncingFeeds, viewOnly, engine, toast, vault, index]);
 
   const newTemplate = useCallback(async () => {
     if (viewOnly) return;

@@ -26,7 +26,7 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
-import { dcardLikeTone, formatDcardLikeLabel } from '../domain/dcardParser';
+import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
 import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
@@ -775,6 +775,7 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const hasSourceComments = isPtt || (isDcard && effectiveCount > 0);
   const count = effectiveCount > 0 ? effectiveCount : null;
   const dcardLikeLabel = isDcard ? formatDcardLikeLabel(feed.dcardLikeCount) : '';
+  const dcardSavedLabel = isDcard ? formatDcardCountLabel(feed.dcardCollectionCount) : '';
   const heatText = isDcard
     ? dcardLikeLabel
       ? `♥ ${dcardLikeLabel}`
@@ -786,7 +787,7 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
     : heatText
       ? pttPushTone(heatText, feed.pttPushScore)
       : 'neutral';
-  if (!hasSourceComments && !heatText) return null;
+  if (!hasSourceComments && !heatText && !dcardSavedLabel) return null;
 
   return (
     <>
@@ -814,6 +815,16 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
           title={`Engagement: ${heatText}`}
         >
           {heatText}
+        </span>
+      )}
+      {dcardSavedLabel && (
+        <span
+          className="bubble__feed-stat"
+          aria-label={`Saved ${dcardSavedLabel}`}
+          title={`${feed.dcardCollectionCount ?? 0} saved`}
+        >
+          <Icon name="bookmark" size={12} />
+          <span>{dcardSavedLabel}</span>
         </span>
       )}
     </>

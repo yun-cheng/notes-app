@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
-import { dcardLikeTone, formatDcardLikeLabel } from '../domain/dcardParser';
+import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
 import {
   computeLabelTrends,
@@ -969,8 +969,9 @@ export default function FeedNewsroom({
     const effectiveCount = effectiveFeedCommentCount(card.feed, liveCommentCounts.get(card.id));
     const hasExternalComments = isPttArticleCard(card) || (isDcardArticleCard(card) && effectiveCount > 0);
     const dcardLikes = isDcardArticleCard(card) ? formatDcardLikeLabel(card.feed?.dcardLikeCount) : '';
+    const dcardSaved = isDcardArticleCard(card) ? formatDcardCountLabel(card.feed?.dcardCollectionCount) : '';
 
-    if (!hasExternalComments && !dcardLikes) return null;
+    if (!hasExternalComments && !dcardLikes && !dcardSaved) return null;
 
     return (
       <div className="newsroom-card__actions">
@@ -992,6 +993,16 @@ export default function FeedNewsroom({
             title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}
           >
             ♥ {dcardLikes}
+          </span>
+        )}
+        {dcardSaved && (
+          <span
+            className="bubble__feed-stat"
+            aria-label={`Saved ${dcardSaved}`}
+            title={`${card.feed?.dcardCollectionCount ?? 0} saved`}
+          >
+            <Icon name="bookmark" size={12} />
+            <span>{dcardSaved}</span>
           </span>
         )}
       </div>

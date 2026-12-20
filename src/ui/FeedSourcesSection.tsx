@@ -39,6 +39,13 @@ import {
 } from '../sync/http';
 import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
+import {
+  configureDcardExtension,
+  isDcardExtensionLinkedToVault,
+  pingDcardExtension,
+  syncDcardBoardsViaExtension,
+  type DcardExtensionStatus,
+} from './dcardExtensionBridge';
 import { SettingToggle } from './DisplaySection';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
@@ -79,9 +86,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   // 'advanced' creates a push-bridge feed (kind 'push') and also hosts OPML import/export, hence the tab label.
   const [mode, setMode] = useState<'rss' | 'ptt' | 'dcard' | 'advanced'>('rss');
   const [url, setUrl] = useState('');
-  const [dcardForums, setDcardForums] = useState<string[]>([]);
+  const [dcardForums, setDcardForums] = useState<string[]>(() => vault.chat?.feed?.dcardBoards ?? []);
   const [dcardForum, setDcardForum] = useState('');
   const [dcardRsshubUrl, setDcardRsshubUrl] = useState('');
+  const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
+  const [extBusy, setExtBusy] = useState<'connect' | 'sync' | null>(null);
   const [pttBoard, setPttBoard] = useState('');
   const [pttMinPush, setPttMinPush] = useState(0);
   const [pttSkipAnn, setPttSkipAnn] = useState(true);
@@ -125,6 +134,16 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void pingDcardExtension().then((status) => {
+      if (!cancelled && mountedRef.current) setExtStatus(status);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [vault.id, revealedToken?.feedId]);
   const [opmlCandidates, setOpmlCandidates] = useState<OpmlFeedEntry[] | null>(null);
   const [opmlSelected, setOpmlSelected] = useState<Set<string>>(() => new Set());
   const [opmlImporting, setOpmlImporting] = useState(false);
@@ -134,6 +153,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const currentFeedSettings = vault.chat?.feed;
   const savedKeywords = (currentFeedSettings?.mutedKeywords ?? []).join(', ');
   const savedAuthors = (currentFeedSettings?.mutedAuthors ?? []).join(', ');
+  const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
   const savedRetention = currentFeedSettings?.retentionDays ?? 0;
   const savedCalmMode = !!currentFeedSettings?.calmMode;
   const savedDefaultMode = currentFeedSettings?.defaultMode;
@@ -142,6 +162,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [mutedKeywordsText, setMutedKeywordsText] = useState(savedKeywords);
   const [mutedAuthorsText, setMutedAuthorsText] = useState(savedAuthors);
   const latestFeedPrefsRef = useRef<SpaceFeedSettings>(currentFeedSettings ?? {});
+
+  useEffect(() => {
+    const boards = savedDcardBoards ? savedDcardBoards.split(',') : [];
+    setDcardForums(boards);
+    latestFeedPrefsRef.current = {
+      ...latestFeedPrefsRef.current,
+      dcardBoards: boards.length ? boards : undefined,
+    };
+  }, [vault.id, savedDcardBoards]);
 
   useEffect(() => {
     latestFeedPrefsRef.current = { ...latestFeedPrefsRef.current, defaultMode: savedDefaultMode };
@@ -228,6 +257,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setFeeds([]);
     resetAddPanel({ clearError: true });
     setBusyById({});
+    setExtBusy(null);
     setConfirming(null);
     setRevealedToken(null);
     setEditingPttFeedId(null);
@@ -468,6 +498,17 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       setTitle('');
       setNowTick(Date.now());
       if (isPushKind && res.token && res.pushUrl) {
+        if (mode === 'dcard' && resolvedDcardForums.length > 0) {
+          const prevFeed = latestFeedPrefsRef.current;
+          const nextChat = parseVaultChatSettings({
+            ...(vault.chat ?? {}),
+            feed: { ...prevFeed, enabled: true, dcardBoards: resolvedDcardForums },
+          });
+          if (nextChat !== undefined) {
+            latestFeedPrefsRef.current = nextChat?.feed ?? {};
+            void saveVault(targetVaultId, { chat: nextChat });
+          }
+        }
         setRevealedToken({
           feedId: res.feed.id,
           title: res.feed.title,
@@ -692,6 +733,43 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       }
     } finally {
       if (mountedRef.current && vaultIdRef.current === targetVaultId) setBusy(feed.id, null);
+    }
+  };
+
+  const handleSyncDcardExt = async (feed: SpaceFeedItem) => {
+    if (busyById[feed.id] || extBusy) return;
+    const targetVaultId = vault.id;
+    setBusy(feed.id, 'sync');
+    setExtBusy('sync');
+    try {
+      const boards = vault.chat?.feed?.dcardBoards?.length ? vault.chat.feed.dcardBoards : extStatus?.dcardBoards;
+      const res = await syncDcardBoardsViaExtension({ boards });
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      if (!res.ok) {
+        toast(
+          res.needsVerification
+            ? 'Dcard needs browser verification — open www.dcard.tw in a tab once and retry.'
+            : res.error || 'Could not sync Dcard boards.',
+        );
+        return;
+      }
+      await engine.sync().catch(() => undefined);
+      await loadFeeds();
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+      const syncedCount = res.boardsSynced || 1;
+      const boardWord = syncedCount === 1 ? 'board' : 'boards';
+      if (res.imported) {
+        toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.imported} new ${res.imported === 1 ? 'post' : 'posts'}`);
+      } else if (res.updated) {
+        toast(`Synced ${syncedCount} Dcard ${boardWord} · ${res.updated} updated`);
+      } else {
+        toast('Dcard boards are up to date');
+      }
+    } finally {
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        setBusy(feed.id, null);
+        setExtBusy(null);
+      }
     }
   };
 
@@ -1171,27 +1249,73 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               Copy URL
             </button>
           </div>
-          {revealedToken.platform === 'dcard' && (
-            <div className="dcard-quick-links">
-              <p className="prose-note">
-                Paste the token into the <strong>Dcard</strong> field of our Chrome extension (<code>extension/</code>),
-                then open any Dcard board below and click <strong>Sync visible posts</strong> (or enable auto-capture):
-              </p>
-              <div className="dcard-quick-links__row">
-                {(revealedToken.dcardForums?.length ? revealedToken.dcardForums : ['trending', 'tech_job', 'stock']).map((alias) => (
-                  <a
-                    key={alias}
-                    className="btn dcard-quick-links__btn"
-                    href={dcardForumUrl(alias)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Dcard {dcardForumDisplayName(alias)} ↗
-                  </a>
-                ))}
+          {revealedToken.platform === 'dcard' && (() => {
+            const targetBoards = revealedToken.dcardForums?.length
+              ? revealedToken.dcardForums
+              : vault.chat?.feed?.dcardBoards?.length
+                ? vault.chat.feed.dcardBoards
+                : ['trending', 'tech_job', 'stock'];
+            const handleConnectExt = async () => {
+              if (extBusy) return;
+              const targetVaultId = vault.id;
+              setExtBusy('connect');
+              try {
+                const res = await configureDcardExtension({
+                  pushUrl: revealedToken.pushUrl,
+                  token: revealedToken.token,
+                  vaultId: targetVaultId,
+                  boards: targetBoards,
+                });
+                if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+                if (res.ok) {
+                  const latest = await pingDcardExtension();
+                  if (mountedRef.current && vaultIdRef.current === targetVaultId && latest) setExtStatus(latest);
+                  toast('Chrome extension connected — background sync & click-to-sync enabled');
+                } else {
+                  toast(res.error || 'Could not connect Chrome extension.');
+                }
+              } finally {
+                if (mountedRef.current && vaultIdRef.current === targetVaultId) setExtBusy(null);
+              }
+            };
+            return (
+              <div className="dcard-quick-links">
+                {extStatus?.installed && (
+                  <div className="dcard-ext-bar">
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      disabled={extBusy !== null}
+                      onClick={() => void handleConnectExt()}
+                    >
+                      {extBusy === 'connect' ? 'Connecting…' : 'Connect Chrome Extension (1-click)'}
+                    </button>
+                    <span className="prose-note">
+                      Pairs token &amp; boards automatically — syncs in the background without opening tabs.
+                    </span>
+                  </div>
+                )}
+                <p className="prose-note">
+                  {extStatus?.installed
+                    ? 'Or open any Dcard board below in a tab:'
+                    : 'Paste the token into the Dcard field of our Chrome extension (extension/), then click Sync Dcard boards now (or Sync feeds in this space):'}
+                </p>
+                <div className="dcard-quick-links__row">
+                  {targetBoards.map((alias) => (
+                    <a
+                      key={alias}
+                      className="btn dcard-quick-links__btn"
+                      href={dcardForumUrl(alias)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Dcard {dcardForumDisplayName(alias)} ↗
+                    </a>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
           <details className="feed-cfg__curl">
             <summary>
               {revealedToken.platform === 'ptt' ? 'Real-time PyPtt BBS bridge command' : 'Example curl request'}
@@ -1245,6 +1369,11 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                       {feed.paused && <span className="feed-cfg__pill">Paused</span>}
                     </div>
                     {pttFilterSummary && <div className="feed-cfg__ptt-summary">{pttFilterSummary}</div>}
+                    {feed.kind === 'push' && feed.platform === 'dcard' && vault.chat?.feed?.dcardBoards?.length ? (
+                      <div className="feed-cfg__ptt-summary">
+                        Boards: {vault.chat.feed.dcardBoards.map((b) => dcardForumDisplayName(b)).join(', ')}
+                      </div>
+                    ) : null}
                     {feed.url && <div className="feed-cfg__item-url">{feed.url}</div>}
                     <div className="feed-cfg__item-meta">
                       <span>{feed.kind === 'push' ? 'Push bridge' : `Every ${feed.intervalMinutes}m`}</span>
@@ -1386,14 +1515,28 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                             <span>{busy === 'sync' ? 'Syncing…' : 'Sync'}</span>
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            className="btn"
-                            disabled={!!busy}
-                            onClick={() => setConfirming({ feedId: feed.id, kind: 'rotate' })}
-                          >
-                            Rotate token
-                          </button>
+                          <>
+                            {feed.platform === 'dcard' && isDcardExtensionLinkedToVault(extStatus, vault.id) && (
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={!!busy || feed.paused || extBusy !== null}
+                                title={feed.paused ? 'Resume bridge to sync' : 'Sync Dcard boards in background via Chrome extension'}
+                                onClick={() => void handleSyncDcardExt(feed)}
+                              >
+                                <Icon name="sync" size={14} />
+                                <span>{busy === 'sync' ? 'Syncing…' : 'Sync boards'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={!!busy}
+                              onClick={() => setConfirming({ feedId: feed.id, kind: 'rotate' })}
+                            >
+                              Rotate token
+                            </button>
+                          </>
                         )}
                         {pttParsed && (
                           <button

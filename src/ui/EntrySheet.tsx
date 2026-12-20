@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import type { Permissions } from '../domain/access';
-import { cardPages, displayTitle, formatLocation, storedPages, withoutPage, withPage } from '../domain/content';
+import { cardPages, displayTitle, formatLocation, plainText, storedPages, withoutPage, withPage } from '../domain/content';
 import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
 import { EMPTY_DOC, type NoteCard, type TodoCard, type Vault } from '../domain/types';
-import { useCards } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { usePermissions, useViewOnly } from './viewOnly';
 import { Comments } from './Comments';
 import { usePlaceName } from './placeNames';
@@ -19,7 +19,8 @@ import { Icon, type IconName } from './Icon';
 import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
-import { isFeedSpace } from '../domain/chatSettings';
+import { isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
+import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
 import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
@@ -45,10 +46,24 @@ import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
 import { useFeature } from '../state/features';
 import { getCurrentLocation } from './location';
 import { useToast } from './Toast';
-import { feedAvatarInitial, formatFeedHeader, formatRelativeFeedTime, parseFeedTitle } from '../domain/feedDisplay';
+import {
+  effectiveFeedCommentCount,
+  feedAvatarInitial,
+  formatFeedHeader,
+  formatRelativeFeedTime,
+  isGenericAnonymousAuthor,
+  parseFeedTitle,
+} from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { senderColor } from '../domain/senderColor';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import {
+  isDcardExtensionLinkedToVault,
+  markDcardPostAutoSynced,
+  pingDcardExtension,
+  shouldAutoSyncDcardPost,
+  syncDcardPostViaExtension,
+} from './dcardExtensionBridge';
 import { markFeedCardRead } from './feedReadState';
 import { useFeedDwellTracker } from './useFeedSignals';
 
@@ -234,6 +249,7 @@ function EntryDetail({
   onClose: () => void;
 }) {
   const { repo, vaults, keyring, accountId, locked } = useCards();
+  const { engine } = useServices();
   const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const scheduleExisting = useScheduleExistingEntry();
   const navigate = useNavigate();
@@ -282,6 +298,104 @@ function EntryDetail({
   useEffect(() => {
     if (card.feed) markFeedCardRead(card.id);
   }, [card.id, card.feed]);
+
+  // On-demand click-to-sync for Dcard posts via the installed Chrome extension.
+  const [dcardExtReady, setDcardExtReady] = useState(false);
+  const [dcardSyncing, setDcardSyncing] = useState(false);
+  const [dcardSyncNotice, setDcardSyncNotice] = useState<string | null>(null);
+  const dcardMountedRef = useRef(true);
+  const dcardCardIdRef = useRef(card.id);
+  const dcardSyncSeqRef = useRef(0);
+  const dcardSyncingRef = useRef(false);
+  dcardCardIdRef.current = card.id;
+  useEffect(() => {
+    dcardMountedRef.current = true;
+    return () => {
+      dcardMountedRef.current = false;
+    };
+  }, []);
+
+  const canSyncDcardPost =
+    isDcardArticleCard(card) &&
+    !viewOnly &&
+    !!homeVault &&
+    isFeedSpace(homeVault) &&
+    !homeVault.encryption &&
+    isVaultAdmin(homeVault.role) &&
+    !card.deleted &&
+    card.seq > 0 &&
+    !!card.feed?.url;
+
+  const runDcardPostSync = async (targetCard: NoteCard | TodoCard, manual: boolean) => {
+    if (!targetCard.feed?.url || dcardSyncingRef.current) return;
+    dcardSyncingRef.current = true;
+    const targetId = targetCard.id;
+    const cooldownKey = `${targetCard.vaultId}:${targetId}`;
+    const seq = ++dcardSyncSeqRef.current;
+    setDcardSyncing(true);
+    setDcardSyncNotice(null);
+    markDcardPostAutoSynced(cooldownKey);
+    try {
+      const res = await syncDcardPostViaExtension({
+        url: targetCard.feed.url,
+        forum: targetCard.feed.dcardForum,
+      });
+      if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
+      if (!res.ok) {
+        if (res.needsVerification) {
+          setDcardSyncNotice('Dcard asked for browser verification — open www.dcard.tw in a tab once, then click Refresh.');
+        } else if (manual) {
+          setDcardSyncNotice(res.error || 'Could not sync this Dcard post.');
+        }
+        return;
+      }
+      await engine.sync().catch(() => undefined);
+      if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
+      if (manual) {
+        const count = res.commentCount ?? 0;
+        toast(count > 0 ? `Synced post · ${count} ${count === 1 ? 'comment' : 'comments'}` : 'Synced latest post from Dcard');
+      }
+    } finally {
+      if (seq === dcardSyncSeqRef.current) {
+        dcardSyncingRef.current = false;
+        if (dcardMountedRef.current && dcardCardIdRef.current === targetId) {
+          setDcardSyncing(false);
+        }
+      }
+    }
+  };
+
+  useEffect(() => {
+    dcardSyncSeqRef.current++;
+    dcardSyncingRef.current = false;
+    setDcardSyncing(false);
+    setDcardSyncNotice(null);
+    setDcardExtReady(false);
+    if (!canSyncDcardPost) return;
+    let cancelled = false;
+    const targetCard = card;
+    void pingDcardExtension().then((status) => {
+      if (cancelled || !dcardMountedRef.current || dcardCardIdRef.current !== targetCard.id) return;
+      const ready = isDcardExtensionLinkedToVault(status, targetCard.vaultId);
+      setDcardExtReady(ready);
+      const cooldownKey = `${targetCard.vaultId}:${targetCard.id}`;
+      if (!ready || !shouldAutoSyncDcardPost(cooldownKey)) return;
+      const bodyLen = plainText(targetCard.content).trim().length;
+      const needsSync =
+        (targetCard.feed?.dcardComments?.length ?? 0) === 0 ||
+        bodyLen <= 320 ||
+        isGenericAnonymousAuthor(targetCard.feed?.author) ||
+        targetCard.feed?.dcardCollectionCount === undefined;
+      if (needsSync) {
+        void runDcardPostSync(targetCard, false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Trigger once per opened card (not on every live sync update to avoid sync loops).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.id, canSyncDcardPost]);
   // The formatting toolbar docks above the bottom bar; Undo and Redo mount inline at the end of the left tool strip.
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);
@@ -440,6 +554,42 @@ function EntryDetail({
                   </div>
                 </div>
               )}
+              {isDcardArticleCard(card) && (() => {
+                const likeLabel = formatDcardLikeLabel(card.feed?.dcardLikeCount);
+                const commentTotal = effectiveFeedCommentCount(card.feed);
+                const commentLabel = formatDcardCountLabel(commentTotal);
+                const savedLabel = formatDcardCountLabel(card.feed?.dcardCollectionCount);
+                if (!likeLabel && !commentLabel && !savedLabel && !dcardSyncing) return null;
+                return (
+                  <div className="note-sheet__feed-stats" aria-label="Post engagement">
+                    {likeLabel && (
+                      <span
+                        className={`bubble__feed-heat bubble__feed-heat--${dcardLikeTone(card.feed?.dcardLikeCount)}`}
+                        title={`${card.feed?.dcardLikeCount ?? 0} likes`}
+                      >
+                        ♥ {likeLabel}
+                      </span>
+                    )}
+                    {commentLabel && (
+                      <span className="bubble__feed-stat" title={`${commentTotal} comments`}>
+                        <Icon name="comment" size={12} />
+                        <span>{commentLabel}</span>
+                      </span>
+                    )}
+                    {savedLabel && (
+                      <span className="bubble__feed-stat" title={`${card.feed?.dcardCollectionCount ?? 0} saved`}>
+                        <Icon name="bookmark" size={12} />
+                        <span>{savedLabel}</span>
+                      </span>
+                    )}
+                    {dcardSyncing && (
+                      <span className="note-sheet__feed-sync" role="status">
+                        Syncing from Dcard…
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
               {card.title.trim() ? (
                 <h1 className="note-sheet__feed-title feed-post-page__title">
                   {parseFeedTitle(card.feed, card.title).displayTitle}
@@ -491,7 +641,15 @@ function EntryDetail({
                   </>
                 )}
                 {isDcardArticleCard(card) && (
-                  <DcardComments card={card} defaultCollapsed={comments && !feedComments} scrollIntoView={feedComments} />
+                  <DcardComments
+                    card={card}
+                    defaultCollapsed={comments && !feedComments}
+                    scrollIntoView={feedComments}
+                    syncing={dcardSyncing}
+                    syncNotice={dcardSyncNotice}
+                    canRefresh={canSyncDcardPost && dcardExtReady}
+                    onRefresh={() => void runDcardPostSync(card, true)}
+                  />
                 )}
               </div>
             )}

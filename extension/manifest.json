@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Notes Social Feed Bridge",
-  "version": "0.1.0",
-  "description": "Sync posts from your logged-in Instagram, Threads, X, Facebook, and Dcard tabs straight into your Notes Feed Spaces.",
+  "version": "0.2.0",
+  "description": "Sync posts from Instagram, Threads, X, Facebook, and Dcard into your Notes Feed Spaces — with background Dcard board sync and click-to-sync posts.",
   "icons": {
     "64": "icons/icon-64.png",
     "128": "icons/icon-192.png"
@@ -14,9 +14,11 @@
       "64": "icons/icon-64.png"
     }
   },
-  "permissions": ["storage", "activeTab", "contextMenus"],
+  "permissions": ["storage", "activeTab", "contextMenus", "tabs", "alarms"],
   "host_permissions": [
-    "https://notes-app.yuncheng-dev.workers.dev/*"
+    "https://notes-app.yuncheng-dev.workers.dev/*",
+    "https://www.dcard.tw/*",
+    "https://dcard.tw/*"
   ],
   "optional_host_permissions": [
     "https://*/*",
@@ -48,6 +50,15 @@
         "https://m.dcard.tw/*"
       ],
       "js": ["extractors.js", "content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://notes-app.yuncheng-dev.workers.dev/*",
+        "http://localhost:5191/*",
+        "http://127.0.0.1:5191/*"
+      ],
+      "js": ["notes-bridge.js"],
       "run_at": "document_idle"
     }
   ]

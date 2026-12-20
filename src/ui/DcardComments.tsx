@@ -154,6 +154,10 @@ export function DcardComments({
   scrollIntoView = false,
   aiAvailable = true,
   onUsage,
+  syncing = false,
+  syncNotice = null,
+  canRefresh = false,
+  onRefresh,
 }: {
   card: NoteCard | TodoCard;
   compact?: boolean;
@@ -161,6 +165,10 @@ export function DcardComments({
   scrollIntoView?: boolean;
   aiAvailable?: boolean;
   onUsage?: (usage: FeedAiUsage) => void;
+  syncing?: boolean;
+  syncNotice?: string | null;
+  canRefresh?: boolean;
+  onRefresh?: () => void;
 }) {
   const rootRef = useRef<HTMLElement>(null);
   const mountedRef = useRef(true);
@@ -343,7 +351,7 @@ export function DcardComments({
     }
   };
 
-  if (!comments.length && totalCount === 0 && !safePostUrl) return null;
+  if (!comments.length && totalCount === 0 && !safePostUrl && !syncing && !canRefresh) return null;
 
   if (collapsed) {
     return (
@@ -409,6 +417,18 @@ export function DcardComments({
               </button>
             </>
           )}
+          {canRefresh && onRefresh && (
+            <button
+              type="button"
+              className="btn btn--quiet"
+              disabled={syncing}
+              title="Sync latest post body, counts, and comments via Chrome extension"
+              onClick={onRefresh}
+            >
+              <Icon name="sync" size={13} />
+              <span>{syncing ? 'Syncing…' : 'Refresh'}</span>
+            </button>
+          )}
           {canAiSummarize && (
             <button
               type="button"
@@ -450,6 +470,12 @@ export function DcardComments({
         />
       )}
 
+      {syncNotice && (
+        <p className="prose-note" role="status">
+          {syncNotice}
+        </p>
+      )}
+
       {summaryError && (
         <p className="field-error" role="alert">
           {summaryError}
@@ -483,16 +509,37 @@ export function DcardComments({
 
       {comments.length === 0 ? (
         <p className="prose-note">
-          {totalCount > 0 ? `This post has ${totalCount} ${totalCount === 1 ? 'comment' : 'comments'}. ` : 'No synced comments yet. '}
-          {safePostUrl ? (
-            <>
-              <a href={safePostUrl} target="_blank" rel="noopener noreferrer">
-                Open original ↗
-              </a>{' '}
-              with the browser extension to capture replies.
-            </>
+          {syncing ? (
+            'Syncing full post and comments from Dcard via Chrome extension…'
           ) : (
-            'Open the post tab with the browser extension to sync replies.'
+            <>
+              {totalCount > 0 ? `This post has ${totalCount} ${totalCount === 1 ? 'comment' : 'comments'}. ` : 'No synced comments yet. '}
+              {canRefresh && onRefresh ? (
+                <>
+                  Click <strong>Refresh</strong> above to pull replies in the background
+                  {safePostUrl ? (
+                    <>
+                      , or{' '}
+                      <a href={safePostUrl} target="_blank" rel="noopener noreferrer">
+                        open original ↗
+                      </a>
+                      .
+                    </>
+                  ) : (
+                    '.'
+                  )}
+                </>
+              ) : safePostUrl ? (
+                <>
+                  <a href={safePostUrl} target="_blank" rel="noopener noreferrer">
+                    Open original ↗
+                  </a>{' '}
+                  or install the Chrome extension for automatic background sync.
+                </>
+              ) : (
+                'Install the Chrome extension to sync replies automatically.'
+              )}
+            </>
           )}
         </p>
       ) : filtered.length === 0 ? (

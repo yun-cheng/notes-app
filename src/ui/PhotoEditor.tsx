@@ -160,26 +160,22 @@ export function PhotoEditor({
     if (!ctx) return;
 
     const activeEdit = comparing ? {} : draft;
-    const fullW = Math.max(1, Math.round(pw / shownCrop.w));
-    const fullH = Math.max(1, Math.round(ph / shownCrop.h));
-
-    // Render oriented image onto offscreen canvas then slice & filter for exact parity with export.
-    const work = document.createElement('canvas');
-    work.width = fullW;
-    work.height = fullH;
-    const wctx = work.getContext('2d');
-    if (!wctx) return;
-    wctx.save();
-    wctx.translate(fullW / 2, fullH / 2);
-    if (activeEdit.flipH) wctx.scale(-1, 1);
-    if (activeEdit.rotate) wctx.rotate((activeEdit.rotate * Math.PI) / 180);
+    const fullW = pw / shownCrop.w;
+    const fullH = ph / shownCrop.h;
     const drawW = activeEdit.rotate === 90 || activeEdit.rotate === 270 ? fullH : fullW;
     const drawH = activeEdit.rotate === 90 || activeEdit.rotate === 270 ? fullW : fullH;
-    wctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
-    wctx.restore();
 
+    // Draw directly onto the preview canvas without allocating an uncapped offscreen fullW × fullH canvas (prevents OOM on tight crops).
     ctx.clearRect(0, 0, pw, ph);
-    drawAdjusted(ctx, activeEdit, () => ctx.drawImage(work, shownCrop.x * fullW, shownCrop.y * fullH, shownCrop.w * fullW, shownCrop.h * fullH, 0, 0, pw, ph));
+    drawAdjusted(ctx, activeEdit, () => {
+      ctx.save();
+      ctx.translate(-shownCrop.x * fullW, -shownCrop.y * fullH);
+      ctx.translate(fullW / 2, fullH / 2);
+      if (activeEdit.flipH) ctx.scale(-1, 1);
+      if (activeEdit.rotate) ctx.rotate((activeEdit.rotate * Math.PI) / 180);
+      ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+      ctx.restore();
+    });
   }, [img, boxSize, draft, comparing, shownCrop]);
 
   // Locked aspect ratio (in oriented image pixels) when a preset is chosen.
@@ -197,7 +193,11 @@ export function PhotoEditor({
     if (tab !== 'crop' || comparing || !boxSize.w || !boxSize.h) return;
     e.preventDefault();
     e.stopPropagation();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic or ended pointers may not support capture.
+    }
     dragRef.current = { handle, startX: e.clientX, startY: e.clientY, startCrop: { ...crop } };
     setDragging(true);
   };
@@ -348,6 +348,7 @@ export function PhotoEditor({
               onPointerUp={() => setComparing(false)}
               onPointerLeave={() => setComparing(false)}
               onPointerCancel={() => setComparing(false)}
+              onBlur={() => setComparing(false)}
               onKeyDown={(e) => (e.key === ' ' || e.key === 'Enter') && setComparing(true)}
               onKeyUp={() => setComparing(false)}
               title="Hold to view the untouched original"
@@ -397,6 +398,7 @@ export function PhotoEditor({
                     onPointerMove={onCropPointerMove}
                     onPointerUp={onCropPointerUp}
                     onPointerCancel={onCropPointerUp}
+                    onLostPointerCapture={onCropPointerUp}
                   >
                     <span className="photo-editor__grid" aria-hidden="true" />
                     {(['nw', 'ne', 'sw', 'se'] as const).map((h) => (
@@ -407,6 +409,7 @@ export function PhotoEditor({
                         onPointerMove={onCropPointerMove}
                         onPointerUp={onCropPointerUp}
                         onPointerCancel={onCropPointerUp}
+                        onLostPointerCapture={onCropPointerUp}
                       />
                     ))}
                   </div>

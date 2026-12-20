@@ -411,7 +411,10 @@ export function LinksPage() {
   const [kept, setKept] = useState<ReadonlyMap<string, LinkPreview>>(new Map());
   useEffect(() => {
     let live = true;
-    void keptPreviews(repo, asked ? asked.split('\n') : []).then((got) => live && setKept(got));
+    void keptPreviews(repo, asked ? asked.split('\n') : []).then(
+      (got) => live && setKept(got),
+      () => undefined,
+    );
     return () => {
       live = false;
     };

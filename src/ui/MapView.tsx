@@ -137,7 +137,18 @@ function pointsKey(points: readonly MapPoint[]): string {
  * The last address of each thumbnail, so markers paint at once on pan and zoom without flashing blank. An address is
  * let go once enough others are shown, or its space locks, so each is asked for again too, and put right if it changed.
  */
+const MAX_THUMB_CACHE = 256;
 const thumbCache = new Map<string, string>();
+let thumbCacheAccount = '';
+
+function cacheThumb(id: string, url: string) {
+  thumbCache.delete(id);
+  thumbCache.set(id, url);
+  while (thumbCache.size > MAX_THUMB_CACHE) {
+    const oldest = thumbCache.keys().next().value;
+    if (oldest !== undefined) thumbCache.delete(oldest);
+  }
+}
 
 export default function MapView({ points, styleUrl, keep, asLeft = false, thumb, onView, onOpen, onProblem, initial = null, go, you = null, ringed = null, pins = true }: MapViewProps) {
   const box = useRef<HTMLDivElement>(null);
@@ -159,6 +170,11 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
   // Made once; the style changes with the theme, the points with the filters.
   useEffect(() => {
     if (!box.current) return;
+    const accountPrefix = keep.split('|')[0] ?? '';
+    if (accountPrefix !== thumbCacheAccount) {
+      thumbCache.clear();
+      thumbCacheAccount = accountPrefix;
+    }
     lastPointsKey.current = pointsKey(latest.current.points);
     const start = latest.current.initial;
     const map_kept = left.get(keep);
@@ -262,14 +278,24 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
     for (const type of ['pointerdown', 'wheel', 'keydown']) el.addEventListener(type, touched, { capture: true, passive: true });
 
     let drawFrame = 0;
-    const resolveThumb = (id: string, apply: (url: string) => void) => {
+    const resolveThumb = (id: string, apply: (url: string | null) => void) => {
       const cached = thumbCache.get(id);
       if (cached) apply(cached);
-      void latest.current.thumb(id).then((url) => {
-        if (!url) return void thumbCache.delete(id);
-        thumbCache.set(id, url);
-        if (url !== cached) apply(url);
-      });
+      void latest.current.thumb(id).then(
+        (url) => {
+          if (!url) {
+            thumbCache.delete(id);
+            if (cached) apply(null);
+            return;
+          }
+          cacheThumb(id, url);
+          if (url !== cached) apply(url);
+        },
+        () => {
+          thumbCache.delete(id);
+          if (cached) apply(null);
+        },
+      );
     };
 
     /** The markers for what's shown now: clusters and points, reconciled atomically without blank flash frames. */
@@ -286,7 +312,12 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       // leave a reused point's photo unapplied, while a stale cluster's marker is removed and so disconnected anyway.
       const applyThumb = (el: HTMLElement, thumbId: string) => {
         resolveThumb(thumbId, (url) => {
-          if (el.isConnected) cover(el, url);
+          if (!el.isConnected) return;
+          if (url) cover(el, url);
+          else {
+            el.style.backgroundImage = '';
+            el.classList.remove('has-photo');
+          }
         });
       };
       for (const f of features) {
@@ -316,7 +347,13 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
           }
           el.addEventListener('click', (e) => {
             e.stopPropagation();
-            void source.getClusterExpansionZoom(props.cluster_id!).then((zoom) => map.easeTo({ center: [lng, lat], zoom: Math.min(zoom + 0.5, 18) }), () => undefined);
+            void source.getClusterExpansionZoom(props.cluster_id!).then(
+              (zoom) => {
+                if (mapRef.current !== map) return;
+                map.easeTo({ center: [lng, lat], zoom: Math.min(zoom + 0.5, 18) });
+              },
+              () => undefined,
+            );
           });
         } else {
           el.className = `map-pin map-pin--${props.kind}`;
@@ -380,7 +417,8 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       const e = event as unknown as { error?: Error & { status?: number } };
       // The style or the tiles not reached: offline, or the server down. The list still works.
       const status = e.error?.status;
-      if (!navigator.onLine || status === 0 || /fetch|network|load/i.test(String(e.error?.message))) latest.current.onProblem(true);
+      const fatalStatus = typeof status === 'number' && (status >= 500 || status === 429 || status === 403 || (!map.isStyleLoaded() && status >= 400));
+      if (!navigator.onLine || status === 0 || fatalStatus || /fetch|network|load/i.test(String(e.error?.message))) latest.current.onProblem(true);
     });
     // Back online, the style and tiles are asked for again.
     const online = () => {
@@ -495,9 +533,9 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
     const map = mapRef.current;
     if (!map) return;
     const livePts = points.filter((p) => p.live);
-    const keep = new Set(livePts.map((p) => p.id));
+    const keepLive = new Set(livePts.map((p) => p.id));
     for (const [id, marker] of liveMarkers.current.entries()) {
-      if (!keep.has(id)) {
+      if (!keepLive.has(id)) {
         marker.remove();
         liveMarkers.current.delete(id);
       }
@@ -521,7 +559,7 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
         liveMarkers.current.set(p.id, marker);
       }
     }
-  }, [points]);
+  }, [points, keep]);
 
   /** Highlights the hovered entry/photo on the map: rings matching pin(s) if unclustered and pops a pulsing photo preview (or entry beacon) when clustered or Pins are off. */
   const ring = () => {
@@ -560,11 +598,27 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
           el.dataset.thumb = thumbId;
           const cached = thumbCache.get(thumbId);
           el.style.backgroundImage = cached ? `url("${cached}")` : '';
-          void latest.current.thumb(thumbId).then((url) => {
-            if (!url || url === cached) return;
-            thumbCache.set(thumbId, url);
-            if (el.dataset.thumb === thumbId) el.style.backgroundImage = `url("${url}")`;
-          });
+          void latest.current.thumb(thumbId).then(
+            (url) => {
+              if (!url) {
+                thumbCache.delete(thumbId);
+                if (el.dataset.thumb === thumbId) {
+                  el.style.backgroundImage = '';
+                  el.classList.remove('has-photo');
+                }
+                return;
+              }
+              cacheThumb(thumbId, url);
+              if (el.dataset.thumb === thumbId && url !== cached) el.style.backgroundImage = `url("${url}")`;
+            },
+            () => {
+              thumbCache.delete(thumbId);
+              if (el.dataset.thumb === thumbId) {
+                el.style.backgroundImage = '';
+                el.classList.remove('has-photo');
+              }
+            },
+          );
         }
       } else {
         delete el.dataset.thumb;
@@ -572,7 +626,7 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       }
     }
   };
-  useEffect(ring, [ringed, pins]);
+  useEffect(ring, [ringed, pins, keep]);
 
   return <div ref={box} className={`map-view__map${pins ? '' : ' is-pins-hidden'}`} />;
 }

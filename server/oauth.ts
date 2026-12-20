@@ -12,6 +12,42 @@ import type { Database } from './db';
 export const CODE_TTL = 10 * MINUTE;
 export const ACCESS_TTL = 60 * MINUTE;
 export const REFRESH_TTL = 90 * DAY;
+export const MAX_GRANT_TTL = 365 * DAY;
+
+const PKCE_VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
+const CONTROL_OR_BIDI_RE = /[\u0000-\u001F\u007F-\u009F\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const BLOCKED_REDIRECT_SCHEMES = new Set([
+  'javascript:',
+  'data:',
+  'file:',
+  'blob:',
+  'vbscript:',
+  'about:',
+  'ftp:',
+  'ftps:',
+  'ws:',
+  'wss:',
+  'mailto:',
+  'tel:',
+  'sms:',
+  'filesystem:',
+  'view-source:',
+  'chrome:',
+  'chrome-extension:',
+  'moz-extension:',
+  'edge:',
+  'safari-extension:',
+  'intent:',
+]);
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const ab = new TextEncoder().encode(a);
+  const bb = new TextEncoder().encode(b);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) diff |= ab[i] ^ bb[i];
+  return diff === 0;
+}
 
 export interface OAuthClient {
   id: string;
@@ -28,18 +64,26 @@ export class OAuthError extends Error {
   }
 }
 
-/** HTTPS anywhere, plain HTTP only on this machine, or an app's own scheme. Never script or data URLs. */
+const DOT_SEGMENT_RE = /(?:^|[/\\])(?:\.\.|%2e%2e|%2e\.|\.%2e)(?:[/\\]|$)/i;
+
+/** HTTPS anywhere, plain HTTP only on this machine, or an app's own scheme. Never script, userinfo, fragment, dot-segment or data URLs. */
 export function allowedRedirect(uri: string): boolean {
+  if (!uri || uri !== uri.trim() || uri.includes('#') || /[\u0000-\u001F\u007F]/.test(uri)) return false;
+  // Inspect raw path before `new URL()` normalizes dot-segments on special schemes (`http:`/`https:`).
+  const beforeQuery = uri.split('?', 1)[0];
+  const rawAfterScheme = beforeQuery.replace(/^[a-z][a-z0-9+.-]*:(?:\/\/[^/?#]*)?/i, '');
+  if (DOT_SEGMENT_RE.test(rawAfterScheme)) return false;
   let url: URL;
   try {
     url = new URL(uri);
   } catch {
     return false;
   }
-  if (url.hash) return false;
+  if (url.hash || url.username || url.password) return false;
+  if (DOT_SEGMENT_RE.test(url.pathname)) return false;
   if (url.protocol === 'https:') return true;
   if (url.protocol === 'http:') return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) && !['javascript:', 'data:', 'file:', 'blob:', 'vbscript:'].includes(url.protocol);
+  return /^[a-z][a-z0-9+.-]*:$/.test(url.protocol) && !BLOCKED_REDIRECT_SCHEMES.has(url.protocol);
 }
 
 export async function registerClient(db: Database, input: { name?: unknown; redirect_uris?: unknown }, now: number): Promise<OAuthClient> {
@@ -47,7 +91,8 @@ export async function registerClient(db: Database, input: { name?: unknown; redi
   if (!Array.isArray(uris) || uris.length === 0 || uris.length > 10 || !uris.every((u) => typeof u === 'string' && u.length <= 500 && allowedRedirect(u))) {
     throw new OAuthError('invalid_redirect_uri', 'redirect_uris must be HTTPS, localhost, or an app scheme');
   }
-  const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 100) : 'AI app';
+  const cleanName = typeof input.name === 'string' ? input.name.replace(CONTROL_OR_BIDI_RE, '').trim().slice(0, 100) : '';
+  const name = cleanName || 'AI app';
   const client: OAuthClient = { id: crypto.randomUUID(), name, redirect_uris: uris as string[] };
   await db
     .prepare(`INSERT INTO oauth_clients (id, name, redirect_uris, created_at) VALUES (?, ?, ?, ?)`)
@@ -61,11 +106,13 @@ export async function getClient(db: Database, id: string): Promise<OAuthClient |
   return row && { ...row, redirect_uris: JSON.parse(row.redirect_uris) as string[] };
 }
 
-/** The client, if `redirectUri` is one it registered. Anything else must not be redirected to. */
+/** The client, if `redirectUri` is one it registered and still passes redirect policy. Anything else must not be redirected to. */
 export async function checkClient(db: Database, clientId: string, redirectUri: string): Promise<OAuthClient> {
   const client = await getClient(db, clientId);
   if (!client) throw new OAuthError('invalid_client', 'Unknown client');
-  if (!client.redirect_uris.includes(redirectUri)) throw new OAuthError('invalid_redirect_uri', 'redirect_uri was not registered');
+  if (!allowedRedirect(redirectUri) || !client.redirect_uris.includes(redirectUri)) {
+    throw new OAuthError('invalid_redirect_uri', 'redirect_uri was not registered');
+  }
   return client;
 }
 
@@ -116,7 +163,9 @@ export async function exchangeCode(
     .first<{ client_id: string; user_id: string; redirect_uri: string; code_challenge: string; scope: AiScope; expires_at: number }>();
   if (!row || row.expires_at < now) throw new OAuthError('invalid_grant', 'The code is unknown, used or expired');
   if (row.client_id !== input.clientId || row.redirect_uri !== input.redirectUri) throw new OAuthError('invalid_grant', 'The code was issued to another client');
-  if (!input.verifier || (await s256(input.verifier)) !== row.code_challenge) throw new OAuthError('invalid_grant', 'PKCE verification failed');
+  if (!PKCE_VERIFIER_RE.test(input.verifier) || !constantTimeEqual(await s256(input.verifier), row.code_challenge)) {
+    throw new OAuthError('invalid_grant', 'PKCE verification failed');
+  }
   if (input.resource && askedScope(input) !== row.scope) throw new OAuthError('invalid_target', `This was approved for the ${row.scope} only. Reload the app in the browser, then connect again`);
 
   const grantId = crypto.randomUUID();
@@ -136,20 +185,29 @@ export async function exchangeCode(
 export async function refreshTokens(db: Database, input: { refreshToken: string; clientId: string }, now: number): Promise<Tokens> {
   const hash = await hashToken(input.refreshToken);
   const grant = await db
-    .prepare(`SELECT id, client_id, refresh_expires_at FROM oauth_grants WHERE refresh_hash = ?`)
+    .prepare(`SELECT id, client_id, created_at, refresh_expires_at FROM oauth_grants WHERE refresh_hash = ?`)
     .bind(hash)
-    .first<{ id: string; client_id: string; refresh_expires_at: number }>();
+    .first<{ id: string; client_id: string; created_at: number; refresh_expires_at: number }>();
   if (!grant || grant.refresh_expires_at < now || grant.client_id !== input.clientId) throw new OAuthError('invalid_grant', 'The refresh token is not valid');
+  const nextRefreshExpires = Math.min(now + REFRESH_TTL, grant.created_at + MAX_GRANT_TTL);
+  if (nextRefreshExpires <= now) throw new OAuthError('invalid_grant', 'The grant has reached its maximum lifetime; connect again');
   const refresh = randomToken();
   const rotated = await db
     .prepare(`UPDATE oauth_grants SET refresh_hash = ?, refresh_expires_at = ? WHERE id = ? AND refresh_hash = ? RETURNING id`)
-    .bind(await hashToken(refresh), now + REFRESH_TTL, grant.id, hash)
+    .bind(await hashToken(refresh), nextRefreshExpires, grant.id, hash)
     .first<{ id: string }>();
   if (!rotated) throw new OAuthError('invalid_grant', 'The refresh token was already used');
   const access = await issueAccess(db, grant.id, now);
+  // Prune expired access tokens and keep at most 2 newest active tokens per grant (in-flight grace).
   await db.batch([
     access.statement,
-    db.prepare(`DELETE FROM oauth_tokens WHERE grant_id = ? AND expires_at < ?`).bind(grant.id, now),
+    db
+      .prepare(
+        `DELETE FROM oauth_tokens
+         WHERE grant_id = ?
+           AND (expires_at < ? OR token_hash NOT IN (SELECT token_hash FROM oauth_tokens WHERE grant_id = ? ORDER BY expires_at DESC, rowid DESC LIMIT 2))`,
+      )
+      .bind(grant.id, now, grant.id),
   ]);
   return { access_token: access.token, token_type: 'Bearer', expires_in: ACCESS_TTL / 1000, refresh_token: refresh };
 }
@@ -190,8 +248,14 @@ export async function listGrants(db: Database, userId: string): Promise<Connecte
 }
 
 export async function revokeGrant(db: Database, userId: string, grantId: string): Promise<boolean> {
-  const row = await db.prepare(`DELETE FROM oauth_grants WHERE id = ? AND user_id = ? RETURNING id`).bind(grantId, userId).first<{ id: string }>();
-  return !!row;
+  const row = await db
+    .prepare(`DELETE FROM oauth_grants WHERE id = ? AND user_id = ? RETURNING client_id, scope`)
+    .bind(grantId, userId)
+    .first<{ client_id: string; scope: AiScope }>();
+  if (!row) return false;
+  // Also purge any unexchanged authorization codes for this client/user/scope so they cannot re-create the grant after revocation.
+  await db.prepare(`DELETE FROM oauth_codes WHERE client_id = ? AND user_id = ? AND scope = ?`).bind(row.client_id, userId, row.scope).run();
+  return true;
 }
 
 /** Where to send the browser after the person approves or declines. */

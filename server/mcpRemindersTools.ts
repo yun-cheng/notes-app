@@ -1,4 +1,5 @@
-import { displayTitle, plainText } from '../src/domain/content';
+import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import { plainText } from '../src/domain/content';
 import { cardPayloadTitle } from '../src/domain/entryReminders';
 import { fromMarkdown } from '../src/domain/markdownIn';
 import { parsePayload } from '../src/domain/payload';
@@ -16,12 +17,15 @@ import {
   enumArg,
   findVault,
   futureTimeMs,
+  isCardEphemeralHidden,
   isConstraintError,
   limit,
   names,
+  preserveAttachments,
   repeat,
   repeatSchema,
   resolver,
+  safeDisplayTitle,
   save,
   serverToday,
   str,
@@ -67,7 +71,9 @@ function cleanReminderTitle(raw: string): string {
 function titleFromPayload(payload: string): string {
   if (!payload || payload.startsWith('e1:')) return '';
   try {
-    return cleanReminderTitle(cardPayloadTitle(parsePayload(payload)) || '');
+    const parsed = parsePayload(payload);
+    if (parsed.viewOnce) return '';
+    return cleanReminderTitle(cardPayloadTitle(parsed) || '');
   } catch {
     return '';
   }
@@ -83,16 +89,17 @@ export async function loadOpenReminders(
   db: Database,
   userId: string,
   openVaultIds: string[],
-  opts: { cardId?: string; beforeMs?: number; max?: number } = {},
+  opts: { cardId?: string; beforeMs?: number; max?: number; nowMs?: number } = {},
 ): Promise<OpenEntryReminderRow[]> {
   if (!openVaultIds.length) return [];
+  const nowMs = opts.nowMs ?? Date.now();
   const where: string[] = [
     'r.sent_at IS NULL',
     `r.vault_id IN ${IN_JSON}`,
     `(r.user_id = ? OR r.scope = 'everyone')`,
-    `NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND (c.deleted = 1 OR c.vault_id != r.vault_id))`,
+    `NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND (c.deleted = 1 OR c.vault_id != r.vault_id OR (c.expires_at IS NOT NULL AND c.expires_at <= ?) OR c.payload LIKE 'e1:%'))`,
   ];
-  const binds: unknown[] = [JSON.stringify(openVaultIds), userId];
+  const binds: unknown[] = [JSON.stringify(openVaultIds), userId, nowMs];
   if (opts.cardId) {
     where.push('r.card_id = ?');
     binds.push(opts.cardId);
@@ -101,17 +108,34 @@ export async function loadOpenReminders(
     where.push('r.remind_at <= ?');
     binds.push(opts.beforeMs);
   }
+  const max = opts.max ?? 100;
   const { results } = await db
     .prepare(
-      `SELECT r.id, r.card_id, r.vault_id, r.scope, r.remind_at, r.title
+      `SELECT r.id, r.card_id, r.vault_id, r.scope, r.remind_at, r.title, c.payload AS card_payload, c.expires_at AS card_expires_at, v.chat_settings
        FROM entry_reminders r
+       LEFT JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id
+       LEFT JOIN vaults v ON v.id = r.vault_id
        WHERE ${where.join(' AND ')}
        ORDER BY r.remind_at, r.id
        LIMIT ?`,
     )
-    .bind(...binds, opts.max ?? 100)
-    .all<OpenEntryReminderRow>();
-  return results;
+    .bind(...binds, max * 2)
+    .all<OpenEntryReminderRow & { card_payload: string | null; card_expires_at: number | null; chat_settings: string | null }>();
+  const visible: OpenEntryReminderRow[] = [];
+  for (const row of results) {
+    if (row.card_payload) {
+      if (row.card_payload.startsWith('e1:')) continue;
+      try {
+        const parsed = parsePayload(row.card_payload);
+        if (isCardEphemeralHidden(parsed, row.card_expires_at, nowMs, parseVaultChatSettings(row.chat_settings))) continue;
+      } catch {
+        continue;
+      }
+    }
+    visible.push({ id: row.id, card_id: row.card_id, vault_id: row.vault_id, scope: row.scope, remind_at: row.remind_at, title: row.title });
+    if (visible.length >= max) break;
+  }
+  return visible;
 }
 
 export async function loadOpenScheduled(
@@ -132,6 +156,7 @@ export async function loadOpenScheduled(
     where.push('sc.send_at <= ?');
     binds.push(opts.beforeMs);
   }
+  const max = opts.max ?? 100;
   const { results } = await db
     .prepare(
       `SELECT sc.id, sc.vault_id, sc.send_at, sc.payload, sc.remind, sc.remind_scope
@@ -140,9 +165,19 @@ export async function loadOpenScheduled(
        ORDER BY sc.send_at, sc.id
        LIMIT ?`,
     )
-    .bind(...binds, opts.max ?? 100)
+    .bind(...binds, max * 2)
     .all<OpenScheduledRow>();
-  return results;
+  const visible: OpenScheduledRow[] = [];
+  for (const sc of results) {
+    try {
+      if (parsePayload(sc.payload).viewOnce) continue;
+    } catch {
+      continue;
+    }
+    visible.push(sc);
+    if (visible.length >= max) break;
+  }
+  return visible;
 }
 
 export function formatReminderLine(scope: Scope, r: OpenEntryReminderRow): string {
@@ -161,7 +196,7 @@ export function formatScheduledLine(scope: Scope, sc: OpenScheduledRow): string 
     const parsed = parsePayload(sc.payload);
     kind = parsed.type;
     const fakeCard = { ...parsed, id: sc.id, vaultId: sc.vault_id, updatedAt: sc.send_at, deleted: false, seq: 0 } as Card;
-    label = displayTitle(fakeCard);
+    label = safeDisplayTitle(scope, fakeCard);
     if (parsed.type === 'todo' && parsed.due) duePart = `, due ${dueText(fakeCard as TodoCard)}`;
     snippet = plainText(parsed.content, titleOf(scope)).slice(0, 120);
   } catch {
@@ -186,13 +221,13 @@ export const REMINDER_TOOLS: Tool[] = [
         limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
       },
     },
-    run: async (args, { scope, db, caller }) => {
-      const vaultRef = str(args, 'vault', { optional: true });
+    run: async (args, { scope, db, caller, now }) => {
+      const vaultRef = str(args, 'vault', { optional: true, max: 200 });
       const vault = vaultRef?.trim() ? findVault(scope, vaultRef) : undefined;
-      const cardId = str(args, 'card_id', { optional: true })?.trim() || undefined;
+      const cardId = str(args, 'card_id', { optional: true, max: 200 })?.trim() || undefined;
       const max = limit(args, 50, 200);
       const openVaultIds = vault ? [vault.id] : [...scope.vaults.keys()];
-      const rows = await loadOpenReminders(db, caller.user.id, openVaultIds, { cardId, max });
+      const rows = await loadOpenReminders(db, caller.user.id, openVaultIds, { cardId, max, nowMs: now() });
       if (!rows.length) {
         return cardId
           ? 'There are no active reminders on that entry.'
@@ -237,20 +272,30 @@ export const REMINDER_TOOLS: Tool[] = [
       const customTitle = str(args, 'title', { optional: true, max: MAX_TITLE_CHARS });
 
       const cardRow = await w.db
-        .prepare(`SELECT id, vault_id, deleted, payload FROM cards WHERE id = ?`)
+        .prepare(
+          `SELECT c.id, c.vault_id, c.deleted, c.payload, c.expires_at, v.chat_settings
+           FROM cards c
+           JOIN vaults v ON v.id = c.vault_id
+           WHERE c.id = ?`,
+        )
         .bind(cardId)
-        .first<{ id: string; vault_id: string; deleted: number; payload: string }>();
+        .first<{ id: string; vault_id: string; deleted: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
       if (!cardRow || cardRow.deleted || cardRow.payload.startsWith('e1:')) {
         throw new ToolError(`No visible entry with ID ${cardId}.`);
       }
       const vault = w.scope.vaults.get(cardRow.vault_id);
       if (!vault) throw new ToolError(`No visible entry with ID ${cardId}.`);
-      if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);
+      let parsedCard: CardPayload;
       try {
-        if (parsePayload(cardRow.payload).type === 'tag') throw new ToolError('Cannot set a reminder on a tag.');
-      } catch (err) {
-        if (err instanceof ToolError) throw err;
+        parsedCard = parsePayload(cardRow.payload);
+      } catch {
+        throw new ToolError(`No visible entry with ID ${cardId}.`);
       }
+      if (isCardEphemeralHidden(parsedCard, cardRow.expires_at, at, parseVaultChatSettings(cardRow.chat_settings))) {
+        throw new ToolError(`No visible entry with ID ${cardId}.`);
+      }
+      if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);
+      if (parsedCard.type === 'tag') throw new ToolError('Cannot set a reminder on a tag.');
 
       const effectiveScope = await resolveEffectiveScope(w.db, vault.id, requestedScope);
       const title = cleanReminderTitle(customTitle ?? '') || titleFromPayload(cardRow.payload);
@@ -483,7 +528,13 @@ export const REMINDER_TOOLS: Tool[] = [
         if (!hasChange) throw new ToolError('Nothing to change.');
 
         const nextSendAt = args.send_at !== undefined ? futureTimeMs(args, 'send_at', at)! : row.send_at;
-        const current = parsePayload(row.payload);
+        let current: CardPayload;
+        try {
+          current = parsePayload(row.payload);
+        } catch {
+          throw new ToolError(`No pending scheduled entry with ID ${existingId}.`);
+        }
+        if (current.viewOnce) throw new ToolError(`No pending scheduled entry with ID ${existingId}.`);
         const nextPayloadObj = { ...current } as CardPayload;
         const created: Card[] = [];
 
@@ -492,7 +543,9 @@ export const REMINDER_TOOLS: Tool[] = [
         const rawTags = names(args, 'tags');
         const color = colorArg(args, 'color', true);
         if (rawTitle !== undefined) nextPayloadObj.title = rawTitle.trim();
-        if (rawMarkdown !== undefined) nextPayloadObj.content = fromMarkdown(rawMarkdown, resolver(w.scope));
+        if (rawMarkdown !== undefined) {
+          nextPayloadObj.content = preserveAttachments(fromMarkdown(rawMarkdown, resolver(w.scope)), [current.content]);
+        }
         if (nextPayloadObj.type === 'todo' && !nextPayloadObj.title) throw new ToolError('"title" cannot be empty on a scheduled todo.');
         if (nextPayloadObj.type === 'note' && !nextPayloadObj.title && !plainText(nextPayloadObj.content, titleOf(w.scope)).trim()) {
           throw new ToolError('A scheduled note needs a "title" or "markdown" body.');
@@ -506,6 +559,7 @@ export const REMINDER_TOOLS: Tool[] = [
             if (nextPayloadObj.due === null) {
               nextPayloadObj.dueTime = null;
               nextPayloadObj.repeat = null;
+              if (args.start === undefined) nextPayloadObj.start = null;
             }
           }
           if (args.start !== undefined) nextPayloadObj.start = args.start === null ? null : date(args, 'start')!;
@@ -554,7 +608,7 @@ export const REMINDER_TOOLS: Tool[] = [
       const color = colorArg(args, 'color');
       const created: Card[] = [];
       const resolvedTagIds = tagIds(w, names(args, 'tags') ?? [], vault, created);
-      const content = rawMarkdown ? fromMarkdown(rawMarkdown, resolver(w.scope)) : EMPTY_DOC;
+      const content = rawMarkdown ? preserveAttachments(fromMarkdown(rawMarkdown, resolver(w.scope)), []) : EMPTY_DOC;
 
       let payloadObj: CardPayload;
       if (kind === 'todo') {
@@ -645,6 +699,12 @@ export const REMINDER_TOOLS: Tool[] = [
         .bind(id, userId)
         .first<{ id: string; vault_id: string; payload: string }>();
       if (!row || row.payload.startsWith('e1:')) throw new ToolError(`No pending scheduled entry with ID ${id}.`);
+      try {
+        if (parsePayload(row.payload).viewOnce) throw new ToolError(`No pending scheduled entry with ID ${id}.`);
+      } catch (err) {
+        if (err instanceof ToolError) throw err;
+        throw new ToolError(`No pending scheduled entry with ID ${id}.`);
+      }
       const vault = w.scope.vaults.get(row.vault_id);
       if (!vault) throw new ToolError(`No pending scheduled entry with ID ${id}.`);
       if (!vault.write) throw new ToolError(`"${vault.name}" is open to AI to read only.`);

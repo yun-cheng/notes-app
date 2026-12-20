@@ -1,5 +1,5 @@
 import { tagsForStatus } from '../src/domain/board';
-import { cardPages, displayTitle } from '../src/domain/content';
+import { cardPages } from '../src/domain/content';
 import { fromMarkdown } from '../src/domain/markdownIn';
 import { changeType, retypePatch } from '../src/domain/retype';
 import { isStack, stackPlan } from '../src/domain/stacks';
@@ -12,6 +12,7 @@ import { PUSH_LIMIT } from '../src/sync/protocol';
 import { inEncryptedVault } from './access';
 import { notifyVaultMembers } from './live';
 import { ToolError } from './mcpRpc';
+import { loadScope } from './mcpScope';
 import { clipWebUrl, isPublicWebUrl } from './unfurl';
 import {
   appendDoc,
@@ -33,6 +34,7 @@ import {
   repeatSchema,
   requireWrite,
   resolver,
+  safeDisplayTitle,
   save,
   serverToday,
   stackableIds,
@@ -80,12 +82,13 @@ export const WRITE_TOOLS: Tool[] = [
 
       if (templateId) {
         const tpl = visibleCard(w.scope, templateId);
-        if (tpl.deleted) throw new ToolError(`"${displayTitle(tpl)}" is in the Trash.`);
-        if (!isTemplate(tpl)) throw new ToolError(`"${displayTitle(tpl)}" is not a template.`);
+        if (tpl.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, tpl)}" is in the Trash.`);
+        if (!isTemplate(tpl)) throw new ToolError(`"${safeDisplayTitle(w.scope, tpl)}" is not a template.`);
         const copy = fromTemplate(tpl, serverToday(w));
         const mergedTags = settleTags([...copy.tags, ...extraTagIds], w.scope.index.tagGroups.groupOf);
-        const content = rawMarkdown !== undefined ? fromMarkdown(rawMarkdown, resolver(w.scope)) : copy.content;
-        const pages = rawPages ? rawPages.map((p) => fromMarkdown(p, resolver(w.scope))) : copy.pages;
+        const tplDocs = [copy.content, ...(copy.pages ?? [])];
+        const content = rawMarkdown !== undefined ? preserveAttachments(fromMarkdown(rawMarkdown, resolver(w.scope)), tplDocs) : copy.content;
+        const pages = rawPages ? rawPages.map((p) => preserveAttachments(fromMarkdown(p, resolver(w.scope)), tplDocs)) : copy.pages;
         const base = {
           id: crypto.randomUUID(),
           vaultId: vault.id,
@@ -106,7 +109,7 @@ export const WRITE_TOOLS: Tool[] = [
             ? ({ ...base, type: 'todo', status: 'open', due: null, completedAt: null } satisfies TodoCard)
             : ({ ...base, type: 'note' } satisfies NoteCard);
         await save(w, [...created, entry]);
-        return `Created "${displayTitle(entry)}" from template "${displayTitle(tpl)}" (id: ${entry.id}) in ${vault.name}.`;
+        return `Created "${safeDisplayTitle(w.scope, entry)}" from template "${safeDisplayTitle(w.scope, tpl)}" (id: ${entry.id}) in ${vault.name}.`;
       }
 
       const title = rawTitle?.trim() ?? '';
@@ -116,8 +119,8 @@ export const WRITE_TOOLS: Tool[] = [
         vaultId: vault.id,
         type: 'note',
         title,
-        content: fromMarkdown(rawMarkdown ?? '', resolver(w.scope)),
-        ...(rawPages?.length ? { pages: rawPages.map((p) => fromMarkdown(p, resolver(w.scope))) } : {}),
+        content: preserveAttachments(fromMarkdown(rawMarkdown ?? '', resolver(w.scope)), []),
+        ...(rawPages?.length ? { pages: rawPages.map((p) => preserveAttachments(fromMarkdown(p, resolver(w.scope)), [])) } : {}),
         tags: extraTagIds,
         ...(asTemplate ? { template: true } : {}),
         ...(color ? { color } : {}),
@@ -127,7 +130,7 @@ export const WRITE_TOOLS: Tool[] = [
         seq: 0,
       };
       await save(w, [...created, note]);
-      return `Created "${displayTitle(note)}" (id: ${note.id}) in ${vault.name}.`;
+      return `Created "${safeDisplayTitle(w.scope, note)}" (id: ${note.id}) in ${vault.name}.`;
     },
   },
   {
@@ -157,6 +160,7 @@ export const WRITE_TOOLS: Tool[] = [
       const repeats = repeat(args, 'repeat');
       const due = date(args, 'due', true) ?? (dueTime || repeats ? serverToday(w) : null);
       const start = date(args, 'start', true);
+      if (start && (!due || start > due)) throw new ToolError('"start" must be on or before "due".');
       const waiting = bool(args, 'waiting');
       const color = colorArg(args, 'color');
       const title = str(args, 'title', { max: 300 })!.trim();
@@ -167,7 +171,7 @@ export const WRITE_TOOLS: Tool[] = [
         vaultId: vault.id,
         type: 'todo',
         title,
-        content: fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)),
+        content: preserveAttachments(fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)), []),
         tags: tagIds(w, names(args, 'tags') ?? [], vault, created),
         status: 'open',
         due,
@@ -193,9 +197,9 @@ export const WRITE_TOOLS: Tool[] = [
     write: true,
     inputSchema: { type: 'object', properties: { id: { type: 'string' }, done: { type: 'boolean', default: true } }, required: ['id'] },
     run: async (args, w) => {
-      const card = visibleCard(w.scope, str(args, 'id'));
-      if (card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo.`);
-      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
+      if (card.type !== 'todo') throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is not a todo.`);
+      if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
       requireWrite(w.scope, card);
       const done = bool(args, 'done') !== false;
       const groups = w.scope.index.tagGroups.groups;
@@ -248,9 +252,9 @@ export const WRITE_TOOLS: Tool[] = [
       required: ['id'],
     },
     run: async (args, w) => {
-      const card = visibleCard(w.scope, str(args, 'id'));
+      const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
-      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
       const title = str(args, 'title', { optional: true, max: 300 });
       const replace = str(args, 'markdown', { optional: true, max: 200_000 });
       const append = str(args, 'append_markdown', { optional: true, max: 200_000 });
@@ -278,7 +282,7 @@ export const WRITE_TOOLS: Tool[] = [
       const created: Card[] = [];
 
       if (newType !== undefined && newType !== next.type) {
-        if (next.type === 'tag' || isStack(next)) throw new ToolError(`"${displayTitle(next)}" cannot be converted to a ${newType}.`);
+        if (next.type === 'tag' || isStack(next)) throw new ToolError(`"${safeDisplayTitle(w.scope, next)}" cannot be converted to a ${newType}.`);
         const patch = retypePatch(next, newType);
         next = changeType(next, newType);
         if (patch) {
@@ -307,9 +311,9 @@ export const WRITE_TOOLS: Tool[] = [
       }
 
       if (replace !== undefined || append !== undefined) {
-        const parsed = fromMarkdown(replace ?? append!, resolver(w.scope));
+        const parsed = preserveAttachments(fromMarkdown(replace ?? append!, resolver(w.scope)), existingDocs);
         if (page === 1) {
-          next.content = replace !== undefined ? preserveAttachments(parsed, existingDocs) : appendDoc(next.content, parsed);
+          next.content = replace !== undefined ? parsed : appendDoc(next.content, parsed);
           changes.push('body');
         } else {
           const pages = [...cardPages(next)];
@@ -318,7 +322,7 @@ export const WRITE_TOOLS: Tool[] = [
           if (idx === pages.length) {
             pages.push(parsed);
           } else {
-            pages[idx] = replace !== undefined ? preserveAttachments(parsed, existingDocs) : appendDoc(pages[idx], parsed);
+            pages[idx] = replace !== undefined ? parsed : appendDoc(pages[idx], parsed);
           }
           next.pages = pages;
           if ('back' in next) next.back = null;
@@ -327,7 +331,7 @@ export const WRITE_TOOLS: Tool[] = [
       }
 
       if (addPage !== undefined) {
-        const pages = [...cardPages(next), fromMarkdown(addPage, resolver(w.scope))];
+        const pages = [...cardPages(next), preserveAttachments(fromMarkdown(addPage, resolver(w.scope)), existingDocs)];
         next.pages = pages;
         if ('back' in next) next.back = null;
         changes.push(`page ${pages.length + 1}`);
@@ -375,7 +379,7 @@ export const WRITE_TOOLS: Tool[] = [
       if (args.due !== undefined) {
         if (next.type !== 'todo') throw new ToolError('Only todos have a due date.');
         next.due = args.due === null ? null : date(args, 'due')!;
-        if (next.due === null) Object.assign(next, { dueTime: null, repeat: null });
+        if (next.due === null) Object.assign(next, { dueTime: null, repeat: null, ...(args.start === undefined ? { start: null } : {}) });
         changes.push('due date');
       }
       if (args.start !== undefined) {
@@ -397,9 +401,12 @@ export const WRITE_TOOLS: Tool[] = [
         }
         if ((next.dueTime || next.repeat) && !next.due) next.due = serverToday(w);
       }
+      if (next.type === 'todo' && next.start && (!next.due || next.start > next.due)) {
+        throw new ToolError('"start" must be on or before "due".');
+      }
       if (!changes.length) throw new ToolError('Nothing to change.');
       await save(w, [...created, next]);
-      return `Updated the ${changes.join(', ')} of "${displayTitle(next)}".`;
+      return `Updated the ${changes.join(', ')} of "${safeDisplayTitle(w.scope, next)}".`;
     },
   },
   {
@@ -417,17 +424,18 @@ export const WRITE_TOOLS: Tool[] = [
       required: ['id'],
     },
     run: async (args, w) => {
-      const card = visibleCard(w.scope, str(args, 'id'));
+      const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
       const restore = bool(args, 'restore') === true;
+      const title = safeDisplayTitle(w.scope, card);
       if (restore) {
-        if (!card.deleted) return `"${displayTitle(card)}" is not in the Trash.`;
+        if (!card.deleted) return `"${title}" is not in the Trash.`;
         await save(w, [{ ...card, deleted: false }]);
-        return `Restored "${displayTitle(card)}" from the Trash.`;
+        return `Restored "${title}" from the Trash.`;
       }
-      if (card.deleted) return `"${displayTitle(card)}" is already in the Trash.`;
+      if (card.deleted) return `"${title}" is already in the Trash.`;
       await save(w, [{ ...card, deleted: true }]);
-      return `Moved "${displayTitle(card)}" to the Trash. The user (or trash_card with restore: true) can restore it.`;
+      return `Moved "${title}" to the Trash. The user (or trash_card with restore: true) can restore it.`;
     },
   },
   {
@@ -444,13 +452,13 @@ export const WRITE_TOOLS: Tool[] = [
       required: ['id'],
     },
     run: async (args, w) => {
-      const card = visibleCard(w.scope, str(args, 'id'));
+      const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
-      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
       if (card.type === 'tag') throw new ToolError('Use manage_tag with pinned: true to pin a tag to the sidebar.');
       const pinned = bool(args, 'pinned') !== false;
       await save(w, [{ ...card, pinnedAt: pinned ? w.now() : null }]);
-      return pinned ? `Pinned "${displayTitle(card)}".` : `Unpinned "${displayTitle(card)}".`;
+      return pinned ? `Pinned "${safeDisplayTitle(w.scope, card)}".` : `Unpinned "${safeDisplayTitle(w.scope, card)}".`;
     },
   },
   {
@@ -494,9 +502,9 @@ export const WRITE_TOOLS: Tool[] = [
       for (const id of ids) {
         const card = visibleCard(w.scope, id);
         requireWrite(w.scope, card);
-        if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
-        if (card.type === 'tag' && (addTags?.length || removeTags?.length)) throw new ToolError(`"${displayTitle(card)}" is a tag and cannot be tagged.`);
-        if (waiting !== undefined && card.type !== 'todo') throw new ToolError(`"${displayTitle(card)}" is not a todo, so "waiting" cannot be set on it.`);
+        if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
+        if (card.type === 'tag' && (addTags?.length || removeTags?.length)) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is a tag and cannot be tagged.`);
+        if (waiting !== undefined && card.type !== 'todo') throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is not a todo, so "waiting" cannot be set on it.`);
 
         const next = { ...card } as Card;
         if (destVault && destVault.id !== next.vaultId) next.vaultId = destVault.id;
@@ -536,9 +544,9 @@ export const WRITE_TOOLS: Tool[] = [
       required: ['id', 'body'],
     },
     run: async (args, w) => {
-      const card = visibleCard(w.scope, str(args, 'id'));
+      const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
-      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
       if (await inEncryptedVault(w.db, card.id)) throw new ToolError('Cannot comment on a card in an encrypted space.');
       const text = str(args, 'body', { max: MAX_COMMENT_BODY })!.trim();
       if (!text) throw new ToolError('"body" cannot be empty.');
@@ -548,7 +556,7 @@ export const WRITE_TOOLS: Tool[] = [
         .bind(commentId, card.id, w.caller.user.id, text, w.now())
         .run();
       await notifyVaultMembers(w.db, [card.vaultId], [card.id]).catch(() => undefined);
-      return `Added comment (id: ${commentId}) on "${displayTitle(card)}".`;
+      return `Added comment (id: ${commentId}) on "${safeDisplayTitle(w.scope, card)}".`;
     },
   },
   {
@@ -566,16 +574,16 @@ export const WRITE_TOOLS: Tool[] = [
       required: ['id', 'comment_id'],
     },
     run: async (args, w) => {
-      const card = visibleCard(w.scope, str(args, 'id'));
+      const card = visibleCard(w.scope, str(args, 'id', { max: 200 }));
       requireWrite(w.scope, card);
-      if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
+      if (card.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, card)}" is in the Trash.`);
       const commentId = str(args, 'comment_id')!.trim();
       const exists = await w.db.prepare(`SELECT id FROM comments WHERE id = ? AND card_id = ?`).bind(commentId, card.id).first<{ id: string }>();
-      if (!exists) throw new ToolError(`No comment with ID ${commentId} exists on "${displayTitle(card)}".`);
+      if (!exists) throw new ToolError(`No comment with ID ${commentId} exists on "${safeDisplayTitle(w.scope, card)}".`);
       const resolved = bool(args, 'resolved') !== false;
       await w.db.prepare(`UPDATE comments SET resolved_at = ? WHERE id = ? AND card_id = ?`).bind(resolved ? w.now() : null, commentId, card.id).run();
       await notifyVaultMembers(w.db, [card.vaultId], [card.id]).catch(() => undefined);
-      return resolved ? `Resolved comment ${commentId} on "${displayTitle(card)}".` : `Reopened comment ${commentId} on "${displayTitle(card)}".`;
+      return resolved ? `Resolved comment ${commentId} on "${safeDisplayTitle(w.scope, card)}".` : `Reopened comment ${commentId} on "${safeDisplayTitle(w.scope, card)}".`;
     },
   },
   {
@@ -682,9 +690,9 @@ export const WRITE_TOOLS: Tool[] = [
       }
 
       const existing = visibleCard(w.scope, id);
-      if (existing.type !== 'tag') throw new ToolError(`"${displayTitle(existing)}" is not a tag or tag group.`);
+      if (existing.type !== 'tag') throw new ToolError(`"${safeDisplayTitle(w.scope, existing)}" is not a tag or tag group.`);
       requireWrite(w.scope, existing);
-      if (existing.deleted) throw new ToolError(`"${displayTitle(existing)}" is in the Trash.`);
+      if (existing.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, existing)}" is in the Trash.`);
 
       const next: TagCard = { ...existing };
       const changes: string[] = [];
@@ -784,7 +792,7 @@ export const WRITE_TOOLS: Tool[] = [
           vaultId: vault.id,
           type: 'note',
           title: str(args, 'title', { optional: true, max: 300 })?.trim() ?? '',
-          content: fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)),
+          content: preserveAttachments(fromMarkdown(str(args, 'markdown', { optional: true, max: 200_000 }) ?? '', resolver(w.scope)), []),
           tags: [],
           stack: [],
           createdAt: w.now(),
@@ -792,14 +800,18 @@ export const WRITE_TOOLS: Tool[] = [
           deleted: false,
           seq: 0,
         };
-        await save(w, applyStackPlan(stackPlan(validIds, stack, allStacks), stack));
-        return `Created stack "${displayTitle(stack)}" with ${validIds.length} ${validIds.length === 1 ? 'card' : 'cards'} (id: ${stack.id}) in ${vault.name}.`;
+        const toSave = applyStackPlan(stackPlan(validIds, stack, allStacks), stack);
+        if (toSave.length > PUSH_LIMIT) {
+          throw new ToolError(`Stack update modifies ${toSave.length} stacks, exceeding the atomic limit of ${PUSH_LIMIT} per call.`);
+        }
+        await save(w, toSave);
+        return `Created stack "${safeDisplayTitle(w.scope, stack)}" with ${validIds.length} ${validIds.length === 1 ? 'card' : 'cards'} (id: ${stack.id}) in ${vault.name}.`;
       }
 
       const existing = visibleCard(w.scope, stackId);
-      if (!isStack(existing)) throw new ToolError(`"${displayTitle(existing)}" is not a stack.`);
+      if (!isStack(existing)) throw new ToolError(`"${safeDisplayTitle(w.scope, existing)}" is not a stack.`);
       requireWrite(w.scope, existing);
-      if (existing.deleted) throw new ToolError(`"${displayTitle(existing)}" is in the Trash.`);
+      if (existing.deleted) throw new ToolError(`"${safeDisplayTitle(w.scope, existing)}" is in the Trash.`);
       if (cardIds !== undefined && (addIds !== undefined || removeIds !== undefined)) {
         throw new ToolError('Give "card_ids" or "add_card_ids"/"remove_card_ids", not both.');
       }
@@ -821,9 +833,12 @@ export const WRITE_TOOLS: Tool[] = [
           toSave = [{ ...existing, stack: kept }];
         }
       }
+      if (toSave.length > PUSH_LIMIT) {
+        throw new ToolError(`Stack update modifies ${toSave.length} stacks, exceeding the atomic limit of ${PUSH_LIMIT} per call.`);
+      }
       await save(w, toSave);
       const updated = toSave.find((c) => c.id === existing.id) as NoteCard;
-      return `Updated stack "${displayTitle(updated)}" (${updated.stack?.length ?? 0} ${(updated.stack?.length ?? 0) === 1 ? 'card' : 'cards'}).`;
+      return `Updated stack "${safeDisplayTitle(w.scope, updated)}" (${updated.stack?.length ?? 0} ${(updated.stack?.length ?? 0) === 1 ? 'card' : 'cards'}).`;
     },
   },
   {
@@ -865,13 +880,19 @@ export const WRITE_TOOLS: Tool[] = [
       const safeSite = (clipped.site || new URL(clipped.url).hostname).replace(/[\[\]]/g, '');
       const safeUrl = clipped.url.replace(/\(/g, '%28').replace(/\)/g, '%29');
 
-      // Only the user's own note resolves [[card links]]; untrusted webpage content never auto-links private notes.
-      const userDoc = userNote ? fromMarkdown(userNote, resolver(w.scope)) : null;
+      // Only the user's own note resolves [[card links]]; untrusted webpage content never auto-links private notes or forges attachments.
+      const userDoc = userNote ? preserveAttachments(fromMarkdown(userNote, resolver(w.scope)), []) : null;
       const clipParts: string[] = [`[${safeSite}](${safeUrl})`];
       if (clipped.description && !includeBody) clipParts.push(`> ${clipped.description}`);
       if (includeBody && clipped.markdown) clipParts.push(clipped.markdown);
-      const clipDoc = fromMarkdown(clipParts.join('\n\n'));
+      const clipDoc = preserveAttachments(fromMarkdown(clipParts.join('\n\n')), []);
       const content = userDoc ? appendDoc(userDoc, clipDoc) : clipDoc;
+
+      // Re-verify write permission after external network I/O so revocation or timed-session expiry mid-fetch blocks the write.
+      const freshScope = await loadScope(w.db, w.caller.user.id, false, w.now);
+      if (!freshScope.vaults.get(vault.id)?.write) {
+        throw new ToolError(`"${vault.name}" is no longer writable by AI.`);
+      }
 
       const created: Card[] = [];
       const extraTagIds = tagIds(w, names(args, 'tags') ?? [], vault, created);
@@ -889,7 +910,7 @@ export const WRITE_TOOLS: Tool[] = [
         seq: 0,
       };
       await save(w, [...created, note]);
-      return `Clipped "${displayTitle(note)}" (id: ${note.id}) in ${vault.name}.`;
+      return `Clipped "${safeDisplayTitle(w.scope, note)}" (id: ${note.id}) in ${vault.name}.`;
     },
   },
   {
@@ -943,7 +964,7 @@ export const WRITE_TOOLS: Tool[] = [
         if (!title && !markdown.trim()) throw new ToolError(`cards[${i}] needs at least a "title" or "markdown".`);
         const color = colorArg(rec, 'color');
         const itemTagIds = tagIds(w, names(rec, 'tags') ?? [], vault, createdTags);
-        const content = fromMarkdown(markdown, resolver(w.scope));
+        const content = preserveAttachments(fromMarkdown(markdown, resolver(w.scope)), []);
         // Increment timestamp per item so batch entries keep deterministic creation order.
         const createdAt = ts++;
 
@@ -997,7 +1018,7 @@ export const WRITE_TOOLS: Tool[] = [
         throw new ToolError(`Batch creates ${createdTags.length + toSave.length} records (cards + new tags), exceeding the limit of ${PUSH_LIMIT} per call.`);
       }
       await save(w, [...createdTags, ...toSave]);
-      return `Created ${toSave.length} ${toSave.length === 1 ? 'card' : 'cards'} in ${vault.name}: ${toSave.map((c) => `${displayTitle(c)} (${c.id})`).join(', ')}.`;
+      return `Created ${toSave.length} ${toSave.length === 1 ? 'card' : 'cards'} in ${vault.name}: ${toSave.map((c) => `${safeDisplayTitle(w.scope, c)} (${c.id})`).join(', ')}.`;
     },
   },
 ];

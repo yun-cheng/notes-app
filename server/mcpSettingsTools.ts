@@ -2,7 +2,7 @@ import { BUILTIN_ALL, BUILTIN_PERSONAL, BUILTIN_SHARED, parseChatFolders, type C
 import { isVaultAdmin, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { NOTIFY_MODES, parseVaultNotify } from '../src/domain/notifications';
 import { ToolError, type Json } from './mcpRpc';
-import { aiMayChangeSettings, bool, closedVaultIds, enumArg, findVault, idList, SETTINGS_REFUSED, settingsVault, str, type Scope, type Tool } from './mcpHelpers';
+import { aiMayChangeSettings, bool, closedVaultIds, findVault, idList, requiredEnumArg, SETTINGS_REFUSED, settingsVault, str, type Scope, type Tool } from './mcpHelpers';
 import { getChatFolders, setChatFolders, setNotifyDefault, updateVault } from './vaults';
 
 const RESERVED_FOLDER_IDS = new Set([BUILTIN_ALL, BUILTIN_SHARED, BUILTIN_PERSONAL]);
@@ -108,8 +108,8 @@ export const SETTINGS_TOOLS: Tool[] = [
     cards: false,
     inputSchema: { type: 'object', properties: { vault_id: { type: 'string' }, mode: { type: 'string', enum: ['default', 'all', 'replies', 'off'] } }, required: ['vault_id', 'mode'] },
     run: async (args, w) => {
-      const vault = await settingsVault(w, str(args, 'vault_id')!, { write: true });
-      const mode = enumArg(args, 'mode', ['default', 'all', 'replies', 'off'] as const, 'default');
+      const vault = await settingsVault(w, str(args, 'vault_id', { max: 200 })!, { write: true });
+      const mode = requiredEnumArg(args, 'mode', ['default', 'all', 'replies', 'off'] as const);
       if (mode === 'replies' && vault.encryption) throw new ToolError(`"${vault.name}" is encrypted, so its notifications can’t tell replies apart.`);
       const notify = parseVaultNotify({ ...(vault.notify ?? {}), mode: mode === 'default' ? undefined : mode, ...(mode === 'off' ? { mutedUntil: null } : {}) }) ?? null;
       const result = await updateVault(w.db, w.caller.user.id, vault.id, { notify }, { id: w.caller.user.id, via: w.caller.app }, w.now());
@@ -141,7 +141,7 @@ export const SETTINGS_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: { mode: { type: 'string', enum: ['all', 'replies', 'off'] } }, required: ['mode'] },
     run: async (args, w) => {
       if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
-      const mode = enumArg(args, 'mode', ['all', 'replies', 'off'] as const, 'all');
+      const mode = requiredEnumArg(args, 'mode', ['all', 'replies', 'off'] as const);
       await setNotifyDefault(w.db, w.caller.user.id, mode, { id: w.caller.user.id, via: w.caller.app }, w.now());
       return `The default for shared spaces is now: ${NOTIFY_MODES[mode]}.`;
     },
@@ -207,7 +207,7 @@ export const SETTINGS_TOOLS: Tool[] = [
     },
     run: async (args, w) => {
       if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
-      const action = enumArg(args, 'action', ['create', 'update', 'delete', 'reorder'] as const, 'create');
+      const action = requiredEnumArg(args, 'action', ['create', 'update', 'delete', 'reorder'] as const);
       const current = await getChatFolders(w.db, w.caller.user.id);
       const closedIds = new Set(closedVaultIds(w.scope));
       let next: ChatFolder[];

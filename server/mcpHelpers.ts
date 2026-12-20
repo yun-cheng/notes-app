@@ -1,14 +1,15 @@
+import { effectiveExpiresAt, type VaultChatSettings } from '../src/domain/chatSettings';
 import { isGroupName, isTagGroup, settleTags, withTag } from '../src/domain/tagGroups';
 import { tagNamedIn } from '../src/domain/tagScope';
 import type { CardIndex } from '../src/domain/cardIndex';
-import { cardPages, displayTitle, plainText, walk } from '../src/domain/content';
+import { cardPages, displayTitle, plainText, previewLines, walk } from '../src/domain/content';
 import { isStack, stackEntries, stacksOf } from '../src/domain/stacks';
 import { isDateKey, isTimeKey, toDateKey } from '../src/domain/dates';
 import { toMarkdown } from '../src/domain/markdown';
 import { parsePayload } from '../src/domain/payload';
 import { parseRepeat, repeatWord } from '../src/domain/repeat';
 import { buildSearch } from '../src/domain/search';
-import { CARD_COLORS, EMPTY_DOC, isCardColor, type Card, type CardColor, type CardRecord, type JSONNode, type Repeat, type TagCard, type TodoCard, type Vault } from '../src/domain/types';
+import { CARD_COLORS, EMPTY_DOC, isCardColor, type Card, type CardColor, type CardPayload, type CardRecord, type JSONNode, type Repeat, type TagCard, type TodoCard, type Vault } from '../src/domain/types';
 import { PUSH_LIMIT } from '../src/sync/protocol';
 import type { Database } from './db';
 import type { DriveConfig } from './drive';
@@ -31,21 +32,22 @@ export interface ScopeVault {
 export interface Scope {
   vaults: Map<string, ScopeVault>;
   /** Every vault the user belongs to, including ones closed to AI. Names of those are never shown. */
-  all: (Pick<Vault, 'id' | 'lock' | 'ai_access' | 'owner_id'> & { role: string })[];
+  all: (Pick<Vault, 'id' | 'lock' | 'ai_access' | 'owner_id'> & { role: string; hidden?: boolean })[];
   index: CardIndex;
   records: Map<string, CardRecord>;
   /** Open vault IDs each card is shared into besides its home vault (from card_shares target_type='vault'). */
   sharedInto: Map<string, string[]>;
 }
 
-export type RawCardRow = Omit<CardRecord, 'deleted'> & { deleted: number };
+export type RawCardRow = Omit<CardRecord, 'deleted'> & { deleted: number; expires_at?: number | null };
 
 export interface VaultMeta {
   vaults: Map<string, ScopeVault>;
-  all: (Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & { role: string })[];
+  all: (Pick<Vault, 'id' | 'name' | 'lock' | 'ai_access' | 'owner_id'> & { role: string; hidden?: boolean })[];
   open: string[];
   closed: string[];
   closedSet: Set<string>;
+  chatByVault: Map<string, VaultChatSettings | undefined>;
 }
 
 export interface Writer {
@@ -74,12 +76,49 @@ export interface Tool {
   run: (args: Json, w: Writer) => Promise<string>;
 }
 
-export function rowToCard(row: RawCardRow): { record: CardRecord; card: Card } {
-  const record: CardRecord = { ...row, deleted: !!row.deleted };
+/** Effective expiration timestamp (ms) for a card considering both `cards.expires_at` and space `autoDeleteSeconds`. */
+export function cardExpiryMs(payload: CardPayload, expiresAtCol?: number | null, vaultChat?: VaultChatSettings): number | null {
+  const fromPayload = effectiveExpiresAt(payload, vaultChat);
+  if (typeof expiresAtCol === 'number' && expiresAtCol > 0) {
+    return fromPayload !== null ? Math.min(fromPayload, expiresAtCol) : expiresAtCol;
+  }
+  return fromPayload;
+}
+
+/** True when a card is view-once or has passed its disappearing TTL and must never be exposed to MCP/AI callers. */
+export function isCardEphemeralHidden(payload: CardPayload, expiresAtCol: number | null | undefined, nowMs: number, vaultChat?: VaultChatSettings): boolean {
+  if (payload.viewOnce) return true;
+  const exp = cardExpiryMs(payload, expiresAtCol, vaultChat);
+  return exp !== null && exp <= nowMs;
+}
+
+/**
+ * Parses a card row for MCP visibility. Returns `null` for encrypted, malformed JSON, view-once, or already-expired
+ * disappearing entries so they are omitted completely from `index.byId` and `records`.
+ */
+export function parseVisibleCardRow(
+  row: RawCardRow,
+  nowMs = Date.now(),
+  vaultChat?: VaultChatSettings,
+): { record: CardRecord; card: Card; expiresAt: number | null } | null {
+  if (row.payload.startsWith('e1:')) return null;
+  let payload: CardPayload;
+  try {
+    payload = parsePayload(row.payload);
+  } catch {
+    return null;
+  }
+  if (isCardEphemeralHidden(payload, row.expires_at, nowMs, vaultChat)) return null;
+  const record: CardRecord = { id: row.id, vault_id: row.vault_id, updated_at: row.updated_at, deleted: !!row.deleted, seq: row.seq, payload: row.payload };
+  const card = { ...payload, id: row.id, vaultId: row.vault_id, updatedAt: row.updated_at, deleted: record.deleted, seq: row.seq } as Card;
+  return { record, card, expiresAt: cardExpiryMs(payload, row.expires_at, vaultChat) };
+}
+
+export function rowToCard(row: RawCardRow, nowMs = Date.now(), vaultChat?: VaultChatSettings): { record: CardRecord; card: Card } {
+  const record: CardRecord = { id: row.id, vault_id: row.vault_id, updated_at: row.updated_at, deleted: !!row.deleted, seq: row.seq, payload: row.payload };
   const payload = parsePayload(row.payload);
   // View-once and already-expired disappearing entries must never be exposed to MCP/AI callers.
-  const expired = typeof payload.expiresAt === 'number' && payload.expiresAt <= Date.now();
-  if (payload.viewOnce || expired) {
+  if (isCardEphemeralHidden(payload, row.expires_at, nowMs, vaultChat)) {
     const redacted: Card = {
       id: row.id,
       vaultId: row.vault_id,
@@ -106,11 +145,36 @@ export function lockedPlaceholder(id: string, vaultId: string): Card {
 
 export const when = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
+/** Safe display title that resolves cardLink labels through `scope` (masking locked/closed targets) and redacts invisible pinned targets. */
+export function safeDisplayTitle(scope: Scope, card: Card, seen?: Set<string>): string {
+  if (card.type === 'note' && card.service === 'pinned') {
+    const targetId = card.replyTo?.id;
+    const target = targetId && !scope.index.lockedCards.has(targetId) ? scope.index.byId.get(targetId) : undefined;
+    const visibleTarget = !!target && !target.deleted;
+    return displayTitle(visibleTarget ? card : { ...card, replyTo: card.replyTo ? { id: card.replyTo.id } : undefined });
+  }
+  if (card.type === 'note' && card.call) return displayTitle(card);
+  if (card.title.trim()) return card.title.trim();
+  if (seen?.has(card.id)) return 'Untitled';
+  const nextSeen = seen ? new Set(seen).add(card.id) : new Set([card.id]);
+  const resolveLink = (id: string) => {
+    if (scope.index.lockedCards.has(id)) return 'Locked';
+    const target = scope.index.byId.get(id);
+    return target && !target.deleted ? safeDisplayTitle(scope, target, nextSeen) : 'Deleted card';
+  };
+  const line = previewLines(card.content, resolveLink, false, 'mask')
+    .find((l) => l.trim())
+    ?.replace(/^(• |\d+\. )/, '')
+    .trim();
+  if (line) return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+  return displayTitle(card);
+}
+
 export function titleOf(scope: Scope) {
   return (id: string) => {
     if (scope.index.lockedCards.has(id)) return 'Locked';
     const card = scope.index.byId.get(id);
-    return card && !card.deleted ? displayTitle(card) : 'Deleted card';
+    return card && !card.deleted ? safeDisplayTitle(scope, card) : 'Deleted card';
   };
 }
 
@@ -143,7 +207,7 @@ export function summary(scope: Scope, card: Card): string {
   if (card.type === 'todo' && card.status === 'open' && card.start) parts.splice(1, 0, `starts ${card.start}`);
   if (card.template) parts.splice(1, 0, 'template');
   if (card.type === 'todo' && card.status === 'open' && card.waiting) parts.splice(1, 0, 'waiting');
-  return `- ${displayTitle(card)} (${parts.filter(Boolean).join(', ')})`;
+  return `- ${safeDisplayTitle(scope, card)} (${parts.filter(Boolean).join(', ')})`;
 }
 
 export const body = (scope: Scope, content: JSONNode) => toMarkdown(content, titleOf(scope), { quoteTranscripts: true }) || '(empty)';
@@ -156,10 +220,17 @@ export interface CardCommentRow {
   resolved_at: number | null;
 }
 
-export async function loadCardComments(db: Database, cardId: string): Promise<CardCommentRow[]> {
+export async function loadCardComments(db: Database, userId: string, cardId: string): Promise<CardCommentRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT k.id, COALESCE(m.alias, u.name) AS author, k.body, k.created_at, k.resolved_at
+      `SELECT k.id,
+         CASE
+           WHEN m.user_id IS NOT NULL THEN COALESCE(m.alias, u.name)
+           WHEN k.author_id = ? THEN u.name
+           WHEN EXISTS (SELECT 1 FROM card_shares cs WHERE cs.card_id = k.card_id AND cs.target_type = 'user' AND cs.target_id = k.author_id) THEN u.name
+           ELSE 'Former member'
+         END AS author,
+         k.body, k.created_at, k.resolved_at
        FROM comments k
        JOIN users u ON u.id = k.author_id
        JOIN cards c ON c.id = k.card_id
@@ -167,7 +238,7 @@ export async function loadCardComments(db: Database, cardId: string): Promise<Ca
        WHERE k.card_id = ? AND k.body NOT LIKE 'e1:%'
        ORDER BY k.created_at, k.id`,
     )
-    .bind(cardId)
+    .bind(userId, cardId)
     .all<CardCommentRow>();
   return results;
 }
@@ -179,12 +250,20 @@ export interface CardReminderRow {
   title: string;
 }
 
-export async function loadCardReminders(db: Database, userId: string, cardId: string, vaultId: string): Promise<CardReminderRow[]> {
+export async function loadCardReminders(
+  db: Database,
+  userId: string,
+  cardId: string,
+  vaultId: string,
+  isVaultMember = true,
+): Promise<CardReminderRow[]> {
+  // Never expose `scope = 'everyone'` reminders from a vault the caller is not a member of (e.g. a card shared into another space).
+  const scopeClause = isVaultMember ? `(user_id = ? OR scope = 'everyone')` : `(user_id = ? AND scope = 'me')`;
   const { results } = await db
     .prepare(
       `SELECT id, scope, remind_at, title
        FROM entry_reminders
-       WHERE card_id = ? AND vault_id = ? AND sent_at IS NULL AND (user_id = ? OR scope = 'everyone')
+       WHERE card_id = ? AND vault_id = ? AND sent_at IS NULL AND ${scopeClause}
        ORDER BY remind_at, id`,
     )
     .bind(cardId, vaultId, userId)
@@ -198,7 +277,7 @@ export function isConstraintError(err: unknown): boolean {
 }
 
 export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] = [], reminders: CardReminderRow[] = []): string {
-  const lines = [`# ${displayTitle(card)}`, ''];
+  const lines = [`# ${safeDisplayTitle(scope, card)}`, ''];
   const vault = scope.vaults.get(card.vaultId);
   const extras = (scope.sharedInto.get(card.id) ?? []).map((id) => scope.vaults.get(id)?.name).filter((n): n is string => !!n && n !== vault?.name);
   const vaultLabel = vault ? `${vault.name} (${vault.write ? 'you can edit' : 'read only'})` : `Shared via ${extras.join(', ') || 'another space'} (read only)`;
@@ -231,9 +310,14 @@ export function renderCard(scope: Scope, card: Card, comments: CardCommentRow[] 
     if (feedParts.length) lines.push(`Feed: ${feedParts.join(' · ')}`);
   }
   if (card.replyTo) {
-    const excerpt = card.replyTo.quote || card.replyTo.preview || '';
-    const who = card.replyTo.authorName ? `${card.replyTo.authorName}: ` : '';
-    lines.push(`Replying to: ${who}${excerpt || card.replyTo.id} (id: ${card.replyTo.id})`);
+    const replyTarget = scope.index.lockedCards.has(card.replyTo.id) ? undefined : scope.index.byId.get(card.replyTo.id);
+    if (!replyTarget || replyTarget.deleted) {
+      lines.push(scope.index.lockedCards.has(card.replyTo.id) ? 'Replying to: Locked' : 'Replying to: unavailable message');
+    } else {
+      const excerpt = card.replyTo.quote || card.replyTo.preview || safeDisplayTitle(scope, replyTarget);
+      const who = card.replyTo.authorName ? `${card.replyTo.authorName}: ` : '';
+      lines.push(`Replying to: ${who}${excerpt || card.replyTo.id} (id: ${card.replyTo.id})`);
+    }
   }
   const parentStackId = stacksOf(scope.index).get(card.id);
   if (parentStackId) lines.push(`In stack: ${titleOf(scope)(parentStackId)} (id: ${parentStackId})`);
@@ -430,6 +514,12 @@ export function enumArg<T extends string>(args: Json, key: string, allowed: read
   return v as T;
 }
 
+export function requiredEnumArg<T extends string>(args: Json, key: string, allowed: readonly T[]): T {
+  const v = str(args, key, { max: 100 })!;
+  if (!(allowed as readonly string[]).includes(v)) throw new ToolError(`"${key}" must be ${allowed.join(', ')}.`);
+  return v as T;
+}
+
 export const colorSchema = { type: 'string', enum: [...CARD_COLORS], description: `Bubble tint: ${CARD_COLORS.join(', ')}` };
 export const nullableColorSchema = { type: ['string', 'null'], description: `Bubble tint (${CARD_COLORS.join(', ')}), or null for none` };
 export const dateSchema = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'A date like 2026-11-10' };
@@ -442,12 +532,16 @@ export const repeatSchema = {
 // Scope lookups & writing
 
 /**
- * SQL: a card's home vault `v` lets AI apps read the cards shared out of it. Never an encrypted vault; an open one, one
- * its owner opted in, or one in a timed AI session, which counts only for its owner's own AI apps. Binds the asking
- * user's ID, then now (ms).
+ * SQL: a card's home vault `v` (with owner `o` joined from `users`) lets AI apps read the cards shared out of it.
+ * Never an encrypted vault; unlocked vaults respect `COALESCE(v.ai_access_override, o.ai_default_access)`, locked
+ * vaults require explicit `ai_access_override`, or an active timed AI session for the owner's own AI apps.
+ * Binds the asking user's ID, then now (ms).
  */
-export const AI_READABLE_HOME = `(v.encryption IS NULL AND (v.lock = 'none' OR v.ai_access_override IN ('read', 'write')
-  OR (v.owner_id = ? AND v.ai_temp_access IN ('read', 'write') AND v.ai_access_until > ?)))`;
+export const AI_READABLE_HOME = `(v.encryption IS NULL AND (
+  (v.lock = 'none' AND COALESCE(v.ai_access_override, o.ai_default_access) IN ('read', 'write'))
+  OR (v.lock != 'none' AND v.ai_access_override IN ('read', 'write'))
+  OR (v.owner_id = ? AND v.ai_temp_access IN ('read', 'write') AND v.ai_access_until > ?)
+))`;
 
 /** Vault IDs this account belongs to that are closed to AI (never stale IDs of deleted vaults). */
 export function closedVaultIds(scope: Scope): string[] {
@@ -491,7 +585,8 @@ export function findVault(scope: Scope, ref: string): ScopeVault {
 }
 
 export function writableVault(scope: Scope, name?: string): ScopeVault {
-  if (name) {
+  if (name !== undefined) {
+    if (!name.trim()) throw new ToolError('Space name or ID cannot be empty. Use list_vaults.');
     const vault = findVault(scope, name);
     if (!vault.write) throw new ToolError(`The space "${vault.name}" is read only for AI.`);
     return vault;
@@ -503,8 +598,8 @@ export function writableVault(scope: Scope, name?: string): ScopeVault {
 }
 
 export function requireWrite(scope: Scope, card: Card) {
-  if (!scope.vaults.get(card.vaultId)?.write) throw new ToolError(`"${displayTitle(card)}" is in a space that is read only for AI.`);
-  if (card.viewOnly) throw new ToolError(`"${displayTitle(card)}" is set to view only. The user can turn that off in the app.`);
+  if (!scope.vaults.get(card.vaultId)?.write) throw new ToolError(`"${safeDisplayTitle(scope, card)}" is in a space that is read only for AI.`);
+  if (card.viewOnly) throw new ToolError(`"${safeDisplayTitle(scope, card)}" is set to view only. The user can turn that off in the app.`);
 }
 
 export const resolver = (scope: Scope) => (title: string) => {
@@ -515,15 +610,35 @@ export const resolver = (scope: Scope) => (title: string) => {
 
 /** Saves cards through the same path as the user's devices, so they sync and get history marked with the app's name. */
 export async function save(w: Writer, cards: Card[]): Promise<void> {
+  if (!cards.length) return;
+  if (cards.length > PUSH_LIMIT) {
+    throw new ToolError(`This operation updates ${cards.length} records, exceeding the atomic limit of ${PUSH_LIMIT} per call.`);
+  }
   const at = w.now();
+  // Guard against silently clobbering concurrent human edits (`conflict_client_won`) by checking current seq before push.
+  const existingIds = cards.map((c) => c.id).filter((id) => w.scope.records.has(id));
+  if (existingIds.length) {
+    const { results: currentRows } = await w.db
+      .prepare(`SELECT id, seq FROM cards WHERE id IN (SELECT value FROM json_each(?))`)
+      .bind(JSON.stringify(existingIds))
+      .all<{ id: string; seq: number }>();
+    const seqById = new Map(currentRows.map((r) => [r.id, r.seq]));
+    for (const id of existingIds) {
+      if (seqById.get(id) !== w.scope.records.get(id)!.seq) {
+        throw new ToolError('The card changed while saving. Read it again and retry.');
+      }
+    }
+  }
   const records: CardRecord[] = cards.map((card) => {
     const { id, vaultId, updatedAt: _u, deleted, seq: _s, ...payload } = card;
     return { id, vault_id: vaultId, updated_at: at, deleted, seq: w.scope.records.get(id)?.seq ?? 0, payload: JSON.stringify(payload) };
   });
-  for (let i = 0; i < records.length; i += PUSH_LIMIT) {
-    const results = await pushRecords(w.db, w.caller.user.id, records.slice(i, i + PUSH_LIMIT), at, w.caller.app);
-    const failed = results.find((r) => r.status !== 'ok' && r.status !== 'conflict_client_won');
-    if (failed) throw new ToolError(failed.status === 'too_large' ? 'That card would be too large.' : 'The card changed while saving. Read it again and retry.');
+  const results = await pushRecords(w.db, w.caller.user.id, records, at, w.caller.app);
+  const failed = results.find((r) => r.status !== 'ok');
+  if (failed) {
+    if (failed.status === 'too_large') throw new ToolError('That card would be too large.');
+    if (failed.status === 'forbidden') throw new ToolError('You do not have write access to that space.');
+    throw new ToolError('The card changed while saving. Read it again and retry.');
   }
 }
 
@@ -597,10 +712,11 @@ const normSpaces = (text: string) => text.replace(/\s+/g, ' ').trim();
 
 /**
  * Restores attachment metadata (`width`, `height`, `mime`, `size`, `duration`, `poster`, `voice`, `transcript`,
- * `peaks`, `segments`, etc.) from a card's existing documents when `edit_card` replaces its body from Markdown, and
- * drops the synthetic transcript blockquote that `toMarkdown` emits right after a voice message.
+ * `peaks`, `segments`, etc.) from a card's existing documents when `edit_card` replaces its body from Markdown, drops
+ * the synthetic transcript blockquote that `toMarkdown` emits right after a voice message, AND strips any forged
+ * `photo`/`file` attachment nodes whose ID is not already present in `existingDocs`.
  */
-export function preserveAttachments(nextDoc: JSONNode, existingDocs: JSONNode[]): JSONNode {
+export function preserveAttachments(nextDoc: JSONNode, existingDocs: JSONNode[] = []): JSONNode {
   const photos = new Map<string, Record<string, unknown>>();
   const files = new Map<string, Record<string, unknown>>();
   for (const doc of existingDocs) {
@@ -611,29 +727,35 @@ export function preserveAttachments(nextDoc: JSONNode, existingDocs: JSONNode[])
       if (n.type === 'file' && !files.has(id)) files.set(id, { ...n.attrs });
     });
   }
-  if (!photos.size && !files.size) return nextDoc;
 
-  const restore = (node: JSONNode): JSONNode => {
-    if (node.type === 'photo' && typeof node.attrs?.id === 'string') {
-      const old = photos.get(node.attrs.id);
-      if (old) {
-        const alt = node.attrs.alt;
-        const keepAlt = typeof alt === 'string' && !(old.alt == null && alt === 'Photo');
-        return { ...node, attrs: { ...old, ...(keepAlt ? { alt } : {}) } };
+  const restore = (node: JSONNode): JSONNode | null => {
+    if (node.type === 'photo') {
+      const id = typeof node.attrs?.id === 'string' ? node.attrs.id : null;
+      const old = id ? photos.get(id) : undefined;
+      if (!old) {
+        const label = typeof node.attrs?.alt === 'string' ? node.attrs.alt.trim() : '';
+        return label ? { type: 'paragraph', content: [{ type: 'text', text: label }] } : null;
       }
+      const alt = node.attrs?.alt;
+      const keepAlt = typeof alt === 'string' && !(old.alt == null && alt === 'Photo');
+      return { ...node, attrs: { ...old, ...(keepAlt ? { alt } : {}) } };
     }
-    if (node.type === 'file' && typeof node.attrs?.id === 'string') {
-      const old = files.get(node.attrs.id);
-      if (old) {
-        const name = node.attrs.name;
-        const keepName = typeof name === 'string' && name.length > 0 && !(old.name == null && name === 'File');
-        return { ...node, attrs: { ...old, ...(keepName ? { name } : {}) } };
+    if (node.type === 'file') {
+      const id = typeof node.attrs?.id === 'string' ? node.attrs.id : null;
+      const old = id ? files.get(id) : undefined;
+      if (!old) {
+        const label = typeof node.attrs?.name === 'string' ? node.attrs.name.trim() : '';
+        return label ? { type: 'paragraph', content: [{ type: 'text', text: label }] } : null;
       }
+      const name = node.attrs?.name;
+      const keepName = typeof name === 'string' && name.length > 0 && !(old.name == null && name === 'File');
+      return { ...node, attrs: { ...old, ...(keepName ? { name } : {}) } };
     }
     if (!node.content) return node;
     const out: JSONNode[] = [];
     for (let i = 0; i < node.content.length; i++) {
       const child = restore(node.content[i]);
+      if (!child) continue;
       out.push(child);
       const transcript = child.type === 'file' && typeof child.attrs?.transcript === 'string' ? normSpaces(child.attrs.transcript) : '';
       const following = node.content[i + 1];
@@ -641,17 +763,18 @@ export function preserveAttachments(nextDoc: JSONNode, existingDocs: JSONNode[])
         i++;
       }
     }
+    if (node.type === 'doc' && !out.length) return EMPTY_DOC;
     return { ...node, content: out };
   };
-  return restore(nextDoc);
+  return restore(nextDoc) ?? EMPTY_DOC;
 }
 
 export function stackableIds(scope: Scope, ids: string[], stackId?: string): string[] {
   for (const id of ids) {
     if (id === stackId) throw new ToolError('A stack cannot contain itself.');
     const card = visibleCard(scope, id);
-    if (card.deleted) throw new ToolError(`"${displayTitle(card)}" is in the Trash.`);
-    if (card.type === 'tag' || isStack(card)) throw new ToolError(`"${displayTitle(card)}" cannot be placed inside a stack.`);
+    if (card.deleted) throw new ToolError(`"${safeDisplayTitle(scope, card)}" is in the Trash.`);
+    if (card.type === 'tag' || isStack(card)) throw new ToolError(`"${safeDisplayTitle(scope, card)}" cannot be placed inside a stack.`);
   }
   return ids;
 }
@@ -700,7 +823,7 @@ export async function settingsVault(w: Writer, id: string, opts: { write?: boole
     if (!(await aiMayChangeSettings(w))) throw new ToolError(SETTINGS_REFUSED);
     if (!open.write) throw new ToolError(`"${open.name}" is open to AI to read only.`);
   }
-  const vault = await getVault(w.db, w.caller.user.id, id);
+  const vault = await getVault(w.db, w.caller.user.id, id, w.now());
   if (!vault) throw new ToolError(`No space with id "${id}" is open to AI.`);
   return vault;
 }

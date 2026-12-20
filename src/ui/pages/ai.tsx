@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { askedScope } from '../../domain/aiScope';
 import { formatMoment } from '../../domain/dates';
 import { count as plural } from '../../domain/plural';
+import { aiSessionState } from '../../domain/privacyTiers';
 import type { AiAccess, Vault } from '../../domain/types';
 import { Link, useLocation } from 'react-router';
 import { useAccount } from '../../auth/AuthContext';
@@ -21,10 +22,35 @@ import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 
 export const mcpUrl = () => `${location.origin}/api/mcp`;
 
+const BLOCKED_REDIRECT_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'blob:', 'file:']);
+
+function isSafeRedirectTarget(urlStr: string): boolean {
+  try {
+    const parsed = new URL(urlStr);
+    return !BLOCKED_REDIRECT_SCHEMES.has(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+/** Formats the redirect destination so custom schemes (e.g. `myapp://claude.ai/cb`) cannot spoof an HTTPS host. */
+function formatRedirectDisplay(redirectUri: string, fallbackHost: string): { label: string; nonHttps: boolean } {
+  try {
+    const parsed = new URL(redirectUri);
+    if (parsed.protocol === 'https:') return { label: parsed.host || fallbackHost, nonHttps: false };
+    return { label: parsed.host ? `${parsed.protocol}//${parsed.host}` : redirectUri, nonHttps: true };
+  } catch {
+    return { label: fallbackHost || redirectUri, nonHttps: true };
+  }
+}
+
 const vaultSummary = (vaults: Vault[], locked: ReadonlySet<string>) => {
-  const shown = vaults
-    .slice(0, 5)
-    .map((v) => `${resolveLockedDisplay(v, locked.has(v.id)).name} (${AI_ACCESS_LABEL[v.ai_access].toLowerCase()}${v.role && v.role !== 'owner' ? ', shared' : ''})`);
+  const shown = vaults.slice(0, 5).map((v) => {
+    const session = aiSessionState(v);
+    const effective = session && v.ai_access === 'off' ? session.access : v.ai_access;
+    const tag = session && v.ai_access === 'off' ? `${AI_ACCESS_LABEL[effective].toLowerCase()}, temporary` : AI_ACCESS_LABEL[effective].toLowerCase();
+    return `${resolveLockedDisplay(v, locked.has(v.id)).name} (${tag}${v.role && v.role !== 'owner' ? ', shared' : ''})`;
+  });
   return vaults.length > 5 ? `${shown.join(', ')} and ${vaults.length - 5} more` : shown.join(', ');
 };
 
@@ -33,35 +59,64 @@ const vaultSummary = (vaults: Vault[], locked: ReadonlySet<string>) => {
  * under Settings → Privacy and security → AI apps (default for open vaults, plus per-vault overrides).
  */
 export function ConnectPage() {
-  const query = new URLSearchParams(useLocation().search);
+  const search = useLocation().search;
+  const query = new URLSearchParams(search);
   const { vaults, locked } = useCards();
   const { account, signOut } = useAccount();
   const [client, setClient] = useState<{ name: string; redirect_host: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const isFramed = useMemo(() => {
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  }, []);
 
   const params: Record<string, string> = {};
   for (const key of ['client_id', 'redirect_uri', 'state', 'code_challenge', 'code_challenge_method', 'resource', 'scope']) {
     const value = query.get(key);
     if (value !== null) params[key] = value;
   }
-  const valid = query.get('response_type') === 'code' && !!params.client_id && !!params.redirect_uri;
+  const clientId = params.client_id ?? '';
+  const redirectUri = params.redirect_uri ?? '';
+  const valid = query.get('response_type') === 'code' && !!clientId && !!redirectUri;
 
   useEffect(() => {
-    if (!valid) return;
-    fetchOAuthClient(params.client_id, params.redirect_uri).then(setClient, (err: unknown) =>
-      setProblem(err instanceof SyncOffline ? 'Connect to the internet to continue.' : "This connection request isn't valid. Start again from the AI app."),
+    if (!valid || isFramed) return;
+    let live = true;
+    setClient(null);
+    setProblem(null);
+    fetchOAuthClient(clientId, redirectUri).then(
+      (res) => {
+        if (live) setClient(res);
+      },
+      (err: unknown) => {
+        if (live) {
+          setProblem(err instanceof SyncOffline ? 'Connect to the internet to continue.' : "This connection request isn't valid. Start again from the AI app.");
+        }
+      },
     );
-    // The query string is fixed for the life of this page.
-  }, [valid]);
+    return () => {
+      live = false;
+    };
+  }, [valid, isFramed, clientId, redirectUri]);
 
   const answer = async (approve: boolean) => {
+    if (busyRef.current || isFramed) return;
+    busyRef.current = true;
     setBusy(true);
     try {
       const nextUrl = await answerOAuth(params, approve);
+      if (!isSafeRedirectTarget(nextUrl)) {
+        throw new Error('Unsafe redirect URL');
+      }
       if (approve) trackEvent('ai_app_connected');
       location.href = nextUrl;
     } catch (err) {
+      busyRef.current = false;
       setBusy(false);
       setProblem(err instanceof SyncAuthExpired ? 'Your session ended. Sign in again, then start again from the AI app.' : "That didn't go through. Try again.");
     }
@@ -69,13 +124,28 @@ export function ConnectPage() {
 
   const reports = askedScope(params) === 'reports';
   const reachable = vaults.filter(
-    (v) => !v.encryption && !v.withheld && v.ai_access !== 'off' && ((v.role ?? 'owner') === 'owner' || v.lock === 'none') && !(v.hidden && locked.has(v.id)),
+    (v) =>
+      !v.encryption &&
+      !v.withheld &&
+      (v.ai_access !== 'off' || !!aiSessionState(v)) &&
+      ((v.role ?? 'owner') === 'owner' || v.lock === 'none') &&
+      !(v.hidden && locked.has(v.id)),
   );
+  const redirectInfo = client ? formatRedirectDisplay(redirectUri, client.redirect_host) : null;
+  const accountLabel = account.email ? `${account.name} (${account.email})` : account.name;
 
   return (
     <main className="connect">
       <div className="connect__card">
-        {!valid || problem ? (
+        {isFramed ? (
+          <>
+            <h1>Can't connect inside a frame</h1>
+            <p>For your security, approving an AI app must happen in a top-level browser tab.</p>
+            <Link className="btn" to="/today">
+              Back to notes
+            </Link>
+          </>
+        ) : !valid || problem ? (
           <>
             <h1>Can't connect</h1>
             <p>{problem ?? "This link is missing details. Start again from the AI app."}</p>
@@ -94,8 +164,13 @@ export function ConnectPage() {
           <>
             <h1>Connect {client.name}?</h1>
             <p className="prose-note">
-              {client.name} ({client.redirect_host}) wants to {reports ? `read the reports people send about this app, as ${account.name}` : `use the notes of ${account.name}`}.
+              {client.name} ({redirectInfo?.label ?? client.redirect_host}) wants to {reports ? `read the reports people send about this app, as ${accountLabel}` : `use the notes of ${accountLabel}`}.
             </p>
+            {redirectInfo?.nonHttps && (
+              <p className="connect__warn">
+                This app uses a local or custom app address ({redirectInfo.label}) instead of an HTTPS website. Only allow if you started this connection from {client.name}.
+              </p>
+            )}
 
             <h2>What it can reach</h2>
             {reports ? (
@@ -172,9 +247,14 @@ export function AiAppsSection() {
   const [savingDefault, setSavingDefault] = useState(false);
   // Whether AI apps may change settings: off unless turned on, read from the server (null until it says).
   const [settingsAllowed, setSettingsAllowed] = useState<boolean | null>(null);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const savingSettingsRef = useRef(false);
+  const [disconnectingIds, setDisconnectingIds] = useState<Set<string>>(() => new Set());
+  const disconnectingRef = useRef<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
   const [filtering, setFiltering] = useState(false);
   const [offline, setOffline] = useState(false);
+  const [loadRound, setLoadRound] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -186,6 +266,7 @@ export function AiAppsSection() {
     fetchAiApps().then(
       (res) => {
         if (!live) return;
+        setOffline(false);
         setApps(res.apps);
         setDefaultAccess(res.default_access);
         setSettingsAllowed(res.settings);
@@ -205,15 +286,26 @@ export function AiAppsSection() {
     return () => {
       live = false;
     };
-  }, [repo]);
+  }, [repo, loadRound]);
+
+  useEffect(() => {
+    if (!offline) return;
+    const onOnline = () => setLoadRound((n) => n + 1);
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [offline]);
 
   const changeDefault = async (next: AiAccess) => {
     setSavingDefault(true);
     try {
       await repo.setAiDefaultLocal(accountId, next);
       setDefaultAccess(next);
-      void engine.sync();
-      toast('Default AI access updated');
+      await engine.sync().catch(() => undefined);
+      toast(
+        engine.getStatus().state === 'offline'
+          ? "Saved on this device — AI apps won't see this change until you're back online."
+          : 'Default AI access updated',
+      );
     } catch {
       toast("That change couldn't be saved.");
     } finally {
@@ -222,6 +314,9 @@ export function AiAppsSection() {
   };
 
   const allowSettings = async (on: boolean) => {
+    if (savingSettingsRef.current) return;
+    savingSettingsRef.current = true;
+    setSavingSettings(true);
     setSettingsAllowed(on);
     try {
       await updateAiSettingsAllowed(on);
@@ -229,16 +324,25 @@ export function AiAppsSection() {
     } catch {
       setSettingsAllowed(!on);
       toast('Connect to the internet to change this.');
+    } finally {
+      savingSettingsRef.current = false;
+      setSavingSettings(false);
     }
   };
 
   const disconnect = async (app: ConnectedApp) => {
+    if (disconnectingRef.current.has(app.id)) return;
+    disconnectingRef.current.add(app.id);
+    setDisconnectingIds(new Set(disconnectingRef.current));
     try {
       await disconnectAiApp(app.id);
       setApps((list) => list?.filter((a) => a.id !== app.id) ?? null);
       toast(`Disconnected ${app.name}`);
     } catch {
       toast("Couldn't disconnect. Check your connection and try again.");
+    } finally {
+      disconnectingRef.current.delete(app.id);
+      setDisconnectingIds(new Set(disconnectingRef.current));
     }
   };
 
@@ -304,7 +408,7 @@ export function AiAppsSection() {
           <SettingToggle
             label="Let AI apps change settings"
             checked={!!settingsAllowed}
-            disabled={settingsAllowed === null}
+            disabled={settingsAllowed === null || savingSettings}
             onChange={(on) => void allowSettings(on)}
           />
         </div>
@@ -376,7 +480,12 @@ export function AiAppsSection() {
       )}
 
       {offline ? (
-        <Empty>Connect to the internet to see connected apps.</Empty>
+        <div className="vault-gap">
+          <Empty>Connect to the internet to see connected apps.</Empty>
+          <button type="button" className="btn btn--quiet" onClick={() => setLoadRound((n) => n + 1)}>
+            Try again
+          </button>
+        </div>
       ) : apps === null ? null : apps.length ? (
         <div className="list vault-gap">
           {apps.map((app) => {
@@ -399,7 +508,12 @@ export function AiAppsSection() {
                         {expanded ? 'Hide activity' : 'Activity'}
                       </button>
                     )}
-                    <button type="button" className="btn" onClick={() => void disconnect(app)}>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={disconnectingIds.has(app.id)}
+                      onClick={() => void disconnect(app)}
+                    >
                       Disconnect
                     </button>
                   </span>

@@ -73,14 +73,18 @@ export interface McpServer<T extends { name: string; title: string; description:
 
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
+const isValidRpcId = (id: unknown): id is string | number | null =>
+  id === null || typeof id === 'string' || (typeof id === 'number' && Number.isFinite(id));
+
 /** The answer to one message, or null for a notification, which has none. */
 export async function answerMcp<T extends { name: string; title: string; description: string; inputSchema: Json }>(server: McpServer<T>, message: unknown): Promise<Json | null> {
   if (Array.isArray(message)) return rpcError(null, -32600, 'Batches are not supported');
   const msg = message && typeof message === 'object' ? (message as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown }) : undefined;
   if (!msg || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
-    return msg && 'result' in msg ? null : rpcError(msg?.id, -32600, 'Invalid request');
+    return msg && 'result' in msg ? null : rpcError(isValidRpcId(msg?.id) ? msg?.id : null, -32600, 'Invalid request');
   }
   if (msg.id === undefined) return null; // A notification, such as notifications/initialized.
+  if (!isValidRpcId(msg.id)) return rpcError(null, -32600, 'Invalid request id');
   if (msg.params !== undefined && (typeof msg.params !== 'object' || msg.params === null || Array.isArray(msg.params))) {
     return rpcError(msg.id, -32602, 'Invalid params');
   }
@@ -109,15 +113,17 @@ export async function answerMcp<T extends { name: string; title: string; descrip
         tools: server.tools.map((t) => ({ name: t.name, title: t.title, description: t.description, inputSchema: t.inputSchema, annotations: server.hints(t) })),
       });
     case 'tools/call': {
+      if (typeof params.name !== 'string') return rpcError(msg.id, -32602, '"name" must be a string');
       const tool = server.tools.find((t) => t.name === params.name);
-      if (!tool) return rpcError(msg.id, -32602, `Unknown tool: ${String(params.name)}`);
-      const args = (params.arguments ?? {}) as Json;
-      if (typeof args !== 'object' || Array.isArray(args)) return rpcError(msg.id, -32602, 'Arguments must be an object');
+      if (!tool) return rpcError(msg.id, -32602, `Unknown tool: ${params.name.slice(0, 100)}`);
+      const rawArgs = params.arguments === undefined ? {} : params.arguments;
+      if (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs)) return rpcError(msg.id, -32602, 'Arguments must be an object');
       try {
-        return reply({ content: await server.call(tool, args) });
+        return reply({ content: await server.call(tool, rawArgs as Json) });
       } catch (err) {
         if (err instanceof ToolError) return reply({ content: [{ type: 'text', text: err.message }], isError: true });
-        throw err;
+        console.error(`MCP tool "${tool.name}" failed:`, err);
+        return rpcError(msg.id, -32603, 'Internal error');
       }
     }
     case 'prompts/list': {
@@ -128,8 +134,8 @@ export async function answerMcp<T extends { name: string; title: string; descrip
       if (!server.prompts || !server.getPrompt) return rpcError(msg.id, -32601, `Method not found: ${msg.method}`);
       if (typeof params.name !== 'string') return rpcError(msg.id, -32602, '"name" must be a string');
       const prompt = server.prompts.find((p) => p.name === params.name);
-      if (!prompt) return rpcError(msg.id, -32602, `Unknown prompt: ${params.name}`);
-      const rawArgs = params.arguments ?? {};
+      if (!prompt) return rpcError(msg.id, -32602, `Unknown prompt: ${params.name.slice(0, 100)}`);
+      const rawArgs = params.arguments === undefined ? {} : params.arguments;
       if (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs)) {
         return rpcError(msg.id, -32602, 'Arguments must be an object');
       }
@@ -149,12 +155,18 @@ export async function answerMcp<T extends { name: string; title: string; descrip
         return reply({ ...(res.description ? { description: res.description } : {}), messages: res.messages });
       } catch (err) {
         if (err instanceof ToolError) return rpcError(msg.id, -32602, err.message);
-        throw err;
+        console.error(`MCP prompt "${prompt.name}" failed:`, err);
+        return rpcError(msg.id, -32603, 'Internal error');
       }
     }
     case 'resources/list': {
       if (!server.listResources) return rpcError(msg.id, -32601, `Method not found: ${msg.method}`);
-      return reply({ resources: await server.listResources() });
+      try {
+        return reply({ resources: await server.listResources() });
+      } catch (err) {
+        console.error('MCP resources/list failed:', err);
+        return rpcError(msg.id, -32603, 'Internal error');
+      }
     }
     case 'resources/templates/list': {
       if (!server.resourceTemplates) return rpcError(msg.id, -32601, `Method not found: ${msg.method}`);
@@ -170,7 +182,8 @@ export async function answerMcp<T extends { name: string; title: string; descrip
       } catch (err) {
         if (err instanceof ResourceNotFoundError) return rpcError(msg.id, -32002, err.message);
         if (err instanceof ToolError) return rpcError(msg.id, -32602, err.message);
-        throw err;
+        console.error('MCP resources/read failed:', err);
+        return rpcError(msg.id, -32603, 'Internal error');
       }
     }
     default:

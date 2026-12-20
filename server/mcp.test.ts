@@ -1868,4 +1868,252 @@ describe('MCP server', () => {
       .first<{ tz_offset_minutes: number; last_morning_briefing_day: string }>();
     expect(storedTaste).toEqual({ tz_offset_minutes: -480, last_morning_briefing_day: '2026-12-17' });
   });
+
+  it('hardens ephemeral cards, cross-user AI_READABLE_HOME, link/reply redaction, attachment forgery, concurrency, and RPC validation', async () => {
+    let now = Date.parse('2026-12-20T06:00:00Z');
+    const files: Record<string, { body: Uint8Array; status?: number; headers?: Record<string, string> }> = {
+      'drv-trashed': { body: new TextEncoder().encode('TOP SECRET TRASHED FILE') },
+      'drv-off': { body: new TextEncoder().encode('TOP SECRET AI-OFF FILE') },
+    };
+    const googleFetch: GoogleFetch = async (url) => {
+      for (const [fid, data] of Object.entries(files)) {
+        if (url.includes(fid)) return new Response(data.body as BodyInit, { status: data.status ?? 200, headers: data.headers });
+      }
+      return new Response('not found', { status: 404 });
+    };
+    let onWebFetch: (() => Promise<void>) | null = null;
+    const webFetch = async () => {
+      if (onWebFetch) await onWebFetch();
+      return new Response('<html><head><title>Clipped</title></head><body><p>Hello world</p></body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    };
+    const { call, db, signIn, push, advance } = setup({ startAt: now, googleFetch, webFetch, clientSecret: 'sec' });
+    const ann = await signIn('ann');
+    const ben = await signIn('ben');
+
+    // Create a PIN-locked secret space, a hidden closed space, and an unlocked ai_access: 'off' space owned by Ann.
+    const secret = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Locked', pin }) }, ann.cookie)).json()) as { id: string };
+    const hidden = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Hidden', pin, hidden: true }) }, ann.cookie)).json()) as { id: string };
+    expect(hidden.id).toBeTruthy();
+    const annOff = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'NoAI', ai_access: 'off' }) }, ann.cookie)).json()) as { id: string };
+
+    // Create a shared space where Ben is a member so Ann can share cards from annOff into it.
+    const shared = (await (await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Team' }) }, ann.cookie)).json()) as { id: string };
+    expect(
+      (await call(`/api/vaults/${shared.id}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie)).status,
+    ).toBe(200);
+
+    const secretCardId = 'secret-card-1';
+    const untitledLinkId = 'untitled-link-1';
+    const replyToSecretId = 'reply-secret-1';
+    const viewOnceId = 'vo-card-1';
+    const expiringId = 'exp-card-1';
+    const trashedAttCardId = 'trashed-att-card-1';
+    const offSharedCardId = 'off-shared-card-1';
+    const concCardId = 'conc-card-1';
+
+    await push(ann.cookie, [
+      rec(secret.id, secretCardId, { payload: payload({ type: 'note', title: 'TopSecretLaunchCode', content: doc(para('Nuclear codes')) }) }),
+      rec(ann.vault, untitledLinkId, {
+        payload: payload({
+          type: 'note',
+          title: '',
+          // Leading empty paragraph tests that safeDisplayTitle scans non-empty lines instead of falling back to raw displayTitle.
+          content: doc({ type: 'paragraph' }, { type: 'paragraph', content: [{ type: 'cardLink', attrs: { id: secretCardId, label: 'TopSecretLaunchCode' } }] }),
+        }),
+      }),
+      rec(ann.vault, replyToSecretId, {
+        payload: payload({
+          type: 'note',
+          title: 'Follow up',
+          content: doc(para('Thoughts')),
+          replyTo: { id: secretCardId, authorName: 'Ann', preview: 'TopSecretLaunchCode', quote: 'Nuclear codes' },
+        }),
+      }),
+      rec(ann.vault, viewOnceId, {
+        payload: payload({ type: 'note', title: 'OneTimePassword99', content: doc(para('Secret OTP')), viewOnce: true }),
+      }),
+      rec(ann.vault, expiringId, {
+        payload: payload({ type: 'note', title: 'BurnAfter5s', content: doc(para('Vanishing secret')), expiresAt: now + 5000 }),
+      }),
+      rec(ann.vault, trashedAttCardId, {
+        deleted: true,
+        payload: payload({ type: 'note', title: 'Deleted file card', content: doc({ type: 'file', attrs: { id: 'att-trashed-forge', name: 'secret.txt', mime: 'text/plain', size: 20 } }) }),
+      }),
+      rec(annOff.id, offSharedCardId, {
+        payload: payload({ type: 'note', title: 'AnnAiOffPrivate', content: doc(para('Must not reach Ben AI'), { type: 'file', attrs: { id: 'att-off-shared', name: 'off.txt', mime: 'text/plain', size: 20 } }) }),
+      }),
+      rec(ann.vault, concCardId, {
+        payload: payload({ type: 'note', title: 'Concurrent Note', content: doc(para('v1')) }),
+      }),
+    ]);
+
+    // Seed Drive account, attachment records, card shares, and reminders.
+    db.raw
+      .prepare(`INSERT INTO drive_accounts (user_id, email, refresh_token, access_token, access_expires_at, folder_id, connected_at) VALUES (?, ?, ?, ?, ?, NULL, ?)`)
+      .run(ann.user.id, ann.user.email, 'ref-1', 'tok-1', now + 3_600_000, now);
+    db.raw
+      .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, name, sealed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+      .run('att-trashed-forge', ann.user.id, ann.vault, 'drv-trashed', 'text/plain', 23, 'secret.txt', now);
+    db.raw
+      .prepare(`INSERT INTO attachments (id, owner_id, vault_id, drive_file_id, mime, size, name, sealed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+      .run('att-off-shared', ann.user.id, annOff.id, 'drv-off', 'text/plain', 22, 'off.txt', now);
+    db.raw
+      .prepare(`INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at) VALUES (?, 'vault', ?, 'view', ?, ?)`)
+      .run(offSharedCardId, shared.id, ann.user.id, now);
+    // Also share a card from an AI-open space owned by Ann into `shared` with an `everyone` reminder in Ann's space.
+    const everyoneRemCard = 'everyone-rem-card-1';
+    await push(ann.cookie, [rec(ann.vault, everyoneRemCard, { payload: payload({ type: 'note', title: 'Shared note with private reminder' }) })]);
+    db.raw
+      .prepare(`INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at) VALUES (?, 'vault', ?, 'view', ?, ?)`)
+      .run(everyoneRemCard, shared.id, ann.user.id, now);
+    db.raw
+      .prepare(`INSERT INTO entry_reminders (id, card_id, vault_id, user_id, scope, remind_at, title, sent_at, created_at, updated_at) VALUES (?, ?, ?, ?, 'everyone', ?, ?, NULL, ?, ?)`)
+      .run('rem-everyone-secret', everyoneRemCard, ann.vault, ann.user.id, now + 3_600_000, 'Internal Vault-A Secret Reminder', now, now);
+
+    // Seed photo_vision for a trashed/view-once photo with no live parent card.
+    db.raw
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run('photo-orphan-secret', ann.vault, 'Orphan trashed receipt', 'receipt', 'SECRET_OCR_999', now);
+
+    // Connect AI for Ann and Ben.
+    const annAi = await connectAi(call, ann.cookie, 'Claude');
+    const benAi = await connectAi(call, ben.cookie, 'Claude');
+    const callMcp = async (token: string, body: unknown) => {
+      const res = await call('/api/mcp', {
+        method: 'POST',
+        body: JSON.stringify(body),
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      });
+      return { status: res.status, json: (await res.json()) as { result?: { content?: { text?: string }[]; isError?: boolean; contents?: { text: string }[] }; error?: { code: number; message: string } } };
+    };
+    const annTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const { json } = await callMcp(annAi.access_token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      return { text: json.result?.content?.[0]?.text ?? '', error: !!json.result?.isError, rpcError: json.error };
+    };
+    const benTool = async (name: string, args: Record<string, unknown> = {}) => {
+      const { json } = await callMcp(benAi.access_token, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+      return { text: json.result?.content?.[0]?.text ?? '', error: !!json.result?.isError, rpcError: json.error };
+    };
+
+    // 1. View-once card is invisible to get_card, set_reminder, and CANNOT be wiped via trash_card(restore: true).
+    expect((await annTool('get_card', { id: viewOnceId })).error).toBe(true);
+    const voRem = await annTool('set_reminder', { card_id: viewOnceId, remind_at: now + 3_600_000 });
+    expect(voRem.error).toBe(true);
+    expect(voRem.text).not.toContain('OneTimePassword99');
+    expect((await annTool('trash_card', { id: viewOnceId, restore: true })).error).toBe(true);
+    // Verify the live view-once card in D1 was NOT overwritten!
+    const voRow = db.raw.prepare(`SELECT deleted, payload FROM cards WHERE id = ?`).get(viewOnceId) as { deleted: number; payload: string };
+    expect(voRow.deleted).toBe(0);
+    expect(voRow.payload).toContain('OneTimePassword99');
+
+    // 2. Expiring card is visible before expiry, then evicted from warm scope cache once clock passes expiresAt.
+    expect((await annTool('search_cards', { query: 'BurnAfter5s' })).text).toContain('BurnAfter5s');
+    now += 10_000;
+    advance(10_000);
+    expect((await annTool('search_cards', { query: 'BurnAfter5s' })).text).toContain('Nothing matches');
+    expect((await annTool('get_card', { id: expiringId })).error).toBe(true);
+    expect((await annTool('set_reminder', { card_id: expiringId, remind_at: now + 3_600_000 })).error).toBe(true);
+
+    // 3. Secret linked-card title in untitled card & replyTo preview are redacted.
+    const linkSearch = await annTool('search_cards', {});
+    expect(linkSearch.text).not.toContain('TopSecretLaunchCode');
+    const linkCard = await annTool('get_card', { id: untitledLinkId });
+    expect(linkCard.text).not.toContain('TopSecretLaunchCode');
+    const replyCard = await annTool('get_card', { id: replyToSecretId });
+    expect(replyCard.text).toContain('Replying to: Locked');
+    expect(replyCard.text).not.toContain('TopSecretLaunchCode');
+    expect(replyCard.text).not.toContain('Nuclear codes');
+
+    // 4. Hidden closed space is NOT counted in list_vaults (only non-hidden `secret` and `annOff` = 2 closed spaces).
+    const vaultsList = await annTool('list_vaults');
+    expect(vaultsList.text).not.toContain('Hidden');
+    expect(vaultsList.text).toContain('2 other spaces are closed to AI.');
+
+    // 5. Orphaned/trashed photo_vision row is not leaked by search_photos.
+    expect((await annTool('search_photos', { query: 'receipt' })).text).not.toContain('SECRET_OCR_999');
+
+    // 6. Cross-user AI_READABLE_HOME: Ben's AI cannot see Ann's ai_access='off' card or its attachment even when shared into Team.
+    expect((await benTool('search_cards', { query: 'AnnAiOffPrivate' })).text).toContain('Nothing matches');
+    expect((await benTool('get_card', { id: offSharedCardId })).error).toBe(true);
+    expect((await benTool('read_attachment', { id: 'att-off-shared' })).error).toBe(true);
+
+    // 7. Cross-space scope='everyone' reminder from Ann's vault is NOT leaked to Ben on a shared card.
+    const benSharedCard = await benTool('get_card', { id: everyoneRemCard });
+    expect(benSharedCard.error).toBe(false);
+    expect(benSharedCard.text).not.toContain('Internal Vault-A Secret Reminder');
+
+    // 8. Forged attachment:<id> in create_note is stripped and cannot unlock a trashed attachment.
+    const forged = await annTool('create_note', { title: 'Forge attempt', markdown: '[steal](attachment:att-trashed-forge)' });
+    expect(forged.error).toBe(false);
+    expect((await annTool('read_attachment', { id: 'att-trashed-forge' })).error).toBe(true);
+
+    // 9. Concurrent human edit is NOT silently clobbered by MCP edit_card (warm cache vs newer seq in D1).
+    expect((await annTool('get_card', { id: concCardId })).text).toContain('v1');
+    const concBefore = db.raw.prepare(`SELECT seq FROM cards WHERE id = ?`).get(concCardId) as { seq: number };
+    await push(ann.cookie, [
+      rec(ann.vault, concCardId, { seq: concBefore.seq, updated_at: now + 50, payload: payload({ type: 'note', title: 'Human Newer Edit', content: doc(para('human v2')) }) }),
+    ]);
+    // Keep cache warm by simulating a stale live_mark race so edit_card runs with the cached older seq.
+    now += 100;
+    advance(100);
+    db.raw.prepare(`UPDATE users SET live_mark = live_mark - 1 WHERE id = ?`).run(ann.user.id);
+    const conflictEdit = await annTool('edit_card', { id: concCardId, markdown: 'AI clobber attempt' });
+    expect(conflictEdit.error).toBe(true);
+    expect(conflictEdit.text).toContain('changed while saving');
+    const concAfter = db.raw.prepare(`SELECT payload FROM cards WHERE id = ?`).get(concCardId) as { payload: string };
+    expect(concAfter.payload).toContain('human v2');
+
+    // 10. clip_url TOCTOU: revoking AI write access mid-fetch blocks the write.
+    onWebFetch = async () => {
+      await call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'read' }) }, ann.cookie);
+    };
+    const toctouClip = await annTool('clip_url', { vault: ann.vault, url: 'https://example.com/article' });
+    onWebFetch = null;
+    expect(toctouClip.error).toBe(true);
+    expect(toctouClip.text).toContain('no longer writable');
+    await call(`/api/vaults/${ann.vault}`, { method: 'PATCH', body: JSON.stringify({ ai_access: 'write' }) }, ann.cookie);
+
+    // 11. Input validation & JSON-RPC hardening: empty vault string, required enums, start > due, arguments: null, corrupt payload row.
+    expect((await annTool('edit_card', { id: concCardId, vault: '' })).error).toBe(true);
+    expect((await annTool('add_todo', { title: 'Bad dates', start: '2026-12-25', due: '2026-12-20' })).error).toBe(true);
+    await call('/api/ai/settings', { method: 'PATCH', body: JSON.stringify({ settings: true }) }, ann.cookie);
+    expect((await annTool('set_notification_default', {})).error).toBe(true);
+    expect((await annTool('manage_folder', {})).error).toBe(true);
+
+    const nullArgsRes = await callMcp(annAi.access_token, { jsonrpc: '2.0', id: 99, method: 'tools/call', params: { name: 'list_vaults', arguments: null } });
+    expect(nullArgsRes.status).toBe(200);
+    expect(nullArgsRes.json.error?.code).toBe(-32602);
+
+    // Corrupt non-JSON row in an open vault must not crash MCP with HTTP 500.
+    db.raw
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999999, '{broken')`)
+      .run('corrupt-row-1', ann.vault, now);
+    clearMcpScopeCache();
+    const afterCorrupt = await annTool('search_cards', {});
+    expect(afterCorrupt.error).toBe(false);
+    expect(afterCorrupt.rpcError).toBeUndefined();
+
+    // 12. Former anonymous member stays 'Former member' in MCP comments & history after leaving a shared space.
+    const cat = await signIn('cat');
+    expect(
+      (await call(`/api/vaults/${shared.id}/members`, { method: 'POST', body: JSON.stringify({ email: cat.user.email, role: 'editor' }) }, ann.cookie)).status,
+    ).toBe(200);
+    db.raw
+      .prepare(`UPDATE vault_members SET alias = 'Shadow Fox', alias_id = 'anon:fox-1' WHERE vault_id = ? AND user_id = ?`)
+      .run(shared.id, cat.user.id);
+    const sharedCardId = 'shared-anon-card-1';
+    await push(cat.cookie, [rec(shared.id, sharedCardId, { payload: payload({ type: 'note', title: 'Anon note' }) })]);
+    await call(`/api/cards/${sharedCardId}/comments`, { method: 'POST', body: JSON.stringify({ body: 'Anon comment' }) }, cat.cookie);
+    expect((await call(`/api/vaults/${shared.id}/members/${cat.user.id}`, { method: 'DELETE' }, cat.cookie)).status).toBe(200);
+    clearMcpScopeCache();
+    const afterLeaveCard = await annTool('get_card', { id: sharedCardId });
+    expect(afterLeaveCard.text).toContain('Former member');
+    expect(afterLeaveCard.text).not.toContain(cat.user.name);
+    const afterLeaveHistory = await annTool('get_card_history', { id: sharedCardId });
+    expect(afterLeaveHistory.text).toContain('Former member');
+    expect(afterLeaveHistory.text).not.toContain(cat.user.name);
+  });
 });

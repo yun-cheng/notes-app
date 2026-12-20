@@ -14,8 +14,12 @@ export function useVaultSaver() {
   return async (vaultId: string, changes: VaultChanges, done?: string): Promise<boolean> => {
     try {
       await repo.updateVaultLocal(vaultId, changes);
-      void engine.sync();
-      if (done) toast(done);
+      await engine.sync().catch(() => undefined);
+      if (changes.ai_access !== undefined && engine.getStatus().state === 'offline') {
+        toast("Saved on this device — AI apps won't see this change until you're back online.");
+      } else if (done) {
+        toast(done);
+      }
       return true;
     } catch {
       toast("That change couldn't be saved.");

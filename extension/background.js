@@ -766,6 +766,112 @@ async function syncDcardPostsBatchBackground(opts = {}) {
   return activeBatchSyncPromise;
 }
 
+const inFlightTopicFetches = new Map();
+
+async function fetchDcardTopicBackground(opts = {}) {
+  const topic = String(opts.topic || '').replace(/^[#＃]+/, '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+  const limit = Math.max(5, Math.min(30, Number(opts.limit) || 20));
+  if (!topic || topic === '.' || topic === '..' || topic.includes('/') || topic.includes('\\')) {
+    return { ok: false, error: 'Invalid topic name.' };
+  }
+  const dedupeKey = topic.toLowerCase();
+  const existing = inFlightTopicFetches.get(dedupeKey);
+  if (existing) return existing;
+
+  const dedupePreviews = (rawList) => {
+    const out = [];
+    const seenIds = new Set();
+    for (const it of rawList) {
+      const parsed = parseDcardPostTarget({ url: it?.url, postId: String(it?.externalId || '').replace(/^dcard:/, '') });
+      const postId = parsed?.postId || String(it?.externalId || '').replace(/^dcard:/, '');
+      if (!/^\d{6,15}$/.test(postId) || seenIds.has(postId)) continue;
+      seenIds.add(postId);
+      const forum = it.dcardForum || parsed?.forum || '';
+      const canonicalUrl =
+        parsed?.canonicalUrl ||
+        (forum ? `https://www.dcard.tw/f/${forum}/p/${postId}` : `https://www.dcard.tw/p/${postId}`);
+      out.push({
+        externalId: `dcard:${postId}`,
+        postId,
+        title: it.title || `Dcard #${postId}`,
+        ...(it.text ? { text: it.text.slice(0, 320) } : {}),
+        url: canonicalUrl,
+        ...(it.author ? { author: it.author } : {}),
+        ...(typeof it.publishedAt === 'number' ? { publishedAt: it.publishedAt } : {}),
+        ...(Array.isArray(it.images) && it.images.length ? { images: it.images.slice(0, 2) } : {}),
+        ...(forum ? { dcardForum: forum } : {}),
+        ...(it.dcardForumName ? { dcardForumName: it.dcardForumName } : {}),
+        ...(typeof it.dcardLikeCount === 'number' ? { dcardLikeCount: it.dcardLikeCount } : {}),
+        ...(typeof it.dcardCommentCount === 'number' ? { dcardCommentCount: it.dcardCommentCount } : {}),
+        ...(typeof it.dcardCollectionCount === 'number' ? { dcardCollectionCount: it.dcardCollectionCount } : {}),
+        ...(typeof it.dcardImpressions === 'number' ? { dcardImpressions: it.dcardImpressions } : {}),
+        ...(it.dcardImpressionLabel ? { dcardImpressionLabel: it.dcardImpressionLabel } : {}),
+        ...(it.dcardAuthorGender ? { dcardAuthorGender: it.dcardAuthorGender } : {}),
+        ...(it.dcardAuthorAvatar ? { dcardAuthorAvatar: it.dcardAuthorAvatar } : {}),
+        ...(Array.isArray(it.dcardTopics) && it.dcardTopics.length ? { dcardTopics: it.dcardTopics } : {}),
+      });
+    }
+    return out;
+  };
+
+  const task = (async () => {
+    // 1. Fast path: reuse an open Dcard tab via same-origin API.
+    const openTab = await findReusableDcardTab();
+    if (openTab && typeof openTab.id === 'number') {
+      const res = await sendTabMessageWithRetry(
+        openTab.id,
+        { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: false },
+        2,
+      );
+      if (res?.needsVerification) {
+        return { ok: false, needsVerification: true, error: res.error };
+      }
+      if (res?.ok && Array.isArray(res.items)) {
+        return { ok: true, topic, source: res.source || 'api', items: dedupePreviews(res.items) };
+      }
+    }
+
+    // 2. Fallback: open a quiet background tab to `https://www.dcard.tw/topics/<topic>`, read DOM/__NEXT_DATA__, and close it.
+    let tempTabId = null;
+    try {
+      const targetUrl = `https://www.dcard.tw/topics/${encodeURIComponent(topic)}`;
+      const created = await chrome.tabs.create({ url: targetUrl, active: false });
+      if (typeof created?.id !== 'number') {
+        return { ok: false, error: 'Could not open background tab for Dcard topic.' };
+      }
+      tempTabId = created.id;
+      const loaded = await waitForTabComplete(tempTabId, { timeoutMs: 18_000 });
+      if (!loaded) {
+        return { ok: false, error: 'Background Dcard topic tab closed before finishing.' };
+      }
+      await sleep(600);
+      const res = await sendTabMessageWithRetry(
+        tempTabId,
+        { type: 'NOTES_DCARD_FETCH_TOPIC', topic, limit, allowDomFallback: true },
+        3,
+      );
+      if (res?.needsVerification) {
+        return { ok: false, needsVerification: true, error: res.error };
+      }
+      if (!res?.ok || !Array.isArray(res.items)) {
+        return { ok: false, error: res?.error || 'Could not load Dcard topic posts.' };
+      }
+      return { ok: true, topic, source: res.source || 'dom', items: dedupePreviews(res.items) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Topic fetch failed.' };
+    } finally {
+      if (typeof tempTabId === 'number') {
+        chrome.tabs.remove(tempTabId).catch(() => undefined);
+      }
+    }
+  })().finally(() => {
+    inFlightTopicFetches.delete(dedupeKey);
+  });
+
+  inFlightTopicFetches.set(dedupeKey, task);
+  return task;
+}
+
 async function syncDcardAlarm(minutes) {
   try {
     await chrome.alarms.clear(DCARD_ALARM_NAME);
@@ -943,6 +1049,10 @@ async function handleWebBridgeMessage(msg, sender) {
 
   if (action === 'SYNC_DCARD_POSTS_BATCH') {
     return syncDcardPostsBatchBackground(payload);
+  }
+
+  if (action === 'FETCH_DCARD_TOPIC') {
+    return fetchDcardTopicBackground(payload);
   }
 
   return { ok: false, error: 'Unsupported bridge action.' };

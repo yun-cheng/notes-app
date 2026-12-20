@@ -20,7 +20,7 @@ import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
-import { formatDcardCountLabel, formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
@@ -34,8 +34,10 @@ import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { AddToStack, FeedSourceHead } from './bubbles';
+import { DcardQuotedPostCard } from './DcardQuotedPostCard';
+import { DcardTopicDialog } from './DcardTopicDialog';
 import { FeedAvatar } from './FeedAvatar';
-import { FeedReaderBody } from './FeedReaderBody';
+import { collectInlineDcardQuotedPostIds, FeedReaderBody } from './FeedReaderBody';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
 import { DcardComments, isDcardArticleCard } from './DcardComments';
 import { useTakeOut } from './useStacking';
@@ -247,11 +249,10 @@ function EntryDetail({
   feedComments: boolean;
   onClose: () => void;
 }) {
-  const { repo, index, vaults, keyring, accountId, locked } = useCards();
+  const { repo, vaults, keyring, accountId, locked } = useCards();
   const { engine } = useServices();
   const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
   const scheduleExisting = useScheduleExistingEntry();
-  const location = useLocation();
   const navigate = useNavigate();
   const may = usePermissions();
   const tick = useTickTodo();
@@ -309,6 +310,8 @@ function EntryDetail({
   const [dcardExtReady, setDcardExtReady] = useState(false);
   const [dcardSyncing, setDcardSyncing] = useState(false);
   const [dcardSyncNotice, setDcardSyncNotice] = useState<string | null>(null);
+  const [dcardSyncNeedsVerify, setDcardSyncNeedsVerify] = useState(false);
+  const [activeDcardTopic, setActiveDcardTopic] = useState<string | null>(null);
   const dcardMountedRef = useRef(true);
   const dcardCardIdRef = useRef(card.id);
   const dcardSyncSeqRef = useRef(0);
@@ -340,6 +343,7 @@ function EntryDetail({
     const seq = ++dcardSyncSeqRef.current;
     setDcardSyncing(true);
     setDcardSyncNotice(null);
+    setDcardSyncNeedsVerify(false);
     markDcardPostAutoSynced(cooldownKey);
     try {
       const res = await syncDcardPostViaExtension({
@@ -350,7 +354,8 @@ function EntryDetail({
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!res.ok) {
         if (res.needsVerification) {
-          setDcardSyncNotice('Dcard asked for browser verification — open www.dcard.tw in a tab once, then click Refresh.');
+          setDcardSyncNeedsVerify(true);
+          setDcardSyncNotice('Dcard asked for browser verification before syncing this post.');
         } else if (manual) {
           setDcardSyncNotice(res.error || 'Could not sync this Dcard post.');
         }
@@ -377,6 +382,8 @@ function EntryDetail({
     dcardSyncingRef.current = false;
     setDcardSyncing(false);
     setDcardSyncNotice(null);
+    setDcardSyncNeedsVerify(false);
+    setActiveDcardTopic(null);
     setDcardExtReady(false);
     if (!canSyncDcardPost) return;
     let cancelled = false;
@@ -550,6 +557,7 @@ function EntryDetail({
                     name={feedAvatarName}
                     seed={feedAvatarSeed}
                     gender={card.feed.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
+                    avatarUrl={card.feed.platform === 'dcard' ? card.feed.dcardAuthorAvatar : undefined}
                     className="feed-post__avatar"
                   />
                   <div className="feed-post-page__author-meta">
@@ -578,108 +586,30 @@ function EntryDetail({
                   preserveLineBreaks={preserveLineBreaks}
                 />
               </div>
-              {!onLaterPage && isDcardArticleCard(card) && Array.isArray(card.feed?.dcardQuotedPosts) && card.feed.dcardQuotedPosts.length > 0 && (
-                <div className="dcard-quoted-list" aria-label="Referenced posts">
-                  {card.feed.dcardQuotedPosts.map((q) => {
-                    const safeUrl = parseDcardPostUrl(q.url)?.canonicalUrl ?? null;
-                    let syncedMatch: NoteCard | TodoCard | null = null;
-                    for (const candidate of index.byId.values()) {
-                      if (
-                        candidate.type !== 'tag' &&
-                        !candidate.deleted &&
-                        candidate.vaultId === card.vaultId &&
-                        candidate.feed?.externalId === `dcard:${q.postId}`
-                      ) {
-                        syncedMatch = candidate;
-                        break;
-                      }
-                    }
-                    const qLikes = formatDcardLikeLabel(q.likeCount);
-                    const qComments = formatDcardCountLabel(q.commentCount);
-                    const inner = (
-                      <>
-                        <div className="dcard-quoted-post__head">
-                          {(q.author || q.gender) && (
-                            <FeedAvatar
-                              name={q.author || q.forumName || 'Dcard'}
-                              seed={q.author || q.forum || 'dcard'}
-                              gender={q.gender}
-                              className="dcard-quoted-post__avatar"
-                            />
-                          )}
-                          <span className="dcard-quoted-post__meta">
-                            {q.author ? <strong>{q.author}</strong> : null}
-                            {q.forumName ? (
-                              <span className="dcard-quoted-post__forum">
-                                {q.author ? ' › ' : ''}
-                                {q.forumName}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="dcard-quoted-post__badge">
-                            {syncedMatch ? 'In Space' : 'Dcard ↗'}
-                          </span>
-                        </div>
-                        <div className="dcard-quoted-post__title">{q.title}</div>
-                        {q.excerpt && <p className="dcard-quoted-post__excerpt">{q.excerpt}</p>}
-                        {(qLikes || qComments) && (
-                          <div className="dcard-quoted-post__stats">
-                            {qLikes && (
-                              <span className="dcard-quoted-post__stat">
-                                <Icon name="heart" size={11} />
-                                <span>{qLikes}</span>
-                              </span>
-                            )}
-                            {qComments && (
-                              <span className="dcard-quoted-post__stat">
-                                <Icon name="comment" size={11} />
-                                <span>{qComments}</span>
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    );
-                    if (syncedMatch) {
-                      const target = syncedMatch;
-                      return (
-                        <button
-                          key={q.postId}
-                          type="button"
-                          className="dcard-quoted-post"
-                          onClick={() => void navigate(cardPath(target), { state: sheetState(location, target) })}
-                        >
-                          {inner}
-                        </button>
-                      );
-                    }
-                    if (!safeUrl) return null;
-                    return (
-                      <a
-                        key={q.postId}
-                        className="dcard-quoted-post"
-                        href={safeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        {inner}
-                      </a>
-                    );
-                  })}
-                </div>
-              )}
+              {!onLaterPage && isDcardArticleCard(card) && Array.isArray(card.feed?.dcardQuotedPosts) && (() => {
+                const inlineIds = collectInlineDcardQuotedPostIds(card.content, card.feed.dcardQuotedPosts);
+                const remainingQuoted = card.feed.dcardQuotedPosts.filter((q) => !inlineIds.has(q.postId));
+                if (!remainingQuoted.length) return null;
+                return (
+                  <div className="dcard-quoted-list" aria-label="Referenced posts">
+                    {remainingQuoted.map((q) => (
+                      <DcardQuotedPostCard key={q.postId} quoted={q} vaultId={card.vaultId} />
+                    ))}
+                  </div>
+                );
+              })()}
               {!onLaterPage && isDcardArticleCard(card) && Array.isArray(card.feed?.dcardTopics) && card.feed.dcardTopics.length > 0 && (
                 <div className="dcard-topics" aria-label="Post tags">
                   {card.feed.dcardTopics.map((topic) => (
-                    <a
+                    <button
                       key={topic}
+                      type="button"
                       className="dcard-topic-chip"
-                      href={`https://www.dcard.tw/topics/${encodeURIComponent(topic)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      title={`Browse #${topic} posts in Notes`}
+                      onClick={() => setActiveDcardTopic(topic)}
                     >
                       #{topic}
-                    </a>
+                    </button>
                   ))}
                 </div>
               )}
@@ -688,7 +618,8 @@ function EntryDetail({
                 const commentTotal = effectiveFeedCommentCount(card.feed);
                 const commentLabel = formatDcardCountLabel(commentTotal);
                 const savedLabel = formatDcardCountLabel(card.feed?.dcardCollectionCount);
-                if (!likeLabel && !commentLabel && !savedLabel && !dcardSyncing) return null;
+                const imp = formatDcardImpressionsDisplay(card.feed?.dcardImpressions, card.feed?.dcardImpressionLabel);
+                if (!likeLabel && !commentLabel && !savedLabel && !imp && !dcardSyncing) return null;
                 return (
                   <div className="note-sheet__feed-stats" aria-label="Post engagement">
                     {likeLabel && (
@@ -711,6 +642,16 @@ function EntryDetail({
                       <span className="bubble__feed-stat" title={`${card.feed?.dcardCollectionCount ?? 0} saved`}>
                         <Icon name="bookmark" size={12} />
                         <span>{savedLabel}</span>
+                      </span>
+                    )}
+                    {imp && (
+                      <span
+                        className={`bubble__feed-stat${imp.isViral ? ' dcard-impressions--viral' : ''}`}
+                        aria-label={`Impressions ${imp.full}`}
+                        title={imp.full}
+                      >
+                        <Icon name="eye" size={12} />
+                        <span>{imp.full}</span>
                       </span>
                     )}
                     {dcardSyncing && (
@@ -770,6 +711,7 @@ function EntryDetail({
                     scrollIntoView={feedComments}
                     syncing={dcardSyncing}
                     syncNotice={dcardSyncNotice}
+                    needsVerification={dcardSyncNeedsVerify}
                     canRefresh={canSyncDcardPost && dcardExtReady}
                     onRefresh={() => void runDcardPostSync(card, true)}
                   />
@@ -778,6 +720,14 @@ function EntryDetail({
             )}
           </article>
         </div>
+        {activeDcardTopic && (
+          <DcardTopicDialog
+            topic={activeDcardTopic}
+            vaultId={card.vaultId}
+            currentCardId={card.id}
+            onClose={() => setActiveDcardTopic(null)}
+          />
+        )}
         {dialogs}
       </>
     );

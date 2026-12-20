@@ -10,13 +10,16 @@ import {
   dcardForumUrl,
   dcardLikeTone,
   formatDcardCountLabel,
+  formatDcardImpressionsDisplay,
   formatDcardLikeLabel,
   isDirectDcardHost,
   MAX_DCARD_COMMENTS,
   normalizeDcardBoardList,
   normalizeDcardForumAlias,
+  parseDcardImpressions,
   parseDcardPostUrl,
   parseDcardRssHubForum,
+  sanitizeDcardAvatarUrl,
   sanitizeDcardComments,
 } from './dcardParser';
 import { computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel, scoreVelocityBoost } from './feedAdaptive';
@@ -872,5 +875,68 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         subComments: [{ subFloor: 1, author: '國立清華大學', content: '感謝整理\n超清楚', likeCount: 3, gender: 'M' }],
       },
     ]);
+
+    // Impressions (`20萬+次曝光`, `100萬+次曝光` 紫爆) & custom persona avatars
+    expect(parseDcardImpressions('20萬+次曝光')).toBe(200_000);
+    expect(parseDcardImpressions('120萬+次曝光')).toBe(1_200_000);
+    expect(formatDcardImpressionsDisplay(200_000, '20萬+次曝光')).toEqual({
+      compact: '20萬+',
+      full: '20萬+次曝光',
+      isViral: false,
+    });
+    expect(formatDcardImpressionsDisplay(1_200_000, '120萬+次曝光')).toEqual({
+      compact: '120萬+',
+      full: '120萬+次曝光',
+      isViral: true,
+    });
+    // Numeric count outgrowing an older label must not render stale "20萬+" styled as purple viral!
+    expect(formatDcardImpressionsDisplay(1_200_000, '20萬+次曝光')).toEqual({
+      compact: '120萬',
+      full: '120萬次曝光',
+      isViral: true,
+    });
+    expect(sanitizeDcardAvatarUrl('https://megapx-assets.dcard.tw/images/avatar-1.jpg')).toBe(
+      'https://megapx-assets.dcard.tw/images/avatar-1.jpg',
+    );
+    expect(sanitizeDcardAvatarUrl('http://insecure.example/a.jpg')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('javascript:alert(1)')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://localhost:8443/avatar.jpg')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://127.0.0.1/avatar.jpg')).toBeUndefined();
+    expect(sanitizeDcardAvatarUrl('https://megapx-assets.dcard.tw/images/default.svg')).toBeUndefined();
+
+    const viralPost = ext.extractDcardApiPost(
+      {
+        id: 262617117,
+        title: '高曝光測試貼文',
+        content: '正文內容',
+        forumAlias: 'relationship',
+        forumName: '感情',
+        gender: 'F',
+        withNickname: true,
+        school: '感情小日記',
+        department: 'love_diary',
+        avatar: 'https://megapx-assets.dcard.tw/images/custom-persona-avatar.jpg',
+        impressionCount: 200_000,
+        impressionLabel: '20萬+次曝光',
+      },
+      [
+        {
+          floor: 1,
+          content: '卡稱頭貼測試',
+          withNickname: true,
+          school: '工程師小明',
+          department: 'ming_dev',
+          avatar: 'https://megapx-assets.dcard.tw/images/comment-avatar.jpg',
+        },
+      ],
+    );
+    expect(viralPost).toMatchObject({
+      dcardAuthorAvatar: 'https://megapx-assets.dcard.tw/images/custom-persona-avatar.jpg',
+      dcardImpressions: 200_000,
+      dcardImpressionLabel: '20萬+次曝光',
+    });
+    expect((viralPost?.dcardComments as Array<{ avatar?: string }>)[0]?.avatar).toBe(
+      'https://megapx-assets.dcard.tw/images/comment-avatar.jpg',
+    );
   });
 });

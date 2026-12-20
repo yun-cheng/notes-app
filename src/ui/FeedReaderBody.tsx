@@ -12,14 +12,52 @@ import { safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
-import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
+import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
+import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
 import { useFeedImageSrc } from './useFeedImageSrc';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
+
+/**
+ * Returns the set of `dcardQuotedPosts` post IDs whose URL appears inline inside `content`
+ * so `EntrySheet` only renders non-inline structured `quotePost` items at the end of the post.
+ */
+export function collectInlineDcardQuotedPostIds(
+  content: JSONNode | undefined | null,
+  quotedPosts: readonly DcardQuotedPost[] | undefined | null,
+): Set<string> {
+  const out = new Set<string>();
+  if (!content || !Array.isArray(quotedPosts) || !quotedPosts.length) return out;
+  const knownIds = new Set(quotedPosts.map((q) => q.postId).filter(Boolean));
+  if (!knownIds.size) return out;
+
+  const checkUrl = (raw: string) => {
+    const parsed = parseDcardPostUrl(raw);
+    if (parsed && knownIds.has(parsed.postId)) out.add(parsed.postId);
+  };
+  const walk = (node: JSONNode | undefined) => {
+    if (!node || node.type === 'codeBlock') return;
+    if (node.type === 'text' && typeof node.text === 'string') {
+      const linkMark = (node.marks ?? []).find((m) => m.type === 'link' && typeof m.attrs?.href === 'string');
+      if (linkMark) {
+        checkUrl(String(linkMark.attrs?.href ?? ''));
+      } else {
+        for (const part of splitLinks(node.text)) {
+          if (part.href) checkUrl(part.href);
+        }
+      }
+    }
+    if (node.content?.length) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  walk(content);
+  return out;
+}
 
 function FeedInlineImage({
   src,
@@ -71,15 +109,18 @@ interface ExtractedInline {
   nodes: ReactNode[];
   images: { src: string; rawHref: string }[];
   videos: YouTubeEmbedInfo[];
+  quotedPosts: DcardQuotedPost[];
   hasVisibleText: boolean;
 }
 
 interface RenderContext {
+  vaultId: string;
   feedImageSet: ReadonlySet<string>;
   seenImages: Set<string>;
   seenImageKeys: Set<string>;
   seenVideoIds: Set<string>;
-  quotedPostIds: ReadonlySet<string>;
+  quotedPostById: ReadonlyMap<string, DcardQuotedPost>;
+  seenQuotedIds: Set<string>;
   title: string;
   onOpenImage: (src: string) => void;
 }
@@ -92,9 +133,10 @@ function renderInlineChildren(
   const nodes: ReactNode[] = [];
   const images: { src: string; rawHref: string }[] = [];
   const videos: YouTubeEmbedInfo[] = [];
+  const quotedPosts: DcardQuotedPost[] = [];
   let hasVisibleText = false;
 
-  if (!children?.length) return { nodes, images, videos, hasVisibleText };
+  if (!children?.length) return { nodes, images, videos, quotedPosts, hasVisibleText };
 
   const pushImage = (src: string, rawHref: string) => {
     const key = feedImageDedupeKey(src);
@@ -112,11 +154,17 @@ function renderInlineChildren(
     videos.push(yt);
   };
 
-  const isSuppressedQuotedPostLink = (rawHref: string, labelTrim: string): boolean => {
-    if (!ctx.quotedPostIds.size) return false;
+  const matchQuotedPost = (rawHref: string): DcardQuotedPost | null => {
+    if (!ctx.quotedPostById.size) return null;
     const parsed = parseDcardPostUrl(rawHref);
-    if (!parsed || !ctx.quotedPostIds.has(parsed.postId)) return false;
-    return !labelTrim || labelTrim === rawHref || parseDcardPostUrl(labelTrim)?.postId === parsed.postId;
+    if (!parsed) return null;
+    return ctx.quotedPostById.get(parsed.postId) ?? null;
+  };
+
+  const pushQuotedPost = (q: DcardQuotedPost) => {
+    if (ctx.seenQuotedIds.has(q.postId)) return;
+    ctx.seenQuotedIds.add(q.postId);
+    quotedPosts.push(q);
   };
 
   children.forEach((child, idx) => {
@@ -149,7 +197,13 @@ function renderInlineChildren(
         const labelIsYtUrl = !labelTrim || labelTrim === rawHref || parseYouTubeEmbed(labelTrim)?.videoId === yt.videoId;
         if (labelIsYtUrl) return;
       }
-      if (isSuppressedQuotedPostLink(rawHref, labelTrim)) return;
+      const quoted = !imgSrc && !yt ? matchQuotedPost(rawHref) : null;
+      if (quoted && !ctx.seenQuotedIds.has(quoted.postId)) {
+        pushQuotedPost(quoted);
+        const labelIsQuotedUrl =
+          !labelTrim || labelTrim === rawHref || parseDcardPostUrl(labelTrim)?.postId === quoted.postId;
+        if (labelIsQuotedUrl) return;
+      }
 
       const safe = safeHttpHref(rawHref);
       if (labelTrim) hasVisibleText = true;
@@ -188,7 +242,7 @@ function renderInlineChildren(
       return;
     }
 
-    // Plain text node: split out bare links and embed any bare image or YouTube URLs inline.
+    // Plain text node: split out bare links and embed any bare image, YouTube, or referenced Dcard post URLs inline.
     const parts = splitLinks(text);
     const renderedParts: ReactNode[] = [];
     parts.forEach((part, pIdx) => {
@@ -203,7 +257,9 @@ function renderInlineChildren(
           pushVideo(yt);
           return;
         }
-        if (isSuppressedQuotedPostLink(part.href, part.text.trim())) {
+        const quoted = matchQuotedPost(part.href);
+        if (quoted && !ctx.seenQuotedIds.has(quoted.postId)) {
+          pushQuotedPost(quoted);
           return;
         }
         const safe = safeHttpHref(part.href);
@@ -244,7 +300,7 @@ function renderInlineChildren(
     nodes.push(wrapped);
   });
 
-  return { nodes, images, videos, hasVisibleText };
+  return { nodes, images, videos, quotedPosts, hasVisibleText };
 }
 
 function splitInlineLines(children: readonly JSONNode[] | undefined): JSONNode[][] {
@@ -264,8 +320,8 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
   const key = `b-${idx}`;
   switch (node.type) {
     case 'paragraph': {
-      // Split single-newline PTT/Markdown lines on `hardBreak` so inline images & YouTube embeds appear at their exact
-      // line positions without leaving trailing `<br><br>` gaps around stripped raw URLs.
+      // Split single-newline PTT/Markdown lines on `hardBreak` so inline images, YouTube embeds, and quoted Dcard posts
+      // appear at their exact line positions without leaving trailing `<br><br>` gaps around stripped raw URLs.
       const lines = splitInlineLines(node.content);
       const segments: ReactNode[] = [];
       let pendingLines: ReactNode[] = [];
@@ -287,11 +343,15 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
       };
 
       lines.forEach((line, lIdx) => {
-        const { nodes, images, videos, hasVisibleText } = renderInlineChildren(line, ctx, `${key}-l${lIdx}`);
+        const { nodes, images, videos, quotedPosts, hasVisibleText } = renderInlineChildren(
+          line,
+          ctx,
+          `${key}-l${lIdx}`,
+        );
         if (hasVisibleText) {
           pendingLines.push(<Fragment key={`ln-${lIdx}`}>{nodes}</Fragment>);
         }
-        if (images.length || videos.length) {
+        if (images.length || videos.length || quotedPosts.length) {
           flushPending();
           images.forEach((img, i) => {
             segments.push(
@@ -307,6 +367,11 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
           videos.forEach((yt) => {
             segments.push(<FeedYouTubeEmbed key={`${key}-l${lIdx}-yt-${yt.videoId}`} embed={yt} />);
           });
+          quotedPosts.forEach((q) => {
+            segments.push(
+              <DcardQuotedPostCard key={`${key}-l${lIdx}-q-${q.postId}`} quoted={q} vaultId={ctx.vaultId} inline />,
+            );
+          });
         }
       });
       flushPending();
@@ -315,7 +380,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
     }
     case 'heading': {
       const level = Number(node.attrs?.level ?? 3);
-      const { nodes, images, videos } = renderInlineChildren(node.content, ctx, key);
+      const { nodes, images, videos, quotedPosts } = renderInlineChildren(node.content, ctx, key);
       const headingEl = level <= 2 ? <h3>{nodes}</h3> : <h4>{nodes}</h4>;
       return (
         <Fragment key={key}>
@@ -331,6 +396,9 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
           ))}
           {videos.map((yt) => (
             <FeedYouTubeEmbed key={`${key}-yt-${yt.videoId}`} embed={yt} />
+          ))}
+          {quotedPosts.map((q) => (
+            <DcardQuotedPostCard key={`${key}-q-${q.postId}`} quoted={q} vaultId={ctx.vaultId} inline />
           ))}
         </Fragment>
       );
@@ -393,9 +461,9 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
 }
 
 /**
- * Clean read-only Feed Reader body: renders post prose with images & YouTube videos embedded directly inline where
- * their URLs appear, opening the app's native PhotoViewer across all photos on click, followed by any genuinely
- * distinct remaining external enclosure images (deduplicated by CDN image ID) and Drive-archived attachments.
+ * Clean read-only Feed Reader body: renders post prose with images, YouTube videos, and referenced Dcard posts
+ * embedded directly inline where their URLs appear, followed by any genuinely distinct remaining enclosure images
+ * (deduplicated by CDN image ID) and Drive-archived attachments.
  */
 export function FeedReaderBody({
   card,
@@ -426,15 +494,20 @@ export function FeedReaderBody({
       const k = feedImageDedupeKey(rawArchived);
       if (k) seenKeys.add(k);
     }
-    const quotedPostIds = new Set(
-      (card.feed?.dcardQuotedPosts ?? []).map((q) => q.postId).filter((id): id is string => !!id),
-    );
+    const quotedPostById = new Map<string, DcardQuotedPost>();
+    if (Array.isArray(card.feed?.dcardQuotedPosts)) {
+      for (const q of card.feed.dcardQuotedPosts) {
+        if (q?.postId) quotedPostById.set(q.postId, q);
+      }
+    }
     const ctx: RenderContext = {
+      vaultId: card.vaultId,
       feedImageSet,
       seenImages: seen,
       seenImageKeys: seenKeys,
       seenVideoIds: new Set<string>(),
-      quotedPostIds,
+      quotedPostById,
+      seenQuotedIds: new Set<string>(),
       title: card.title,
       onOpenImage: setViewingUrl,
     };
@@ -451,6 +524,7 @@ export function FeedReaderBody({
     return { renderedBlocks: blocks, embeddedUrls: excluded, embeddedKeys: seenKeys };
   }, [
     content,
+    card.vaultId,
     card.feed?.platform,
     card.feed?.images,
     card.feed?.archivedImages,

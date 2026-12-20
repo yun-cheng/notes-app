@@ -10,6 +10,7 @@
     'SYNC_DCARD_BOARDS',
     'SYNC_DCARD_POST',
     'SYNC_DCARD_POSTS_BATCH',
+    'FETCH_DCARD_TOPIC',
   ]);
 
   window.addEventListener('message', (event) => {

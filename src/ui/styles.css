@@ -10663,12 +10663,14 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   align-items: center;
   padding: 3px 9px;
   border-radius: 999px;
+  font: inherit;
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   background: var(--sunken);
   border: 1px solid var(--line);
   text-decoration: none;
+  cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 .dcard-topic-chip:hover,
@@ -11015,6 +11017,183 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   color: light-dark(#d63b73, #f9a8c6);
   background: light-dark(#fdeaf1, rgba(236, 72, 153, 0.2));
   border-color: light-dark(#f8c2d6, rgba(244, 114, 182, 0.34));
+}
+.feed-avatar--img {
+  padding: 0;
+  overflow: hidden;
+  background: var(--sunken);
+  border-color: var(--line);
+}
+.feed-avatar__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Dcard purple viral (紫爆 >= 100萬次曝光) subtle accent */
+.dcard-impressions--viral {
+  color: light-dark(#7c3aed, #c4b5fd);
+  font-weight: 600;
+}
+
+/* Inline quoted Dcard post spacing inside post prose */
+.dcard-quoted-post--inline {
+  margin: 10px 0;
+}
+
+/* 1-click Cloudflare verification helper bar (no bypass — opens Dcard tab for user) */
+.dcard-verify-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  font-size: 13px;
+  color: var(--text);
+}
+.dcard-verify-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* In-app Dcard #topic browser modal */
+.dcard-topic-dialog {
+  width: min(640px, calc(100vw - 24px));
+  max-height: min(82vh, 760px);
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.dcard-topic-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.dcard-topic-dialog__title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.dcard-topic-dialog__title-wrap h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dcard-topic-dialog__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.dcard-topic-dialog__body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 14px 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dcard-topic-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dcard-topic-section__label {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.dcard-topic-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dcard-topic-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  text-align: left;
+  padding: 11px 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.dcard-topic-card:hover:not(:disabled),
+.dcard-topic-card:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 24%, var(--surface));
+}
+.dcard-topic-card.is-current {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+}
+.dcard-topic-card:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.dcard-topic-card__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 0;
+}
+.dcard-topic-card__author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dcard-topic-card__age {
+  margin-left: auto;
+  font-size: 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.dcard-topic-card__title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--text);
+}
+.dcard-topic-card__excerpt {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.dcard-topic-card__stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 /* Calm related-posts disclosure inside Reader Sheet */

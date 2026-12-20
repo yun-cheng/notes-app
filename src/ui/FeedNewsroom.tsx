@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
-import { formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
 import {
   computeLabelTrends,
@@ -982,8 +982,11 @@ export default function FeedNewsroom({
     const hasExternalComments = isPttArticleCard(card) || (isDcardArticleCard(card) && effectiveCount > 0);
     const dcardLikes = isDcardArticleCard(card) ? formatDcardLikeLabel(card.feed?.dcardLikeCount) : '';
     const dcardSaved = isDcardArticleCard(card) ? formatDcardCountLabel(card.feed?.dcardCollectionCount) : '';
+    const dcardImp = isDcardArticleCard(card)
+      ? formatDcardImpressionsDisplay(card.feed?.dcardImpressions, card.feed?.dcardImpressionLabel)
+      : null;
 
-    if (!hasExternalComments && !dcardLikes && !dcardSaved) return null;
+    if (!hasExternalComments && !dcardLikes && !dcardSaved && !dcardImp) return null;
 
     return (
       <div className="newsroom-card__actions">
@@ -1016,6 +1019,16 @@ export default function FeedNewsroom({
           >
             <Icon name="bookmark" size={12} />
             <span>{dcardSaved}</span>
+          </span>
+        )}
+        {dcardImp && (
+          <span
+            className={`bubble__feed-stat${dcardImp.isViral ? ' dcard-impressions--viral' : ''}`}
+            aria-label={`Impressions ${dcardImp.full}`}
+            title={dcardImp.full}
+          >
+            <Icon name="eye" size={12} />
+            <span>{dcardImp.compact}</span>
           </span>
         )}
       </div>
@@ -1063,6 +1076,7 @@ export default function FeedNewsroom({
                   name={header?.primary || author}
                   seed={avatarSeed}
                   gender={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorGender : undefined}
+                  avatarUrl={card.feed?.platform === 'dcard' ? card.feed.dcardAuthorAvatar : undefined}
                   className="feed-post__avatar"
                 />
                 {hasThreadBelow && <span className="feed-post__thread-line" />}

@@ -98,6 +98,7 @@ export function sanitizeDcardQuotedPosts(raw: unknown): DcardQuotedPost[] {
         ? obj.author.replace(/\s+/g, ' ').trim().slice(0, MAX_COMMENT_AUTHOR_CHARS)
         : undefined;
     const gender = normalizeDcardGender(obj.gender);
+    const avatar = sanitizeDcardAvatarUrl(obj.avatar);
     const likeCount =
       typeof obj.likeCount === 'number' && Number.isFinite(obj.likeCount) && obj.likeCount > 0
         ? Math.min(1_000_000, Math.round(obj.likeCount))
@@ -115,11 +116,100 @@ export function sanitizeDcardQuotedPosts(raw: unknown): DcardQuotedPost[] {
       ...(forumName ? { forumName } : {}),
       ...(author ? { author } : {}),
       ...(gender ? { gender } : {}),
+      ...(avatar ? { avatar } : {}),
       ...(likeCount !== undefined ? { likeCount } : {}),
       ...(commentCount !== undefined ? { commentCount } : {}),
     });
   }
   return out;
+}
+
+const PRIVATE_OR_LOCAL_HOST_RE =
+  /^(?:localhost|.*\.localhost|.*\.local|.*\.internal|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|0\.0\.0\.0|\[?::1\]?|\[?f[cd][0-9a-f]{2}:.*\]?|\[?fe80:.*\]?)$/i;
+
+/** Validates a public custom HTTPS raster avatar image URL for Dcard persona/creator profiles (blocks private/local hosts, non-443 ports, and SVGs). */
+export function sanitizeDcardAvatarUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024 || !trimmed.startsWith('https://')) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' || u.username || u.password) return undefined;
+    if (u.port && u.port !== '443') return undefined;
+    const host = u.hostname.replace(/\.+$/, '').toLowerCase();
+    if (!host || !host.includes('.') || PRIVATE_OR_LOCAL_HOST_RE.test(host)) return undefined;
+    if (/\.svg(?:[?#]|$)/i.test(u.pathname)) return undefined;
+    return u.href;
+  } catch {
+    return undefined;
+  }
+}
+
+const DCARD_IMPRESSION_PARSE_RE = /(\d+(?:[.,]\d+)?)\s*([kKmM萬億])?(\+)?/;
+const DCARD_IMPRESSION_LABEL_RE =
+  /^\d+(?:[.,]\d+)?\s*[kKmM萬億]?\+?\s*(?:次(?:曝光|瀏覽|觀看|閱讀)|views?|impressions?)?$/i;
+
+/** Parses a Dcard post impression count from a number or Chinese/compact label (`"20萬+次曝光"` -> `200000`). */
+export function parseDcardImpressions(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return Math.min(1_000_000_000, Math.round(raw));
+  }
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.replace(/,/g, '').trim();
+  if (!clean) return undefined;
+  const m = clean.match(DCARD_IMPRESSION_PARSE_RE);
+  if (!m) return undefined;
+  const base = Number(m[1]);
+  if (!Number.isFinite(base) || base <= 0) return undefined;
+  const unit = m[2] ?? '';
+  let mult = 1;
+  if (unit === '萬') mult = 10_000;
+  else if (unit === '億') mult = 100_000_000;
+  else if (unit.toLowerCase() === 'k') mult = 1_000;
+  else if (unit.toLowerCase() === 'm') mult = 1_000_000;
+  return Math.min(1_000_000_000, Math.round(base * mult));
+}
+
+/** Sanitizes a Dcard impression label (e.g. `"20萬+次曝光"`, `"100萬+次曝光"`). */
+export function sanitizeDcardImpressionLabel(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const clean = raw.replace(/\s+/g, '').trim().slice(0, 24);
+  if (!clean || !DCARD_IMPRESSION_LABEL_RE.test(clean)) return undefined;
+  return clean;
+}
+
+/**
+ * Formats Dcard's post impression / reach indicator (e.g. `20萬+次曝光`, and `>= 100萬` purple viral `紫爆`)
+ * into a compact card label, full post label, and `isViral` flag.
+ */
+export function formatDcardImpressionsDisplay(
+  count?: number | null,
+  rawLabel?: string | null,
+): { compact: string; full: string; isViral: boolean } | null {
+  const cleanLabel = sanitizeDcardImpressionLabel(rawLabel);
+  const labelCount = parseDcardImpressions(cleanLabel);
+  const numericCount =
+    typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.round(count) : undefined;
+  const effectiveCount =
+    numericCount !== undefined && labelCount !== undefined
+      ? Math.max(numericCount, labelCount)
+      : (numericCount ?? labelCount);
+  if (!effectiveCount && !cleanLabel) return null;
+  const isViral = (effectiveCount ?? 0) >= 1_000_000;
+  // Only reuse `cleanLabel` when numeric `count` has not outgrown it (prevents stale `"20萬+"` styled as purple 紫爆).
+  if (cleanLabel && (numericCount === undefined || (labelCount !== undefined && labelCount >= numericCount))) {
+    const compact =
+      cleanLabel.replace(/次(?:曝光|瀏覽|觀看|閱讀)$/u, '').replace(/(?:views?|impressions?)$/i, '').trim() || cleanLabel;
+    const full = /次(?:曝光|瀏覽|觀看|閱讀)|views?|impressions?/i.test(cleanLabel) ? cleanLabel : `${compact}次曝光`;
+    return { compact, full, isViral };
+  }
+  const formatted = formatDcardCountLabel(effectiveCount);
+  if (!formatted) return null;
+  return {
+    compact: formatted,
+    full: `${formatted}次曝光`,
+    isViral,
+  };
 }
 
 /** Normalizes a Dcard gender indicator (`'M'`, `'F'`, `'D'`). */
@@ -377,6 +467,7 @@ function sanitizeDcardSubComments(raw: unknown, budget: { remaining: number }): 
         : undefined;
     const isHost = obj.isHost === true ? true : undefined;
     const gender = normalizeDcardGender(obj.gender);
+    const avatar = sanitizeDcardAvatarUrl(obj.avatar);
     const authorKey = normalizeDcardAuthorKey(obj.authorKey) ?? (isHost ? 'op' : undefined);
     const createdAt =
       typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) && obj.createdAt > 0
@@ -389,6 +480,7 @@ function sanitizeDcardSubComments(raw: unknown, budget: { remaining: number }): 
       ...(likeCount !== undefined ? { likeCount } : {}),
       ...(isHost ? { isHost } : {}),
       ...(gender ? { gender } : {}),
+      ...(avatar ? { avatar } : {}),
       ...(authorKey ? { authorKey } : {}),
       ...(createdAt !== undefined ? { createdAt } : {}),
     });
@@ -430,6 +522,7 @@ export function sanitizeDcardComments(raw: unknown): DcardComment[] {
     const isPinned = obj.isPinned === true ? true : undefined;
     const isPopular = obj.isPopular === true ? true : undefined;
     const gender = normalizeDcardGender(obj.gender);
+    const avatar = sanitizeDcardAvatarUrl(obj.avatar);
     const authorKey = normalizeDcardAuthorKey(obj.authorKey) ?? (isHost ? 'op' : undefined);
     const createdAt =
       typeof obj.createdAt === 'number' && Number.isFinite(obj.createdAt) && obj.createdAt > 0
@@ -449,6 +542,7 @@ export function sanitizeDcardComments(raw: unknown): DcardComment[] {
         ...(isPinned ? { isPinned } : {}),
         ...(isPopular ? { isPopular } : {}),
         ...(gender ? { gender } : {}),
+        ...(avatar ? { avatar } : {}),
         ...(authorKey ? { authorKey } : {}),
         ...(createdAt !== undefined ? { createdAt } : {}),
         ...(rawSubCount !== undefined ? { subCommentCount: rawSubCount } : {}),

@@ -20,7 +20,10 @@ export interface ParsedFeedItem {
   dcardLikeCount?: number;
   dcardCommentCount?: number;
   dcardCollectionCount?: number;
+  dcardImpressions?: number;
+  dcardImpressionLabel?: string;
   dcardAuthorGender?: DcardGender;
+  dcardAuthorAvatar?: string;
   dcardTopics?: string[];
   dcardQuotedPosts?: DcardQuotedPost[];
   dcardComments?: DcardComment[];

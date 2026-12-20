@@ -1503,6 +1503,9 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
               dcardForum: 'tech_job',
               author: '國立臺灣大學 資訊工程學系',
               dcardAuthorGender: 'M',
+              dcardAuthorAvatar: 'https://megapx-assets.dcard.tw/images/author-avatar.jpg',
+              dcardImpressions: 200_000,
+              dcardImpressionLabel: '20萬+次曝光',
               dcardTopics: ['台積電', '面試'],
               dcardQuotedPosts: [
                 {
@@ -1554,6 +1557,9 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(feed).toMatchObject({
       author: '國立臺灣大學 資訊工程學系',
       dcardAuthorGender: 'M',
+      dcardAuthorAvatar: 'https://megapx-assets.dcard.tw/images/author-avatar.jpg',
+      dcardImpressions: 200_000,
+      dcardImpressionLabel: '20萬+次曝光',
       dcardTopics: ['台積電', '面試'],
       images: ['https://megapx-assets.dcard.tw/images/11111111-aaaa-4bbb-8ccc-222222222222/orig.jpeg'],
       dcardQuotedPosts: [{ postId: '257999000', title: '去年面試紀錄', forum: 'tech_job', forumName: '科技業', likeCount: 40 }],

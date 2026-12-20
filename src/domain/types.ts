@@ -187,6 +187,8 @@ export interface DcardSubComment {
   likeCount?: number;
   isHost?: boolean;
   gender?: DcardGender;
+  /** Custom HTTPS avatar image URL for persona/creator commenters when present. */
+  avatar?: string;
   /** Verified unique commenter identity (`'op'` or `'persona:<handle>'`); omitted for non-unique school/department/anonymous commenters. */
   authorKey?: string;
   createdAt?: number;
@@ -202,6 +204,8 @@ export interface DcardQuotedPost {
   forumName?: string;
   author?: string;
   gender?: DcardGender;
+  /** Custom HTTPS avatar image URL for persona/creator authors when present. */
+  avatar?: string;
   likeCount?: number;
   commentCount?: number;
 }
@@ -218,6 +222,8 @@ export interface DcardComment {
   /** True when Dcard's popular-comments endpoint (`popular=true`) featured this comment. */
   isPopular?: boolean;
   gender?: DcardGender;
+  /** Custom HTTPS avatar image URL for persona/creator commenters when present. */
+  avatar?: string;
   /** Verified unique commenter identity (`'op'` or `'persona:<handle>'`); omitted for non-unique school/department/anonymous commenters. */
   authorKey?: string;
   createdAt?: number;
@@ -260,8 +266,14 @@ export interface CardFeedSource {
   dcardCommentCount?: number;
   /** Taiwan Dcard bookmark / saved (收藏) count at import/sync time. */
   dcardCollectionCount?: number;
+  /** Taiwan Dcard post impression / reach count (e.g. `200000` for `20萬+次曝光`, `>= 1000000` for 紫爆). */
+  dcardImpressions?: number;
+  /** Exact Dcard impression mark label when provided (e.g. `"20萬+次曝光"`, `"100萬+次曝光"`). */
+  dcardImpressionLabel?: string;
   /** Taiwan Dcard post author gender icon indicator (`M` / `F` / `D`). */
   dcardAuthorGender?: DcardGender;
+  /** Custom HTTPS avatar image URL for Dcard persona/creator post authors. */
+  dcardAuthorAvatar?: string;
   /** Native Dcard topic tags attached to the post (e.g. `["台積電", "面試", "請益"]`). */
   dcardTopics?: string[];
   /** Embedded or referenced Dcard posts quoted inside this post. */

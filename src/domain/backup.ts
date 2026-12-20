@@ -278,7 +278,10 @@ function isValidFeed(v: unknown): boolean {
     optional(v.url as unknown, (s) => typeof s === 'string') &&
     optional(v.images as unknown, isStrings) &&
     optional(v.archivedImages as unknown, isStrings) &&
+    optional(v.dcardImpressions as unknown, (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0) &&
+    optional(v.dcardImpressionLabel as unknown, (s) => typeof s === 'string') &&
     optional(v.dcardAuthorGender as unknown, (g) => g === 'M' || g === 'F' || g === 'D') &&
+    optional(v.dcardAuthorAvatar as unknown, (s) => typeof s === 'string') &&
     optional(v.dcardTopics as unknown, isStrings) &&
     optional(v.dcardQuotedPosts as unknown, (list) =>
       Array.isArray(list) &&

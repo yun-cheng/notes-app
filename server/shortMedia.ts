@@ -1,0 +1,874 @@
+import { decodeEntities } from '../src/domain/feedParser';
+import {
+  formatTaipeiMmdd,
+  parseShortMediaLink,
+  type ParsedShortMediaLink,
+  type ShortMediaHost,
+} from '../src/domain/shortMediaLink';
+import { isPublicWebUrl, type WebFetch } from './unfurl';
+
+/**
+ * Click-triggered, SSRF-safe resolver for Taiwan short-link media hosts (`lurl.cc` and `myppt.cc`).
+ *
+ * Security & policy invariants:
+ * - Strictly allowlists HTTPS `lurl.cc` and `myppt.cc` (validated via `parseShortMediaLink` + `isPublicWebUrl`).
+ * - Always uses `redirect: 'manual'` (max 3 hops) with per-hop `isPublicWebUrl` validation, strict 8s timeouts,
+ *   512 KB HTML response cap, and zero HTTPS→HTTP downgrades.
+ * - Never forwards `POST` bodies or cookies to off-origin hosts (including `307`/`308` redirects), and never parses
+ *   off-origin HTML responses even when a redirect URL ends with an image extension.
+ * - Never bypasses Cloudflare / Turnstile / CAPTCHA challenges — aborts immediately with `status: 'external_only'`.
+ * - Uses strictly linear (`O(N)`) tag scanners to eliminate polynomial ReDoS on untrusted HTML.
+ * - Single-request in-memory cookie jar scoped strictly to the same allowlisted HTTPS host family (never persisted).
+ * - Only tries up to 3 bounded date-password hints (or 1 explicit user-typed password) when a public HTML
+ *   password form is present.
+ */
+
+const MAX_HTML_BYTES = 512 * 1024;
+const MAX_REDIRECTS = 3;
+const REQUEST_TIMEOUT_MS = 8_000;
+const MAX_CANDIDATE_PASSWORDS = 3;
+const MAX_PASSWORD_CHARS = 32;
+const MAX_IMAGES = 6;
+const USER_AGENT = 'Mozilla/5.0 (compatible; notes-app short-media preview)';
+
+export type ShortMediaResolveStatus = 'ok' | 'password_required' | 'external_only';
+export type ShortMediaExternalReason = 'challenge' | 'expired' | 'video' | 'no_image' | 'unreachable';
+
+export interface ShortMediaResolveResult {
+  status: ShortMediaResolveStatus;
+  url: string;
+  host: ShortMediaHost;
+  images?: string[];
+  title?: string;
+  unlockedWith?: string;
+  triedPasswords?: string[];
+  wrongPassword?: boolean;
+  reason?: ShortMediaExternalReason;
+  message?: string;
+}
+
+const RASTER_CT_RE = /^image\/(jpeg|png|gif|webp|avif|bmp|heic|heif)\b/i;
+
+const CHALLENGE_HTML_RE =
+  /(?:id=["'](?:challenge-running|challenge-stage|cf-challenge-running|cf-wrapper|challenge-form|turnstile-wrapper)["']|class=["'][^"']*(?:cf-browser-verification|cf-turnstile|g-recaptcha|h-captcha)[^"']*["']|challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform\/[^"']*orchestrate)/i;
+
+const CHALLENGE_TITLE_RE =
+  /^\s*(?:Just a moment|Attention Required|One more step|請稍候|请稍候|確認您是人類|确认您是人类)/i;
+
+const EXPIRED_TEXT_RE =
+  /(?:連結已失效|已過期|檔案已過期|檔案不存在|找不到(?:檔案|頁面|連結)|連結不存在|已刪除|超過觀看次數|link\s+(?:has\s+)?expired|file\s+(?:not\s+found|expired|deleted))/i;
+
+const WRONG_PASSWORD_RE = /(?:密碼錯誤|密碼不正確|驗證失敗|wrong\s+password|incorrect\s+password|invalid\s+password)/i;
+
+const NON_CONTENT_IMG_URL_RE =
+  /(?:logo|favicon|(?:^|[/_.-])icons?(?:[/_.-]|$)|avatar|banner|advert|(?:^|[/_.-])ads?(?:[/_.-]|$)|doubleclick|googlesyndication|googletagmanager|google-analytics|facebook\.com\/tr|line\.me|qrcode|(?:^|[/_.-])(?:spinner|loading|placeholder)(?:[/_.-]|$)|badge|button|apple-touch|mstile)/i;
+
+const NON_CONTENT_IMG_ATTR_RE =
+  /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|badge|button)/i;
+
+const LAZY_PLACEHOLDER_ATTR_RE = /(?:^|[\s_-])(?:spinner|loading|placeholder)(?:[\s_-]|$)/i;
+
+const SVG_OR_ICO_RE = /\.(?:svg|ico)(?:$|[?#])/i;
+
+const AUTH_FORM_ACTION_RE = /\/(?:login|signin|sign-in|register|signup|sign-up|auth)(?:\/|$)/i;
+const ACCOUNT_FIELD_RE = /(?:email|e-mail|username|user_name|userid|account|帳號|信箱)/i;
+const NON_TEXT_INPUT_TYPES = new Set([
+  'hidden',
+  'submit',
+  'button',
+  'checkbox',
+  'radio',
+  'file',
+  'image',
+  'reset',
+]);
+
+/** Strictly requires HTTPS and the exact allowlisted short-media host (or its subdomain). */
+function isSameShortMediaFamily(urlStr: string, host: ShortMediaHost): boolean {
+  try {
+    const u = new URL(urlStr);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return h === host || h.endsWith(`.${host}`);
+  } catch {
+    return false;
+  }
+}
+
+/** Allowed same-host Referer for `POST /api/fetch-image` when loading images resolved from `lurl.cc` / `myppt.cc`. */
+export function allowlistedShortMediaReferer(imageUrl: string): string | null {
+  try {
+    const u = new URL(imageUrl);
+    if (u.protocol !== 'https:') return null;
+    const h = u.hostname.toLowerCase();
+    if (h === 'lurl.cc' || h.endsWith('.lurl.cc')) return 'https://lurl.cc/';
+    if (h === 'myppt.cc' || h.endsWith('.myppt.cc')) return 'https://myppt.cc/';
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Linear-time (`O(N)`) removal of paired tag blocks (`<script>`, `<style>`, `<form>`, etc.), safe against unclosed tags. */
+function stripPairedTagBlocks(html: string, tagNames: readonly string[]): string {
+  const lower = html.toLowerCase();
+  const tagSet = new Set(tagNames.map((t) => t.toLowerCase()));
+  let out = '';
+  let cursor = 0;
+  const len = html.length;
+
+  while (cursor < len) {
+    const lt = lower.indexOf('<', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    let matchedTag: string | null = null;
+    for (const tag of tagSet) {
+      if (lower.startsWith(tag, lt + 1)) {
+        const after = lower.charCodeAt(lt + 1 + tag.length);
+        // Must end with whitespace, `>`, or `/`
+        if (after === 62 || after === 47 || after === 32 || after === 9 || after === 10 || after === 13) {
+          matchedTag = tag;
+          break;
+        }
+      }
+    }
+    if (!matchedTag) {
+      out += html.slice(cursor, lt + 1);
+      cursor = lt + 1;
+      continue;
+    }
+    out += html.slice(cursor, lt);
+    const openEnd = lower.indexOf('>', lt + 1 + matchedTag.length);
+    if (openEnd < 0) break;
+    if (lower.charCodeAt(openEnd - 1) === 47) {
+      // Self-closing tag `<tag ... />`
+      cursor = openEnd + 1;
+      continue;
+    }
+    const closeToken = `</${matchedTag}`;
+    const closeStart = lower.indexOf(closeToken, openEnd + 1);
+    if (closeStart < 0) {
+      // Unclosed tag: drop remainder cleanly in O(1) without quadratic backtracking.
+      break;
+    }
+    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    if (closeEnd < 0) break;
+    out += ' ';
+    cursor = closeEnd + 1;
+  }
+  return out;
+}
+
+/** Linear-time (`O(N)`) extractor of paired `<tag attrs>inner</tag>` blocks, safe against unclosed tags. */
+function extractPairedTagBlocks(html: string, tagName: string): { openAttrs: string; inner: string }[] {
+  const lower = html.toLowerCase();
+  const tag = tagName.toLowerCase();
+  const closeToken = `</${tag}`;
+  const blocks: { openAttrs: string; inner: string }[] = [];
+  let cursor = 0;
+  const len = html.length;
+
+  while (cursor < len && blocks.length < 32) {
+    const lt = lower.indexOf(`<${tag}`, cursor);
+    if (lt < 0) break;
+    const afterIdx = lt + 1 + tag.length;
+    const after = lower.charCodeAt(afterIdx);
+    if (after !== 62 && after !== 47 && after !== 32 && after !== 9 && after !== 10 && after !== 13) {
+      cursor = afterIdx;
+      continue;
+    }
+    const openEnd = lower.indexOf('>', afterIdx);
+    if (openEnd < 0) break;
+    const closeStart = lower.indexOf(closeToken, openEnd + 1);
+    if (closeStart < 0) break;
+    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    if (closeEnd < 0) break;
+    blocks.push({
+      openAttrs: html.slice(afterIdx, openEnd),
+      inner: html.slice(openEnd + 1, closeStart),
+    });
+    cursor = closeEnd + 1;
+  }
+  return blocks;
+}
+
+async function readUpTo(res: Response, limit: number): Promise<Uint8Array> {
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+      if (total >= limit) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  const capped = Math.min(total, limit);
+  const out = new Uint8Array(capped);
+  let at = 0;
+  for (const c of chunks) {
+    if (at >= capped) break;
+    const slice = at + c.byteLength > capped ? c.subarray(0, capped - at) : c;
+    out.set(slice, at);
+    at += slice.byteLength;
+  }
+  return out;
+}
+
+function collectSetCookies(res: Response, jar: Map<string, string>) {
+  const rawList: string[] = [];
+  const hdrs = res.headers as Headers & { getSetCookie?: () => string[] };
+  if (typeof hdrs.getSetCookie === 'function') {
+    rawList.push(...hdrs.getSetCookie());
+  } else {
+    const single = res.headers.get('set-cookie');
+    if (single) {
+      // Split multiple Set-Cookie headers safely without splitting `Expires=Wed, 21 Dec ...` commas.
+      rawList.push(...single.split(/,(?=\s*[A-Za-z0-9_.-]+=)/));
+    }
+  }
+  for (const line of rawList) {
+    const first = line.split(';')[0]?.trim();
+    if (!first) continue;
+    const eq = first.indexOf('=');
+    if (eq <= 0) continue;
+    const name = first.slice(0, eq).trim();
+    const val = first.slice(eq + 1).trim();
+    if (!name || /[\r\n;]/.test(name) || /[\r\n;]/.test(val)) continue;
+    if (jar.size < 24 || jar.has(name)) jar.set(name, val);
+  }
+}
+
+function serializeCookieHeader(jar: ReadonlyMap<string, string>): string {
+  const parts: string[] = [];
+  for (const [k, v] of jar.entries()) parts.push(`${k}=${v}`);
+  return parts.join('; ');
+}
+
+interface FetchStepResult {
+  status: number;
+  url: string;
+  contentType: string;
+  html: string;
+  isRasterImage: boolean;
+}
+
+async function fetchAllowlistedStep(
+  targetUrl: string,
+  hostFamily: ShortMediaHost,
+  fetcher: WebFetch,
+  jar: Map<string, string>,
+  opts: {
+    method?: 'GET' | 'POST';
+    body?: string;
+    referer?: string;
+    contentType?: string;
+  } = {},
+): Promise<FetchStepResult | null> {
+  const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+  let current = targetUrl;
+  let method: 'GET' | 'POST' = opts.method ?? 'GET';
+  let body = opts.body;
+  let contentType = opts.contentType;
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!isPublicWebUrl(current)) return null;
+    const sameFamily = isSameShortMediaFamily(current, hostFamily);
+    // Never send POST requests off the allowlisted HTTPS short-media host family.
+    if (!sameFamily && method !== 'GET') return null;
+
+    const headers: Record<string, string> = {
+      accept: 'text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/jpeg,*/*;q=0.5',
+      'user-agent': USER_AGENT,
+    };
+    if (sameFamily) {
+      const cookieHdr = serializeCookieHeader(jar);
+      if (cookieHdr) headers.cookie = cookieHdr;
+      if (opts.referer && isSameShortMediaFamily(opts.referer, hostFamily)) {
+        headers.referer = opts.referer;
+        if (method === 'POST') {
+          try {
+            headers.origin = new URL(opts.referer).origin;
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+    if (method === 'POST' && contentType) {
+      headers['content-type'] = contentType;
+    }
+
+    const res = await fetcher(current, {
+      method,
+      redirect: 'manual',
+      headers,
+      ...(method === 'POST' && body !== undefined ? { body } : {}),
+      signal,
+    });
+    if (sameFamily) collectSetCookies(res, jar);
+
+    const loc = res.headers.get('location');
+    if (res.status >= 300 && res.status < 400 && loc) {
+      await res.body?.cancel().catch(() => undefined);
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(loc, current).href;
+      } catch {
+        return null;
+      }
+      if (!isPublicWebUrl(nextUrl)) return null;
+
+      let nextMethod = method;
+      let nextBody = body;
+      let nextContentType = contentType;
+      if (res.status === 301 || res.status === 302 || res.status === 303) {
+        nextMethod = 'GET';
+        nextBody = undefined;
+        nextContentType = undefined;
+      }
+
+      const nextSameFamily = isSameShortMediaFamily(nextUrl, hostFamily);
+      if (!nextSameFamily) {
+        // Never forward POST (including 307/308) or HTTPS→HTTP downgrades off-origin,
+        // and only follow off-origin GET redirects that target a public HTTPS raster image path.
+        if (nextMethod !== 'GET') return null;
+        try {
+          const parsedNext = new URL(nextUrl);
+          if (parsedNext.protocol !== 'https:') return null;
+          if (!/\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i.test(parsedNext.pathname)) return null;
+        } catch {
+          return null;
+        }
+      }
+      method = nextMethod;
+      body = nextBody;
+      contentType = nextContentType;
+      current = nextUrl;
+      continue;
+    }
+
+    const ct = (res.headers.get('content-type') ?? '').trim();
+    if (res.ok && RASTER_CT_RE.test(ct)) {
+      await res.body?.cancel().catch(() => undefined);
+      return {
+        status: res.status,
+        url: current,
+        contentType: ct,
+        html: '',
+        isRasterImage: true,
+      };
+    }
+
+    // Never read or parse HTML from an off-origin redirect target (even if its URL ended with `.jpg`).
+    if (!sameFamily) {
+      await res.body?.cancel().catch(() => undefined);
+      return null;
+    }
+
+    const bytes = await readUpTo(res, MAX_HTML_BYTES);
+    const html = new TextDecoder().decode(bytes);
+    return {
+      status: res.status,
+      url: current,
+      contentType: ct,
+      html,
+      isRasterImage: false,
+    };
+  }
+  return null;
+}
+
+function parseTagAttrs(tagHtml: string): Map<string, string> {
+  const attrs = new Map<string, string>();
+  for (const m of tagHtml.matchAll(/([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g)) {
+    const key = m[1].toLowerCase();
+    const val = m[2] ?? m[3] ?? m[4] ?? '';
+    if (!attrs.has(key)) attrs.set(key, decodeEntities(val));
+  }
+  return attrs;
+}
+
+interface ParsedPasswordForm {
+  actionUrl: string;
+  method: 'GET' | 'POST';
+  passwordFieldName: string;
+  hiddenFields: Record<string, string>;
+  hasExplicitForm: boolean;
+}
+
+const PASSWORD_HINT_NAME_RE = /(?:pass(?:word|wd|code)?|pwd|pasa|密碼|secret)/i;
+
+function isEditablePasswordCandidate(attrs: Map<string, string>): boolean {
+  if (attrs.has('readonly') || attrs.has('disabled')) return false;
+  const type = (attrs.get('type') ?? 'text').toLowerCase();
+  if (NON_TEXT_INPUT_TYPES.has(type)) return false;
+  if (type === 'password') return true;
+  const hay = `${attrs.get('name') ?? ''} ${attrs.get('id') ?? ''} ${attrs.get('placeholder') ?? ''}`;
+  return PASSWORD_HINT_NAME_RE.test(hay);
+}
+
+/** Detects a password unlock `<form>` (or standalone editable password `<input>`) on a short-media page. */
+export function parsePasswordForm(html: string, pageUrl: string, hostFamily: ShortMediaHost): ParsedPasswordForm | null {
+  const forms = extractPairedTagBlocks(html, 'form');
+  for (const fm of forms) {
+    const formAttrs = parseTagAttrs(fm.openAttrs);
+    const inputs = [...fm.inner.matchAll(/<input\b[^>]*>/gi)].map((m) => parseTagAttrs(m[0]));
+    const pwdInput =
+      inputs.find((a) => !a.has('readonly') && !a.has('disabled') && (a.get('type') ?? '').toLowerCase() === 'password') ??
+      inputs.find((a) => isEditablePasswordCandidate(a));
+    if (!pwdInput) continue;
+
+    // Skip site account login/registration forms (`email`/`username` + password, or `/login` action).
+    const hasAccountField = inputs.some((a) => {
+      if (a === pwdInput) return false;
+      const t = (a.get('type') ?? 'text').toLowerCase();
+      if (t === 'email') return true;
+      if (NON_TEXT_INPUT_TYPES.has(t)) return false;
+      const hay = `${a.get('name') ?? ''} ${a.get('id') ?? ''} ${a.get('placeholder') ?? ''}`;
+      return ACCOUNT_FIELD_RE.test(hay);
+    });
+    if (hasAccountField) continue;
+
+    const rawAction = (formAttrs.get('action') ?? '').trim();
+    let actionUrl = pageUrl;
+    if (rawAction && !rawAction.startsWith('#') && !/^javascript:/i.test(rawAction)) {
+      try {
+        const resolved = new URL(rawAction, pageUrl);
+        if (!isPublicWebUrl(resolved.href) || !isSameShortMediaFamily(resolved.href, hostFamily)) continue;
+        if (AUTH_FORM_ACTION_RE.test(resolved.pathname)) continue;
+        actionUrl = resolved.href;
+      } catch {
+        continue;
+      }
+    }
+    const rawMethod = (formAttrs.get('method') ?? 'POST').trim().toUpperCase();
+    const method: 'GET' | 'POST' = rawMethod === 'GET' ? 'GET' : 'POST';
+    const passwordFieldName = (pwdInput.get('name') || pwdInput.get('id') || 'password').trim() || 'password';
+    const hiddenFields: Record<string, string> = {};
+    for (const inp of inputs) {
+      const type = (inp.get('type') ?? '').toLowerCase();
+      const name = (inp.get('name') ?? '').trim();
+      if (!name || name === passwordFieldName) continue;
+      if (type === 'hidden' || type === 'submit') {
+        hiddenFields[name] = inp.get('value') ?? '';
+      }
+    }
+    return {
+      actionUrl,
+      method,
+      passwordFieldName,
+      hiddenFields,
+      hasExplicitForm: true,
+    };
+  }
+
+  // Fallback for JS-driven lock pages with a bare editable password `<input>` strictly outside any `<form>`.
+  const withoutForms = stripPairedTagBlocks(html, ['form', 'script', 'style', 'noscript', 'template']);
+  for (const m of withoutForms.matchAll(/<input\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    if (isEditablePasswordCandidate(attrs)) {
+      const passwordFieldName = (attrs.get('name') || attrs.get('id') || 'password').trim() || 'password';
+      return {
+        actionUrl: pageUrl,
+        method: 'POST',
+        passwordFieldName,
+        hiddenFields: {},
+        hasExplicitForm: false,
+      };
+    }
+  }
+  return null;
+}
+
+/** Extracts a visible 4-digit `MMDD` upload-date hint (e.g. `2026-12-21` -> `1221`) from the page text, if present. */
+export function extractUploadDateMmdd(html: string): string | null {
+  const cleanHtml = stripPairedTagBlocks(html, ['script', 'style', 'noscript', 'template']);
+  const text = decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+
+  const validate = (mRaw: string, dRaw: string): string | null => {
+    const m = Number(mRaw);
+    const d = Number(dRaw);
+    if (!Number.isInteger(m) || !Number.isInteger(d) || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return `${String(m).padStart(2, '0')}${String(d).padStart(2, '0')}`;
+  };
+
+  // Priority 1: explicitly labeled upload date/time (e.g. `上傳時間：2026-12-21 14:20` or `上傳日期 12/21`).
+  const labeled = text.match(
+    /(?:上傳(?:時間|日期)?|發布(?:時間|日期)?|upload(?:ed)?(?:\s+(?:date|time|at))?)[^0-9]{0,20}(?:20\d{2}[/-])?(\d{1,2})[/-](\d{1,2})/i,
+  );
+  if (labeled) {
+    const mmdd = validate(labeled[1], labeled[2]);
+    if (mmdd) return mmdd;
+  }
+
+  // Priority 2: explicit YYYY-MM-DD HH:MM or YYYY/MM/DD timestamp in page copy.
+  const fullTs = text.match(/\b20\d{2}[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2})?/);
+  if (fullTs) {
+    const mmdd = validate(fullTs[1], fullTs[2]);
+    if (mmdd) return mmdd;
+  }
+
+  return null;
+}
+
+function extractRawTitle(html: string): string | undefined {
+  const titles = extractPairedTagBlocks(html, 'title');
+  if (!titles.length) return undefined;
+  return decodeEntities(titles[0].inner).replace(/\s+/g, ' ').trim() || undefined;
+}
+
+function cleanPageTitle(html: string): string | undefined {
+  const raw = extractRawTitle(html);
+  if (!raw) return undefined;
+  const stripped = raw.replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|短網址|縮網址).*$/i, '').trim();
+  return (stripped || raw).slice(0, 120) || undefined;
+}
+
+function normalizeCandidateImageUrl(raw: string | undefined, pageUrl: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
+  let resolved: string;
+  try {
+    resolved = new URL(trimmed, pageUrl).href;
+  } catch {
+    return null;
+  }
+  if (!resolved.startsWith('https://') && !resolved.startsWith('http://')) return null;
+  if (!isPublicWebUrl(resolved)) return null;
+  if (SVG_OR_ICO_RE.test(resolved) || NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
+  return resolved;
+}
+
+/**
+ * Extracts content images (and video presence) from an unlocked `lurl.cc` / `myppt.cc` HTML page.
+ * Ignores logos, icons, ads, SVG, tiny decorative elements, and refuses to trust generic `og:image`
+ * tags while a password form is still blocking the page.
+ */
+export function extractShortMediaFromHtml(
+  html: string,
+  pageUrl: string,
+  opts: { allowOgImage?: boolean } = {},
+): { images: string[]; hasVideo: boolean; title?: string } {
+  const stripped = stripPairedTagBlocks(html, ['script', 'style', 'noscript', 'template']);
+  const images: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | undefined) => {
+    if (images.length >= MAX_IMAGES) return;
+    const norm = normalizeCandidateImageUrl(raw, pageUrl);
+    if (!norm || seen.has(norm)) return;
+    seen.add(norm);
+    images.push(norm);
+  };
+
+  for (const m of stripped.matchAll(/<img\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    const clsId = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''} ${attrs.get('alt') ?? ''}`;
+    const lazySrc = attrs.get('data-original') || attrs.get('data-src') || attrs.get('data-lazy-src');
+    if (NON_CONTENT_IMG_ATTR_RE.test(clsId)) continue;
+    // Only filter spinner/loading/placeholder class names when no real lazy `data-src` URL is attached.
+    if (!lazySrc && LAZY_PLACEHOLDER_ATTR_RE.test(clsId)) continue;
+    const w = Number(attrs.get('width') ?? '');
+    const h = Number(attrs.get('height') ?? '');
+    if ((Number.isFinite(w) && w > 0 && w < 80) || (Number.isFinite(h) && h > 0 && h < 80)) continue;
+    add(lazySrc || attrs.get('src'));
+  }
+
+  // Also check direct raster image `<a href="...jpg|png|webp">` download links on unlocked pages.
+  if (images.length === 0) {
+    for (const m of stripped.matchAll(/<a\b[^>]*>/gi)) {
+      const attrs = parseTagAttrs(m[0]);
+      const href = attrs.get('href');
+      if (href && /\.(?:jpe?g|png|webp|gif|avif)(?:$|[?#])/i.test(href)) {
+        add(href);
+      }
+    }
+  }
+
+  // Fallback to `og:image` / `twitter:image` ONLY when no password lock form is present on the page.
+  if (images.length === 0 && opts.allowOgImage !== false) {
+    for (const m of stripped.matchAll(/<meta\b[^>]*>/gi)) {
+      const attrs = parseTagAttrs(m[0]);
+      const prop = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase();
+      if (prop === 'og:image' || prop === 'og:image:url' || prop === 'twitter:image') {
+        add(attrs.get('content'));
+      }
+    }
+  }
+
+  const hasVideo =
+    /<video\b/i.test(stripped) ||
+    /<source\b[^>]*type=["']video\//i.test(stripped) ||
+    /\.(?:mp4|m3u8|webm)(?:["'?#]|$)/i.test(stripped);
+
+  return { images, hasVideo, title: cleanPageTitle(html) };
+}
+
+function isChallengeResponse(step: FetchStepResult): boolean {
+  if (step.status === 403 || step.status === 503) return true;
+  if (!step.html) return false;
+  if (CHALLENGE_HTML_RE.test(step.html)) return true;
+  const rawTitle = extractRawTitle(step.html);
+  return !!rawTitle && CHALLENGE_TITLE_RE.test(rawTitle);
+}
+
+/** Validates an explicit or candidate password string (1–32 printable chars, no control chars). */
+export function sanitizeShortMediaPassword(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!cleaned || cleaned.length > MAX_PASSWORD_CHARS) return null;
+  return cleaned;
+}
+
+/**
+ * Resolves a single allowlisted `lurl.cc` or `myppt.cc` link on explicit user click.
+ * Tries visible upload-date + supplied date `MMDD` candidates (max 3) or a single explicit password.
+ */
+export async function resolveShortMediaLink(
+  rawUrl: string,
+  fetcher: WebFetch,
+  opts: {
+    password?: string;
+    candidatePasswords?: readonly string[];
+    now?: number;
+  } = {},
+): Promise<ShortMediaResolveResult | null> {
+  const parsed: ParsedShortMediaLink | null = parseShortMediaLink(rawUrl);
+  if (!parsed) return null;
+
+  const jar = new Map<string, string>();
+  let initial: FetchStepResult | null;
+  try {
+    initial = await fetchAllowlistedStep(parsed.canonicalUrl, parsed.host, fetcher, jar, { method: 'GET' });
+  } catch {
+    return {
+      status: 'external_only',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      reason: 'unreachable',
+      message: `Could not reach ${parsed.label} right now.`,
+    };
+  }
+
+  if (!initial) {
+    return {
+      status: 'external_only',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      reason: 'unreachable',
+      message: `Could not reach ${parsed.label} right now.`,
+    };
+  }
+
+  if (initial.isRasterImage) {
+    return {
+      status: 'ok',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      images: [initial.url],
+    };
+  }
+
+  if (isChallengeResponse(initial)) {
+    return {
+      status: 'external_only',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      reason: 'challenge',
+      message: `${parsed.label} requires browser verification — open it directly.`,
+    };
+  }
+
+  if (initial.status === 404 || initial.status === 410) {
+    return {
+      status: 'external_only',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      reason: 'expired',
+      message: `This ${parsed.label} link has expired or been removed.`,
+    };
+  }
+
+  if (initial.status === 429 || initial.status >= 500) {
+    return {
+      status: 'external_only',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      reason: 'unreachable',
+      message: `${parsed.label} is temporarily unavailable (${initial.status}).`,
+    };
+  }
+
+  const pwdForm = parsePasswordForm(initial.html, initial.url, parsed.host);
+
+  // If there is no password gate, extract media immediately.
+  if (!pwdForm) {
+    const media = extractShortMediaFromHtml(initial.html, initial.url, { allowOgImage: true });
+    if (media.images.length > 0) {
+      return {
+        status: 'ok',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        images: media.images,
+        ...(media.title ? { title: media.title } : {}),
+      };
+    }
+    if (media.hasVideo) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'video',
+        ...(media.title ? { title: media.title } : {}),
+        message: 'This link contains a video — open it directly to watch.',
+      };
+    }
+    if (EXPIRED_TEXT_RE.test(initial.html)) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'expired',
+        message: `This ${parsed.label} link has expired or been removed.`,
+      };
+    }
+    return {
+      status: 'external_only',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      reason: 'no_image',
+      ...(media.title ? { title: media.title } : {}),
+      message: `No previewable image found on ${parsed.label}.`,
+    };
+  }
+
+  // Build bounded password candidates: either the 1 explicit password typed by the user,
+  // or up to 3 deduplicated date-based `MMDD` hints (page upload date -> client dates -> Taipei today).
+  const explicitPassword = sanitizeShortMediaPassword(opts.password);
+  const candidates: string[] = [];
+  if (explicitPassword) {
+    candidates.push(explicitPassword);
+  } else {
+    const pushCand = (val: string | null) => {
+      if (!val || candidates.includes(val) || candidates.length >= MAX_CANDIDATE_PASSWORDS) return;
+      candidates.push(val);
+    };
+    pushCand(extractUploadDateMmdd(initial.html));
+    if (Array.isArray(opts.candidatePasswords)) {
+      for (const rawCand of opts.candidatePasswords) {
+        pushCand(sanitizeShortMediaPassword(rawCand));
+      }
+    }
+    pushCand(formatTaipeiMmdd(opts.now ?? Date.now()));
+  }
+
+  const triedPasswords: string[] = [];
+  let sawWrongPassword = false;
+
+  for (const candidate of candidates) {
+    triedPasswords.push(candidate);
+    const attemptJar = new Map(jar);
+    let step: FetchStepResult | null = null;
+    try {
+      if (pwdForm.method === 'GET') {
+        const u = new URL(pwdForm.actionUrl);
+        for (const [k, v] of Object.entries(pwdForm.hiddenFields)) u.searchParams.set(k, v);
+        u.searchParams.set(pwdForm.passwordFieldName, candidate);
+        step = await fetchAllowlistedStep(u.href, parsed.host, fetcher, attemptJar, {
+          method: 'GET',
+          referer: initial.url,
+        });
+      } else {
+        const params = new URLSearchParams();
+        for (const [k, v] of Object.entries(pwdForm.hiddenFields)) params.set(k, v);
+        params.set(pwdForm.passwordFieldName, candidate);
+        if (!pwdForm.hasExplicitForm) {
+          const cookieKey = parsed.host === 'lurl.cc' ? `lurl_${parsed.code}` : 'password';
+          attemptJar.set(cookieKey, encodeURIComponent(candidate));
+        }
+        step = await fetchAllowlistedStep(pwdForm.actionUrl, parsed.host, fetcher, attemptJar, {
+          method: 'POST',
+          body: params.toString(),
+          contentType: 'application/x-www-form-urlencoded',
+          referer: initial.url,
+        });
+      }
+    } catch {
+      continue;
+    }
+
+    if (!step) continue;
+    if (step.isRasterImage) {
+      return {
+        status: 'ok',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        images: [step.url],
+        unlockedWith: candidate,
+      };
+    }
+    if (isChallengeResponse(step)) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'challenge',
+        message: `${parsed.label} requires browser verification — open it directly.`,
+      };
+    }
+    if (step.status === 429 || step.status >= 500) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'unreachable',
+        message: `${parsed.label} is temporarily unavailable (${step.status}).`,
+      };
+    }
+    const stillLocked = parsePasswordForm(step.html, step.url, parsed.host) !== null;
+    if (WRONG_PASSWORD_RE.test(step.html)) sawWrongPassword = true;
+    const media = extractShortMediaFromHtml(step.html, step.url, { allowOgImage: !stillLocked });
+    if (!stillLocked && media.images.length > 0) {
+      return {
+        status: 'ok',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        images: media.images,
+        unlockedWith: candidate,
+        ...(media.title ? { title: media.title } : {}),
+      };
+    }
+    if (!stillLocked && media.hasVideo) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'video',
+        unlockedWith: candidate,
+        ...(media.title ? { title: media.title } : {}),
+        message: 'Unlocked a video — open it directly to watch.',
+      };
+    }
+  }
+
+  return {
+    status: 'password_required',
+    url: parsed.canonicalUrl,
+    host: parsed.host,
+    triedPasswords,
+    wrongPassword: Boolean(explicitPassword) || sawWrongPassword,
+    message: explicitPassword
+      ? 'Password did not unlock this link. Try another password or open directly.'
+      : triedPasswords.length
+        ? `Tried date password (${triedPasswords.join(', ')}) — enter the password to unlock.`
+        : 'This link requires a password to view.',
+  };
+}

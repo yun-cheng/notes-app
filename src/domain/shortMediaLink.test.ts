@@ -1,0 +1,72 @@
+import { describe, expect, it } from 'vitest';
+import { splitLinks } from './content';
+import { canonicalFeedImageUrl, resolveInlineImageUrl } from './feedDisplay';
+import {
+  buildDatePasswordCandidates,
+  formatTaipeiMmdd,
+  isShortMediaLinkUrl,
+  parseShortMediaLink,
+} from './shortMediaLink';
+
+describe('shortMediaLink', () => {
+  it('parses valid lurl.cc and myppt.cc share links and strips trailing CJK punctuation', () => {
+    expect(parseShortMediaLink('https://lurl.cc/AbCd1')).toEqual({
+      host: 'lurl.cc',
+      label: 'lurl.cc',
+      code: 'AbCd1',
+      canonicalUrl: 'https://lurl.cc/AbCd1',
+    });
+    expect(parseShortMediaLink('http://www.lurl.cc/Demo_01，')).toEqual({
+      host: 'lurl.cc',
+      label: 'lurl.cc',
+      code: 'Demo_01',
+      canonicalUrl: 'https://lurl.cc/Demo_01',
+    });
+    expect(parseShortMediaLink('https://myppt.cc/XyZ99）')).toEqual({
+      host: 'myppt.cc',
+      label: 'myppt.cc',
+      code: 'XyZ99',
+      canonicalUrl: 'https://myppt.cc/XyZ99',
+    });
+    expect(isShortMediaLinkUrl('https://www.myppt.cc/Test02')).toBe(true);
+  });
+
+  it('rejects reserved routes, direct raster images, credentials, non-standard ports, and other hosts', () => {
+    expect(parseShortMediaLink('https://lurl.cc/')).toBeNull();
+    expect(parseShortMediaLink('https://lurl.cc/upload')).toBeNull();
+    expect(parseShortMediaLink('https://myppt.cc/login')).toBeNull();
+    expect(parseShortMediaLink('https://lurl.cc/photo.jpg')).toBeNull();
+    expect(parseShortMediaLink('https://lurl.cc/a/b')).toBeNull();
+    expect(parseShortMediaLink('https://user:pass@lurl.cc/AbCd1')).toBeNull();
+    expect(parseShortMediaLink('https://lurl.cc:8443/AbCd1')).toBeNull();
+    expect(parseShortMediaLink('https://evil.example/AbCd1')).toBeNull();
+    expect(parseShortMediaLink('javascript:alert(1)')).toBeNull();
+  });
+
+  it('computes Taiwan (UTC+8) MMDD password candidates accurately across UTC midnight', () => {
+    // 2026-12-20T18:00:00Z is 2026-12-21 02:00 in Asia/Taipei -> 1221
+    const dec21Taipei = Date.UTC(2026, 11, 20, 18, 0, 0);
+    const dec19Taipei = Date.UTC(2026, 11, 19, 4, 0, 0);
+    expect(formatTaipeiMmdd(dec21Taipei)).toBe('1221');
+    expect(buildDatePasswordCandidates({ postCreatedAt: dec19Taipei, now: dec21Taipei })).toEqual(['1219', '1221']);
+    // When post date matches today, includes yesterday as a second fallback candidate
+    expect(buildDatePasswordCandidates({ postCreatedAt: dec21Taipei, now: dec21Taipei })).toEqual(['1221', '1220']);
+    expect(buildDatePasswordCandidates({ now: dec21Taipei })).toEqual(['1221', '1220']);
+  });
+
+  it('keeps CJK punctuation and password hints separate in splitLinks', () => {
+    expect(splitLinks('分享圖片 https://lurl.cc/Demo01，密碼1221')).toEqual([
+      { text: '分享圖片 ' },
+      { text: 'https://lurl.cc/Demo01', href: 'https://lurl.cc/Demo01' },
+      { text: '，密碼1221' },
+    ]);
+  });
+
+  it('never treats lurl.cc or myppt.cc share pages as direct inline images even if listed in feed.images', () => {
+    const pollutedFeedImages = new Set(['https://lurl.cc/Demo01', 'https://myppt.cc/Demo02']);
+    expect(resolveInlineImageUrl('https://lurl.cc/Demo01', pollutedFeedImages)).toBeNull();
+    expect(resolveInlineImageUrl('https://myppt.cc/Demo02', pollutedFeedImages)).toBeNull();
+    expect(canonicalFeedImageUrl('https://lurl.cc/Demo01', pollutedFeedImages)).toBeNull();
+    expect(canonicalFeedImageUrl('https://myppt.cc/Demo02', pollutedFeedImages)).toBeNull();
+  });
+});

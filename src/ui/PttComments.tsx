@@ -21,6 +21,7 @@ import {
   parsePttArticleUrl,
 } from '../domain/pttParser';
 import { senderColor } from '../domain/senderColor';
+import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import {
@@ -37,6 +38,7 @@ import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
+import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useFeedImageSrc } from './useFeedImageSrc';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
@@ -105,21 +107,29 @@ function PttCommentThumb({
   );
 }
 
-function CommentBodyText({ text }: { text: string }) {
+function CommentBodyText({ text, postCreatedAt }: { text: string; postCreatedAt?: number }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const media = useMemo(() => extractPttCommentMedia(text), [text]);
-  const videos = useMemo(() => {
+  const { videos, shortMedia } = useMemo(() => {
     const out: YouTubeEmbedInfo[] = [];
     const seen = new Set<string>();
+    const shorts: ParsedShortMediaLink[] = [];
+    const seenShorts = new Set<string>();
     for (const part of parts) {
       if (!part.href) continue;
       const yt = parseYouTubeEmbed(part.href);
       if (yt && !seen.has(yt.videoId) && out.length < 2) {
         seen.add(yt.videoId);
         out.push(yt);
+        continue;
+      }
+      const sm = parseShortMediaLink(part.href);
+      if (sm && !seenShorts.has(sm.canonicalUrl) && shorts.length < 2) {
+        seenShorts.add(sm.canonicalUrl);
+        shorts.push(sm);
       }
     }
-    return out;
+    return { videos: out, shortMedia: shorts };
   }, [parts]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
@@ -127,6 +137,7 @@ function CommentBodyText({ text }: { text: string }) {
   const visibleImages = media.images.filter((src) => !broken.has(src));
   const renderedImageSet = new Set(visibleImages);
   const renderedVidIds = new Set(videos.map((v) => v.videoId));
+  const renderedShortUrls = new Set(shortMedia.map((s) => s.canonicalUrl));
 
   const visibleParts = parts.filter((part) => {
     if (!part.href) return true;
@@ -135,6 +146,8 @@ function CommentBodyText({ text }: { text: string }) {
     if (imgSrc && renderedImageSet.has(imgSrc)) return false;
     const yt = parseYouTubeEmbed(part.href);
     if (yt && renderedVidIds.has(yt.videoId)) return false;
+    const sm = parseShortMediaLink(part.href);
+    if (sm && renderedShortUrls.has(sm.canonicalUrl)) return false;
     return true;
   });
   const hasVisibleText = visibleParts.some((p) => p.text.trim().length > 0);
@@ -185,6 +198,13 @@ function CommentBodyText({ text }: { text: string }) {
         <div className="feed-comment__embeds">
           {videos.map((yt) => (
             <FeedYouTubeEmbed key={yt.videoId} embed={yt} compact />
+          ))}
+        </div>
+      )}
+      {shortMedia.length > 0 && (
+        <div className="feed-comment__embeds">
+          {shortMedia.map((sm) => (
+            <ShortMediaLinkCard key={sm.canonicalUrl} link={sm} postCreatedAt={postCreatedAt} compact />
           ))}
         </div>
       )}
@@ -929,7 +949,7 @@ export function PttComments({
                         )}
                       </span>
                     </header>
-                    <CommentBodyText text={c.content} />
+                    <CommentBodyText text={c.content} postCreatedAt={card.createdAt} />
                   </div>
                 </article>
               );

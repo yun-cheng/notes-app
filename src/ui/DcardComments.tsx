@@ -13,6 +13,7 @@ import {
 import { shouldAutoSummarizeComments } from '../domain/feedDigest';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardComment, DcardSubComment, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
@@ -24,6 +25,7 @@ import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
+import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
 import { useFeedImageSrc } from './useFeedImageSrc';
@@ -132,16 +134,18 @@ function trimStrippedEdgeNewlines(parts: { text: string; href?: string }[]): { t
   return out;
 }
 
-function CommentText({ text }: { text: string }) {
+function CommentText({ text, createdAt }: { text: string; createdAt?: number }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
 
-  const { images, videos } = useMemo(() => {
+  const { images, videos, shortMedia } = useMemo(() => {
     const imgs: string[] = [];
     const seenImgKeys = new Set<string>();
     const vids: YouTubeEmbedInfo[] = [];
     const seenVidIds = new Set<string>();
+    const shorts: ParsedShortMediaLink[] = [];
+    const seenShorts = new Set<string>();
     for (const part of parts) {
       if (!part.href) continue;
       const img = resolveInlineImageUrl(part.href);
@@ -157,14 +161,21 @@ function CommentText({ text }: { text: string }) {
       if (yt && !seenVidIds.has(yt.videoId) && vids.length < 2) {
         seenVidIds.add(yt.videoId);
         vids.push(yt);
+        continue;
+      }
+      const sm = parseShortMediaLink(part.href);
+      if (sm && !seenShorts.has(sm.canonicalUrl) && shorts.length < 2) {
+        seenShorts.add(sm.canonicalUrl);
+        shorts.push(sm);
       }
     }
-    return { images: imgs, videos: vids };
+    return { images: imgs, videos: vids, shortMedia: shorts };
   }, [parts]);
 
   const visibleImages = images.filter((src) => !broken.has(src));
   const renderedImgKeys = new Set(visibleImages.map((src) => feedImageDedupeKey(src) || src));
   const renderedVidIds = new Set(videos.map((v) => v.videoId));
+  const renderedShortUrls = new Set(shortMedia.map((s) => s.canonicalUrl));
 
   const visibleParts = trimStrippedEdgeNewlines(
     parts.filter((part) => {
@@ -173,6 +184,8 @@ function CommentText({ text }: { text: string }) {
       if (img && renderedImgKeys.has(feedImageDedupeKey(img) || img)) return false;
       const yt = parseYouTubeEmbed(part.href);
       if (yt && renderedVidIds.has(yt.videoId)) return false;
+      const sm = parseShortMediaLink(part.href);
+      if (sm && renderedShortUrls.has(sm.canonicalUrl)) return false;
       return true;
     }),
   );
@@ -224,6 +237,13 @@ function CommentText({ text }: { text: string }) {
         <div className="feed-comment__embeds">
           {videos.map((yt) => (
             <FeedYouTubeEmbed key={yt.videoId} embed={yt} compact />
+          ))}
+        </div>
+      )}
+      {shortMedia.length > 0 && (
+        <div className="feed-comment__embeds">
+          {shortMedia.map((sm) => (
+            <ShortMediaLinkCard key={sm.canonicalUrl} link={sm} postCreatedAt={createdAt} compact />
           ))}
         </div>
       )}
@@ -1067,7 +1087,7 @@ export function DcardComments({
                           )}
                         </span>
                       </header>
-                      <CommentText text={c.content} />
+                      <CommentText text={c.content} createdAt={c.createdAt ?? card.createdAt} />
 
                       {hasThreadReplies && (
                         <div className="feed-comment__replies" aria-label={`Replies to B${c.floor}`}>
@@ -1147,7 +1167,7 @@ export function DcardComments({
                                       )}
                                     </span>
                                   </header>
-                                  <CommentText text={sub.content} />
+                                  <CommentText text={sub.content} createdAt={sub.createdAt ?? c.createdAt ?? card.createdAt} />
                                 </div>
                               </div>
                             );

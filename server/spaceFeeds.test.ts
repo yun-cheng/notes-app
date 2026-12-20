@@ -1619,4 +1619,131 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(bulkFloors).toContain(120);
     expect(bulkFloors).toContain(180);
   });
+
+  it('upgrades short Dcard excerpts adding lurl.cc links (<20 char delta), strips lurl.cc from feed.images, and resolves short media on click', async () => {
+    const mockFetch: WebFetch = async (url, init) => {
+      if (url === 'https://lurl.cc/Demo01' && (init.method ?? 'GET') === 'GET') {
+        return new Response(
+          `<html><body><div>上傳時間：2026-12-21</div><form action="/Demo01" method="POST"><input type="password" name="password" /></form></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (url === 'https://lurl.cc/Demo01' && init.method === 'POST') {
+        const pwd = new URLSearchParams(String(init.body ?? '')).get('password');
+        if (pwd === '1221') {
+          return new Response(`<html><body><img src="https://img.lurl.cc/unlocked-demo.jpg" /></body></html>`, {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+    // 2026-12-20T18:00:00Z is 2026-12-21 02:00 Asia/Taipei -> 1221
+    const { call, signIn, pull, advance } = setup({
+      startAt: Date.UTC(2026, 11, 20, 18, 0, 0),
+      webFetch: mockFetch,
+    });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name: 'Dcard Lurl Fix', chat: { feed: { enabled: true } } }) },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+
+    const bridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+
+    // Push 1: board excerpt without URL, plus polluted lurl.cc inside `images`
+    const p1 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:262900222',
+              platform: 'dcard',
+              dcardForum: 'talk',
+              title: '隨拍分享',
+              text: '密碼今天日期...',
+              url: 'https://www.dcard.tw/f/talk/p/262900222',
+              images: ['https://lurl.cc/Demo01'],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; cardIds: string[] };
+    expect(p1.imported).toBe(1);
+
+    // Push 2: full body adds `https://lurl.cc/Demo01` (delta = +19 chars, previously rejected by `+ 20` threshold!)
+    advance(5_000);
+    const p2 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:262900222',
+              platform: 'dcard',
+              dcardForum: 'talk',
+              title: '隨拍分享',
+              text: '密碼今天日期\nhttps://lurl.cc/Demo01',
+              url: 'https://www.dcard.tw/f/talk/p/262900222',
+            },
+          ],
+        }),
+      })
+    ).json()) as { updated: number };
+    expect(p2.updated).toBe(1);
+
+    const pullRes = (await pull(ann.cookie, 0)) as PullResponse;
+    const card = pullRes.records.find((r) => r.id === p1.cardIds[0]);
+    const payload = JSON.parse(card!.payload);
+    expect(payload.feed.images).toBeUndefined();
+    expect(JSON.stringify(payload.content)).toContain('https://lurl.cc/Demo01');
+
+    // Authenticated POST /api/feeds/resolve-short-media route checks
+    const unauthRes = await call('/api/feeds/resolve-short-media', {
+      method: 'POST',
+      body: JSON.stringify({ url: 'https://lurl.cc/Demo01' }),
+    });
+    expect(unauthRes.status).toBe(401);
+
+    const badHostRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://evil.example/Demo01' }) },
+      ann.cookie,
+    );
+    expect(badHostRes.status).toBe(400);
+
+    const blankPwdRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://lurl.cc/Demo01', password: '   ' }) },
+      ann.cookie,
+    );
+    expect(blankPwdRes.status).toBe(400);
+
+    const okRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://lurl.cc/Demo01', candidatePasswords: ['1221'] }) },
+      ann.cookie,
+    );
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({
+      status: 'ok',
+      url: 'https://lurl.cc/Demo01',
+      host: 'lurl.cc',
+      images: ['https://img.lurl.cc/unlocked-demo.jpg'],
+      unlockedWith: '1221',
+    });
+  });
 });

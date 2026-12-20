@@ -80,8 +80,10 @@ function loadProxiedHttpImage(httpUrl: string): Promise<string> {
 /** Returns the initial `<img src>` to try for an external feed URL (preferring cached proxy blob or HTTPS upgrade for `http://`). */
 export function initialFeedImageSrc(rawUrl: string | undefined): string | undefined {
   if (!rawUrl) return undefined;
+  const cached = readProxyCache(rawUrl);
+  if (cached) return cached;
   if (/^http:\/\//i.test(rawUrl)) {
-    return readProxyCache(rawUrl) ?? rawUrl.replace(/^http:\/\//i, 'https://');
+    return rawUrl.replace(/^http:\/\//i, 'https://');
   }
   return rawUrl;
 }
@@ -96,7 +98,9 @@ interface FeedImgState {
 
 function initStateFor(rawUrl: string | undefined): FeedImgState {
   const isHttp = !!rawUrl && /^http:\/\//i.test(rawUrl);
-  const cached = isHttp && rawUrl ? readProxyCache(rawUrl) : undefined;
+  // Always check `proxyCache` regardless of scheme so Referer-protected `https://` short-media images
+  // reuse their cached proxy blob immediately across Hide/Show toggles and inside PhotoViewer.
+  const cached = rawUrl ? readProxyCache(rawUrl) : undefined;
   return {
     forUrl: rawUrl,
     src: cached ?? (isHttp && rawUrl ? rawUrl.replace(/^http:\/\//i, 'https://') : rawUrl),
@@ -106,13 +110,17 @@ function initStateFor(rawUrl: string | undefined): FeedImgState {
   };
 }
 
-export function useFeedImageSrc(rawUrl: string | undefined): {
+export function useFeedImageSrc(
+  rawUrl: string | undefined,
+  opts: { proxyOnError?: boolean } = {},
+): {
   displaySrc: string | undefined;
   broken: boolean;
   onError: () => void;
 } {
   const viewOnly = useViewOnly();
   const isHttp = !!rawUrl && /^http:\/\//i.test(rawUrl);
+  const proxyAllowed = isHttp || Boolean(opts.proxyOnError && rawUrl && /^https:\/\//i.test(rawUrl));
 
   const [state, setState] = useState<FeedImgState>(() => initStateFor(rawUrl));
 
@@ -127,7 +135,7 @@ export function useFeedImageSrc(rawUrl: string | undefined): {
     if (!rawUrl) return;
     const evictedBlob = Boolean(current.src?.startsWith('blob:') && !proxyCache.has(rawUrl));
     const canTryProxy =
-      isHttp &&
+      proxyAllowed &&
       !viewOnly &&
       !failedProxy.has(rawUrl) &&
       (!current.triedProxy || (evictedBlob && !current.retriedEvicted));
@@ -156,7 +164,7 @@ export function useFeedImageSrc(rawUrl: string | undefined): {
       const base = prev.forUrl === rawUrl ? prev : initStateFor(rawUrl);
       return { ...base, triedProxy: true, broken: true };
     });
-  }, [rawUrl, isHttp, viewOnly, current.src, current.triedProxy, current.retriedEvicted]);
+  }, [rawUrl, proxyAllowed, viewOnly, current.src, current.triedProxy, current.retriedEvicted]);
 
   return {
     displaySrc: current.src,

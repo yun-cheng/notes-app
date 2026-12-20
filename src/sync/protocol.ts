@@ -829,3 +829,17 @@ export interface JoinFolderResult {
   alreadyMemberVaultIds: string[];
   skippedVaultIds: string[];
 }
+
+/** Response from `POST /api/feeds/resolve-short-media` for click-to-load `lurl.cc` / `myppt.cc` previews. */
+export interface ShortMediaResolveResponse {
+  status: 'ok' | 'password_required' | 'external_only';
+  url: string;
+  host: 'lurl.cc' | 'myppt.cc';
+  images?: string[];
+  title?: string;
+  unlockedWith?: string;
+  triedPasswords?: string[];
+  wrongPassword?: boolean;
+  reason?: 'challenge' | 'expired' | 'video' | 'no_image' | 'unreachable';
+  message?: string;
+}

@@ -10,7 +10,7 @@ import type { PlacesApi } from '../photos/places';
 import type { VisionAnalyzeResult, VisionApi, VisionRow } from '../photos/vision';
 import type { VaultChanges } from '../storage/vaultOps';
 import { SyncAuthExpired, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
-import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
+import type { Account, AccountSummary, AiActivityResponse, AiAppsResponse, ChatPrivacy, ClearSpaceFeedsResponse, ConfigResponse, CreateSpaceFeedResponse, DraftChange, DraftsResponse, EnrichFeedDigestResponse, EntryReminderItem, EntryReminderScope, EntryRemindersResponse, FeedAskResponse, FeedBriefingResponse, FeedBriefingWindow, FeedDigestStateResponse, FeedFeedbackBatchResponse, FeedFeedbackResponse, FeedFeedbackSignal, FeedTasteProfile, FeedTasteResponse, InviteLinkPreview, JoinInviteResult, LinkPreview, PttCommentsResponse, PttCommentsSummaryResponse, PullResponse, PushResponse, RecentVersionsResponse, ScheduledCardItem, ServerBatchTranslation, ServerTranscript, ServerTranslation, SessionInfo, SharedResponse, ShortMediaResolveResponse, SignedInAccounts, SpaceFeedItem, SpaceFeedKind, SpaceFeedListResponse, SpacePresenceResponse, SyncSpaceFeedResponse, TranslateUsage, TranslationsResponse, VaultInviteLink, VaultPeople, VersionResponse, VersionsResponse } from './protocol';
 import type { MemberRole } from '../domain/chatSettings';
 import type { NotifyMode } from '../domain/notifications';
 import type { SettingsChange } from '../domain/settingsChanges';
@@ -1458,7 +1458,17 @@ export const summarizeDcardComments = (cardId: string, opts: { lang?: string; fo
     body: JSON.stringify({ cardId, ...opts }),
   });
 
-export type { PttCommentsResponse, PttCommentsSummaryResponse, SpaceFeedItem };
+export const resolveShortMedia = (body: {
+  url: string;
+  password?: string;
+  candidatePasswords?: string[];
+}) =>
+  jsonApiRequest<ShortMediaResolveResponse>('/feeds/resolve-short-media', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+export type { PttCommentsResponse, PttCommentsSummaryResponse, ShortMediaResolveResponse, SpaceFeedItem };
 
 /** Sends a scrubbed client crash/error summary when signed in (best-effort, never throws). */
 export async function sendTelemetryError(payload: {

@@ -38,9 +38,14 @@
     sentIds.add(id);
   }
 
+  function countExternalUrls(text) {
+    return (String(text || '').match(/https?:\/\/[^\s<>"']+/gi) || []).length;
+  }
+
   function recordDcardMeta(it) {
     const prev = sentDcardMeta.get(it.externalId) || {
       maxTextLen: 0,
+      maxLinkCount: 0,
       maxImgLen: 0,
       maxLikes: 0,
       maxCommCount: 0,
@@ -54,12 +59,14 @@
       subCountsByFloor: new Map(),
     };
     const textLen = typeof it.text === 'string' ? it.text.length : 0;
+    const linkCount = countExternalUrls(it.text);
     const imgLen = Array.isArray(it.images) ? it.images.length : 0;
     const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
     const collections = typeof it.dcardCollectionCount === 'number' ? it.dcardCollectionCount : 0;
     const impressions = typeof it.dcardImpressions === 'number' ? it.dcardImpressions : 0;
     prev.maxTextLen = Math.max(prev.maxTextLen, textLen);
+    prev.maxLinkCount = Math.max(prev.maxLinkCount, linkCount);
     prev.maxImgLen = Math.max(prev.maxImgLen, imgLen);
     prev.maxLikes = Math.max(prev.maxLikes, likes);
     prev.maxCommCount = Math.max(prev.maxCommCount, commCount);
@@ -89,6 +96,7 @@
     const prev = sentDcardMeta.get(it.externalId);
     if (!prev) return true;
     const textLen = typeof it.text === 'string' ? it.text.length : 0;
+    const linkCount = countExternalUrls(it.text);
     const imgLen = Array.isArray(it.images) ? it.images.length : 0;
     const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
     const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
@@ -98,7 +106,8 @@
     if (!prev.hasAvatar && typeof it.dcardAuthorAvatar === 'string' && it.dcardAuthorAvatar.startsWith('https://')) return true;
     if (!prev.hasTopics && Array.isArray(it.dcardTopics) && it.dcardTopics.length > 0) return true;
     if (!prev.hasQuoted && Array.isArray(it.dcardQuotedPosts) && it.dcardQuotedPosts.length > 0) return true;
-    if (textLen > prev.maxTextLen + 20) return true;
+    if (linkCount > (prev.maxLinkCount || 0)) return true;
+    if (textLen > prev.maxTextLen && (prev.maxTextLen <= 420 || textLen > prev.maxTextLen + 20)) return true;
     if (imgLen > prev.maxImgLen) return true;
     if (likes > prev.maxLikes) return true;
     if (commCount > prev.maxCommCount) return true;

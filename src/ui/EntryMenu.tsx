@@ -40,6 +40,7 @@ import { googleSearchUrl, googleTranslateUrl, openOutside } from './translate';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { formatFeedAuthor } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
+import { useSaveFeedImagesToDrive } from './feedMediaSave';
 import { markFeedCardRead, markFeedCardUnread, useIsFeedCardRead } from './feedReadState';
 import { useVaultSaver } from './AiAccessField';
 import { useUndo } from './useUndo';
@@ -515,6 +516,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   const saveVault = useVaultSaver();
   const isFeedEntry = !!card.feed;
   const isFeedRead = useIsFeedCardRead(card.id, isFeedEntry);
+  const feedMediaSave = useSaveFeedImagesToDrive(isFeedEntry ? card : undefined);
   const forwardSpaces = forwardDestinations(vaults, locked);
   // A line about the chat ("Sam pinned …") belongs where it happened: it's archived or removed, never moved.
   const line = card.type === 'note' && !!card.service;
@@ -1103,6 +1105,15 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
           {canForward && (
             <Item icon="forward" onClick={() => setPanel('forward')}>
               Save to Space…
+            </Item>
+          )}
+          {feedMediaSave.canSave && (
+            <Item icon="image" onClick={run(() => void feedMediaSave.saveToDrive())}>
+              {feedMediaSave.saving
+                ? `Saving ${feedMediaSave.saving.done}/${feedMediaSave.saving.total}…`
+                : feedMediaSave.photoCount === 1
+                  ? 'Save photo to Drive'
+                  : `Save ${feedMediaSave.photoCount} photos to Drive`}
             </Item>
           )}
           {can.pin && !card.archived && !card.template && (

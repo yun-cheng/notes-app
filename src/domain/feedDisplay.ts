@@ -1,7 +1,8 @@
+import { splitLinks } from './content';
 import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
 import { extractPttAuthorId, normalizePttImageUrl } from './pttParser';
-import type { CardFeedSource } from './types';
+import type { CardFeedSource, JSONNode, NoteCard, TodoCard } from './types';
 
 /**
  * Unified, source-agnostic display formatting for Feed-Linked entries across the stream, Newsroom, and EntrySheet.
@@ -242,4 +243,92 @@ export function stripImageUrlsFromExcerpt(text: string, feedImages?: readonly st
     .replace(BARE_URL_RE, (match) => (resolveInlineImageUrl(match, imgSet) ? '' : match))
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+/** Normalizes any feed image or inline URL to its canonical safe HTTPS image URL (or null if unsafe/not an image). */
+export function canonicalFeedImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
+  if (typeof raw !== 'string') return null;
+  const resolved = resolveInlineImageUrl(raw, feedImageSet);
+  if (resolved) return resolved;
+  const safe = safeHttpHref(raw);
+  return safe?.startsWith('https://') ? safe : null;
+}
+
+/**
+ * Collects every safe HTTPS photo URL belonging to a feed entry in document order:
+ * inline image URLs inside `card.content` first, followed by any remaining `card.feed.images` enclosures (deduplicated),
+ * excluding any URLs already archived to Google Drive (`card.feed.archivedImages`).
+ */
+export function collectFeedEntryPhotoUrls(card: Pick<NoteCard | TodoCard, 'content' | 'feed'>): string[] {
+  const rawFeedImages = card.feed?.images ?? [];
+  const feedImageSet = new Set(
+    rawFeedImages.map((u) => normalizePttImageUrl(u) ?? u).filter((u): u is string => typeof u === 'string' && u.length > 0),
+  );
+  const archivedSet = new Set<string>();
+  for (const raw of card.feed?.archivedImages ?? []) {
+    if (typeof raw !== 'string' || !raw) continue;
+    archivedSet.add(raw);
+    const norm = canonicalFeedImageUrl(raw, feedImageSet);
+    if (norm) archivedSet.add(norm);
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (url: string | null) => {
+    if (!url || !url.startsWith('https://') || seen.has(url) || archivedSet.has(url)) return;
+    seen.add(url);
+    out.push(url);
+  };
+
+  const walk = (node: JSONNode | undefined) => {
+    if (!node) return;
+    if (node.type === 'image' && typeof node.attrs?.src === 'string') {
+      add(canonicalFeedImageUrl(node.attrs.src, feedImageSet));
+    }
+    if (node.type === 'text' && typeof node.text === 'string') {
+      const linkMark = (node.marks ?? []).find((m) => m.type === 'link' && typeof m.attrs?.href === 'string');
+      if (linkMark) {
+        add(resolveInlineImageUrl(String(linkMark.attrs?.href ?? ''), feedImageSet));
+      } else {
+        for (const part of splitLinks(node.text)) {
+          if (part.href) add(resolveInlineImageUrl(part.href, feedImageSet));
+        }
+      }
+    }
+    if (node.content?.length) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  walk(card.content);
+
+  for (const raw of rawFeedImages) {
+    if (typeof raw !== 'string') continue;
+    add(canonicalFeedImageUrl(raw, feedImageSet));
+  }
+  return out;
+}
+
+/**
+ * Computes the best available comment count for a feed post, falling back cleanly from live-fetched counts to stored
+ * `pttCommentCount` / `dcardCommentCount` and, for PTT index-only refreshes, `|pttPushScore|` (or 100 for `爆`).
+ */
+export function effectiveFeedCommentCount(feed: CardFeedSource | undefined | null, liveCount?: number | null): number {
+  if (!feed) return 0;
+  if (typeof liveCount === 'number' && Number.isFinite(liveCount) && liveCount > 0) {
+    return Math.round(liveCount);
+  }
+  if (feed.platform === 'ptt') {
+    const stored = typeof feed.pttCommentCount === 'number' && feed.pttCommentCount > 0 ? feed.pttCommentCount : 0;
+    const scoreFloor = typeof feed.pttPushScore === 'number' && Number.isFinite(feed.pttPushScore)
+      ? Math.abs(Math.round(feed.pttPushScore))
+      : 0;
+    const boomFloor = feed.pttPushLabel?.trim() === '爆' ? 100 : 0;
+    return Math.max(stored, scoreFloor, boomFloor);
+  }
+  if (feed.platform === 'dcard') {
+    const stored = typeof feed.dcardCommentCount === 'number' && feed.dcardCommentCount > 0 ? feed.dcardCommentCount : 0;
+    const embedded = Array.isArray(feed.dcardComments) ? feed.dcardComments.length : 0;
+    return Math.max(stored, embedded);
+  }
+  return 0;
 }

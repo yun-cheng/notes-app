@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { feedMuteReason } from './chatSettings';
-import { formatFeedAuthor, formatFeedHeader, formatFeedSourceLabel, isFeedSourceRedundant, parseFeedTitle } from './feedDisplay';
+import {
+  collectFeedEntryPhotoUrls,
+  effectiveFeedCommentCount,
+  formatFeedAuthor,
+  formatFeedHeader,
+  formatFeedSourceLabel,
+  isFeedSourceRedundant,
+  parseFeedTitle,
+} from './feedDisplay';
 
 describe('feedDisplay', () => {
   it('formats PTT authors cleanly without parenthetical nickname noise', () => {
@@ -143,5 +151,63 @@ describe('feedDisplay', () => {
         { mutedAuthors: ['alice (舊暱稱)'] },
       ),
     ).toBe('@alice');
+  });
+
+  it('collects all safe HTTPS photo URLs in document order across inline prose and enclosures without duplicates', () => {
+    const urls = collectFeedEntryPhotoUrls({
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Pic 1 https://imgur.com/First123 and pic 2 https://i.imgur.com/Second456.png' },
+            ],
+          },
+          { type: 'image', attrs: { src: 'javascript:alert(1)' } },
+          { type: 'image', attrs: { src: 'https://cdn.example.com/third.webp' } },
+        ],
+      },
+      feed: {
+        platform: 'ptt',
+        images: ['https://i.imgur.com/First123.jpg', 'https://cdn.example.com/fourth.jpg'],
+      },
+    });
+    expect(urls).toEqual([
+      'https://i.imgur.com/First123.jpg',
+      'https://i.imgur.com/Second456.png',
+      'https://cdn.example.com/third.webp',
+      'https://cdn.example.com/fourth.jpg',
+    ]);
+  });
+
+  it('excludes already archivedImages from collectFeedEntryPhotoUrls to prevent duplicate Drive re-saves', () => {
+    const urls = collectFeedEntryPhotoUrls({
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: 'Archived https://imgur.com/Done123 and remaining https://i.imgur.com/Keep456.jpg' },
+            ],
+          },
+        ],
+      },
+      feed: {
+        platform: 'ptt',
+        images: ['https://imgur.com/Done123', 'https://cdn.example.com/done2.png', 'https://cdn.example.com/keep2.png'],
+        archivedImages: ['https://i.imgur.com/Done123.jpg', 'https://cdn.example.com/done2.png'],
+      },
+    });
+    expect(urls).toEqual(['https://i.imgur.com/Keep456.jpg', 'https://cdn.example.com/keep2.png']);
+  });
+
+  it('computes effective feed comment counts with PTT push-score & boom fallbacks and live overrides', () => {
+    expect(effectiveFeedCommentCount({ platform: 'ptt', pttCommentCount: 0, pttPushScore: 25 })).toBe(25);
+    expect(effectiveFeedCommentCount({ platform: 'ptt', pttCommentCount: 0, pttPushLabel: '爆', pttPushScore: 100 })).toBe(100);
+    expect(effectiveFeedCommentCount({ platform: 'ptt', pttCommentCount: 12, pttPushScore: 30 })).toBe(30);
+    expect(effectiveFeedCommentCount({ platform: 'ptt', pttCommentCount: 12, pttPushScore: 30 }, 48)).toBe(48);
+    expect(effectiveFeedCommentCount({ platform: 'dcard', dcardCommentCount: 0, dcardComments: [{ floor: 1, author: 'A', content: 'hi' }] })).toBe(1);
   });
 });

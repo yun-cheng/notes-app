@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
 import { formatDcardLikeLabel } from '../domain/dcardParser';
 import { safeHttpHref } from '../domain/feedParser';
@@ -7,6 +8,8 @@ import type { DcardComment, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
+import { useVaultSaver } from './AiAccessField';
+import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
@@ -19,6 +22,7 @@ export function isDcardArticleCard(card: NoteCard | TodoCard): boolean {
 function CommentText({ text }: { text: string }) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
+  const [viewingUrl, setViewingUrl] = useState<string | null>(null);
   const images = useMemo(() => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -69,13 +73,15 @@ function CommentText({ text }: { text: string }) {
       {visibleImages.length > 0 && (
         <div className="feed-comment__media">
           {visibleImages.map((src) => (
-            <a
+            <button
               key={src}
-              href={src}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="feed-comment__thumb-link"
-              onClick={(e) => e.stopPropagation()}
+              type="button"
+              className="feed-comment__thumb-link feed-comment__thumb-btn"
+              aria-label="View comment photo"
+              onClick={(e) => {
+                e.stopPropagation();
+                setViewingUrl(src);
+              }}
             >
               <img
                 src={src}
@@ -92,9 +98,12 @@ function CommentText({ text }: { text: string }) {
                   })
                 }
               />
-            </a>
+            </button>
           ))}
         </div>
+      )}
+      {viewingUrl && (
+        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} onClose={() => setViewingUrl(null)} />
       )}
     </>
   );
@@ -157,6 +166,7 @@ export function DcardComments({
     setSummary(null);
     setSummaryError(null);
     setSummarizing(false);
+    setShowMutedComments(false);
   }, [card.id]);
 
   useEffect(() => {
@@ -165,13 +175,41 @@ export function DcardComments({
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [scrollIntoView, card.id]);
 
+  const saveVault = useVaultSaver();
+  const [showMutedComments, setShowMutedComments] = useState(false);
+
+  const mutedAuthorKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of homeVault?.chat?.feed?.mutedAuthors ?? []) {
+      const k = normalizeFeedAuthorMatchKey(a);
+      if (k) set.add(k);
+    }
+    return set;
+  }, [homeVault?.chat?.feed?.mutedAuthors]);
+
+  const canMuteCommenter = !viewOnly && !!homeVault && isFeedSpace(homeVault) && isVaultAdmin(homeVault.role);
+  const muteCommenter = (authorName: string) => {
+    const clean = authorName.trim();
+    if (!homeVault || !clean || clean === '匿名' || !canMuteCommenter) return;
+    const prev = homeVault.chat?.feed ?? {};
+    const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), clean], { stripLeadingAt: true });
+    const nextChat = parseVaultChatSettings({ ...(homeVault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
+    if (nextChat === undefined) return;
+    void saveVault(homeVault.id, { chat: nextChat }, `Hid comments & posts from ${clean}`);
+  };
+
   const popularCount = useMemo(() => comments.filter((c) => (c.likeCount ?? 0) >= 5).length, [comments]);
   const hostCount = useMemo(() => comments.filter((c) => c.isHost).length, [comments]);
 
-  const visible = useMemo(() => {
+  const { visible, mutedHiddenCount } = useMemo(() => {
     const q = query.trim().toLowerCase();
     const floorQuery = q.match(/^#?b?(\d+)$/i)?.[1];
-    return comments.filter((c) => {
+    let hidden = 0;
+    const list = comments.filter((c) => {
+      if (mutedAuthorKeys.size > 0 && !showMutedComments && mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author))) {
+        hidden++;
+        return false;
+      }
       if (filterMode === 'popular' && (c.likeCount ?? 0) < 5) return false;
       if (filterMode === 'host' && !c.isHost) return false;
       if (q) {
@@ -180,7 +218,8 @@ export function DcardComments({
       }
       return true;
     });
-  }, [comments, filterMode, query]);
+    return { visible: list, mutedHiddenCount: hidden };
+  }, [comments, mutedAuthorKeys, showMutedComments, filterMode, query]);
 
   const canAiSummarize =
     !viewOnly &&
@@ -331,25 +370,48 @@ export function DcardComments({
             'Open the post tab with the browser extension to sync replies.'
           )}
         </p>
-      ) : visible.length === 0 ? (
+      ) : visible.length === 0 && mutedHiddenCount === 0 ? (
         <p className="prose-note">No matching comments.</p>
       ) : (
-        <div className="feed-comments__list">
-          {visible.map((c) => (
-            <article key={c.floor} className="comment feed-comment">
-              <header className="feed-comment__head">
-                <span className="feed-comment__who">
-                  <strong>{c.author}</strong>
-                  {c.isHost && <span className="feed-comment__op">OP</span>}
-                </span>
-                {typeof c.likeCount === 'number' && c.likeCount > 0 && (
-                  <span className="muted feed-comment__likes">♥ {formatDcardLikeLabel(c.likeCount)}</span>
-                )}
-              </header>
-              <CommentText text={c.content} />
-            </article>
-          ))}
-        </div>
+        <>
+          <div className="feed-comments__list">
+            {visible.map((c) => (
+              <article key={c.floor} className="comment feed-comment">
+                <header className="feed-comment__head">
+                  <span className="feed-comment__who">
+                    <span className="feed-comment__author feed-comment__author--static">{c.author}</span>
+                    {c.isHost && <span className="feed-comment__op">OP</span>}
+                  </span>
+                  <span className="feed-comment__right">
+                    {typeof c.likeCount === 'number' && c.likeCount > 0 && (
+                      <span className="muted feed-comment__likes">♥ {formatDcardLikeLabel(c.likeCount)}</span>
+                    )}
+                    {canMuteCommenter && c.author.trim() && c.author.trim() !== '匿名' && !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author)) && (
+                      <button
+                        type="button"
+                        className="feed-comment__hide"
+                        aria-label={`Hide ${c.author}`}
+                        title={`Hide comments & posts from ${c.author}`}
+                        onClick={() => muteCommenter(c.author)}
+                      >
+                        <Icon name="hide" size={12} />
+                      </button>
+                    )}
+                  </span>
+                </header>
+                <CommentText text={c.content} />
+              </article>
+            ))}
+          </div>
+          {mutedHiddenCount > 0 && (
+            <p className="prose-note feed-comments__muted-note">
+              {mutedHiddenCount} {mutedHiddenCount === 1 ? 'comment' : 'comments'} hidden from muted authors ·{' '}
+              <button type="button" className="feed-comments__muted-btn" onClick={() => setShowMutedComments(true)}>
+                Show
+              </button>
+            </p>
+          )}
+        </>
       )}
     </section>
   );

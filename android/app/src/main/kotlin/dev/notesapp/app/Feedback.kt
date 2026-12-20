@@ -86,6 +86,49 @@ object Feedback {
     private var of: String? = null
     private var lookedAt = 0L
     private var sending = false
+    private val crashWatched = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Defense-in-depth sanitizer for crash/trail text before persisting or submitting. */
+    internal fun scrubReportText(raw: String): String {
+        val capped = raw.take(6000)
+        val quoteSentinel = "\uE000"
+        return capped
+            .replace(Regex("JSON input:.*", RegexOption.DOT_MATCHES_ALL), "JSON input: …")
+            .replace(Regex("\"[^\"\\n]*\"|“[^”\\n]*”|`[^`\\n]*`"), quoteSentinel)
+            .replace(Regex("(?<![A-Za-z0-9])'[^'\\n]*'(?![A-Za-z0-9])"), quoteSentinel)
+            .replace(Regex("\"[^\"\\n]*$|“[^”\\n]*$|`[^`\\n]*$", RegexOption.MULTILINE), quoteSentinel)
+            .replace(Regex("(?:^|(?<=[\\s=:(,]))'[^'\\n]*$", RegexOption.MULTILINE), quoteSentinel)
+            .replace(quoteSentinel, "\"…\"")
+            .replace(Regex("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+"), "Bearer [redacted]")
+            .replace(Regex("(?i)\\b(access_token|refresh_token|id_token|client_secret|authorization|auth_token|api_key|secret|password|passwd|token|pin|code)\\s*[:=]\\s*[^\\s,;&}\"']+"), "$1=[redacted]")
+            .replace(Regex("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?:\\.[A-Za-z0-9_-]*)?"), "[jwt]")
+            .replace(Regex("(?i)\\b(?:wss?|file|notesapp(?:-dev)?):\\/\\/[^\\s)\"']+"), "url://…")
+            .replace(Regex("(?:\\/(?:Users|home|data\\/user\\/\\d+)|[A-Za-z]:\\\\Users)[^\\s)\"']+"), "/path/…")
+            .replace(Regex("(?i)\\/(?:s|join|join-folder|call|invite-links|folder-invites|invites|shares|links)\\/[^\\s?#/\"')]+"), "/[redacted]")
+            .replace(Regex("(?i)\\/public\\/(?:calls|calendar)\\/[^\\s?#/\"')]+"), "/public/[redacted]")
+            .replace(Regex("(?i)\\/telegram\\/links\\/[^\\s?#/\"')]+"), "/telegram/links/[redacted]")
+            .replace(Regex("(?i)\\/vaults\\/hidden\\b"), "/vaults")
+            .replace(Regex("[^\\s@%]+(?:@|%40)[^\\s@%]+\\.[^\\s@%]+", RegexOption.IGNORE_CASE), "…@…")
+            .replace(Regex("\\?[^\\s#]+"), "?…")
+            .replace(Regex("#[^\\s)\"']+"), "#…")
+    }
+
+    /** Resets per-account transient state when switching away from a prior account or signing out. */
+    fun resetForAccount(context: Context, nextAccount: String?) {
+        if (of == nextAccount) return
+        val hadAccount = of != null
+        of = nextAccount
+        lookedAt = 0L
+        unread = 0
+        if (hadAccount || nextAccount == null) {
+            draft = ""
+            draftShots = emptyList()
+            asked = null
+            crash = null
+            runCatching { crashFile(context).delete() }
+            Trail.clear()
+        }
+    }
 
     /** One form at a time: asked for again, it stays as it is. */
     fun ask(next: Asked) { if (asked == null) asked = next }
@@ -103,29 +146,48 @@ object Feedback {
     /** On coming to the app: sends what waits, and looks for news every five minutes, or `now`. */
     suspend fun look(context: Context, model: AppModel, now: Boolean = false) {
         val account = model.account?.id ?: return
-        if (of != account) { of = account; lookedAt = 0; unread = 0 }
+        val api = model.api
+        if (of != account) resetForAccount(context, account)
         if (!sending) {
             sending = true
-            val sent = try { Reports.sendWaiting(waiting(context, account)) { model.api.sendReport(it) } } finally { sending = false }
-            if (sent > 0) { model.say(if (sent == 1) "Your report was sent" else "Your $sent reports were sent"); lookedAt = 0; changed++ }
+            val sent = try { Reports.sendWaiting(waiting(context, account)) { api.sendReport(it) } } finally { sending = false }
+            if (sent > 0 && of == account) { model.say(if (sent == 1) "Your report was sent" else "Your $sent reports were sent"); lookedAt = 0; changed++ }
         }
+        if (of != account) return
         if (!now && System.currentTimeMillis() - lookedAt < 300_000) return
-        lookedAt = System.currentTimeMillis()
-        val n = runCatching { model.api.reportsUnread() }.getOrNull() ?: return
-        if (of == account) unread = n
+        val n = runCatching { api.reportsUnread() }.getOrNull() ?: return
+        if (of == account) {
+            lookedAt = System.currentTimeMillis()
+            unread = n
+        }
     }
 
     /** True when it went, false when it's kept to send later. Throws when the server turned it down. */
     suspend fun send(context: Context, model: AppModel, report: NewReport): Boolean {
-        val went = Reports.sendOrKeep(report, waiting(context, model.accountId)) { model.api.sendReport(it) }
-        if (went) {
+        val api = model.api
+        val account = model.accountId
+        val went = Reports.sendOrKeep(report, waiting(context, account)) { api.sendReport(it) }
+        if (went && (of == null || of == account)) {
             changed++
             model.trackEvent("report_submitted")
         }
         return went
     }
 
-    fun forget(context: Context, account: String) = waiting(context, account).forget()
+    fun forget(context: Context, account: String) {
+        waiting(context, account).forget()
+        if (of == account) {
+            of = null
+            lookedAt = 0L
+            unread = 0
+            draft = ""
+            draftShots = emptyList()
+            asked = null
+            crash = null
+            runCatching { crashFile(context).delete() }
+            Trail.clear()
+        }
+    }
 
     // A crash
 
@@ -133,13 +195,17 @@ object Feedback {
 
     /** Keeps what went wrong as the app goes down, then lets Android close it as it would. */
     fun watchForCrashes(context: Context) {
-        val file = crashFile(context)
+        if (!crashWatched.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        val file = crashFile(appContext)
         runCatching { crash = file.takeIf { it.exists() }?.let { json.decodeFromString(Crash.serializer(), it.readText()) } }
         file.delete()
         val before = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching {
-                val crashed = Crash(System.currentTimeMillis(), BuildConfig.VERSION_NAME, Trail.plainError(error, frames = 25).take(6000), Trail.steps())
+                val scrubbedError = scrubReportText(Trail.plainError(error, frames = 25)).take(6000)
+                val scrubbedTrail = Trail.steps().map { it.copy(what = scrubReportText(it.what).take(900)) }
+                val crashed = Crash(System.currentTimeMillis(), BuildConfig.VERSION_NAME, scrubbedError, scrubbedTrail)
                 file.writeText(json.encodeToString(Crash.serializer(), crashed))
             }
             before?.uncaughtException(thread, error)
@@ -352,17 +418,24 @@ object FeedbackButton {
                     picture = model.scope.async { screenPicture(on) }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (!dragged && hypot(e.rawX - fromX, e.rawY - fromY) > slop) dragged = true
+                    if (!dragged && hypot(e.rawX - fromX, e.rawY - fromY) > slop) {
+                        dragged = true
+                        picture?.cancel()
+                        picture = null
+                    }
                     if (dragged) runCatching { on.windowManager.updateViewLayout(this, params(e.rawX, e.rawY)) }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     held = false
                     if (dragged) {
                         dragged = false
+                        picture?.cancel()
                         if (e.actionMasked == MotionEvent.ACTION_UP) Settings.feedbackAt(e.rawX < screen().width / 2, e.rawY / screen().height)
                         runCatching { on.windowManager.updateViewLayout(this, params()) }
                     } else if (e.actionMasked == MotionEvent.ACTION_UP) {
                         Feedback.ask(Feedback.Asked(ReportKind.bug, picture))
+                    } else {
+                        picture?.cancel()
                     }
                     picture = null
                 }

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { makeBackup } from '../domain/backup';
+import { isExportHiddenCard, makeBackup } from '../domain/backup';
 import { linkTitle } from '../domain/cardIndex';
 import { buildMarkdownMediaZip, cardsToPrintableHtml, collectPhotoRefs, SAFE_RASTER_MIMES, todosToIcs } from '../domain/richExport';
 import { useCards, useToday } from '../state/CardsContext';
+import { isSealed } from '../storage/repository';
 import {
   disableCalendarFeed,
   enableCalendarFeed,
@@ -19,6 +20,7 @@ import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
 import { cloudExcludedVaultIds, isDriveAutoBackupEnabled, setDriveAutoBackupEnabled } from './useDriveAutoBackup';
+import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
 function driveStatusNote(driveStatus: DriveBackupStatus | null, driveStatusError: boolean): string {
   if (driveStatus?.driveConnected) {
@@ -97,12 +99,20 @@ export function ExportDialog({
   initialVaultId?: string;
   singleCardId?: string;
 }) {
-  const { index, repo, photos, vaults, locked, accountId } = useCards();
+  const { index, repo, photos, vaults, locked, keyring, accountId } = useCards();
   const today = useToday();
+  const viewOnly = useViewOnly();
   const toast = useToast();
   const dialogRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController | null>(null);
+  const latestRef = useRef({ locked, keyring, accountId, vaults });
+  latestRef.current = { locked, keyring, accountId, vaults };
 
-  const unlockedVaults = useMemo(() => vaults.filter((v) => !v.withheld && !locked.has(v.id)), [vaults, locked]);
+  const unlockedVaults = useMemo(
+    () => vaults.filter((v) => !v.withheld && !locked.has(v.id) && (!v.encryption || !!keyring.key(v.id))),
+    [vaults, locked, keyring],
+  );
   const [scope, setScope] = useState<string>(singleCardId ? `card:${singleCardId}` : initialVaultId ?? 'all');
   const [includeDoneIcs, setIncludeDoneIcs] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -117,9 +127,21 @@ export function ExportDialog({
   const [autoBackup, setAutoBackup] = useState(() => isDriveAutoBackupEnabled(accountId));
 
   const unencryptedVaults = useMemo(
-    () => vaults.filter((v) => !v.withheld && v.lock === 'none' && !v.encryption),
+    () => vaults.filter((v) => !v.withheld && !v.hidden && v.lock === 'none' && !v.encryption),
     [vaults],
   );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    setAutoBackup(isDriveAutoBackupEnabled(accountId));
+  }, [accountId]);
 
   const closeSafe = useCallback(() => {
     if (!busy) onClose();
@@ -149,9 +171,9 @@ export function ExportDialog({
     return () => {
       active = false;
     };
-  }, []);
+  }, [accountId]);
 
-  // Reset stale feedVaultId if that space was deleted, PIN-locked, or encrypted (skip while vaults are still loading).
+  // Reset stale feedVaultId if that space was deleted, hidden, PIN-locked, or encrypted.
   useEffect(() => {
     if (!vaults.length) return;
     if (feedVaultId && !unencryptedVaults.some((v) => v.id === feedVaultId)) {
@@ -159,28 +181,56 @@ export function ExportDialog({
     }
   }, [feedVaultId, unencryptedVaults, vaults.length]);
 
+  // Reset stale export scope if the chosen space locks, is withheld, or loses its E2EE key.
+  useEffect(() => {
+    if (!vaults.length || scope === 'all' || scope.startsWith('card:')) return;
+    if (!unlockedVaults.some((v) => v.id === scope)) {
+      setScope('all');
+    }
+  }, [scope, unlockedVaults, vaults.length]);
+
+  const unlockedVaultIds = useMemo(() => new Set(unlockedVaults.map((v) => v.id)), [unlockedVaults]);
+
   const scopedCards = useMemo(() => {
+    const now = Date.now();
+    const eligible = (c: (typeof index.live)[number]) =>
+      !c.deleted && !index.lockedCards.has(c.id) && unlockedVaultIds.has(c.vaultId) && !isSealed(c) && !isExportHiddenCard(c, now);
     if (scope.startsWith('card:')) {
       const id = scope.slice(5);
       const card = index.byId.get(id);
-      return card ? [card] : [];
+      return card && eligible(card) ? [card] : [];
     }
-    if (scope === 'all') return index.live;
-    return index.live.filter((c) => c.vaultId === scope);
-  }, [index, scope]);
+    if (scope === 'all') return index.live.filter(eligible);
+    if (!unlockedVaultIds.has(scope)) return [];
+    return index.live.filter((c) => c.vaultId === scope && eligible(c));
+  }, [index, scope, unlockedVaultIds]);
 
   const scopeLabel = useMemo(() => {
     if (scope.startsWith('card:')) {
-      const c = index.byId.get(scope.slice(5));
-      return c?.title || 'Entry';
+      return scopedCards[0]?.title || 'Entry';
     }
     if (scope === 'all') return 'All spaces';
-    return vaults.find((v) => v.id === scope)?.name ?? 'Space';
-  }, [index, scope, vaults]);
+    return unlockedVaults.find((v) => v.id === scope)?.name ?? 'Space';
+  }, [scope, scopedCards, unlockedVaults]);
 
   const safeSlug = scopeLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'notes';
 
+  const isScopeStillUnlocked = (vaultIds: ReadonlySet<string>, startedAccount: string): boolean => {
+    const cur = latestRef.current;
+    if (!mountedRef.current || cur.accountId !== startedAccount) return false;
+    for (const vid of vaultIds) {
+      if (cur.locked.has(vid)) return false;
+      const v = cur.vaults.find((x) => x.id === vid);
+      if (!v || v.withheld || (v.encryption && !cur.keyring.key(vid))) return false;
+    }
+    return true;
+  };
+
   const handleExportMarkdownMedia = async () => {
+    const startedAccount = accountId;
+    const exportedVaultIds = new Set(scopedCards.map((c) => c.vaultId));
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     setBusy('md-zip');
     setProgress(null);
     setError(null);
@@ -189,35 +239,68 @@ export function ExportDialog({
         index,
         scopedCards,
         (id) => photos.blob(id),
-        (done, total) => setProgress(`Bundling media ${done}/${total}…`),
+        (done, total) => {
+          if (!isScopeStillUnlocked(exportedVaultIds, startedAccount)) {
+            ctrl.abort();
+            return;
+          }
+          setProgress(`Bundling media ${done}/${total}…`);
+        },
+        { signal: ctrl.signal },
       );
+      if (!isScopeStillUnlocked(exportedVaultIds, startedAccount)) {
+        if (mountedRef.current) setError('A space was locked during export. Unlock it and try again.');
+        return;
+      }
       downloadBytes(res.zipBytes as BlobPart, `${safeSlug}-markdown-${today}.zip`, 'application/zip');
-      toast(`Exported ${res.cardCount} entries and ${res.assetCount} media files`);
+      const skipNote = res.skippedAssets ? ` (${res.skippedAssets} oversized media skipped)` : '';
+      toast(`Exported ${res.cardCount} entries and ${res.assetCount} media files${skipNote}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Export failed.');
+      if (mountedRef.current && !ctrl.signal.aborted) {
+        setError(err instanceof Error ? err.message : 'Export failed.');
+      }
     } finally {
-      setBusy(null);
-      setProgress(null);
+      if (abortRef.current === ctrl) abortRef.current = null;
+      if (mountedRef.current) {
+        setBusy(null);
+        setProgress(null);
+      }
     }
   };
 
   const handleExportHtml = async (printNow: boolean) => {
+    const startedAccount = accountId;
+    const exportedVaultIds = new Set(scopedCards.map((c) => c.vaultId));
     setBusy(printNow ? 'print' : 'html');
     setProgress(null);
     setError(null);
     try {
       const imgMap = new Map<string, string>();
-      // Cap inline base64 data URLs (60 photos, 4 MiB each) to keep HTML archival and Print-to-PDF responsive.
+      // Cap inline base64 data URLs (60 photos, 4 MiB each, 32 MiB total) to keep HTML archival and Print-to-PDF responsive.
       const capped = collectPhotoRefs(scopedCards).slice(0, 60);
+      const MAX_INLINE_TOTAL = 32 * 1024 * 1024;
+      let totalImgBytes = 0;
       let done = 0;
       for (const p of capped) {
+        if (!isScopeStillUnlocked(exportedVaultIds, startedAccount)) {
+          if (mountedRef.current) setError('A space was locked during export. Unlock it and try again.');
+          return;
+        }
         const blob = await photos.blob(p.fetchId).catch(() => null);
         const mime = (blob?.type ?? '').split(';')[0].trim().toLowerCase();
-        if (blob && SAFE_RASTER_MIMES.has(mime) && blob.size <= 4 * 1024 * 1024) {
-          imgMap.set(p.refId, await blobToDataUrl(blob));
+        if (blob && SAFE_RASTER_MIMES.has(mime) && blob.size <= 4 * 1024 * 1024 && totalImgBytes + blob.size <= MAX_INLINE_TOTAL) {
+          const dataUrl = await blobToDataUrl(blob).catch(() => '');
+          if (dataUrl) {
+            imgMap.set(p.refId, dataUrl);
+            totalImgBytes += blob.size;
+          }
         }
         done++;
-        if (capped.length > 5) setProgress(`Embedding images ${done}/${capped.length}…`);
+        if (mountedRef.current && capped.length > 5) setProgress(`Embedding images ${done}/${capped.length}…`);
+      }
+      if (!isScopeStillUnlocked(exportedVaultIds, startedAccount)) {
+        if (mountedRef.current) setError('A space was locked during export. Unlock it and try again.');
+        return;
       }
       const html = cardsToPrintableHtml(index, scopedCards, { title: scopeLabel, imageDataUrls: imgMap });
       if (printNow) {
@@ -230,10 +313,12 @@ export function ExportDialog({
         toast(`Exported ${scopeLabel} as HTML`);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'HTML export failed.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'HTML export failed.');
     } finally {
-      setBusy(null);
-      setProgress(null);
+      if (mountedRef.current) {
+        setBusy(null);
+        setProgress(null);
+      }
     }
   };
 
@@ -241,48 +326,77 @@ export function ExportDialog({
     const ics = todosToIcs(scopedCards, {
       calendarName: scopeLabel,
       includeDone: includeDoneIcs,
-      titleOf: (id, fallback) => linkTitle(index, id, fallback),
+      titleOf: (id, fallback) => {
+        const target = index.byId.get(id);
+        if (target && isExportHiddenCard(target)) return 'Private';
+        return linkTitle(index, id, fallback);
+      },
     });
     downloadBytes(ics, `${safeSlug}-todos-${today}.ics`, 'text/calendar;charset=utf-8');
     toast(`Exported todos calendar (.ics)`);
   };
 
   const handleSaveFeed = async (rotate = false) => {
+    if (viewOnly) {
+      setError(VIEW_ONLY_NOTE);
+      return;
+    }
     setBusy('feed');
     setError(null);
     try {
       const next = await enableCalendarFeed({ vaultId: feedVaultId || null, rotate });
+      if (!mountedRef.current) return;
       setFeed(next);
       toast(rotate ? 'Calendar link rotated' : 'Live calendar feed enabled');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update calendar feed.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not update calendar feed.');
     } finally {
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 
   const handleDisableFeed = async () => {
+    if (viewOnly) {
+      setError(VIEW_ONLY_NOTE);
+      return;
+    }
     setBusy('feed');
     setError(null);
     try {
       await disableCalendarFeed();
+      if (!mountedRef.current) return;
       setFeed({ enabled: false, url: null, vaultId: null });
       toast('Live calendar feed disabled');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not disable calendar feed.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not disable calendar feed.');
     } finally {
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 
   const handleBackupToDrive = async () => {
+    if (viewOnly) {
+      setError(VIEW_ONLY_NOTE);
+      return;
+    }
+    const startedAccount = accountId;
     setBusy('drive-backup');
     setError(null);
     try {
       const excluded = cloudExcludedVaultIds(vaults, locked);
       const { vaults: expVaults, cards } = await repo.exportAll(excluded);
-      const json = JSON.stringify(makeBackup(expVaults, cards));
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
+      // Re-filter against store-fresh vault flags and sealed/ephemeral checks before uploading to Drive.
+      const storeExcluded = cloudExcludedVaultIds(expVaults, latestRef.current.locked);
+      const safeVaults = expVaults.filter((v) => !storeExcluded.has(v.id));
+      const safeCards = cards.filter((c) => !storeExcluded.has(c.vaultId) && !isSealed(c) && !isExportHiddenCard(c));
+      if (safeCards.length === 0) {
+        setError('No unencrypted cards are available to back up to Google Drive.');
+        return;
+      }
+      const json = JSON.stringify(makeBackup(safeVaults, safeCards));
       const res = await uploadDriveBackup(json, `notes-backup-${today}.json`);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
       setDriveStatus({
         driveConnected: true,
         lastBackupAt: res.lastBackupAt,
@@ -290,11 +404,11 @@ export function ExportDialog({
         bytes: res.bytes,
         fileId: res.fileId,
       });
-      toast(`Backed up ${cards.length} cards (${formatBytes(res.bytes)}) to Google Drive`);
+      toast(`Backed up ${safeCards.length} cards (${formatBytes(res.bytes)}) to Google Drive`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not back up to Google Drive.');
+      if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not back up to Google Drive.');
     } finally {
-      setBusy(null);
+      if (mountedRef.current) setBusy(null);
     }
   };
 
@@ -358,7 +472,7 @@ export function ExportDialog({
             </p>
             <label className="field">
               <span className="field__label">Spaces included in feed</span>
-              <select value={feedVaultId} onChange={(e) => setFeedVaultId(e.target.value)} disabled={busy !== null}>
+              <select value={feedVaultId} onChange={(e) => setFeedVaultId(e.target.value)} disabled={busy !== null || viewOnly}>
                 <option value="">All non-encrypted spaces</option>
                 {unencryptedVaults.map((v) => (
                   <option key={v.id} value={v.id}>
@@ -375,6 +489,10 @@ export function ExportDialog({
                     type="button"
                     className="btn btn--primary"
                     onClick={() => {
+                      if (!navigator.clipboard?.writeText) {
+                        toast('Could not copy URL — select and copy it manually.');
+                        return;
+                      }
                       void navigator.clipboard
                         .writeText(feed.url!)
                         .then(() => toast('Calendar subscription URL copied'))
@@ -383,13 +501,13 @@ export function ExportDialog({
                   >
                     Copy feed URL
                   </button>
-                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleSaveFeed(false)}>
+                  <button type="button" className="btn" disabled={busy !== null || viewOnly} title={viewOnly ? VIEW_ONLY_NOTE : undefined} onClick={() => void handleSaveFeed(false)}>
                     Update scope
                   </button>
-                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleSaveFeed(true)}>
+                  <button type="button" className="btn" disabled={busy !== null || viewOnly} title={viewOnly ? VIEW_ONLY_NOTE : undefined} onClick={() => void handleSaveFeed(true)}>
                     Rotate link
                   </button>
-                  <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleDisableFeed()}>
+                  <button type="button" className="btn" disabled={busy !== null || viewOnly} title={viewOnly ? VIEW_ONLY_NOTE : undefined} onClick={() => void handleDisableFeed()}>
                     Disable
                   </button>
                 </div>
@@ -398,7 +516,7 @@ export function ExportDialog({
               <p className="prose-note">Could not load live calendar feed status while offline.</p>
             ) : (
               <div className="button-row">
-                <button type="button" className="btn" disabled={busy !== null} onClick={() => void handleSaveFeed(false)}>
+                <button type="button" className="btn" disabled={busy !== null || viewOnly} title={viewOnly ? VIEW_ONLY_NOTE : undefined} onClick={() => void handleSaveFeed(false)}>
                   {busy === 'feed' ? 'Enabling…' : 'Enable live .ics feed'}
                 </button>
               </div>
@@ -414,7 +532,9 @@ export function ExportDialog({
                 <input
                   type="checkbox"
                   checked={autoBackup}
+                  disabled={viewOnly}
                   onChange={(e) => {
+                    if (viewOnly) return;
                     setAutoBackup(e.target.checked);
                     setDriveAutoBackupEnabled(accountId, e.target.checked);
                   }}
@@ -427,7 +547,8 @@ export function ExportDialog({
               <button
                 type="button"
                 className="btn"
-                disabled={busy !== null || !driveStatus?.driveConnected}
+                disabled={busy !== null || viewOnly || !driveStatus?.driveConnected}
+                title={viewOnly ? VIEW_ONLY_NOTE : undefined}
                 onClick={() => void handleBackupToDrive()}
               >
                 {busy === 'drive-backup' ? 'Uploading…' : 'Back up to Google Drive now'}

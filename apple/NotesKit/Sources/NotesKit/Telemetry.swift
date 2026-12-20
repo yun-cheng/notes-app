@@ -89,8 +89,8 @@ public enum TelemetryScrubber {
         }
         if path.hasPrefix("/journal/") { return "/journal/:id" }
         if path.hasPrefix("/vault/") { return "/vault/:id" }
-        if path == "/vaults/new" || path == "/vaults/hidden" || path == "/vaults/spaces" { return path }
-        if path.hasPrefix("/vaults/") { return "/vaults" }
+        if path == "/vaults/new" || path == "/vaults/spaces" { return path }
+        if path == "/vaults/hidden" || path.hasPrefix("/vaults/") { return "/vaults" }
         if path.hasPrefix("/folders/") { return "/folders/:id" }
         if path.hasPrefix("/feedback/") { return "/feedback/:id" }
         if path.hasPrefix("/card/") {
@@ -100,6 +100,12 @@ public enum TelemetryScrubber {
         if path.hasPrefix("/s/") { return "/s/:token" }
         if path.hasPrefix("/call/") { return "/call/:token" }
         if path.hasPrefix("/join/") { return "/join/:token" }
+        if path.hasPrefix("/join-folder/") { return "/join-folder/:token" }
+        if path.hasPrefix("/invite-links/") { return "/invite-links/:token" }
+        if path.hasPrefix("/folder-invites/") { return "/folder-invites/:token" }
+        if path.hasPrefix("/public/calls/") { return "/public/calls/:token" }
+        if path.hasPrefix("/public/calendar/") { return "/public/calendar/:token" }
+        if path.hasPrefix("/public/") { return "/public/:token" }
         return "/other"
     }
 
@@ -139,14 +145,33 @@ public enum TelemetryScrubber {
     /// Strips quoted text, URLs, query strings, emails, UUIDs, and long tokens from an error message.
     public static func scrubMessage(_ raw: String?) -> String {
         guard let raw else { return "Unknown error" }
-        let firstLine = String(raw.prefix { $0 != "\n" && $0 != "\r" })
+        let capped = String(raw.prefix(2048))
+        let firstLineRaw = String(capped.prefix { $0 != "\n" && $0 != "\r" })
+        let firstLine = firstLineRaw.replacing(/[\x00-\x1F\x7F]/, with: " ")
+        let quoteSentinel = "\u{E000}"
         let stripped = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: firstLine))
-            .replacing(/"[^"\n]*"|'[^'\n]*'|“[^”\n]*”|`[^`\n]*`/, with: "\"…\"")
-            .replacing(/https?:\/\/[^\s)]+/, with: "https://…")
+            .replacing((/JSON input:.*/).ignoresCase(), with: "JSON input: …")
+            .replacing(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/, with: quoteSentinel)
+            .replacing(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/, with: quoteSentinel)
+            .replacing(/"[^"\n]*$|“[^”\n]*$|`[^`\n]*$/, with: quoteSentinel)
+            .replacing(/(?:^|(?<=[\s=:(,]))'[^'\n]*$/, with: quoteSentinel)
+            .replacingOccurrences(of: quoteSentinel, with: "\"…\"")
+            .replacing((/\bBearer\s+[A-Za-z0-9._~+\/=-]+/).ignoresCase(), with: "Bearer [redacted]")
+            .replacing((/\b(?:access_token|refresh_token|id_token|client_secret|authorization|auth_token|api_key|secret|password|passwd|token|pin|code)\s*[:=]\s*[^\s,;&}"']+/).ignoresCase(), with: "[redacted]")
+            .replacing(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/, with: "[jwt]")
+            .replacing((/https?:\/\/[^\s)"']+/).ignoresCase(), with: "https://…")
+            .replacing((/\b(?:wss?|file|notesapp(?:-dev)?):\/\/[^\s)"']+/).ignoresCase(), with: "url://…")
+            .replacing(/(?:\/(?:Users|home)\/[^\s)"']+|[A-Za-z]:\\Users\\[^\s)"']+)/, with: "/path/…")
+            .replacing((/\/(?:s|join|join-folder|call|invite-links|folder-invites|invites|shares|links)\/[^\s?#\/"')]+/).ignoresCase(), with: "/[redacted]")
+            .replacing((/\/public\/(?:calls|calendar)\/[^\s?#\/"')]+/).ignoresCase(), with: "/public/[redacted]")
+            .replacing((/\/telegram\/links\/[^\s?#\/"')]+/).ignoresCase(), with: "/telegram/links/[redacted]")
+            .replacing((/\/vaults\/hidden\b/).ignoresCase(), with: "/vaults")
             .replacing(/\?[^\s#]+/, with: "?…")
-            .replacing(/[^\s@]+@[^\s@]+\.[^\s@]+/, with: "…@…")
+            .replacing(/#[^\s)"']+/, with: "#…")
+            .replacing((/[^\s@%]+(?:@|%40)[^\s@%]+\.[^\s@%]+/).ignoresCase(), with: "…@…")
             .replacing(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/, with: ":id")
             .replacing(/[A-Za-z0-9_-]{24,}/, with: ":token")
+            .replacing(/[A-Za-z0-9+\/=_-]{32,}/, with: ":token")
             .replacing(/\s+/, with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let limited = String(stripped.prefix(120))
@@ -163,6 +188,16 @@ public enum TelemetryScrubber {
         return String(lines.joined(separator: "\n").prefix(maxLength))
     }
 
+    private static func isSafeCrashName(_ candidate: String) -> Bool {
+        guard !candidate.isEmpty, candidate.count <= 48 else { return false }
+        guard let first = candidate.first, first.isASCII, first.isLetter || first == "_" else { return false }
+        let words = candidate.split(whereSeparator: \.isWhitespace)
+        guard words.count <= 2 else { return false }
+        return candidate.allSatisfy { ch in
+            ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "." || ch == "-" || ch == " ")
+        }
+    }
+
     /// Extracts `(errorName, message)` from the first line of a saved native crash report.
     public static func splitCrashHeader(_ rawError: String) -> (name: String, message: String) {
         guard let first = rawError
@@ -173,13 +208,17 @@ public enum TelemetryScrubber {
             return ("NativeCrash", "Unhandled crash")
         }
         if let colon = first.firstIndex(of: ":") {
-            let name = scrubErrorName(String(first[..<colon]))
-            let rest = String(first[first.index(after: colon)...])
-            let msg = scrubMessage(rest)
-            return (name, msg)
+            let prefix = String(first[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if isSafeCrashName(prefix) {
+                let name = scrubErrorName(prefix)
+                let rest = String(first[first.index(after: colon)...])
+                return (name, scrubMessage(rest))
+            }
+            return ("NativeCrash", scrubMessage(first))
         }
-        let token = first.split(whereSeparator: \.isWhitespace).first.map(String.init)
-        return (scrubErrorName(token), scrubMessage(first))
+        let token = first.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+        let name = isSafeCrashName(token) ? scrubErrorName(token) : "NativeCrash"
+        return (name, scrubMessage(first))
     }
 
     /// Parses an HTTPS Sentry DSN (`https://<key>@<host>[/<prefix>]/<projectId>`).
@@ -210,11 +249,19 @@ public enum TelemetryScrubber {
     /// Validates an optional PostHog host, enforcing HTTPS and falling back to the US cloud ingest host.
     public static func normalizePostHogHost(_ raw: String?) -> String {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmed.replacing(/\/+$/, with: "")
-        if stripped.lowercased().hasPrefix("https://"), stripped.count > "https://".count {
-            return stripped
+        guard !trimmed.isEmpty,
+              let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "https",
+              let host = comps.host, !host.isEmpty,
+              comps.user == nil, comps.password == nil,
+              comps.query == nil, comps.fragment == nil,
+              host.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") })
+        else {
+            return "https://us.i.posthog.com"
         }
-        return "https://us.i.posthog.com"
+        let portPart = comps.port.map { ":\($0)" } ?? ""
+        let cleanPath = comps.path.replacing(/\/+$/, with: "")
+        return "https://\(host)\(portPart)\(cleanPath)"
     }
 }
 
@@ -382,12 +429,16 @@ public actor TelemetryClient {
             // Best-effort.
         }
 
+        let cleanStack = scrubbedStack
+            .map { TelemetryScrubber.scrubStack($0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+
         await forwardToSentry(
             errorName: cleanName,
             message: cleanMessage,
             route: normalizedRoute,
             version: cleanVersion,
-            scrubbedStack: scrubbedStack,
+            scrubbedStack: cleanStack,
             timestampSeconds: Int64(ts)
         )
     }

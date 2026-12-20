@@ -1,5 +1,5 @@
 import { strToU8, zipSync } from 'fflate';
-import { FOLDER, safeName } from './backup';
+import { extraCardMarkdown, FOLDER, isExportHiddenCard, safeIso, safeName, yamlId } from './backup';
 import { todosToIcs } from './calendarExport';
 import { linkTitle, resolveTags, type CardIndex } from './cardIndex';
 import { cardPages, displayPhotoId, displayTitle, photoFacts } from './content';
@@ -29,24 +29,43 @@ const MIME_EXT: Record<string, string> = {
 };
 
 function assetFilename(id: string, givenName: string | null, mime: string, used: Set<string>): string {
-  const rawBase = givenName?.trim() ? safeName(givenName, id.slice(0, 12)) : id.slice(0, 16);
+  const cleanId =
+    safeName(id, 'asset')
+      .replace(/\.\.+/g, '')
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[.-]+|[.-]+$/g, '') || 'asset';
+  const rawBase = givenName?.trim()
+    ? safeName(givenName, cleanId.slice(0, 12) || 'asset').replace(/\.\.+/g, '.')
+    : cleanId.slice(0, 16) || 'asset';
   const dot = rawBase.lastIndexOf('.');
-  let stem = dot > 0 ? rawBase.slice(0, dot) : rawBase;
+  let stem = (dot > 0 ? rawBase.slice(0, dot) : rawBase).replace(/\.\.+/g, '.').replace(/^[.\s-]+|[.\s-]+$/g, '');
   let ext = dot > 0 ? rawBase.slice(dot + 1).replace(/[^a-zA-Z0-9]/g, '').toLowerCase() : '';
   if (!ext) ext = MIME_EXT[mime.split(';')[0].trim().toLowerCase()] ?? 'bin';
-  if (!stem) stem = id.slice(0, 12);
+  if (!stem) stem = cleanId.slice(0, 12) || 'asset';
   let candidate = `${stem}.${ext}`;
   for (let n = 2; used.has(candidate.toLowerCase()); n++) candidate = `${stem}-${n}.${ext}`;
   used.add(candidate.toLowerCase());
   return candidate;
 }
 
-function renderCardMarkdown(index: CardIndex, card: Card, assetMap: Map<string, string>): string {
-  const titleOf = (id: string, fallback: string) => linkTitle(index, id, fallback);
-  const front = [`id: ${card.id}`, `type: ${card.type}`, `title: ${JSON.stringify(card.title)}`];
+function renderCardMarkdown(index: CardIndex, card: Card, assetMap: Map<string, string>, now = Date.now()): string {
+  const titleOf = (id: string, fallback: string) => {
+    const target = index.byId.get(id);
+    if (target && isExportHiddenCard(target, now)) return 'Private';
+    return linkTitle(index, id, fallback);
+  };
+  const front = [`id: ${yamlId(card.id)}`, `type: ${card.type}`, `title: ${JSON.stringify(card.title)}`];
   if (card.template) front.push('template: true');
+  if (card.archived) front.push('archived: true');
+  if (card.color) front.push(`color: ${card.color}`);
+  if (card.pinnedAt) front.push(`pinned: ${safeIso(card.pinnedAt)}`);
+  if (card.forwardedFrom) front.push(`forwardedFrom: ${JSON.stringify(card.forwardedFrom)}`);
+  if (card.location) {
+    front.push(`location: ${JSON.stringify(card.location.label ? `${card.location.label} (${card.location.lat}, ${card.location.lng})` : `${card.location.lat}, ${card.location.lng}`)}`);
+  }
   if (card.type === 'todo') {
     front.push(`status: ${card.status}`);
+    if (card.waiting) front.push('waiting: true');
     if (card.start) front.push(`start: ${card.start}`);
     if (card.due) front.push(`due: ${card.due}`);
     if (card.due && card.dueTime) front.push(`time: "${card.dueTime}"`);
@@ -54,16 +73,16 @@ function renderCardMarkdown(index: CardIndex, card: Card, assetMap: Map<string, 
   }
   const tags = resolveTags(index, card.tags);
   if (tags.length) front.push(`tags: [${tags.map((t) => JSON.stringify(t.title)).join(', ')}]`);
-  front.push(`created: ${new Date(card.createdAt).toISOString()}`, `updated: ${new Date(card.updatedAt).toISOString()}`);
+  front.push(`created: ${safeIso(card.createdAt)}`, `updated: ${safeIso(card.updatedAt)}`);
 
   const pages = cardPages(card)
     .map((page, i) => `\n\n## Page ${i + 2}\n\n${toMarkdown(page, titleOf)}`)
     .join('');
-  const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)) : [];
+  const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)).filter((e) => !isExportHiddenCard(e, now)) : [];
   const stacked = entries.length
     ? `\n\n## In this stack\n\n${entries.map((e, i) => `${i + 1}. [[${titleOf(e.id, displayTitle(e))}]]`).join('\n')}`
     : '';
-  let body = toMarkdown(card.content, titleOf) + pages + stacked;
+  let body = toMarkdown(card.content, titleOf) + pages + stacked + extraCardMarkdown(card);
 
   if (assetMap.size > 0) {
     body = body.replace(/\(attachment:([^)]+)\)/g, (match, id: string) => {
@@ -84,8 +103,8 @@ export interface ExportPhotoRef {
   fetchId: string;
 }
 
-/** Collects unique photo references across all pages of `cards` (resolving edited photo blob IDs). */
-export function collectPhotoRefs(cards: Card[]): ExportPhotoRef[] {
+/** Collects unique photo references across all pages of exportable `cards` (resolving edited photo blob IDs). */
+export function collectPhotoRefs(cards: Card[], now = Date.now()): ExportPhotoRef[] {
   const seen = new Map<string, ExportPhotoRef>();
   const walk = (node: JSONNode | undefined) => {
     if (!node) return;
@@ -98,6 +117,7 @@ export function collectPhotoRefs(cards: Card[]): ExportPhotoRef[] {
     for (const child of node.content ?? []) walk(child);
   };
   for (const card of cards) {
+    if (card.deleted || isExportHiddenCard(card, now)) continue;
     for (const page of [card.content, ...cardPages(card)]) walk(page);
   }
   return [...seen.values()];
@@ -136,6 +156,9 @@ function collectMarkdownAssets(cards: Card[]): ExportAssetRef[] {
   return [...seen.values()];
 }
 
+const DEFAULT_MAX_ZIP_TOTAL_BYTES = 150 * 1024 * 1024;
+const DEFAULT_MAX_ZIP_ASSET_BYTES = 50 * 1024 * 1024;
+
 /**
  * Exports a chosen set of cards (single card, single space, or full account) as a Markdown + Media `.zip` bundle
  * with all reachable Markdown-referenced photos/files packed into `assets/` and relative Markdown links rewritten.
@@ -145,33 +168,47 @@ export async function buildMarkdownMediaZip(
   cards: Card[],
   loadBlob?: (id: string) => Promise<Blob | null>,
   onProgress?: (done: number, total: number) => void,
-): Promise<{ zipBytes: Uint8Array; cardCount: number; assetCount: number }> {
-  const live = cards.filter((c) => !c.deleted);
+  opts?: { maxTotalBytes?: number; maxAssetBytes?: number; signal?: AbortSignal; now?: number },
+): Promise<{ zipBytes: Uint8Array; cardCount: number; assetCount: number; skippedAssets: number }> {
+  const now = opts?.now ?? Date.now();
+  const maxTotalBytes = opts?.maxTotalBytes ?? DEFAULT_MAX_ZIP_TOTAL_BYTES;
+  const maxAssetBytes = opts?.maxAssetBytes ?? DEFAULT_MAX_ZIP_ASSET_BYTES;
+  const live = cards.filter((c) => !c.deleted && !index.lockedCards.has(c.id) && !isExportHiddenCard(c, now));
   const wantedAssets = collectMarkdownAssets(live);
 
   const zipEntries: Record<string, Uint8Array> = {};
   const filenameByRefId = new Map<string, string>();
   const filenameByBlobId = new Map<string, string>();
   const usedAssetNames = new Set<string>();
+  let totalAssetBytes = 0;
+  let skippedAssets = 0;
 
   if (loadBlob && wantedAssets.length > 0) {
     let done = 0;
     const total = wantedAssets.length;
     for (const ref of wantedAssets) {
+      if (opts?.signal?.aborted) throw new Error('Export cancelled.');
       const reused = filenameByBlobId.get(ref.fetchId);
       if (reused) {
         filenameByRefId.set(ref.refId, reused);
       } else {
         try {
           const blob = await loadBlob(ref.fetchId);
+          if (opts?.signal?.aborted) throw new Error('Export cancelled.');
           if (blob && blob.size > 0) {
-            const mime = blob.type || ref.mime || 'application/octet-stream';
-            const file = assetFilename(ref.refId, ref.name, mime, usedAssetNames);
-            zipEntries[`assets/${file}`] = new Uint8Array(await blob.arrayBuffer());
-            filenameByBlobId.set(ref.fetchId, file);
-            filenameByRefId.set(ref.refId, file);
+            if (blob.size > maxAssetBytes || totalAssetBytes + blob.size > maxTotalBytes) {
+              skippedAssets++;
+            } else {
+              const mime = blob.type || ref.mime || 'application/octet-stream';
+              const file = assetFilename(ref.refId, ref.name, mime, usedAssetNames);
+              zipEntries[`assets/${file}`] = new Uint8Array(await blob.arrayBuffer());
+              totalAssetBytes += blob.size;
+              filenameByBlobId.set(ref.fetchId, file);
+              filenameByRefId.set(ref.refId, file);
+            }
           }
-        } catch {
+        } catch (err) {
+          if (opts?.signal?.aborted) throw err;
           // Skip unreadable attachment without aborting export.
         }
       }
@@ -180,19 +217,21 @@ export async function buildMarkdownMediaZip(
     }
   }
 
+  if (opts?.signal?.aborted) throw new Error('Export cancelled.');
   const usedPaths = new Set<string>();
   for (const card of live) {
     const base = safeName(card.title || displayTitle(card));
     let path = `${FOLDER[card.type]}/${base}.md`;
     for (let n = 2; usedPaths.has(path.toLowerCase()); n++) path = `${FOLDER[card.type]}/${base} (${n}).md`;
     usedPaths.add(path.toLowerCase());
-    zipEntries[path] = strToU8(renderCardMarkdown(index, card, filenameByRefId));
+    zipEntries[path] = strToU8(renderCardMarkdown(index, card, filenameByRefId, now));
   }
 
   return {
     zipBytes: zipSync(zipEntries, { level: 0 }),
     cardCount: live.length,
     assetCount: filenameByBlobId.size,
+    skippedAssets,
   };
 }
 
@@ -309,26 +348,55 @@ function renderBlocksHtml(
 export function cardsToPrintableHtml(
   index: CardIndex,
   cards: Card[],
-  opts?: { title?: string; imageDataUrls?: Map<string, string> },
+  opts?: { title?: string; imageDataUrls?: Map<string, string>; now?: number },
 ): string {
+  const now = opts?.now ?? Date.now();
   const docTitle = opts?.title?.trim() || 'Notes Export';
   const imageDataUrls = opts?.imageDataUrls ?? new Map<string, string>();
-  const titleOf = (id: string, fallback: string) => linkTitle(index, id, fallback);
-  const live = cards.filter((c) => !c.deleted && c.type !== 'tag');
+  const titleOf = (id: string, fallback: string) => {
+    const target = index.byId.get(id);
+    if (target && isExportHiddenCard(target, now)) return 'Private';
+    return linkTitle(index, id, fallback);
+  };
+  const live = cards.filter((c) => !c.deleted && c.type !== 'tag' && !index.lockedCards.has(c.id) && !isExportHiddenCard(c, now));
 
   const sections = live.map((card) => {
     const tags = resolveTags(index, card.tags);
     const metaParts: string[] = [];
     if (card.type === 'todo') {
-      metaParts.push(card.status === 'done' ? 'Done' : 'Todo');
+      metaParts.push(card.status === 'done' ? 'Done' : card.waiting ? 'Waiting' : 'Todo');
       if (card.due) metaParts.push(`Due ${card.due}${card.dueTime ? ` ${card.dueTime}` : ''}`);
+      if (card.due && card.repeat) metaParts.push(`Repeats ${repeatWord(card.repeat)}`);
     }
-    metaParts.push(new Date(card.createdAt).toLocaleDateString());
+    if (card.pinnedAt) metaParts.push('Pinned');
+    if (card.archived) metaParts.push('Archived');
+    if (card.forwardedFrom) metaParts.push(`Forwarded from ${card.forwardedFrom}`);
+    const createdDate = new Date(card.createdAt);
+    metaParts.push(Number.isFinite(createdDate.getTime()) ? createdDate.toLocaleDateString() : '');
     const tagChips = tags.map((t) => `<span class="tag">#${escapeHtml(t.title)}</span>`).join(' ');
+    const replyHtml =
+      card.replyTo && (card.replyTo.authorName || card.replyTo.quote || card.replyTo.preview)
+        ? `<blockquote>Replying to ${escapeHtml([card.replyTo.authorName, card.replyTo.quote || card.replyTo.preview].filter(Boolean).join(': '))}</blockquote>`
+        : '';
     const pagesHtml = [card.content, ...cardPages(card)]
       .map((p, i) => `${i > 0 ? `<div class="page-sep">Page ${i + 1}</div>` : ''}${renderBlocksHtml(p.content, titleOf, imageDataUrls)}`)
       .join('\n');
-    const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)) : [];
+    const extras: string[] = [];
+    if (card.location) {
+      const coords = `${card.location.lat.toFixed(4)}, ${card.location.lng.toFixed(4)}`;
+      extras.push(`<p class="muted">📍 ${escapeHtml(card.location.label ? `${card.location.label} (${coords})` : coords)}</p>`);
+    }
+    if (card.type === 'note' && card.call) {
+      const kind = card.call.kind === 'video' ? 'Video call' : 'Voice call';
+      const dur = typeof card.call.duration === 'number' && card.call.duration > 0 ? ` (${card.call.duration}s)` : '';
+      extras.push(`<p class="muted">📞 ${escapeHtml(`${kind}: ${card.call.outcome}${dur}`)}</p>`);
+    }
+    if (card.feed) {
+      const href = safeHref(card.feed.url);
+      const label = escapeHtml([card.feed.source || card.feed.platform, card.feed.author].filter(Boolean).join(' · '));
+      extras.push(`<p class="muted">${href ? `<a href="${escapeHtml(href)}">${label || escapeHtml(href)}</a>` : label}</p>`);
+    }
+    const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)).filter((e) => !isExportHiddenCard(e, now)) : [];
     const stackHtml = entries.length
       ? `<div class="page-sep">In this stack</div><ol>${entries.map((e) => `<li>${escapeHtml(titleOf(e.id, displayTitle(e)))}</li>`).join('')}</ol>`
       : '';
@@ -336,9 +404,9 @@ export function cardsToPrintableHtml(
     return `<article class="entry">
       <header>
         <h2>${escapeHtml(card.title || displayTitle(card))}</h2>
-        <div class="meta">${escapeHtml(metaParts.join(' · '))} ${tagChips}</div>
+        <div class="meta">${escapeHtml(metaParts.filter(Boolean).join(' · '))} ${tagChips}</div>
       </header>
-      <div class="body">${pagesHtml}${stackHtml}</div>
+      <div class="body">${replyHtml}${pagesHtml}${extras.join('')}${stackHtml}</div>
     </article>`;
   });
 

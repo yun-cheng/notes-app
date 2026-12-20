@@ -130,8 +130,8 @@ class Shot(val id: String, val jpeg: ByteArray, val image: ImageBitmap, val widt
         /** Small enough for the server, still sharp enough to read. */
         suspend fun of(picture: Bitmap, id: String = UUID.randomUUID().toString()): Shot = withContext(Dispatchers.Default) {
             var side = Reports.SHOT_SIDE
-            while (true) {
-                val scale = minOf(1f, side.toFloat() / maxOf(picture.width, picture.height))
+            while (side > 100) {
+                val scale = minOf(1f, side.toFloat() / maxOf(1, maxOf(picture.width, picture.height)))
                 val small = Bitmap.createBitmap(maxOf(1, (picture.width * scale).toInt()), maxOf(1, (picture.height * scale).toInt()), Bitmap.Config.ARGB_8888)
                 // A JPEG has no see-through: white, not black.
                 Canvas(small).apply {
@@ -142,9 +142,16 @@ class Shot(val id: String, val jpeg: ByteArray, val image: ImageBitmap, val widt
                     val bytes = small.jpeg(quality)
                     if (bytes.size <= Reports.SHOT_BYTES) return@withContext Shot(id, bytes, small.asImageBitmap(), small.width, small.height)
                 }
+                small.recycle()
                 side = side * 3 / 4
             }
-            @Suppress("UNREACHABLE_CODE") error("")
+            val scale = minOf(1f, 100f / maxOf(1, maxOf(picture.width, picture.height)))
+            val tiny = Bitmap.createBitmap(maxOf(1, (picture.width * scale).toInt()), maxOf(1, (picture.height * scale).toInt()), Bitmap.Config.ARGB_8888)
+            Canvas(tiny).apply {
+                drawColor(android.graphics.Color.WHITE)
+                drawBitmap(picture, null, android.graphics.Rect(0, 0, tiny.width, tiny.height), Paint(Paint.FILTER_BITMAP_FLAG))
+            }
+            Shot(id, tiny.jpeg(50), tiny.asImageBitmap(), tiny.width, tiny.height)
         }
     }
 }
@@ -160,8 +167,8 @@ private fun rows(vararg pairs: Pair<String, Any?>): Map<String, JsonPrimitive> =
     }
 }
 
-/** What a page is, never what's in it. */
-private fun plainPage(page: Page): String {
+/** What a page is, never what's in it or whether a hidden space is open. */
+private fun plainPage(page: Page, hiddenVaultIds: Set<String> = emptySet()): String {
     val filter = when (page) {
         is Page.Journal -> page.filter
         is Page.Trash -> page.filter
@@ -174,6 +181,7 @@ private fun plainPage(page: Page): String {
         is Page.Files -> page.filter
         else -> null
     }
+    val safeFilter = filter?.let { f -> if (f.vaultId != null && f.vaultId in hiddenVaultIds) f.copy(vaultId = null) else f }
     val name = when (page) {
         is Page.Journal -> if (page.isList) "Spaces" else "Journal"
         is Page.Trash -> "Trash"
@@ -184,25 +192,61 @@ private fun plainPage(page: Page): String {
         is Page.Photos -> "Photos"
         is Page.Links -> "Links"
         is Page.Files -> "Files"
-        is Page.SpaceSettings -> "Space settings"
+        is Page.SpaceSettings -> if (page.vaultId in hiddenVaultIds) "Spaces and folders" else "Space settings"
         Page.Tags -> "Tags"
         Page.Reminders -> "Reminders"
         Page.Vaults -> "Spaces and folders"
         Page.Settings -> "Settings"
         Page.Search -> "Search"
     }
-    return listOfNotNull(name, filter?.let(Trail::plainFilter)?.takeIf { it.isNotEmpty() }).joinToString(": ")
+    return listOfNotNull(name, safeFilter?.let(Trail::plainFilter)?.takeIf { it.isNotEmpty() }).joinToString(": ")
 }
 
 private val appPlatform get() = "Android app on ${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
+
+private fun sanitizeTrailSteps(steps: List<TrailStep>, hiddenTokens: Set<String>): List<TrailStep> =
+    steps.mapNotNull { step ->
+        if (step.what.contains("/vaults/hidden", ignoreCase = true)) return@mapNotNull null
+        if (hiddenTokens.any { token -> token.isNotEmpty() && step.what.contains(token) }) return@mapNotNull null
+        val cleaned = Feedback.scrubReportText(step.what).take(900)
+        if (cleaned.isEmpty()) null else step.copy(what = cleaned)
+    }
 
 /** About the app, device, account and sync, as they are now; never what's in the notes. */
 private fun reportDetails(context: Context, model: AppModel, crash: dev.notesapp.core.Crash?): ReportDetails {
     val config = context.resources.configuration
     val metrics = context.resources.displayMetrics
     val now = System.currentTimeMillis()
-    val here = (model.page as? Page.Journal)?.filter?.vaultId?.let(model::vault)
+    val hiddenVaultIds = model.vaults.filter { it.hidden }.mapTo(HashSet()) { it.id }
+    val hiddenTokens = buildSet {
+        for (id in hiddenVaultIds) {
+            add(id)
+            add(Trail.short(id))
+        }
+    }
+    val visibleVaults = model.vaults.filterNot { it.hidden && it.id in model.lockedVaults }
+    val visibleLockedCount = visibleVaults.count { it.id in model.lockedVaults }
+    val here = model.page.scopedVaultId?.let(model::vault)
     val sync = model.syncStatus
+    val spaceDescription = here?.takeUnless { it.hidden }?.let { v ->
+        val isLocked = v.id in model.lockedVaults
+        val isDisguised = isLocked && v.locked_display?.style == "disguise"
+        if (isDisguised) {
+            listOf(
+                v.role ?: "owner",
+                if ((v.members ?: 1) > 1) "shared" else "not shared",
+                "not encrypted",
+                "no PIN",
+            ).joinToString(", ")
+        } else {
+            listOf(
+                v.role ?: "owner",
+                if ((v.members ?: 1) > 1) "shared" else "not shared",
+                if (v.isEncrypted) "encrypted" else "not encrypted",
+                if (!v.isPrivate) "no PIN" else if (isLocked) "locked" else "unlocked",
+            ).joinToString(", ")
+        }
+    }
     val facts = linkedMapOf(
         "App" to rows(
             "version" to "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", "build" to BuildConfig.BUILD_TYPE, "open for" to "${(now - Feedback.opened) / 60_000} min",
@@ -223,27 +267,24 @@ private fun reportDetails(context: Context, model: AppModel, crash: dev.notesapp
             "mapPins" to Settings.mapPins, "photoStacks" to Settings.photoStacks, "photoSearch" to Settings.photoSearch,
         ),
         "Page" to rows(
-            "page" to plainPage(model.page), "entry open" to (model.openEntry != null), "view only" to model.viewOnly, "sidebar hidden" to Settings.sidebarHidden,
-            "space" to here?.let { v ->
-                listOf(
-                    v.role ?: "owner", if ((v.members ?: 1) > 1) "shared" else "not shared", if (v.encryption != null) "encrypted" else "not encrypted",
-                    if (!v.isPrivate) "no PIN" else if (v.id in model.lockedVaults) "locked" else "unlocked",
-                ).joinToString(", ")
-            },
+            "page" to plainPage(model.page, hiddenVaultIds), "entry open" to (model.openEntry != null), "view only" to model.viewOnly, "sidebar hidden" to Settings.sidebarHidden,
+            "space" to spaceDescription,
         ),
         "Account" to rows(
-            "spaces" to model.vaults.size, "shared spaces" to model.vaults.count { (it.members ?: 1) > 1 }, "encrypted spaces" to model.vaults.count { it.encryption != null },
-            "locked now" to model.lockedVaults.size, "entries and tags" to model.index.live.size,
+            "spaces" to visibleVaults.size, "shared spaces" to visibleVaults.count { (it.members ?: 1) > 1 }, "encrypted spaces" to visibleVaults.count { it.isEncrypted },
+            "locked now" to visibleLockedCount, "entries and tags" to model.index.live.size,
         ),
         "Sync" to rows(
             "state" to sync.state, "last synced" to (sync.lastSyncedAt?.let { "${(now - it) / 1000}s before" } ?: "not since opening"), "changes not sent" to model.unsynced.size,
             "photos waiting" to model.uploads.waiting, "photo problem" to model.uploads.problem,
         ),
     )
-    if (crash == null) return ReportDetails(facts, Trail.steps(now))
+    if (crash == null) return ReportDetails(facts, sanitizeTrailSteps(Trail.steps(now), hiddenTokens))
     // What led to the crash, not what's been opened since.
     val since = (now - crash.at) / 1000
-    return ReportDetails(linkedMapOf("Crash" to rows("version" to crash.version)) + facts, crash.trail.map { it.copy(ago = it.ago + since) } + TrailStep(since, "error", "The app closed by itself: ${crash.error}"))
+    val safeCrashTrail = sanitizeTrailSteps(crash.trail.map { it.copy(ago = it.ago + since) }, hiddenTokens)
+    val safeCrashError = Feedback.scrubReportText(crash.error).take(6000)
+    return ReportDetails(linkedMapOf("Crash" to rows("version" to crash.version)) + facts, safeCrashTrail + TrailStep(since, "error", "The app closed by itself: $safeCrashError"))
 }
 
 // The form
@@ -260,17 +301,23 @@ fun FeedbackHost() {
     val context = LocalContext.current
     val asked = Feedback.asked
     LaunchedEffect(model.page) {
-        Trail.note("page", plainPage(model.page))
+        val hiddenVaultIds = model.vaults.filter { it.hidden }.mapTo(HashSet()) { it.id }
+        Trail.note("page", plainPage(model.page, hiddenVaultIds))
         model.trackPage(model.page)
     }
-    LaunchedEffect(model.openEntry) { model.openEntry?.let { Trail.note("page", "Open entry ${Trail.short(it)}") } }
+    LaunchedEffect(model.openEntry) {
+        val entryId = model.openEntry ?: return@LaunchedEffect
+        val vid = model.index.byId[entryId]?.vaultId ?: model.index.lockedCards[entryId]
+        if (vid != null && model.vault(vid)?.hidden == true) return@LaunchedEffect
+        Trail.note("page", "Open entry ${Trail.short(entryId)}")
+    }
     LaunchedEffect(model.panel) { model.panel?.let { Trail.note("page", "Entry’s ${it.javaClass.simpleName} panel") } }
     // Each sync that worked means there's a connection for what waits.
     LaunchedEffect(model.accountId, model.syncStatus.lastSyncedAt) { Feedback.look(context.applicationContext, model) }
     val button = asked == null && !Settings.feedbackOff
     LaunchedEffect(button) { if (button) FeedbackButton.show(model) else FeedbackButton.hide() }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { FeedbackButton.hide() } }
-    if (asked != null) ReportForm(asked)
+    if (asked != null) androidx.compose.runtime.key(model.accountId, asked) { ReportForm(asked) }
     else Feedback.crash?.let { crash ->
         AlertDialog(
             onDismissRequest = { Feedback.doneWithCrash() },
@@ -301,11 +348,11 @@ private fun ReportForm(asked: Feedback.Asked) {
     val ready = !busy && (body.isNotBlank() || asked.crash != null)
 
     LaunchedEffect(asked) {
-        // With a private space open, what's on screen may be from it: the picture is offered, not added.
-        val openPrivate = model.vaults.any { it.isPrivate && it.id !in model.lockedVaults }
+        // With a private, encrypted, or hidden space open, what's on screen may be from it: the picture is offered, not added.
+        val openPrivate = model.vaults.any { (it.isPrivate || it.isEncrypted || it.hidden) && it.id !in model.lockedVaults }
         val shot = runCatching { asked.screen?.await() }.getOrNull() ?: return@LaunchedEffect
         screen = shot
-        if (!openPrivate && shots.size < Reports.SHOTS) shots = listOf(shot) + shots
+        if (!openPrivate && shots.size < Reports.SHOTS && shots.none { it.id == shot.id }) shots = listOf(shot) + shots
     }
     // The page's own picture is of this time only: another report has its own.
     LaunchedEffect(body, shots, screen) { Feedback.draft = body; Feedback.draftShots = shots.filter { it.id != screen?.id } }
@@ -314,13 +361,20 @@ private fun ReportForm(asked: Feedback.Asked) {
         if (!ready) return
         busy = true
         problem = null
+        val accountAtSend = model.accountId
         model.scope.launch {
             try {
                 val sending = withContext(Dispatchers.Default) { shots.map { it.toSend() } }
+                if (model.accountId != accountAtSend) {
+                    busy = false
+                    return@launch
+                }
                 val went = Feedback.send(context.applicationContext, model, NewReport(clientId, kind, body.trim().ifEmpty { "The app closed by itself." }, details.takeIf { include }, appPlatform, BuildConfig.VERSION_NAME, sending))
-                Feedback.draft = ""
-                Feedback.draftShots = emptyList()
-                Feedback.close()
+                if (Feedback.asked === asked && model.accountId == accountAtSend) {
+                    Feedback.draft = ""
+                    Feedback.draftShots = emptyList()
+                    Feedback.close()
+                }
                 val said = if (went) "Sent. Thank you!" else "Saved on this device. It's sent once you're connected."
                 // Back on a sheet or a panel, the app's own toast would be under it: Android's shows over everything.
                 val clear = withTimeoutOrNull(900) { while (FeedbackButton.activity?.hasWindowFocus() != true) delay(40); true } ?: false
@@ -330,6 +384,7 @@ private fun ReportForm(asked: Feedback.Asked) {
                     else -> model.say(said)
                 }
             } catch (e: CancellationException) {
+                busy = false
                 throw e
             } catch (e: Exception) {
                 problem = (e as? ApiError.Status)?.error ?: "That didn't go through. Try again."
@@ -338,11 +393,11 @@ private fun ReportForm(asked: Feedback.Asked) {
         }
     }
 
-    Dialog({ Feedback.close() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
+    Dialog({ if (!busy) Feedback.close() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
         BarIcons(dark = Theme.bg.luminance() > 0.5f)
         Column(Modifier.fillMaxSize().background(Theme.bg).padding(top = statusBarTop()).navigationBarsPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { Feedback.close() }) { Icon(Icons.Outlined.Close, "Cancel", tint = Theme.text) }
+                IconButton(onClick = { if (!busy) Feedback.close() }, enabled = !busy) { Icon(Icons.Outlined.Close, "Cancel", tint = Theme.text) }
                 PageTitle("Send feedback", Modifier.weight(1f))
                 Button(onClick = ::send, enabled = ready) { Text(if (busy) "Sending…" else "Send") }
             }
@@ -421,7 +476,11 @@ private fun ShotsField(shots: List<Shot>, change: ((List<Shot>) -> List<Shot>) -
                     runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()?.let { Attachments.decodeScaled(it, Reports.SHOT_SIDE, software = true) }
                 }
                 if (picture == null) model.say("That picture couldn't be read.")
-                else Shot.of(picture).let { shot -> change { (it + shot).take(Reports.SHOTS) } }
+                else try {
+                    Shot.of(picture).let { shot -> change { (it + shot).take(Reports.SHOTS) } }
+                } finally {
+                    if (!picture.isRecycled) picture.recycle()
+                }
             }
         }
     }
@@ -481,33 +540,52 @@ private fun ShotMarker(shot: Shot, close: () -> Unit, done: (Shot) -> Unit) {
     var hide by remember { mutableStateOf(true) }
     var marks by remember { mutableStateOf(emptyList<Mark>()) }
     var drawing by remember { mutableStateOf<Mark?>(null) }
+    var saving by remember { mutableStateOf(false) }
     val line = maxOf(3, maxOf(shot.width, shot.height) / 300).toFloat()
 
     fun finish() {
+        if (saving) return
         if (marks.isEmpty()) return close()
+        saving = true
         model.scope.launch {
-            val picture = withContext(Dispatchers.Default) {
-                val b = android.graphics.BitmapFactory.decodeByteArray(shot.jpeg, 0, shot.jpeg.size, android.graphics.BitmapFactory.Options().apply { inMutable = true })
-                val canvas = Canvas(b)
-                for (m in marks) {
-                    val paint = Paint().apply { if (m.hide) color = android.graphics.Color.BLACK else { color = MARK_RED.toInt(); style = Paint.Style.STROKE; strokeWidth = line } }
-                    canvas.drawRect(m.topLeft.x, m.topLeft.y, m.topLeft.x + m.size.width, m.topLeft.y + m.size.height, paint)
+            var picture: Bitmap? = null
+            try {
+                picture = withContext(Dispatchers.Default) {
+                    val b = android.graphics.BitmapFactory.decodeByteArray(shot.jpeg, 0, shot.jpeg.size, android.graphics.BitmapFactory.Options().apply { inMutable = true })
+                        ?: return@withContext null
+                    val canvas = Canvas(b)
+                    for (m in marks) {
+                        val paint = Paint().apply { if (m.hide) color = android.graphics.Color.BLACK else { color = MARK_RED.toInt(); style = Paint.Style.STROKE; strokeWidth = line } }
+                        canvas.drawRect(m.topLeft.x, m.topLeft.y, m.topLeft.x + m.size.width, m.topLeft.y + m.size.height, paint)
+                    }
+                    b
                 }
-                b
+                val bmp = picture
+                if (bmp == null) {
+                    model.say("That picture couldn't be updated.")
+                    return@launch
+                }
+                // Still the same one, marked: its ID says which is the page's.
+                done(Shot.of(bmp, shot.id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                model.say("That picture couldn't be updated.")
+            } finally {
+                picture?.let { if (!it.isRecycled) it.recycle() }
+                saving = false
             }
-            // Still the same one, marked: its ID says which is the page's.
-            done(Shot.of(picture, shot.id))
         }
     }
 
-    Dialog(close, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
+    Dialog({ if (!saving) close() }, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false)) {
         BarIcons(dark = false)
         Column(Modifier.fillMaxSize().background(Color(0xFF111312)).padding(top = statusBarTop()).navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp).height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Cancel", tint = Color.White) }
+                IconButton(onClick = { if (!saving) close() }, enabled = !saving) { Icon(Icons.Outlined.Close, "Cancel", tint = Color.White) }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { Segmented(listOf("Hide" to true, "Highlight" to false), hide) { hide = it } }
-                IconButton(onClick = { marks = marks.dropLast(1) }, enabled = marks.isNotEmpty()) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo the last box", tint = Color.White.copy(alpha = if (marks.isEmpty()) 0.35f else 1f)) }
-                Button(onClick = ::finish, Modifier.padding(end = 8.dp)) { Text("Done") }
+                IconButton(onClick = { marks = marks.dropLast(1) }, enabled = marks.isNotEmpty() && !saving) { Icon(Icons.AutoMirrored.Outlined.Undo, "Undo the last box", tint = Color.White.copy(alpha = if (marks.isEmpty()) 0.35f else 1f)) }
+                Button(onClick = ::finish, enabled = !saving, modifier = Modifier.padding(end = 8.dp)) { Text(if (saving) "Saving…" else "Done") }
             }
             Text(if (hide) "Drag over anything private to black it out." else "Drag a box around what you mean.", Modifier.padding(bottom = 10.dp), fontSize = 14.sp, color = Color.White.copy(alpha = 0.75f))
             Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
@@ -573,13 +651,14 @@ private fun SentShots(shots: List<ReportShot>) {
 fun FeedbackPage(back: () -> Unit) {
     val model = LocalModel.current
     val context = LocalContext.current.applicationContext
-    var reports by remember { mutableStateOf<List<Report>?>(null) }
-    var offline by remember { mutableStateOf(false) }
-    var open by remember { mutableStateOf<Long?>(null) }
+    var reports by remember(model.accountId) { mutableStateOf<List<Report>?>(null) }
+    var offline by remember(model.accountId) { mutableStateOf(false) }
+    var open by remember(model.accountId) { mutableStateOf<Long?>(null) }
     // Again as one is sent, or closed after reading it.
-    LaunchedEffect(Feedback.changed, open) {
+    LaunchedEffect(model.accountId, Feedback.changed, open) {
         if (open != null) return@LaunchedEffect
-        runCatching { model.api.reports() }.onSuccess { reports = it; offline = false }.onFailure { offline = true }
+        val api = model.api
+        runCatching { api.reports() }.onSuccess { reports = it; offline = false }.onFailure { offline = true }
         Feedback.look(context, model, now = true)
     }
     open?.let { id ->
@@ -626,11 +705,12 @@ fun NewDot() = Icon(androidx.compose.ui.graphics.painter.ColorPainter(Theme.acce
 @Composable
 private fun ReportPage(id: Long, back: () -> Unit) {
     val model = LocalModel.current
-    var report by remember { mutableStateOf<Report?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf(false) }
-    LaunchedEffect(id) {
-        runCatching { model.api.report(id) }.onSuccess { report = it }
+    var report by remember(model.accountId, id) { mutableStateOf<Report?>(null) }
+    var problem by remember(model.accountId, id) { mutableStateOf<String?>(null) }
+    var deleting by remember(model.accountId, id) { mutableStateOf(false) }
+    LaunchedEffect(model.accountId, id) {
+        val api = model.api
+        runCatching { api.report(id) }.onSuccess { report = it }
             .onFailure { problem = if ((it as? ApiError.Status)?.code == 404) "This report isn't here. It may have been deleted, or sent from another account." else "Connect to the internet to see this." }
     }
     val r = report
@@ -684,12 +764,24 @@ private fun AnswerBox(report: Report, sent: (Report) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Button(
             onClick = {
+                if (busy || body.isBlank()) return@Button
                 busy = true
+                val api = model.api
+                val text = body.trim()
+                val currentShots = shots
                 model.scope.launch {
-                    runCatching { model.api.answerReport(report.id, body.trim(), withContext(Dispatchers.Default) { shots.map { it.toSend() } }) }
-                        .onSuccess { body = ""; shots = emptyList(); sent(it) }
-                        .onFailure { model.say((it as? ApiError.Status)?.let { s -> s.error ?: "That didn't go through. Try again." } ?: "Connect to the internet to send this.") }
-                    busy = false
+                    try {
+                        val updated = api.answerReport(report.id, text, withContext(Dispatchers.Default) { currentShots.map { it.toSend() } })
+                        body = ""
+                        shots = emptyList()
+                        sent(updated)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        model.say((e as? ApiError.Status)?.let { s -> s.error ?: "That didn't go through. Try again." } ?: "Connect to the internet to send this.")
+                    } finally {
+                        busy = false
+                    }
                 }
             },
             enabled = body.isNotBlank() && !busy,

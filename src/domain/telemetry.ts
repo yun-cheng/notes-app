@@ -74,7 +74,8 @@ export function normalizeTelemetryRoute(raw: unknown): string {
   }
   if (path.startsWith('/journal/')) return '/journal/:id';
   if (path.startsWith('/vault/')) return '/vault/:id';
-  if (path === '/vaults/new' || path === '/vaults/hidden' || path === '/vaults/spaces') return path;
+  // Collapse /vaults/hidden into /vaults so hidden-vault usage is never exposed to telemetry.
+  if (path === '/vaults/new' || path === '/vaults/spaces') return path;
   if (path.startsWith('/vaults/')) return '/vaults';
   if (path.startsWith('/folders/')) return '/folders/:id';
   if (path.startsWith('/feedback/')) return '/feedback/:id';
@@ -84,22 +85,74 @@ export function normalizeTelemetryRoute(raw: unknown): string {
   if (path.startsWith('/s/')) return '/s/:token';
   if (path.startsWith('/call/')) return '/call/:token';
   if (path.startsWith('/join/')) return '/join/:token';
+  if (path.startsWith('/join-folder/')) return '/join-folder/:token';
+  if (path.startsWith('/public/calls/')) return '/public/calls/:token';
+  if (path.startsWith('/public/calendar/')) return '/public/calendar/:token';
+  if (path.startsWith('/public/')) return '/public/:token';
+  if (path.startsWith('/invite-links/')) return '/invite-links/:token';
+  if (path.startsWith('/folder-invites/')) return '/folder-invites/:token';
   return '/other';
 }
 
+const MAX_SCRUB_INPUT = 2048;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const LONG_TOKEN_RE = /[A-Za-z0-9_-]{24,}/g;
+const JWT_RE = /eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?/g;
+const LONG_TOKEN_RE = /[A-Za-z0-9+/=_-]{24,}/g;
+const EMAIL_RE = /[A-Za-z0-9._%+-]+(?:@|%40)[A-Za-z0-9.-]+\.[A-Za-z]{2,}/gi;
+const URL_RE = /(?:https?|wss?|file|notesapp(?:-dev)?):\/\/\S+/gi;
+const AUTH_KV_RE = /\b(?:authorization|cookie|session|access_token|refresh_token|id_token|client_secret|code|state|token|pin|password|secret)\s*[:=]\s*[^\s&;,]+/gi;
+const BEARER_RE = /\bBearer\s+\S+/gi;
+const SENSITIVE_PATH_RE = /(\/(?:s|join|join-folder|call|invite-links|folder-invites|links|invites|shares|telegram\/links|public\/calls|public\/calendar|public)\/)[^/\s?#]+(?:\/[^/\s?#]+)?/gi;
+const HOME_PATH_RE = /(\/(?:Users|home)\/)[^/\s]+/g;
 
-/** Scrubs quoted text, URLs, emails, UUIDs, and long tokens from a client error message so no private data leaks. */
+/** Scrubs error class names strictly to safe identifier characters (no URLs, paths, emails, or tokens). */
+export function scrubErrorName(raw: unknown, fallback = 'Error'): string {
+  if (typeof raw !== 'string') return fallback;
+  const first = raw.slice(0, 256).split(/\r?\n/)[0].trim();
+  if (!first || EMAIL_RE.test(first) || URL_RE.test(first)) {
+    EMAIL_RE.lastIndex = 0;
+    URL_RE.lastIndex = 0;
+    return fallback;
+  }
+  EMAIL_RE.lastIndex = 0;
+  URL_RE.lastIndex = 0;
+  const cleaned = first
+    .replace(UUID_RE, '')
+    .replace(JWT_RE, '')
+    .replace(/[^A-Za-z0-9_.-]/g, '')
+    .slice(0, 64);
+  if (!cleaned || cleaned.length >= 24 && !/[A-Z]/.test(cleaned)) return fallback;
+  return cleaned;
+}
+
+/** Scrubs quoted text, URLs, emails (literal & %40), auth/OAuth secrets, paths, UUIDs, and tokens from a client error message. */
 export function scrubClientErrorMessage(raw: unknown): string {
   if (typeof raw !== 'string') return 'Unknown error';
+  const QUOTE_SENTINEL = '\uE000';
   const cleaned = raw
-    .split('\n')[0]
-    .replace(/["'“”`][^\n]*?["'“”`]/g, '"…"')
-    .replace(/https?:\/\/\S+/gi, 'https://…')
-    .replace(/\?\S+/g, '?…')
-    .replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, '…@…')
+    .slice(0, MAX_SCRUB_INPUT)
+    .split(/\r?\n/)[0]
+    .replace(/\bJSON input:.*$/i, 'JSON input: ...')
+    .replace(/"[^"\n]*"/g, QUOTE_SENTINEL)
+    .replace(/“[^”\n]*”/g, QUOTE_SENTINEL)
+    .replace(/`[^`\n]*`/g, QUOTE_SENTINEL)
+    .replace(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/g, QUOTE_SENTINEL)
+    // Also scrub unclosed quotes truncated across a newline or buffer boundary without matching already-scrubbed quotes.
+    .replace(/"[^"\n]*$/g, QUOTE_SENTINEL)
+    .replace(/“[^”\n]*$/g, QUOTE_SENTINEL)
+    .replace(/`[^`\n]*$/g, QUOTE_SENTINEL)
+    .replace(/(?:^|(?<=[\s=:(,]))'[^'\n]*$/g, QUOTE_SENTINEL)
+    .replaceAll(QUOTE_SENTINEL, '"..."')
+    .replace(BEARER_RE, 'Bearer :token')
+    .replace(AUTH_KV_RE, ':secret')
+    .replace(URL_RE, 'https://...')
+    .replace(HOME_PATH_RE, '$1:user')
+    .replace(SENSITIVE_PATH_RE, '$1:token')
+    .replace(/#\S+/g, '#...')
+    .replace(/\?\S+/g, '?...')
+    .replace(EMAIL_RE, '...@...')
     .replace(UUID_RE, ':id')
+    .replace(JWT_RE, ':token')
     .replace(LONG_TOKEN_RE, ':token')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/[^\x20-\x7E]/g, '')

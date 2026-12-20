@@ -189,4 +189,73 @@ import Testing
         #expect(await recorder.eventBatches.isEmpty)
         #expect(await recorder.errors.count == 1)
     }
+
+    @Test func hardensScrubbingHiddenRoutesCrashHeadersHostValidationAndSentryStack() async {
+        // Hidden vault and invite/public routes collapse cleanly.
+        #expect(TelemetryScrubber.normalizeRoute("/vaults/hidden") == "/vaults")
+        #expect(TelemetryScrubber.normalizeRoute("/join-folder/secret123") == "/join-folder/:token")
+        #expect(TelemetryScrubber.normalizeRoute("/invite-links/secret123") == "/invite-links/:token")
+        #expect(TelemetryScrubber.normalizeRoute("/folder-invites/secret123") == "/folder-invites/:token")
+        #expect(TelemetryScrubber.normalizeRoute("/public/calls/secret123") == "/public/calls/:token")
+        #expect(TelemetryScrubber.normalizeRoute("/public/calendar/secret123") == "/public/calendar/:token")
+
+        // Apostrophe quote inversion, unclosed quotes, %40 email, Bearer/JWT/OAuth KV, non-HTTP URLs, /Users/, #fragment.
+        let apostrophe = TelemetryScrubber.scrubMessage(#"Couldn't decrypt "Top Secret Diary" for alice%40secret.com (550e8400-e29b-41d4-a716-446655440000)"#)
+        #expect(!apostrophe.contains("Top Secret"))
+        #expect(!apostrophe.contains("alice"))
+        #expect(apostrophe.contains("Couldn't"))
+        #expect(apostrophe.contains("for …@…"))
+        #expect(apostrophe.contains("(:id)"))
+
+        let unclosed = TelemetryScrubber.scrubMessage(#"Error reading "Unclosed private note"#)
+        #expect(!unclosed.contains("Unclosed private"))
+        let unclosedSingle = TelemetryScrubber.scrubMessage("Error reading 'Unclosed single private")
+        #expect(!unclosedSingle.contains("Unclosed single"))
+
+        let secrets = TelemetryScrubber.scrubMessage(
+            "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig access_token=ghp_secret wss://sync.test/a file:///Users/alice/secret.txt /s/tok123#frag"
+        )
+        #expect(!secrets.contains("eyJhbGci"))
+        #expect(!secrets.contains("ghp_secret"))
+        #expect(!secrets.contains("sync.test"))
+        #expect(!secrets.contains("alice"))
+        #expect(!secrets.contains("tok123"))
+        #expect(!secrets.contains("frag"))
+
+        // Prose before colon is NOT accepted as an error class name.
+        let (proseName, proseMsg) = TelemetryScrubber.splitCrashHeader(#"Failed reading note for ann@example.com: "Secret""#)
+        #expect(proseName == "NativeCrash")
+        #expect(!proseMsg.contains("ann@example.com"))
+        #expect(!proseMsg.contains("Secret"))
+
+        // PostHog host rejects userinfo, query, fragment, and invalid hostnames.
+        #expect(TelemetryScrubber.normalizePostHogHost("https://user:pass@evil.example.com") == "https://us.i.posthog.com")
+        #expect(TelemetryScrubber.normalizePostHogHost("https://eu.i.posthog.com?x=1") == "https://us.i.posthog.com")
+        #expect(TelemetryScrubber.normalizePostHogHost("https://eu.i.posthog.com#frag") == "https://us.i.posthog.com")
+
+        // reportError always scrubs caller-provided stack before forwarding to Sentry.
+        let recorder = Recorder()
+        let client = TelemetryClient(
+            platform: "ios",
+            appVersion: "1.2.3",
+            isEnabled: { true },
+            sendEvents: { p, evs in await recorder.recordEvents(p, evs) },
+            sendError: { p, v, r, n, m in await recorder.recordError(p, v, r, n, m) },
+            postExternal: { u, ct, b in await recorder.recordExternal(u, ct, b) },
+            now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+        await client.configure(TelemetryConfig(sentryDsn: "https://pub123@o1.ingest.sentry.io/999"))
+        await client.reportError(
+            errorName: "SyncError",
+            rawMessage: "boom",
+            route: "/vaults/hidden",
+            scrubbedStack: #"0 Notes frame "Secret Body" ann@example.com"#
+        )
+        let ext = await recorder.externalCalls
+        #expect(ext.count == 1)
+        let envBody = String(decoding: ext[0].body, as: UTF8.self)
+        #expect(!envBody.contains("Secret Body"))
+        #expect(!envBody.contains("ann@example.com"))
+        #expect(!envBody.contains("/vaults/hidden"))
+    }
 }

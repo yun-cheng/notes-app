@@ -8,8 +8,12 @@ test('compound: feedback report loop (Sam submits report -> Demo sees in Reports
   const samCtx = await browser.newContext();
   const demoPage = await demoCtx.newPage();
   const samPage = await samCtx.newPage();
+  let expectingRefusal = false;
   const demoGuard = watchPageErrors(demoPage);
-  const samGuard = watchPageErrors(samPage);
+  const samGuard = watchPageErrors(samPage, {
+    allowHttp: (url, status) => expectingRefusal && status === 400 && url.includes('/api/reports'),
+    allowConsole: (text) => expectingRefusal && text.includes('status of 400'),
+  });
 
   const stamp = Date.now();
   const reportText = `e2e-feedback-report-${stamp}`;
@@ -20,14 +24,45 @@ test('compound: feedback report loop (Sam submits report -> Demo sees in Reports
     await signInDemo(demoPage, 'demo');
     await signInDemo(samPage, 'sam');
 
-    // 1. Sam submits a bug report without a screenshot via /feedback UI.
+    // 1. Sam opens the bug report dialog, inspects scrubbed details, verifies error UX keeps draft intact, then submits.
     await samPage.goto('/feedback');
     await samPage.getByRole('button', { name: 'Report without a picture' }).click();
     const dialog = samPage.getByRole('dialog', { name: 'Send feedback' });
     await expect(dialog).toBeVisible();
-    await dialog.getByLabel('What went wrong').fill(reportText);
+
+    // Expand "See what's included" and verify no hidden-space path or email leaks into details.
+    const detailsToggle = dialog.getByText("See what's included");
+    await detailsToggle.click();
+    const detailsPre = dialog.locator('pre');
+    await expect(detailsPre).toBeVisible();
+    const detailsText = await detailsPre.innerText();
+    expect(detailsText).toContain('App');
+    expect(detailsText).not.toContain('/vaults/hidden');
+    expect(detailsText).not.toContain('@');
+
+    const wordsInput = dialog.getByLabel('What went wrong');
+    await wordsInput.fill(reportText);
     const sendBtn = dialog.getByRole('button', { name: 'Send' });
     await expect(sendBtn).toBeEnabled({ timeout: 15_000 });
+
+    // Simulate a server 400 refusal once: dialog must stay open, display the error, and keep the user's draft text.
+    let failOnce = true;
+    expectingRefusal = true;
+    await samPage.route('**/api/reports', async (route) => {
+      if (failOnce && route.request().method() === 'POST') {
+        failOnce = false;
+        await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Temporary test refusal' }) });
+        return;
+      }
+      await route.continue();
+    });
+    await sendBtn.click();
+    await expect(dialog.getByText('Temporary test refusal')).toBeVisible({ timeout: 10_000 });
+    await expect(wordsInput).toHaveValue(reportText);
+    expectingRefusal = false;
+    await samPage.unroute('**/api/reports');
+
+    // Retry submit cleanly.
     await sendBtn.click();
     await expect(dialog).toHaveCount(0, { timeout: 15_000 });
 

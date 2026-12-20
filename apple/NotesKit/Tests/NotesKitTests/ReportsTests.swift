@@ -51,4 +51,47 @@ import Testing
         #expect(r.details?.text == "App\n  n: 1")
         #expect(r.messages?.first?.body == "Hi")
     }
+
+    @Test func preservesQueueOnCancellationRejects4xxAndSanitizesPathsAndTrail() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let waiting = ReportsWaiting(folder)
+        defer { waiting.forget() }
+
+        // 4xx APIError is NOT transient (must throw, not queue).
+        await #expect(throws: APIError.self) {
+            _ = try await Reports.sendOrKeep(report("bad-4xx"), waiting) { _ in throw APIError.status(400) }
+        }
+        // 5xx APIError IS transient (queued).
+        #expect(try await Reports.sendOrKeep(report("srv-5xx"), waiting) { _ in throw APIError.status(503) } == false)
+        // Path traversal client_id stays inside waiting folder.
+        let traversal = NewReport(client_id: "../../escape", kind: .bug, body: "Hm", details: nil, platform: "Mac", version: "1", shots: [])
+        #expect(try await Reports.sendOrKeep(traversal, waiting) { _ in throw APIError.offline } == false)
+        #expect(waiting.files.count == 2)
+        for f in waiting.files {
+            #expect(f.deletingLastPathComponent().standardizedFileURL == folder.standardizedFileURL)
+        }
+        // CancellationError stops sendWaiting without deleting queued files.
+        #expect(await Reports.sendWaiting(waiting) { _ in throw CancellationError() } == 0)
+        #expect(waiting.files.count == 2)
+
+        // Trail.plainRequest strips #fragment, /vaults/hidden, invite/public tokens, and %40 emails.
+        #expect(Trail.plainRequest("/vaults/hidden#top") == "/vaults")
+        #expect(!Trail.plainRequest("/folder-invites/mySecretTok?x=1#frag").contains("mySecretTok"))
+        #expect(!Trail.plainRequest("/public/calls/secretRoom#frag").contains("secretRoom"))
+        #expect(!Trail.plainRequest("/telegram/links/tgSecret").contains("tgSecret"))
+        #expect(!Trail.plainRequest("/users/ann%40secret.com").contains("ann"))
+
+        // Trail.plainWords handles apostrophe-safe quotes, Bearer, JWT, and %40 emails.
+        let w = Trail.plainWords(#"Couldn't read "Secret Title" Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig ann%40secret.com"#)
+        #expect(!w.contains("Secret Title"))
+        #expect(!w.contains("eyJhbGci"))
+        #expect(!w.contains("ann"))
+
+        // Trail.clear() wipes in-memory steps cleanly.
+        let trail = Trail()
+        trail.note("page", "Journal")
+        #expect(trail.steps().count == 1)
+        trail.clear()
+        #expect(trail.steps().isEmpty)
+    }
 }

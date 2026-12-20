@@ -119,6 +119,16 @@ export async function postOwnerSystemCard(
   return status === 'ok' || status === 'conflict_server_won';
 }
 
+const enc = new TextEncoder();
+
+/** Derives an owner-salted deterministic card ID so non-owners cannot pre-collide `cards.id` and DoS the Reports space. */
+async function reportCardId(prefix: string, ownerId: string, seed: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`${ownerId}\0${prefix}\0${seed}`)));
+  let hex = '';
+  for (let i = 0; i < 12; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return `${prefix}-${hex}`;
+}
+
 /**
  * Puts the reports and messages that aren't in the owner's space there. After each new one, and every few minutes for
  * any that couldn't be: an owner who hasn't signed in yet, or a space they encrypted, which only their devices can
@@ -138,11 +148,21 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
   const space = await ensureSpace(db, owner, now);
   if (!space) return;
 
-  const put = async (id: string, from: Owner, at: number, payload: CardPayload, shots: Shot[]): Promise<boolean> => {
-    const record = { id, vault_id: space, updated_at: at, deleted: false, seq: 0, payload: JSON.stringify(payload) };
-    const status = await write(db, BOT.id, record, now, async (written) => void (await notifyNewMessages(db, env, from, written, now, send)));
+  const put = async (preferredId: string, from: Owner, at: number, payload: CardPayload, shots: Shot[]): Promise<string | null> => {
+    let id = preferredId;
+    let record = { id, vault_id: space, updated_at: at, deleted: false, seq: 0, payload: JSON.stringify(payload) };
+    let status = await write(db, BOT.id, record, now, async (written) => void (await notifyNewMessages(db, env, from, written, now, send)));
+    if (status === 'forbidden') {
+      // If an unrelated vault already holds `id`, retry with a fresh UUID instead of stalling the whole queue.
+      const clash = await db.prepare(`SELECT vault_id FROM cards WHERE id = ?`).bind(id).first<{ vault_id: string }>();
+      if (clash && clash.vault_id !== space) {
+        id = `report-${crypto.randomUUID()}`;
+        record = { ...record, id };
+        status = await write(db, BOT.id, record, now, async (written) => void (await notifyNewMessages(db, env, from, written, now, send)));
+      }
+    }
     // One already there, from a run cut short before it was noted, is as good.
-    if (status !== 'ok' && status !== 'conflict_server_won') return false;
+    if (status !== 'ok' && status !== 'conflict_server_won') return null;
     // Its pictures stay in the report (`GET /attachments/:id`): no Drive file, as the owner may have no Drive.
     for (const s of shots) {
       await db
@@ -150,7 +170,25 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
         .bind(s.id, owner.id, space, s.mime, s.size, s.width, s.height, at, from.id)
         .run();
     }
-    return true;
+    return id;
+  };
+  const scrubRacedCard = async (cardId: string, shots: Shot[], isOwnerAuthor: boolean) => {
+    await edit(
+      db,
+      cardId,
+      now,
+      (p) => (isOwnerAuthor ? { ...p, replyTo: null } : { ...p, title: 'Deleted by the person who sent it', content: EMPTY_DOC, pages: null, replyTo: null }),
+      true,
+    );
+    const cleanup = [
+      db.prepare(`DELETE FROM card_versions WHERE card_id = ? AND id < (SELECT MAX(id) FROM card_versions WHERE card_id = ?)`).bind(cardId, cardId),
+      db.prepare(`DELETE FROM card_translations WHERE card_id = ?`).bind(cardId),
+      ...shots.flatMap((s) => [
+        db.prepare(`DELETE FROM attachments WHERE drive_file_id = '' AND id = ?`).bind(s.id),
+        db.prepare(`DELETE FROM photo_vision WHERE photo_id = ?`).bind(s.id),
+      ]),
+    ];
+    await db.batch(cleanup);
   };
   const shotsOf = async (report: number, message: number | null) =>
     (
@@ -168,10 +206,9 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
     // Their words as they are, never read as formatting: the first line is the todo, as one typed in the app.
     const [first, ...rest] = r.body.split('\n');
     const more = rest.join('\n').trim();
-    // Its sender's own ID for it, so the same report is the same entry however often this runs.
-    const card = `${r.client_id}-${r.user_id.slice(0, 8)}`;
-    const ok = await put(
-      card,
+    const preferredCardId = await reportCardId('rpt', owner.id, `${r.id}:${r.client_id}:${r.user_id}`);
+    const writtenId = await put(
+      preferredCardId,
       from,
       r.created_at,
       {
@@ -188,8 +225,12 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
       },
       shots,
     );
-    if (!ok) return;
-    await db.prepare(`UPDATE reports SET card_id = ? WHERE id = ?`).bind(card, r.id).run();
+    if (!writtenId) return;
+    const linked = await db.prepare(`UPDATE reports SET card_id = ? WHERE id = ? RETURNING id`).bind(writtenId, r.id).first<{ id: number }>();
+    if (!linked) {
+      // Reporter deleted this report while `fillReportsSpace` was in flight: immediately scrub the raced card & attachments.
+      await scrubRacedCard(writtenId, shots, false);
+    }
   }
 
   const { results: messages } = await db
@@ -198,9 +239,9 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
   for (const m of messages) {
     const from = m.author === 'owner' ? owner : { id: m.user_id, name: m.name, picture: m.picture };
     const shots = await shotsOf(m.report_id, m.id);
-    const card = `${m.about}-${m.id}`;
-    const ok = await put(
-      card,
+    const preferredCardId = await reportCardId('rptm', owner.id, `${m.about}:${m.id}`);
+    const writtenId = await put(
+      preferredCardId,
       from,
       m.created_at,
       {
@@ -215,22 +256,33 @@ export async function fillReportsSpace(db: Database, env: PushEnv, now: number, 
       },
       shots,
     );
-    if (!ok) return;
-    await db.prepare(`UPDATE report_messages SET card_id = ? WHERE id = ?`).bind(card, m.id).run();
+    if (!writtenId) return;
+    const linked = await db.prepare(`UPDATE report_messages SET card_id = ? WHERE id = ? RETURNING id`).bind(writtenId, m.id).first<{ id: number }>();
+    if (!linked) {
+      await scrubRacedCard(writtenId, shots, m.author === 'owner');
+    }
   }
 }
 
 /** Changes an entry as its space's owner would, wherever they've moved it. One that can't be read here, in an encrypted space, is only sent to the Trash. */
 async function edit(db: Database, card: string, now: number, change: (p: CardPayload, trashed: boolean) => CardPayload | null, deleted?: boolean): Promise<void> {
-  const row = await db
-    .prepare(`SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, v.owner_id FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`)
-    .bind(card)
-    .first<Omit<CardRecord, 'deleted'> & { deleted: number; owner_id: string }>();
-  if (!row) return;
-  const { owner_id, ...record } = row;
-  const next = record.payload.startsWith('e1:') ? null : change(parsePayload(record.payload), !!record.deleted);
-  if (!next && deleted === undefined) return;
-  await write(db, owner_id, { ...record, updated_at: Math.max(now, record.updated_at), deleted: deleted ?? !!record.deleted, ...(next ? { payload: JSON.stringify(next) } : {}) }, now);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const row = await db
+      .prepare(`SELECT c.id, c.vault_id, c.updated_at, c.deleted, c.seq, c.payload, v.owner_id FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`)
+      .bind(card)
+      .first<Omit<CardRecord, 'deleted'> & { deleted: number; owner_id: string }>();
+    if (!row) return;
+    const { owner_id, ...record } = row;
+    const next = record.payload.startsWith('e1:') ? null : change(parsePayload(record.payload), !!record.deleted);
+    if (!next && deleted === undefined) return;
+    const status = await write(
+      db,
+      owner_id,
+      { ...record, updated_at: Math.max(now, record.updated_at), deleted: deleted ?? !!record.deleted, ...(next ? { payload: JSON.stringify(next) } : {}) },
+      now,
+    );
+    if (status !== 'retry') return;
+  }
 }
 
 /** Ticks a report's entry, or unticks it, once it's been resolved or opened again somewhere else. One in the Trash stays as it was, to come back so. */
@@ -255,6 +307,7 @@ const cardsOf = async (db: Database, report: number) =>
   ).results;
 
 const FORGET_SHOTS = `DELETE FROM attachments WHERE drive_file_id = '' AND id IN (SELECT id FROM report_shots WHERE report_id = ?)`;
+const FORGET_SHOT_VISION = `DELETE FROM photo_vision WHERE photo_id IN (SELECT id FROM report_shots WHERE report_id = ?)`;
 
 /** Its sender took a report back: their words and pictures go from the space too, and from its history. Before the report itself goes. */
 export async function takeBack(db: Database, report: number, now: number): Promise<void> {
@@ -266,12 +319,15 @@ export async function takeBack(db: Database, report: number, now: number): Promi
       (p) => (author === 'owner' ? { ...p, replyTo: null } : { ...p, title: 'Deleted by the person who sent it', content: EMPTY_DOC, pages: null, replyTo: null }),
       true,
     );
-    await db.prepare(`DELETE FROM card_versions WHERE card_id = ? AND id < (SELECT MAX(id) FROM card_versions WHERE card_id = ?)`).bind(card_id, card_id).run();
+    await db.batch([
+      db.prepare(`DELETE FROM card_versions WHERE card_id = ? AND id < (SELECT MAX(id) FROM card_versions WHERE card_id = ?)`).bind(card_id, card_id),
+      db.prepare(`DELETE FROM card_translations WHERE card_id = ?`).bind(card_id),
+    ]);
   }
-  await db.prepare(FORGET_SHOTS).bind(report).run();
+  await db.batch([db.prepare(FORGET_SHOTS).bind(report), db.prepare(FORGET_SHOT_VISION).bind(report)]);
 }
 
-/** Screenshots of reports resolved before `before` go, from their entries too. */
+/** Screenshots of reports resolved before `before` go, from their entries too, along with any orphaned report attachments. */
 export async function removeOldShots(db: Database, before: number, now: number): Promise<void> {
   const { results } = await db.prepare(`SELECT DISTINCT s.report_id AS id FROM report_shots s JOIN reports r ON r.id = s.report_id WHERE r.resolved_at < ? LIMIT 50`).bind(before).all<{ id: number }>();
   for (const { id } of results) {
@@ -283,8 +339,26 @@ export async function removeOldShots(db: Database, before: number, now: number):
         return has ? { ...p, content: withoutPhotos(p.content, shots) } : null;
       });
     }
-    await db.batch([db.prepare(FORGET_SHOTS).bind(id), db.prepare(`DELETE FROM report_shots WHERE report_id = ?`).bind(id)]);
+    await db.batch([
+      db.prepare(FORGET_SHOTS).bind(id),
+      db.prepare(FORGET_SHOT_VISION).bind(id),
+      db.prepare(`DELETE FROM report_shots WHERE report_id = ?`).bind(id),
+    ]);
   }
+  // Prune any orphaned report-space attachments and photo_vision rows left behind by reporter account deletion or raced deletes.
+  await db.batch([
+    db.prepare(
+      `DELETE FROM attachments
+       WHERE drive_file_id = '' AND vault_id LIKE 'reports-%'
+         AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = attachments.id)`,
+    ),
+    db.prepare(
+      `DELETE FROM photo_vision
+       WHERE vault_id LIKE 'reports-%'
+         AND NOT EXISTS (SELECT 1 FROM report_shots s WHERE s.id = photo_vision.photo_id)
+         AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.id = photo_vision.photo_id)`,
+    ),
+  ]);
 }
 
 /** Where an entry says its report stands; null when it can't be read, or is no longer a todo. */

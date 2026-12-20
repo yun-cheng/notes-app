@@ -147,7 +147,15 @@ public enum Reports {
     public static let shotBytes = 700_000
 
     /// Trouble that passes: no connection, a session that ended, the server in trouble. Anything else it turned down.
-    private static func passing(_ e: any Error) -> Bool { e is APIError || (e as? ReportRefused).map { $0.status >= 500 } == true }
+    private static func passing(_ e: any Error) -> Bool {
+        if let api = e as? APIError {
+            switch api {
+            case .offline, .signedOut: return true
+            case .status(let code): return code >= 500
+            }
+        }
+        return (e as? ReportRefused).map { $0.status >= 500 } == true
+    }
 
     /// Sends a report, or keeps it to send later. True when it went; throws when the server turned it down.
     public static func sendOrKeep(_ report: NewReport, _ waiting: ReportsWaiting, send: @Sendable (NewReport) async throws -> Void) async throws -> Bool {
@@ -165,12 +173,13 @@ public enum Reports {
     public static func sendWaiting(_ waiting: ReportsWaiting, send: @Sendable (NewReport) async throws -> Void) async -> Int {
         var sent = 0
         for file in waiting.files {
+            if Task.isCancelled { break }
             if let report = waiting.read(file) {
                 do {
                     try await send(report)
                     sent += 1
                 } catch {
-                    if passing(error) || (error as? ReportRefused)?.status == 429 { break }
+                    if error is CancellationError || Task.isCancelled || passing(error) || (error as? ReportRefused)?.status == 429 { break }
                     // Turned down for good: asking again would only hold up the rest.
                 }
             }
@@ -185,9 +194,24 @@ public struct ReportsWaiting: Sendable {
     let folder: URL
     public init(_ folder: URL) { self.folder = folder }
 
+    private static func safeFileName(_ clientId: String) -> String {
+        let clean = String(clientId.unicodeScalars.filter {
+            ($0.value >= 0x30 && $0.value <= 0x39) ||
+            ($0.value >= 0x41 && $0.value <= 0x5A) ||
+            ($0.value >= 0x61 && $0.value <= 0x7A) ||
+            $0 == "-" || $0 == "_"
+        }.prefix(80))
+        return clean.isEmpty ? UUID().uuidString : clean
+    }
+
     func keep(_ report: NewReport) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try JSON.encoder.encode(report).write(to: folder.appending(path: "\(report.client_id).json"), options: .atomic)
+        let target = folder.appending(path: "\(Self.safeFileName(report.client_id)).json")
+        #if os(iOS)
+        try JSON.encoder.encode(report).write(to: target, options: [.atomic, .completeFileProtection])
+        #else
+        try JSON.encoder.encode(report).write(to: target, options: .atomic)
+        #endif
     }
 
     /// Oldest first.
@@ -215,17 +239,29 @@ public final class Trail: @unchecked Sendable {
     init() {}
 
     public func note(_ kind: String, _ what: String, at: Date = Date()) {
+        let text = String(what.prefix(900))
         lock.lock()
         defer { lock.unlock() }
         // Said twice in a row (an error caught, then logged) is once.
-        if what.isEmpty || (kept.last?.what == what && kept.last?.kind == kind) { return }
+        if text.isEmpty || (kept.last?.what == text && kept.last?.kind == kind) { return }
         // A request tried again and again keeps only its latest, so it can't push out everything else.
-        if kind == "request" { kept.removeAll { $0.kind == kind && $0.what == what } }
-        kept.append(Step(at: at, kind: kind, what: String(what.prefix(900))))
+        if kind == "request" { kept.removeAll { $0.kind == kind && $0.what == text } }
+        kept.append(Step(at: at, kind: kind, what: text))
         if kept.count > 60 { kept.removeFirst() }
         if let file {
             let now = kept
             writing.async { try? JSONEncoder().encode(now).write(to: file, options: .atomic) }
+        }
+    }
+
+    /// Clears recorded steps (e.g., on account switch or sign-out).
+    public func clear() {
+        lock.lock()
+        kept.removeAll()
+        let currentFile = file
+        lock.unlock()
+        if let currentFile {
+            writing.async { try? FileManager.default.removeItem(at: currentFile) }
         }
     }
 
@@ -252,11 +288,16 @@ public final class Trail: @unchecked Sendable {
     /// An ID by its first letters: enough to see it's the same one again.
     public static func short(_ id: String) -> String { id.count > 12 ? "\(id.prefix(8))…" : id }
 
-    /// A request's address: which one, never its query or bearer/invite tokens.
+    /// A request's address: which one, never its query, fragment, hidden space, or bearer/invite tokens.
     static func plainRequest(_ path: String) -> String {
-        let stripped = String(path.prefix { $0 != "?" })
+        let stripped = String(path.prefix { $0 != "?" && $0 != "#" })
         let redacted = Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: stripped))
-            .replacing(/\/invite-links\/[A-Za-z0-9_-]+/, with: "/invite-links/…")
+            .replacing((/\/vaults\/hidden\b/).ignoresCase(), with: "/vaults")
+            .replacing((/\/(?:invite-links|folder-invites|invites|shares|links|s|join|join-folder|call)\/[^\/]+/).ignoresCase(), with: "/[token]")
+            .replacing((/\/public\/(?:calls|calendar)\/[^\/]+/).ignoresCase(), with: "/public/[token]")
+            .replacing((/\/public\/[^\/]+/).ignoresCase(), with: "/public/[token]")
+            .replacing((/\/telegram\/links\/[^\/]+/).ignoresCase(), with: "/telegram/links/[token]")
+            .replacing((/[^\s@%\/]+(?:@|%40)[^\s@%\/]+\.[^\s@%\/]+/).ignoresCase(), with: "…@…")
         return redacted.split(separator: "/", omittingEmptySubsequences: false).map { short(String($0)) }.joined(separator: "/")
     }
 
@@ -275,10 +316,27 @@ public final class Trail: @unchecked Sendable {
 
     /// An error's words without what they quote, addresses' queries, emails or whole IDs.
     public static func plainWords(_ words: String) -> String {
-        Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: words))
-            .replacing(/["“'][^\n]*["”']/, with: "\"…\"")
+        let capped = String(words.prefix(2048))
+        let quoteSentinel = "\u{E000}"
+        return Calls.redactCallTokens(in: Aliases.redactInviteTokens(in: capped))
+            .replacing((/JSON input:.*/).ignoresCase().dotMatchesNewlines(), with: "JSON input: …")
+            .replacing(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/, with: quoteSentinel)
+            .replacing(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/, with: quoteSentinel)
+            .replacing((/"[^"\n]*$|“[^”\n]*$|`[^`\n]*$/).anchorsMatchLineEndings(), with: quoteSentinel)
+            .replacing((/(?:^|(?<=[\s=:(,]))'[^'\n]*$/).anchorsMatchLineEndings(), with: quoteSentinel)
+            .replacingOccurrences(of: quoteSentinel, with: "\"…\"")
+            .replacing((/\bBearer\s+[A-Za-z0-9._~+\/=-]+/).ignoresCase(), with: "Bearer [redacted]")
+            .replacing((/\b(?:access_token|refresh_token|id_token|client_secret|authorization|auth_token|api_key|secret|password|passwd|token|pin|code)\s*[:=]\s*[^\s,;&}"']+/).ignoresCase(), with: "[redacted]")
+            .replacing(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?/, with: "[jwt]")
+            .replacing((/\b(?:wss?|file|notesapp(?:-dev)?):\/\/[^\s)"']+/).ignoresCase(), with: "url://…")
+            .replacing(/(?:\/(?:Users|home)\/[^\s)"']+|[A-Za-z]:\\Users\\[^\s)"']+)/, with: "/path/…")
+            .replacing((/\/(?:s|join|join-folder|call|invite-links|folder-invites|invites|shares|links)\/[^\s?#\/"')]+/).ignoresCase(), with: "/[redacted]")
+            .replacing((/\/public\/(?:calls|calendar)\/[^\s?#\/"')]+/).ignoresCase(), with: "/public/[redacted]")
+            .replacing((/\/telegram\/links\/[^\s?#\/"')]+/).ignoresCase(), with: "/telegram/links/[redacted]")
+            .replacing((/\/vaults\/hidden\b/).ignoresCase(), with: "/vaults")
             .replacing(/\?\S+/, with: "?…")
-            .replacing(/[^\s@]+@[^\s@]+\.[^\s@]+/, with: "…@…")
+            .replacing(/#\S+/, with: "#…")
+            .replacing((/[^\s@%]+(?:@|%40)[^\s@%]+\.[^\s@%]+/).ignoresCase(), with: "…@…")
             .replacing(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/) { short(String($0.output)) }
     }
 

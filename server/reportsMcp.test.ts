@@ -94,11 +94,19 @@ describe('the reports’ MCP server', () => {
     expect(askedScope({})).toBe('notes');
   });
 
-  it('rejects an invalid kind in list_reports', async () => {
+  it('rejects an invalid kind in list_reports and applies SQL status/kind filters', async () => {
     const t = await app();
     const { access_token } = await connectAi(t.call, t.olive.cookie, 'Agent', { resource: RESOURCE });
     const res = await t.tool(access_token, 'list_reports', { kind: 'feature' });
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain('bug or idea');
+
+    const ideas = await t.tool(access_token, 'list_reports', { status: 'open', kind: 'idea' });
+    expect(ideas.isError).toBeFalsy();
+    expect(ideas.content[0].text).not.toContain(`#${t.id}`);
+
+    const bugs = await t.tool(access_token, 'list_reports', { status: 'open', kind: 'bug' });
+    expect(bugs.isError).toBeFalsy();
+    expect(bugs.content[0].text).toContain(`#${t.id}`);
   });
 });

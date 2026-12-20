@@ -76,10 +76,36 @@ const toReport = (row: Omit<ReportRow, 'details'>, viewer: string, asOwner: bool
 });
 
 /** An account's own reports, or with `all`, everyone's. The newest change first. */
-export async function listReports(db: Database, viewer: string, all: boolean): Promise<Report[]> {
+export async function listReports(
+  db: Database,
+  viewer: string,
+  all: boolean,
+  filter?: { status?: ReportStatus | 'unresolved' | 'all'; kind?: ReportKind },
+): Promise<Report[]> {
+  const where: string[] = [];
+  const binds: unknown[] = [];
+  if (!all) {
+    where.push('r.user_id = ?');
+    binds.push(viewer);
+  }
+  if (filter?.status && filter.status !== 'all') {
+    if (filter.status === 'unresolved') {
+      where.push(`r.status NOT IN ('done', 'closed')`);
+    } else {
+      where.push('r.status = ?');
+      binds.push(filter.status);
+    }
+  }
+  if (filter?.kind) {
+    where.push('r.kind = ?');
+    binds.push(filter.kind);
+  }
+  const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const { results } = await db
-    .prepare(`SELECT r.id, r.user_id, r.kind, r.body, r.platform, r.version, r.status, r.created_at, r.updated_at, r.reporter_unread, r.owner_unread, u.name, u.email FROM reports r JOIN users u ON u.id = r.user_id ${all ? '' : 'WHERE r.user_id = ?'} ORDER BY r.updated_at DESC, r.id DESC LIMIT 500`)
-    .bind(...(all ? [] : [viewer]))
+    .prepare(
+      `SELECT r.id, r.user_id, r.kind, r.body, r.platform, r.version, r.status, r.created_at, r.updated_at, r.reporter_unread, r.owner_unread, u.name, u.email FROM reports r JOIN users u ON u.id = r.user_id ${clause} ORDER BY r.updated_at DESC, r.id DESC LIMIT 500`,
+    )
+    .bind(...binds)
     .all<Omit<ReportRow, 'details'>>();
   return results.map((row) => toReport(row, viewer, all, []));
 }
@@ -231,8 +257,25 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
     const before = await sent();
     if (before) return c.json({ id: before.id });
     const at = now();
-    const today = await db.prepare(`SELECT COUNT(*) AS n FROM reports WHERE user_id = ? AND created_at > ?`).bind(user.id, at - DAY).first<{ n: number }>();
-    if ((today?.n ?? 0) >= REPORTS_A_DAY) return c.json({ error: 'That’s a lot for one day. Try again tomorrow.' }, 429);
+    const since = at - DAY;
+    const [todayLive, todayDeleted] = await Promise.all([
+      db.prepare(`SELECT COUNT(*) AS n FROM reports WHERE user_id = ? AND created_at > ?`).bind(user.id, since).first<{ n: number }>(),
+      // Also count deleted report tombstones in the Reports space (excluding still-live closed reports) so delete-and-resubmit can't bypass daily quotas.
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM cards
+           WHERE vault_id LIKE 'reports-%' AND deleted = 1 AND updated_at > ?
+             AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.card_id = cards.id)
+             AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.type') END = 'todo'
+             AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.author.id') END = ?
+             AND CASE WHEN json_valid(payload) THEN CAST(json_extract(payload, '$.createdAt') AS INTEGER) ELSE 0 END > ?`,
+        )
+        .bind(since, user.id, since)
+        .first<{ n: number }>(),
+    ]);
+    if ((todayLive?.n ?? 0) + (todayDeleted?.n ?? 0) >= REPORTS_A_DAY) {
+      return c.json({ error: 'That’s a lot for one day. Try again tomorrow.' }, 429);
+    }
     const details = parseDetails(p.details);
     try {
       await db.batch([
@@ -249,9 +292,10 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
       }
       throw err;
     }
-    const { id } = (await sent())!;
+    const created = await sent();
+    if (!created) return missing(c);
     await later(c, fillReportsSpace(db, c.env, at, sendPush));
-    return c.json({ id }, 201);
+    return c.json({ id: created.id }, 201);
   });
 
   /** A screenshot. An `<img>` can't name its account in a header, so it's in the address (`?account=`). */
@@ -295,21 +339,47 @@ export function reportRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: Se
     const shots = readShots(p?.shots);
     if (!body || !shots) return c.json({ error: 'Write something first' }, 400);
     const at = now();
-    const today = await db
-      .prepare(`SELECT COUNT(*) AS n FROM report_messages m JOIN reports r ON r.id = m.report_id WHERE r.user_id = ? AND m.author = 'reporter' AND m.created_at > ?`)
-      .bind(user.id, at - DAY)
-      .first<{ n: number }>();
-    if ((today?.n ?? 0) >= MESSAGES_A_DAY) return c.json({ error: 'That’s a lot for one day. Try again tomorrow.' }, 429);
-    const kept = (await db.prepare(`INSERT INTO report_messages (report_id, author, body, created_at) VALUES (?, 'reporter', ?, ?) RETURNING id`).bind(report.id, body, at).first<{ id: number }>())!;
-    await db.batch([
-      // Saying more about one that was done or closed opens it again: it isn't over for them.
+    const since = at - DAY;
+    const [todayLive, todayDeleted] = await Promise.all([
       db
-        .prepare(`UPDATE reports SET updated_at = ?, owner_unread = ?, resolved_at = NULL, status = CASE WHEN status IN ('done', 'closed') THEN 'open' ELSE status END WHERE id = ?`)
-        .bind(at, isOwner(c.env, user) ? 0 : 1, report.id),
-      ...keepShots(db, shots, '?', '?', [report.id, kept.id]),
+        .prepare(`SELECT COUNT(*) AS n FROM report_messages m JOIN reports r ON r.id = m.report_id WHERE r.user_id = ? AND m.author = 'reporter' AND m.created_at > ?`)
+        .bind(user.id, since)
+        .first<{ n: number }>(),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM cards
+           WHERE vault_id LIKE 'reports-%' AND deleted = 1 AND updated_at > ?
+             AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.type') END = 'note'
+             AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.author.id') END = ?
+             AND CASE WHEN json_valid(payload) THEN CAST(json_extract(payload, '$.createdAt') AS INTEGER) ELSE 0 END > ?`,
+        )
+        .bind(since, user.id, since)
+        .first<{ n: number }>(),
     ]);
+    if ((todayLive?.n ?? 0) + (todayDeleted?.n ?? 0) >= MESSAGES_A_DAY) {
+      return c.json({ error: 'That’s a lot for one day. Try again tomorrow.' }, 429);
+    }
+    let kept: { id: number } | null = null;
+    try {
+      kept = await db
+        .prepare(`INSERT INTO report_messages (report_id, author, body, created_at) VALUES (?, 'reporter', ?, ?) RETURNING id`)
+        .bind(report.id, body, at)
+        .first<{ id: number }>();
+      if (!kept) return missing(c);
+      await db.batch([
+        // Saying more about one that was done or closed opens it again: it isn't over for them.
+        db
+          .prepare(`UPDATE reports SET updated_at = ?, owner_unread = ?, resolved_at = NULL, status = CASE WHEN status IN ('done', 'closed') THEN 'open' ELSE status END WHERE id = ?`)
+          .bind(at, isOwner(c.env, user) ? 0 : 1, report.id),
+        ...keepShots(db, shots, '?', '?', [report.id, kept.id]),
+      ]);
+    } catch (err) {
+      if (String(err).includes('FOREIGN KEY') || String(err).includes('SQLITE_CONSTRAINT')) return missing(c);
+      throw err;
+    }
     await later(c, fillReportsSpace(db, c.env, at, sendPush).then(() => showStatus(db, report.id, at)));
-    return c.json((await getReport(db, report.id, user.id, false))!);
+    const updated = await getReport(db, report.id, user.id, false);
+    return updated ? c.json(updated) : missing(c);
   });
 
   /** Gone for good, with its messages and screenshots: its sender's to take back. */

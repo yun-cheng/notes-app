@@ -175,4 +175,53 @@ describe('the Reports space', () => {
     await t.report({ body: 'Private bug' });
     expect((await t.pull(t.fay.cookie)).records).toEqual([]);
   });
+
+  it('prevents predictable card_id collision DoS, scrubs card_translations/photo_vision on takeBack, and prunes orphaned attachments on removeOldShots', async () => {
+    const t = await app();
+    const o = await t.owner();
+    // Attacker pre-creates predictable card IDs "report-1" in their own vault.
+    await t.push(t.fay.cookie, [
+      {
+        id: 'report-1',
+        vault_id: t.fay.vault,
+        updated_at: 1,
+        deleted: false,
+        seq: 0,
+        payload: JSON.stringify({ type: 'note', title: 'squat', tags: [], createdAt: 1, content: { type: 'doc', content: [] } }),
+      },
+    ]);
+
+    const id = await t.report({ body: 'Real bug after squat' });
+    const entries = await o.entries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].id).not.toBe('report-1');
+    const photoId = (parsePayload(entries[0].payload) as TodoCard).content.content!.find((n) => n.type === 'photo')!.attrs!.id as string;
+
+    // Seed card_translations and photo_vision rows tied to this report card/photo, then take back.
+    await t.db
+      .prepare(`INSERT INTO card_translations (card_id, target_lang, source_text, from_lang, pieces, updated_at) VALUES (?, 'en', 'hi', 'ja', '["hi"]', 1)`)
+      .bind(entries[0].id)
+      .run();
+    await t.db
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, 'sum', '[]', 'secret', 1)`)
+      .bind(photoId, o.space)
+      .run();
+
+    await t.send('DELETE', `/${id}`);
+    expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?`).bind(entries[0].id).first<{ n: number }>())!.n).toBe(0);
+    expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM photo_vision WHERE photo_id = ?`).bind(photoId).first<{ n: number }>())!.n).toBe(0);
+
+    // Aged done report: removeExpired removes photo_vision + attachments as well as report_shots.
+    const aged = await t.report({ body: 'Aged shot' });
+    await changeReport(t.db, t.env, aged, { status: 'done' }, { user: o.olive.user, app: 'Claude Code' }, 1_000_000, t.tell);
+    const agedEntry = (await o.entries()).find((r) => r.payload.includes('Aged shot'))!;
+    const agedPhoto = (parsePayload(agedEntry.payload) as TodoCard).content.content!.find((n) => n.type === 'photo')!.attrs!.id as string;
+    await t.db
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, 'sum', '[]', 'aged-ocr', 1)`)
+      .bind(agedPhoto, o.space)
+      .run();
+    await removeExpired(t.db, 1_000_000 + (SHOT_DAYS + 1) * DAY);
+    expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM attachments WHERE id = ?`).bind(agedPhoto).first<{ n: number }>())!.n).toBe(0);
+    expect((await t.db.prepare(`SELECT COUNT(*) AS n FROM photo_vision WHERE photo_id = ?`).bind(agedPhoto).first<{ n: number }>())!.n).toBe(0);
+  });
 });

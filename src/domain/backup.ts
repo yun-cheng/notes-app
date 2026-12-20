@@ -1,13 +1,13 @@
 import { strToU8, zipSync } from 'fflate';
 import { linkTitle, resolveTags, type CardIndex } from './cardIndex';
-import { cardPages, displayTitle, isDocNode } from './content';
+import { cardPages, displayTitle } from './content';
 import { isStack, stackEntries, stacksOf } from './stacks';
 import { toMarkdown } from './markdown';
 import { modernCard } from './payload';
 import { isRepeat, repeatWord } from './repeat';
 import { isDateKey, isTimeKey } from './dates';
 import { isMediaKind } from './mediaEntry';
-import { CARD_TYPES, isCardColor, type Card, type NoteCard, type Vault } from './types';
+import { CARD_TYPES, isCardColor, type Card, type JSONNode, type NoteCard, type Vault } from './types';
 
 export interface MarkdownFile {
   path: string;
@@ -16,47 +16,109 @@ export interface MarkdownFile {
 
 export const FOLDER = { note: 'notes', todo: 'todos', tag: 'tags' } as const;
 
+const MAX_TIME_MS = 8.64e15;
+const MAX_BACKUP_BYTES = 100 * 1024 * 1024;
+const MAX_BACKUP_CARDS = 200_000;
+const MAX_DOC_DEPTH = 64;
+
 export function safeName(title: string, fallback = 'Untitled'): string {
-  const name = title.replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+/, '');
-  return name.slice(0, 80).trim() || fallback;
+  const name = title
+    .replace(/[/\\:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  return name.slice(0, 80).replace(/\.+$/, '').trim() || fallback;
 }
 
 const yamlString = (s: string) => JSON.stringify(s);
-const iso = (ms: number) => new Date(ms).toISOString();
+export const yamlId = (id: string) => (/^[A-Za-z0-9._-]+$/.test(id) ? id : JSON.stringify(id));
+export const safeIso = (ms: number): string =>
+  typeof ms === 'number' && Number.isFinite(ms) && Math.abs(ms) <= MAX_TIME_MS ? new Date(ms).toISOString() : new Date(0).toISOString();
 
-export function markdownFiles(index: CardIndex): MarkdownFile[] {
+/** Detects sealed E2EE stand-in cards without importing `storage/`, plus `viewOnce` and expired disappearing cards. */
+export function isExportHiddenCard(card: Card, now = Date.now()): boolean {
+  if (Object.getOwnPropertySymbols(card).some((s) => s.description === 'sealed' && (card as unknown as Record<symbol, unknown>)[s] === true)) {
+    return true;
+  }
+  if (card.type !== 'tag' && (card.viewOnce || (typeof card.expiresAt === 'number' && card.expiresAt <= now))) {
+    return true;
+  }
+  return false;
+}
+
+/** Renders extra readable Markdown sections for card metadata that isn't inside `card.content`. */
+export function extraCardMarkdown(card: Card): string {
+  const blocks: string[] = [];
+  if (card.replyTo) {
+    const who = card.replyTo.authorName ? `${card.replyTo.authorName}: ` : '';
+    const snippet = card.replyTo.quote || card.replyTo.preview || '';
+    if (who || snippet) blocks.push(`> Replying to ${who}${snippet}`.trim());
+  }
+  if (card.location) {
+    const coords = `${card.location.lat.toFixed(4)}, ${card.location.lng.toFixed(4)}`;
+    blocks.push(card.location.label ? `Location: ${card.location.label} (${coords})` : `Location: ${coords}`);
+  }
+  if (card.type === 'note' && card.call) {
+    const kind = card.call.kind === 'video' ? 'Video call' : 'Voice call';
+    const dur = typeof card.call.duration === 'number' && card.call.duration > 0 ? ` (${card.call.duration}s)` : '';
+    blocks.push(`${kind}: ${card.call.outcome}${dur}`);
+  }
+  if (card.feed) {
+    const parts = [card.feed.source || card.feed.platform, card.feed.author, card.feed.url].filter(Boolean);
+    if (parts.length) blocks.push(`Source: ${parts.join(' · ')}`);
+  }
+  return blocks.length ? `\n\n${blocks.join('\n\n')}` : '';
+}
+
+export function markdownFiles(index: CardIndex, now = Date.now()): MarkdownFile[] {
   const used = new Set<string>();
-  const titleOf = (id: string, fallback: string) => linkTitle(index, id, fallback);
+  const titleOf = (id: string, fallback: string) => {
+    const target = index.byId.get(id);
+    if (target && isExportHiddenCard(target, now)) return 'Private';
+    return linkTitle(index, id, fallback);
+  };
 
-  return index.live.map((card) => {
-    const base = safeName(card.title);
-    let path = `${FOLDER[card.type]}/${base}.md`;
-    for (let n = 2; used.has(path.toLowerCase()); n++) path = `${FOLDER[card.type]}/${base} (${n}).md`;
-    used.add(path.toLowerCase());
+  return index.live
+    .filter((card) => !isExportHiddenCard(card, now))
+    .map((card) => {
+      const headingTitle = card.title || displayTitle(card);
+      const base = safeName(headingTitle);
+      let path = `${FOLDER[card.type]}/${base}.md`;
+      for (let n = 2; used.has(path.toLowerCase()); n++) path = `${FOLDER[card.type]}/${base} (${n}).md`;
+      used.add(path.toLowerCase());
 
-    const front = [`id: ${card.id}`, `type: ${card.type}`];
-    front.push(`title: ${yamlString(card.title)}`);
-    if (card.template) front.push('template: true');
-    if (card.type === 'todo') {
-      front.push(`status: ${card.status}`);
-      if (card.start) front.push(`start: ${card.start}`);
-      if (card.due) front.push(`due: ${card.due}`);
-      if (card.due && card.dueTime) front.push(`time: "${card.dueTime}"`);
-      if (card.due && card.repeat) front.push(`repeat: ${repeatWord(card.repeat)}`);
-    }
-    const tags = resolveTags(index, card.tags);
-    if (tags.length) front.push(`tags: [${tags.map((t) => yamlString(t.title)).join(', ')}]`);
-    front.push(`created: ${iso(card.createdAt)}`, `updated: ${iso(card.updatedAt)}`);
+      const front = [`id: ${yamlId(card.id)}`, `type: ${card.type}`];
+      front.push(`title: ${yamlString(card.title)}`);
+      if (card.template) front.push('template: true');
+      if (card.archived) front.push('archived: true');
+      if (card.color) front.push(`color: ${card.color}`);
+      if (card.pinnedAt) front.push(`pinned: ${safeIso(card.pinnedAt)}`);
+      if (card.forwardedFrom) front.push(`forwardedFrom: ${yamlString(card.forwardedFrom)}`);
+      if (card.location) {
+        front.push(`location: ${yamlString(card.location.label ? `${card.location.label} (${card.location.lat}, ${card.location.lng})` : `${card.location.lat}, ${card.location.lng}`)}`);
+      }
+      if (card.type === 'todo') {
+        front.push(`status: ${card.status}`);
+        if (card.waiting) front.push('waiting: true');
+        if (card.start) front.push(`start: ${card.start}`);
+        if (card.due) front.push(`due: ${card.due}`);
+        if (card.due && card.dueTime) front.push(`time: "${card.dueTime}"`);
+        if (card.due && card.repeat) front.push(`repeat: ${repeatWord(card.repeat)}`);
+      }
+      const tags = resolveTags(index, card.tags);
+      if (tags.length) front.push(`tags: [${tags.map((t) => yamlString(t.title)).join(', ')}]`);
+      front.push(`created: ${safeIso(card.createdAt)}`, `updated: ${safeIso(card.updatedAt)}`);
 
-    // The pages behind a card's front follow it, each under a heading of its own.
-    const pages = cardPages(card).map((page, i) => `\n\n## Page ${i + 2}\n\n${toMarkdown(page, titleOf)}`).join('');
-    // A stack lists its entries, in order, as links.
-    const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)) : [];
-    const stacked = entries.length ? `\n\n## In this stack\n\n${entries.map((e, i) => `${i + 1}. [[${titleOf(e.id, displayTitle(e))}]]`).join('\n')}` : '';
-    const body = toMarkdown(card.content, titleOf) + pages + stacked;
-    const heading = `# ${card.title}\n\n`;
-    return { path, text: `---\n${front.join('\n')}\n---\n\n${heading}${body}\n` };
-  });
+      // The pages behind a card's front follow it, each under a heading of its own.
+      const pages = cardPages(card).map((page, i) => `\n\n## Page ${i + 2}\n\n${toMarkdown(page, titleOf)}`).join('');
+      // A stack lists its entries, in order, as links.
+      const entries = isStack(card) ? stackEntries(card, index.byId, stacksOf(index)).filter((e) => !isExportHiddenCard(e, now)) : [];
+      const stacked = entries.length ? `\n\n## In this stack\n\n${entries.map((e, i) => `${i + 1}. [[${titleOf(e.id, displayTitle(e))}]]`).join('\n')}` : '';
+      const body = toMarkdown(card.content, titleOf) + pages + stacked + extraCardMarkdown(card);
+      const heading = `# ${headingTitle}\n\n`;
+      return { path, text: `---\n${front.join('\n')}\n---\n\n${heading}${body}\n` };
+    });
 }
 
 export function zipMarkdown(files: MarkdownFile[]): Uint8Array {
@@ -74,41 +136,224 @@ export interface Backup {
   cards: Card[];
 }
 
-export function makeBackup(vaults: Vault[], cards: Card[], now = Date.now()): Backup {
-  return { format: BACKUP_FORMAT, version: 1, exportedAt: iso(now), vaults, cards };
+function sanitizeVaultForBackup(vault: Vault): Vault {
+  const { encryption: _enc, my_alias_id: _aliasId, ...rest } = vault;
+  return { ...rest, pin: null };
 }
 
-const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+function stripStaleNoteOnlyFields(card: Card): Card {
+  if (card.type === 'note') return card;
+  const raw = card as unknown as Record<string, unknown>;
+  if (!('media' in raw || 'batch' in raw || 'stack' in raw || 'call' in raw)) return card;
+  const { media: _m, batch: _b, stack: _s, call: _c, ...clean } = raw;
+  return clean as unknown as Card;
+}
+
+export function makeBackup(vaults: Vault[], cards: Card[], now = Date.now()): Backup {
+  const withheldIds = new Set(vaults.filter((v) => v.withheld).map((v) => v.id));
+  const safeVaults = vaults.filter((v) => !v.withheld).map(sanitizeVaultForBackup);
+  const safeCards = cards
+    .filter((c) => !withheldIds.has(c.vaultId) && !isExportHiddenCard(c, now))
+    .map(stripStaleNoteOnlyFields);
+  return { format: BACKUP_FORMAT, version: 1, exportedAt: safeIso(now), vaults: safeVaults, cards: safeCards };
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const isTime = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= MAX_TIME_MS;
 const optional = <T>(v: T | undefined, ok: (v: T) => boolean) => v === undefined || ok(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((s) => typeof s === 'string');
+const isForbiddenKey = (k: string) => k === '__proto__' || k === 'constructor' || k === 'prototype';
+
+function isValidNode(node: unknown, depth: number): node is JSONNode {
+  if (depth > MAX_DOC_DEPTH || !isPlainObject(node)) return false;
+  if (typeof node.type !== 'string' || !node.type) return false;
+  if (node.attrs !== undefined && !isPlainObject(node.attrs)) return false;
+  if (node.text !== undefined && typeof node.text !== 'string') return false;
+  if (node.marks !== undefined) {
+    if (!Array.isArray(node.marks)) return false;
+    for (const m of node.marks) {
+      if (!isPlainObject(m) || typeof m.type !== 'string' || !m.type) return false;
+      if (m.attrs !== undefined && !isPlainObject(m.attrs)) return false;
+    }
+  }
+  if (node.content !== undefined) {
+    if (!Array.isArray(node.content)) return false;
+    for (const child of node.content) {
+      if (!isValidNode(child, depth + 1)) return false;
+    }
+  }
+  return true;
+}
+
+function isValidDoc(v: unknown): v is JSONNode {
+  return isPlainObject(v) && v.type === 'doc' && isValidNode(v, 0);
+}
+
+function isValidCall(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    (v.kind === 'voice' || v.kind === 'video') &&
+    typeof v.outcome === 'string' &&
+    optional(v.group as unknown, (g) => typeof g === 'boolean') &&
+    optional(v.callId as unknown, (id) => typeof id === 'string') &&
+    optional(v.duration as number | undefined, (d) => typeof d === 'number' && Number.isFinite(d) && d >= 0) &&
+    optional(v.participants as unknown, isStrings)
+  );
+}
+
+function isValidLocation(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    typeof v.lat === 'number' &&
+    Number.isFinite(v.lat) &&
+    v.lat >= -90 &&
+    v.lat <= 90 &&
+    typeof v.lng === 'number' &&
+    Number.isFinite(v.lng) &&
+    v.lng >= -180 &&
+    v.lng <= 180 &&
+    optional(v.label as unknown, (s) => s === null || typeof s === 'string')
+  );
+}
+
+function isValidLiveLocation(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    isTime(v.expiresAt) &&
+    typeof v.active === 'boolean' &&
+    isTime(v.updatedAt) &&
+    optional(v.heading as unknown, (n) => typeof n === 'number' && Number.isFinite(n)) &&
+    optional(v.speed as unknown, (n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
+
+function isValidAuthor(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    typeof v.id === 'string' &&
+    typeof v.name === 'string' &&
+    optional(v.picture as unknown, (p) => p === null || typeof p === 'string')
+  );
+}
+
+function isValidReply(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    typeof v.id === 'string' &&
+    optional(v.authorName as unknown, (s) => typeof s === 'string') &&
+    optional(v.preview as unknown, (s) => typeof s === 'string') &&
+    optional(v.quote as unknown, (s) => typeof s === 'string')
+  );
+}
+
+function isValidTelegram(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return typeof v.chat === 'string' && typeof v.id === 'number' && Number.isFinite(v.id);
+}
+
+function isValidSentTranslation(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    typeof v.from === 'string' &&
+    typeof v.to === 'string' &&
+    isStrings(v.pieces) &&
+    typeof v.source === 'string'
+  );
+}
+
+function isValidFeed(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    typeof v.platform === 'string' &&
+    optional(v.source as unknown, (s) => typeof s === 'string') &&
+    optional(v.author as unknown, (s) => typeof s === 'string') &&
+    optional(v.url as unknown, (s) => typeof s === 'string') &&
+    optional(v.images as unknown, isStrings) &&
+    optional(v.archivedImages as unknown, isStrings) &&
+    optional(v.dcardComments as unknown, (list) =>
+      Array.isArray(list) &&
+      list.every((c) => isPlainObject(c) && typeof c.floor === 'number' && typeof c.author === 'string' && typeof c.content === 'string'),
+    )
+  );
+}
+
+function isValidPreview(v: unknown): boolean {
+  if (v === null) return true;
+  if (!isPlainObject(v)) return false;
+  return (
+    optional(v.links as unknown, (l) => l === 'card' || l === 'compact' || l === 'off') &&
+    optional(v.photos as unknown, (p) => p === 'large' || p === 'thumbs' || p === 'off')
+  );
+}
+
+/** Strips stale note-only fields carried onto a non-note by an older `changeType(note -> todo)` only when validly shaped. */
+function normalizeRetypedCard(raw: Record<string, unknown>): Record<string, unknown> {
+  if (raw.type === 'note') return raw;
+  const hasNoteOnly = 'media' in raw || 'batch' in raw || 'stack' in raw || 'call' in raw;
+  if (!hasNoteOnly) return raw;
+  const copy = { ...raw };
+  if ('media' in copy && (copy.media === undefined || copy.media === null || isMediaKind(copy.media))) delete copy.media;
+  if ('batch' in copy && (copy.batch === undefined || copy.batch === null || typeof copy.batch === 'string')) delete copy.batch;
+  if ('stack' in copy && (copy.stack === undefined || isStrings(copy.stack))) delete copy.stack;
+  if ('call' in copy && (copy.call === undefined || isValidCall(copy.call))) delete copy.call;
+  return copy;
+}
 
 /** Everything the app reads from a card is there and of the right kind, so a hand-edited backup can't bring in a card that breaks it. */
 function isCard(value: unknown): value is Card {
   const c = value as Partial<Card> | null;
   if (
-    !c ||
-    typeof c !== 'object' ||
+    !isPlainObject(c) ||
     typeof c.id !== 'string' ||
     !c.id ||
     typeof c.vaultId !== 'string' ||
     !isTime(c.updatedAt) ||
     !isTime(c.createdAt) ||
+    !optional(c.seq, (s) => typeof s === 'number' && Number.isFinite(s)) ||
     !optional(c.deleted, (d) => typeof d === 'boolean') ||
     typeof c.title !== 'string' ||
-    typeof c.content !== 'object' ||
-    c.content === null ||
-    c.content.type !== 'doc' ||
+    !isValidDoc(c.content) ||
     !isStrings(c.tags) ||
     !optional(c.color, (color) => color === null || isCardColor(color)) ||
     !optional(c.archived, (a) => typeof a === 'boolean') ||
     !optional(c.template, (t) => typeof t === 'boolean') ||
-    !optional(c.reactions, (r) => r === null || (typeof r === 'object' && !Array.isArray(r) && Object.values(r).every(isStrings))) ||
+    !optional(c.viewOnly, (v) => typeof v === 'boolean') ||
+    !optional(c.silent, (v) => typeof v === 'boolean') ||
+    !optional(c.viewOnce, (v) => typeof v === 'boolean') ||
+    !optional(c.service, (v) => typeof v === 'boolean' || typeof v === 'string') ||
+    !optional(c.forwardedFrom, (v) => v === null || typeof v === 'string') ||
+    !optional(c.editedAt, (v) => v === null || isTime(v)) ||
+    !optional(c.pinnedAt, (v) => v === null || isTime(v)) ||
+    !optional(c.expiresAt, (v) => v === null || isTime(v)) ||
+    !optional(c.location, isValidLocation) ||
+    !optional(c.liveLocation, isValidLiveLocation) ||
+    !optional(c.author, isValidAuthor) ||
+    !optional(c.replyTo, isValidReply) ||
+    !optional(c.telegram, isValidTelegram) ||
+    !optional(c.sentTranslation, isValidSentTranslation) ||
+    !optional(c.feed, isValidFeed) ||
+    !optional(c.preview, isValidPreview) ||
+    !optional(
+      c.reactions,
+      (r) =>
+        r === null ||
+        (isPlainObject(r) && Object.entries(r).every(([k, v]) => !isForbiddenKey(k) && isStrings(v))),
+    ) ||
     !optional(c.position, (n) => typeof n === 'number' && Number.isFinite(n)) ||
     !optional((c as Partial<NoteCard>).stack, (s) => c.type === 'note' && isStrings(s)) ||
     !optional((c as Partial<NoteCard>).media, (m) => c.type === 'note' && (m === null || isMediaKind(m))) ||
     !optional((c as Partial<NoteCard>).batch, (b) => c.type === 'note' && (b === null || typeof b === 'string')) ||
-    !optional(c.back, (b) => b === null || isDocNode(b)) ||
-    !optional(c.pages, (pages) => pages === null || (Array.isArray(pages) && pages.every(isDocNode))) ||
+    !optional((c as Partial<NoteCard>).call, (call) => c.type === 'note' && isValidCall(call)) ||
+    !optional(c.back, (b) => b === null || isValidDoc(b)) ||
+    !optional(c.pages, (pages) => pages === null || (Array.isArray(pages) && pages.every(isValidDoc))) ||
     !CARD_TYPES.includes(c.type as Card['type'])
   ) {
     return false;
@@ -129,7 +374,8 @@ function isCard(value: unknown): value is Card {
       typeof c.pinned === 'boolean' &&
       optional(c.members, isStrings) &&
       optional(c.choice, (choice) => choice === 'one' || choice === 'many') &&
-      optional(c.ordered, (o) => typeof o === 'boolean')
+      optional(c.ordered, (o) => typeof o === 'boolean') &&
+      optional(c.scope, (s) => s === 'vault')
     );
   }
   return true;
@@ -138,9 +384,7 @@ function isCard(value: unknown): value is Card {
 function isVault(value: unknown): value is Vault {
   const v = value as Partial<Vault> | null;
   return (
-    !!v &&
-    typeof v === 'object' &&
-    !Array.isArray(v) &&
+    isPlainObject(v) &&
     typeof v.id === 'string' &&
     !!v.id &&
     typeof v.name === 'string' &&
@@ -153,18 +397,43 @@ function isVault(value: unknown): value is Vault {
 
 /** Throws a user-readable error if `text` isn't a backup this app can restore. */
 export function parseBackup(text: string): Backup {
-  let data: Partial<Backup>;
+  if (text.length > MAX_BACKUP_BYTES) {
+    throw new Error('That backup file is too large to restore in one pass (over 100 MB).');
+  }
+  let raw: unknown;
   try {
-    data = JSON.parse(text);
+    raw = JSON.parse(text, (key, val) => (isForbiddenKey(key) ? undefined : val));
   } catch {
     throw new Error('That file is not valid JSON.');
   }
+  if (!isPlainObject(raw)) throw new Error('That file is not a backup from this app.');
+  const data = raw as Partial<Backup>;
   if (data.format !== BACKUP_FORMAT) throw new Error('That file is not a backup from this app.');
   if (data.version !== 1) throw new Error(`This backup uses version ${String(data.version)}, which this app can't read.`);
-  // A backup from before the diary was a vault holds diary cards, which come back as notes.
-  const cards = Array.isArray(data.cards) ? data.cards.map((c) => (c && typeof c === 'object' ? modernCard(c) : c)) : null;
-  if (!cards || !cards.every(isCard) || !Array.isArray(data.vaults) || !data.vaults.every(isVault)) {
+  if (!Array.isArray(data.cards) || !Array.isArray(data.vaults)) {
     throw new Error('That backup is damaged: some cards or spaces are missing required fields.');
   }
-  return { ...data, cards } as Backup;
+  if (data.cards.length > MAX_BACKUP_CARDS) {
+    throw new Error(`That backup has more than ${MAX_BACKUP_CARDS.toLocaleString()} cards and can’t be restored at once.`);
+  }
+  // A backup from before the diary was a vault holds diary cards, which come back as notes.
+  const normalized = data.cards.map((c) => (isPlainObject(c) ? normalizeRetypedCard(modernCard(c)) : c));
+  if (!normalized.every(isCard) || !data.vaults.every(isVault)) {
+    throw new Error('That backup is damaged: some cards or spaces are missing required fields.');
+  }
+  // Deduplicate cards by ID keeping the newest updatedAt (later entry wins ties) so duplicate entries never clobber newer data.
+  const byId = new Map<string, Card>();
+  for (const card of normalized) {
+    const prev = byId.get(card.id);
+    if (!prev || card.updatedAt >= prev.updatedAt) byId.set(card.id, card);
+  }
+  const vaultsById = new Map<string, Vault>();
+  for (const v of data.vaults) vaultsById.set(v.id, v);
+  return {
+    format: BACKUP_FORMAT,
+    version: 1,
+    exportedAt: typeof data.exportedAt === 'string' ? data.exportedAt : safeIso(0),
+    vaults: [...vaultsById.values()],
+    cards: [...byId.values()],
+  };
 }

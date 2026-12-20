@@ -1815,6 +1815,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
       await route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVER_SVG });
     });
     await page.setContent(`
+      <script src="/cdn-cgi/challenge-platform/h/b/scripts/jsd/main.js" type="text/plain"></script>
+      <div class="cf-turnstile" aria-hidden="true"></div>
       <main>
         <article data-key="post-256789001">
           <header>
@@ -1839,12 +1841,19 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.addScriptTag({ path: extractorPath });
     const forumItems = await page.evaluate(() => {
       const api = (window as unknown as {
-        NotesFeedExtractors: { extractDcardPosts: (d: Document, u?: string) => unknown[] };
+        NotesFeedExtractors: {
+          extractDcardPosts: (d: Document, u?: string) => unknown[];
+          isCloudflareChallengeDocument: (d: Document) => boolean;
+        };
       }).NotesFeedExtractors;
-      return api.extractDcardPosts(document, 'https://www.dcard.tw/f/tech_job');
+      return {
+        isChallenge: api.isCloudflareChallengeDocument(document),
+        items: api.extractDcardPosts(document, 'https://www.dcard.tw/f/tech_job'),
+      };
     });
-    expect(forumItems).toHaveLength(1);
-    expect(forumItems[0]).toMatchObject({
+    expect(forumItems.isChallenge).toBe(false);
+    expect(forumItems.items).toHaveLength(1);
+    expect(forumItems.items[0]).toMatchObject({
       externalId: 'dcard:256789001',
       platform: 'dcard',
       dcardForum: 'tech_job',

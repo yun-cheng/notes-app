@@ -627,4 +627,73 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     expect(cleaned?.feed?.dcardPostsPerBoard).toBeUndefined();
     expect(cleaned?.feed?.dcardAutoSyncMinutes).toBeUndefined();
   });
+
+  it('distinguishes passive Cloudflare scripts/widgets on normal Dcard pages from genuine challenge interstitials', () => {
+    const src = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+    const sandbox: Record<string, unknown> = { URL, Date, Math, Number, String, Array, Set, Map, RegExp, Object, module: { exports: {} } };
+    sandbox.globalThis = sandbox;
+    sandbox.self = sandbox;
+    vm.runInNewContext(src, sandbox);
+    const ext = sandbox.NotesFeedExtractors as {
+      isCloudflareChallengeDocument: (doc: unknown) => boolean;
+      hasDcardPageContent: (doc: unknown) => boolean;
+    };
+
+    const makeDoc = (opts: { title?: string; selectors?: string[]; hasNextData?: boolean }) => {
+      const selSet = new Set(opts.selectors ?? []);
+      return {
+        title: opts.title ?? '科技業板 - Dcard',
+        getElementById: (id: string) => (id === '__NEXT_DATA__' && opts.hasNextData ? { id } : null),
+        querySelector: (selector: string) => {
+          const parts = selector.split(',').map((s) => s.trim());
+          return parts.some((p) => selSet.has(p)) ? { matched: selector } : null;
+        },
+      };
+    };
+
+    // Normal Dcard page with passive Cloudflare JS Detection script (/cdn-cgi/challenge-platform/.../jsd/main.js)
+    // and/or embedded Turnstile widget MUST NOT falsely trigger "requires browser verification".
+    expect(
+      ext.isCloudflareChallengeDocument(
+        makeDoc({
+          title: '科技業板 - Dcard',
+          hasNextData: true,
+          selectors: ['article', 'script[src*="/cdn-cgi/challenge-platform"]', '.cf-turnstile'],
+        }),
+      ),
+    ).toBe(false);
+
+    // Normal hydrating Dcard page (no articles painted yet) with passive /cdn-cgi/challenge-platform script -> still false!
+    expect(
+      ext.isCloudflareChallengeDocument(
+        makeDoc({
+          title: '科技業板 - Dcard',
+          selectors: ['script[src*="/cdn-cgi/challenge-platform"]'],
+        }),
+      ),
+    ).toBe(false);
+
+    // Genuine Cloudflare challenge interstitials (EN, zh-TW, zh-CN, active orchestrator, #challenge-running, or standalone Turnstile with no Dcard content) -> true!
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: 'Just a moment...' }))).toBe(true);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '請稍候...' }))).toBe(true);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '请稍候...' }))).toBe(true);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '確認您是人類' }))).toBe(true);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '确认您是人类' }))).toBe(true);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: 'Dcard', selectors: ['#challenge-running'] }))).toBe(true);
+    expect(
+      ext.isCloudflareChallengeDocument(
+        makeDoc({ title: 'www.dcard.tw', selectors: ['script[src*="/cdn-cgi/challenge-platform"][src*="orchestrate"]'] }),
+      ),
+    ).toBe(true);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: 'Dcard', selectors: ['.cf-turnstile'] }))).toBe(true);
+    expect(
+      ext.isCloudflareChallengeDocument(
+        makeDoc({ title: 'Dcard', selectors: ['iframe[src*="challenges.cloudflare.com"]'] }),
+      ),
+    ).toBe(true);
+
+    // Normal Dcard post titles discussing verification (ending with "- Dcard" / "| Dcard") MUST NOT false-positive!
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '安全性驗證一直失敗怎麼辦 - 理財板 | Dcard' }))).toBe(false);
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ title: '確認您是人類卡住 - 閒聊板 - Dcard' }))).toBe(false);
+  });
 });

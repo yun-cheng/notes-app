@@ -1090,23 +1090,68 @@
       const author = domAuthor !== '匿名' ? domAuthor : hydrated?.author || domAuthor;
       const explicitContent = article.querySelector('[data-key="post-content"]');
       const bodyScope = explicitContent || article;
-      const bodySelector = explicitContent ? 'p, div, img' : 'p, img';
-      const bodyParts = [];
-      for (const el of bodyScope.querySelectorAll(bodySelector)) {
-        if (isInsideDcardComment(el, article) || el.closest('header, footer, nav')) continue;
-        if (el.tagName === 'IMG') {
-          const src = resolveImageSrc(el);
-          if (isContentImage(el, src) && !bodyParts.includes(src)) bodyParts.push(src);
-          continue;
+      const articleHeading = article.querySelector('h1');
+      const isBeforeHeading = (el) => {
+        if (!articleHeading || explicitContent || typeof articleHeading.compareDocumentPosition !== 'function') return false;
+        try {
+          // Node.DOCUMENT_POSITION_PRECEDING === 2: `el` appears before `<h1>` in document order (header/author metadata).
+          return Boolean(articleHeading.compareDocumentPosition(el) & 2);
+        } catch {
+          return false;
         }
-        if (el.closest('button')) continue;
-        if (el.querySelector('p, div')) continue;
-        const t = cleanText(el.textContent || '');
-        if (!t || t === title || t === author) continue;
-        if (!bodyParts.includes(t)) bodyParts.push(t);
+      };
+      const collectArticleBody = (selector) => {
+        const parts = [];
+        const emittedNodes = new Set();
+        let proseLength = 0;
+        const hasEmittedAncestor = (node) => {
+          for (let p = node.parentElement; p && p !== bodyScope; p = p.parentElement) {
+            if (emittedNodes.has(p)) return true;
+          }
+          return false;
+        };
+        for (const el of bodyScope.querySelectorAll(selector)) {
+          if (
+            isInsideDcardComment(el, article) ||
+            el.closest(
+              'header, footer, nav, aside, form, h1, h2, h3, time, [role="navigation"], [role="complementary"], [role="toolbar"], [role="menu"], [aria-hidden="true"], a[href*="/p/"]',
+            ) ||
+            isBeforeHeading(el)
+          ) {
+            continue;
+          }
+          if (el.tagName === 'IMG') {
+            const src = resolveImageSrc(el);
+            if (isContentImage(el, src) && !parts.includes(src)) parts.push(src);
+            continue;
+          }
+          if (el.closest('button, [role="button"]')) continue;
+          if (hasEmittedAncestor(el)) continue;
+          if (el.querySelector('p, div, li, blockquote, article, section, ul, ol, img')) continue;
+          const t = cleanText(el.textContent || '');
+          if (!t || t === title || t === author || t === forumName || DCARD_META_NOISE_RE.test(t)) continue;
+          emittedNodes.add(el);
+          if (!parts.includes(t)) {
+            parts.push(t);
+            proseLength += t.length;
+          }
+        }
+        return { text: cleanText(parts.join('\n\n')), proseLength };
+      };
+      let extractedBody = collectArticleBody(explicitContent ? 'p, div, img' : 'p, img');
+      // Real Dcard article pages sometimes render paragraphs purely inside styled <div>/<span> blocks with zero <p> tags
+      // (even when the post has inline <img> photos). Never run broad extraction across the entire `doc.body`.
+      if (!explicitContent && extractedBody.proseLength === 0 && bodyScope !== doc.body) {
+        const broad = collectArticleBody('div, span, li, blockquote, img');
+        if (broad.proseLength > 0) extractedBody = broad;
       }
-      const domText = cleanText(bodyParts.join('\n\n'));
-      const text = domText || hydrated?.text || '';
+      const hydratedText = hydrated?.text || '';
+      const text =
+        extractedBody.proseLength === 0 && hydratedText
+          ? hydratedText
+          : extractedBody.proseLength >= hydratedText.length
+            ? extractedBody.text
+            : hydratedText;
       const domImages = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
       const images = domImages.length ? domImages : hydrated?.images || [];
       const counts = extractDcardCounts(article);
@@ -1265,6 +1310,51 @@
     return out;
   }
 
+  const CF_CHALLENGE_TITLE_RE =
+    /^\s*(?:just a moment|attention required|one more step|請稍候|请稍候|確認您是人類|确认您是人类|正在驗證|正在验证|安全性驗證|安全验证)/i;
+  const DCARD_PAGE_TITLE_SUFFIX_RE = /(?:[-|｜]\s*Dcard)\s*$/i;
+
+  function hasDcardPageContent(doc) {
+    if (!doc) return false;
+    if (doc.getElementById?.('__NEXT_DATA__') || doc.querySelector?.('script#__NEXT_DATA__')) return true;
+    if (doc.querySelector?.('article, [data-key^="post-"], a[href*="/p/"]')) return true;
+    return false;
+  }
+
+  /**
+   * Detects ONLY genuine full-page Cloudflare challenge interstitials — never passive
+   * Bot Management JS detection scripts (`/cdn-cgi/challenge-platform/.../jsd/main.js`)
+   * or embedded Turnstile widgets inside an already-loaded Dcard page.
+   */
+  function isCloudflareChallengeDocument(doc) {
+    if (!doc) return false;
+    // Unambiguous full-page Cloudflare interstitial containers always win immediately.
+    if (
+      doc.querySelector?.(
+        '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, form#challenge-form, #challenge-error-text, .cf-browser-verification',
+      )
+    ) {
+      return true;
+    }
+    // If real Dcard content or Next.js hydration payload is rendered, the page already passed Cloudflare.
+    if (hasDcardPageContent(doc)) return false;
+
+    const title = String(doc.title || '');
+    if (!DCARD_PAGE_TITLE_SUFFIX_RE.test(title) && CF_CHALLENGE_TITLE_RE.test(title)) {
+      return true;
+    }
+
+    // Active (non-JSD) Cloudflare challenge orchestrator or standalone Turnstile gate on an empty non-Dcard page.
+    if (
+      doc.querySelector?.(
+        'script[src*="/cdn-cgi/challenge-platform"][src*="orchestrate"], #turnstile-wrapper, .cf-turnstile, [name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]',
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   function extractPostsForDocument(doc, url, skipIds = null) {
     const platform = detectPlatformFromUrl(url);
     if (platform === 'instagram') return { platform, items: extractInstagramPosts(doc, url, skipIds) };
@@ -1278,6 +1368,8 @@
   const api = {
     DEFAULT_PUSH_URL,
     detectPlatformFromUrl,
+    hasDcardPageContent,
+    isCloudflareChallengeDocument,
     extractInstagramPosts,
     extractThreadsPosts,
     extractXPosts,

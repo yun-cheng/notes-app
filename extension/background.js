@@ -266,7 +266,25 @@ function waitForTabComplete(tabId, opts = {}) {
   return prepareTabLoadWaiter(tabId, opts).promise;
 }
 
+const CF_TAB_TITLE_RE =
+  /^\s*(?:just a moment|attention required|one more step|請稍候|请稍候|確認您是人類|确认您是人类|正在驗證|正在验证|安全性驗證|安全验证)/i;
+const DCARD_TAB_TITLE_SUFFIX_RE = /(?:[-|｜]\s*Dcard)\s*$/i;
+
+async function tryInjectDcardContentScript(tabId) {
+  if (!chrome.scripting?.executeScript) return false;
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['extractors.js', 'content.js'],
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function sendTabMessageWithRetry(tabId, message, attempts = 5) {
+  let injected = false;
   for (let i = 0; i < attempts; i++) {
     const res = await new Promise((resolve) => {
       chrome.tabs.sendMessage(tabId, message, (reply) => {
@@ -278,16 +296,61 @@ async function sendTabMessageWithRetry(tabId, message, attempts = 5) {
       });
     });
     if (!res?.__retryableError) return res;
+    if (!injected && /receiving end does not exist/i.test(res.__retryableError)) {
+      injected = true;
+      const ok = await tryInjectDcardContentScript(tabId);
+      if (ok) {
+        await sleep(120);
+        continue;
+      }
+    }
     if (i < attempts - 1) await sleep(350 * (i + 1));
   }
   return { ok: false, error: 'Could not communicate with Dcard tab.' };
 }
 
-async function findReusableDcardTab() {
+function tabMatchesDcardHint(tab, hint) {
+  if (!hint || typeof tab?.url !== 'string') return false;
+  try {
+    const u = new URL(tab.url);
+    const normPath = u.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+    if (hint.postId) {
+      const pid = String(hint.postId).trim();
+      if (!/^\d{6,15}$/.test(pid)) return false;
+      const segs = normPath.split('/');
+      const idx = segs.indexOf('p');
+      return idx >= 0 && segs[idx + 1] === pid;
+    }
+    if (hint.board) {
+      const b = String(hint.board).trim().toLowerCase();
+      if (b === 'trending') return normPath === '/f' || normPath === '/';
+      return normPath === `/f/${b}`;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+async function findReusableDcardTab(hint = null) {
   try {
     const tabs = await chrome.tabs.query({ url: ['https://www.dcard.tw/*', 'https://dcard.tw/*'] });
-    const live = tabs.filter((t) => typeof t.id === 'number' && t.status === 'complete' && !t.discarded);
-    return live.find((t) => typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) || live[0] || null;
+    const live = tabs.filter((t) => {
+      if (typeof t.id !== 'number' || t.status !== 'complete' || t.discarded) return false;
+      const title = String(t.title || '');
+      if (!DCARD_TAB_TITLE_SUFFIX_RE.test(title) && CF_TAB_TITLE_RE.test(title)) return false;
+      return true;
+    });
+    if (!live.length) return null;
+    if (hint) {
+      const exact = live.find((t) => tabMatchesDcardHint(t, hint));
+      if (exact) return exact;
+    }
+    return (
+      live.find((t) => t.active && typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) ||
+      live.find((t) => typeof t.url === 'string' && t.url.startsWith('https://www.dcard.tw/')) ||
+      live[0]
+    );
   } catch {
     return null;
   }
@@ -313,43 +376,49 @@ async function syncDcardBoardsBackground(opts = {}) {
     const pendingBoards = [];
     const syncedBoards = [];
     let lastBoardError = '';
-    const reusableTab = await findReusableDcardTab();
-
-    // 1. Fast path: if a Dcard tab is already open, fetch boards via same-origin API with zero new tabs.
-    if (reusableTab && typeof reusableTab.id === 'number') {
-      for (let i = 0; i < boards.length; i++) {
-        const board = boards[i];
-        const res = await sendTabMessageWithRetry(reusableTab.id, {
+    // 1. Fast path: if Dcard tab(s) are already open, fetch boards via same-origin API (or loaded DOM on matching board tab) with zero new tabs.
+    let apiBlocked = false;
+    for (let i = 0; i < boards.length; i++) {
+      const board = boards[i];
+      const boardTab = await findReusableDcardTab({ board });
+      if (!boardTab || typeof boardTab.id !== 'number') {
+        pendingBoards.push(...boards.slice(i));
+        break;
+      }
+      // Once /service/api/v2/ returns 403/503, only read from tabs already showing that exact board (avoid hammering 403s).
+      if (apiBlocked && !tabMatchesDcardHint(boardTab, { board })) {
+        pendingBoards.push(board);
+        continue;
+      }
+      const res = await sendTabMessageWithRetry(
+        boardTab.id,
+        {
           type: 'NOTES_DCARD_FETCH_BOARD',
           forum: board,
           limit: postsPerBoard,
           sort,
           allowScrollFallback: false,
-        }, 2);
-        if (res?.needsVerification) {
-          await updatePlatformStats('dcard', (prev) => ({
-            ...prev,
-            lastSyncedAt: Date.now(),
-            lastError: res.error || 'Dcard verification required',
-          }));
-          return { ok: false, needsVerification: true, error: res.error };
-        }
-        if (res?.ok && Array.isArray(res.items)) {
-          syncedBoards.push(board);
-          for (const it of res.items) {
-            if (it?.externalId && !collectedById.has(it.externalId)) collectedById.set(it.externalId, it);
-          }
-        } else {
-          if (res?.error) lastBoardError = res.error;
-          if (res?.blocked) {
-            pendingBoards.push(...boards.slice(i));
-            break;
-          }
-          pendingBoards.push(board);
-        }
+        },
+        2,
+      );
+      if (res?.needsVerification) {
+        await updatePlatformStats('dcard', (prev) => ({
+          ...prev,
+          lastSyncedAt: Date.now(),
+          lastError: res.error || 'Dcard verification required',
+        }));
+        return { ok: false, needsVerification: true, error: res.error };
       }
-    } else {
-      pendingBoards.push(...boards);
+      if (res?.ok && Array.isArray(res.items)) {
+        syncedBoards.push(board);
+        for (const it of res.items) {
+          if (it?.externalId && !collectedById.has(it.externalId)) collectedById.set(it.externalId, it);
+        }
+      } else {
+        if (res?.blocked) apiBlocked = true;
+        if (res?.error) lastBoardError = res.error;
+        pendingBoards.push(board);
+      }
     }
 
     // 2. Background tab path: open ONE inactive tab, navigate through remaining boards (API first, scroll fallback), then close it.
@@ -418,6 +487,11 @@ async function syncDcardBoardsBackground(opts = {}) {
 
     const allItems = [...collectedById.values()];
     if (!allItems.length) {
+      await updatePlatformStats('dcard', (prev) => ({
+        ...prev,
+        lastSyncedAt: Date.now(),
+        lastError: null,
+      }));
       return {
         ok: true,
         boardsSynced: syncedBoards.length,
@@ -474,8 +548,8 @@ async function syncDcardPostBackground(opts = {}) {
     }
 
     let fetched = null;
-    // 1. Fast path: reuse an already open Dcard tab via same-origin API (~300ms, zero tab flicker).
-    const reusableTab = await findReusableDcardTab();
+    // 1. Fast path: reuse an already open Dcard tab (preferring one already on this post) via same-origin API or loaded DOM (~300ms, zero tab flicker).
+    const reusableTab = await findReusableDcardTab({ postId: target.postId });
     if (reusableTab && typeof reusableTab.id === 'number') {
       const res = await sendTabMessageWithRetry(
         reusableTab.id,
@@ -487,6 +561,9 @@ async function syncDcardPostBackground(opts = {}) {
         },
         2,
       );
+      if (res?.needsVerification) {
+        return { ok: false, needsVerification: true, error: res.error };
+      }
       if (res?.ok && res.item) {
         fetched = res;
       }
@@ -589,35 +666,38 @@ async function syncDcardPostsBatchBackground(opts = {}) {
 
     const fetchedItems = [];
     const pendingTargets = [];
-    const reusableTab = await findReusableDcardTab();
-    if (reusableTab && typeof reusableTab.id === 'number') {
-      for (let i = 0; i < targets.length; i++) {
-        const target = targets[i];
-        const res = await sendTabMessageWithRetry(
-          reusableTab.id,
-          {
-            type: 'NOTES_DCARD_FETCH_POST',
-            postId: target.postId,
-            forum: target.forum,
-            allowDomFallback: false,
-          },
-          2,
-        );
-        if (res?.needsVerification) {
-          return { ok: false, needsVerification: true, error: res.error };
-        }
-        if (res?.ok && res.item) {
-          fetchedItems.push(res.item);
-        } else if (res?.blocked) {
-          pendingTargets.push(...targets.slice(i));
-          break;
-        } else {
-          pendingTargets.push(target);
-        }
-        if (i < targets.length - 1) await sleep(150);
+    let apiBlocked = false;
+    for (let i = 0; i < targets.length; i++) {
+      const target = targets[i];
+      const postTab = await findReusableDcardTab({ postId: target.postId });
+      if (!postTab || typeof postTab.id !== 'number') {
+        pendingTargets.push(...targets.slice(i));
+        break;
       }
-    } else {
-      pendingTargets.push(...targets);
+      if (apiBlocked && !tabMatchesDcardHint(postTab, { postId: target.postId })) {
+        pendingTargets.push(target);
+        continue;
+      }
+      const res = await sendTabMessageWithRetry(
+        postTab.id,
+        {
+          type: 'NOTES_DCARD_FETCH_POST',
+          postId: target.postId,
+          forum: target.forum,
+          allowDomFallback: false,
+        },
+        2,
+      );
+      if (res?.needsVerification) {
+        return { ok: false, needsVerification: true, error: res.error };
+      }
+      if (res?.ok && res.item) {
+        fetchedItems.push(res.item);
+      } else {
+        if (res?.blocked) apiBlocked = true;
+        pendingTargets.push(target);
+      }
+      if (i < targets.length - 1) await sleep(150);
     }
 
     let tempTabId = null;

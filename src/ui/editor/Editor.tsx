@@ -24,6 +24,7 @@ import { ClipboardChoices } from './clipboardChoices';
 import { useEditorMenu } from './editorMenu';
 import { CodeHighlight } from './codeHighlight';
 import { Hidden } from './hidden';
+import { PttStyle } from './pttStyle';
 import { FileBlock } from './file';
 import { Photo } from './photo';
 import { usePhotoInput } from './photoInput';
@@ -294,6 +295,7 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
       FileBlock,
       CodeHighlight,
       Hidden,
+      PttStyle,
       ClipboardChoices,
       typeahead('slashMenu', '/', slashItems, slash.render('Add')),
       CardLink.configure({

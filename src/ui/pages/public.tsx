@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 import { CodeHighlight } from '../editor/codeHighlight';
 import { Hidden } from '../editor/hidden';
+import { PttStyle } from '../editor/pttStyle';
 import { formatDay, formatTime } from '../../domain/dates';
 import type { JSONNode } from '../../domain/types';
 import { fileSize } from '../../photos/service';
@@ -109,6 +110,7 @@ function Body({ content, token }: { content: JSONNode; token: string }) {
       publicFile(token),
       CodeHighlight,
       Hidden,
+      PttStyle,
     ],
     content,
     editorProps: { attributes: { class: 'prose prose--readonly' } },

@@ -50,6 +50,7 @@ import { useEditorMenu } from './editor/editorMenu';
 import { FileVault } from './files';
 import { CodeHighlight } from './editor/codeHighlight';
 import { FileBlock } from './editor/file';
+import { PttStyle } from './editor/pttStyle';
 import { Photo } from './editor/photo';
 import { usePhotoInput } from './editor/photoInput';
 import { commonSlashItems, slashBlock, typeahead, useTypeaheadMenu, type MenuItem } from './editor/suggest';
@@ -1254,6 +1255,7 @@ export function JournalBox({
       Photo,
       FileBlock,
       CodeHighlight,
+      PttStyle,
       TaskList,
       ClipboardChoices,
       TaskItem.configure({ nested: true }),

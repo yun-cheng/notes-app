@@ -4,6 +4,7 @@ import Observation
 @testable import Notes
 @testable import NotesKit
 import SwiftUI
+import Synchronization
 import XCTest
 
 @MainActor
@@ -503,17 +504,17 @@ final class AppleHardeningRegressionTests: XCTestCase {
 
         // JournalScrollState must be non-observable so 60–120Hz scroll frame geometry mutations never re-run body.
         let scrollState = JournalScrollState()
-        var invalidated = false
+        let invalidated = Mutex(false)
         withObservationTracking {
             _ = scrollState.streamOrigin
             _ = scrollState.viewportHeight
             _ = scrollState.isScrolling
         } onChange: {
-            invalidated = true
+            invalidated.withLock { $0 = true }
         }
         scrollState.streamOrigin = CGPoint(x: 0, y: -120)
         scrollState.viewportHeight = 800
         scrollState.isScrolling = true
-        XCTAssertFalse(invalidated)
+        XCTAssertFalse(invalidated.withLock { $0 })
     }
 }

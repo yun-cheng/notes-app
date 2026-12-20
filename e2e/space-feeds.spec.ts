@@ -358,9 +358,10 @@ test('Feed-Linked Space: Push bridge, image-only & emoji posts, Tapestry muffler
     await page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: 'Pin' }).click();
     await expect(natgeoCard.locator('.newsroom-card__pinned')).toBeVisible();
     await natgeoCard.locator('.newsroom-card__excerpt').click();
-    await expect(page.getByRole('dialog', { name: 'Note' })).toBeVisible({ timeout: 10_000 });
-    await page.keyboard.press('Escape');
+    await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 10_000 });
     await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
     const checkIn = page.getByRole('region', { name: 'Taste check-in suggestions' });
     await expect(checkIn).toBeVisible({ timeout: 10_000 });
     await checkIn.getByRole('button', { name: 'Apply all' }).click();
@@ -734,7 +735,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
       const comments = [
         { tag: '推', userId: 'alice', content: '感謝分享，超詳細！https://youtu.be/dQw4w9WgXcQ', time: '114.32.12.5 12/16 11:53' },
         { tag: '噓', userId: 'bob', content: '這薪水也太低了吧', time: '2001:b011:3800::1 12/16 11:55' },
-        { tag: '→', userId: 'opdev', content: '補充一下底薪不含股票', time: '12/16 11:58' },
+        { tag: '→', userId: 'opdev', content: '補充一下底薪不含股票，而且今年分紅是看團隊績效跟公司整', time: '12/16 11:58' },
+        { tag: '→', userId: 'opdev', content: '體獲利來算的', time: '12/16 11:58' },
         { tag: '推', userId: 'dave', content: '系統設計那一關好硬', time: '12/16 11:59' },
         { tag: '推', userId: 'eve', content: '收藏起來慢慢看', time: '12/16 12:00' },
         { tag: '→', userId: 'frank', content: '請問演算法題目難度大概 LeetCode Medium 嗎？', time: '12/16 12:01' },
@@ -802,9 +804,10 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
 
     const pttBubble = page.locator('.bubble--feed', { hasText: postCleanTitle }).filter({ hasNotText: `Re: ${postCleanTitle}` });
     await expect(pttBubble).toBeVisible();
-    // Modifier-clicking a feed card selects it instead of opening EntrySheet.
+    // Modifier-clicking a feed card selects it instead of opening the post page.
     await pttBubble.locator('.bubble__title').click({ modifiers: ['Control'] });
     await expect(pttBubble).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
     await expect(page.locator('.note-sheet')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(pttBubble).not.toHaveAttribute('aria-current', 'true');
@@ -824,39 +827,42 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     const commentsBtn = pttBubble.getByRole('button', { name: 'Comments (105)' });
     await expect(commentsBtn).toBeVisible();
 
-    // Clicking the post title opens spacious Reader Sheet -> verify inline image embedding, PhotoViewer navigation across all entry photos, and ZERO layout shift!
+    // Clicking the post title opens the full-page Threads-style post detail view (NO modal dialog scrim; desktop sidebar stays visible),
+    // with inline image embedding, PhotoViewer navigation across all entry photos, ZERO layout shift, and merged split same-author PTT comments!
     await pttBubble.locator('.bubble__title').click();
-    const sheet = page.locator('.note-sheet');
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet).toHaveClass(/note-sheet--feed/);
-    const sheetBox = await sheet.boundingBox();
-    expect(sheetBox?.width ?? 0).toBeGreaterThan(720);
-    await expect(sheet.locator('.bubble__feed-author')).toHaveText('opdev');
-    await expect(sheet.locator('.bubble__feed-source')).toHaveText('PTT Soft_Job');
-    await expect(sheet.locator('.bubble__feed-category')).toHaveText('請益');
-    await expect(sheet.locator('.note-sheet__feed-title')).toHaveText(postCleanTitle);
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+    await expect(page.locator('.sidebar')).toBeVisible();
+    const postColBox = await postPage.locator('.feed-post-page__col').boundingBox();
+    expect(postColBox?.width ?? 0).toBeLessThanOrEqual(642);
+    expect(postColBox?.width ?? 0).toBeGreaterThan(500);
+    await expect(postPage.locator('.bubble__feed-author')).toHaveText('opdev');
+    await expect(postPage.locator('.bubble__feed-source')).toHaveText('PTT Soft_Job');
+    await expect(postPage.locator('.bubble__feed-category')).toHaveText('請益');
+    await expect(postPage.locator('.note-sheet__feed-title')).toHaveText(postCleanTitle);
 
-    const titleTopBeforeComments = await sheet.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
-    const commentsBox = sheet.getByRole('region', { name: 'Comments' });
+    const titleTopBeforeComments = await postPage.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
+    const commentsBox = postPage.getByRole('region', { name: 'Comments' });
     await expect(commentsBox).toContainText('感謝分享，超詳細！', { timeout: 10_000 });
-    const titleTopAfterComments = await sheet.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
+    const titleTopAfterComments = await postPage.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
     expect(Math.abs(titleTopAfterComments - titleTopBeforeComments)).toBeLessThan(2);
 
     // Inline image is embedded directly inside the post body between the single-newline lines (no raw URL text);
     // remaining enclosure image #2 shows below via FeedMedia without duplicating #1.
-    const inlineImg = sheet.locator('.note-sheet__feed-body .feed-inline-img img');
+    const inlineImg = postPage.locator('.note-sheet__feed-body .feed-inline-img img');
     await expect(inlineImg).toHaveCount(1);
     await expect(inlineImg).toHaveAttribute('src', 'https://i.imgur.com/DemoChart.png');
-    await expect(sheet.locator('.feed-reader-prose')).not.toContainText('https://i.imgur.com/DemoChart.png');
-    await expect(sheet.locator('.feed-reader-prose > *')).toHaveCount(3);
-    await expect(sheet.locator('.feed-reader-prose > p').nth(0)).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
-    await expect(sheet.locator('.feed-reader-prose > p').nth(1)).toContainText('補充：以上皆為實際面試經驗。');
-    await expect(sheet.locator('.bubble__feed-media img')).toHaveCount(1);
-    await expect(sheet.locator('.bubble__feed-media img')).toHaveAttribute('src', 'https://i.imgur.com/DemoChart2.png');
+    await expect(postPage.locator('.feed-reader-prose')).not.toContainText('https://i.imgur.com/DemoChart.png');
+    await expect(postPage.locator('.feed-reader-prose > *')).toHaveCount(3);
+    await expect(postPage.locator('.feed-reader-prose > p').nth(0)).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
+    await expect(postPage.locator('.feed-reader-prose > p').nth(1)).toContainText('補充：以上皆為實際面試經驗。');
+    await expect(postPage.locator('.bubble__feed-media img')).toHaveCount(1);
+    await expect(postPage.locator('.bubble__feed-media img')).toHaveAttribute('src', 'https://i.imgur.com/DemoChart2.png');
 
     // Clicking the inline photo opens our app's native PhotoViewer showing ALL 2 photos in the feed entry (1 / 2 -> 2 / 2),
-    // and Escape closes ONLY PhotoViewer while keeping the Reader Sheet open!
-    await sheet.locator('.feed-inline-img__btn').click();
+    // and Escape closes ONLY PhotoViewer while keeping the full-page post view open!
+    await postPage.locator('.feed-inline-img__btn').click();
     const viewer = page.locator('.viewer[role="dialog"]');
     await expect(viewer).toBeVisible({ timeout: 10_000 });
     await expect(viewer.locator('.viewer__count')).toHaveText('1 / 2');
@@ -864,9 +870,10 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(viewer.locator('.viewer__count')).toHaveText('2 / 2');
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
-    await expect(sheet).toBeVisible();
+    await expect(postPage).toBeVisible();
 
-    // Threads-style Comments section: relative timestamp right next to author (exact time in tooltip), subtle OP / ↑ / ↓, IP stripped.
+    // Threads-style Comments section: relative timestamp right next to author (exact time in tooltip), subtle OP / ↑ / ↓, IP stripped,
+    // and split consecutive same-author PTT push lines (opdev #3 + #4) merge seamlessly into one logical comment!
     const firstCommentTime = commentsBox.locator('.feed-comment__time').first();
     await expect(firstCommentTime).toHaveAttribute('title', '12/16 11:53');
     await expect(firstCommentTime).toHaveText(/^(?:now|\d+[mhd]|12\/16 11:53)$/);
@@ -874,13 +881,18 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).not.toContainText('2001:b011');
     await expect(commentsBox).toContainText('OP');
     await expect(commentsBox.locator('.ptt-source-badge')).toHaveCount(0);
+    await expect(commentsBox).toContainText('補充一下底薪不含股票，而且今年分紅是看團隊績效跟公司整體獲利來算的');
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(6);
 
-    // Toggle Search comments -> floor jump (#2) & click-author filter (`Author: alice ×`).
+    // Toggle Search comments -> floor jump (#2 and #4 inside merged opdev #3-#4) & click-author filter (`Author: alice ×`).
     await commentsBox.getByRole('button', { name: 'Search comments' }).click();
     const commentSearch = commentsBox.getByRole('searchbox', { name: 'Search comments' });
     await commentSearch.fill('#2');
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
     await expect(commentsBox).toContainText('這薪水也太低了吧');
+    await commentSearch.fill('#4');
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
+    await expect(commentsBox).toContainText('體獲利來算的');
     await commentSearch.fill('');
     await commentsBox.getByRole('button', { name: 'alice' }).first().click();
     await expect(commentsBox.getByRole('button', { name: 'Author: alice ×' })).toBeVisible();
@@ -894,7 +906,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
 
     await pickMenu(commentsBox, /^Filter comments/, /Author \(OP\)/);
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
-    await expect(commentsBox).toContainText('補充一下底薪不含股票');
+    await expect(commentsBox).toContainText('補充一下底薪不含股票，而且今年分紅是看團隊績效跟公司整體獲利來算的');
 
     await pickMenu(commentsBox, /^Filter comments/, /All comments/);
     await commentsBox.getByRole('button', { name: 'Refresh' }).click();
@@ -909,9 +921,9 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(aiSummary).toContainText('bob 質疑薪資水準偏低');
     expect(summarizeCardId.length).toBeGreaterThan(8);
 
-    // Calm Related posts disclosure renders inside Reader Sheet.
-    await sheet.getByRole('button', { name: /Related posts \(1\/2\)/ }).click();
-    await expect(sheet.locator('.feed-series__list')).toContainText(`Re: ${postTitle}`);
+    // Calm Related posts disclosure renders inside the post page.
+    await postPage.getByRole('button', { name: /Related posts \(1\/2\)/ }).click();
+    await expect(postPage.locator('.feed-series__list')).toContainText(`Re: ${postTitle}`);
 
     // Block a commenter (`bob`) from the ⋯ More menu -> turns bob's comment into an in-place "This comment is blocked" row with Show toggle & Unblock in ⋯ menu.
     const bobComment = commentsBox.locator('.feed-comment', { hasText: '這薪水也太低了吧' });
@@ -928,14 +940,26 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await commentsBox.locator('.feed-comment', { hasText: '這薪水也太低了吧' }).getByRole('button', { name: 'Hide' }).click();
     await expect(blockedRow).toHaveCount(1);
 
-    // 4. Close EntrySheet and verify live comment count updated on the card (7 after Refresh) and clicking Comments opens EntrySheet to Comments directly.
+    // Pressing `/` inside `.feed-post-page` must NOT hijack focus into background PageSearch, and background `<main>` is inert.
+    await expect(page.locator('main.main')).toHaveAttribute('aria-hidden', 'true');
+    await page.keyboard.press('/');
+    await expect(page.locator('.page-search__input')).toHaveCount(0);
+    // Overflow menu (`⋯`) opens cleanly and Escape dismisses ONLY the menu, keeping `.feed-post-page` open.
+    await postPage.getByRole('button', { name: 'More options' }).click();
+    await expect(page.getByRole('menu', { name: 'More options' })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(sheet).toHaveCount(0);
-    const updatedCommentsBtn = pttBubble.getByRole('button', { name: 'Comments (7)' });
+    await expect(page.getByRole('menu', { name: 'More options' })).toHaveCount(0);
+    await expect(postPage).toBeVisible();
+
+    // 4. Close post page and verify live comment count updated on the card (8 raw lines after Refresh) and clicking Comments opens post page to Comments directly.
+    await page.keyboard.press('Escape');
+    await expect(postPage).toHaveCount(0);
+    await expect(page.locator('main.main')).not.toHaveAttribute('aria-hidden', 'true');
+    const updatedCommentsBtn = pttBubble.getByRole('button', { name: 'Comments (8)' });
     await expect(updatedCommentsBtn).toBeVisible();
     await updatedCommentsBtn.click();
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet.getByRole('region', { name: 'Comments' })).toBeVisible();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage.getByRole('region', { name: 'Comments' })).toBeVisible();
 
     guard.assertClean();
   } finally {
@@ -1129,9 +1153,9 @@ test('Adaptive personal feed engine: velocity ranking, implicit read learning, B
     // 2. Open the 台積電 / TSMC / ETF post -> EntrySheet's useFeedDwellTracker records 'open' and flushes on close.
     const batchReqPromise = page.waitForResponse((res) => res.url().includes('/api/feeds/feedback/batch') && res.status() === 200);
     await cards.nth(0).getByRole('button', { name: fastClean }).click();
-    await expect(page.locator('.note-sheet')).toBeVisible({ timeout: 10_000 });
-    await page.getByRole('button', { name: 'Done' }).click();
-    await expect(page.locator('.note-sheet')).toHaveCount(0);
+    await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: 'Back' }).click();
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
     await batchReqPromise;
 
     // Displayed scores & card order stay frozen after opening/closing, AND the opened post shows its read indicator!
@@ -1402,20 +1426,21 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('menuitemradio', { name: 'History' })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
-    // 4. Open a post -> clean Read-Only Reader Sheet (FeedReaderBody, zero editable ProseMirror/formatting/comment composer) + Save to Space excludes Feed Spaces!
+    // 4. Open a post -> full-page Threads-style post detail view (no modal dialog, FeedReaderBody, zero editable ProseMirror/formatting/comment composer) + Save to Space excludes Feed Spaces!
     await softCard.getByRole('button', { name: postSoftClean }).click();
-    const sheet = page.locator('.note-sheet');
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet.locator('.note-sheet__feed-title')).toHaveText(postSoftClean);
-    await expect(sheet.locator('.note-sheet__feed-body')).toBeVisible();
-    await expect(sheet.locator('[contenteditable="true"]')).toHaveCount(0);
-    await expect(sheet.getByRole('button', { name: 'Formatting' })).toHaveCount(0);
-    await expect(sheet.getByRole('button', { name: 'Tags' })).toHaveCount(0);
-    await expect(sheet.locator('.comment-form')).toHaveCount(0);
-    await expect(sheet.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(page.locator('.dialog-backdrop')).toHaveCount(0);
+    await expect(postPage.locator('.note-sheet__feed-title')).toHaveText(postSoftClean);
+    await expect(postPage.locator('.note-sheet__feed-body')).toBeVisible();
+    await expect(postPage.locator('[contenteditable="true"]')).toHaveCount(0);
+    await expect(postPage.getByRole('button', { name: 'Formatting' })).toHaveCount(0);
+    await expect(postPage.getByRole('button', { name: 'Tags' })).toHaveCount(0);
+    await expect(postPage.locator('.comment-form')).toHaveCount(0);
+    await expect(postPage.getByRole('button', { name: 'Save to Space…' })).toBeVisible();
 
     // Save to Space lists Normal Space and does NOT list the read-only Feed Space.
-    await sheet.getByRole('button', { name: 'Save to Space…' }).click();
+    await postPage.getByRole('button', { name: 'Save to Space…' }).click();
     const saveDialog = page.getByRole('dialog', { name: 'Save to Space' });
     await expect(saveDialog).toBeVisible();
     await expect(saveDialog.getByRole('menuitem', { name: normalSpaceName })).toBeVisible();
@@ -1423,17 +1448,17 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await saveDialog.getByRole('menuitem', { name: normalSpaceName }).click();
     await expect(saveDialog).toHaveCount(0);
 
-    // Pin from the Reader Sheet -> close -> verify PinnedBanner opens Reader Sheet in For You mode (never dead-clicks).
-    await sheet.getByRole('button', { name: 'Pin' }).click();
-    await expect(sheet.getByRole('button', { name: 'Pinned' })).toBeVisible();
-    await page.getByRole('button', { name: 'Done' }).click();
-    await expect(sheet).toHaveCount(0);
+    // Pin from the post page -> Back -> verify PinnedBanner opens post page in For You mode (never dead-clicks).
+    await postPage.getByRole('button', { name: 'Pin' }).click();
+    await expect(postPage.getByRole('button', { name: 'Pinned' })).toBeVisible();
+    await postPage.getByRole('button', { name: 'Back' }).click();
+    await expect(postPage).toHaveCount(0);
     const pinnedBanner = page.locator('.pinned-banner');
     await expect(pinnedBanner).toBeVisible({ timeout: 10_000 });
     await pinnedBanner.locator('.pinned-banner__main').click();
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await page.getByRole('button', { name: 'Done' }).click();
-    await expect(sheet).toHaveCount(0);
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await postPage.getByRole('button', { name: 'Back' }).click();
+    await expect(postPage).toHaveCount(0);
 
     // 5. Verify saved copy in Normal Space is a normal EDITABLE note and does NOT turn Normal Space into a Feed Space!
     await page.goto(`/journal?vault=${encodeURIComponent(normalVaultId)}`);
@@ -1478,9 +1503,9 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await page.setViewportSize({ width: 390, height: 844 });
     await assertLayoutInvariants(page, 'Feed Space Mobile 390px Dark');
     await page.locator('.newsroom-card', { hasText: postStockClean }).getByRole('button', { name: postStockClean }).click();
-    await expect(page.locator('.note-sheet')).toBeVisible({ timeout: 10_000 });
-    await assertLayoutInvariants(page, 'Feed Reader Sheet Mobile 390px Dark');
-    await page.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 10_000 });
+    await assertLayoutInvariants(page, 'Feed Post Page Mobile 390px Dark');
+    await page.locator('.feed-post-page').getByRole('button', { name: 'Back' }).click();
 
     guard.assertClean();
   } finally {
@@ -1664,11 +1689,11 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
     const card2 = page.locator('.newsroom-card', { hasText: postCleanTitle });
     await expect(card2).toBeVisible({ timeout: 15_000 });
     await card2.getByRole('button', { name: 'Comments (35)' }).click();
-    // Never renders inline comments inside the feed card — always opens Reader Sheet!
+    // Never renders inline comments inside the feed card — always opens full-page post detail view!
     await expect(card2.locator('.feed-comments')).toHaveCount(0);
-    const sheet = page.locator('.note-sheet');
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    const commentsBox = sheet.getByRole('region', { name: 'Comments' });
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    const commentsBox = postPage.getByRole('region', { name: 'Comments' });
     await expect(commentsBox.locator('[role="alert"]')).toBeVisible({ timeout: 10_000 });
     await expect(commentsBox).not.toContainText('No comments yet');
     failComments = false;
@@ -1676,13 +1701,13 @@ test('Feed hardening: cloud_translate=false zero-404 gating, digest/comments 500
     await expect(commentsBox).toContainText('重試成功！', { timeout: 10_000 });
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(3);
 
-    // 4. Layout invariants in Dark mode at 768px and 390px with Reader Sheet + native FeedComments open, plus Feed Space Settings.
+    // 4. Layout invariants in Dark mode at 768px and 390px with full-page Post Detail + native FeedComments open, plus Feed Space Settings.
     await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
     await page.setViewportSize({ width: 768, height: 900 });
-    await assertLayoutInvariants(page, 'Hardened Reader Sheet + FeedComments 768px Dark');
+    await assertLayoutInvariants(page, 'Hardened Feed Post Page + FeedComments 768px Dark');
     await page.setViewportSize({ width: 390, height: 844 });
-    await assertLayoutInvariants(page, 'Hardened Reader Sheet + FeedComments 390px Dark');
-    await page.getByRole('button', { name: 'Done' }).click();
+    await assertLayoutInvariants(page, 'Hardened Feed Post Page + FeedComments 390px Dark');
+    await postPage.getByRole('button', { name: 'Back' }).click();
     await assertLayoutInvariants(page, 'Hardened Feed Space 390px Dark');
 
     await page.goto(`/vault/${encodeURIComponent(vaultId)}`);
@@ -1986,12 +2011,12 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(page.locator('.newsroom-card')).toHaveCount(1);
     await expect(page.locator('.newsroom-card').first()).toContainText(techCleanTitle);
 
-    // Click Comments button on the Dcard card -> opens Reader Sheet with inline photo, B1/B2 floor badges, author filter, comment photo, & Summarize!
+    // Click Comments button on the Dcard card -> opens full-page Post View with inline photo, B1/B2 floor badges, author filter, comment photo, & Summarize!
     await page.locator('.newsroom-card').first().getByRole('button', { name: 'Comments (89)' }).click();
-    const sheet = page.locator('.note-sheet');
-    await expect(sheet).toBeVisible({ timeout: 10_000 });
-    await expect(sheet.locator('.feed-inline-img__img')).toHaveCount(1);
-    const commentsSection = sheet.getByRole('region', { name: 'Comments' });
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage.locator('.feed-inline-img__img')).toHaveCount(1);
+    const commentsSection = postPage.getByRole('region', { name: 'Comments' });
     await expect(commentsSection).toBeVisible();
     await expect(commentsSection).toContainText('B1');
     await expect(commentsSection).toContainText('B2');
@@ -2010,8 +2035,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await commentsSection.getByRole('button', { name: 'Summarize' }).click();
     await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('原PO也補充了二面考題');
     await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('AI 1/100');
-    await page.getByRole('button', { name: 'Done' }).click();
-    await expect(sheet).toHaveCount(0);
+    await postPage.getByRole('button', { name: 'Back' }).click();
+    await expect(postPage).toHaveCount(0);
 
     // Clear source filter -> tech post is marked Read (✓) and stays in place until Refresh/Sync feeds sweeps it out!
     await pickMenu(page, /^Filter by source/, 'All sources');

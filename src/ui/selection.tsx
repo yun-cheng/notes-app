@@ -75,7 +75,7 @@ export function useSelectionState(order: string[]): Selection {
   useEffect(() => {
     if (!selecting) return;
     const onKey = (e: KeyboardEvent) => {
-      if (document.querySelector('.dialog-backdrop') || e.defaultPrevented) return;
+      if (document.querySelector('.dialog-backdrop, .feed-post-page') || e.defaultPrevented) return;
       if (e.key === 'Escape') latest.current.clear();
     };
     window.addEventListener('keydown', onKey);
@@ -279,7 +279,7 @@ interface Drag {
 
 /** Where a click doesn't end picking: the entries and the gaps between them, the bar acting on them, and the page's own controls. */
 // The sidebar ends it too, as anywhere else outside the entries (since 2026-12-09; before, a click there kept picking).
-const KEEPS_PICKING = '.stream__group, .stream__entry, .batch, .page__head, .dialog-backdrop, .toast-slot, .link-menu, .context-menu';
+const KEEPS_PICKING = '.stream__group, .stream__entry, .batch, .page__head, .dialog-backdrop, .feed-post-page, .toast-slot, .link-menu, .context-menu';
 
 /**
  * Whether a click on the stream itself fell between two days' entries, in the gap between them, rather than above
@@ -295,7 +295,7 @@ function betweenDays(target: Element, y: number): boolean {
 const INTERACTIVE = '.bubble, .pick, a, button, input, textarea, select, label, [contenteditable="true"]';
 
 /** Parts of the page a drag can't start in, though they sit in the main area. */
-const NO_BOX = '.page__head, .composer, .composer__unlock, .batch, .dialog-backdrop, .toast-slot, .link-menu, .stack__cards';
+const NO_BOX = '.page__head, .composer, .composer__unlock, .batch, .dialog-backdrop, .feed-post-page, .toast-slot, .link-menu, .stack__cards';
 
 /**
  * Picking from empty space. A double-click beside a bubble starts selecting that entry (plain single clicks stay calm

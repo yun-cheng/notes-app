@@ -9846,22 +9846,187 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   background: transparent;
 }
 
-/* Feed Reader Sheet: spacious, stable height prevents any layout shift when async comments load below */
-.note-sheet--feed {
-  height: calc(var(--vvh, 100dvh) * 0.92);
-  max-height: calc(var(--vvh, 100dvh) * 0.94);
+/* Threads-style Full-Page Feed Post Detail View (no modal dialog; keeps desktop sidebar visible) */
+.feed-post-page {
+  position: fixed;
+  inset: var(--vv-top, 0px) 0 auto;
+  height: var(--vvh, 100dvh);
+  z-index: 28;
+  background: var(--bg);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   overflow-anchor: none;
-  scroll-padding-top: 56px;
+  scroll-padding-top: 64px;
+  outline: none;
+  display: flex;
+  flex-direction: column;
 }
 @media (min-width: 860px) {
-  .note-sheet--feed {
-    max-width: min(760px, calc(100vw - 48px));
-    height: min(calc(var(--vvh, 100dvh) * 0.92), 960px);
-    max-height: calc(var(--vvh, 100dvh) * 0.94);
+  .feed-post-page {
+    left: 248px;
+  }
+  body:has(.app.is-sidebar-hidden) .feed-post-page {
+    left: 0;
   }
 }
-.note-sheet--feed .note-sheet__reader-bar {
-  margin-top: auto;
+.feed-post-page__head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  border-bottom: 1px solid var(--line);
+  padding-top: env(safe-area-inset-top);
+}
+/* Blur lives on ::before so the header never creates a fixed-position containing block for EntryOverflowMenu. */
+.feed-post-page__head::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  pointer-events: none;
+}
+.feed-post-page__head:has(.note-sheet__menu) {
+  z-index: 8;
+}
+.feed-post-page__head-inner {
+  position: relative;
+  z-index: 1;
+  max-width: 640px;
+  width: 100%;
+  margin: 0 auto;
+  min-height: 52px;
+  padding: 6px 12px;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 40px;
+  align-items: center;
+  gap: 8px;
+}
+.feed-post-page__back {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  color: var(--text);
+}
+.feed-post-page__space {
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feed-post-page__head-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.feed-post-page__body {
+  flex: 1 0 auto;
+  padding: 16px 16px calc(48px + var(--safe-b));
+}
+.feed-post-page__col {
+  max-width: 640px;
+  width: 100%;
+  margin: 0 auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  display: flex;
+  flex-direction: column;
+}
+.feed-post-page__post {
+  padding: 20px 22px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.feed-post-page__author {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.feed-post-page__author-meta {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+  flex: 1;
+}
+.feed-post-page__author-meta .bubble__feed-head {
+  min-width: 0;
+}
+.feed-post-page__age {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.feed-post-page__title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.feed-post-page__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+.feed-post-page__actions-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+.feed-post-page__actions .btn--quiet {
+  min-height: 32px;
+  padding: 4px 10px;
+  font-size: 13px;
+  gap: 5px;
+}
+.feed-post-page__actions .btn--quiet.is-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.feed-post-page__original {
+  margin-left: auto;
+}
+.feed-post-page__replies {
+  border-top: 1px solid var(--line);
+  padding: 16px 22px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+@media (max-width: 639px) {
+  .feed-post-page__body {
+    padding: 0 0 calc(40px + var(--safe-b));
+  }
+  .feed-post-page__col {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .feed-post-page__post {
+    padding: 14px 16px 12px;
+  }
+  .feed-post-page__replies {
+    padding: 14px 16px 18px;
+  }
+  .feed-post-page__title {
+    font-size: 18px;
+  }
 }
 
 /* Feed Reader Sheet: inline-embedded prose & images */

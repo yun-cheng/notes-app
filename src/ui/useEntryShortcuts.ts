@@ -16,7 +16,7 @@ export interface ForwardedPaste {
 
 const EDITABLE = 'input, textarea, select, [contenteditable="true"]';
 const typingIn = (el: EventTarget | null) => el instanceof Element && !!el.closest(EDITABLE);
-const dialogOpen = () => !!document.querySelector('.dialog-backdrop');
+const dialogOpen = () => !!document.querySelector('.dialog-backdrop, .feed-post-page');
 const textSelected = () => !!String(window.getSelection() ?? '').trim();
 
 /**

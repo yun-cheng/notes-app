@@ -49,10 +49,13 @@ import { Board, BoardSetup, useBoardKind } from './board';
 import {
   FeedQuickFilterContext,
   matchesFeedCategoryFilter,
+  matchesFeedTopicFilter,
+  normalizeFeedTopic,
   type FeedCategoryFilter,
   type FeedQuickFilterActions,
 } from '../feedQuickFilter';
-import { getReadFeedIdsSnapshot, useReadFeedIds } from '../feedReadState';
+import { getReadFeedIdsSnapshot, useReadFeedIds, useReadFeedTimes } from '../feedReadState';
+import { DcardTopicFeedSection } from '../DcardTopicFeedSection';
 
 function resolveJournalTitle({
   selecting,
@@ -152,13 +155,16 @@ import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
 import { isGenericAnonymousAuthor } from '../../domain/feedDisplay';
 import { listSpaceFeeds, reportVaultRead, syncSpaceFeedNow } from '../../sync/http';
 import {
+  dismissDcardVerificationAlert,
   isDcardExtensionLinkedToVault,
   markDcardParserAutoUpgraded,
   needsDcardParserAutoUpgrade,
   pingDcardExtension,
+  recheckDcardVerificationOnFocus,
   syncDcardBoardsViaExtension,
   syncDcardConfigToExtension,
   syncDcardPostsBatchViaExtension,
+  useDcardVerification,
 } from '../dcardExtensionBridge';
 import { useToast } from '../Toast';
 import { formatLastSeen, formatTyping, SpacePresenceProvider, useSpacePresence } from '../spacePresence';
@@ -289,6 +295,10 @@ function parseNewsroomModeParam(search: string): NewsroomMode | null {
   return raw && raw in NEWSROOM_MODE_MAP ? (raw as NewsroomMode) : null;
 }
 
+function parseFeedTopicParam(search: string): string {
+  return normalizeFeedTopic(new URLSearchParams(search).get('topic'));
+}
+
 /** The journal itself, or on the Archive (`filter.archived`), the entries put away out of it. */
 function JournalStream() {
   const index = useCardsSelect((v) => v.index);
@@ -335,8 +345,10 @@ function JournalStream() {
   const [feedSourceFilter, setFeedSourceFilter] = useState<string>('');
   const [feedCategoryFilter, setFeedCategoryFilter] = useState<FeedCategoryFilter | null>(null);
   const [feedReadFilter, setFeedReadFilter] = useState<'unread' | 'read' | 'all'>('unread');
+  const [feedReadSort, setFeedReadSort] = useState<'read-time' | 'rank'>('read-time');
   const [sessionReadSnapshot, setSessionReadSnapshot] = useState<ReadonlySet<string>>(() => getReadFeedIdsSnapshot());
   const readFeedIds = useReadFeedIds();
+  const readFeedTimes = useReadFeedTimes();
   const [feedTimeRange, setFeedTimeRange] = useState<'all' | '24h' | '3d' | '7d'>('all');
   const [feedPinnedOnly, setFeedPinnedOnly] = useState(false);
   const [feedStreamSort, setFeedStreamSort] = useState<'newest' | 'hot' | 'oldest'>('newest');
@@ -356,6 +368,7 @@ function JournalStream() {
     setFeedSourceFilter('');
     setFeedCategoryFilter(null);
     setFeedReadFilter('unread');
+    setFeedReadSort('read-time');
     setSessionReadSnapshot(getReadFeedIdsSnapshot());
     setFeedTimeRange('all');
     setFeedPinnedOnly(false);
@@ -519,6 +532,37 @@ function JournalStream() {
   const navigate = useNavigate();
   const location = useLocation();
   const showFeedNewsroom = !!filter.feeds || inFeedSpace;
+  const feedTopicFilter = showFeedNewsroom ? parseFeedTopicParam(location.search) : '';
+  const clearFeedScopeFlag = Boolean((location.state as { clearFeedScope?: boolean } | null)?.clearFeedScope);
+  useEffect(() => {
+    if (!clearFeedScopeFlag || !feedTopicFilter) return;
+    setFeedSourceFilter('');
+    setFeedCategoryFilter(null);
+    // Strip the one-shot `clearFeedScope` marker from history state so Back/reload never wipes a later Source/Category filter.
+    const rest =
+      location.state && typeof location.state === 'object'
+        ? Object.fromEntries(Object.entries(location.state as Record<string, unknown>).filter(([k]) => k !== 'clearFeedScope'))
+        : null;
+    void navigate(`${location.pathname}${location.search}`, {
+      replace: true,
+      state: rest && Object.keys(rest).length ? rest : null,
+    });
+  }, [clearFeedScopeFlag, feedTopicFilter, location.key, location.pathname, location.search, location.state, navigate]);
+  const handleFeedTopicFilterChange = useCallback(
+    (nextTopic: string) => {
+      const clean = normalizeFeedTopic(nextTopic);
+      const currentSearch = typeof window !== 'undefined' ? window.location.search : location.search;
+      const nextParams = new URLSearchParams(currentSearch);
+      if (clean) nextParams.set('topic', clean);
+      else nextParams.delete('topic');
+      const nextSearch = nextParams.toString();
+      const target = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
+      if (`${location.pathname}${currentSearch}` !== target) {
+        void navigate(target, { replace: true });
+      }
+    },
+    [location.pathname, location.search, navigate],
+  );
   const defaultNewsroomMode: NewsroomMode = inFeedSpace && vault?.chat?.feed?.defaultMode === 'latest' ? 'stream' : 'for-you';
   const [newsroomMode, setNewsroomMode] = useState<NewsroomMode>(() => parseNewsroomModeParam(location.search) ?? defaultNewsroomMode);
   useEffect(() => {
@@ -575,12 +619,13 @@ function JournalStream() {
             ? Date.now() - 7 * 86_400_000
             : 0;
     let preRead = items;
-    if ((inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) || feedCategoryFilter) {
+    if ((inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) || feedCategoryFilter || feedTopicFilter) {
       preRead = items.filter((item) => {
         const c = item.card;
         const srcKey = feedSourceKey(c.feed);
         if (inFeedSpace && feedSourceFilter && srcKey !== feedSourceFilter) return false;
         if (feedCategoryFilter && !matchesFeedCategoryFilter(feedCategoryFilter, parseFeedTitle(c.feed, c.title).category, srcKey)) return false;
+        if (feedTopicFilter && !matchesFeedTopicFilter(feedTopicFilter, c)) return false;
         if (cutoff > 0 && c.createdAt < cutoff) return false;
         if (inFeedSpace && feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
         return true;
@@ -603,7 +648,26 @@ function JournalStream() {
     } else if (feedReadFilter === 'read') {
       out = preRead.filter((item) => readFeedIds.has(item.card.id));
     }
-    if (inFeedSpace && newsroomMode === 'stream' && feedStreamSort !== 'newest') {
+    if (feedReadFilter === 'read' && newsroomMode === 'stream') {
+      const nowMs = Date.now();
+      out = [...out].sort((a, b) => {
+        if (feedReadSort === 'read-time') {
+          const ra = readFeedTimes.get(a.card.id) ?? 0;
+          const rb = readFeedTimes.get(b.card.id) ?? 0;
+          if (rb !== ra) return rb - ra;
+          return b.card.createdAt - a.card.createdAt;
+        }
+        const engA = computeRawEngagement(a.card.feed);
+        const engB = computeRawEngagement(b.card.feed);
+        const va = engA !== null ? computePostVelocity(engA, Math.max(0, nowMs - a.card.createdAt)) : 0;
+        const vb = engB !== null ? computePostVelocity(engB, Math.max(0, nowMs - b.card.createdAt)) : 0;
+        if (vb !== va) return vb - va;
+        const pa = a.card.feed?.pttPushScore ?? a.card.feed?.dcardLikeCount ?? 0;
+        const pb = b.card.feed?.pttPushScore ?? b.card.feed?.dcardLikeCount ?? 0;
+        if (pb !== pa) return pb - pa;
+        return b.card.createdAt - a.card.createdAt;
+      });
+    } else if (inFeedSpace && newsroomMode === 'stream' && feedStreamSort !== 'newest') {
       const nowMs = Date.now();
       out = [...out].sort((a, b) => {
         if (feedStreamSort === 'oldest') return a.card.createdAt - b.card.createdAt;
@@ -626,10 +690,13 @@ function JournalStream() {
     items,
     feedSourceFilter,
     feedCategoryFilter,
+    feedTopicFilter,
     feedTimeRange,
     feedPinnedOnly,
     feedReadFilter,
+    feedReadSort,
     readFeedIds,
+    readFeedTimes,
     sessionReadSnapshot,
     newsroomMode,
     feedStreamSort,
@@ -929,19 +996,39 @@ function JournalStream() {
   const dcardBoardsKey = (vault?.chat?.feed?.dcardBoards ?? []).join(',');
   const dcardPostsPerBoardCfg = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
   const dcardAutoSyncCfg = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
+  const hasDcardPostsInSpace = useMemo(() => {
+    if (!openReadableVaultId || !inFeedSpace) return false;
+    for (const c of index.byId.values()) {
+      if (c.type !== 'tag' && c.vaultId === openReadableVaultId && !c.deleted && c.feed?.platform === 'dcard') {
+        return true;
+      }
+    }
+    return false;
+  }, [index, openReadableVaultId, inFeedSpace]);
+  const isDcardManagedSpace =
+    !!openReadableVaultId &&
+    inFeedSpace &&
+    !viewOnly &&
+    !!vault &&
+    !vault.encryption &&
+    isVaultAdmin(vault.role) &&
+    (dcardBoardsKey.length > 0 || hasDcardPostsInSpace);
+  const dcardSpaceVerify = useDcardVerification(isDcardManagedSpace ? openReadableVaultId : undefined);
+  const showDcardSpaceVerifyBanner = isDcardManagedSpace && !!dcardSpaceVerify && !dcardSpaceVerify.dismissed;
 
   useEffect(() => {
-    if (!openReadableVaultId || !inFeedSpace || viewOnly || !vault || !isVaultAdmin(vault.role) || vault.encryption) return;
+    if (!isDcardManagedSpace || !openReadableVaultId || !vault) return;
     const boards = dcardBoardsKey ? dcardBoardsKey.split(',') : [];
-    if (!boards.length && !hasStaleDcard) return;
     const configKey = `${openReadableVaultId}|${vault.name}|${dcardBoardsKey}|${dcardPostsPerBoardCfg}|${dcardAutoSyncCfg}|${hasStaleDcard ? 'stale' : 'ok'}`;
     if (dcardAutoConfigKeyRef.current === configKey) return;
-    dcardAutoConfigKeyRef.current = configKey;
     let cancelled = false;
     const targetVaultId = openReadableVaultId;
     const spaceName = vault.name;
     void pingDcardExtension().then(async (ext) => {
-      if (cancelled || !isDcardExtensionLinkedToVault(ext, targetVaultId)) return;
+      if (cancelled) return;
+      // Record dedupe key only after surviving StrictMode unmount/remount.
+      dcardAutoConfigKeyRef.current = configKey;
+      if (!isDcardExtensionLinkedToVault(ext, targetVaultId)) return;
       if (boards.length) {
         await syncDcardConfigToExtension({
           vaultId: targetVaultId,
@@ -951,6 +1038,7 @@ function JournalStream() {
           autoSyncMinutes: dcardAutoSyncCfg,
         });
       }
+      if (ext?.needsVerification) return;
       const targets = staleDcardTargetsRef.current;
       if (
         cancelled ||
@@ -975,19 +1063,31 @@ function JournalStream() {
       cancelled = true;
     };
   }, [
+    isDcardManagedSpace,
     openReadableVaultId,
-    inFeedSpace,
-    viewOnly,
     vault?.id,
     vault?.name,
-    vault?.role,
-    vault?.encryption,
     dcardBoardsKey,
     dcardPostsPerBoardCfg,
     dcardAutoSyncCfg,
     hasStaleDcard,
     engine,
   ]);
+
+  // Re-check extension verification state when returning from the Dcard tab so the Space banner clears automatically.
+  useEffect(() => {
+    if (!isDcardManagedSpace || !dcardSpaceVerify) return;
+    const recheck = () => {
+      if (document.visibilityState === 'hidden') return;
+      void recheckDcardVerificationOnFocus();
+    };
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+  }, [isDcardManagedSpace, dcardSpaceVerify]);
 
   const handleSyncFeedSpace = useCallback(async () => {
     if (!openReadableVaultId || syncingFeeds || viewOnly) return;
@@ -1275,6 +1375,7 @@ function JournalStream() {
   const feedSpaceNarrowed =
     (inFeedSpace && (!!feedSourceFilter || feedTimeRange !== 'all' || feedPinnedOnly)) ||
     !!feedCategoryFilter ||
+    !!feedTopicFilter ||
     feedReadFilter !== 'unread';
   const handleFeedSourceFilterChange = useCallback(
     (key: string) => {
@@ -1294,8 +1395,10 @@ function JournalStream() {
       const nextUrl = new URL(nextPath, 'http://local');
       const curMode = cur.get('mode');
       const curWin = cur.get('window');
+      const curTopic = cur.get('topic');
       if (curMode) nextUrl.searchParams.set('mode', curMode);
       if (curWin) nextUrl.searchParams.set('window', curWin);
+      if (curTopic) nextUrl.searchParams.set('topic', curTopic);
       void navigate(`${nextUrl.pathname}${nextUrl.search}`, { replace: true });
     },
     [inFeedSpace, filter, location.search, navigate],
@@ -1304,6 +1407,7 @@ function JournalStream() {
     () => ({
       activeSource: inFeedSpace ? feedSourceFilter : (filter.feedPlatform ?? ''),
       activeCategory: feedCategoryFilter,
+      activeTopic: feedTopicFilter,
       onPickSource: (sourceKey: string) => {
         if (!sourceKey) return;
         if (inFeedSpace) {
@@ -1326,9 +1430,26 @@ function JournalStream() {
           setFeedSourceFilter((cur) => (cur && cur !== cleanSource ? '' : cur));
         }
       },
+      onPickTopic: (topic: string) => {
+        const clean = normalizeFeedTopic(topic);
+        if (!clean) return;
+        handleFeedTopicFilterChange(feedTopicFilter.toLowerCase() === clean.toLowerCase() ? '' : clean);
+      },
     }),
-    [inFeedSpace, feedSourceFilter, feedCategoryFilter, filter.feedPlatform, handleFeedSourceFilterChange],
+    [inFeedSpace, feedSourceFilter, feedCategoryFilter, feedTopicFilter, filter.feedPlatform, handleFeedSourceFilterChange, handleFeedTopicFilterChange],
   );
+  const showDcardTopicFooter =
+    !!feedTopicFilter &&
+    (isDcardManagedSpace ||
+      hasDcardPostsInSpace ||
+      (!!filter.feeds && (!filter.feedPlatform || filter.feedPlatform === 'dcard') && feedPlatformsPresent.includes('dcard')));
+  const dcardTopicFooterNode = showDcardTopicFooter ? (
+    <DcardTopicFeedSection
+      topic={feedTopicFilter}
+      vaultId={openReadableVaultId ?? undefined}
+      hasSpaceVerifyBanner={showDcardSpaceVerifyBanner}
+    />
+  ) : null;
   const feedSpaceEffectiveSort: StreamSort = inFeedSpace ? 'newest' : effectiveSort;
   // A locked space must not leak its Telegram group photo, so the header gets no photo at all while it's locked.
   const headerAvatarUrl = vaultLocked ? undefined : tgPresence?.avatarUrl;
@@ -1418,6 +1539,38 @@ function JournalStream() {
           !vaultLocked && (
             <>
               {showFeedNewsroom && <div ref={setFeedFilterHost} className="feed-filter-host" />}
+              {showDcardSpaceVerifyBanner && dcardSpaceVerify && (
+                <div className="dcard-space-verify-banner" role="status" aria-label="Dcard browser verification">
+                  <span className="dcard-space-verify-banner__text">{dcardSpaceVerify.message}</span>
+                  <div className="dcard-space-verify-banner__actions">
+                    <a
+                      className="btn btn--quiet"
+                      href={dcardSpaceVerify.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open Dcard to verify ↗
+                    </a>
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      disabled={syncingFeeds}
+                      onClick={() => void handleSyncFeedSpace()}
+                    >
+                      {syncingFeeds ? 'Syncing…' : 'Retry sync'}
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Dismiss verification notice"
+                      title="Dismiss"
+                      onClick={() => dismissDcardVerificationAlert(openReadableVaultId ?? undefined)}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
               {!showFeedNewsroom && (
                 <FilterBar
                   filter={filter}
@@ -1503,10 +1656,15 @@ function JournalStream() {
                   onSourceFilterChange={handleFeedSourceFilterChange}
                   categoryFilter={feedCategoryFilter}
                   onCategoryFilterChange={setFeedCategoryFilter}
+                  dcardTopicFilter={feedTopicFilter}
+                  onDcardTopicFilterChange={handleFeedTopicFilterChange}
+                  dcardTopicFooter={dcardTopicFooterNode}
                   readFilter={feedReadFilter}
                   readCount={feedReadCount}
                   readHiddenCount={feedReadHiddenCount}
                   onReadFilterChange={handleFeedReadFilterChange}
+                  readSort={feedReadSort}
+                  onReadSortChange={setFeedReadSort}
                   timeRange={inFeedSpace ? feedTimeRange : undefined}
                   onTimeRangeChange={inFeedSpace ? setFeedTimeRange : undefined}
                   pinnedOnly={inFeedSpace ? feedPinnedOnly : undefined}
@@ -1517,18 +1675,21 @@ function JournalStream() {
                   refreshSeq={feedRefreshSeq}
                   chronologicalView={
                     feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (
-                      <div className="newsroom-empty">
-                        <p>
-                          You’re all caught up ({feedReadHiddenCount} read {feedReadHiddenCount === 1 ? 'post' : 'posts'}).
-                        </p>
-                        <button type="button" className="btn btn--quiet" onClick={() => handleFeedReadFilterChange('read')}>
-                          Show read posts
-                        </button>
-                      </div>
+                      <>
+                        <div className="newsroom-empty">
+                          <p>
+                            You’re all caught up ({feedReadHiddenCount} read {feedReadHiddenCount === 1 ? 'post' : 'posts'}).
+                          </p>
+                          <button type="button" className="btn btn--quiet" onClick={() => handleFeedReadFilterChange('read')}>
+                            Show read posts
+                          </button>
+                        </div>
+                        {dcardTopicFooterNode && <div className="dcard-topic-feed-wrap">{dcardTopicFooterNode}</div>}
+                      </>
                     ) : (
                     <>
                       <Stream
-                        key={`stream:${journalPath(filter)}:${feedSpaceEffectiveSort}:${feedStreamSort}`}
+                        key={`stream:${journalPath(filter)}:${feedSpaceEffectiveSort}:${feedStreamSort}:${feedReadFilter}:${feedReadSort}:${feedTopicFilter}`}
                         place={`stream:${journalPath(filter)}`}
                         items={feedFilteredItems}
                         sort={feedSpaceEffectiveSort}
@@ -1540,6 +1701,10 @@ function JournalStream() {
                         empty={
                           words
                             ? `Nothing here has “${words}” in it.`
+                            : feedTopicFilter
+                              ? openReadableVaultId
+                                ? `No synced posts in this Space are tagged #${feedTopicFilter}.`
+                                : `No synced posts are tagged #${feedTopicFilter}.`
                             : feedSpaceNarrowed
                               ? 'No feed posts match the current filters.'
                               : inFeedSpace
@@ -1547,6 +1712,7 @@ function JournalStream() {
                                 : 'No feed posts yet. Create a Feed Space from + New space → From a feed source to subscribe to PTT, Dcard, RSS, or social feeds.'
                         }
                       />
+                      {dcardTopicFooterNode && <div className="dcard-topic-feed-wrap">{dcardTopicFooterNode}</div>}
                       <FloatDock open={selecting || viewOnly}>
                         {viewOnly && !selecting ? <ViewOnlyBar to="top" /> : <BatchBar selection={selection} />}
                       </FloatDock>
@@ -1841,7 +2007,7 @@ export const Stream = memo(function Stream({
       {chat && telegramVault && <TelegramEarlier vaultId={telegramVault} hiddenAbove={first} />}
       {before}
       {days.map(({ day, items: dayItems }) => (
-        <section key={`day:${day}`} className="stream__group" aria-label={label(day)}>
+        <section key={`day:${day}:${dayItems[0].card.id}`} className="stream__group" aria-label={label(day)}>
           {pickable ? (
             <button type="button" className="stream__day stream__day--pick" title="Pick dates" onClick={() => dates.open(day)}>
               {label(day)}

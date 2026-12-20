@@ -20,7 +20,7 @@ import { LockedVault } from './LockedVault';
 import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
-import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
 import { canRemindEveryone, formatReminderTime } from '../domain/entryReminders';
 import { deleteEntryReminder, rescheduleEntryReminder, setEntryReminder, useCardReminders } from '../state/entryReminders';
 import { forwardDestinations, forwardSpaceIcon, useForwardEntries } from './forwardEntry';
@@ -35,7 +35,7 @@ import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { AddToStack, FeedSourceHead } from './bubbles';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
-import { DcardTopicDialog } from './DcardTopicDialog';
+import { normalizeFeedTopic } from './feedQuickFilter';
 import { FeedAvatar } from './FeedAvatar';
 import { collectInlineDcardQuotedPostIds, FeedReaderBody } from './FeedReaderBody';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
@@ -59,11 +59,14 @@ import {
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
+  clearDcardPostAutoSynced,
   isDcardExtensionLinkedToVault,
   markDcardPostAutoSynced,
   pingDcardExtension,
+  recheckDcardVerificationOnFocus,
   shouldAutoSyncDcardPost,
   syncDcardPostViaExtension,
+  useDcardVerification,
 } from './dcardExtensionBridge';
 import { markFeedCardRead } from './feedReadState';
 import { useFeedDwellTracker } from './useFeedSignals';
@@ -252,6 +255,26 @@ function EntryDetail({
   const { repo, vaults, keyring, accountId, locked } = useCards();
   const { engine } = useServices();
   const isSealedNow = () => keyring.isEncrypted(card.vaultId) && !keyring.key(card.vaultId);
+  const location = useLocation();
+  const openDcardTopicInFeed = (rawTopic: string) => {
+    const clean = normalizeFeedTopic(rawTopic);
+    if (!clean) return;
+    dismissOverlaysHere();
+    const bg = (location.state as SheetState | null)?.background;
+    const bgParams = bg?.pathname === '/journal' ? new URLSearchParams(bg.search) : null;
+    const params = new URLSearchParams();
+    if (bgParams?.get('feeds') === '1' && !bgParams.get('vault')) {
+      params.set('feeds', '1');
+    } else {
+      params.set('vault', card.vaultId);
+    }
+    const bgMode = bgParams?.get('mode');
+    if (bgMode && bgMode !== 'briefing') {
+      params.set('mode', bgMode);
+    }
+    params.set('topic', clean);
+    void navigate(`/journal?${params.toString()}`, { state: { clearFeedScope: true } });
+  };
   const scheduleExisting = useScheduleExistingEntry();
   const navigate = useNavigate();
   const may = usePermissions();
@@ -311,7 +334,6 @@ function EntryDetail({
   const [dcardSyncing, setDcardSyncing] = useState(false);
   const [dcardSyncNotice, setDcardSyncNotice] = useState<string | null>(null);
   const [dcardSyncNeedsVerify, setDcardSyncNeedsVerify] = useState(false);
-  const [activeDcardTopic, setActiveDcardTopic] = useState<string | null>(null);
   const dcardMountedRef = useRef(true);
   const dcardCardIdRef = useRef(card.id);
   const dcardSyncSeqRef = useRef(0);
@@ -334,6 +356,11 @@ function EntryDetail({
     !card.deleted &&
     card.seq > 0 &&
     !!card.feed?.url;
+  const spaceDcardVerify = useDcardVerification(canSyncDcardPost ? card.vaultId : undefined);
+  const showPostDcardVerify =
+    canSyncDcardPost && (dcardSyncNeedsVerify || (!!spaceDcardVerify && !spaceDcardVerify.dismissed));
+  const postDcardVerifyUrl =
+    parseDcardPostUrl(card.feed?.url)?.canonicalUrl ?? spaceDcardVerify?.url ?? 'https://www.dcard.tw/f';
 
   const runDcardPostSync = async (targetCard: NoteCard | TodoCard, manual: boolean) => {
     if (!targetCard.feed?.url || dcardSyncingRef.current) return;
@@ -344,7 +371,6 @@ function EntryDetail({
     setDcardSyncing(true);
     setDcardSyncNotice(null);
     setDcardSyncNeedsVerify(false);
-    markDcardPostAutoSynced(cooldownKey);
     try {
       const res = await syncDcardPostViaExtension({
         vaultId: targetCard.vaultId,
@@ -353,14 +379,17 @@ function EntryDetail({
       });
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!res.ok) {
+        clearDcardPostAutoSynced(cooldownKey);
         if (res.needsVerification) {
           setDcardSyncNeedsVerify(true);
-          setDcardSyncNotice('Dcard asked for browser verification before syncing this post.');
+          setDcardSyncNotice('Dcard needs browser verification before syncing this post.');
         } else if (manual) {
           setDcardSyncNotice(res.error || 'Could not sync this Dcard post.');
         }
         return;
       }
+      // Only record cooldown after a real success so verification/transient failures retry cleanly on re-open.
+      markDcardPostAutoSynced(cooldownKey);
       await engine.sync().catch(() => undefined);
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (manual) {
@@ -383,7 +412,6 @@ function EntryDetail({
     setDcardSyncing(false);
     setDcardSyncNotice(null);
     setDcardSyncNeedsVerify(false);
-    setActiveDcardTopic(null);
     setDcardExtReady(false);
     if (!canSyncDcardPost) return;
     let cancelled = false;
@@ -392,6 +420,12 @@ function EntryDetail({
       if (cancelled || !dcardMountedRef.current || dcardCardIdRef.current !== targetCard.id) return;
       const ready = isDcardExtensionLinkedToVault(status, targetCard.vaultId);
       setDcardExtReady(ready);
+      if (!ready) return;
+      if (status?.needsVerification) {
+        setDcardSyncNeedsVerify(true);
+        setDcardSyncNotice('Dcard needs browser verification before syncing posts and comments.');
+        return;
+      }
       const cooldownKey = `${targetCard.vaultId}:${targetCard.id}`;
       if (!ready || !shouldAutoSyncDcardPost(cooldownKey)) return;
       const bodyLen = plainText(targetCard.content).trim().length;
@@ -410,6 +444,46 @@ function EntryDetail({
     // Trigger once per opened card (not on every live sync update to avoid sync loops).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, canSyncDcardPost]);
+
+  // When returning from the Dcard verification tab, check if the extension cleared verification state
+  // and immediately auto-sync an un-synced post so the user doesn't even have to click Retry.
+  const cardForFocusSyncRef = useRef(card);
+  cardForFocusSyncRef.current = card;
+  useEffect(() => {
+    if (!showPostDcardVerify) return;
+    let cancelled = false;
+    const recheck = () => {
+      if (document.visibilityState === 'hidden') return;
+      void recheckDcardVerificationOnFocus().then((status) => {
+        if (cancelled || !dcardMountedRef.current) return;
+        if (status && status.needsVerification === false) {
+          setDcardSyncNeedsVerify(false);
+          setDcardSyncNotice(null);
+          const cur = cardForFocusSyncRef.current;
+          if (
+            isDcardExtensionLinkedToVault(status, cur.vaultId) &&
+            shouldAutoSyncDcardPost(`${cur.vaultId}:${cur.id}`)
+          ) {
+            const bodyLen = plainText(cur.content).trim().length;
+            const needsSync =
+              (cur.feed?.dcardComments?.length ?? 0) === 0 ||
+              bodyLen <= 320 ||
+              isGenericAnonymousAuthor(cur.feed?.author) ||
+              cur.feed?.dcardCollectionCount === undefined;
+            if (needsSync) void runDcardPostSync(cur, false);
+          }
+        }
+      });
+    };
+    window.addEventListener('focus', recheck);
+    document.addEventListener('visibilitychange', recheck);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', recheck);
+      document.removeEventListener('visibilitychange', recheck);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showPostDcardVerify]);
   // The formatting toolbar docks above the bottom bar; Undo and Redo mount inline at the end of the left tool strip.
   const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
   const [historyHost, setHistoryHost] = useState<HTMLSpanElement | null>(null);
@@ -579,6 +653,35 @@ function EntryDetail({
                   {parseFeedTitle(card.feed, card.title).displayTitle}
                 </h1>
               ) : null}
+              {showPostDcardVerify && (
+                <div className="dcard-verify-bar dcard-verify-bar--post" role="status">
+                  <span>
+                    {dcardSyncNotice ||
+                      spaceDcardVerify?.message ||
+                      'Dcard needs browser verification before syncing this post.'}
+                  </span>
+                  <div className="dcard-verify-bar__actions">
+                    <a
+                      className="btn btn--quiet"
+                      href={postDcardVerifyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open Dcard to verify ↗
+                    </a>
+                    {(dcardExtReady || !!spaceDcardVerify || dcardSyncNeedsVerify) && (
+                      <button
+                        type="button"
+                        className="btn btn--quiet"
+                        disabled={dcardSyncing}
+                        onClick={() => void runDcardPostSync(card, true)}
+                      >
+                        {dcardSyncing ? 'Retrying…' : 'Retry'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div key={page} className={`note-sheet__page${slide}`}>
                 <FeedReaderBody
                   card={card}
@@ -605,8 +708,8 @@ function EntryDetail({
                       key={topic}
                       type="button"
                       className="dcard-topic-chip"
-                      title={`Browse #${topic} posts in Notes`}
-                      onClick={() => setActiveDcardTopic(topic)}
+                      title={`Filter feed by #${topic}`}
+                      onClick={() => openDcardTopicInFeed(topic)}
                     >
                       #{topic}
                     </button>
@@ -710,9 +813,9 @@ function EntryDetail({
                     defaultCollapsed={comments && !feedComments}
                     scrollIntoView={feedComments}
                     syncing={dcardSyncing}
-                    syncNotice={dcardSyncNotice}
-                    needsVerification={dcardSyncNeedsVerify}
-                    canRefresh={canSyncDcardPost && dcardExtReady}
+                    syncNotice={showPostDcardVerify ? null : dcardSyncNotice}
+                    needsVerification={false}
+                    canRefresh={canSyncDcardPost && (dcardExtReady || !!spaceDcardVerify)}
                     onRefresh={() => void runDcardPostSync(card, true)}
                   />
                 )}
@@ -720,14 +823,6 @@ function EntryDetail({
             )}
           </article>
         </div>
-        {activeDcardTopic && (
-          <DcardTopicDialog
-            topic={activeDcardTopic}
-            vaultId={card.vaultId}
-            currentCardId={card.id}
-            onClose={() => setActiveDcardTopic(null)}
-          />
-        )}
         {dialogs}
       </>
     );

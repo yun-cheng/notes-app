@@ -11051,66 +11051,82 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   gap: 8px;
   padding: 9px 12px;
   border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--sunken);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 28%, var(--sunken));
   font-size: 13px;
   color: var(--text);
 }
+.dcard-verify-bar--post {
+  margin: 4px 0 12px;
+}
 .dcard-verify-bar__actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
-/* In-app Dcard #topic browser modal */
-.dcard-topic-dialog {
-  width: min(640px, calc(100vw - 24px));
-  max-height: min(82vh, 760px);
+/* Space-wide Dcard browser verification banner below sticky filter bar */
+.dcard-space-verify-banner {
   display: flex;
-  flex-direction: column;
-  padding: 0;
-  overflow: hidden;
-}
-.dcard-topic-dialog__head {
-  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 14px 16px;
-  border-bottom: 1px solid var(--line);
+  gap: 8px 12px;
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent-soft) 34%, var(--surface));
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--text);
 }
-.dcard-topic-dialog__title-wrap {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+.dcard-space-verify-banner__text {
   min-width: 0;
+  flex: 1 1 220px;
 }
-.dcard-topic-dialog__title-wrap h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dcard-topic-dialog__actions {
+.dcard-space-verify-banner__actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
 }
-.dcard-topic-dialog__body {
-  flex: 1 1 auto;
-  overflow-y: auto;
-  padding: 14px 16px 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+
+/* Inline Dcard #topic feed section (rendered inside the Feeds page when a #tag filter is active) */
+.dcard-topic-feed-wrap {
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 0 16px 24px;
+  box-sizing: border-box;
 }
-.dcard-topic-section {
+.dcard-topic-feed {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+.dcard-topic-feed__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+.dcard-topic-feed__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bubble__dcard-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0 2px;
 }
 .dcard-topic-section__label {
   font-size: 11.5px;
@@ -11143,9 +11159,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .dcard-topic-card:focus-visible {
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: color-mix(in srgb, var(--accent-soft) 24%, var(--surface));
-}
-.dcard-topic-card.is-current {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
 .dcard-topic-card:disabled {
   opacity: 0.65;

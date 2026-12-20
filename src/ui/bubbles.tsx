@@ -32,7 +32,7 @@ import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseF
 import { safeHttpHref } from '../domain/feedParser';
 import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
-import { isFeedQuickCategoryActive, isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
+import { isFeedQuickCategoryActive, isFeedQuickSourceActive, isFeedQuickTopicActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useIsFeedCardRead } from './feedReadState';
 import { formatPttPushLabel, normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
@@ -2095,6 +2095,11 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
   const big = useMemo(() => bigEmojiOf(note), [note]);
   const isFeed = !!note.feed;
   const isFeedRead = useIsFeedCardRead(note.id, isFeed);
+  const quickFilter = useFeedQuickFilter();
+  const dcardCardTopics =
+    isFeed && note.feed?.platform === 'dcard' && Array.isArray(note.feed.dcardTopics) && quickFilter?.onPickTopic
+      ? note.feed.dcardTopics.slice(0, 3)
+      : [];
   const { bubbleRef, text, pager, menu, title, translateBadge, bilingualView, selected, handlers } = useBubble(note, note.title.trim(), false, !!big, !!mine);
   if (big)
     return (
@@ -2120,6 +2125,26 @@ function NoteBubble({ note, at, mine, grouped }: { note: NoteCard; at: number; m
       {bilingualView}
       {isFeed && <AttachedPhotos card={note} />}
       <FeedMedia card={note} />
+      {dcardCardTopics.length > 0 && (
+        <div className="bubble__dcard-topics" aria-label="Post tags">
+          {dcardCardTopics.map((topic) => (
+            <button
+              key={topic}
+              type="button"
+              className={`newsroom-label-pill${isFeedQuickTopicActive(quickFilter?.activeTopic, topic) ? ' is-active' : ''}`}
+              title={`Filter feed by #${topic}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                quickFilter?.onPickTopic?.(topic);
+              }}
+            >
+              #{topic}
+            </button>
+          ))}
+        </div>
+      )}
       <AttachedFiles card={note} />
       <BubbleMeta card={note} at={at} fold={text.fold} pager={pager} translateBadge={translateBadge} />
       <PageEdges pager={pager} />

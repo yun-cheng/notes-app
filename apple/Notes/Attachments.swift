@@ -58,9 +58,28 @@ final class Attachments {
 
     private func file(_ id: String) -> URL { folder.appending(path: id.replacingOccurrences(of: "/", with: "_")) }
 
+    private var pendingCache: [Pending]?
+
     var pending: [Pending] {
-        get { (try? JSONDecoder().decode([Pending].self, from: Data(contentsOf: queueFile))) ?? [] }
-        set { try? JSONEncoder().encode(newValue).write(to: queueFile) }
+        get {
+            if let cached = pendingCache { return cached }
+            let loaded = (try? JSONDecoder().decode([Pending].self, from: Data(contentsOf: queueFile))) ?? []
+            pendingCache = loaded
+            return loaded
+        }
+        set {
+            pendingCache = newValue
+            let url = queueFile
+            let encoded = try? JSONEncoder().encode(newValue)
+            if let encoded {
+                try? encoded.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    /// Invalidates the in-memory pending cache so the next read reloads from disk (for testing).
+    func reloadPendingFromDisk() {
+        pendingCache = nil
     }
 
     /// Deletes an account's photos and files from this device as it signs out, with any still waiting to go up.
@@ -78,7 +97,7 @@ final class Attachments {
         if let task = loading[id] { return await task.value }
         let task = Task<Data?, Never> {
             guard let data = try? await api.attachment(id) else { return nil }
-            try? data.write(to: url)
+            await Task.detached(priority: .utility) { try? data.write(to: url, options: .atomic) }.value
             return data
         }
         loading[id] = task
@@ -100,8 +119,15 @@ final class Attachments {
         }.value
     }
 
-    private let thumbs = NSCache<NSString, PlatformImage>()
+    private let thumbs: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.countLimit = 250
+        c.totalCostLimit = 80 * 1024 * 1024
+        return c
+    }()
     private var thumbGen: UInt64 = 0
+
+    var thumbnailCacheLimits: (count: Int, bytes: Int) { (thumbs.countLimit, thumbs.totalCostLimit) }
 
     /// A photo no bigger than `pixels` on its longest side, for a thumbnail: read, opened and shrunk off the main
     /// thread rather than decoded whole, and kept in memory for when it scrolls by again.
@@ -117,7 +143,8 @@ final class Attachments {
         #else
         let image = UIImage(cgImage: cg)
         #endif
-        thumbs.setObject(image, forKey: key)
+        let cost = max(1, cg.bytesPerRow * cg.height)
+        thumbs.setObject(image, forKey: key, cost: cost)
         return image
     }
 
@@ -935,7 +962,7 @@ struct LiveBadge: View {
             Text("LIVE")
         }
         .font(.caption2.weight(.semibold))
-        .foregroundStyle(.white)
+        .foregroundStyle(active ? Theme.onAccent : .white)
         .padding(.horizontal, 7).padding(.vertical, 3)
         .background(Capsule().fill(active ? Theme.accent.opacity(0.85) : Color.black.opacity(0.55)))
         .padding(6)
@@ -1267,7 +1294,7 @@ struct MediaViewer: View {
                                     Image(systemName: "livephoto").font(.system(size: 12, weight: .semibold))
                                     Text("LIVE").font(.system(size: 12, weight: .semibold))
                                 }
-                                .foregroundStyle(.white)
+                                .foregroundStyle(livePlaying ? Theme.onAccent : .white)
                                 .padding(.horizontal, 10).padding(.vertical, 7)
                                 .background(Capsule().fill(livePlaying ? Theme.accent.opacity(0.85) : Color.black.opacity(0.55)))
                             }
@@ -1335,7 +1362,7 @@ struct MediaViewer: View {
                                     .font(.caption.weight(.semibold))
                                     .padding(.horizontal, 10).padding(.vertical, 5)
                                     .background(Capsule().fill(isTop ? Theme.accent.opacity(0.85) : Color.black.opacity(0.65)))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(isTop ? Theme.onAccent : .white)
                             }
                             .buttonStyle(.plain)
                             if !otherPureIds.isEmpty {

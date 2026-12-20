@@ -740,6 +740,7 @@ struct PhotosPage: View {
                     Image(systemName: all ? "checkmark.circle.fill" : "circle").foregroundStyle(all ? Theme.accent : Theme.muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(all ? "Unpick this day" : "Pick this day")
             }
             Button { datesFrom = day.day } label: {
                 Text(DateKey.relativeDay(day.day, today: model.today)).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
@@ -789,10 +790,40 @@ struct PhotosPage: View {
 
     private func tile(_ item: Item, facts: PhotoFacts?, stackSlot: PhotoStackSlot<Item>? = nil) -> some View {
         let isFav = facts?.favorite == true
+        let isPicked = picked.contains(item.id)
+        let activateTile: () -> Void = {
+            if !picked.isEmpty {
+                toggle(item.id)
+            } else if let slot = stackSlot {
+                var entries: [String: (card: String, day: String)] = [:]
+                for it in slot.items { entries[it.id] = (it.card.id, Stream.entryDay(it.card)) }
+                window.viewer = ViewerRequest(
+                    media: slot.items.map(\.media),
+                    start: slot.top.id,
+                    vaultId: slot.top.card.vaultId,
+                    entries: entries,
+                    stackKey: slot.stackKey
+                )
+            } else {
+                viewing = item.id
+            }
+        }
+        let tileLabel: String = {
+            var parts: [String] = []
+            switch item.media {
+            case .photo: parts.append("Photo")
+            case .video: parts.append("Video")
+            }
+            if let slot = stackSlot, slot.items.count > 1 {
+                parts.append("stack of \(slot.items.count)")
+            }
+            if isFav { parts.append("favorite") }
+            return parts.joined(separator: ", ")
+        }()
         return ShapedFill(media: item.media, facts: facts, vaultId: item.card.vaultId)
             .overlay(alignment: .topLeading) {
                 if !picked.isEmpty {
-                    Image(systemName: picked.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
                         .font(.title3).foregroundStyle(.white, Theme.accent).shadow(radius: 2).padding(6)
                 } else if let slot = stackSlot {
                     HStack(spacing: 3) {
@@ -809,25 +840,13 @@ struct PhotosPage: View {
             .overlay(alignment: .bottomLeading) {
                 if isFav { FavoriteMark() }
             }
-            .overlay { if picked.contains(item.id) { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.accent, lineWidth: 3) } }
+            .overlay { if isPicked { RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.accent, lineWidth: 3) } }
             .contentShape(Rectangle())
-            .onTapGesture {
-                if !picked.isEmpty {
-                    toggle(item.id)
-                } else if let slot = stackSlot {
-                    var entries: [String: (card: String, day: String)] = [:]
-                    for it in slot.items { entries[it.id] = (it.card.id, Stream.entryDay(it.card)) }
-                    window.viewer = ViewerRequest(
-                        media: slot.items.map(\.media),
-                        start: slot.top.id,
-                        vaultId: slot.top.card.vaultId,
-                        entries: entries,
-                        stackKey: slot.stackKey
-                    )
-                } else {
-                    viewing = item.id
-                }
-            }
+            .onTapGesture(perform: activateTile)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(tileLabel)
+            .accessibilityAddTraits(isPicked ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(activateTile)
             .modifier(PickOnCommandClick { toggle(item.id) })
             .contextMenu { PhotoItemMenu(item: item) }
     }

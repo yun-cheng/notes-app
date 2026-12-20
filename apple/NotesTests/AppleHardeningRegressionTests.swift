@@ -1,7 +1,9 @@
 import CryptoKit
 import Foundation
+import Observation
 @testable import Notes
 @testable import NotesKit
+import SwiftUI
 import XCTest
 
 @MainActor
@@ -453,5 +455,65 @@ final class AppleHardeningRegressionTests: XCTestCase {
         try await NotesTestEnv.waitUntil {
             self.model.card(cardId).map { Doc.plainText($0.content) } == "Step 2 persisted"
         }
+    }
+
+    func testDynamicTypeAdjustmentPreservesAccessibilitySizes() {
+        let prefs = DisplayPrefs.shared
+        let prior = prefs.textSize
+        defer { prefs.textSize = prior }
+
+        prefs.textSize = "default"
+        XCTAssertEqual(prefs.adjustedDynamicTypeSize(from: .accessibility3), .accessibility3)
+
+        prefs.textSize = "large"
+        XCTAssertEqual(prefs.adjustedDynamicTypeSize(from: .accessibility3), .accessibility4)
+        XCTAssertEqual(prefs.adjustedDynamicTypeSize(from: .accessibility5), .accessibility5)
+
+        prefs.textSize = "small"
+        XCTAssertEqual(prefs.adjustedDynamicTypeSize(from: .accessibility3), .accessibility2)
+        XCTAssertEqual(prefs.adjustedDynamicTypeSize(from: .xSmall), .xSmall)
+    }
+
+    func testBubbleMemoAndAttachmentCachesAreBoundedAndJournalScrollStateDoesNotInvalidateObservation() {
+        XCTAssertEqual(BubbleMemo.cacheCountLimit, 4_000)
+        let limits = Attachments.shared.thumbnailCacheLimits
+        XCTAssertEqual(limits.count, 250)
+        XCTAssertEqual(limits.bytes, 80 * 1024 * 1024)
+
+        // BubbleMemo caches per (model, cardsVersion) and clears synchronously via BubbleMemo.clear().
+        let dummy = Card(
+            id: "memo-1",
+            vaultId: "v1",
+            updatedAt: 10,
+            deleted: false,
+            seq: 1,
+            payload: ["type": "note", "title": "Memo", "content": Doc.fromText("Hello"), "tags": .array([])]
+        )
+        var builds = 0
+        let first: Int = BubbleMemo.value(model, dummy, "test") { builds += 1; return 42 }
+        let second: Int = BubbleMemo.value(model, dummy, "test") { builds += 1; return 99 }
+        XCTAssertEqual(first, 42)
+        XCTAssertEqual(second, 42)
+        XCTAssertEqual(builds, 1)
+
+        BubbleMemo.clear()
+        let afterClear: Int = BubbleMemo.value(model, dummy, "test") { builds += 1; return 77 }
+        XCTAssertEqual(afterClear, 77)
+        XCTAssertEqual(builds, 2)
+
+        // JournalScrollState must be non-observable so 60–120Hz scroll frame geometry mutations never re-run body.
+        let scrollState = JournalScrollState()
+        var invalidated = false
+        withObservationTracking {
+            _ = scrollState.streamOrigin
+            _ = scrollState.viewportHeight
+            _ = scrollState.isScrolling
+        } onChange: {
+            invalidated = true
+        }
+        scrollState.streamOrigin = CGPoint(x: 0, y: -120)
+        scrollState.viewportHeight = 800
+        scrollState.isScrolling = true
+        XCTAssertFalse(invalidated)
     }
 }

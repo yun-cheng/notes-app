@@ -1973,6 +1973,9 @@ final class TelegramLiveService {
                     updatePresence(vaultId: vid, peerId: job.peerId) { $0.avatarData = data }
                 }
                 if let sid = job.senderId {
+                    if senderAvatars.count >= 200, senderAvatars[sid] == nil, let evicted = senderAvatars.keys.first {
+                        senderAvatars.removeValue(forKey: evicted)
+                    }
                     senderAvatars[sid] = data
                 }
             }

@@ -784,7 +784,7 @@ struct ScheduledBubbleItem: View {
         HStack {
             if mine { Spacer(minLength: 40) }
             VStack(alignment: .leading, spacing: 4) {
-                Text(preview).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                Text(preview).entryBodyFont().foregroundStyle(Theme.text)
                 HStack(spacing: 6) {
                     if let spaceName { Text(spaceName).font(.caption2).foregroundStyle(Theme.muted) }
                     Image(systemName: "clock").font(.system(size: 10)).foregroundStyle(Theme.accent)

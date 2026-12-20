@@ -90,6 +90,25 @@ enum Theme {
     }
 }
 
+/// Applies the entry body font while scaling with iOS Dynamic Type (`AX1–AX5`) and Settings → Appearance → Text size.
+struct EntryBodyFontModifier: ViewModifier {
+    #if !os(macOS)
+    @ScaledMetric(relativeTo: .body) private var baseSize: CGFloat = 16
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.font(Theme.bodyFont)
+        #else
+        content.font(.system(size: (baseSize * DisplayPrefs.shared.entryScale).rounded()))
+        #endif
+    }
+}
+
+extension View {
+    func entryBodyFont() -> some View { modifier(EntryBodyFontModifier()) }
+}
+
 /// Device-local display and lock preferences, matching the web app's `displayPrefs.ts`.
 @MainActor
 @Observable
@@ -227,12 +246,21 @@ final class DisplayPrefs {
         }
     }
 
-    var entryDynamicTypeSize: DynamicTypeSize {
-        switch textSize {
-        case "small": .small
-        case "large": .xLarge
-        default: .large
+    /// Shifts the user's system Dynamic Type size by -1 / 0 / +1 step for Settings → Appearance → Text size,
+    /// preserving Accessibility Larger Text (`AX1–AX5`) instead of clamping back to `.large`.
+    func adjustedDynamicTypeSize(from system: DynamicTypeSize) -> DynamicTypeSize {
+        let all = DynamicTypeSize.allCases
+        guard let idx = all.firstIndex(of: system) else { return system }
+        let delta: Int = switch textSize {
+        case "small": -1
+        case "large": 1
+        default: 0
         }
+        return all[min(all.count - 1, max(0, idx + delta))]
+    }
+
+    var entryDynamicTypeSize: DynamicTypeSize {
+        adjustedDynamicTypeSize(from: .large)
     }
 
     /// 1 = Sunday, 2 = Monday, or the device calendar's default.

@@ -544,7 +544,8 @@ private struct EntrySheetHeader: View {
                 .foregroundStyle(Theme.accent)
                 .lineLimit(1)
                 .padding(.horizontal, 6)
-                .frame(height: 28)
+                .padding(.vertical, 4)
+                .frame(minHeight: 28)
                 .contentShape(Rectangle())
                 .fixedSize()
         }
@@ -568,7 +569,8 @@ private struct EntrySheetHeader: View {
                 }
                 .foregroundStyle(Theme.muted)
                 .padding(.horizontal, 9)
-                .frame(height: 28)
+                .padding(.vertical, 4)
+                .frame(minHeight: 28)
                 .background(Capsule().fill(Theme.sunken.opacity(0.75)))
                 .overlay(Capsule().stroke(Theme.line, lineWidth: 1))
                 .contentShape(Capsule())
@@ -860,7 +862,8 @@ struct SheetBar: View {
                                         .foregroundStyle(card.isOverdue(today: model.today) ? Theme.alert : Theme.muted)
                                 }
                                 .padding(.horizontal, 6)
-                                .frame(height: 30)
+                                .padding(.vertical, 4)
+                                .frame(minHeight: 30)
                                 .contentShape(Rectangle())
                             }
                             .help("Due date, start date, time, repeat and waiting")
@@ -887,7 +890,8 @@ struct SheetBar: View {
                     .font(.footnote)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
-                    .frame(height: 30)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 30)
             }
             .help("See every version")
             if edit && isDirty {
@@ -985,6 +989,7 @@ struct StyleMenu: View {
         .menuIndicator(.hidden)
         .fixedSize()
         .help("Color and previews")
+        .accessibilityLabel("Color and previews")
     }
 
     private func setPreview(_ key: String, _ value: String) {

@@ -24,6 +24,9 @@ public struct CardSearch: Sendable {
     }
 
     private var docs: [IndexedDoc] = []
+    private var postings: [String: [Int]] = [:]
+    private var vocabulary: [String] = []
+    private var vocabByLength: [Int: [String]] = [:]
 
     /// Splits on punctuation, and treats each CJK character as its own term because those scripts have no spaces.
     public static func tokenize(_ text: String) -> [String] {
@@ -92,20 +95,45 @@ public struct CardSearch: Sendable {
                 fields: [(Self.terms(card.title), 3), (Self.terms(text), 1), (Self.terms(tags), 2)]
             )
         }
+        var lists: [String: [Int]] = [:]
+        lists.reserveCapacity(max(16, docs.count * 4))
+        for (idx, doc) in docs.enumerated() {
+            var seenInDoc = Set<String>()
+            for field in doc.fields {
+                for term in field.terms where seenInDoc.insert(term).inserted {
+                    lists[term, default: []].append(idx)
+                }
+            }
+        }
+        postings = lists
+        var sortedVocab = Array(lists.keys)
+        sortedVocab.sort()
+        vocabulary = sortedVocab
+        var byLen: [Int: [String]] = [:]
+        for term in sortedVocab {
+            byLen[term.count, default: []].append(term)
+        }
+        vocabByLength = byLen
     }
 
     static func distance(_ a: [Character], _ b: [Character], limit: Int) -> Int {
         if abs(a.count - b.count) > limit { return limit + 1 }
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
         var prev = Array(0...b.count)
-        for i in 1...max(1, a.count) where !a.isEmpty {
-            var row = [i] + Array(repeating: 0, count: b.count)
-            var best = row[0]
-            for j in stride(from: 1, through: b.count, by: 1) {
-                row[j] = min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1))
-                best = min(best, row[j])
+        var curr = Array(repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            curr[0] = i
+            var best = i
+            let ai = a[i - 1]
+            for j in 1...b.count {
+                let sub = prev[j - 1] + (ai == b[j - 1] ? 0 : 1)
+                let v = min(prev[j] + 1, curr[j - 1] + 1, sub)
+                curr[j] = v
+                if v < best { best = v }
             }
             if best > limit { return limit + 1 }
-            prev = row
+            swap(&prev, &curr)
         }
         return prev[b.count]
     }
@@ -126,29 +154,122 @@ public struct CardSearch: Sendable {
         return best
     }
 
+    private func matchingTerms(_ word: String) -> [String: Double] {
+        var scores: [String: Double] = [:]
+        if postings[word] != nil { scores[word] = 1.0 }
+        // Binary search sorted vocabulary for prefix matches.
+        var lo = 0
+        var hi = vocabulary.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if vocabulary[mid] < word { lo = mid + 1 } else { hi = mid }
+        }
+        var idx = lo
+        let wordCount = Double(word.count)
+        let wordUTF8 = word.utf8
+        while idx < vocabulary.count && vocabulary[idx].utf8.starts(with: wordUTF8) {
+            let t = vocabulary[idx]
+            if t.hasPrefix(word) {
+                let s = t == word ? 1.0 : (0.375 * wordCount / Double(t.count) + 0.25)
+                if let prev = scores[t] {
+                    if s > prev { scores[t] = s }
+                } else {
+                    scores[t] = s
+                }
+            }
+            idx += 1
+        }
+        let fuzz = Int((wordCount * 0.15).rounded())
+        if fuzz > 0 {
+            let q = Array(word)
+            let minLen = max(1, word.count - fuzz)
+            let maxLen = word.count + fuzz
+            for len in minLen...maxLen {
+                guard let bucket = vocabByLength[len] else { continue }
+                for t in bucket where scores[t] == nil {
+                    if Self.distance(q, Array(t), limit: fuzz) <= fuzz {
+                        scores[t] = 0.2
+                    }
+                }
+            }
+        }
+        return scores
+    }
+
+    private static func scoreField(_ matched: [String: Double], _ terms: Set<String>) -> Double {
+        var best = 0.0
+        if matched.count < terms.count {
+            for (t, s) in matched where s > best && terms.contains(t) {
+                best = s
+                if best >= 1.0 { return 1.0 }
+            }
+        } else {
+            for t in terms {
+                if let s = matched[t], s > best {
+                    best = s
+                    if best >= 1.0 { return 1.0 }
+                }
+            }
+        }
+        return best
+    }
+
     public func search(_ query: String) -> [Hit] {
         let words = Self.tokenize(query).map { $0.lowercased() }
-        guard !words.isEmpty else { return [] }
-        var scored: [(Hit, Double)] = []
-        for doc in docs {
+        guard !words.isEmpty, !docs.isEmpty else { return [] }
+        var candidates: Set<Int>?
+        var matchedPerWord: [[String: Double]] = []
+        matchedPerWord.reserveCapacity(words.count)
+        for word in words {
+            let matched = matchingTerms(word)
+            if matched.isEmpty { return [] }
+            matchedPerWord.append(matched)
+            if let existing = candidates {
+                var next = Set<Int>()
+                for t in matched.keys {
+                    if let list = postings[t] {
+                        for docIdx in list where existing.contains(docIdx) {
+                            next.insert(docIdx)
+                        }
+                    }
+                }
+                if next.isEmpty { return [] }
+                candidates = next
+            } else {
+                var first = Set<Int>()
+                for t in matched.keys {
+                    if let list = postings[t] {
+                        first.formUnion(list)
+                    }
+                }
+                if first.isEmpty { return [] }
+                candidates = first
+            }
+        }
+        guard let matchedDocs = candidates else { return [] }
+        var scored: [(Hit, Double, Int)] = []
+        scored.reserveCapacity(matchedDocs.count)
+        for docIdx in matchedDocs {
+            let doc = docs[docIdx]
             var score = 0.0
             var all = true
-            var found: [String] = []
-            for word in words {
-                let s = doc.fields.map { Self.match(word, in: $0.terms) * $0.boost }.reduce(0, +)
+            for matched in matchedPerWord {
+                var s = 0.0
+                for field in doc.fields {
+                    s += Self.scoreField(matched, field.terms) * field.boost
+                }
                 if s == 0 {
                     all = false
                     break
                 }
                 score += s
-                found.append(word)
             }
             if all {
-                let snippetSource = Self.snippetSource(for: doc, matched: found)
-                scored.append((Hit(card: doc.card, snippet: Self.snippet(snippetSource, found)), score))
+                let snippetSource = Self.snippetSource(for: doc, matched: words)
+                scored.append((Hit(card: doc.card, snippet: Self.snippet(snippetSource, words)), score, docIdx))
             }
         }
-        return scored.sorted { $0.1 > $1.1 }.map(\.0)
+        return scored.sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.2 < $1.2 }.map(\.0)
     }
 
     private static func snippetSource(for doc: IndexedDoc, matched terms: [String]) -> String {

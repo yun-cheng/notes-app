@@ -137,7 +137,10 @@ final class VoicePlayback {
         player?.volume = heard
     }
 
+    @ObservationIgnored private var playlistCache: (modelId: ObjectIdentifier, indexVersion: Int, items: [Item])?
+
     private func stopPlayer() {
+        playlistCache = nil
         if let id = item?.file.id, let level = activeLeveler?.level {
             levels[id] = level
         }
@@ -158,11 +161,19 @@ final class VoicePlayback {
     }
 
     /// The voice messages on show, in the journal's order (oldest first), each with its entry.
+    /// Memoized per `(model, indexVersion)` so 10Hz playback time ticks don't scan and sort all cards 20x/sec on MainActor.
     private func all() -> [Item] {
         guard let model else { return [] }
-        return model.index.live.filter { $0.type != .tag && !$0.archived }.sorted { $0.createdAt < $1.createdAt }.flatMap { card in
+        let modelId = ObjectIdentifier(model)
+        let version = model.indexVersion
+        if let cached = playlistCache, cached.modelId == modelId, cached.indexVersion == version {
+            return cached.items
+        }
+        let built = model.index.live.filter { $0.type != .tag && !$0.archived }.sorted { $0.createdAt < $1.createdAt }.flatMap { card in
             Doc.files(card.content).filter(\.isAudio).map { Item(file: $0, cardId: card.id, vaultId: card.vaultId) }
         }
+        playlistCache = (modelId, version, built)
+        return built
     }
 
     /// The previous or next voice message, if any.

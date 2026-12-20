@@ -503,6 +503,7 @@ final class AppModel {
         Attachments.shared.forget(vault: vault.id, account: accountId, model: self)
         DeviceUnlock.turnOff(accountId, vault.id)
         repo.keyring.forget(vault.id)
+        await repo.purgeDecryptedCache(for: [vault.id])
         people.forgetVault(vault.id)
         let prunedFolders = chatFolders.map { f in
             ChatFolder(id: f.id, name: f.name, vaultIds: f.vaultIds.filter { $0 != vault.id })
@@ -989,7 +990,8 @@ final class AppModel {
         calendarAutoSync.stop()
         driveAutoBackup.stop()
         if let old = live { live = nil; await old.stop() }
-        sync = nil
+        if let oldSync = sync { sync = nil; await oldSync.stop() }
+        BubbleMemo.clear()
         Drafts.shared.detach()
         presence.reset()
         calls.reset()
@@ -1024,6 +1026,7 @@ final class AppModel {
         for task in pendingWrites { await task.value }
         await oldRepo.settled()
         oldRepo.keyring.forgetAll()
+        await oldRepo.purgeDecryptedCache()
         guard gen == accountGeneration else { return }
         repo = try! Repository(path: Self.database(for: account.id))
         if let initialVaults {
@@ -1335,6 +1338,9 @@ final class AppModel {
         // Its photos and files on this device: what its cards hold, read before they go.
         let held = Set(cards.flatMap { c in ([c.content] + c.morePages).flatMap { p in Doc.photoIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) } } })
         let oldLive = live
+        let oldSync = sync
+        oldSync?.cancel()
+        BubbleMemo.clear()
         flushTelemetry()
         telemetryClient = nil
         live = nil
@@ -1386,8 +1392,10 @@ final class AppModel {
         let signOutSite = site
         enqueueAccountTransition { [weak self] in
             if let oldLive { await oldLive.stop() }
+            if let oldSync { await oldSync.stop() }
             for task in pendingWrites { await task.value }
             await old.settled()
+            await old.purgeDecryptedCache()
             var keep = false
             if keepingUnsent {
                 let unsent = (try? await old.hasUnsent()) ?? true
@@ -1670,6 +1678,7 @@ final class AppModel {
         }
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
+        BubbleMemo.clear()
         Drafts.shared.clearMemory()
         Translations.shared.forget { [index] id in
             let vid = index.byId[id]?.vaultId ?? index.lockedCards[id]
@@ -1714,6 +1723,7 @@ final class AppModel {
             for (id, version) in keyVersions {
                 repoRef.keyring.forgetIfUnchanged(id, version: version)
             }
+            await repoRef.purgeDecryptedCache(for: toLock)
             await self?.refresh()
         }
     }
@@ -1788,6 +1798,7 @@ final class AppModel {
                 for (id, version) in keyVersions {
                     repoRef.keyring.forgetIfUnchanged(id, version: version)
                 }
+                await repoRef.purgeDecryptedCache()
                 if !hadOpen.isEmpty {
                     await self?.refresh()
                 }

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
-import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { dcardLikeTone, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
 import {
   computeLabelTrends,
@@ -24,7 +24,7 @@ import {
   type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
-import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle } from '../domain/feedDisplay';
+import { effectiveFeedCommentCount, formatFeedHeader, isGenericAnonymousAuthor, parseFeedTitle } from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
@@ -982,7 +982,11 @@ export default function FeedNewsroom({
           </button>
         )}
         {dcardLikes && (
-          <span className="dcard-heat-pill" title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}>
+          <span
+            className={`bubble__feed-heat bubble__feed-heat--${dcardLikeTone(card.feed?.dcardLikeCount)}`}
+            aria-label={`Engagement ♥ ${dcardLikes}`}
+            title={`❤️ ${card.feed?.dcardLikeCount ?? 0} likes`}
+          >
             ♥ {dcardLikes}
           </span>
         )}
@@ -1001,6 +1005,7 @@ export default function FeedNewsroom({
     const { card, ai } = item;
     const excerpt = stripImageUrlsFromExcerpt(plainText(card.content), card.feed?.images).slice(0, isRelated ? 180 : 320);
     const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
+    const srcKey = card.feed ? feedSourceKey(card.feed) : '';
     const displayTitle = card.title ? parseFeedTitle(card.feed, card.title).displayTitle : '';
     const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
     const isRead = readFeedIds.has(card.id);
@@ -1018,22 +1023,36 @@ export default function FeedNewsroom({
             <div className="newsroom-card__meta">
               {header && (
                 <span className="bubble__feed-trail">
-                  <span className="bubble__feed-author" title={header.primaryTitle}>
-                    {header.primary}
-                  </span>
+                  {header.primaryIsSource && quickFilter?.onPickSource && srcKey ? (
+                    <button
+                      type="button"
+                      className={`bubble__feed-author bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
+                      title={`Filter by ${header.primary}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        quickFilter.onPickSource!(srcKey);
+                      }}
+                    >
+                      {header.primary}
+                    </button>
+                  ) : (
+                    <span className="bubble__feed-author" title={header.primaryTitle}>
+                      {header.primary}
+                    </span>
+                  )}
                   {header.destination && (
                     <>
                       <span className="bubble__feed-sep" aria-hidden="true">
                         ›
                       </span>
-                      {quickFilter?.onPickSource && card.feed && feedSourceKey(card.feed) ? (
+                      {quickFilter?.onPickSource && srcKey ? (
                         <button
                           type="button"
-                          className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, feedSourceKey(card.feed)) ? ' is-active' : ''}`}
+                          className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
                           title={`Filter by ${header.destination}`}
                           onClick={(e) => {
                             e.stopPropagation();
-                            quickFilter.onPickSource!(feedSourceKey(card.feed));
+                            quickFilter.onPickSource!(srcKey);
                           }}
                         >
                           {header.destination}
@@ -1177,7 +1196,7 @@ export default function FeedNewsroom({
                         </button>
                       </>
                     )}
-                    {author && (
+                    {author && !isGenericAnonymousAuthor(author) && (
                       <button
                         type="button"
                         className="btn btn--quiet"
@@ -1705,6 +1724,7 @@ export default function FeedNewsroom({
                   {visualItems.map((item) => {
                     const { card, ai } = item;
                     const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
+                    const srcKey = card.feed ? feedSourceKey(card.feed) : '';
                     const displayTitle = card.title ? parseFeedTitle(card.feed, card.title).displayTitle : '';
                     const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
                     const isRead = readFeedIds.has(card.id);
@@ -1728,22 +1748,36 @@ export default function FeedNewsroom({
                               <div className="newsroom-card__meta">
                                 {header && (
                                   <span className="bubble__feed-trail">
-                                    <span className="bubble__feed-author" title={header.primaryTitle}>
-                                      {header.primary}
-                                    </span>
+                                    {header.primaryIsSource && quickFilter?.onPickSource && srcKey ? (
+                                      <button
+                                        type="button"
+                                        className={`bubble__feed-author bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
+                                        title={`Filter by ${header.primary}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          quickFilter.onPickSource!(srcKey);
+                                        }}
+                                      >
+                                        {header.primary}
+                                      </button>
+                                    ) : (
+                                      <span className="bubble__feed-author" title={header.primaryTitle}>
+                                        {header.primary}
+                                      </span>
+                                    )}
                                     {header.destination && (
                                       <>
                                         <span className="bubble__feed-sep" aria-hidden="true">
                                           ›
                                         </span>
-                                        {quickFilter?.onPickSource && card.feed && feedSourceKey(card.feed) ? (
+                                        {quickFilter?.onPickSource && srcKey ? (
                                           <button
                                             type="button"
-                                            className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, feedSourceKey(card.feed)) ? ' is-active' : ''}`}
+                                            className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
                                             title={`Filter by ${header.destination}`}
                                             onClick={(e) => {
                                               e.stopPropagation();
-                                              quickFilter.onPickSource!(feedSourceKey(card.feed));
+                                              quickFilter.onPickSource!(srcKey);
                                             }}
                                           >
                                             {header.destination}

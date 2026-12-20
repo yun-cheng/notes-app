@@ -1,3 +1,5 @@
+import { isGenericAnonymousAuthor } from './feedDisplay';
+
 /** The layouts a space can open on by default (since 2026-12-06). */
 export const SPACE_LAYOUTS = ['list', 'board', 'calendar', 'timeline', 'map', 'photos', 'links', 'files'] as const;
 export type SpaceLayout = (typeof SPACE_LAYOUTS)[number];
@@ -410,8 +412,8 @@ export function feedMuteReason(
   if (!feed || !settings) return null;
   if (settings.mutedAuthors?.length) {
     const norm = (s: string) => s.trim().replace(/^@+/, '').toLowerCase();
-    const author = feed.author ? norm(feed.author) : '';
-    const authorBase = normalizeFeedAuthorMatchKey(feed.author);
+    const author = feed.author && !isGenericAnonymousAuthor(feed.author) ? norm(feed.author) : '';
+    const authorBase = author ? normalizeFeedAuthorMatchKey(feed.author) : '';
     const source = feed.source ? norm(feed.source) : '';
     for (const muted of settings.mutedAuthors) {
       const m = norm(muted);

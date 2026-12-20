@@ -779,13 +779,19 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       )
     ).json()) as { token: string };
 
-    // 0. Direct www.dcard.tw RSS feed URL is rejected with HTTP 400 (Cloudflare WAF guard).
+    // 0. Direct www.dcard.tw (including trailing-dot FQDN) RSS feed URL is rejected with HTTP 400 (Cloudflare WAF guard).
     const directReject = await call(
       `/api/vaults/${vault.id}/feeds`,
       { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://www.dcard.tw/f/tech_job' }) },
       ann.cookie,
     );
     expect(directReject.status).toBe(400);
+    const trailingDotReject = await call(
+      `/api/vaults/${vault.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://www.dcard.tw./f/tech_job' }) },
+      ann.cookie,
+    );
+    expect(trailingDotReject.status).toBe(400);
 
     // 1. Initial trending-list push with bare /p/<id> URL + short excerpt (no forum or comments yet).
     const push1 = (await (
@@ -875,10 +881,84 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(push3.imported).toBe(0);
     expect(push3.updated).toBe(1);
 
+    // 2c. Simulate user archiving a Dcard photo to Drive (prepends a `photo` block + records `archivedImages`),
+    //     then re-pushing a longer body + the same image URL -> MUST preserve the Drive photo block & NOT resurrect the archived URL!
+    const beforeArchive = await db.prepare(`SELECT payload, seq FROM cards WHERE id = ?`).bind(cardId).first<{ payload: string; seq: number }>();
+    const archivedPayload = JSON.parse(beforeArchive!.payload) as {
+      content: { type: 'doc'; content: Record<string, unknown>[] };
+      feed: Record<string, unknown>;
+    };
+    archivedPayload.content = {
+      type: 'doc',
+      content: [
+        { type: 'photo', attrs: { id: 'drive-photo-1', w: 600, h: 400 } },
+        { type: 'paragraph', content: [{ type: 'text', text: '整理最近幾家面試流程。' }] },
+      ],
+    };
+    archivedPayload.feed.archivedImages = ['https://megapx-assets.dcard.tw/images/saved-cover.jpg'];
+    archivedPayload.feed.images = [];
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = ?`)
+      .bind(JSON.stringify(archivedPayload), cardId)
+      .run();
+
+    const push4 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256789012',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              url: 'https://www.dcard.tw/f/tech_job/p/256789012',
+              text: `${fullArticleText} 附上面試準備時間軸與參考連結。`,
+              images: [
+                'https://megapx-assets.dcard.tw/images/saved-cover.jpg',
+                'https://megapx-assets.dcard.tw/images/second-slide.jpg',
+              ],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number };
+    expect(push4.imported).toBe(0);
+    expect(push4.updated).toBe(1);
+
+    // 2d. Re-pushing identical Markdown-rich body MUST be a clean no-op (`updated: 0`) without churning seq!
+    const pushNoop = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256789012',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              url: 'https://www.dcard.tw/f/tech_job/p/256789012',
+              text: `${fullArticleText} 附上面試準備時間軸與[參考連結](https://example.com/interview-guide-very-long-url-path).`,
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number };
+    expect(pushNoop.imported).toBe(0);
+    expect(pushNoop.updated).toBe(0);
+
     const stored = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(cardId).first<{ payload: string }>();
     const parsed = JSON.parse(stored!.payload) as {
-      content: unknown;
-      feed: { dcardLikeCount: number; dcardCommentCount: number; dcardComments: { floor: number }[]; dcardForumName: string; url: string };
+      content: { type: string; content: { type: string; attrs?: { id?: string } }[] };
+      feed: {
+        dcardLikeCount: number;
+        dcardCommentCount: number;
+        dcardComments: { floor: number }[];
+        dcardForumName: string;
+        url: string;
+        images?: string[];
+        archivedImages?: string[];
+      };
     };
     expect(parsed.feed.url).toBe('https://www.dcard.tw/f/tech_job/p/256789012');
     expect(parsed.feed.dcardForumName).toBe('科技業');
@@ -886,10 +966,27 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(parsed.feed.dcardCommentCount).toBe(34);
     expect(parsed.feed.dcardComments.map((c) => c.floor)).toEqual([1, 2, 3, 4]);
     expect(JSON.stringify(parsed.content)).toContain('Rate Limiter');
+    expect(parsed.content.content[0]).toMatchObject({ type: 'photo', attrs: { id: 'drive-photo-1' } });
+    expect(parsed.feed.images).toEqual(['https://megapx-assets.dcard.tw/images/second-slide.jpg']);
+    expect(parsed.feed.archivedImages).toEqual(['https://megapx-assets.dcard.tw/images/saved-cover.jpg']);
 
     // Push-bridge Dcard items must NEVER enter the global shared feed_url_embeddings table!
     const embRow = await db.prepare(`SELECT url FROM feed_url_embeddings WHERE url LIKE '%256789012%'`).first();
     expect(embRow).toBeNull();
+
+    // Scoped Dcard Space digest must NOT leak unfollowed PTT board discoveries!
+    await db
+      .prepare(
+        `INSERT OR REPLACE INTO feed_url_embeddings
+         (url_hash, platform, source_key, title, url, author, push_label, push_score, comment_count, published_at, source_hash, embedding, updated_at)
+         VALUES ('ptt-stock-1', 'ptt', 'ptt:stock', '[新聞] 台積電法說會利多', 'https://www.ptt.cc/bbs/Stock/M.1766099100.A.111.html', 'stockop', '爆', 100, 120, ?, 'h1', '', ?)`,
+      )
+      .bind(1_766_099_100_000, 1_766_099_100_000)
+      .run();
+    const dcardDigest = (await (
+      await call(`/api/feeds/digest?vaultId=${encodeURIComponent(vault.id)}`, {}, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(dcardDigest.discoveries ?? []).toEqual([]);
 
     // 3. Authz & privacy boundaries: non-member Bob gets 404; cloud_translate=0 gets 403; owner Ann summarizes via Gemma 4.
     const bobSum = await call('/api/feeds/dcard/comments/summarize', { method: 'POST', body: JSON.stringify({ cardId }) }, bob.cookie);

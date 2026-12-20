@@ -17,6 +17,7 @@ import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
+import { useFeedImageSrc } from './useFeedImageSrc';
 import { useViewOnly } from './viewOnly';
 
 export function isDcardArticleCard(card: NoteCard | TodoCard): boolean {
@@ -40,6 +41,42 @@ function formatDcardCommentTime(ts?: number): string {
   const hh = String(d.getHours()).padStart(2, '0');
   const min = String(d.getMinutes()).padStart(2, '0');
   return `${mm}/${dd} ${hh}:${min}`;
+}
+
+function DcardCommentThumb({
+  src,
+  onOpen,
+  onBroken,
+}: {
+  src: string;
+  onOpen: (src: string) => void;
+  onBroken: (src: string) => void;
+}) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  useEffect(() => {
+    if (broken) onBroken(src);
+  }, [broken, src, onBroken]);
+  if (broken || !displaySrc) return null;
+  return (
+    <button
+      type="button"
+      className="feed-comment__thumb-link feed-comment__thumb-btn"
+      aria-label="View comment photo"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(src);
+      }}
+    >
+      <img
+        src={displaySrc}
+        alt="Comment image"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="feed-comment__thumb"
+        onError={onError}
+      />
+    </button>
+  );
 }
 
 function CommentText({ text }: { text: string }) {
@@ -96,32 +133,19 @@ function CommentText({ text }: { text: string }) {
       {visibleImages.length > 0 && (
         <div className="feed-comment__media">
           {visibleImages.map((src) => (
-            <button
+            <DcardCommentThumb
               key={src}
-              type="button"
-              className="feed-comment__thumb-link feed-comment__thumb-btn"
-              aria-label="View comment photo"
-              onClick={(e) => {
-                e.stopPropagation();
-                setViewingUrl(src);
-              }}
-            >
-              <img
-                src={src}
-                alt="Comment image"
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                className="feed-comment__thumb"
-                onError={() =>
-                  setBroken((cur) => {
-                    if (cur.has(src)) return cur;
-                    const next = new Set(cur);
-                    next.add(src);
-                    return next;
-                  })
-                }
-              />
-            </button>
+              src={src}
+              onOpen={setViewingUrl}
+              onBroken={(u) =>
+                setBroken((cur) => {
+                  if (cur.has(u)) return cur;
+                  const next = new Set(cur);
+                  next.add(u);
+                  return next;
+                })
+              }
+            />
           ))}
         </div>
       )}
@@ -195,7 +219,6 @@ export function DcardComments({
   const [query, setQuery] = useState('');
   const [highlightedUser, setHighlightedUser] = useState<string | null>(null);
   const [focusUser, setFocusUser] = useState<string | null>(null);
-  const highlightJumpIdxRef = useRef(-1);
   const [showAll, setShowAll] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
@@ -218,7 +241,6 @@ export function DcardComments({
     setQuery('');
     setHighlightedUser(null);
     setFocusUser(null);
-    highlightJumpIdxRef.current = -1;
     setShowAll(false);
     setSummary(null);
     setSummaryError(null);
@@ -324,40 +346,10 @@ export function DcardComments({
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
   const highlightedLow = highlightedUser?.toLowerCase() ?? '';
-  const highlightCount = useMemo(
-    () =>
-      highlightedLow
-        ? filtered.filter(
-            (c) =>
-              !isGenericAnonymousAuthor(c.author) &&
-              !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author)) &&
-              c.author.trim().toLowerCase() === highlightedLow,
-          ).length
-        : 0,
-    [filtered, highlightedLow, mutedAuthorKeys],
-  );
   const toggleHighlightUser = (author: string) => {
     const clean = author.trim();
     if (!clean || isGenericAnonymousAuthor(clean)) return;
-    highlightJumpIdxRef.current = -1;
     setHighlightedUser((cur) => (cur?.toLowerCase() === clean.toLowerCase() ? null : clean));
-  };
-  const jumpToNextHighlighted = () => {
-    if (!highlightedLow || highlightCount === 0) return;
-    const visCount = visible.filter(
-      (c) =>
-        !isGenericAnonymousAuthor(c.author) &&
-        !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author)) &&
-        c.author.trim().toLowerCase() === highlightedLow,
-    ).length;
-    if (!showAll && visCount < highlightCount) setShowAll(true);
-    requestAnimationFrame(() => {
-      const els = [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-highlighted="true"]') ?? [])];
-      if (!els.length) return;
-      const nextIdx = (highlightJumpIdxRef.current + 1) % els.length;
-      highlightJumpIdxRef.current = nextIdx;
-      els[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
   };
 
   const canAiSummarize =
@@ -485,36 +477,11 @@ export function DcardComments({
         </div>
       </div>
 
-      {(highlightedUser || focusUser) && (
+      {focusUser && (
         <div className="feed-comments__active-filter">
-          {highlightedUser && (
-            <>
-              <button
-                type="button"
-                className="chip filter-chip is-set"
-                onClick={() => {
-                  highlightJumpIdxRef.current = -1;
-                  setHighlightedUser(null);
-                }}
-              >
-                Highlighting: {highlightedUser} ({highlightCount}) ×
-              </button>
-              {highlightCount > 1 && (
-                <button
-                  type="button"
-                  className="btn btn--quiet feed-comments__jump-hl"
-                  onClick={jumpToNextHighlighted}
-                >
-                  Next ↓
-                </button>
-              )}
-            </>
-          )}
-          {focusUser && (
-            <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
-              Author: {focusUser} ×
-            </button>
-          )}
+          <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
+            Author: {focusUser} ×
+          </button>
         </div>
       )}
 

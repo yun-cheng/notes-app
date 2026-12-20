@@ -28,6 +28,7 @@ import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { setLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
+import { useFeedImageSrc } from './useFeedImageSrc';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
@@ -56,6 +57,42 @@ export function PttPushBadge({ label, score }: { label?: string; score?: number 
     <span className={`ptt-push-badge ptt-push-badge--${tone}`} title={`Activity: ${text}`}>
       {text}
     </span>
+  );
+}
+
+function PttCommentThumb({
+  src,
+  onOpen,
+  onBroken,
+}: {
+  src: string;
+  onOpen: (src: string) => void;
+  onBroken: (src: string) => void;
+}) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  useEffect(() => {
+    if (broken) onBroken(src);
+  }, [broken, src, onBroken]);
+  if (broken || !displaySrc) return null;
+  return (
+    <button
+      type="button"
+      className="feed-comment__thumb-link feed-comment__thumb-btn"
+      aria-label="View comment photo"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(src);
+      }}
+    >
+      <img
+        src={displaySrc}
+        alt="Comment image"
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="feed-comment__thumb"
+        onError={onError}
+      />
+    </button>
   );
 }
 
@@ -102,32 +139,19 @@ function CommentBodyText({ text }: { text: string }) {
       {visibleImages.length > 0 && (
         <div className="feed-comment__media">
           {visibleImages.map((src) => (
-            <button
+            <PttCommentThumb
               key={src}
-              type="button"
-              className="feed-comment__thumb-link feed-comment__thumb-btn"
-              aria-label="View comment photo"
-              onClick={(e) => {
-                e.stopPropagation();
-                setViewingUrl(src);
-              }}
-            >
-              <img
-                src={src}
-                alt="Comment image"
-                loading="lazy"
-                referrerPolicy="no-referrer"
-                className="feed-comment__thumb"
-                onError={() =>
-                  setBroken((cur) => {
-                    if (cur.has(src)) return cur;
-                    const next = new Set(cur);
-                    next.add(src);
-                    return next;
-                  })
-                }
-              />
-            </button>
+              src={src}
+              onOpen={setViewingUrl}
+              onBroken={(u) =>
+                setBroken((cur) => {
+                  if (cur.has(u)) return cur;
+                  const next = new Set(cur);
+                  next.add(u);
+                  return next;
+                })
+              }
+            />
           ))}
         </div>
       )}
@@ -278,7 +302,6 @@ export function PttComments({
   const [searchQuery, setSearchQuery] = useState('');
   const [highlightedUser, setHighlightedUser] = useState<string | null>(null);
   const [focusUser, setFocusUser] = useState<string | null>(null);
-  const highlightJumpIdxRef = useRef(-1);
   const [showAll, setShowAll] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
   const [summarizing, setSummarizing] = useState(false);
@@ -348,7 +371,6 @@ export function PttComments({
     setSearchQuery('');
     setHighlightedUser(null);
     setFocusUser(null);
-    highlightJumpIdxRef.current = -1;
     setShowAll(false);
     setPeekedBlocked(new Set());
     setCommentMenu(null);
@@ -503,38 +525,8 @@ export function PttComments({
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
   const highlightedLow = highlightedUser?.toLowerCase() ?? '';
-  const highlightCount = useMemo(
-    () =>
-      highlightedLow
-        ? filtered.filter(
-            (c) =>
-              !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId)) &&
-              c.userId.toLowerCase() === highlightedLow,
-          ).length
-        : 0,
-    [filtered, highlightedLow, mutedAuthorKeys],
-  );
   const toggleHighlightUser = (user: string) => {
-    highlightJumpIdxRef.current = -1;
     setHighlightedUser((cur) => (cur?.toLowerCase() === user.toLowerCase() ? null : user));
-  };
-  const jumpToNextHighlighted = () => {
-    if (!highlightedLow || highlightCount === 0) return;
-    const hasMoreHidden =
-      !showAll &&
-      visible.filter(
-        (c) =>
-          !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId)) &&
-          c.userId.toLowerCase() === highlightedLow,
-      ).length < highlightCount;
-    if (hasMoreHidden) setShowAll(true);
-    requestAnimationFrame(() => {
-      const els = [...(sectionRef.current?.querySelectorAll<HTMLElement>('[data-highlighted="true"]') ?? [])];
-      if (!els.length) return;
-      const nextIdx = (highlightJumpIdxRef.current + 1) % els.length;
-      highlightJumpIdxRef.current = nextIdx;
-      els[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
   };
   const cloudAiAllowed = !viewOnly && aiAvailable && !vault?.encryption && (!vault || vaultAllowsCloudTranslate(vault));
   const canSummarize = cloudAiAllowed && !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
@@ -656,36 +648,11 @@ export function PttComments({
         </div>
       </div>
 
-      {(highlightedUser || focusUser) && (
+      {focusUser && (
         <div className="feed-comments__active-filter">
-          {highlightedUser && (
-            <>
-              <button
-                type="button"
-                className="chip filter-chip is-set"
-                onClick={() => {
-                  highlightJumpIdxRef.current = -1;
-                  setHighlightedUser(null);
-                }}
-              >
-                Highlighting: {highlightedUser} ({highlightCount}) ×
-              </button>
-              {highlightCount > 1 && (
-                <button
-                  type="button"
-                  className="btn btn--quiet feed-comments__jump-hl"
-                  onClick={jumpToNextHighlighted}
-                >
-                  Next ↓
-                </button>
-              )}
-            </>
-          )}
-          {focusUser && (
-            <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
-              Author: {focusUser} ×
-            </button>
-          )}
+          <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
+            Author: {focusUser} ×
+          </button>
         </div>
       )}
 

@@ -1,16 +1,22 @@
 import { describe, expect, it } from 'vitest';
+import { feedMuteReason } from './chatSettings';
 import {
   canonicalDcardExternalId,
   DCARD_FORUM_PRESETS,
   dcardForumDisplayName,
   dcardForumUrl,
+  dcardLikeTone,
   formatDcardLikeLabel,
+  isDirectDcardHost,
+  MAX_DCARD_COMMENTS,
   normalizeDcardForumAlias,
   parseDcardPostUrl,
+  parseDcardRssHubForum,
   sanitizeDcardComments,
 } from './dcardParser';
 import { computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel, scoreVelocityBoost } from './feedAdaptive';
-import { formatFeedHeader } from './feedDisplay';
+import { feedAuthorKey } from './feedDigest';
+import { formatFeedHeader, isGenericAnonymousAuthor, parseFeedTitle, resolveInlineImageUrl } from './feedDisplay';
 import { detectFeedPlatform, parseFeedDocument } from './feedParser';
 import { buildFeedSpacePayload, suggestFeedSpaceName } from './feedSourcesCatalog';
 import type { NoteCard } from './types';
@@ -69,12 +75,29 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       { floor: 2, author: '匿名', content: '原PO回覆補充', likeCount: 12, isHost: true },
     ]);
 
-    // Bounded raw scan & 25-comment cap
+    // Bounded raw scan & MAX_DCARD_COMMENTS (50) cap
     const huge = Array.from({ length: 300 }, (_, i) => ({ floor: i + 1, author: '匿名', content: `reply ${i + 1}` }));
-    expect(sanitizeDcardComments(huge)).toHaveLength(25);
+    expect(sanitizeDcardComments(huge)).toHaveLength(MAX_DCARD_COMMENTS);
+    expect(dcardLikeTone(0)).toBe('neutral');
+    expect(dcardLikeTone(25)).toBe('warm');
+    expect(dcardLikeTone(120)).toBe('hot');
+    expect(dcardLikeTone(600)).toBe('boom');
+    expect(parseDcardRssHubForum('https://rsshub.example/dcard/forum/tech_job/popular')).toBe('tech_job');
+    expect(parseDcardRssHubForum(null, 'Dcard 股票')).toBe('stock');
+    expect(parseDcardRssHubForum('https://rsshub.example/dcard/section/popular', 'Dcard RSSHub')).toBeNull();
+    expect(parseDcardRssHubForum('https://rsshub.example/dcard/popular', 'Dcard')).toBeNull();
+    expect(isDirectDcardHost('https://www.dcard.tw/f/tech_job')).toBe(true);
+    expect(isDirectDcardHost('https://www.dcard.tw./f/tech_job')).toBe(true);
+    expect(isDirectDcardHost('https://rsshub.example/dcard/forum/tech_job')).toBe(false);
+
+    // URL-safe truncation never slices inside a trailing URL
+    const longWithUrl = `${'a'.repeat(400)} https://megapx-assets.dcard.tw/images/very-long-cover-image.jpg`;
+    const [sanitizedLong] = sanitizeDcardComments([{ floor: 1, author: '匿名', content: longWithUrl }]);
+    expect(sanitizedLong.content).not.toContain('https://');
+    expect(sanitizedLong.content.length).toBe(400);
   });
 
-  it('formats Threads-style Dcard headers, strips browser bridge fallback, and scores adaptive velocity with board name', () => {
+  it('formats Threads-style Dcard headers, parses #category tags, guards 匿名 authors, and scores adaptive velocity', () => {
     const feed = {
       platform: 'dcard' as const,
       dcardForum: 'tech_job',
@@ -84,18 +107,42 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       dcardLikeCount: 120,
       dcardCommentCount: 40,
     };
-    expect(formatFeedHeader(feed)).toEqual({
+    expect(formatFeedHeader(feed, { title: '#請益 2026 外商面試' })).toEqual({
       primary: '國立臺灣大學',
       primaryTitle: undefined,
       destination: 'Dcard 科技業',
-      category: null,
+      category: '請益',
       sourceLabel: 'Dcard 科技業',
     });
+    expect(parseFeedTitle(feed, '#請益 2026 外商面試')).toEqual({ category: '請益', displayTitle: '2026 外商面試' });
+    expect(parseFeedTitle(feed, '＃分享 系統設計筆記')).toEqual({ category: '分享', displayTitle: '系統設計筆記' });
+    expect(parseFeedTitle(feed, '[分享]系統設計筆記')).toEqual({ category: '分享', displayTitle: '系統設計筆記' });
+    expect(parseFeedTitle(feed, '#2026 單純數字不拆')).toEqual({ category: null, displayTitle: '#2026 單純數字不拆' });
+    expect(parseFeedTitle(feed, '#1,000 買到假貨')).toEqual({ category: null, displayTitle: '#1,000 買到假貨' });
+    expect(parseFeedTitle(feed, '#??? 這是什麼')).toEqual({ category: null, displayTitle: '#??? 這是什麼' });
     expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard' }).destination).toBe('科技業');
+    expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard 低卡' }).destination).toBe('科技業');
+    expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard & PTT' }).destination).toBe('Dcard 科技業');
     expect(formatFeedHeader(feed, { currentSpaceName: 'Dcard 科技業' }).destination).toBeNull();
+    expect(
+      feedMuteReason({ author: '匿名', source: 'Dcard' }, 'hello', { enabled: true, mutedAuthors: ['匿名'] }),
+    ).toBeNull();
+    expect(
+      feedMuteReason({ author: '國立臺灣大學', source: 'Dcard' }, 'hello', { enabled: true, mutedAuthors: ['國立臺灣大學'] }),
+    ).toBe('@國立臺灣大學');
+    expect(
+      formatFeedHeader({ platform: 'dcard', dcardForum: 'stock', url: 'https://www.dcard.tw/f/stock/p/256789012' }, { currentSpaceName: 'Dcard' }),
+    ).toMatchObject({ primary: '股票', destination: null, primaryIsSource: true });
     expect(
       formatFeedHeader({ platform: 'dcard', source: 'Dcard Browser Bridge', author: '匿名' }).destination,
     ).toBe('Dcard');
+    expect(isGenericAnonymousAuthor('匿名')).toBe(true);
+    expect(isGenericAnonymousAuthor('Anonymous')).toBe(true);
+    expect(isGenericAnonymousAuthor('國立臺灣大學')).toBe(false);
+    expect(feedAuthorKey('匿名')).toBe('');
+    expect(feedAuthorKey('國立臺灣大學')).toBe('國立臺灣大學');
+    expect(resolveInlineImageUrl('https://megapx.dcard.tw/v1/images/abc123/640')).toBe('https://megapx.dcard.tw/v1/images/abc123/640');
+    expect(resolveInlineImageUrl('https://imgur.dcard.tw/xyz987.jpg')).toBe('https://imgur.dcard.tw/xyz987.jpg');
     expect(feedSourceKey(feed)).toBe('dcard:tech_job');
     expect(formatFeedSourceKeyLabel('dcard:tech_job')).toBe('Dcard 科技業');
     expect(computeRawEngagement(feed)).toBeCloseTo(120 * 0.6 + 40 * 0.9, 5);

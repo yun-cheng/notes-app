@@ -35,12 +35,23 @@ export const DCARD_FORUM_PRESETS: readonly DcardForumPreset[] = [
 const DCARD_HOSTS = new Set(['dcard.tw', 'www.dcard.tw', 'm.dcard.tw']);
 const DCARD_FORUM_RE = /^[a-z0-9_]{1,40}$/i;
 const DCARD_POST_ID_RE = /^\d{6,15}$/;
-const MAX_DCARD_COMMENTS = 25;
+export const MAX_DCARD_COMMENTS = 50;
 const MAX_COMMENT_AUTHOR_CHARS = 60;
-const MAX_COMMENT_BODY_CHARS = 240;
+const MAX_COMMENT_BODY_CHARS = 420;
 
 const PRESET_BY_ALIAS = new Map(DCARD_FORUM_PRESETS.map((p) => [p.alias.toLowerCase(), p]));
 const PRESET_BY_LABEL = new Map(DCARD_FORUM_PRESETS.map((p) => [p.label.toLowerCase(), p]));
+
+/** True when a URL targets `dcard.tw` or any `*.dcard.tw` subdomain (including trailing-dot FQDNs). */
+export function isDirectDcardHost(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const host = new URL(rawUrl.trim()).hostname.replace(/\.+$/, '').toLowerCase();
+    return host === 'dcard.tw' || host.endsWith('.dcard.tw');
+  } catch {
+    return false;
+  }
+}
 
 export interface ParsedDcardPostUrl {
   forum?: string;
@@ -147,7 +158,62 @@ export function formatDcardLikeLabel(likes: number | null | undefined): string {
   return String(n);
 }
 
-/** Validates and caps a Dcard `B1`/`B2` comments snapshot (max 25 comments × 240 chars, bounded raw scan). */
+/** Shared engagement heat tone for Dcard like counts (matches `.bubble__feed-heat--*` across stream & Newsroom). */
+export function dcardLikeTone(likes: number | null | undefined): 'boom' | 'hot' | 'warm' | 'neutral' {
+  if (typeof likes !== 'number' || !Number.isFinite(likes) || likes <= 0) return 'neutral';
+  if (likes >= 500) return 'boom';
+  if (likes >= 100) return 'hot';
+  return 'warm';
+}
+
+const NON_FORUM_RSSHUB_SEGMENTS = new Set(['section', 'topics', 'popular', 'latest', 'all', 'posts']);
+const NON_FORUM_TITLE_WORDS = new Set(['dcard', 'rsshub', 'rss', 'feed', 'bridge', 'browser', 'push', 'popular', 'latest']);
+
+/** Extracts a Dcard forum alias from an RSSHub Dcard URL (e.g. `/dcard/forum/tech_job/popular`) or feed title (`Dcard 科技業`). */
+export function parseDcardRssHubForum(url?: string | null, title?: string | null): string | null {
+  if (url) {
+    try {
+      const u = new URL(url);
+      const m = u.pathname.match(/\/dcard\/(?:forum\/)?([a-z0-9_]{1,40})(?:\/|$)/i);
+      if (m?.[1]) {
+        const candidate = m[1].toLowerCase();
+        if (!NON_FORUM_RSSHUB_SEGMENTS.has(candidate)) {
+          const norm = normalizeDcardForumAlias(candidate);
+          if (norm) return norm;
+        }
+      }
+    } catch {
+      // Fall through to title parsing.
+    }
+  }
+  if (title) {
+    const stripped = title.replace(/^dcard(?:\s+|$)/i, '').trim();
+    if (stripped) {
+      const low = stripped.toLowerCase();
+      if (PRESET_BY_LABEL.has(low)) return PRESET_BY_LABEL.get(low)!.alias;
+      if (PRESET_BY_ALIAS.has(low)) return PRESET_BY_ALIAS.get(low)!.alias;
+      if (!NON_FORUM_TITLE_WORDS.has(low)) {
+        const norm = normalizeDcardForumAlias(stripped);
+        if (norm && !NON_FORUM_TITLE_WORDS.has(norm)) return norm;
+      }
+    }
+  }
+  return null;
+}
+
+/** Truncates comment text to `maxChars` without slicing inside an embedded `https?://` URL. */
+function truncatePreservingUrls(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const sliced = text.slice(0, maxChars);
+  // If we cut inside an HTTP(S) URL at the tail, drop the partial URL token rather than corrupting it.
+  const partialUrl = sliced.match(/\s+https?:\/\/\S*$/i);
+  if (partialUrl && partialUrl.index !== undefined) {
+    return sliced.slice(0, partialUrl.index).trimEnd();
+  }
+  return sliced.trimEnd();
+}
+
+/** Validates and caps a Dcard `B1`/`B2` comments snapshot (max 50 comments × 420 chars, URL-safe truncation, bounded raw scan). */
 export function sanitizeDcardComments(raw: unknown): DcardComment[] {
   if (!Array.isArray(raw) || raw.length === 0) return [];
   const out: DcardComment[] = [];
@@ -160,7 +226,10 @@ export function sanitizeDcardComments(raw: unknown): DcardComment[] {
     const rawFloor = typeof obj.floor === 'number' && Number.isFinite(obj.floor) ? Math.floor(obj.floor) : out.length + 1;
     const floor = Math.max(1, Math.min(100_000, rawFloor));
     if (seenFloor.has(floor)) continue;
-    const content = typeof obj.content === 'string' ? obj.content.replace(/\s+/g, ' ').trim().slice(0, MAX_COMMENT_BODY_CHARS) : '';
+    const content =
+      typeof obj.content === 'string'
+        ? truncatePreservingUrls(obj.content.replace(/\s+/g, ' ').trim(), MAX_COMMENT_BODY_CHARS)
+        : '';
     if (!content) continue;
     seenFloor.add(floor);
     const author =

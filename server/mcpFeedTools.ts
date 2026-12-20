@@ -19,6 +19,7 @@ import {
   type FeedCardAi,
   type FeedTasteProfile,
 } from '../src/domain/feedDigest';
+import { isDirectDcardHost } from '../src/domain/dcardParser';
 import { detectFeedPlatform, isFeedPlatform } from '../src/domain/feedParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
 import type { Database } from './db';
@@ -388,7 +389,7 @@ export const FEED_TOOLS: Tool[] = [
         id: { type: 'string', description: 'For update / remove: feed ID from list_feeds' },
         url: { type: 'string', description: 'For add: public http:// or https:// RSS, Atom, or JSON Feed URL' },
         title: { type: 'string', maxLength: 120, description: 'Optional display title (defaults to URL hostname when adding)' },
-        platform: { type: 'string', description: 'Optional platform label (web, rss, youtube, reddit, bluesky, mastodon, x, instagram, threads, facebook)' },
+        platform: { type: 'string', description: 'Optional platform label (web, rss, ptt, dcard, youtube, reddit, bluesky, mastodon, x, instagram, threads, facebook)' },
         interval_minutes: { type: 'integer', minimum: MIN_INTERVAL_MINUTES, maximum: MAX_INTERVAL_MINUTES, description: 'Poll interval in minutes (15 to 1440, default 30)' },
         paused: { type: 'boolean', description: 'For update: pause (true) or resume (false) polling' },
       },
@@ -406,6 +407,11 @@ export const FEED_TOOLS: Tool[] = [
         if (!isVaultAdmin(vault.role)) throw new ToolError(`Only the owner or an admin of "${vault.name}" can manage feeds.`);
 
         const url = parseFeedUrl(str(args, 'url', { max: 2048 })!);
+        if (isDirectDcardHost(url)) {
+          throw new ToolError(
+            'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Create a Dcard Browser Extension Push Bridge in the app instead, or subscribe to a self-hosted RSSHub Dcard URL.',
+          );
+        }
         const rawTitle = str(args, 'title', { optional: true, max: 120 })?.trim();
         const title = rawTitle || new URL(url).hostname.replace(/^www\./, '').slice(0, 120);
         const rawPlatform = str(args, 'platform', { optional: true })?.trim().toLowerCase();

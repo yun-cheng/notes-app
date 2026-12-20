@@ -46,7 +46,12 @@ function isCardCommentablePayload(payload: string, expiresAt: number | null, cha
   return true;
 }
 
-async function isLiveCommentableCard(db: Database, cardId: string, at: number): Promise<boolean> {
+async function isLiveCommentableCard(
+  db: Database,
+  cardId: string,
+  at: number,
+  options?: { allowRecoverableTrash?: boolean },
+): Promise<boolean> {
   const row = await db
     .prepare(
       `SELECT c.deleted, c.payload, c.expires_at, v.chat_settings
@@ -56,7 +61,8 @@ async function isLiveCommentableCard(db: Database, cardId: string, at: number): 
     )
     .bind(cardId)
     .first<{ deleted: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
-  if (!row || row.deleted) return false;
+  if (!row) return false;
+  if (row.deleted && (!options?.allowRecoverableTrash || row.payload === '{}')) return false;
   return isCardCommentablePayload(row.payload, row.expires_at, row.chat_settings, at);
 }
 
@@ -160,7 +166,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     const cardId = c.req.param('id');
     const me = c.get('user').id;
     if (!(await cardAccess(c.env.DB, me, cardId))) return c.json({ error: 'Card not found' }, 404);
-    if (!(await isLiveCommentableCard(c.env.DB, cardId, now()))) return c.json({ error: 'Card not found' }, 404);
+    if (!(await isLiveCommentableCard(c.env.DB, cardId, now(), { allowRecoverableTrash: true }))) return c.json({ error: 'Card not found' }, 404);
     return c.json({ comments: await listComments(c.env.DB, cardId, me) });
   });
 

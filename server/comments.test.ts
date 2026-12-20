@@ -149,12 +149,17 @@ describe('comments', () => {
     expect(listForAnn.comments[0].author).toBe(ben.user.name);
     expect(listForAnn.comments[0].author_id).toBe(ben.user.id);
 
-    // Trashed card's comments must still be returned by GET /vaults/:id/comments and rewritable by PUT /vaults/:id/comments for E2EE toggle.
+    // Trashed card's comments remain readable on GET (for /card/:id Trash view) and in /vaults/:id/comments for E2EE toggle,
+    // while mutations (POST/PATCH/DELETE) stay rejected with 404.
     const sealSpace = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Sealable Space' }));
     await push(ann.cookie, [rec(sealSpace.id, 'tr1')]);
     const created = await json<{ comments: Comment[] }>(send(ann.cookie, 'POST', '/api/cards/tr1/comments', { body: 'Trash comment' }));
     const trashCommentId = created.comments[0].id;
     await push(ann.cookie, [rec(sealSpace.id, 'tr1', { deleted: true, updated_at: 2_000_000 })]);
+    expect((await send(ann.cookie, 'GET', '/api/cards/tr1/comments')).status).toBe(200);
+    expect((await send(ann.cookie, 'POST', '/api/cards/tr1/comments', { body: 'Blocked in trash' })).status).toBe(404);
+    expect((await send(ann.cookie, 'PATCH', `/api/cards/tr1/comments/${trashCommentId}`, { resolved: true })).status).toBe(404);
+    expect((await send(ann.cookie, 'DELETE', `/api/cards/tr1/comments/${trashCommentId}`)).status).toBe(404);
     const dump = await json<{ comments: { id: string; card_id: string }[] }>(send(ann.cookie, 'GET', `/api/vaults/${sealSpace.id}/comments`));
     expect(dump.comments.some((k) => k.id === trashCommentId && k.card_id === 'tr1')).toBe(true);
     expect((await send(ann.cookie, 'PATCH', `/api/vaults/${sealSpace.id}`, { pin, encryption })).status).toBe(200);

@@ -1,7 +1,7 @@
 import { splitLinks } from './content';
 import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
-import { extractPttAuthorId, normalizePttImageUrl } from './pttParser';
+import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl } from './pttParser';
 import type { CardFeedSource, JSONNode, NoteCard, TodoCard } from './types';
 
 /**
@@ -235,14 +235,210 @@ export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<st
   return null;
 }
 
-/** Strips raw image URLs from feed card preview excerpts so cards show clean prose above their thumbnail strip. */
+/**
+ * Strips raw image URLs from feed card preview excerpts while preserving meaningful line breaks so multi-line
+ * posts read naturally instead of collapsing into a single wall of text.
+ */
 export function stripImageUrlsFromExcerpt(text: string, feedImages?: readonly string[]): string {
   if (!text) return '';
-  const imgSet = feedImages?.length ? new Set(feedImages) : undefined;
-  return text
-    .replace(BARE_URL_RE, (match) => (resolveInlineImageUrl(match, imgSet) ? '' : match))
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  const imgSet = feedImages?.length
+    ? new Set(feedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean))
+    : undefined;
+  const cleaned = text
+    .replace(/\r\n?/g, '\n')
+    .replace(BARE_URL_RE, (match) => (resolveInlineImageUrl(match, imgSet) ? '' : match));
+  const lines = cleaned.split('\n').map((line) => line.replace(/[ \t]{2,}/g, ' ').trim());
+  const out: string[] = [];
+  let prevBlank = true;
+  for (const line of lines) {
+    if (!line) {
+      if (!prevBlank) {
+        out.push('');
+        prevBlank = true;
+      }
+      continue;
+    }
+    out.push(line);
+    prevBlank = false;
+  }
+  while (out.length && out[out.length - 1] === '') out.pop();
+  return out.join('\n');
+}
+
+const PREVIEW_LEAF_BLOCK_TYPES = new Set(['paragraph', 'heading', 'codeBlock']);
+const PREVIEW_CONTAINER_BLOCK_TYPES = new Set(['blockquote', 'listItem', 'taskItem']);
+
+/** Extracts a Unicode code-point-safe initial for feed/comment avatars (so emoji-prefixed names never split surrogate pairs). */
+export function feedAvatarInitial(name: string | undefined | null): string {
+  const cleaned = (name ?? '').replace(/^@/, '').trim();
+  const first = Array.from(cleaned)[0];
+  return first ? first.toUpperCase() : '?';
+}
+
+/**
+ * Extracts a clean multi-line preview excerpt from a feed entry's TipTap document:
+ * preserves real paragraph & `hardBreak` line breaks, strips embedded/bare image URLs, and truncates cleanly.
+ */
+export function feedPreviewExcerpt(
+  content: JSONNode | undefined | null,
+  feedImages?: readonly string[],
+  maxChars = 360,
+): string {
+  if (!content) return '';
+  const imgSet = feedImages?.length
+    ? new Set(feedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean))
+    : undefined;
+  const parts: string[] = [];
+  const walk = (node: JSONNode | undefined) => {
+    if (!node) return;
+    if (node.type === 'image' || node.type === 'photo') return;
+    if (node.type === 'file') {
+      if (typeof node.attrs?.transcript === 'string' && node.attrs.transcript.trim()) {
+        parts.push(node.attrs.transcript.trim(), '\n');
+      }
+      return;
+    }
+    if (node.type === 'hardBreak') {
+      parts.push('\n');
+      return;
+    }
+    if (node.type === 'cardLink') {
+      const label = String(node.attrs?.label ?? '');
+      if (label) parts.push(label);
+      return;
+    }
+    if (node.type === 'text' && typeof node.text === 'string') {
+      const linkMark = (node.marks ?? []).find((m) => m.type === 'link' && typeof m.attrs?.href === 'string');
+      if (linkMark) {
+        const href = String(linkMark.attrs?.href ?? '');
+        const imgSrc = resolveInlineImageUrl(href, imgSet);
+        const labelTrim = node.text.trim();
+        const labelIsRawUrl =
+          !labelTrim ||
+          labelTrim === href ||
+          labelTrim === imgSrc ||
+          resolveInlineImageUrl(labelTrim, imgSet) === imgSrc;
+        if (imgSrc && labelIsRawUrl) return;
+      }
+      parts.push(node.text);
+      return;
+    }
+    if (node.content?.length) {
+      for (const child of node.content) walk(child);
+    }
+    if (PREVIEW_LEAF_BLOCK_TYPES.has(node.type)) {
+      parts.push('\n');
+    } else if (PREVIEW_CONTAINER_BLOCK_TYPES.has(node.type) && parts[parts.length - 1] !== '\n') {
+      parts.push('\n');
+    }
+  };
+  walk(content);
+
+  const cleaned = stripImageUrlsFromExcerpt(parts.join(''), feedImages);
+  if (!cleaned || cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+const PTT_TZ_OFFSET_MS = 8 * 3_600_000;
+const PTT_TIME_RE = /^(?:(\d{4})\/)?(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+
+/** Formats an epoch timestamp into a Threads-style compact relative age (`now`, `5m`, `3h`, `2d`) when recent. */
+export function formatRelativeFeedTime(
+  epochMs: number,
+  now = Date.now(),
+  fallbackLabel?: string,
+): { label: string; full: string } {
+  if (!Number.isFinite(epochMs) || epochMs <= 0) {
+    return { label: fallbackLabel ?? '', full: fallbackLabel ?? '' };
+  }
+  const d = new Date(epochMs);
+  const full =
+    fallbackLabel ||
+    `${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  const diffMs = now - epochMs;
+  if (diffMs >= -15 * 60_000 && diffMs < 60_000) return { label: 'now', full };
+  if (diffMs >= 60_000 && diffMs < 3_600_000) return { label: `${Math.floor(diffMs / 60_000)}m`, full };
+  if (diffMs >= 3_600_000 && diffMs < 86_400_000) return { label: `${Math.floor(diffMs / 3_600_000)}h`, full };
+  if (diffMs >= 86_400_000 && diffMs < 7 * 86_400_000) return { label: `${Math.floor(diffMs / 86_400_000)}d`, full };
+  if (fallbackLabel) return { label: fallbackLabel, full };
+  const sameYear = new Date(now).getFullYear() === d.getFullYear();
+  const abs = sameYear
+    ? `${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}`
+    : `${SHORT_MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+  return { label: abs, full };
+}
+
+/** Parses a cleaned PTT comment timestamp (`MM/DD HH:MM` in Taiwan UTC+8) into an epoch ms using post/current year context. */
+export function parsePttCommentEpoch(
+  cleanedTime: string,
+  opts: { postCreatedAt?: number; now?: number } = {},
+): number | null {
+  const m = cleanedTime.trim().match(PTT_TIME_RE);
+  if (!m) return null;
+  const explicitYear = m[1] ? Number(m[1]) : null;
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = m[6] ? Number(m[6]) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+
+  const now = opts.now ?? Date.now();
+  const toEpoch = (year: number): number | null => {
+    const utc = Date.UTC(year, month - 1, day, hour, minute, second) - PTT_TZ_OFFSET_MS;
+    const check = new Date(utc + PTT_TZ_OFFSET_MS);
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+      return null;
+    }
+    return utc;
+  };
+
+  if (explicitYear !== null) return toEpoch(explicitYear);
+
+  const nowTaipeiYear = new Date(now + PTT_TZ_OFFSET_MS).getUTCFullYear();
+  const yearSet = new Set<number>([nowTaipeiYear, nowTaipeiYear - 1]);
+  if (typeof opts.postCreatedAt === 'number' && Number.isFinite(opts.postCreatedAt) && opts.postCreatedAt > 0) {
+    const postTaipeiYear = new Date(opts.postCreatedAt + PTT_TZ_OFFSET_MS).getUTCFullYear();
+    yearSet.add(postTaipeiYear);
+    yearSet.add(postTaipeiYear + 1);
+  }
+
+  const candidates: number[] = [];
+  for (const y of yearSet) {
+    const ep = toEpoch(y);
+    if (ep !== null) candidates.push(ep);
+  }
+  if (!candidates.length) return null;
+
+  // Prefer timestamps not far in the future and at/after the post creation time (with a small grace window for clock drift).
+  const notFuture = candidates.filter((ep) => ep <= now + 15 * 60_000);
+  const pool = notFuture.length ? notFuture : candidates;
+  const postAt =
+    typeof opts.postCreatedAt === 'number' && Number.isFinite(opts.postCreatedAt) && opts.postCreatedAt > 0
+      ? opts.postCreatedAt
+      : null;
+  if (postAt !== null) {
+    const afterPost = pool.filter((ep) => ep >= postAt - 36 * 3_600_000);
+    if (afterPost.length) {
+      afterPost.sort((a, b) => Math.abs(a - postAt) - Math.abs(b - postAt));
+      return afterPost[0];
+    }
+  }
+  pool.sort((a, b) => Math.abs(now - a) - Math.abs(now - b));
+  return pool[0];
+}
+
+/** Formats a raw PTT comment timestamp (`IP MM/DD HH:MM`) as a compact relative time when recent, with exact time in `full`. */
+export function formatPttCommentTime(
+  raw: string | undefined | null,
+  opts: { postCreatedAt?: number; now?: number } = {},
+): { label: string; full: string } {
+  const cleaned = cleanPttCommentTime(raw);
+  if (!cleaned) return { label: '', full: '' };
+  const epoch = parsePttCommentEpoch(cleaned, opts);
+  if (epoch === null) return { label: cleaned, full: cleaned };
+  return formatRelativeFeedTime(epoch, opts.now ?? Date.now(), cleaned);
 }
 
 /** Normalizes any feed image or inline URL to its canonical safe HTTPS image URL (or null if unsafe/not an image). */

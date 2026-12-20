@@ -846,7 +846,7 @@ struct PhotosPage: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(tileLabel)
             .accessibilityAddTraits(isPicked ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction(activateTile)
+            .accessibilityAction { activateTile() }
             .modifier(PickOnCommandClick { toggle(item.id) })
             .contextMenu { PhotoItemMenu(item: item) }
     }

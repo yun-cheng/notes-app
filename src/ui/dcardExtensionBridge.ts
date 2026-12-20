@@ -12,7 +12,6 @@ import { parseDcardPostUrl } from '../domain/dcardParser';
 const CHANNEL = 'notes-feed-bridge';
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 200;
-export const DCARD_PARSER_VERSION = 5;
 
 export interface DcardExtensionStatus {
   installed: true;
@@ -381,14 +380,16 @@ export async function syncDcardBoardsViaExtension(opts?: {
       ...(typeof opts?.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
       ...(opts?.sort ? { sort: opts.sort } : {}),
     },
-    75_000,
+    105_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing Dcard boards.' };
-  if (res.ok) clearDcardVerificationNeeded(opts?.vaultId);
-  else if (res.needsVerification) {
+  // Check `needsVerification` BEFORE `ok` so partial success (board synced, hot-post prefetch asked to verify) preserves the verification banner.
+  if (res.needsVerification) {
     reportDcardVerificationNeeded(opts?.vaultId, {
       message: 'Dcard needs browser verification to fetch posts and comments in this Space.',
     });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts?.vaultId);
   }
   return res;
 }
@@ -459,7 +460,7 @@ export async function syncDcardPostsBatchViaExtension(
       posts: posts.slice(0, 15),
       ...(opts?.vaultId ? { vaultId: opts.vaultId } : {}),
     },
-    90_000,
+    150_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while refreshing existing Dcard posts.' };
   if (res.ok) clearDcardVerificationNeeded(opts?.vaultId);
@@ -487,25 +488,4 @@ export function markDcardPostAutoSynced(key: string, now = Date.now()): void {
 
 export function clearDcardPostAutoSynced(key: string): void {
   postAutoSyncTimestamps.delete(key);
-}
-
-const upgradeKey = (vaultId: string) => `notes:dcard-parser-v${DCARD_PARSER_VERSION}:${vaultId}`;
-
-/** True when this vault has not yet run an automatic background upgrade pass for `DCARD_PARSER_VERSION`. */
-export function needsDcardParserAutoUpgrade(vaultId: string): boolean {
-  if (typeof localStorage === 'undefined' || !vaultId) return false;
-  try {
-    return localStorage.getItem(upgradeKey(vaultId)) !== '1';
-  } catch {
-    return false;
-  }
-}
-
-export function markDcardParserAutoUpgraded(vaultId: string): void {
-  if (typeof localStorage === 'undefined' || !vaultId) return;
-  try {
-    localStorage.setItem(upgradeKey(vaultId), '1');
-  } catch {
-    // Ignore storage quota / private mode failures.
-  }
 }

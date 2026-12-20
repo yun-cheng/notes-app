@@ -152,18 +152,14 @@ import { getVaultSeen, isVaultManuallyUnread, markVaultSeen } from '../vaultSeen
 import { isOwnAuthor, SpaceMembersProvider, useSpaceMembers } from '../spaceMembers';
 import { resolveSpaceAvatar, SpaceAvatar } from '../Avatar';
 import { SpaceTranslateBar, SpaceTranslateProvider } from '../spaceTranslate';
-import { isGenericAnonymousAuthor } from '../../domain/feedDisplay';
 import { listSpaceFeeds, reportVaultRead, syncSpaceFeedNow } from '../../sync/http';
 import {
   dismissDcardVerificationAlert,
   isDcardExtensionLinkedToVault,
-  markDcardParserAutoUpgraded,
-  needsDcardParserAutoUpgrade,
   pingDcardExtension,
   recheckDcardVerificationOnFocus,
   syncDcardBoardsViaExtension,
   syncDcardConfigToExtension,
-  syncDcardPostsBatchViaExtension,
   useDcardVerification,
 } from '../dcardExtensionBridge';
 import { useToast } from '../Toast';
@@ -967,32 +963,9 @@ function JournalStream() {
     const rect = titleRef.current?.getBoundingClientRect();
     if (rect) setRoomInfoAnchor(rect);
   };
-  // Automatically keep the paired Chrome extension in sync with this Dcard Space's app-managed boards/schedule,
-  // and run a single silent background upgrade pass per parser version when older `匿名` / no-saved-count cards exist.
+  // Keep the paired Chrome extension in sync with this Dcard Space's app-managed boards/schedule
+  // (purely local extension config sync — zero network calls to Dcard on Space open).
   const dcardAutoConfigKeyRef = useRef<string>('');
-  const attemptedDcardUpgradeRef = useRef<Set<string>>(new Set());
-  const staleDcardTargetsRef = useRef<{ url?: string; forum?: string }[]>([]);
-  const staleDcardTargets = useMemo(() => {
-    if (!openReadableVaultId || !inFeedSpace) return [];
-    return [...index.byId.values()]
-      .filter(
-        (c) =>
-          c.type !== 'tag' &&
-          c.vaultId === openReadableVaultId &&
-          !c.deleted &&
-          c.feed?.platform === 'dcard' &&
-          !!c.feed.url &&
-          (isGenericAnonymousAuthor(c.feed.author) || c.feed.dcardCollectionCount === undefined),
-      )
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, 10)
-      .map((c) => ({
-        url: c.type !== 'tag' ? c.feed?.url : undefined,
-        forum: c.type !== 'tag' ? c.feed?.dcardForum : undefined,
-      }));
-  }, [index, openReadableVaultId, inFeedSpace]);
-  staleDcardTargetsRef.current = staleDcardTargets;
-  const hasStaleDcard = staleDcardTargets.length > 0;
   const dcardBoardsKey = (vault?.chat?.feed?.dcardBoards ?? []).join(',');
   const dcardPostsPerBoardCfg = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
   const dcardAutoSyncCfg = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
@@ -1019,7 +992,7 @@ function JournalStream() {
   useEffect(() => {
     if (!isDcardManagedSpace || !openReadableVaultId || !vault) return;
     const boards = dcardBoardsKey ? dcardBoardsKey.split(',') : [];
-    const configKey = `${openReadableVaultId}|${vault.name}|${dcardBoardsKey}|${dcardPostsPerBoardCfg}|${dcardAutoSyncCfg}|${hasStaleDcard ? 'stale' : 'ok'}`;
+    const configKey = `${openReadableVaultId}|${vault.name}|${dcardBoardsKey}|${dcardPostsPerBoardCfg}|${dcardAutoSyncCfg}`;
     if (dcardAutoConfigKeyRef.current === configKey) return;
     let cancelled = false;
     const targetVaultId = openReadableVaultId;
@@ -1038,26 +1011,6 @@ function JournalStream() {
           autoSyncMinutes: dcardAutoSyncCfg,
         });
       }
-      if (ext?.needsVerification) return;
-      const targets = staleDcardTargetsRef.current;
-      if (
-        cancelled ||
-        !targets.length ||
-        attemptedDcardUpgradeRef.current.has(targetVaultId) ||
-        !needsDcardParserAutoUpgrade(targetVaultId)
-      ) {
-        return;
-      }
-      attemptedDcardUpgradeRef.current.add(targetVaultId);
-      const batchRes = await syncDcardPostsBatchViaExtension(targets, { vaultId: targetVaultId });
-      if (cancelled) return;
-      // Persist parser upgrade completion only once the batch actually succeeded (so Cloudflare/network failures retry next session).
-      if (batchRes.ok) {
-        markDcardParserAutoUpgraded(targetVaultId);
-        if (batchRes.updated || batchRes.imported) {
-          await engine.sync().catch(() => undefined);
-        }
-      }
     });
     return () => {
       cancelled = true;
@@ -1070,8 +1023,6 @@ function JournalStream() {
     dcardBoardsKey,
     dcardPostsPerBoardCfg,
     dcardAutoSyncCfg,
-    hasStaleDcard,
-    engine,
   ]);
 
   // Re-check extension verification state when returning from the Dcard tab so the Space banner clears automatically.

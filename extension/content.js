@@ -28,20 +28,49 @@
     sentIds.add(id);
   }
 
-  function dcardMetaSignature(it) {
-    const floors = Array.isArray(it.dcardComments) ? it.dcardComments.map((c) => c.floor).join(',') : '';
+  function recordDcardMeta(it) {
+    const prev = sentDcardMeta.get(it.externalId) || {
+      maxTextLen: 0,
+      maxImgLen: 0,
+      maxLikes: 0,
+      maxCommCount: 0,
+      seenFloors: new Set(),
+    };
     const textLen = typeof it.text === 'string' ? it.text.length : 0;
-    return `${textLen}:${floors}`;
+    const imgLen = Array.isArray(it.images) ? it.images.length : 0;
+    const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
+    const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
+    prev.maxTextLen = Math.max(prev.maxTextLen, textLen);
+    prev.maxImgLen = Math.max(prev.maxImgLen, imgLen);
+    prev.maxLikes = Math.max(prev.maxLikes, likes);
+    prev.maxCommCount = Math.max(prev.maxCommCount, commCount);
+    if (Array.isArray(it.dcardComments)) {
+      for (const c of it.dcardComments) {
+        if (typeof c?.floor === 'number') prev.seenFloors.add(c.floor);
+      }
+    }
+    sentDcardMeta.set(it.externalId, prev);
   }
 
   function shouldSendItem(it) {
     if (!sentIds.has(it.externalId)) return true;
     if (it.platform !== 'dcard') return false;
-    const hasComments = Array.isArray(it.dcardComments) && it.dcardComments.length > 0;
     const prev = sentDcardMeta.get(it.externalId);
-    const nextSig = dcardMetaSignature(it);
-    if (!hasComments && prev) return false;
-    return nextSig !== prev;
+    if (!prev) return true;
+    const textLen = typeof it.text === 'string' ? it.text.length : 0;
+    const imgLen = Array.isArray(it.images) ? it.images.length : 0;
+    const likes = typeof it.dcardLikeCount === 'number' ? it.dcardLikeCount : 0;
+    const commCount = typeof it.dcardCommentCount === 'number' ? it.dcardCommentCount : 0;
+    if (textLen > prev.maxTextLen + 20) return true;
+    if (imgLen > prev.maxImgLen) return true;
+    if (likes > prev.maxLikes) return true;
+    if (commCount > prev.maxCommCount) return true;
+    if (Array.isArray(it.dcardComments)) {
+      for (const c of it.dcardComments) {
+        if (typeof c?.floor === 'number' && !prev.seenFloors.has(c.floor)) return true;
+      }
+    }
+    return false;
   }
 
   function scanAndSend(forceAll) {
@@ -72,7 +101,7 @@
             if (!rejected.has(it.externalId)) {
               remember(it.externalId);
               if (it.platform === 'dcard') {
-                sentDcardMeta.set(it.externalId, dcardMetaSignature(it));
+                recordDcardMeta(it);
               }
             }
           }

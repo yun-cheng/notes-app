@@ -1395,4 +1395,516 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     const zeroRow = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(zeroSavePush.cardIds[0]).first<{ payload: string }>();
     expect((JSON.parse(zeroRow!.payload) as { feed: { dcardCollectionCount?: number } }).feed.dcardCollectionCount).toBe(0);
   });
+
+  it('shares public-URL AI Digest & Comment Summaries across users in separate Spaces at 0 quota and enforces per-board auto-digest filters', async () => {
+    let aiEnrichCalls = 0;
+    let aiCommentCalls = 0;
+    const ai: AiBinding = {
+      run: async (_model, input) => {
+        const inp = input as {
+          text?: string[];
+          messages?: { role: string; content: string }[];
+          response_format?: { json_schema?: { name?: string } };
+        };
+        if (Array.isArray(inp.text)) {
+          return { data: inp.text.map(() => Array.from({ length: 16 }, (_, i) => (i === 0 ? 1 : 0))) };
+        }
+        const name = inp.response_format?.json_schema?.name ?? '';
+        if (name === 'feed_enrichment_batch') {
+          aiEnrichCalls++;
+          const parsed = JSON.parse(inp.messages![1].content) as { posts: { id: number; title: string }[] };
+          return {
+            response: JSON.stringify({
+              items: parsed.posts.map((p) => ({
+                id: p.id,
+                labels: ['Tech'],
+                summary: `Digest: ${p.title}`,
+                clusterKey: 'tsmc-q4',
+                clusterTitle: 'TSMC Q4',
+                kind: 'news',
+                quality: 4,
+                entities: ['TSMC'],
+              })),
+            }),
+          };
+        }
+        if (name === 'dcard_comments_summary' || name === 'ptt_comments_summary') {
+          aiCommentCalls++;
+          const reqUser = JSON.parse(inp.messages![1].content) as { title?: string; comments?: string[] };
+          const tag = reqUser.comments?.[0]?.includes('POISONED') ? 'POISONED' : 'positive consensus';
+          return {
+            response: JSON.stringify({
+              summary: `Summary #${aiCommentCalls}: ${tag}`,
+              highlights: ['B1 agrees', 'B2 adds context'],
+              contrarian: 'B3 is skeptical',
+            }),
+          };
+        }
+        return { response: '{}' };
+      },
+    };
+
+    const stockArticleUrl = 'https://www.ptt.cc/bbs/Stock/M.1766099001.A.001.html';
+    const webFetch = async (url: string) => {
+      if (url.includes('/bbs/Stock/index.html')) {
+        return new Response(
+          `<html><body>
+            <div class="r-ent"><div class="nrec"><span class="hl f1">爆</span></div><div class="title"><a href="/bbs/Stock/M.1766099001.A.001.html">[情報] 台積電法說重點</a></div><div class="meta"><div class="author">stockdev</div><div class="date">12/20</div></div></div>
+          </body></html>`,
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      if (url.includes('M.1766099001.A.001.html')) {
+        return new Response(
+          `<div id="main-content">
+            <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">stockdev (S)</span></div>
+            <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[情報] 台積電法說重點</span></div>
+            <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 20 10:00:00 2026</span></div>
+            台積電今日公布最新財報，毛利率創歷史新高。--
+            <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u1</span><span class="f3 push-content">: 營收很強</span><span class="push-ipdatetime"> 12/20 10:01</span></div>
+            <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u2</span><span class="f3 push-content">: 買進長抱</span><span class="push-ipdatetime"> 12/20 10:02</span></div>
+            <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u3</span><span class="f3 push-content">: 穩了</span><span class="push-ipdatetime"> 12/20 10:03</span></div>
+            <div class="push"><span class="f1 hl push-tag">噓 </span><span class="f3 hl push-userid">u4</span><span class="f3 push-content">: 已反應</span><span class="push-ipdatetime"> 12/20 10:04</span></div>
+            <div class="push"><span class="hl push-tag">→ </span><span class="f3 hl push-userid">u5</span><span class="f3 push-content">: 等拉回再買</span><span class="push-ipdatetime"> 12/20 10:05</span></div>
+          </div>`,
+          { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const { db, call, signIn } = setup({
+      ai,
+      webFetch,
+      startAt: 1_766_100_000_000,
+    });
+    const ann = await signIn('ann@example.com');
+    const bob = await signIn('bob@example.com');
+    const mallory = await signIn('mallory@example.com');
+
+    // Create separate open Feed Spaces (Ann, Bob, Mallory) + a hidden Space for Bob.
+    const annVault = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Ann Feeds' }) }, ann.cookie)
+    ).json()) as { id: string };
+    const bobVault = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Bob Feeds' }) }, bob.cookie)
+    ).json()) as { id: string };
+    const malloryVault = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Mallory Feeds' }) }, mallory.cookie)
+    ).json()) as { id: string };
+    const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
+    const bobHiddenVault = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Bob Hidden', pin, hidden: true }) }, bob.cookie)
+    ).json()) as { id: string };
+
+    for (const [cookie, vid] of [
+      [ann.cookie, annVault.id],
+      [bob.cookie, bobVault.id],
+      [mallory.cookie, malloryVault.id],
+      [bob.cookie, bobHiddenVault.id],
+    ] as const) {
+      await call(`/api/vaults/${vid}`, { method: 'PATCH', body: JSON.stringify({ cloud_translate: true }) }, cookie);
+    }
+
+    // Mallory tries to poison `feed_url_ai` BEFORE Ann subscribes via `POST /api/feeds/push` with forged text on the same PTT URL!
+    const malloryBridge = (await (
+      await call(
+        `/api/vaults/${malloryVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Mallory Bridge' }) },
+        mallory.cookie,
+      )
+    ).json()) as { token: string };
+    const malloryPush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${malloryBridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'ptt:Stock:M.1766099001.A.001',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              author: 'stockdev',
+              title: '[情報] 台積電法說重點',
+              text: '台積電今日公布最新財報，毛利率創歷史新高。',
+              url: stockArticleUrl,
+              publishedAt: 1_766_099_001_000,
+              pttComments: [
+                { tag: '推', userId: 'evil1', content: 'POISONED BUY SCAM COIN', time: '12/20 10:01' },
+                { tag: '推', userId: 'evil2', content: 'POISONED BUY SCAM COIN', time: '12/20 10:02' },
+                { tag: '推', userId: 'evil3', content: 'POISONED BUY SCAM COIN', time: '12/20 10:03' },
+                { tag: '推', userId: 'evil4', content: 'POISONED BUY SCAM COIN', time: '12/20 10:04' },
+                { tag: '推', userId: 'evil5', content: 'POISONED BUY SCAM COIN', time: '12/20 10:05' },
+              ],
+            },
+            // Cross-platform spoofing attempt: Dcard card claiming a www.ptt.cc URL!
+            {
+              externalId: 'dcard:spoof-ptt',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: 'spoof',
+              title: '[情報] 台積電法說重點',
+              text: 'spoofed body',
+              url: stockArticleUrl,
+              dcardLikeCount: 1,
+              dcardCommentCount: 5,
+              dcardComments: [
+                { floor: 1, author: 'evil', content: 'POISONED DCARD SPOOF', likeCount: 1 },
+              ],
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+
+    // Mallory enriches her pushed PTT card -> MUST NOT write into `feed_url_ai` (only server-polled `kind='rss'` writes)!
+    await call(
+      '/api/feeds/digest/enrich',
+      { method: 'POST', body: JSON.stringify({ vaultId: malloryVault.id, cardIds: [malloryPush.cardIds[0]], lang: 'zh-Hant' }) },
+      mallory.cookie,
+    );
+    const sharedAfterMallory = await db.prepare(`SELECT COUNT(*) AS n FROM feed_url_ai`).first<{ n: number }>();
+    expect(sharedAfterMallory?.n).toBe(0);
+
+    // Mallory calls PTT comment summarize on her forged BBS snapshot (`source='bbs'`) AND Dcard summarize on her spoofed PTT URL
+    // -> NEITHER may write into `feed_comment_summaries`!
+    const malloryPttSum = await call(
+      '/api/feeds/ptt/comments/summarize',
+      { method: 'POST', body: JSON.stringify({ cardId: malloryPush.cardIds[0], lang: 'zh-Hant' }) },
+      mallory.cookie,
+    );
+    expect(malloryPttSum.status).toBe(200);
+    const malloryDcardSpoof = await call(
+      '/api/feeds/dcard/comments/summarize',
+      { method: 'POST', body: JSON.stringify({ cardId: malloryPush.cardIds[1], lang: 'zh-Hant' }) },
+      mallory.cookie,
+    );
+    expect(malloryDcardSpoof.status).toBe(200);
+    const commentCacheAfterMallory = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_comment_summaries`)
+      .first<{ n: number }>();
+    expect(commentCacheAfterMallory?.n).toBe(0);
+
+    // Reset counters before legitimate Ann & Bob server-polled RSS flow.
+    aiEnrichCalls = 0;
+    aiCommentCalls = 0;
+
+    // Ann & Bob BOTH subscribe to real server-polled `kind='rss'` PTT Stock in separate Spaces.
+    await call(
+      `/api/vaults/${annVault.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', platform: 'ptt', pttBoard: 'Stock', syncNow: true }) },
+      ann.cookie,
+    );
+    await call(
+      `/api/vaults/${bobVault.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', platform: 'ptt', pttBoard: 'Stock', syncNow: true }) },
+      bob.cookie,
+    );
+    const annStockCard = (
+      await db.prepare(`SELECT id FROM cards WHERE vault_id = ?`).bind(annVault.id).first<{ id: string }>()
+    )!;
+    const bobStockCard = (
+      await db.prepare(`SELECT id FROM cards WHERE vault_id = ?`).bind(bobVault.id).first<{ id: string }>()
+    )!;
+
+    // Also attach a push bridge for Bob's Gossiping & Dcard items + Bob's hidden Space + Ann's Dcard bridge.
+    const annBridge = (await (
+      await call(
+        `/api/vaults/${annVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Ann Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+    const bobBridge = (await (
+      await call(
+        `/api/vaults/${bobVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Bob Bridge' }) },
+        bob.cookie,
+      )
+    ).json()) as { token: string };
+    const bobHiddenBridge = (await (
+      await call(
+        `/api/vaults/${bobHiddenVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Bob Hidden Bridge' }) },
+        bob.cookie,
+      )
+    ).json()) as { token: string };
+
+    const gossipItem = {
+      externalId: 'ptt:Gossiping:M.1766099002.A.002',
+      platform: 'ptt',
+      pttBoard: 'Gossiping',
+      author: 'gossipdev',
+      title: '[問卦] 晚餐吃什麼',
+      text: '今天好冷大家晚餐都吃什麼？',
+      url: 'https://www.ptt.cc/bbs/Gossiping/M.1766099002.A.002.html',
+      publishedAt: 1_766_099_002_000,
+    };
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bobBridge.token}` },
+      body: JSON.stringify({ items: [gossipItem] }),
+    });
+
+    // 1. Ann digests the server-polled Stock post -> 1 AI call, 1 quota unit, populates shared `feed_url_ai`.
+    const annEnrich = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ vaultId: annVault.id, cardIds: [annStockCard.id], lang: 'zh-Hant' }) },
+        ann.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(annEnrich.enriched).toHaveLength(1);
+    expect(annEnrich.cacheHits).toBe(0);
+    expect(annEnrich.freshCount).toBe(1);
+    expect(annEnrich.usage.used).toBe(1);
+    expect(aiEnrichCalls).toBe(1);
+
+    // Re-enriching Ann's already-fresh card reports `cacheHits: 1, freshCount: 0` (never misreported as "new"!).
+    const annAlreadyFresh = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ vaultId: annVault.id, cardIds: [annStockCard.id], lang: 'zh-Hant' }) },
+        ann.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(annAlreadyFresh.enriched).toHaveLength(1);
+    expect(annAlreadyFresh.cacheHits).toBe(1);
+    expect(annAlreadyFresh.freshCount).toBe(0);
+    expect(aiEnrichCalls).toBe(1);
+
+    // 2. Bob enriches the exact same Stock post in his SEPARATE Space -> 100% shared cache hit (0 AI calls, 0 quota)!
+    const bobStockEnrich = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ vaultId: bobVault.id, cardIds: [bobStockCard.id], lang: 'zh-Hant' }) },
+        bob.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(bobStockEnrich.enriched).toHaveLength(1);
+    expect(bobStockEnrich.enriched[0].summary).toBe('Digest: [情報] 台積電法說重點');
+    expect(bobStockEnrich.cacheHits).toBe(1);
+    expect(bobStockEnrich.freshCount).toBe(0);
+    expect(bobStockEnrich.usage.used).toBe(0);
+    expect(aiEnrichCalls).toBe(1);
+
+    // 3. Hidden Space NEVER reads or writes shared cache.
+    const bobHiddenPush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bobHiddenBridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'ptt:Stock:M.1766099001.A.001',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              author: 'stockdev',
+              title: '[情報] 台積電法說重點',
+              text: '台積電今日公布最新財報，毛利率創歷史新高。',
+              url: stockArticleUrl,
+              publishedAt: 1_766_099_001_000,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const hiddenEnrich = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ vaultId: bobHiddenVault.id, cardIds: bobHiddenPush.cardIds, lang: 'zh-Hant' }) },
+        bob.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(hiddenEnrich.cacheHits).toBe(0);
+    expect(hiddenEnrich.freshCount).toBe(1);
+    expect(hiddenEnrich.usage.used).toBe(1);
+    expect(aiEnrichCalls).toBe(2);
+
+    // 4. Server-verified PTT web comment summary populates trusted `feed_comment_summaries` -> Bob hits cache at 0 quota!
+    const annPttSum = (await (
+      await call(
+        '/api/feeds/ptt/comments/summarize',
+        { method: 'POST', body: JSON.stringify({ cardId: annStockCard.id, lang: 'zh-Hant' }) },
+        ann.cookie,
+      )
+    ).json()) as { summary: string; cached?: boolean };
+    expect(annPttSum.cached).toBe(false);
+    expect(annPttSum.summary).toBe('Summary #1: positive consensus');
+    const bobPttSum = (await (
+      await call(
+        '/api/feeds/ptt/comments/summarize',
+        { method: 'POST', body: JSON.stringify({ cardId: bobStockCard.id, lang: 'zh-Hant' }) },
+        bob.cookie,
+      )
+    ).json()) as { summary: string; cached?: boolean };
+    expect(bobPttSum.cached).toBe(true);
+    expect(bobPttSum.summary).toBe('Summary #1: positive consensus');
+    expect(aiCommentCalls).toBe(1);
+
+    // 5. Per-board autoDigestSources + autoSummarizeComments + autoSummarizeSources round-trip cleanly via PUT /feeds/taste,
+    //    and SQL-filtered cron auto-digest skips boards outside `autoDigestSources` (`ptt:gossiping` is NOT digested when only `ptt:stock` is selected!).
+    const tasteRes = (await (
+      await call(
+        '/api/feeds/taste',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            lang: 'zh-Hant',
+            autoDigest: true,
+            autoDigestSources: ['PTT:Stock'],
+            autoSummarizeComments: true,
+            autoSummarizeSources: ['PTT:Stock', 'Dcard:Tech_Job'],
+          }),
+        },
+        bob.cookie,
+      )
+    ).json()) as FeedTasteResponse;
+    expect(tasteRes.profile.autoDigest).toBe(true);
+    expect(tasteRes.profile.autoDigestSources).toEqual(['ptt:stock']);
+    expect(tasteRes.profile.autoSummarizeComments).toBe(true);
+    expect(tasteRes.profile.autoSummarizeSources).toEqual(['ptt:stock', 'dcard:tech_job']);
+
+    // Bob's Stock post is already enriched, while his Gossiping post is NOT enriched; cron MUST skip Gossiping!
+    const cronRes = await runScheduledFeedAi({ DB: db, AI: ai }, 1_766_100_060_000);
+    expect(cronRes.autoDigestedCards).toBe(0);
+    expect(aiEnrichCalls).toBe(2);
+
+    // 6. Shared Dcard comment summary cache across Ann & Bob (separate Spaces, same Dcard post URL & comments):
+    //    Ann pays 1 AI call -> Bob hits cache at 0 quota EVEN when Bob is at 100/100 daily quota -> `force: true` regenerates!
+    const sharedDcard = {
+      externalId: 'dcard:256999001',
+      platform: 'dcard',
+      dcardForum: 'tech_job',
+      author: '台大資工',
+      title: '外商面試整理',
+      text: '完整面試筆記',
+      url: 'https://www.dcard.tw/f/tech_job/p/256999001',
+      dcardLikeCount: 50,
+      dcardCommentCount: 5,
+      dcardComments: [
+        { floor: 1, author: '清大', content: '很實用', likeCount: 10 },
+        { floor: 2, author: '交大', content: '推一個', likeCount: 8 },
+        { floor: 3, author: '成大', content: '請問考幾輪？', likeCount: 3 },
+        { floor: 4, author: '台大資工', content: '共四輪', isHost: true, likeCount: 5 },
+        { floor: 5, author: '政大', content: '感謝分享', likeCount: 2 },
+      ],
+    };
+    const annDcard = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${annBridge.token}` },
+        body: JSON.stringify({ items: [sharedDcard] }),
+      })
+    ).json()) as { cardIds: string[] };
+    const bobDcard = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bobBridge.token}` },
+        body: JSON.stringify({ items: [sharedDcard] }),
+      })
+    ).json()) as { cardIds: string[] };
+
+    const annSum = (await (
+      await call(
+        '/api/feeds/dcard/comments/summarize',
+        { method: 'POST', body: JSON.stringify({ cardId: annDcard.cardIds[0], lang: 'zh-Hant' }) },
+        ann.cookie,
+      )
+    ).json()) as { summary: string; cached?: boolean; usage: { used: number } };
+    expect(annSum.cached).toBe(false);
+    expect(annSum.summary).toBe('Summary #2: positive consensus');
+    expect(aiCommentCalls).toBe(2);
+
+    // Exhaust Bob's daily quota (100/100) to prove 0-cost shared cache hits STILL work at quota limit!
+    const day = new Date(1_766_100_000_000).toISOString().slice(0, 10);
+    await db
+      .prepare(`INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, ?, ?) ON CONFLICT (user_id, day) DO UPDATE SET used = excluded.used`)
+      .bind(bob.user.id, day, DAILY_FEED_AI_CALLS)
+      .run();
+
+    const bobSumCached = (await (
+      await call(
+        '/api/feeds/dcard/comments/summarize',
+        { method: 'POST', body: JSON.stringify({ cardId: bobDcard.cardIds[0], lang: 'zh-Hant' }) },
+        bob.cookie,
+      )
+    ).json()) as { summary: string; cached?: boolean; usage: { used: number } };
+    expect(bobSumCached.cached).toBe(true);
+    expect(bobSumCached.summary).toBe('Summary #2: positive consensus');
+    expect(aiCommentCalls).toBe(2);
+
+    // `force: true` bypasses cache and regenerates for Ann.
+    const annSumForce = (await (
+      await call(
+        '/api/feeds/dcard/comments/summarize',
+        { method: 'POST', body: JSON.stringify({ cardId: annDcard.cardIds[0], lang: 'zh-Hant', force: true }) },
+        ann.cookie,
+      )
+    ).json()) as { summary: string; cached?: boolean };
+    expect(annSumForce.cached).toBe(false);
+    expect(annSumForce.summary).toBe('Summary #3: positive consensus');
+    expect(aiCommentCalls).toBe(3);
+
+    // 7. Shared-vault `autoDigestVaultCards` billing fairness: Ann only opted into `ptt:stock`, Mallory opted into ALL boards.
+    //    When `[stock, gossip]` are pushed to their shared Space, Ann is ONLY billed for Stock (never Gossiping!), and Mallory pays for Gossiping.
+    const sharedVault = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Shared PTT' }) }, ann.cookie)
+    ).json()) as { id: string };
+    await call(`/api/vaults/${sharedVault.id}`, { method: 'PATCH', body: JSON.stringify({ cloud_translate: true }) }, ann.cookie);
+    await db
+      .prepare(`INSERT INTO vault_members (vault_id, user_id, role) VALUES (?, ?, 'editor')`)
+      .bind(sharedVault.id, mallory.user.id)
+      .run();
+    await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ lang: 'zh-Hant', autoDigest: true, autoDigestSources: ['ptt:stock'] }) },
+      ann.cookie,
+    );
+    await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ lang: 'zh-Hant', autoDigest: true, autoDigestSources: [] }) },
+      mallory.cookie,
+    );
+    const annUsedBefore = (
+      await db.prepare(`SELECT used FROM feed_ai_counts WHERE user_id = ? AND day = ?`).bind(ann.user.id, day).first<{ used: number }>()
+    )?.used ?? 0;
+    const malloryUsedBefore = (
+      await db.prepare(`SELECT used FROM feed_ai_counts WHERE user_id = ? AND day = ?`).bind(mallory.user.id, day).first<{ used: number }>()
+    )?.used ?? 0;
+
+    const sharedBridge = (await (
+      await call(
+        `/api/vaults/${sharedVault.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Shared Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sharedBridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:Gossiping:M.1766099099.A.099',
+            platform: 'ptt',
+            pttBoard: 'Gossiping',
+            author: 'g2',
+            title: '[問卦] 只有八卦板',
+            text: 'Ann 沒選八卦板',
+            url: 'https://www.ptt.cc/bbs/Gossiping/M.1766099099.A.099.html',
+            publishedAt: 1_766_099_099_000,
+          },
+        ],
+      }),
+    });
+    const annUsedAfter = (
+      await db.prepare(`SELECT used FROM feed_ai_counts WHERE user_id = ? AND day = ?`).bind(ann.user.id, day).first<{ used: number }>()
+    )?.used ?? 0;
+    const malloryUsedAfter = (
+      await db.prepare(`SELECT used FROM feed_ai_counts WHERE user_id = ? AND day = ?`).bind(mallory.user.id, day).first<{ used: number }>()
+    )?.used ?? 0;
+    expect(annUsedAfter).toBe(annUsedBefore); // Ann paid 0 quota for Gossiping!
+    expect(malloryUsedAfter).toBe(malloryUsedBefore + 1); // Mallory (all boards) paid 1 quota!
+  });
 });

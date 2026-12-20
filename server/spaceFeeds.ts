@@ -52,6 +52,7 @@ import type { CardFeedSource, CardRecord, DcardComment, FeedPlatform, NoteCard }
 import {
   MAX_PAYLOAD_BYTES,
   PUSH_LIMIT,
+  type ClearSpaceFeedsResponse,
   type CreateSpaceFeedResponse,
   type PttCommentsResponse,
   type PttCommentsSummaryResponse,
@@ -3066,6 +3067,114 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       feed: toFeedItem(synced.feed),
       imported: synced.imported,
       skipped: synced.skipped,
+    });
+  });
+
+  app.post('/vaults/:vaultId/feeds/clear', async (c) => {
+    const vaultId = c.req.param('vaultId');
+    const userId = c.get('user').id;
+    const auth = await requireVaultFeedAdmin(c.env.DB, vaultId, userId);
+    if (!auth.ok) return c.json({ error: auth.error }, auth.status);
+    if (auth.encrypted) {
+      return c.json({ error: 'Feed clearing is not available on end-to-end encrypted spaces' }, 409);
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as { keepPinned?: unknown };
+    const keepPinned = body?.keepPinned !== false;
+    const at = now();
+
+    // Filter feed cards strictly in SQL so manual notes and full payloads are never loaded into Worker memory.
+    const { results: feedRows } = await c.env.DB.prepare(
+      `SELECT id, seq, coalesce(json_extract(payload, '$.pinnedAt'), 0) AS pinned_at
+       FROM cards
+       WHERE vault_id = ? AND deleted = 0
+         AND substr(payload, 1, 1) = '{'
+         AND json_valid(payload)
+         AND json_type(payload, '$.feed') = 'object'`,
+    )
+      .bind(vaultId)
+      .all<{ id: string; seq: number; pinned_at: number }>();
+
+    const toClear: { id: string; seq: number }[] = [];
+    let keptPinned = 0;
+    for (const row of feedRows) {
+      if (keepPinned && Number(row.pinned_at) > 0) {
+        keptPinned++;
+        continue;
+      }
+      toClear.push({ id: row.id, seq: row.seq });
+    }
+
+    // Soft-delete feed cards in batches guarded by `AND seq = ? RETURNING id` so a card pinned or edited
+    // concurrently between SELECT and UPDATE is never silently deleted, and track only actually cleared IDs.
+    const BATCH = 40;
+    const clearedIds: string[] = [];
+    for (let i = 0; i < toClear.length; i += BATCH) {
+      const slice = toClear.slice(i, i + BATCH);
+      const batchRes = await c.env.DB.batch([
+        c.env.DB.prepare(`UPDATE seq_counter SET value = value + ? WHERE id = 1`).bind(slice.length),
+        ...slice.map((item, idx) => {
+          const offset = slice.length - 1 - idx;
+          return c.env.DB.prepare(
+            `UPDATE cards
+             SET deleted = 1, updated_at = MAX(updated_at + 1, ?), seq = (SELECT value FROM seq_counter WHERE id = 1) - ?
+             WHERE id = ? AND vault_id = ? AND deleted = 0 AND seq = ?
+             RETURNING id`,
+          ).bind(at, offset, item.id, vaultId, item.seq);
+        }),
+      ]);
+      const batchCleared: string[] = [];
+      for (let j = 1; j < batchRes.length; j++) {
+        const rows = (batchRes[j]?.results ?? []) as { id?: string }[];
+        for (const r of rows) {
+          if (typeof r?.id === 'string') batchCleared.push(r.id);
+        }
+      }
+      if (batchCleared.length > 0) {
+        clearedIds.push(...batchCleared);
+        const batchJson = JSON.stringify(batchCleared);
+        await c.env.DB.batch([
+          c.env.DB.prepare(
+            `DELETE FROM space_feed_items WHERE vault_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
+          ).bind(vaultId, batchJson),
+          c.env.DB.prepare(
+            `DELETE FROM feed_card_ai WHERE vault_id = ? AND card_id IN (SELECT value FROM json_each(?))`,
+          ).bind(vaultId, batchJson),
+        ]);
+      }
+    }
+
+    // Also prune any orphaned dedup rows pointing to already-deleted cards, reset RSS conditional headers,
+    // and invalidate cached briefings for vault members so briefings don't reference cleared cards.
+    const cleanupStmts = [
+      c.env.DB.prepare(
+        `DELETE FROM space_feed_items
+         WHERE vault_id = ?
+           AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = space_feed_items.card_id AND c.deleted = 0)`,
+      ).bind(vaultId),
+      c.env.DB.prepare(
+        `UPDATE space_feeds
+         SET etag = NULL, last_modified = NULL, last_item_count = 0, updated_at = ?
+         WHERE vault_id = ?`,
+      ).bind(at, vaultId),
+    ];
+    if (clearedIds.length > 0) {
+      cleanupStmts.push(
+        c.env.DB.prepare(
+          `DELETE FROM feed_briefings
+           WHERE user_id IN (SELECT user_id FROM vault_members WHERE vault_id = ?)`,
+        ).bind(vaultId),
+      );
+    }
+    await c.env.DB.batch(cleanupStmts);
+
+    if (clearedIds.length > 0) {
+      await notifyVaultMembers(c.env.DB, [vaultId], clearedIds).catch(() => undefined);
+    }
+
+    return c.json<ClearSpaceFeedsResponse>({
+      cleared: clearedIds.length,
+      keptPinned,
     });
   });
 }

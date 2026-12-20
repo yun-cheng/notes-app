@@ -675,6 +675,11 @@ export interface SyncSpaceFeedResponse {
   skipped: number;
 }
 
+export interface ClearSpaceFeedsResponse {
+  cleared: number;
+  keptPinned: number;
+}
+
 export interface FeedAiUsage {
   used: number;
   limit: number;

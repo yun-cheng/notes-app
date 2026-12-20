@@ -74,7 +74,24 @@ export interface SpaceFeedSettings {
   calmMode?: boolean;
   /** Followed Dcard forum aliases (e.g. `['tech_job', 'stock']`) used by background extension sync. */
   dcardBoards?: string[];
+  /** Number of posts to fetch per Dcard board during background sync (default 20). */
+  dcardPostsPerBoard?: number;
+  /** Optional background Dcard auto-sync cadence in minutes (0 = manual only, 30, 60, or 180). */
+  dcardAutoSyncMinutes?: number;
 }
+
+export const DCARD_POSTS_PER_BOARD_OPTIONS = [
+  { count: 10, label: '10 posts' },
+  { count: 20, label: '20 posts' },
+  { count: 30, label: '30 posts' },
+] as const;
+
+export const DCARD_AUTO_SYNC_OPTIONS = [
+  { minutes: 0, label: 'Off (manual)' },
+  { minutes: 30, label: 'Every 30 min' },
+  { minutes: 60, label: 'Every hour' },
+  { minutes: 180, label: 'Every 3 hours' },
+] as const;
 
 export const FEED_DEFAULT_MODE_OPTIONS = [
   { id: 'for-you', label: 'For You (Adaptive)' },
@@ -298,6 +315,18 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
       }
       const normalizedBoards = normalizeDcardBoardList(f.dcardBoards as string[]);
       if (normalizedBoards.length) parsedFeed.dcardBoards = normalizedBoards;
+    }
+    if (f.dcardPostsPerBoard !== undefined && f.dcardPostsPerBoard !== null) {
+      if (typeof f.dcardPostsPerBoard !== 'number' || !Number.isInteger(f.dcardPostsPerBoard) || f.dcardPostsPerBoard < 5 || f.dcardPostsPerBoard > 40) {
+        return undefined;
+      }
+      if (f.dcardPostsPerBoard !== 20) parsedFeed.dcardPostsPerBoard = f.dcardPostsPerBoard;
+    }
+    if (f.dcardAutoSyncMinutes !== undefined && f.dcardAutoSyncMinutes !== null) {
+      if (typeof f.dcardAutoSyncMinutes !== 'number' || !Number.isInteger(f.dcardAutoSyncMinutes) || ![0, 30, 60, 180].includes(f.dcardAutoSyncMinutes)) {
+        return undefined;
+      }
+      if (f.dcardAutoSyncMinutes > 0) parsedFeed.dcardAutoSyncMinutes = f.dcardAutoSyncMinutes;
     }
     if (Object.keys(parsedFeed).length) out.feed = parsedFeed;
   }

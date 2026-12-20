@@ -1294,4 +1294,156 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(preservedArchived.payload).toContain('珍貴的已備份原文內容不能被覆蓋');
     expect(preservedArchived.payload).not.toContain('已刪文"');
   });
+
+  it('clears feed posts via POST /vaults/:vaultId/feeds/clear, preserves pinned & manual notes, resets dedupe for fresh refetch, and enforces admin/unencrypted checks', async () => {
+    const start = Date.parse('2026-12-20T10:00:00Z');
+    const { db, call, signIn, pull } = setup({ startAt: start });
+    const ann = await signIn('ann');
+    const bob = await signIn('bob');
+
+    const space = (await (
+      await call(
+        '/api/vaults',
+        { method: 'POST', body: JSON.stringify({ name: 'Dcard Clear Test', chat: { feed: { enabled: true } } }) },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+
+    // Share with Bob as editor (non-admin) -> must get 403 on clear
+    await call(
+      `/api/vaults/${space.id}/members`,
+      { method: 'POST', body: JSON.stringify({ email: 'bob@example.com', role: 'editor' }) },
+      ann.cookie,
+    );
+    const forbidden = await call(
+      `/api/vaults/${space.id}/feeds/clear`,
+      { method: 'POST', body: JSON.stringify({ keepPinned: true }) },
+      bob.cookie,
+    );
+    expect(forbidden.status).toBe(403);
+
+    // Create a Dcard push bridge and push 2 feed posts (1 will be pinned, 1 unpinned) + 1 manual note
+    const bridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+
+    const push1 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:257111001',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: '匿名',
+              title: '舊版匿名貼文',
+              text: '需要重新抓取作者',
+              url: 'https://www.dcard.tw/f/tech_job/p/257111001',
+            },
+            {
+              externalId: 'dcard:257111002',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: '國立臺灣大學',
+              title: '已釘選的重要貼文',
+              text: '釘選應該被保留',
+              url: 'https://www.dcard.tw/f/tech_job/p/257111002',
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; cardIds: string[] };
+    expect(push1.imported).toBe(2);
+    const [unpinnedCardId, pinnedCardId] = push1.cardIds;
+
+    // Pin the second feed card and insert a manual note into the same space
+    const pinnedRow = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(pinnedCardId).first<{ payload: string }>();
+    const pinnedParsed = JSON.parse(pinnedRow!.payload);
+    pinnedParsed.pinnedAt = start;
+    await db.prepare(`UPDATE cards SET payload = ? WHERE id = ?`).bind(JSON.stringify(pinnedParsed), pinnedCardId).run();
+
+    await db
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999, ?)`)
+      .bind(
+        'manual-note-1',
+        space.id,
+        start,
+        JSON.stringify({ type: 'note', title: 'Manual note', content: { type: 'doc', content: [] }, createdAt: start }),
+      )
+      .run();
+
+    // Clear with keepPinned: true -> removes only unpinned feed card, keeps pinned feed card & manual note
+    const clear1Res = await call(
+      `/api/vaults/${space.id}/feeds/clear`,
+      { method: 'POST', body: JSON.stringify({ keepPinned: true }) },
+      ann.cookie,
+    );
+    expect(clear1Res.status).toBe(200);
+    const clear1 = (await clear1Res.json()) as { cleared: number; keptPinned: number };
+    expect(clear1).toEqual({ cleared: 1, keptPinned: 1 });
+
+    const pulled1 = (await pull(ann.cookie, 0)) as PullResponse;
+    expect(pulled1.records.find((r) => r.id === unpinnedCardId)?.deleted).toBe(true);
+    expect(pulled1.records.find((r) => r.id === pinnedCardId)?.deleted).toBe(false);
+    expect(pulled1.records.find((r) => r.id === 'manual-note-1')?.deleted).toBe(false);
+
+    // Re-pushing the cleared externalId imports fresh (dedupe row was cleaned!) with upgraded real author
+    const push2 = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:257111001',
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              author: '國立清華大學 資訊工程學系',
+              title: '舊版匿名貼文',
+              text: '需要重新抓取作者',
+              url: 'https://www.dcard.tw/f/tech_job/p/257111001',
+              dcardCollectionCount: 42,
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; cardIds: string[] };
+    expect(push2.imported).toBe(1);
+    const pulled2 = (await pull(ann.cookie, 0)) as PullResponse;
+    const fresh = pulled2.records.find((r) => r.id === push2.cardIds[0]);
+    expect(fresh).toBeDefined();
+    expect(JSON.parse(fresh!.payload).feed).toMatchObject({
+      author: '國立清華大學 資訊工程學系',
+      dcardCollectionCount: 42,
+    });
+
+    // Clear with keepPinned: false -> clears BOTH pinned and unpinned feed cards, still keeps manual note
+    const clear2Res = await call(
+      `/api/vaults/${space.id}/feeds/clear`,
+      { method: 'POST', body: JSON.stringify({ keepPinned: false }) },
+      ann.cookie,
+    );
+    expect(clear2Res.status).toBe(200);
+    expect(await clear2Res.json()).toEqual({ cleared: 2, keptPinned: 0 });
+    const manualAfter = await db.prepare(`SELECT deleted FROM cards WHERE id = 'manual-note-1'`).first<{ deleted: number }>();
+    expect(manualAfter?.deleted).toBe(0);
+
+    // Encrypted spaces reject clear with 409
+    const encSpace = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Secret E2EE' }) }, ann.cookie)
+    ).json()) as { id: string };
+    await db.prepare(`UPDATE vaults SET encryption = '{"v":1}' WHERE id = ?`).bind(encSpace.id).run();
+    const encClear = await call(
+      `/api/vaults/${encSpace.id}/feeds/clear`,
+      { method: 'POST', body: JSON.stringify({ keepPinned: true }) },
+      ann.cookie,
+    );
+    expect(encClear.status).toBe(409);
+  });
 });

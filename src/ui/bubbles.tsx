@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { albumLayout, aloneShape } from '../domain/photoLayout';
 import { MediaAlbum } from './MediaAlbum';
@@ -28,14 +28,16 @@ import { formatReminderBadge, formatReminderTime } from '../domain/entryReminder
 import { feedMuteReason } from '../domain/chatSettings';
 import { dcardLikeTone, formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
-import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
+import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { isFeedQuickCategoryActive, isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useIsFeedCardRead } from './feedReadState';
-import { formatPttPushLabel } from '../domain/pttParser';
+import { formatPttPushLabel, normalizePttImageUrl } from '../domain/pttParser';
+import { reflowPttDoc } from '../domain/pttReflow';
 import { isPttArticleCard, pttPushTone } from './PttComments';
+import { useFeedImageSrc } from './useFeedImageSrc';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { matchesSkipLang } from '../domain/translatePieces';
 import type { ScheduledCardItem } from '../sync/protocol';
@@ -187,8 +189,6 @@ function ReplyQuote({ card }: { card: NoteCard | TodoCard }) {
   );
 }
 
-const SAFE_HTTPS_URL = /^https:\/\//i;
-
 /** Set around a peeked muted feed post so its header can offer a quick Hide button to collapse it back. */
 const FeedRemuteContext = createContext<(() => void) | null>(null);
 
@@ -299,15 +299,57 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
   );
 }
 
+function FeedMediaTile({
+  src,
+  alt,
+  label,
+  onOpen,
+  onBroken,
+}: {
+  src: string;
+  alt: string;
+  label: string;
+  onOpen: (src: string) => void;
+  onBroken: (src: string) => void;
+}) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  useEffect(() => {
+    if (broken) onBroken(src);
+  }, [broken, src, onBroken]);
+  if (broken || !displaySrc) return null;
+  return (
+    <button
+      type="button"
+      className="bubble__feed-img-link bubble__feed-img-btn"
+      aria-label={label}
+      onPointerDown={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen(src);
+      }}
+    >
+      <img
+        src={displaySrc}
+        alt={alt}
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="bubble__feed-img"
+        onError={onError}
+      />
+    </button>
+  );
+}
+
 /** Responsive media strip for external preview images imported from a connected feed; clicking opens the app's PhotoViewer. */
 export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; excludeUrls?: ReadonlySet<string> }) {
   const rawImages = card.feed?.images;
   const images = useMemo(
     () =>
       rawImages
-        ? rawImages.filter(
-            (src) => typeof src === 'string' && SAFE_HTTPS_URL.test(src) && !excludeUrls?.has(src),
-          )
+        ? rawImages
+            .map((src) => (typeof src === 'string' ? (safeHttpHref(src) ?? '') : ''))
+            .filter((src) => !!src && !excludeUrls?.has(src))
         : [],
     [rawImages, excludeUrls],
   );
@@ -317,6 +359,14 @@ export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; ex
   useEffect(() => {
     setBroken(new Set());
   }, [imagesKey]);
+  const markBroken = useCallback((src: string) => {
+    setBroken((cur) => {
+      if (cur.has(src)) return cur;
+      const next = new Set(cur);
+      next.add(src);
+      return next;
+    });
+  }, []);
 
   if (!images.length && !viewingUrl) return null;
   const safePostUrl = card.feed?.url ? safeHttpHref(card.feed.url) ?? undefined : undefined;
@@ -346,34 +396,14 @@ export function FeedMedia({ card, excludeUrls }: { card: NoteCard | TodoCard; ex
         <div className="bubble__feed-media-wrap">
           <div className={`bubble__feed-media ${layoutClass}`}>
             {visible.map((src, idx) => (
-              <button
+              <FeedMediaTile
                 key={`${idx}-${src}`}
-                type="button"
-                className="bubble__feed-img-link bubble__feed-img-btn"
-                aria-label={card.title ? `View photo ${idx + 1} of ${card.title}` : `View photo ${idx + 1}`}
-                onPointerDown={(e) => e.stopPropagation()}
-                onDoubleClick={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setViewingUrl(src);
-                }}
-              >
-                <img
-                  src={src}
-                  alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  className="bubble__feed-img"
-                  onError={() =>
-                    setBroken((cur) => {
-                      if (cur.has(src)) return cur;
-                      const next = new Set(cur);
-                      next.add(src);
-                      return next;
-                    })
-                  }
-                />
-              </button>
+                src={src}
+                alt={card.title ? `${card.title} (${idx + 1})` : `Feed photo ${idx + 1}`}
+                label={card.title ? `View photo ${idx + 1} of ${card.title}` : `View photo ${idx + 1}`}
+                onOpen={setViewingUrl}
+                onBroken={markBroken}
+              />
             ))}
           </div>
         </div>
@@ -1830,15 +1860,23 @@ function useBubble(card: NoteCard | TodoCard, title: string, titleFromText = fal
   const toast = useToast();
   const pager = usePager(card);
   const doc = pager.at ? pager.pages[pager.at - 1] : card.content;
+  const displayDoc = useMemo(() => {
+    if (card.feed?.platform !== 'ptt' || titleFromText) return doc;
+    const imgSet = card.feed.images?.length
+      ? new Set(card.feed.images.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean))
+      : undefined;
+    return reflowPttDoc(doc, { isImageUrl: (raw) => !!resolveInlineImageUrl(raw, imgSet) });
+  }, [doc, card.feed?.platform, card.feed?.images, titleFromText]);
   const titleOf = (id: string, label: string) => linkTitle(latest().index, id, label);
   // The document's previews are worked out again only when it changes or a card it links to is renamed, not on
   // every redraw: what its links show is the one thing the index changes, and the bubble is drawn again for it.
+  // Keep `masked` (and therefore `pieces` / `sourceKey`) aligned with raw `doc` so server translation caches match.
   const linked = useMemo(() => linkedCardIds(doc), [doc]);
   const linkTitles = useCardsSelect((v) => linked.map((id) => linkTitle(v.index, id, '')).join('\u0000'));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const masked = useMemo(() => previewParts(doc, titleOf, { hidden: 'mask' }), [doc, linkTitles]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const marked = useMemo(() => previewParts(doc, titleOf, { markCode: true, hidden: 'mark' }), [doc, linkTitles]);
+  const marked = useMemo(() => previewParts(displayDoc, titleOf, { markCode: true, hidden: 'mark' }), [displayDoc, linkTitles]);
   // What a translation covers: hidden words go as •••, and code isn't sent.
   // Only the first page's text gives the name.
   const named = (parts: PreviewPart[]) => (titleFromText && !pager.at ? withoutLeadLine(parts) : parts);

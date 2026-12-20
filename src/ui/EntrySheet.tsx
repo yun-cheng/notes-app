@@ -299,6 +299,12 @@ function EntryDetail({
     if (card.feed) markFeedCardRead(card.id);
   }, [card.id, card.feed]);
 
+  // Ephemeral toggle for PTT posts so users can inspect raw 80-col BBS line breaks (e.g. ASCII art/poems) if needed.
+  const [preserveLineBreaks, setPreserveLineBreaks] = useState(false);
+  useEffect(() => {
+    setPreserveLineBreaks(false);
+  }, [card.id]);
+
   // On-demand click-to-sync for Dcard posts via the installed Chrome extension.
   const [dcardExtReady, setDcardExtReady] = useState(false);
   const [dcardSyncing, setDcardSyncing] = useState(false);
@@ -518,6 +524,8 @@ function EntryDetail({
           isFeedReader
           safeFeedUrl={safeFeedUrl}
           canSaveToSpace={!viewOnly && saveDestinations.length > 0}
+          preserveLineBreaks={preserveLineBreaks}
+          onTogglePreserveLineBreaks={() => setPreserveLineBreaks((v) => !v)}
           page={page}
           storedCount={stored.length}
           showTitle={showTitle}
@@ -596,7 +604,11 @@ function EntryDetail({
                 </h1>
               ) : null}
               <div key={page} className={`note-sheet__page${slide}`}>
-                <FeedReaderBody card={card} content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content} />
+                <FeedReaderBody
+                  card={card}
+                  content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
+                  preserveLineBreaks={preserveLineBreaks}
+                />
               </div>
               {isStack(card) && !onLaterPage && <StackList stack={card} />}
               <div className="feed-post-page__actions">
@@ -849,6 +861,8 @@ function EntrySheetHeader({
   isFeedReader,
   safeFeedUrl,
   canSaveToSpace,
+  preserveLineBreaks,
+  onTogglePreserveLineBreaks,
   page,
   storedCount,
   showTitle,
@@ -868,6 +882,8 @@ function EntrySheetHeader({
   isFeedReader: boolean;
   safeFeedUrl?: string;
   canSaveToSpace: boolean;
+  preserveLineBreaks?: boolean;
+  onTogglePreserveLineBreaks?: () => void;
   page: number;
   storedCount: number;
   showTitle: boolean;
@@ -925,6 +941,8 @@ function EntrySheetHeader({
           isFeedReader={isFeedReader}
           safeFeedUrl={safeFeedUrl}
           canSaveToSpace={canSaveToSpace}
+          preserveLineBreaks={preserveLineBreaks}
+          onTogglePreserveLineBreaks={onTogglePreserveLineBreaks}
           page={page}
           behind={behind}
           showTitle={showTitle}
@@ -1008,6 +1026,8 @@ function EntryOverflowMenu({
   isFeedReader,
   safeFeedUrl,
   canSaveToSpace,
+  preserveLineBreaks,
+  onTogglePreserveLineBreaks,
   page,
   behind,
   showTitle,
@@ -1032,6 +1052,8 @@ function EntryOverflowMenu({
   isFeedReader: boolean;
   safeFeedUrl?: string;
   canSaveToSpace: boolean;
+  preserveLineBreaks?: boolean;
+  onTogglePreserveLineBreaks?: () => void;
   page: number;
   behind: number;
   showTitle: boolean;
@@ -1108,6 +1130,14 @@ function EntryOverflowMenu({
       <div ref={ref} className="style-menu context-menu note-sheet__menu" role="menu" aria-label="More options" style={style} onKeyDown={onKeyDown}>
         <div className="style-menu__group">
           {safeFeedUrl && item({ icon: 'open', label: 'Open original', onSelect: () => openOutside(safeFeedUrl) })}
+          {card.feed?.platform === 'ptt' &&
+            onTogglePreserveLineBreaks &&
+            item({
+              icon: 'note',
+              label: 'Original line breaks',
+              checked: !!preserveLineBreaks,
+              onSelect: onTogglePreserveLineBreaks,
+            })}
           {canPin && item({ icon: 'pin', label: card.pinnedAt ? 'Unpin' : 'Pin', onSelect: () => void pin([card.id], !card.pinnedAt) })}
           {canSaveToSpace && item({ icon: 'forward', label: 'Save to Space…', onSelect: () => afterClosing(onSaveToSpace) })}
           {!viewOnly && !card.archived && item({ icon: 'bell', label: 'Remind…', onSelect: () => afterClosing(onRemind) })}

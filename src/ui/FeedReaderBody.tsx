@@ -3,11 +3,13 @@ import { splitLinks } from '../domain/content';
 import { resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
+import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
 import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
+import { useFeedImageSrc } from './useFeedImageSrc';
 
 export { resolveInlineImageUrl, stripImageUrlsFromExcerpt };
 
@@ -22,8 +24,8 @@ function FeedInlineImage({
   alt: string;
   onOpen: (src: string) => void;
 }) {
-  const [broken, setBroken] = useState(false);
-  if (broken) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  if (broken || !displaySrc) {
     const fallback = safeHttpHref(rawHref) ?? src;
     return (
       <p className="feed-inline-img__fallback">
@@ -45,12 +47,12 @@ function FeedInlineImage({
         }}
       >
         <img
-          src={src}
+          src={displaySrc}
           alt={alt}
           loading="lazy"
           referrerPolicy="no-referrer"
           className="feed-inline-img__img"
-          onError={() => setBroken(true)}
+          onError={onError}
         />
       </button>
     </figure>
@@ -324,7 +326,7 @@ function renderBlock(
       return <hr key={key} />;
     case 'image': {
       const rawSrc = typeof node.attrs?.src === 'string' ? node.attrs.src : '';
-      const imgSrc = resolveInlineImageUrl(rawSrc, feedImageSet) ?? (safeHttpHref(rawSrc)?.startsWith('https://') ? safeHttpHref(rawSrc) : null);
+      const imgSrc = resolveInlineImageUrl(rawSrc, feedImageSet) ?? safeHttpHref(rawSrc);
       if (!imgSrc || seenImages.has(imgSrc)) return null;
       seenImages.add(imgSrc);
       const alt = typeof node.attrs?.alt === 'string' && node.attrs.alt.trim() ? node.attrs.alt : title ? `${title} image` : 'Post image';
@@ -347,13 +349,25 @@ function renderBlock(
  * opening the app's native PhotoViewer across all photos in the entry on click, followed by any remaining external
  * enclosure images (not already inline) and Drive-archived attachments.
  */
-export function FeedReaderBody({ card, content }: { card: NoteCard | TodoCard; content: JSONNode }) {
+export function FeedReaderBody({
+  card,
+  content,
+  preserveLineBreaks = false,
+}: {
+  card: NoteCard | TodoCard;
+  content: JSONNode;
+  preserveLineBreaks?: boolean;
+}) {
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
   const { renderedBlocks, embeddedUrls } = useMemo(() => {
     const rawFeedImages = card.feed?.images ?? [];
     const feedImageSet = new Set(
       rawFeedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean),
     );
+    const effectiveContent =
+      card.feed?.platform === 'ptt' && !preserveLineBreaks
+        ? reflowPttDoc(content, { isImageUrl: (raw) => !!resolveInlineImageUrl(raw, feedImageSet) })
+        : content;
     const seen = new Set<string>();
     for (const rawArchived of card.feed?.archivedImages ?? []) {
       if (typeof rawArchived !== 'string' || !rawArchived) continue;
@@ -361,7 +375,7 @@ export function FeedReaderBody({ card, content }: { card: NoteCard | TodoCard; c
       const norm = normalizePttImageUrl(rawArchived) ?? rawArchived;
       seen.add(norm);
     }
-    const blocks = (content.content ?? []).map((node, idx) =>
+    const blocks = (effectiveContent.content ?? []).map((node, idx) =>
       renderBlock(node, idx, feedImageSet, seen, card.title, setViewingUrl),
     );
     const excluded = new Set<string>(seen);
@@ -373,7 +387,7 @@ export function FeedReaderBody({ card, content }: { card: NoteCard | TodoCard; c
       }
     }
     return { renderedBlocks: blocks, embeddedUrls: excluded };
-  }, [content, card.feed?.images, card.feed?.archivedImages, card.title]);
+  }, [content, card.feed?.platform, card.feed?.images, card.feed?.archivedImages, card.title, preserveLineBreaks]);
 
   return (
     <div className="note-sheet__feed-body">

@@ -282,4 +282,55 @@ class CardSearchSnippetTest {
         assertEquals(1, shortHits.size, "Expected short Turkish 'İş' query to match exactly")
         assertEquals("tr-1", shortHits.first().card.id)
     }
+
+    @Test
+    fun lengthBucketedFuzzySearchAndPrecomputedKindMaskScaleCleanly() {
+        val cards = ArrayList<Card>(2_504)
+        for (i in 0 until 2_500) {
+            cards.add(makeCard("bulk-$i", "Journal entry $i", "Routine log item number $i with standard text."))
+        }
+        cards.add(
+            makeCardWithContent(
+                id = "photo-hit",
+                title = "Architecture blueprints",
+                content = jobj(
+                    "type" to j("doc"),
+                    "content" to jarr(
+                        listOf(
+                            jobj("type" to j("photo"), "attrs" to jobj("id" to j("p-1"))),
+                            jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j("See https://example.com/spec"))))),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        cards.add(
+            makeCardWithContent(
+                id = "file-hit",
+                title = "Architecture report",
+                content = jobj(
+                    "type" to j("doc"),
+                    "content" to jarr(
+                        listOf(
+                            jobj("type" to j("file"), "attrs" to jobj("id" to j("f-1"), "mime" to j("application/pdf"))),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+        val search = CardSearch(CardIndex(cards))
+
+        // 1-typo fuzzy search across 2,500+ docs must match via length buckets and carry precomputed kindMasks.
+        val hits = search.search("architcture")
+        assertEquals(2, hits.size)
+        val byId = hits.associateBy { it.card.id }
+        val photoHit = byId.getValue("photo-hit")
+        assertEquals(CardSearch.KIND_PHOTO or CardSearch.KIND_LINK, photoHit.kindMask)
+        assertEquals(CardSearch.contentKindMask(photoHit.card), photoHit.kindMask)
+
+        val fileHit = byId.getValue("file-hit")
+        assertEquals(CardSearch.KIND_FILE, fileHit.kindMask)
+        assertEquals(CardSearch.contentKindMask(fileHit.card), fileHit.kindMask)
+    }
 }

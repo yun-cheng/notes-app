@@ -291,11 +291,11 @@ fun BubbleView(
     val long = remember(card.id, card.updatedAt, shown, foldLines) { Doc.previewLines(doc).size > foldLines }
     val paged = pages.size > 1
     val bigEmoji = remember(card.id, card.updatedAt) { dev.notesapp.core.BigEmoji.bigEmojiOf(card) }
-    val trRev = Translations.revision
     val trPieces = remember(card.id, card.updatedAt, model.index) {
         dev.notesapp.core.TranslationCore.extractCardTranslationPieces(card, model.index.titleOf)
     }
-    val spaceTrCfg = remember(card.vaultId, trRev) { Translations.configFor(card.vaultId) }
+    // Read per-space config directly from `spaceConfigs` snapshot map so unrelated card translations don't recompose this bubble.
+    val spaceTrCfg = Translations.configFor(card.vaultId)
     val skipLangs = Translations.skipLangs
     val savedTr = Translations.savedOf(card.id)
     val workingTr = Translations.isWorking(card.id)
@@ -2235,12 +2235,14 @@ private fun ComingMediaPreview(coming: dev.notesapp.core.TelegramComing, maxWidt
     val w = if (isRound) minOf(220.dp, maxWidth) else minOf(shape.width.dp, maxWidth)
     val aspect = (shape.ratio ?: (4.0 / 3.0)).toFloat().coerceAtLeast(0.25f)
     val h = if (isRound) w else (w / aspect).coerceIn(96.dp, 440.dp)
-    val bmp: androidx.compose.ui.graphics.ImageBitmap? = remember(coming.thumb) {
-        val raw = coming.thumb?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() } ?: return@remember null
-        runCatching {
-            val bytes = android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-        }.getOrNull()
+    val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, coming.thumb) {
+        val raw = coming.thumb?.substringAfter("base64,", "")?.takeIf { it.isNotEmpty() }
+        value = if (raw == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching {
+                val bytes = android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
     }
     Box(
         Modifier
@@ -2250,9 +2252,10 @@ private fun ComingMediaPreview(coming: dev.notesapp.core.TelegramComing, maxWidt
             .background(Theme.sunken),
         contentAlignment = Alignment.Center,
     ) {
-        if (bmp != null) {
+        val loadedBmp = bmp
+        if (loadedBmp != null) {
             androidx.compose.foundation.Image(
-                bitmap = bmp,
+                bitmap = loadedBmp,
                 contentDescription = if (coming.kind == "video") "Loading video from Telegram" else "Loading photo from Telegram",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = androidx.compose.ui.layout.ContentScale.Crop,

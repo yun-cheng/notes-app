@@ -82,21 +82,31 @@ struct MacTabBar: View {
         let meta = tab.value.tabMeta(in: model)
 
         HStack(spacing: 5) {
-            Image(systemName: meta.icon)
-                .font(.system(size: 11))
-                .foregroundStyle(isActive ? Theme.accent : Theme.muted)
-            Text(meta.title)
-                .font(.system(size: 12, weight: isActive ? .semibold : .regular))
-                .foregroundStyle(isActive ? Theme.text : Theme.muted)
-                .lineLimit(1)
-            if meta.unread > 0 {
-                Text(meta.unread > 99 ? "99+" : "\(meta.unread)")
-                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Theme.accent))
+            Button {
+                window.selectTab(tab.id)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: meta.icon)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isActive ? Theme.accent : Theme.muted)
+                    Text(meta.title)
+                        .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                        .foregroundStyle(isActive ? Theme.text : Theme.muted)
+                        .lineLimit(1)
+                    if meta.unread > 0 {
+                        Text(meta.unread > 99 ? "99+" : "\(meta.unread)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(Theme.onAccent)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Theme.accent))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isActive ? .isSelected : [])
             Button {
                 _ = window.closeTab(tab.id)
             } label: {
@@ -126,9 +136,6 @@ struct MacTabBar: View {
                 .stroke(isDropTarget ? Theme.accent : (isActive ? Theme.line : .clear), lineWidth: isDropTarget ? 1.5 : 1)
         )
         .contentShape(Rectangle())
-        .onTapGesture {
-            window.selectTab(tab.id)
-        }
         .onHover { over in
             hoveredTabId = over ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId)
         }

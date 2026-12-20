@@ -2,14 +2,24 @@ package dev.notesapp.app
 
 import android.app.Application
 import android.content.Context
+import android.view.View
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -60,7 +70,8 @@ class AndroidHardeningRegressionTest {
 
     @After
     fun tearDown() {
-        NotesUiTestEnv.tearDown(model, server)
+        if (::model.isInitialized) NotesUiTestEnv.tearDown(model, server)
+        else server.close()
     }
 
     @Test
@@ -440,5 +451,118 @@ class AndroidHardeningRegressionTest {
         val routedReply = model.index.live.first { it.displayTitle.contains("Reply from All view") }
         assertEquals(spaceA.id, routedReply.vaultId)
         assertEquals(alphaCard.id, routedReply.replyTo?.id)
+    }
+
+    @Test
+    fun feedbackButtonUnwatchesDetachedViewsAndPhotoShapesSkipsRedundantRelayouts() {
+        val root = android.widget.FrameLayout(context)
+        val child = View(context)
+        val before = FeedbackButton.heardCountForTest()
+        FeedbackButton.watchWindow(child)
+        assertEquals(before + 1, FeedbackButton.heardCountForTest())
+        // Attach and detach through a real ViewGroup lifecycle so the registered OnAttachStateChangeListener fires.
+        val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
+        activity.setContentView(root)
+        root.addView(child)
+        assertTrue(child.isAttachedToWindow)
+        root.removeView(child)
+        assertFalse(child.isAttachedToWindow)
+        assertEquals(before, FeedbackButton.heardCountForTest())
+
+        // Known aspect ratio matching decoded ratio caches the shape without bumping PhotoShapes.version.
+        PhotoShapes.clear()
+        val v0 = PhotoShapes.version
+        PhotoShapes.keep("p-known", 1.5f, knownRatio = 1.5f)
+        assertEquals(1.5f, PhotoShapes.ratios["p-known"])
+        assertEquals(v0, PhotoShapes.version)
+
+        // Unknown or mismatched aspect ratio bumps PhotoShapes.version to trigger layout correction.
+        PhotoShapes.keep("p-changed", 2.0f, knownRatio = 1.0f)
+        assertEquals(2.0f, PhotoShapes.ratios["p-changed"])
+        assertEquals(v0 + 1, PhotoShapes.version)
+    }
+
+    @Test
+    fun switchRowCheckRowAndDarkAccentContrastMeetAccessibilityStandards() {
+        fun contrastRatio(a: Color, b: Color): Double {
+            val l1 = maxOf(a.luminance(), b.luminance()) + 0.05
+            val l2 = minOf(a.luminance(), b.luminance()) + 0.05
+            return l1 / l2
+        }
+
+        var observedDarkAccent: Color? = null
+        var observedDarkOnAccent: Color? = null
+        var switchState by mutableStateOf(true)
+        var checkState by mutableStateOf(true)
+        composeRule.setContent {
+            NotesTheme(dark = true) {
+                observedDarkAccent = Theme.accent
+                observedDarkOnAccent = Theme.onAccent
+                Column {
+                    SwitchRow("Auto sync", on = switchState) { switchState = it }
+                    CheckRow("Work tag", checked = checkState) { checkState = !checkState }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Verify real Theme.accent vs Theme.onAccent passes WCAG AA (>= 4.5:1) in both Light and Dark palettes.
+        val darkAccent = assertNotNull(observedDarkAccent)
+        val darkOnAccent = assertNotNull(observedDarkOnAccent)
+        assertTrue(contrastRatio(darkAccent, darkOnAccent) >= 4.5, "Dark Theme.accent/onAccent must meet WCAG AA")
+        assertTrue(contrastRatio(LightPalette.accent, LightPalette.onAccent) >= 4.5, "Light Theme.accent/onAccent must meet WCAG AA")
+        assertTrue(contrastRatio(darkAccent, Color.White) < 3.0, "Guard check: hardcoded white on dark accent fails WCAG")
+
+        // SwitchRow must merge into a single toggleable node with Role.Switch (not split row + unlabeled Switch).
+        val switchRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)
+        val checkboxRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
+        composeRule.onAllNodes(switchRole).assertCountEquals(1)
+        composeRule.onNode(hasText("Auto sync") and isToggleable() and switchRole).assertIsOn()
+        composeRule.onNode(hasText("Work tag") and isToggleable() and checkboxRole).assertIsOn()
+
+        composeRule.onNode(hasText("Auto sync") and isToggleable()).performClick()
+        composeRule.waitForIdle()
+        assertFalse(switchState)
+    }
+
+    @Test
+    fun decodePhotoPlacesAsyncScrubsImmediatelyOnVaultLock() {
+        val enc = VaultKeys.create("2580", VaultKeys.Kdf(memory = 64, iterations = 1, parallelism = 1))
+        val encVault = Vault(
+            id = "v-e2ee-places",
+            name = "Private Trips",
+            owner_id = server.account.id,
+            lock = "pin",
+            encryption = enc.encryption,
+            created_at = 2_000L,
+        )
+        server.vaults.add(encVault)
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.awaitMainIdle {
+            model.sync?.sync()
+            model.repo.keyring.set(encVault.id, enc.key)
+            model.openVault(encVault.id)
+        }
+
+        val place = dev.notesapp.core.PhotoPlace(35.0116, 135.7681)
+        val patch = listOf(dev.notesapp.core.PlaceRun(10, byteArrayOf(1, 2, 3)))
+        composeRule.runOnUiThread {
+            model.putPhotoPlace("p-kyoto", encVault.id, place, patches = mapOf("p-kyoto" to patch))
+        }
+        NotesUiTestEnv.waitUntil {
+            model.photoPlaces["p-kyoto"]?.place == place &&
+                model.placePatches["p-kyoto"] != null &&
+                runBlocking { model.repo.metaString("photoPlaces")?.contains("p-kyoto") == true }
+        }
+
+        // Locking the vault must scrub BOTH photoPlaces and placePatches synchronously, and async decode must not re-insert them.
+        composeRule.runOnUiThread {
+            model.lockAll()
+            assertNull(model.photoPlaces["p-kyoto"])
+            assertNull(model.placePatches["p-kyoto"])
+        }
+        NotesUiTestEnv.awaitMainIdle { model.decodePhotoPlacesAsync() }
+        assertNull(model.photoPlaces["p-kyoto"])
+        assertNull(model.placePatches["p-kyoto"])
     }
 }

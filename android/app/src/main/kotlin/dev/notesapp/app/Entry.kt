@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -74,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -156,9 +158,9 @@ fun FullScreen(title: String, dismiss: () -> Unit, actions: @Composable () -> Un
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncDialogSystemBars()
         Column(Modifier.fillMaxSize().background(Theme.bg)) {
-            Row(Modifier.fillMaxWidth().padding(top = statusBarTop()).height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(top = statusBarTop()).heightIn(min = 56.dp).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = dismiss) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Theme.text) }
-                Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text, maxLines = 1)
+                Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 actions()
             }
             Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { content() }
@@ -428,12 +430,12 @@ private fun EntrySheetHeader(
                         Modifier
                             .widthIn(min = 64.dp)
                             .weight(1f, fill = false)
-                            .height(28.dp)
+                            .heightIn(min = 28.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(Theme.sunken)
                             .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
                             .clickable { model.panel = EntryPanel.Vaults(card.id) }
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -774,11 +776,12 @@ private fun SheetBar(
                 Text(
                     "Aa",
                     Modifier
-                        .height(36.dp)
+                        .heightIn(min = 36.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .background(if (tools) Theme.accentSoft else Color.Transparent)
+                        .semantics { contentDescription = "Formatting" }
                         .clickable(onClick = onToggleTools)
-                        .padding(horizontal = 8.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                         .wrapContentHeight(),
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -787,10 +790,10 @@ private fun SheetBar(
                 if (card.type == CardType.todo) {
                     Row(
                         Modifier
-                            .height(36.dp)
+                            .heightIn(min = 36.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .clickable { model.panel = EntryPanel.Due(card.id) }
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1667,8 +1670,14 @@ fun EntryPanelView(panel: EntryPanel, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun CheckRow(label: String, checked: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick).padding(horizontal = 20.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+internal fun CheckRow(label: String, checked: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, Modifier.weight(1f), color = if (enabled) Theme.text else Theme.muted)
         if (checked) Icon(Icons.Outlined.Check, null, tint = Theme.accent)
     }
@@ -1764,9 +1773,15 @@ internal fun TagPicker(id: String) {
 
 @Composable
 fun SwitchRow(label: String, on: Boolean, enabled: Boolean = true, set: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { set(!on) }.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .toggleable(value = on, enabled = enabled, role = Role.Switch, onValueChange = set)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(label, Modifier.weight(1f), color = Theme.text)
-        Switch(on, set, enabled = enabled)
+        Switch(on, null, enabled = enabled)
     }
 }
 

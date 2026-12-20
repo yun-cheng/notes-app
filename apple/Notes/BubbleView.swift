@@ -166,7 +166,7 @@ struct BubbleView: View {
                         hideWaiting: hideWaiting
                     )
                 }
-                .font(Theme.bodyFont)
+                .entryBodyFont()
                 .padding(.leading, pages.count > 1 ? (card.type == .todo ? 22 : 24) : 12)
                 .padding(.trailing, pages.count > 1 ? 24 : 12)
                 .padding(.top, hasTopPhotos ? 6 : 7)
@@ -538,13 +538,23 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
             // Where the bubble is, so a drag that starts on it doesn't pick with a box (`BoxPick`).
             .streamPlace(card.id, part: "bubble")
         #if os(macOS)
-        placed
+        let interactive = placed
             .modifier(MacOpenOnDoubleTap(enabled: opensEntry, picking: picking) { window.openEntry = card.id })
             .onTapGesture { if picking { onPick() } }
             // Bind Cmd/Shift to high-priority gestures: a plain tap waits for double-click, by when modifiers may be up.
             .highPriorityGesture(TapGesture().modifiers(.command).onEnded { onPick() })
             .highPriorityGesture(TapGesture().modifiers(.shift).onEnded { (onPickRange ?? onPick)() })
             .modifier(MacHover(onHover: onHover))
+        Group {
+            if opensEntry || picking {
+                interactive
+                    .accessibilityAction(named: picking ? (picked ? "Unselect" : "Select") : "Open entry") {
+                        if picking { onPick() } else { window.openEntry = card.id }
+                    }
+            } else {
+                interactive
+            }
+        }
             .contextMenu {
                 if picked && selection.count > 1 {
                     SeveralMenu(ids: selection, stop: stopPicking)
@@ -559,6 +569,9 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
                 // A tap opens it on a phone, with no wait for a second tap.
                 .onTapGesture { if picking { onPick() } else { window.openEntry = card.id } }
                 .modifier(PickOnCommandClick(onPick: onPick))
+                .accessibilityAction(named: picking ? (picked ? "Unselect" : "Select") : "Open entry") {
+                    if picking { onPick() } else { window.openEntry = card.id }
+                }
         } else {
             placed
                 .contextMenu {
@@ -792,9 +805,9 @@ struct MediaBubbleView: View {
                 if !caption.isEmpty {
                     if let translated = resolvedTr.done, !resolvedTr.bilingual {
                         let trCap = translated.pieces.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.joined(separator: "\n")
-                        Text(trCap.isEmpty ? caption : trCap).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                        Text(trCap.isEmpty ? caption : trCap).entryBodyFont().foregroundStyle(Theme.text)
                     } else {
-                        Text(caption).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                        Text(caption).entryBodyFont().foregroundStyle(Theme.text)
                         if let translated = resolvedTr.done, resolvedTr.bilingual {
                             BilingualBlock(pieces: translated.pieces)
                         }
@@ -1089,7 +1102,7 @@ struct MediaBatchBubbleView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if !firstCaption.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(firstCaption).font(Theme.bodyFont).foregroundStyle(Theme.text)
+                            Text(firstCaption).entryBodyFont().foregroundStyle(Theme.text)
                             if extraCaptions > 0 {
                                 Button {
                                     let targetIdx = captions.count > 1 ? captions[1].idx : 0
@@ -1293,19 +1306,39 @@ struct CopyCorner: View {
 /// about it (the keyboard's focus moving, picking, scrolling back) doesn't walk the document again.
 @MainActor
 enum BubbleMemo {
-    private struct Box<T> { let value: T }
+    private final class MemoBox {
+        let value: Any
+        init(_ value: Any) { self.value = value }
+    }
+
+    private static var modelId: ObjectIdentifier?
     private static var version = -1
-    private static var store: [String: Any] = [:]
+    private static let cache: NSCache<NSString, MemoBox> = {
+        let c = NSCache<NSString, MemoBox>()
+        c.countLimit = 4_000
+        return c
+    }()
+
+    static var cacheCountLimit: Int { cache.countLimit }
+
+    /// Synchronously purges all cached parsed bubble values (called on vault lock, sign-out, and account switch).
+    static func clear() {
+        cache.removeAllObjects()
+        modelId = nil
+        version = -1
+    }
 
     static func value<T>(_ model: AppModel, _ card: Card, _ what: String, _ make: () -> T) -> T {
-        if version != model.cardsVersion {
-            store = [:]
+        let currentModelId = ObjectIdentifier(model)
+        if modelId != currentModelId || version != model.cardsVersion {
+            cache.removeAllObjects()
+            modelId = currentModelId
             version = model.cardsVersion
         }
-        let key = "\(card.id)|\(card.updatedAt)|\(what)"
-        if let hit = store[key] as? Box<T> { return hit.value }
+        let key = "\(card.id)|\(card.updatedAt)|\(what)" as NSString
+        if let hit = cache.object(forKey: key)?.value as? T { return hit }
         let made = make()
-        store[key] = Box(value: made)
+        cache.setObject(MemoBox(made), forKey: key)
         return made
     }
 }

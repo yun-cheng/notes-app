@@ -467,4 +467,143 @@ private actor RefusingSyncServer: SyncAPI {
         let titlesB = try await b.allCards().filter { !$0.deleted }.map(\.title).sorted()
         #expect(titlesB == titlesA)
     }
+
+    @Test func indexedCardSearchMatchesExactPrefixCjkAndFuzzyAtScale() {
+        var cards: [Card] = []
+        cards.reserveCapacity(2_504)
+        for i in 0..<2_500 {
+            cards.append(Card(
+                id: "bulk-\(i)",
+                vaultId: "v1",
+                updatedAt: Int64(1_000 + i),
+                deleted: false,
+                seq: Int64(i + 1),
+                payload: [
+                    "type": "note",
+                    "title": .string("Daily log \(i)"),
+                    "content": Doc.fromText("Routine status note number \(i)"),
+                    "tags": .array([]),
+                    "createdAt": .int(Int64(1_000 + i)),
+                ]
+            ))
+        }
+        cards.append(Card(
+            id: "title-match",
+            vaultId: "v1",
+            updatedAt: 9_001,
+            deleted: false,
+            seq: 2_501,
+            payload: [
+                "type": "note",
+                "title": "Architecture blueprint",
+                "content": Doc.fromText("Detailed system overview"),
+                "tags": .array([]),
+                "createdAt": 9_001,
+            ]
+        ))
+        cards.append(Card(
+            id: "body-match",
+            vaultId: "v1",
+            updatedAt: 9_002,
+            deleted: false,
+            seq: 2_502,
+            payload: [
+                "type": "note",
+                "title": "Misc memo",
+                "content": Doc.fromText("Review architecture diagram with team"),
+                "tags": .array([]),
+                "createdAt": 9_002,
+            ]
+        ))
+        cards.append(Card(
+            id: "cjk-match",
+            vaultId: "v1",
+            updatedAt: 9_003,
+            deleted: false,
+            seq: 2_503,
+            payload: [
+                "type": "note",
+                "title": "東京旅行",
+                "content": Doc.fromText("桜公園で散歩する"),
+                "tags": .array([]),
+                "createdAt": 9_003,
+            ]
+        ))
+
+        let search = CardSearch(CardIndex(cards))
+
+        // Exact + title boost > body boost
+        let exact = search.search("architecture")
+        #expect(exact.map(\.card.id) == ["title-match", "body-match"])
+
+        // Prefix search
+        let prefix = search.search("archit")
+        #expect(prefix.map(\.card.id) == ["title-match", "body-match"])
+
+        // 1-typo fuzzy search via length-bucketed vocabulary
+        let fuzzy = search.search("architcture")
+        #expect(Set(fuzzy.map(\.card.id)) == Set(["title-match", "body-match"]))
+
+        // CJK search
+        let cjk = search.search("桜公園")
+        #expect(cjk.map(\.card.id) == ["cjk-match"])
+    }
+
+    @Test func repositoryCachesUnlockedEncryptedPayloadsAndPurgesOnLock() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let encVault = Vault(
+            id: "v-e2ee-cache",
+            name: "Private Vault",
+            owner_id: "u1",
+            lock: .pin,
+            ai_access: .off,
+            created_at: 2,
+            pin: nil,
+            hidden: false,
+            encryption: ["v": 1]
+        )
+        let clock = Clock()
+        clock.now = 1_000
+        let repo = try await makeRepo(clock)
+        try await repo.putVaults([encVault])
+        repo.keyring.set(encVault.id, key: key)
+
+        for i in 0..<25 {
+            _ = try await repo.createNote(title: "Secret \(i)", vaultId: encVault.id)
+        }
+        let first = try await repo.allCards().filter { $0.vaultId == encVault.id }
+        #expect(first.count == 25)
+        #expect(first.allSatisfy { !$0.sealed })
+        #expect(await repo.decryptedCacheCount() == 25)
+
+        // Second read reuses cached decrypted payloads cleanly.
+        let second = try await repo.allCards().filter { $0.vaultId == encVault.id }
+        #expect(second.count == 25 && second.allSatisfy { !$0.sealed })
+
+        // Locking forgets key and purges decrypted cache so zero plaintext lingers.
+        repo.keyring.forget(encVault.id)
+        await repo.purgeDecryptedCache(for: [encVault.id])
+        #expect(await repo.decryptedCacheCount() == 0)
+
+        let sealed = try await repo.allCards().filter { $0.vaultId == encVault.id }
+        #expect(sealed.count == 25 && sealed.allSatisfy(\.sealed))
+    }
+
+    @Test func syncEngineCancelStopsScheduledSyncAndReleasesReference() async throws {
+        let server = FakeServer()
+        let clock = Clock()
+        let repo = try await makeRepo(clock)
+        _ = try await repo.createNote(title: "Pending before cancel")
+
+        weak var weakEngine: SyncEngine?
+        do {
+            let engine = SyncEngine(repo: repo, api: server)
+            weakEngine = engine
+            engine.schedule(after: 0.05)
+            engine.cancel()
+        }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(weakEngine == nil)
+        #expect(await server.records.isEmpty)
+    }
 }

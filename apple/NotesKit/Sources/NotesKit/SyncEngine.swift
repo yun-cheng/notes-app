@@ -16,6 +16,7 @@ public final class SyncEngine {
     private var running: Task<Void, Never>?
     private var again = false
     private var debounce: Task<Void, Never>?
+    private var stopped = false
 
     public init(repo: Repository, api: any SyncAPI) {
         self.repo = repo
@@ -35,11 +36,29 @@ public final class SyncEngine {
 
     /// Syncs shortly after the latest local change.
     public func schedule(after seconds: Double = 1.5) {
+        guard !stopped else { return }
         debounce?.cancel()
-        debounce = Task {
+        debounce = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled { await sync() }
+            guard !Task.isCancelled, let self, !self.stopped else { return }
+            await self.sync()
         }
+    }
+
+    /// Cancels any scheduled or in-flight sync so sign-out / account switches never retain or write to an old account's store.
+    public func cancel() {
+        stopped = true
+        again = false
+        debounce?.cancel()
+        debounce = nil
+        running?.cancel()
+    }
+
+    /// Cancels and awaits completion of any in-flight sync pass.
+    public func stop() async {
+        cancel()
+        if let running { await running.value }
+        running = nil
     }
 
     /// Returns once no sync is running (at once if none is).
@@ -49,6 +68,7 @@ public final class SyncEngine {
 
     /// Runs a sync. If one is already running, another follows it.
     public func sync() async {
+        guard !stopped else { return }
         if state == .signedOut {
             // What's written meanwhile waits for the next sign-in, and is counted.
             pending = (try? await repo.pendingCount()) ?? pending
@@ -58,7 +78,9 @@ public final class SyncEngine {
             again = true
             return await running.value
         }
-        let task = Task { await runUntilSettled() }
+        let task = Task<Void, Never> { [weak self] in
+            await self?.runUntilSettled()
+        }
         running = task
         await task.value
         running = nil
@@ -66,22 +88,27 @@ public final class SyncEngine {
 
     private func runUntilSettled() async {
         repeat {
+            guard !stopped && !Task.isCancelled else { return }
             again = false
             await runOnce()
-        } while again && state != .signedOut
+        } while again && !stopped && !Task.isCancelled && state != .signedOut
     }
 
     private func runOnce() async {
+        guard !stopped && !Task.isCancelled else { return }
         state = .syncing
         var next: State = .idle
         do {
             // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
             let refusedOps = try await flushVaultOps()
+            if stopped || Task.isCancelled { throw CancellationError() }
             let refused = try await push() + refusedOps
+            if stopped || Task.isCancelled { throw CancellationError() }
             // Vaults first, so a card in a newly private vault is never shown before its lock is known.
             async let vaults = api.vaults()
             async let shared = api.shared()
             let access = try await shared
+            if stopped || Task.isCancelled { throw CancellationError() }
             // Newly shared cards can be older than the cursor, so pull everything again when access grows.
             if try await repo.applyAccess(vaults: try await vaults, shared: access.cards, vaultShares: access.vaults ?? []) {
                 try await repo.setCursor(0)
@@ -89,15 +116,27 @@ public final class SyncEngine {
             try await repo.putCommentCounts(access.comments ?? [])
             if let folders = access.folders { try await repo.putChatFolders(folders) }
             if let notifyDefault = access.notify_default { try await repo.putNotifyDefault(notifyDefault) }
+            if stopped || Task.isCancelled { throw CancellationError() }
             try await pull()
             if refused > 0 { next = .error } else { lastSyncedAt = Date() }
+        } catch is CancellationError {
+            state = .idle
+            return
         } catch APIError.offline {
             next = .offline
         } catch APIError.signedOut {
             next = .signedOut
         } catch {
+            if stopped || Task.isCancelled {
+                state = .idle
+                return
+            }
             Trail.shared.note("error", "Sync: \(Trail.plainError(error))")
             next = .error
+        }
+        if stopped || Task.isCancelled {
+            state = .idle
+            return
         }
         pending = (try? await repo.pendingCount()) ?? 0
         state = next
@@ -198,12 +237,14 @@ public final class SyncEngine {
     private func pull() async throws {
         var since = try await repo.cursor()
         while true {
+            if stopped || Task.isCancelled { throw CancellationError() }
             let batchStart = since
             var records: [CardRecord] = []
             var at: [String: Int] = [:]
             var gone: Set<String> = []
             var more = false
             repeat {
+                if stopped || Task.isCancelled { throw CancellationError() }
                 let page = try await api.pull(since: since)
                 // A later page has the newer copy, and a card back after leaving this account's vaults stays.
                 for r in page.records {
@@ -214,6 +255,7 @@ public final class SyncEngine {
                 since = page.next
                 more = page.more
             } while more && records.count < Self.pullBatch
+            if stopped || Task.isCancelled { throw CancellationError() }
             try await repo.applyRemote(records)
             if !gone.isEmpty { try await repo.dropCards(Array(gone)) }
             let advanced = try await repo.advanceCursor(from: batchStart, to: since)

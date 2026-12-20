@@ -100,6 +100,7 @@ struct DocEditor: View {
     /// The stretch of text the formatting buttons act on: the one last typed in.
     @State private var current: UUID?
     @Environment(\.fontResolutionContext) private var fontContext
+    @Environment(\.dynamicTypeSize) private var systemDynamicTypeSize
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppModel.self) private var model
     @Environment(WindowState.self) private var window
@@ -271,7 +272,7 @@ struct DocEditor: View {
             }
         }
         .font(DocText.bodyFont)
-        .dynamicTypeSize(DisplayPrefs.shared.entryDynamicTypeSize)
+        .dynamicTypeSize(DisplayPrefs.shared.adjustedDynamicTypeSize(from: systemDynamicTypeSize))
         .onChange(of: focus) { _, id in if let id { current = id } }
         .onChange(of: formatTrigger) { _, trigger in
             guard let trigger else { return }

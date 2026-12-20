@@ -383,7 +383,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                         }, above = { TownRows(found, ::goTo) }) { slot ->
                             val (m, card) = slot.top
                             var menu by remember { mutableStateOf(false) }
-                            FillThumb(m, card.vaultId, Modifier.fillMaxSize().combinedClickable(onClick = { openPhoto(m.id, shown) }, onLongClick = { menu = true }), facts = photos.facts[m.id])
+                            FillThumb(m, card.vaultId, Modifier.fillMaxSize().combinedClickable(onClick = { openPhoto(m.id, shown) }, onLongClick = { menu = true }), facts = photos.facts[m.id], edge = 400)
                             if (photos.facts[m.id]?.favorite == true) FavoriteMark()
                             DropdownMenu(menu, { menu = false }) { PhotoMenu(m.id, card) { menu = false } }
                         }

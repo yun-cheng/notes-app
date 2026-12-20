@@ -370,6 +370,7 @@ struct JournalBox: View {
                                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Turn off view once")
                         }
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 8)
@@ -384,6 +385,7 @@ struct JournalBox: View {
                                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Remove disappearing timer")
                         }
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 8)

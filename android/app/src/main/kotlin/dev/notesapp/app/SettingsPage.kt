@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
@@ -329,14 +330,18 @@ private fun SettingsFeaturesPage(back: () -> Unit) {
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(if (active) Theme.accent else Theme.sunken)
                                 .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(18.dp))
-                                .clickable { toggleGoal(goal.id) }
+                                .toggleable(
+                                    value = active,
+                                    role = androidx.compose.ui.semantics.Role.Checkbox,
+                                    onValueChange = { toggleGoal(goal.id) },
+                                )
                                 .padding(horizontal = 14.dp, vertical = 8.dp),
                         ) {
                             Text(
                                 goal.label,
                                 fontSize = 13.5.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) Color.White else Theme.text,
+                                color = if (active) Theme.onAccent else Theme.text,
                             )
                         }
                     }

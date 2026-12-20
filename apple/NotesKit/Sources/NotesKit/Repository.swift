@@ -47,8 +47,23 @@ public actor Repository {
     /// In-memory mirror of every card record in SQLite, loaded once on first `allCards` and kept up to date on every
     /// write so editing one card never re-reads thousands of rows from disk.
     private var recordMirror: [String: CardRecord]?
-    /// Each non-encrypted card's parsed payload by ID, so unchanged cards are never JSON-decoded again.
-    private var parsed: [String: (text: String, payload: [String: JSONValue])] = [:]
+    /// Each decoded card's parsed payload by ID (keyed by payload text + vault keyVersion for E2EE vaults), so unchanged
+    /// plaintext and unlocked E2EE cards aren't redundantly decrypted or JSON-decoded on every refresh.
+    private var parsed: [String: (text: String, vaultId: String, keyVersion: UInt64, payload: [String: JSONValue])] = [:]
+
+    /// Drops cached decrypted payloads for locked vaults (or all encrypted vaults when `vaultIds` is nil).
+    public func purgeDecryptedCache(for vaultIds: Set<String>? = nil) {
+        if let vaultIds {
+            parsed = parsed.filter { _, entry in entry.keyVersion == 0 || !vaultIds.contains(entry.vaultId) }
+        } else {
+            parsed = parsed.filter { _, entry in entry.keyVersion == 0 }
+        }
+    }
+
+    /// Number of currently cached decrypted E2EE card payloads (for regression testing).
+    public func decryptedCacheCount() -> Int {
+        parsed.values.reduce(0) { $0 + ($1.keyVersion > 0 ? 1 : 0) }
+    }
 
     private func mirrorPut(_ records: [CardRecord]) {
         guard recordMirror != nil else { return }
@@ -56,7 +71,6 @@ public actor Repository {
     }
 
     private func mirrorRemove(_ ids: [String]) {
-        guard recordMirror != nil else { return }
         for id in ids {
             recordMirror?.removeValue(forKey: id)
             parsed.removeValue(forKey: id)
@@ -72,16 +86,31 @@ public actor Repository {
             recordMirror = Dictionary(loaded.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
             records = loaded
         }
-        var next: [String: (text: String, payload: [String: JSONValue])] = [:]
+        var next: [String: (text: String, vaultId: String, keyVersion: UInt64, payload: [String: JSONValue])] = [:]
         next.reserveCapacity(records.count)
         let cards = records.map { r -> Card in
-            if let hit = parsed[r.id], hit.text == r.payload {
-                next[r.id] = hit
-                return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: hit.payload)
+            let encrypted = VaultCrypto.isEncrypted(r.payload)
+            if encrypted {
+                let hasKey = keyring.hasKey(r.vault_id)
+                let kv = hasKey ? keyring.keyVersion(r.vault_id) : 0
+                if hasKey, kv > 0, let hit = parsed[r.id], hit.text == r.payload, hit.vaultId == r.vault_id, hit.keyVersion == kv {
+                    next[r.id] = hit
+                    return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: hit.payload)
+                }
+                let card = decode(r)
+                if !card.sealed, hasKey, kv > 0 {
+                    next[r.id] = (r.payload, r.vault_id, kv, card.payload)
+                }
+                return card
+            } else {
+                if let hit = parsed[r.id], hit.text == r.payload, hit.keyVersion == 0 {
+                    next[r.id] = hit
+                    return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: hit.payload)
+                }
+                let card = decode(r)
+                if !card.sealed { next[r.id] = (r.payload, r.vault_id, 0, card.payload) }
+                return card
             }
-            let card = decode(r)
-            if !card.sealed && !VaultCrypto.isEncrypted(r.payload) { next[r.id] = (r.payload, card.payload) }
-            return card
         }
         parsed = next
         return cards
@@ -159,7 +188,18 @@ public actor Repository {
         let prior: CardRecord? = group == nil ? nil : try (recordMirror?[card.id] ?? store.getCard(card.id))
         try store.putCards([record])
         mirrorPut([record])
-        if !card.sealed && !VaultCrypto.isEncrypted(record.payload) { parsed[card.id] = (record.payload, card.payload) }
+        if !card.sealed {
+            if VaultCrypto.isEncrypted(record.payload) {
+                let kv = keyring.keyVersion(record.vault_id)
+                if kv > 0 && keyring.hasKey(record.vault_id) {
+                    parsed[card.id] = (record.payload, record.vault_id, kv, card.payload)
+                } else {
+                    parsed.removeValue(forKey: card.id)
+                }
+            } else {
+                parsed[card.id] = (record.payload, record.vault_id, 0, card.payload)
+            }
+        }
         if let group { try? log(group: group, typed: typed, auto: auto, prior: prior, before: before ?? prior.map(decode), card: card, record: record) }
         if notify { changeHandler?() }
         return card

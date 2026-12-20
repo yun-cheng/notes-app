@@ -37,18 +37,14 @@ struct JournalView: View {
     @State private var boxRefused = false
     /// The pointer as the box was last dragged, in the scroll view's own space, to follow scrolling under it.
     @State private var boxPointer: CGPoint?
-    /// Where the stream's top left is in the scroll view, and how tall the scroll view is.
-    @State private var streamOrigin: CGPoint = .zero
-    @State private var viewportHeight: CGFloat = 0
-    /// Whether it was at its newest entries before the window's height last changed (`holdPlace`).
-    @State private var beforeResize = BeforeResize()
+    /// Non-observable scroll-frame geometry & resize bookkeeping so 60–120Hz scroll frames don't re-evaluate `body`.
+    @State private var scrollState = JournalScrollState()
     /// Clicks that end a box drag don't also pick or stop picking.
     @State private var quietUntil = Date.distantPast
     /// Well away from the end the journal opens at, where the button back to it shows.
     @State private var awayFromEnd = false
     /// Bottom-pin tracking state (non-observable box so scroll frames don't re-evaluate body).
     @State private var pin = BottomPinState()
-    @State private var isScrolling = false
     /// Where the page is, for the rail beside it: its own object, so the stream isn't drawn again as it scrolls.
     @State private var railPlace = RailPlace()
     /// Briefly rings an entry scrolled to from a quoted reply.
@@ -178,7 +174,8 @@ struct JournalView: View {
             items = Stream.items(model.index, window.scoped(filter, in: model), today: model.today, sharedInto: model.sharedInto)
         }
         let nowMs = Repository.milliseconds()
-        items = items.filter { !$0.card.isExpired(chat: model.vault($0.card.vaultId)?.chat, now: nowMs) }
+        let vaultById = Dictionary(model.vaults.map { ($0.id, $0) }, uniquingKeysWith: { _, b in b })
+        items = items.filter { !$0.card.isExpired(chat: vaultById[$0.card.vaultId]?.chat, now: nowMs) }
         let activeSearch = searching && !query.trimmingCharacters(in: .whitespaces).isEmpty
         if activeSearch {
             let hits = Set(model.searchHits(query).map(\.card.id))
@@ -216,14 +213,14 @@ struct JournalView: View {
     /// stayed put a moment.
     private func holdPlace(_ height: CGFloat, visible: [StreamItem], batchLead: [String: String], proxy: ScrollViewProxy) {
         guard chat, height > 0 else { return }
-        if beforeResize.height == 0 { beforeResize.height = height }
-        if abs(height - beforeResize.height) < 1 {
-            if beforeResize.settle == nil { beforeResize.atEnd = KeptPlaces.place(placeKey) == nil }
+        if scrollState.beforeResize.height == 0 { scrollState.beforeResize.height = height }
+        if abs(height - scrollState.beforeResize.height) < 1 {
+            if scrollState.beforeResize.settle == nil { scrollState.beforeResize.atEnd = KeptPlaces.place(placeKey) == nil }
             return
         }
-        let from = beforeResize.height, atEnd = beforeResize.atEnd
-        beforeResize.settle?.cancel()
-        beforeResize.settle = Task {
+        let from = scrollState.beforeResize.height, atEnd = scrollState.beforeResize.atEnd
+        scrollState.beforeResize.settle?.cancel()
+        scrollState.beforeResize.settle = Task {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
             if atEnd, abs(height - from) > 120, let end = visible.last {
@@ -234,7 +231,7 @@ struct JournalView: View {
                     withAnimation(nil) { proxy.scrollTo(target, anchor: .bottom) }
                 }
             }
-            beforeResize = BeforeResize(height: height, atEnd: atEnd)
+            scrollState.beforeResize = BeforeResize(height: height, atEnd: atEnd)
         }
     }
     #endif
@@ -371,6 +368,7 @@ struct JournalView: View {
                 }
                 .buttonStyle(.plain)
                 .help("View all pinned messages")
+                .accessibilityLabel("View all pinned messages")
             }
             if model.canPin(current) {
                 Button {
@@ -382,6 +380,7 @@ struct JournalView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Unpin")
+                .accessibilityLabel("Unpin")
             }
         }
         .padding(.horizontal, 12)
@@ -439,8 +438,9 @@ struct JournalView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 3)
             }
-            if !pinnedEntries.isEmpty {
-                pinnedBanner(pinnedEntries, hideSender: hideSender)
+            let pinned = pinnedEntries
+            if !pinned.isEmpty {
+                pinnedBanner(pinned, hideSender: hideSender)
             }
             if let vault = openReadableVault, !model.viewOnly, !filter.reminder {
                 ForEach(model.calls.activeCalls(inVault: vault.id)) { activeCall in
@@ -448,8 +448,9 @@ struct JournalView: View {
                 }
             }
             if let vault = openReadableVault, !filter.archived, !filter.template, !filter.reminder {
-                SpaceTranslateBar(vault: vault, cards: all.map(\.card))
-                LiveLocationBannerView(vaultId: vault.id, cards: all.map(\.card))
+                let allCards = all.map(\.card)
+                SpaceTranslateBar(vault: vault, cards: allCards)
+                LiveLocationBannerView(vaultId: vault.id, cards: allCards)
             }
             VoiceBar()
             if let locked {
@@ -563,7 +564,7 @@ struct JournalView: View {
                             if let box, box.rect.width + box.rect.height > 6 { PickBoxShape(rect: box.rect) }
                         }
                         .onGeometryChange(for: CGPoint.self) { $0.frame(in: .named("journalViewport")).origin } action: { origin in
-                            streamOrigin = origin
+                            scrollState.streamOrigin = origin
                             // Scrolling under a box moves its far corner with the stream, as the web's.
                             if let at = boxPointer { dragBox(to: at, ids: pickableVisibleIds, batchMembers: batchMembers) }
                         }
@@ -583,7 +584,7 @@ struct JournalView: View {
                     // A click in a bubble's words takes the keys; they give them back.
                     .environment(\.refocusJournal, { streamFocused = true })
                     .coordinateSpace(.named("journalViewport"))
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { scrollState.viewportHeight = $0 }
                     // A drag from empty space picks with a box, and a click there stops picking, as the web's.
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6, coordinateSpace: .named("journalViewport"))
@@ -624,7 +625,7 @@ struct JournalView: View {
                     }
                     // Again once it comes to rest, when the rows that came in while it scrolled have said where they are.
                     .onScrollPhaseChange { _, phase, context in
-                        isScrolling = (phase != .idle)
+                        scrollState.isScrolling = (phase != .idle)
                         guard settled, phase == .idle else { return }
                         let g = RailPlace.Geometry(context.geometry)
                         KeptPlaces.keep(placeKey, ids: visible.map(\.card.id), rows: places.rows, offset: g.offset, height: g.height, scrollable: g.scrollable, chat: chat, atRest: true)
@@ -1192,7 +1193,7 @@ struct JournalView: View {
             metrics: metrics,
             chat: chat,
             settled: settled,
-            isScrolling: isScrolling,
+            isScrolling: scrollState.isScrolling,
             tolerance: Self.bottomPinTolerance,
             minGrowth: Self.minAutoPinGrowth
         ), let end = visible.last {
@@ -1294,8 +1295,8 @@ struct JournalView: View {
     /// The entry in the middle of what's shown, on a Mac.
     private func middleEntry(_ ids: [String]) -> String? {
         #if os(macOS)
-        let top = -streamOrigin.y
-        return places.middle(of: ids, shown: top...(top + viewportHeight))
+        let top = -scrollState.streamOrigin.y
+        return places.middle(of: ids, shown: top...(top + scrollState.viewportHeight))
         #else
         return nil
         #endif
@@ -1313,7 +1314,7 @@ struct JournalView: View {
     private func startOrDragBox(_ drag: DragGesture.Value, ids: [String], batchMembers: [String: [String]]) {
         guard !boxRefused else { return }
         if box == nil {
-            let start = CGPoint(x: drag.startLocation.x - streamOrigin.x, y: drag.startLocation.y - streamOrigin.y)
+            let start = CGPoint(x: drag.startLocation.x - scrollState.streamOrigin.x, y: drag.startLocation.y - scrollState.streamOrigin.y)
             guard !places.isSolid(start, among: ids) else { boxRefused = true; return }
             box = PickBox(start: start, end: start, before: PickKeys.adding ? picked : [])
         }
@@ -1324,7 +1325,7 @@ struct JournalView: View {
     private func dragBox(to pointer: CGPoint, ids: [String], batchMembers: [String: [String]]) {
         guard var b = box else { return }
         boxPointer = pointer
-        b.end = CGPoint(x: pointer.x - streamOrigin.x, y: pointer.y - streamOrigin.y)
+        b.end = CGPoint(x: pointer.x - scrollState.streamOrigin.x, y: pointer.y - scrollState.streamOrigin.y)
         box = b
         let rect = b.rect
         var next = b.before
@@ -1721,7 +1722,7 @@ struct ViewOnlyBar: View {
             Spacer(minLength: 8)
             Button("Turn off") { model.viewOnly = false }.buttonStyle(.borderless)
         }
-        .font(Theme.bodyFont)
+        .entryBodyFont()
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 20).fill(Theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.line))
@@ -1847,10 +1848,19 @@ struct ScrollJump: View {
 }
 
 /// Whether the journal was at its newest entries before the window's height changed, and the wait for it to stop.
-private struct BeforeResize {
+struct BeforeResize {
     var height: CGFloat = 0
     var atEnd = false
     var settle: Task<Void, Never>?
+}
+
+/// Non-observable scroll-frame geometry & resize state so 60–120Hz scroll updates never invalidate `JournalView.body`.
+@MainActor
+final class JournalScrollState {
+    var streamOrigin: CGPoint = .zero
+    var viewportHeight: CGFloat = 0
+    var beforeResize = BeforeResize()
+    var isScrolling = false
 }
 
 /// Non-observable scroll-frame bookkeeping so geometry updates don't re-evaluate `JournalView.body`.

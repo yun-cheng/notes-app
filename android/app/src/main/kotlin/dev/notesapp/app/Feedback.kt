@@ -302,9 +302,15 @@ object FeedbackButton {
     var activity: ComponentActivity? = null
         private set
     private var tab: Tab? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val heard = java.util.WeakHashMap<View, ViewTreeObserver.OnWindowFocusChangeListener>()
+    private val detachListeners = java.util.WeakHashMap<View, View.OnAttachStateChangeListener>()
 
-    fun start(a: ComponentActivity) { activity = a }
+    fun start(a: ComponentActivity) {
+        val prev = activity
+        if (prev != null && prev !== a) stop(prev)
+        activity = a
+    }
 
     fun stop(a: ComponentActivity) {
         if (activity !== a) return
@@ -312,7 +318,11 @@ object FeedbackButton {
         for ((view, listener) in heard.toMap()) {
             runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
         }
+        for ((view, listener) in detachListeners.toMap()) {
+            runCatching { view.removeOnAttachStateChangeListener(listener) }
+        }
         heard.clear()
+        detachListeners.clear()
         activity = null
     }
 
@@ -331,13 +341,40 @@ object FeedbackButton {
         listen()
     }
 
+    internal fun heardCountForTest(): Int = heard.size
+
+    internal fun watchWindow(view: View) {
+        if (view is Tab || view in heard) return
+        // Post via mainHandler without capturing `view`, so WeakHashMap entries cannot pin detached dialogs/popups in RAM.
+        val on = ViewTreeObserver.OnWindowFocusChangeListener { mainHandler.post { rise() } }
+        val detach = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                unwatchWindow(v)
+            }
+        }
+        heard[view] = on
+        detachListeners[view] = detach
+        view.viewTreeObserver.addOnWindowFocusChangeListener(on)
+        view.addOnAttachStateChangeListener(detach)
+    }
+
+    internal fun unwatchWindow(view: View) {
+        heard.remove(view)?.let { listener ->
+            runCatching { view.viewTreeObserver.removeOnWindowFocusChangeListener(listener) }
+        }
+        detachListeners.remove(view)?.let { listener ->
+            runCatching { view.removeOnAttachStateChangeListener(listener) }
+        }
+    }
+
     /** Hears of a window opening or closing by the focus moving, wherever it is. */
     private fun listen() {
+        for (v in heard.keys.toList()) {
+            if (!v.isAttachedToWindow) unwatchWindow(v)
+        }
         for (view in WindowInspector.getGlobalWindowViews()) {
-            if (view is Tab || view in heard) continue
-            val on = ViewTreeObserver.OnWindowFocusChangeListener { view.post { rise() } }
-            heard[view] = on
-            view.viewTreeObserver.addOnWindowFocusChangeListener(on)
+            watchWindow(view)
         }
     }
 

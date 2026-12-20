@@ -604,6 +604,7 @@ struct PickMenuContent: View {
                     if !query.isEmpty {
                         Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.muted) }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Clear search")
                     }
                 }
                 .padding(.horizontal, 10)
@@ -989,10 +990,12 @@ struct DatesDialog: View {
                     Image(systemName: "chevron.left").frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Previous")
                 Button { month = DateKey.addMonths(month, stepMonths) } label: {
                     Image(systemName: "chevron.right").frame(width: 28, height: 28)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Next")
             }
 
             if view == .months {
@@ -1087,9 +1090,11 @@ struct DatesDialog: View {
             HStack(spacing: 2) {
                 Button { spanCount = max(1, spanCount - 1) } label: { Image(systemName: "minus").frame(width: 22, height: 22) }
                     .buttonStyle(.plain).disabled(spanCount <= 1)
+                    .accessibilityLabel("Decrease length")
                 Text("\(spanCount)").font(.subheadline.monospacedDigit()).frame(minWidth: 22)
                 Button { spanCount = min(99, spanCount + 1) } label: { Image(systemName: "plus").frame(width: 22, height: 22) }
                     .buttonStyle(.plain).disabled(spanCount >= 99)
+                    .accessibilityLabel("Increase length")
             }
             .padding(.horizontal, 4)
             .background(RoundedRectangle(cornerRadius: 6).fill(Theme.sunken))
@@ -1123,6 +1128,7 @@ struct DatesDialog: View {
             Button { spanning = false } label: { Image(systemName: "xmark").font(.caption).foregroundStyle(Theme.muted) }
                 .buttonStyle(.plain)
                 .help("Pick the days instead")
+                .accessibilityLabel("Pick the days instead")
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.bg))

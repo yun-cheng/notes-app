@@ -350,10 +350,12 @@ struct VaultNotifyRows: View {
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
                                     .background(selected ? Theme.accent : everyDay ? Theme.accent.opacity(0.14) : Color.secondary.opacity(0.12))
-                                    .foregroundStyle(selected ? Color.white : everyDay ? Theme.accent : Color.primary)
+                                    .foregroundStyle(selected ? Theme.onAccent : everyDay ? Theme.accent : Color.primary)
                                     .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(Calendar.current.weekdaySymbols.indices.contains(day) ? Calendar.current.weekdaySymbols[day] : Self.dayNames[day])
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
                     Text("\(quiet.days?.isEmpty == false ? "Selected days only" : "Every day") · \(current.timeZone ?? TimeZone.current.identifier)")

@@ -548,7 +548,6 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
         Group {
             if opensEntry || picking {
                 interactive
-                    .accessibilityAddTraits(.isButton)
                     .accessibilityAction(named: picking ? (picked ? "Unselect" : "Select") : "Open entry") {
                         if picking { onPick() } else { window.openEntry = card.id }
                     }
@@ -570,7 +569,6 @@ private struct BubbleInteraction<ExtraMenu: View>: ViewModifier {
                 // A tap opens it on a phone, with no wait for a second tap.
                 .onTapGesture { if picking { onPick() } else { window.openEntry = card.id } }
                 .modifier(PickOnCommandClick(onPick: onPick))
-                .accessibilityAddTraits(.isButton)
                 .accessibilityAction(named: picking ? (picked ? "Unselect" : "Select") : "Open entry") {
                     if picking { onPick() } else { window.openEntry = card.id }
                 }

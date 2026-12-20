@@ -1457,7 +1457,7 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     place();
     const el = ref.current;
     // A panel with a field of its own (`autoFocus`) keeps it.
-    if (el && !el.contains(document.activeElement)) el.focus();
+    if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true });
     return onVisualViewportChange(place);
     // Placed again when it shows a panel instead, which is bigger.
   }, [at.x, at.y, layout]);
@@ -1479,8 +1479,13 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     document.addEventListener('pointerdown', away, true);
     window.addEventListener('keydown', onKey, true);
     // Scrolling the page closes it; scrolling a list inside it or iOS keyboard reveal scroll while typing doesn't.
+    // Arm after the opening frame so any trailing scroll-into-view from clicking the trigger button doesn't slam the menu shut.
+    let scrollArmed = false;
+    const scrollArmRaf = requestAnimationFrame(() => {
+      scrollArmed = true;
+    });
     const onScroll = (e: Event) => {
-      if (hasFocusedInput()) return;
+      if (!scrollArmed || hasFocusedInput()) return;
       if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) shut();
     };
     // Height-only resizes while an input inside the menu is focused come from Android's soft keyboard opening.
@@ -1495,6 +1500,7 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     window.addEventListener('resize', onResize);
     window.addEventListener('blur', shut);
     return () => {
+      cancelAnimationFrame(scrollArmRaf);
       document.removeEventListener('pointerdown', away, true);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);

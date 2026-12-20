@@ -3,11 +3,16 @@ import { feedMuteReason } from './chatSettings';
 import {
   collectFeedEntryPhotoUrls,
   effectiveFeedCommentCount,
+  feedAvatarInitial,
+  feedPreviewExcerpt,
   formatFeedAuthor,
   formatFeedHeader,
   formatFeedSourceLabel,
+  formatPttCommentTime,
+  formatRelativeFeedTime,
   isFeedSourceRedundant,
   parseFeedTitle,
+  stripImageUrlsFromExcerpt,
 } from './feedDisplay';
 
 describe('feedDisplay', () => {
@@ -209,5 +214,93 @@ describe('feedDisplay', () => {
     expect(effectiveFeedCommentCount({ platform: 'ptt', pttCommentCount: 12, pttPushScore: 30 })).toBe(30);
     expect(effectiveFeedCommentCount({ platform: 'ptt', pttCommentCount: 12, pttPushScore: 30 }, 48)).toBe(48);
     expect(effectiveFeedCommentCount({ platform: 'dcard', dcardCommentCount: 0, dcardComments: [{ floor: 1, author: 'A', content: 'hi' }] })).toBe(1);
+  });
+
+  it('preserves line breaks in feedPreviewExcerpt & stripImageUrlsFromExcerpt while stripping inline image URLs', () => {
+    const excerpt = feedPreviewExcerpt(
+      {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: '第一行重點' },
+              { type: 'hardBreak' },
+              { type: 'text', text: '第二行說明 https://imgur.com/AbCd123' },
+            ],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'https://i.imgur.com/Solo999.jpg' }],
+          },
+          {
+            type: 'paragraph',
+            content: [{ type: 'text', text: '第三段結論   有多餘空白' }],
+          },
+        ],
+      },
+      ['https://i.imgur.com/Solo999.jpg'],
+    );
+    expect(excerpt).toBe('第一行重點\n第二行說明\n\n第三段結論 有多餘空白');
+    expect(stripImageUrlsFromExcerpt('Line 1\nhttps://i.imgur.com/pic.png\nLine 2')).toBe('Line 1\n\nLine 2');
+
+    // Bullet lists do not insert artificial double blank lines between items.
+    const listExcerpt = feedPreviewExcerpt({
+      type: 'doc',
+      content: [
+        {
+          type: 'bulletList',
+          content: [
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item 1' }] }] },
+            { type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Item 2' }] }] },
+          ],
+        },
+      ],
+    });
+    expect(listExcerpt).toBe('Item 1\nItem 2');
+  });
+
+  it('extracts code-point-safe avatar initials including emoji-prefixed handles', () => {
+    expect(feedAvatarInitial('@natgeo')).toBe('N');
+    expect(feedAvatarInitial('🚀TechNews')).toBe('🚀');
+    expect(feedAvatarInitial('')).toBe('?');
+  });
+
+  it('formats recent PTT and epoch comment timestamps as Threads-style relative ages with full tooltips', () => {
+    // 2026-12-20 14:30:00 Asia/Taipei (UTC+8) = 2026-12-20T06:30:00Z
+    const now = Date.UTC(2026, 11, 20, 6, 30, 0);
+    const postAt = Date.UTC(2026, 11, 20, 4, 0, 0);
+
+    expect(formatPttCommentTime('114.32.12.5 12/20 14:25', { postCreatedAt: postAt, now })).toEqual({
+      label: '5m',
+      full: '12/20 14:25',
+    });
+    // Missing/zero postCreatedAt still resolves against current year instead of 1970.
+    expect(formatPttCommentTime('12/20 14:25', { postCreatedAt: 0, now })).toEqual({
+      label: '5m',
+      full: '12/20 14:25',
+    });
+    expect(formatPttCommentTime('12/20 11:30', { postCreatedAt: postAt, now })).toEqual({
+      label: '3h',
+      full: '12/20 11:30',
+    });
+    expect(formatPttCommentTime('12/18 14:00', { postCreatedAt: postAt - 3 * 86_400_000, now })).toEqual({
+      label: '2d',
+      full: '12/18 14:00',
+    });
+    // Older than 7 days falls back to clean MM/DD HH:MM
+    expect(formatPttCommentTime('12/01 09:15', { postCreatedAt: Date.UTC(2026, 11, 1, 0, 0, 0), now })).toEqual({
+      label: '12/01 09:15',
+      full: '12/01 09:15',
+    });
+    // Dec 31 -> Jan 1 year rollover
+    const jan1Now = Date.UTC(2027, 0, 1, 0, 10, 0); // 2027-01-01 08:10 UTC+8
+    const dec31Post = Date.UTC(2026, 11, 31, 15, 0, 0); // 2026-12-31 23:00 UTC+8
+    expect(formatPttCommentTime('01/01 08:05', { postCreatedAt: dec31Post, now: jan1Now })).toEqual({
+      label: '5m',
+      full: '01/01 08:05',
+    });
+    expect(formatRelativeFeedTime(now - 30_000, now).label).toBe('now');
+    expect(formatRelativeFeedTime(now - 45 * 60_000, now).label).toBe('45m');
   });
 });

@@ -1,19 +1,21 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { endPatch, placeIn, type Span } from '../../domain/calendar';
+import { permissions } from '../../domain/access';
+import { endPatch, placeIn, todoSpan, type Span } from '../../domain/calendar';
 import { displayTitle } from '../../domain/content';
 import { addDays, formatDate, formatDay, formatRange, isDateKey, parseDateKey, relativeDayInSentence } from '../../domain/dates';
 import { count } from '../../domain/plural';
 import { isNarrowed } from '../../domain/stream';
-import { useCards, useToday } from '../../state/CardsContext';
+import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { Empty, Page } from '../components';
+import { composing } from '../composing';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
 import { FilterBar, LayoutMenu, SpaceMenuFor, useJournalFilter, useSpaceTitle } from '../FilterPanel';
 import { datedParams, datedPath } from '../paths';
 import { useMediaQuery } from '../useMediaQuery';
 import { useUndo } from '../useUndo';
-import { usePermissions } from '../viewOnly';
+import { usePermissions, useViewOnly } from '../viewOnly';
 import { dateNav, useDatedTodos, useMoveTodo, useOpenCard } from './calendar';
 import { usePageSearch } from '../PageSearch';
 
@@ -57,8 +59,12 @@ const NARROW_TIMELINE = '(max-width: 639px)';
 export function TimelinePage() {
   const narrow = useMediaQuery(NARROW_TIMELINE);
   const { index, repo } = useCards();
+  const { latest } = useServices();
   const today = useToday();
   const may = usePermissions();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const { said } = useUndo();
   const move = useMoveTodo();
   const open = useOpenCard();
@@ -143,6 +149,8 @@ export function TimelinePage() {
   });
   const [drag, setDrag] = useState<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const stopDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDragRef.current?.(), []);
 
   // Opened or zoomed, keep today in sight (up to a week in from the left on wide screens, ~1/3 across on mobile).
   useLayoutEffect(() => {
@@ -155,14 +163,22 @@ export function TimelinePage() {
   }, [from, dayWidth, todayIndex, narrow]);
 
   const change = (span: Span, handle: Handle, n: number) => {
-    const todo = span.card;
-    if (!n) return;
-    if (handle === 'move') return move(todo.id, n);
-    const patch = endPatch(span, handle, n);
+    if (!n || viewOnlyRef.current) return;
+    const { index: liveIndex, vaults: liveVaults, locked: liveLocked, shared: liveShared } = latest();
+    const current = liveIndex.byId.get(span.card.id);
+    if (!current || current.type !== 'todo' || current.deleted || liveLocked.has(current.vaultId)) return;
+    if (!permissions(current, liveVaults, liveShared).edit) return;
+    if (handle === 'move') return move(current.id, n);
+    const liveSpan = todoSpan(current);
+    if (!liveSpan) return;
+    const patch = endPatch(liveSpan, handle, n);
+    const startUnchanged = patch.start === undefined || (current.start ?? null) === patch.start;
+    const dueUnchanged = patch.due === undefined || current.due === patch.due;
+    if (startUnchanged && dueUnchanged) return;
     const action = repo.action();
-    void repo.update(todo.id, patch);
+    void repo.update(current.id, patch);
     const what = handle === 'start' ? (patch.start ? `Starts ${relativeDayInSentence(patch.start, today)}` : 'No start date') : `Due ${relativeDayInSentence(patch.due!, today)}`;
-    said(`${what}: ${displayTitle(todo)}`, action);
+    said(`${what}: ${displayTitle(current)}`, action);
   };
 
   const startDrag = (e: ReactPointerEvent, span: Span, handle: Handle) => {
@@ -171,6 +187,21 @@ export function TimelinePage() {
     e.stopPropagation();
     const x0 = e.clientX;
     let moved = false;
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', cleanup);
+      window.removeEventListener('keydown', onEsc, true);
+      stopDragRef.current = null;
+      setDrag(null);
+    };
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape' || composing(ev)) return;
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      cleanup();
+    };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
       if (Math.abs(ev.clientX - x0) > 3) moved = true;
@@ -179,17 +210,18 @@ export function TimelinePage() {
     };
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== e.pointerId) return;
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      setDrag(null);
+      cleanup();
       const n = Math.round((ev.clientX - x0) / dayWidth);
       if (ev.type === 'pointerup' && moved) change(span, handle, n);
       else if (ev.type === 'pointerup' && handle === 'move') open(span.card);
     };
+    stopDragRef.current?.();
+    stopDragRef.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', cleanup);
+    window.addEventListener('keydown', onEsc, true);
   };
 
   const onKey = (e: ReactKeyboardEvent, span: Span) => {
@@ -202,7 +234,7 @@ export function TimelinePage() {
 
   // Keeps the bar being dragged in step if the todo changes meanwhile (sync).
   useEffect(() => {
-    if (drag && !index.byId.has(drag.id)) setDrag(null);
+    if (drag && !index.byId.has(drag.id)) stopDragRef.current?.();
   }, [index, drag]);
 
   return (
@@ -286,6 +318,7 @@ export function TimelinePage() {
                     aria-label={`${title}: ${ariaDateRange}${movable ? '. Arrow keys move it, Shift with them its due date' : ''}`}
                     title={`${title} · ${dateRange}`}
                     style={{ left: `calc(var(--names) + ${left * dayWidth + 2}px)`, width: `${width * dayWidth - 4}px` }}
+                    onClick={!movable ? () => open(todo) : undefined}
                     onPointerDown={(e) => startDrag(e, span, 'move')}
                     onKeyDown={(e) => onKey(e, span)}
                   >

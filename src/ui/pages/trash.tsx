@@ -1,10 +1,11 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { displayTitle } from '../../domain/content';
 import { toDateKey } from '../../domain/dates';
 import { entryMatcher, isFiltered, isNarrowed, type StreamItem } from '../../domain/stream';
 import type { Card, NoteCard, TodoCard } from '../../domain/types';
 import { useCards, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
+import { composing } from '../composing';
 import { entries, useEntryActions } from '../entryActions';
 import { FilterBar, SpaceMenuFor, useJournalFilter, useSpaceBack, useSpacePlaceTitle } from '../FilterPanel';
 import { Icon } from '../Icon';
@@ -144,6 +145,16 @@ export function TrashPage() {
 function TrashedTags({ tags }: { tags: Card[] }) {
   const canRestore = useCanRestore();
   const { restore } = useEntryActions();
+  const [restoring, setRestoring] = useState<string | null>(null);
+  const doRestore = async (id: string) => {
+    if (restoring) return;
+    setRestoring(id);
+    try {
+      await restore([id]);
+    } finally {
+      setRestoring((cur) => (cur === id ? null : cur));
+    }
+  };
   return (
     <section className="section trash-tags" aria-label="Tags in the Trash">
       <h2>Tags</h2>
@@ -157,8 +168,8 @@ function TrashedTags({ tags }: { tags: Card[] }) {
               <span className="row__title">{displayTitle(t)}</span>
             </span>
             {canRestore(t) && (
-              <button type="button" className="btn" onClick={() => void restore([t.id])}>
-                Restore
+              <button type="button" className="btn" disabled={restoring === t.id} onClick={() => void doRestore(t.id)}>
+                {restoring === t.id ? 'Restoring…' : 'Restore'}
               </button>
             )}
           </div>
@@ -174,8 +185,8 @@ function useTrashKeys(selection: Selection, copy: (ids: string[]) => void) {
   latest.current = { selection, copy };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented || document.querySelector('.dialog-backdrop')) return;
-      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (composing(e) || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.defaultPrevented || document.querySelector('.dialog-backdrop')) return;
+      if (e.target instanceof HTMLElement && (e.target.isContentEditable || e.target.closest('input, textarea, select, [contenteditable="true"]'))) return;
       const key = e.key.toLowerCase();
       const { selection: picked, copy: copyIds } = latest.current;
       if (key === 'a' && document.querySelector('[data-entry-id]')) {

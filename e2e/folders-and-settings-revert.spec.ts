@@ -87,6 +87,16 @@ test('compound: custom sidebar Folder filtering + Settings History audit log & C
       )
       .toBe(origName);
 
+    // 5b. Direct URL to a locked space's Settings History must show the PIN unlock gate, never leaking diffs.
+    const lockedId = await page.evaluate(async () => {
+      const me = (await (await fetch('/api/me')).json()) as { vaults: { id: string; lock: string; hidden?: boolean; withheld?: boolean }[] };
+      return me.vaults.find((v) => v.lock === 'pin' && !v.hidden && !v.withheld)?.id ?? null;
+    });
+    expect(lockedId).toBeTruthy();
+    await page.goto(`/history?settings=1&vault=${encodeURIComponent(lockedId!)}`);
+    await expect(page.locator('.pin-input').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.settings-change')).toHaveCount(0);
+
     // 6. Delete the temporary folder cleanly through the UI.
     await page.goto('/folders');
     await page.getByRole('main').getByText(folderName).click();

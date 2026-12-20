@@ -7,10 +7,12 @@ import {
   toLocalTimeInput,
 } from '../domain/entryReminders';
 import type { EntryReminderScope } from '../sync/protocol';
+import { composing } from './composing';
 import { Icon } from './Icon';
 import { useBackToClose } from './backStack';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 export interface ReminderPickerResult {
   at: number;
@@ -166,7 +168,7 @@ export function ReminderPicker({
       <div
         className="rem-picker__custom"
         onKeyDown={(e) => {
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !composing(e)) {
             e.preventDefault();
             e.stopPropagation();
             submitCustom();
@@ -227,23 +229,10 @@ export function ReminderDialog({
   onClose: () => void;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
   const backdrop = useBackdropClose(onClose);
   useDialogFocus(dialogRef);
   useBackToClose(onClose);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.isComposing) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        closeRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useEscapeToClose(onClose);
 
   return createPortal(
     <div

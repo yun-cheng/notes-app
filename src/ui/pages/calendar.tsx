@@ -1,7 +1,7 @@
 import { useMemo, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { count } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { diaryVault } from '../../domain/access';
+import { canWriteIn, diaryVault } from '../../domain/access';
 import { lanes, shiftDates, spanOn, spans, type Span } from '../../domain/calendar';
 import { displayTitle } from '../../domain/content';
 import { addMonths, daysBetween, formatDate, formatDay, formatMonth, isDateKey, monthGrid, monthKey, parseDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
@@ -17,7 +17,7 @@ import { usePageSearch } from '../PageSearch';
 import { cardPath, datedParams, journalPath, sheetState } from '../paths';
 import { useTickTodo } from '../TodoDue';
 import { useToast } from '../Toast';
-import { useSaveEntries } from '../useSaveEntry';
+import { journalDefaults, useSaveEntries } from '../useSaveEntry';
 import { useUndo } from '../useUndo';
 import { usePermissions, useViewOnly } from '../viewOnly';
 
@@ -63,7 +63,7 @@ export function useOpenCard() {
 export function useDatedTodos(filter: StreamFilter, found: ReadonlySet<string> | null = null): Span[] {
   const { index, sharedInto } = useCards();
   const today = useToday();
-  const key = filterParams(filter).toString();
+  const key = `${filterParams(filter).toString()}|${filter.vaultIds?.join(',') ?? ''}`;
   return useMemo(() => {
     const keep = entryMatcher(filter, today, sharedInto);
     // `found`: the todos with the words searched for, when there are any.
@@ -125,7 +125,7 @@ export function CalendarPage() {
   const [params, setParams] = useSearchParams();
   const param = params.get('m');
   const picked = params.get('d');
-  const month = param && /^\d{4}-\d{2}$/.test(param) ? param : picked && isDateKey(picked) ? monthKey(picked) : monthKey(today);
+  const month = param && /^\d{4}-\d{2}$/.test(param) && isDateKey(`${param}-01`) ? param : picked && isDateKey(picked) ? monthKey(picked) : monthKey(today);
   const day = picked && isDateKey(picked) ? picked : monthKey(today) === month ? today : `${month}-01`;
   const grid = useMemo(() => monthGrid(month, firstDayOfWeek()), [month]);
   const weeks = [0, 1, 2, 3, 4, 5].map((w) => grid.slice(w * 7, w * 7 + 7));
@@ -241,7 +241,7 @@ export function CalendarPage() {
           );
         })}
       </div>
-      <DayAgenda day={day} all={all} />
+      <DayAgenda day={day} all={all} filter={filter} />
     </Page>
   );
 }
@@ -292,7 +292,8 @@ function Chip({ span, day, reach, named, movable, onOpen }: { span: Span; day: s
 }
 
 /** The picked day under the month: its todos, ticked or opened from here, and a box to add one due that day. */
-function DayAgenda({ day, all }: { day: string; all: Span[] }) {
+function DayAgenda({ day, all, filter }: { day: string; all: Span[]; filter: StreamFilter }) {
+  const { vaults, locked } = useCards();
   const today = useToday();
   const tick = useTickTodo();
   const open = useOpenCard();
@@ -301,20 +302,29 @@ function DayAgenda({ day, all }: { day: string; all: Span[] }) {
   const { saveText } = useSaveEntries();
   const toast = useToast();
   const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
   const items = all.filter((s) => s.from <= day && day <= s.to);
+  const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
+  const canAdd = !viewOnly && !filter.archived && (!filter.vaultId || (!!activeVault && canWriteIn(activeVault, locked)));
 
   const add = async () => {
-    if (!text.trim()) return;
-    const result = await saveText(text, { todo: true, due: day });
-    if (result.unlock) toast('Unlock the space first.');
-    else if (result.saved) setText('');
+    if (saving || !text.trim() || !canAdd) return;
+    setSaving(true);
+    try {
+      const defaults = journalDefaults(filter, today);
+      const result = await saveText(text, { ...defaults, todo: true, due: day });
+      if (result.unlock) toast('Unlock the space first.');
+      else if (result.saved) setText('');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <section className="agenda" aria-label={formatDay(day)}>
       <h2 className="agenda__day">
         {relativeDay(day, today)}
-        <Link className="agenda__journal" to={journalPath({ when: day })}>
+        <Link className="agenda__journal" to={journalPath({ ...(filter.vaultId ? { vaultId: filter.vaultId } : {}), when: day })}>
           Written this day
         </Link>
       </h2>
@@ -334,7 +344,7 @@ function DayAgenda({ day, all }: { day: string; all: Span[] }) {
           </li>
         ))}
       </ul>
-      {!viewOnly && (
+      {canAdd && (
         <form
           className="agenda__add"
           onSubmit={(e) => {
@@ -343,7 +353,7 @@ function DayAgenda({ day, all }: { day: string; all: Span[] }) {
           }}
         >
           <Icon name="plus" size={16} />
-          <input value={text} aria-label={`Add a todo due ${formatDay(day)}`} placeholder={`Add a todo due ${relativeDayInSentence(day, today)}`} onChange={(e) => setText(e.target.value)} />
+          <input value={text} disabled={saving} aria-label={`Add a todo due ${formatDay(day)}`} placeholder={`Add a todo due ${relativeDayInSentence(day, today)}`} onChange={(e) => setText(e.target.value)} />
         </form>
       )}
     </section>

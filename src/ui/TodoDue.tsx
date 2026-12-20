@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { tagsForStatus } from '../domain/board';
 import { displayTitle } from '../domain/content';
-import { addDays, formatTime, relativeDay, relativeDayInSentence } from '../domain/dates';
+import { addDays, formatTime, isDateKey, isTimeKey, relativeDay, relativeDayInSentence } from '../domain/dates';
 import { firstDue, REPEAT_CHOICES, repeatLabel } from '../domain/repeat';
 import { completeTodo, isOverdue } from '../domain/todos';
 import type { Repeat, TodoCard } from '../domain/types';
@@ -18,6 +18,11 @@ import { useEscapeToClose } from './useEscapeToClose';
 import { PHONE_QUERY, useMediaQuery } from './useMediaQuery';
 import { useUndo } from './useUndo';
 import { usePopover } from './usePopover';
+import { usePermissions } from './viewOnly';
+
+/** Cooldown preventing double-clicks/double-taps from advancing a repeating todo twice in rapid succession. */
+const REPEAT_TICK_COOLDOWN_MS = 450;
+const recentRepeatTicks = new Map<string, number>();
 
 /**
  * Ticking a todo, from any checkbox. A repeating todo stays open and moves to its next due date, which a toast
@@ -26,6 +31,7 @@ import { usePopover } from './usePopover';
  */
 export function useTickTodo() {
   const { repo, latest } = useServices();
+  const may = usePermissions();
   const today = useToday();
   const toast = useToast();
   const { undoButton } = useUndo();
@@ -35,7 +41,17 @@ export function useTickTodo() {
     return tags === todo.tags ? {} : { tags };
   };
   return (todo: TodoCard, { announce = false } = {}) => {
+    if (!may(todo).edit) return;
     if (todo.status === 'done') return void repo.update(todo.id, { status: 'open', ...retag(todo, 'open') });
+    if (todo.repeat) {
+      const now = Date.now();
+      const prev = recentRepeatTicks.get(todo.id) ?? 0;
+      if (now - prev < REPEAT_TICK_COOLDOWN_MS) return;
+      recentRepeatTicks.set(todo.id, now);
+      if (recentRepeatTicks.size > 200) {
+        for (const [id, at] of recentRepeatTicks) if (now - at >= REPEAT_TICK_COOLDOWN_MS) recentRepeatTicks.delete(id);
+      }
+    }
     const { patch, next } = completeTodo(todo, today);
     const action = repo.action();
     void repo.update(todo.id, { ...patch, ...(patch.status === 'done' ? retag(todo, 'done') : {}) });
@@ -119,11 +135,21 @@ function useDueEdits(card: TodoCard) {
   return {
     today,
     clear,
-    // A due date before the start moves the start to it.
-    setDate: (date: string) => (date ? update({ due: date, ...(card.start && date < card.start ? { start: date } : {}) }) : clear()),
-    setTime: (time: string) => update({ dueTime: time || null, ...(!card.due && time ? { due: today } : {}) }),
+    // A due date before the start moves the start to it. Ignore partial/out-of-range browser input values.
+    setDate: (date: string) => {
+      if (!date) return clear();
+      if (!isDateKey(date)) return;
+      update({ due: date, ...(card.start && date < card.start ? { start: date } : {}) });
+    },
+    setTime: (time: string) => {
+      if (time && !isTimeKey(time)) return;
+      update({ dueTime: time || null, ...(!card.due && time ? { due: today } : {}) });
+    },
     // A start after the due date moves the due date to it, so it's never due before it starts.
-    setStart: (start: string) => update({ start: start || null, ...(start && card.due && start > card.due ? { due: start } : {}) }),
+    setStart: (start: string) => {
+      if (start && !isDateKey(start)) return;
+      update({ start: start || null, ...(start && card.due && start > card.due ? { due: start } : {}) });
+    },
     repeatSelect: (editable: boolean) => (
       <select
         value={repeatKey(card.repeat)}

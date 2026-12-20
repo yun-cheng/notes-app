@@ -20,6 +20,7 @@ import {
 import type { EntryReminderItem, ScheduledCardItem } from '../sync/protocol';
 import { EntryBubble, ScheduledBubbleContext } from './bubbles';
 import { Page, TagChips, TagPicker, TitleField } from './components';
+import { composing } from './composing';
 import { Editor } from './editor/Editor';
 import { writeClipboard } from './entryActions';
 import { ContextMenu, Item } from './EntryMenu';
@@ -98,7 +99,7 @@ function ScheduledEntrySheet({
   busy: boolean;
   onSaveCard: (next: ScheduledEditableCard) => Promise<void>;
   onReschedule: () => void;
-  onSendNow: () => Promise<boolean>;
+  onSendNow: (overrideCard?: ScheduledEditableCard) => Promise<boolean>;
   onCancel: () => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -128,7 +129,7 @@ function ScheduledEntrySheet({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing || document.querySelectorAll('.dialog-backdrop').length >= 2) return;
+      if (e.key !== 'Escape' || composing(e) || document.querySelectorAll('.dialog-backdrop').length >= 2) return;
       const inText = e.target instanceof Element && !!e.target.closest('.ProseMirror');
       if (e.defaultPrevented && !inText) return;
       e.preventDefault();
@@ -175,6 +176,12 @@ function ScheduledEntrySheet({
     setSaving(true);
     try {
       if (dirty) {
+        // For E2EE entries, hand draftRef directly to onSendNow so it encrypts once with createdAt = now (never clobbering edits with stale card).
+        if (item.payload.startsWith('e1:')) {
+          setDirty(false);
+          if (await onSendNow(draftRef.current)) onClose();
+          return;
+        }
         await onSaveCard(draftRef.current);
         setDirty(false);
       }
@@ -548,10 +555,17 @@ function useScheduledCardActions(
   const latestSendAtRef = useRef(item.sendAt);
   latestSendAtRef.current = item.sendAt;
 
-  const sendNow = async (): Promise<boolean> => {
+  const sendNow = async (overrideCard?: ScheduledEditableCard): Promise<boolean> => {
     if (busy) return false;
     setBusy(true);
     try {
+      await saveQueueRef.current;
+      // E2EE payloads are opaque to the server, so stamp createdAt = now before immediate publish.
+      const target = overrideCard ?? card;
+      if (item.payload.startsWith('e1:') && target) {
+        const encoded = await keyring.encode(cardToPayload({ ...target, createdAt: Date.now() }), { id: item.id, vaultId: item.vaultId });
+        await editScheduledCard(item.id, { payload: encoded });
+      }
       await sendScheduledCardNow(item.id);
       void engine.sync();
       toast('Sent');
@@ -617,7 +631,11 @@ function useScheduledCardActions(
       canRemindEveryone={canRemindEveryone}
       submitLabel="Update"
       onPick={async ({ at, scope, remind }) => {
-        await editScheduledCard(item.id, { sendAt: at, remindScope: scope, remind });
+        let payload: string | undefined;
+        if (item.payload.startsWith('e1:') && card) {
+          payload = await keyring.encode(cardToPayload({ ...card, createdAt: at }), { id: item.id, vaultId: item.vaultId });
+        }
+        await editScheduledCard(item.id, { sendAt: at, remindScope: scope, remind, ...(payload ? { payload } : {}) });
         toast(`Rescheduled · ${formatReminderTime(at)}`);
         setRescheduling(false);
       }}
@@ -1004,8 +1022,9 @@ export function RemindersPage() {
                 </h3>
                 {visibleReminders.map((item) => {
                   const v = vaultById.get(item.vaultId);
-                  const canRemindEveryone = vaultAllowsRemindEveryone(v);
-                  const canEdit = !viewOnly && (item.userId === accountId || (item.scope === 'everyone' && !!v && v.role !== 'viewer'));
+                  const canPost = !!v && !v.withheld && canPostWithRole(v.role, v.chat);
+                  const canRemindEveryone = canPost && vaultAllowsRemindEveryone(v);
+                  const canEdit = !viewOnly && (item.userId === accountId || (item.scope === 'everyone' && canPost));
                   return (
                     <EntryReminderRow
                       key={item.id}

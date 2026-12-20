@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router';
+import { permissions } from '../../domain/access';
 import { linkTitle } from '../../domain/cardIndex';
 import { displayTitle } from '../../domain/content';
 import { DAY, formatClock, formatDate } from '../../domain/dates';
 import { cardLines, changeSize, diffLines, restorePatch, sameContent, type DiffLine } from '../../domain/history';
 import type { Card } from '../../domain/types';
-import { useCards } from '../../state/CardsContext';
-import { usePermissions } from '../viewOnly';
+import { useCards, useServices } from '../../state/CardsContext';
+import { isSealed } from '../../storage/repository';
+import { usePermissions, useViewOnly } from '../viewOnly';
 import { SyncAuthExpired, SyncOffline } from '../../sync/engine';
 import { fetchVersion, fetchVersions, sealVersions } from '../../sync/http';
 import type { VersionInfo } from '../../sync/protocol';
@@ -18,6 +20,7 @@ import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { Icon } from '../Icon';
 import { LockedVault } from '../LockedVault';
 import { cardPath } from '../paths';
+import { useToast } from '../Toast';
 import { useUndo } from '../useUndo';
 
 /** A row on the history page: a saved version, or this device's changes that haven't synced yet. */
@@ -75,22 +78,35 @@ export function HistoryPage() {
       </Page>
     );
   }
-  return <History key={card.id} card={card} />;
+  return <History key={`${card.id}:${card.vaultId}`} card={card} />;
 }
 
 function History({ card }: { card: Card }) {
   const { index, repo } = useCards();
+  const { latest } = useServices();
   const may = usePermissions();
-  const canEdit = may(card).edit;
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
+  const canEdit = !card.deleted && may(card).edit;
   const { said } = useUndo();
+  const toast = useToast();
   const navigate = useNavigate();
   const [versions, setVersions] = useState<VersionInfo[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<Map<number, Card>>(new Map());
   const [selected, setSelected] = useState<string | null>(null);
   const [mode, setMode] = useState<'changes' | 'full'>('changes');
+  const [restoring, setRestoring] = useState(false);
   const view = useRef<HTMLElement>(null);
   const requested = useRef(new Set<number>());
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const unsynced = card.seq === 0;
 
@@ -113,17 +129,19 @@ function History({ card }: { card: Card }) {
       fetchVersion(card.id, versionId)
         .then((v) => repo.decode({ id: card.id, vault_id: card.vaultId, updated_at: v.saved_at, deleted: false, seq: 0, payload: v.payload }))
         .then(
-          (decoded) => setLoaded((m) => new Map(m).set(versionId, decoded)),
+          (decoded) => {
+            if (mountedRef.current) setLoaded((m) => new Map(m).set(versionId, decoded));
+          },
           (err: unknown) => {
             requested.current.delete(versionId);
-            setError(problem(err));
+            if (mountedRef.current) setError(problem(err));
           },
         );
     }
   };
 
   const newest = versions?.[0] ? loaded.get(versions[0].id) : undefined;
-  const localAhead = !!newest && !sameContent(card, newest);
+  const localAhead = !!newest && !isSealed(newest) && !sameContent(card, newest);
   const entries: Entry[] = useMemo(
     () => [...(localAhead ? [{ key: LOCAL, info: null }] : []), ...(versions ?? []).map((info) => ({ key: String(info.id), info }))],
     [versions, localAhead],
@@ -142,14 +160,19 @@ function History({ card }: { card: Card }) {
 
   const shown = entry ? (entry.info ? loaded.get(entry.info.id) : card) : undefined;
   const previous = before ? (before.info ? loaded.get(before.info.id) : card) : undefined;
+  const shownSealed = !!shown && isSealed(shown);
+  const prevSealed = !!previous && isSealed(previous);
   const ready = !!shown && (!before || !!previous);
 
   const titleOf = (linkId: string, label: string) => linkTitle(index, linkId, label);
   const tagName = (tagId: string) => linkTitle(index, tagId, 'Deleted tag');
   const diff = useMemo<DiffLine[]>(
-    () => (ready && shown ? diffLines(previous ? cardLines(previous, titleOf, tagName) : [], cardLines(shown, titleOf, tagName)) : []),
+    () =>
+      ready && shown && !shownSealed
+        ? diffLines(previous && !prevSealed ? cardLines(previous, titleOf, tagName) : [], cardLines(shown, titleOf, tagName))
+        : [],
     // titleOf and tagName only read the index.
-    [ready, shown, previous, index],
+    [ready, shown, shownSealed, previous, prevSealed, index],
   );
   const size = changeSize(diff);
 
@@ -159,12 +182,26 @@ function History({ card }: { card: Card }) {
   };
 
   const restore = async (version: Card, label: string) => {
-    // Keeps what is there now as its own version. If this fails, the restore still goes ahead.
-    await sealVersions(card.id).catch(() => undefined);
-    const action = repo.action();
-    await repo.update(card.id, restorePatch(version));
-    said(`Restored the version from ${label}`, action);
-    void navigate(cardPath(card));
+    if (restoring || isSealed(version) || !canEdit) return;
+    setRestoring(true);
+    try {
+      // Keeps what is there now as its own version. If this fails, the restore still goes ahead.
+      await sealVersions(card.id).catch(() => undefined);
+      const { index: nowIndex, locked: nowLocked, vaults: nowVaults, shared: nowShared } = latest();
+      const nowCard = nowIndex.byId.get(card.id);
+      if (!mountedRef.current || viewOnlyRef.current || !nowCard || nowCard.deleted || nowLocked.has(nowCard.vaultId) || !permissions(nowCard, nowVaults, nowShared).edit) {
+        if (mountedRef.current) toast("This version can't be restored right now.");
+        return;
+      }
+      const action = repo.action();
+      await repo.update(card.id, restorePatch(version));
+      said(`Restored the version from ${label}`, action);
+      if (mountedRef.current) void navigate(cardPath(nowCard));
+    } catch {
+      if (mountedRef.current) toast("That version couldn't be restored.");
+    } finally {
+      if (mountedRef.current) setRestoring(false);
+    }
   };
 
   const back = (
@@ -220,21 +257,29 @@ function History({ card }: { card: Card }) {
                     Full text
                   </button>
                 </div>
-                {ready && mode === 'changes' && (
+                {ready && !shownSealed && mode === 'changes' && (
                   <span className="history__size">
-                    {before ? (size.added || size.removed ? `+${size.added} −${size.removed} words` : 'No text changes') : 'First version'}
+                    {prevSealed
+                      ? 'Earlier version unreadable'
+                      : before
+                        ? size.added || size.removed
+                          ? `+${size.added} −${size.removed} words`
+                          : 'No text changes'
+                        : 'First version'}
                   </span>
                 )}
                 <span className="card-bar__spacer" />
-                {canEdit && shown && entry.info && !sameContent(card, shown) && (
-                  <button type="button" className="btn btn--primary" onClick={() => void restore(shown, when(entry.info!.saved_at))}>
-                    Restore
+                {canEdit && shown && !shownSealed && entry.info && !sameContent(card, shown) && (
+                  <button type="button" className="btn btn--primary" disabled={restoring} onClick={() => void restore(shown, when(entry.info!.saved_at))}>
+                    {restoring ? 'Restoring…' : 'Restore'}
                   </button>
                 )}
               </div>
             )}
             {!ready ? (
               <Empty>Loading…</Empty>
+            ) : shownSealed ? (
+              <Empty>This version was encrypted with a key this device doesn’t have and can’t be read or restored here.</Empty>
             ) : mode === 'full' ? (
               <>
                 <h2 className="history__title">{displayTitle(shown!)}</h2>

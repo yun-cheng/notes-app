@@ -231,7 +231,7 @@ export function PhotosPage() {
   keys.current = { order, selecting, chosen, clear, copyPhoto };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector('.dialog-backdrop, .context-menu')) return;
+      if (e.defaultPrevented || document.querySelector('.dialog-backdrop, .feed-post-page, .context-menu')) return;
       if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
       const k = keys.current;
       const mod = (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey;

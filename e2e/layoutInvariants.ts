@@ -152,7 +152,7 @@ export async function collectLayoutSnapshot(
 
       const inspectHeads = (): HeadSnapshot[] => {
         const heads: HeadSnapshot[] = [];
-        for (const head of document.querySelectorAll('.page__head')) {
+        for (const head of document.querySelectorAll('.page__head, .feed-post-page__head')) {
           if (!visibleRect(head)) continue;
           const headStyle = styleOf(head);
 

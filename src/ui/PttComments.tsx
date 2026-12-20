@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
-import { feedAvatarInitial, formatPttCommentTime } from '../domain/feedDisplay';
+import { feedAvatarInitial, formatPttCommentTime, mergePttComments } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
@@ -367,14 +367,18 @@ export function PttComments({
     [data?.authorId, card.feed?.author],
   );
 
-  const indexedComments = useMemo(
-    () => (data?.comments ?? []).map((c, idx) => ({ ...c, floor: idx + 1 })),
-    [data?.comments],
+  const mergedComments = useMemo(
+    () =>
+      mergePttComments(data?.comments ?? [], {
+        postCreatedAt: data?.publishedAt || card.createdAt,
+        now: data?.fetchedAt || undefined,
+      }),
+    [data?.comments, data?.publishedAt, data?.fetchedAt, card.createdAt],
   );
 
   const opCount = useMemo(
-    () => (authorId ? indexedComments.filter((c) => c.userId.toLowerCase() === authorId).length : 0),
-    [indexedComments, authorId],
+    () => (authorId ? mergedComments.filter((c) => c.userId.toLowerCase() === authorId).length : 0),
+    [mergedComments, authorId],
   );
 
   const mutedAuthorKeys = useMemo(() => {
@@ -393,10 +397,9 @@ export function PttComments({
       if (!cur.size) return cur;
       let changed = false;
       const next = new Set(cur);
-      for (const c of indexedComments) {
+      for (const c of mergedComments) {
         if (normalizeFeedAuthorMatchKey(c.userId) === authorKey) {
-          const k = `${c.floor}-${c.userId}-${c.time}`;
-          if (next.delete(k)) changed = true;
+          if (next.delete(c.key)) changed = true;
         }
       }
       return changed ? next : cur;
@@ -439,7 +442,7 @@ export function PttComments({
   };
 
   const filtered = useMemo(() => {
-    let list = indexedComments;
+    let list = mergedComments;
     if (filter === 'up') list = list.filter((c) => c.tag === '推');
     else if (filter === 'down') list = list.filter((c) => c.tag === '噓');
     else if (filter === 'op') list = authorId ? list.filter((c) => c.userId.toLowerCase() === authorId) : [];
@@ -454,12 +457,12 @@ export function PttComments({
       const explicitFloor = q.match(EXPLICIT_FLOOR_JUMP_RE);
       if (explicitFloor) {
         const targetFloor = Number(explicitFloor[1] ?? explicitFloor[2]);
-        list = list.filter((c) => c.floor === targetFloor);
+        list = list.filter((c) => c.floor <= targetFloor && targetFloor <= c.endFloor);
       } else if (BARE_DIGITS_RE.test(q)) {
         const targetFloor = Number(q);
         list = list.filter(
           (c) =>
-            c.floor === targetFloor ||
+            (c.floor <= targetFloor && targetFloor <= c.endFloor) ||
             (!mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId)) &&
               (c.content.includes(q) || c.userId.includes(q))),
         );
@@ -473,7 +476,7 @@ export function PttComments({
       }
     }
     return list;
-  }, [indexedComments, mutedAuthorKeys, filter, authorId, focusUser, searchQuery]);
+  }, [mergedComments, mutedAuthorKeys, filter, authorId, focusUser, searchQuery]);
 
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
@@ -674,7 +677,7 @@ export function PttComments({
         <>
           <div className="feed-comments__list">
             {visible.map((c) => {
-              const commentKey = `${c.floor}-${c.userId}-${c.time}`;
+              const commentKey = c.key;
               const isBlocked = mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId));
               const isPeeked = isBlocked && peekedBlocked.has(commentKey);
               if (isBlocked && !isPeeked) {

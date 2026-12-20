@@ -193,11 +193,13 @@ export function computeRawEngagement(feed: CardFeedSource | undefined | null): n
   if (feed.platform === 'dcard') {
     const hasLikes = typeof feed.dcardLikeCount === 'number' && Number.isFinite(feed.dcardLikeCount);
     const hasComments = typeof feed.dcardCommentCount === 'number' && Number.isFinite(feed.dcardCommentCount);
-    if (!hasLikes && !hasComments) return null;
+    const hasCollections = typeof feed.dcardCollectionCount === 'number' && Number.isFinite(feed.dcardCollectionCount);
+    if (!hasLikes && !hasComments && !hasCollections) return null;
     const likes = hasLikes ? Math.max(0, feed.dcardLikeCount!) : 0;
     const comments = hasComments ? Math.max(0, feed.dcardCommentCount!) : 0;
-    // Dcard likes are more abundant than PTT pushes; weight comments slightly higher for active discussion velocity.
-    return Math.max(0, likes * 0.6 + comments * 0.9);
+    const collections = hasCollections ? Math.max(0, feed.dcardCollectionCount!) : 0;
+    // Dcard likes are more abundant than PTT pushes; weight comments and bookmarks (收藏) higher for active/high-value signal.
+    return Math.max(0, likes * 0.6 + comments * 0.9 + collections * 1.1);
   }
   const hasPush = typeof feed.pttPushScore === 'number' && Number.isFinite(feed.pttPushScore);
   const hasComments = typeof feed.pttCommentCount === 'number' && Number.isFinite(feed.pttCommentCount);

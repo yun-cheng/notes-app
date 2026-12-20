@@ -17,6 +17,7 @@ export interface ParsedFeedItem {
   dcardForumName?: string;
   dcardLikeCount?: number;
   dcardCommentCount?: number;
+  dcardCollectionCount?: number;
   dcardComments?: DcardComment[];
 }
 

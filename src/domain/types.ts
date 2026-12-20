@@ -217,7 +217,9 @@ export interface CardFeedSource {
   dcardLikeCount?: number;
   /** Taiwan Dcard comment (留言) count at import/sync time. */
   dcardCommentCount?: number;
-  /** Up to 25 sanitized B1/B2 Dcard comments captured via extension or bridge. */
+  /** Taiwan Dcard bookmark / saved (收藏) count at import/sync time. */
+  dcardCollectionCount?: number;
+  /** Up to 50 sanitized B1/B2 Dcard comments captured via extension or bridge. */
   dcardComments?: DcardComment[];
 }
 

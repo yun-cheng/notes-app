@@ -1,3 +1,4 @@
+import { MAX_DCARD_BOARDS, normalizeDcardBoardList } from './dcardParser';
 import { isGenericAnonymousAuthor } from './feedDisplay';
 
 /** The layouts a space can open on by default (since 2026-12-06). */
@@ -71,6 +72,8 @@ export interface SpaceFeedSettings {
   mutedKeywords?: string[];
   mutedAuthors?: string[];
   calmMode?: boolean;
+  /** Followed Dcard forum aliases (e.g. `['tech_job', 'stock']`) used by background extension sync. */
+  dcardBoards?: string[];
 }
 
 export const FEED_DEFAULT_MODE_OPTIONS = [
@@ -287,6 +290,14 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
     if (f.calmMode !== undefined) {
       if (typeof f.calmMode !== 'boolean') return undefined;
       if (f.calmMode) parsedFeed.calmMode = true;
+    }
+    if (f.dcardBoards !== undefined && f.dcardBoards !== null) {
+      if (!Array.isArray(f.dcardBoards) || f.dcardBoards.length > MAX_DCARD_BOARDS) return undefined;
+      for (const item of f.dcardBoards) {
+        if (typeof item !== 'string') return undefined;
+      }
+      const normalizedBoards = normalizeDcardBoardList(f.dcardBoards as string[]);
+      if (normalizedBoards.length) parsedFeed.dcardBoards = normalizedBoards;
     }
     if (Object.keys(parsedFeed).length) out.feed = parsedFeed;
   }

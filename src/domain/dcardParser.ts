@@ -149,13 +149,34 @@ export function canonicalDcardExternalId(postId: string, _forum?: string | null)
   return `dcard:${cleanId}`;
 }
 
-/** Compact heart count display (`1.2k`, `342`, or `''` for zero). */
-export function formatDcardLikeLabel(likes: number | null | undefined): string {
-  if (typeof likes !== 'number' || !Number.isFinite(likes) || likes <= 0) return '';
-  const n = Math.round(likes);
+/** Compact count display for Dcard likes, comments, and saves (`1.2k`, `1.5萬`, `342`, or `''` for zero). */
+export function formatDcardCountLabel(count: number | null | undefined): string {
+  if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) return '';
+  const n = Math.round(count);
   if (n >= 10_000) return `${(n / 10_000).toFixed(1).replace(/\.0$/, '')}萬`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}k`;
   return String(n);
+}
+
+/** Compact heart count display (`1.2k`, `342`, or `''` for zero). */
+export function formatDcardLikeLabel(likes: number | null | undefined): string {
+  return formatDcardCountLabel(likes);
+}
+
+export const MAX_DCARD_BOARDS = 8;
+
+/** Normalizes and deduplicates a list of Dcard forum aliases (e.g. `['tech_job', 'stock']`). */
+export function normalizeDcardBoardList(rawList: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of rawList) {
+    const alias = normalizeDcardForumAlias(raw);
+    if (!alias || seen.has(alias)) continue;
+    seen.add(alias);
+    out.push(alias);
+    if (out.length >= MAX_DCARD_BOARDS) break;
+  }
+  return out;
 }
 
 /** Shared engagement heat tone for Dcard like counts (matches `.bubble__feed-heat--*` across stream & Newsroom). */

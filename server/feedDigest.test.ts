@@ -1234,4 +1234,165 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
     expect(quotaFb.status).toBe(200);
     expect(embedCalls).toBe(0);
   });
+
+  it('persists Dcard saved counts (dcardCollectionCount) and upgrades 匿名 post/comment authors in place on re-push', async () => {
+    const { db, signIn, call } = setup();
+    const ann = await signIn('ann');
+
+    const space = (await (
+      await call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({ name: 'Dcard Tech', chat: { feed: { enabled: true, dcardBoards: ['tech_job', 'stock'] } } }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string; chat?: { feed?: { dcardBoards?: string[] } } };
+    expect(space.chat?.feed?.dcardBoards).toEqual(['tech_job', 'stock']);
+
+    const bridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }) },
+        ann.cookie,
+      )
+    ).json()) as CreateSpaceFeedResponse;
+
+    // 1. Initial forum-list push with generic 匿名 author, short excerpt, no saved count, 1 anonymous comment.
+    const first = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256888001',
+              platform: 'dcard',
+              author: '匿名',
+              title: '#請益 2026 系統設計準備',
+              text: '分享幾題常考設計…',
+              url: 'https://www.dcard.tw/f/tech_job/p/256888001',
+              dcardForum: 'tech_job',
+              dcardLikeCount: 25,
+              dcardCommentCount: 3,
+              dcardComments: [{ floor: 1, author: '匿名', content: '卡一個' }],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; cardIds: string[] };
+    expect(first.imported).toBe(1);
+
+    // 2. Re-push from single-post API with real school+dept author, saved count, full body, and real commenter author.
+    const second = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256888001',
+              platform: 'dcard',
+              author: '國立臺灣大學 資訊工程學系',
+              title: '#請益 2026 系統設計準備',
+              text: '分享幾題常考設計…完整整理了快取一致性、分散式鎖與限流實作心得，附上面試官追問清單。',
+              url: 'https://www.dcard.tw/f/tech_job/p/256888001',
+              dcardForum: 'tech_job',
+              dcardLikeCount: 188,
+              dcardCommentCount: 24,
+              dcardCollectionCount: 73,
+              dcardComments: [
+                { floor: 1, author: '軟體工程師', content: '卡一個', likeCount: 6 },
+                { floor: 2, author: '工程師小明', content: '感謝整理！', likeCount: 12 },
+              ],
+            },
+          ],
+        }),
+      })
+    ).json()) as { imported: number; updated: number };
+    expect(second.imported).toBe(0);
+    expect(second.updated).toBe(1);
+
+    const row = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(first.cardIds[0]).first<{ payload: string }>();
+    const payload = JSON.parse(row!.payload) as {
+      feed: {
+        author?: string;
+        dcardLikeCount?: number;
+        dcardCommentCount?: number;
+        dcardCollectionCount?: number;
+        dcardComments?: { floor: number; author: string; likeCount?: number }[];
+      };
+    };
+    expect(payload.feed.author).toBe('國立臺灣大學 資訊工程學系');
+    expect(payload.feed.dcardLikeCount).toBe(188);
+    expect(payload.feed.dcardCommentCount).toBe(24);
+    expect(payload.feed.dcardCollectionCount).toBe(73);
+    expect(payload.feed.dcardComments?.[0]).toMatchObject({ floor: 1, author: '軟體工程師', likeCount: 6 });
+    expect(payload.feed.dcardComments?.[1]).toMatchObject({ floor: 2, author: '工程師小明', likeCount: 12 });
+
+    // 3. A subsequent fallback push with `author: '匿名'` must NEVER downgrade the real author!
+    await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'dcard:256888001',
+            platform: 'dcard',
+            author: '匿名',
+            url: 'https://www.dcard.tw/f/tech_job/p/256888001',
+            dcardComments: [{ floor: 1, author: '匿名', content: '卡一個' }],
+          },
+        ],
+      }),
+    });
+    const afterAnonRow = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(first.cardIds[0]).first<{ payload: string }>();
+    const afterAnon = JSON.parse(afterAnonRow!.payload) as {
+      feed: { author?: string; dcardComments?: { floor: number; author: string }[] };
+    };
+    expect(afterAnon.feed.author).toBe('國立臺灣大學 資訊工程學系');
+    expect(afterAnon.feed.dcardComments?.[0].author).toBe('軟體工程師');
+
+    // 4. Explicit `dcardCollectionCount: 0` is stored when previously absent (prevents redundant auto-syncs).
+    const zeroSavePush = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256888002',
+              platform: 'dcard',
+              author: '清華大學',
+              title: '零收藏測試文章',
+              text: '內文',
+              url: 'https://www.dcard.tw/f/tech_job/p/256888002',
+              dcardLikeCount: 2,
+              dcardCommentCount: 0,
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    const zeroUpgrade = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${bridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'dcard:256888002',
+              platform: 'dcard',
+              url: 'https://www.dcard.tw/f/tech_job/p/256888002',
+              dcardCollectionCount: 0,
+            },
+          ],
+        }),
+      })
+    ).json()) as { updated: number };
+    expect(zeroUpgrade.updated).toBe(1);
+    const zeroRow = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(zeroSavePush.cardIds[0]).first<{ payload: string }>();
+    expect((JSON.parse(zeroRow!.payload) as { feed: { dcardCollectionCount?: number } }).feed.dcardCollectionCount).toBe(0);
+  });
 });

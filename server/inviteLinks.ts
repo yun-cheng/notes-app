@@ -26,6 +26,7 @@ interface LinkRow {
   revoked_at: number | null;
   vault_name: string;
   inviter_name: string | null;
+  creator_can_invite: number;
   encryption: string | null;
   members_need_pin: number;
   members_count: number;
@@ -69,7 +70,13 @@ async function fetchLink(db: Database, token: string): Promise<LinkRow | null> {
     (await db
       .prepare(
         `SELECT l.token, l.vault_id, l.role, l.allow_anonymous, l.created_by, l.created_at, l.expires_at, l.max_uses, l.uses, l.revoked_at,
-                v.name AS vault_name, COALESCE(mc.alias, u.name) AS inviter_name, v.encryption, v.members_need_pin,
+                v.name AS vault_name,
+                CASE WHEN mc.user_id IS NOT NULL THEN COALESCE(mc.alias, u.name) ELSE 'Someone' END AS inviter_name,
+                EXISTS (
+                  SELECT 1 FROM vault_access ca
+                  WHERE ca.vault_id = l.vault_id AND ca.user_id = l.created_by AND ca.role IN ('owner', 'admin')
+                ) AS creator_can_invite,
+                v.encryption, v.members_need_pin,
                 (SELECT COUNT(*) FROM vault_members m WHERE m.vault_id = l.vault_id) AS members_count
          FROM vault_invite_links l
          JOIN vaults v ON v.id = l.vault_id
@@ -84,7 +91,7 @@ async function fetchLink(db: Database, token: string): Promise<LinkRow | null> {
 
 function linkError(row: LinkRow | null, at: number): { status: 404 | 410; message: string } | null {
   if (!row) return { status: 404, message: 'Invite link not found' };
-  if (row.revoked_at !== null) return { status: 410, message: 'This invite link has been revoked' };
+  if (row.revoked_at !== null || !row.creator_can_invite) return { status: 410, message: 'This invite link has been revoked' };
   if (row.expires_at !== null && row.expires_at <= at) return { status: 410, message: 'This invite link has expired' };
   if (row.max_uses !== null && row.uses >= row.max_uses) return { status: 410, message: 'This invite link has reached its limit' };
   return null;
@@ -93,12 +100,17 @@ function linkError(row: LinkRow | null, at: number): { status: 404 | 410; messag
 export async function listActiveInviteLinks(db: Database, vaultId: string, at: number): Promise<VaultInviteLink[]> {
   const rows = await db
     .prepare(
-      `SELECT l.token, l.role, l.allow_anonymous, l.created_at, l.expires_at, l.max_uses, l.uses, COALESCE(mc.alias, u.name) AS created_by_name
+      `SELECT l.token, l.role, l.allow_anonymous, l.created_at, l.expires_at, l.max_uses, l.uses,
+              CASE WHEN mc.user_id IS NOT NULL THEN COALESCE(mc.alias, u.name) ELSE 'Someone' END AS created_by_name
        FROM vault_invite_links l
        LEFT JOIN users u ON u.id = l.created_by
        LEFT JOIN vault_members mc ON mc.vault_id = l.vault_id AND mc.user_id = l.created_by
        WHERE l.vault_id = ?
          AND l.revoked_at IS NULL
+         AND EXISTS (
+           SELECT 1 FROM vault_access ca
+           WHERE ca.vault_id = l.vault_id AND ca.user_id = l.created_by AND ca.role IN ('owner', 'admin')
+         )
          AND (l.expires_at IS NULL OR l.expires_at > ?)
          AND (l.max_uses IS NULL OR l.uses < l.max_uses)
        ORDER BY l.created_at DESC`,
@@ -287,7 +299,7 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
       aliasId = `anon:${crypto.randomUUID()}`;
     }
 
-    // Atomically claim a use only while the vault still exists and the caller is not yet a member.
+    // Atomically claim a use only while the vault still exists, creator is still an active owner/admin, and caller is not yet a member.
     const claimed = await c.env.DB.prepare(
       `UPDATE vault_invite_links
        SET uses = uses + 1
@@ -296,6 +308,10 @@ export function inviteLinkSessionRoutes(app: Hono<AppEnv>, now: () => number) {
          AND (expires_at IS NULL OR expires_at > ?)
          AND (max_uses IS NULL OR uses < max_uses)
          AND EXISTS (SELECT 1 FROM vaults WHERE id = vault_invite_links.vault_id)
+         AND EXISTS (
+           SELECT 1 FROM vault_access ca
+           WHERE ca.vault_id = vault_invite_links.vault_id AND ca.user_id = vault_invite_links.created_by AND ca.role IN ('owner', 'admin')
+         )
          AND NOT EXISTS (SELECT 1 FROM vault_members WHERE vault_id = vault_invite_links.vault_id AND user_id = ?)
        RETURNING vault_id`,
     )

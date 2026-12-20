@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { isMemberCopy } from '../../crypto/vaultKeys';
 import { useNavigate } from 'react-router';
 import type { Vault } from '../../domain/types';
@@ -39,6 +39,10 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<MemberRole>('editor');
   const [addingPerson, setAddingPerson] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const vaultIdRef = useRef(vault.id);
+  vaultIdRef.current = vault.id;
   const myRole = vault.role ?? 'owner';
   const owner = myRole === 'owner';
   const admin = !vault.withheld && isVaultAdmin(myRole);
@@ -48,19 +52,43 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
   // Again once this account's own place in it changes: a PIN set, a key asked for or given.
   const mine = `${vault.withheld}|${vault.lock}|${vault.encryption && isMemberCopy(vault.encryption) ? (vault.encryption.member?.public ?? '') : ''}`;
   useEffect(() => {
-    fetchVaultPeople(vault.id).then(setPeople, () => setOffline(true));
+    let live = true;
+    setOffline(false);
+    fetchVaultPeople(vault.id).then(
+      (res) => {
+        if (!live) return;
+        setPeople(res);
+        setOffline(false);
+      },
+      () => {
+        if (live) setOffline(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
   }, [vault.id, mine]);
 
   const run = async (work: () => Promise<VaultPeople | { ok: true }>, done?: string) => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    setBusy(true);
+    const activeVaultId = vault.id;
     try {
       const result = await work();
-      if ('members' in result) setPeople(result);
+      if (vaultIdRef.current === activeVaultId && 'members' in result) {
+        setPeople(result);
+        setOffline(false);
+      }
       if (done) toast(done);
       void engine.sync();
       return true;
     } catch (err) {
       toast(err instanceof SyncOffline ? 'Connect to the internet to change who can see this space.' : "That didn't work. Check the address and try again.");
       return false;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
 
@@ -115,6 +143,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                     <select
                       aria-label={`Role for ${m.name}`}
                       value={m.role}
+                      disabled={busy}
                       onChange={(e) => {
                         const nextRole = e.target.value as MemberRole;
                         void run(() => updateVaultMemberRole(vault.id, m.user_id, nextRole), `${m.name}: ${ROLE_LABEL[nextRole]}`);
@@ -124,7 +153,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                       <option value="editor">Can edit</option>
                       <option value="viewer">Can view and comment</option>
                     </select>
-                    <button type="button" className="btn" onClick={() => void run(() => removeVaultMember(vault.id, m.user_id), `Removed ${m.name}`)}>
+                    <button type="button" className="btn" disabled={busy} onClick={() => void run(() => removeVaultMember(vault.id, m.user_id), `Removed ${m.name}`)}>
                       Remove
                     </button>
                   </span>
@@ -139,7 +168,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
                 <span className="row__preview">Invited · {ROLE_LABEL[i.role]} · joins when they first sign in</span>
               </span>
               {!vault.withheld && canManageRole(myRole, i.role) && (
-                <button type="button" className="btn" onClick={() => void run(() => cancelVaultInvite(vault.id, i.email))}>
+                <button type="button" className="btn" disabled={busy} onClick={() => void run(() => cancelVaultInvite(vault.id, i.email))}>
                   Cancel
                 </button>
               )}
@@ -156,7 +185,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
               <option value="editor">Can edit</option>
               <option value="viewer">Can view and comment</option>
             </select>
-            <button type="submit" className="btn btn--primary" disabled={!email.trim()}>
+            <button type="submit" className="btn btn--primary" disabled={busy || !email.trim()}>
               Share
             </button>
             <button
@@ -198,7 +227,7 @@ export function VaultPeopleSection({ vault }: { vault: Vault }) {
         </p>
       )}
       {!owner && (
-        <button type="button" className="btn vault-gap" onClick={() => void leave()}>
+        <button type="button" className="btn vault-gap" disabled={busy} onClick={() => void leave()}>
           Leave this space
         </button>
       )}
@@ -216,6 +245,8 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
   const [allowAnonymous, setAllowAnonymous] = useState(false);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [revokingTokens, setRevokingTokens] = useState<Set<string>>(() => new Set());
+  const revokingRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     let live = true;
@@ -252,12 +283,18 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
   };
 
   const revoke = async (token: string) => {
+    if (revokingRef.current.has(token)) return;
+    revokingRef.current.add(token);
+    setRevokingTokens(new Set(revokingRef.current));
     try {
       const next = await revokeVaultInviteLink(vault.id, token);
       setLinks(next);
       toast('Invite link revoked');
     } catch (err) {
       toast(err instanceof SyncOffline ? 'Connect to the internet to revoke this link.' : 'Could not revoke that invite link.');
+    } finally {
+      revokingRef.current.delete(token);
+      setRevokingTokens(new Set(revokingRef.current));
     }
   };
 
@@ -332,7 +369,7 @@ function InviteLinksBlock({ vault }: { vault: Vault }) {
                   <button type="button" className="btn" onClick={() => void copy(l.token)}>
                     Copy link
                   </button>
-                  <button type="button" className="btn" onClick={() => void revoke(l.token)}>
+                  <button type="button" className="btn" disabled={revokingTokens.has(l.token)} onClick={() => void revoke(l.token)}>
                     Revoke
                   </button>
                 </span>
@@ -360,12 +397,15 @@ function LetIn({ vault, person, onDone }: { vault: Vault; person: VaultPeople['m
   const toast = useToast();
   const [pin, setPin] = useState('');
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const needsPin = !keyring.key(vault.id)?.extractable;
   if (!person.key || !vault.encryption || isMemberCopy(vault.encryption)) return null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -379,6 +419,7 @@ function LetIn({ vault, person, onDone }: { vault: Vault; person: VaultPeople['m
       setError(err instanceof SyncOffline ? 'Connect to the internet to let them in.' : 'That didn’t work: they may have asked again since. Reload and check the code once more.');
     } finally {
       setPin('');
+      busyRef.current = false;
       setBusy(false);
     }
   };

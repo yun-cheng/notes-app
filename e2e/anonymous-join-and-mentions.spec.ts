@@ -41,11 +41,13 @@ test('anonymous join via invite link with persistent alias and @mentions', async
     const inviteUrl = await demoPage.evaluate(() => navigator.clipboard.readText());
     expect(inviteUrl).toContain('/join/');
 
-    // 2. Sam opens the invite link, sees the alias picker, chooses "Silver Fox", and joins.
+    // 2. Sam opens the invite link, sees the alias picker, verifies email-shaped aliases are blocked, chooses "Silver Fox", and joins.
     await samPage.goto(inviteUrl);
     await expect(samPage.getByRole('heading', { name: spaceName })).toBeVisible({ timeout: 10_000 });
     const aliasInput = samPage.getByLabel('Your alias in this space');
     await expect(aliasInput).toBeVisible();
+    await aliasInput.fill('sam@demo.test');
+    await expect(samPage.getByRole('button', { name: new RegExp(`Join “${spaceName}”`) })).toBeDisabled();
     await aliasInput.fill('Silver Fox');
     await samPage.getByRole('button', { name: 'Join as Silver Fox' }).click();
 
@@ -94,6 +96,20 @@ test('anonymous join via invite link with persistent alias and @mentions', async
     const todoBubble = demoPage.locator('.bubble--todo', { hasText: todoText }).first();
     await expect(todoBubble).toBeVisible({ timeout: 10_000 });
     await expect(todoBubble).toContainText('Due today');
+
+    // 6. Sam leaves the space; verify the audit log never leaks Sam's real identity or email after departure.
+    const samMe = await samPage.evaluate(async () => (await (await fetch('/api/me')).json()) as { user: { id: string; email: string } });
+    const leaveStatus = await samPage.evaluate(
+      async ({ id, uid }) => (await fetch(`/api/vaults/${encodeURIComponent(id)}/members/${encodeURIComponent(uid)}`, { method: 'DELETE' })).status,
+      { id: vaultId, uid: samMe.user.id },
+    );
+    expect(leaveStatus).toBe(200);
+    const eventsText = await demoPage.evaluate(
+      async (id) => JSON.stringify(await (await fetch(`/api/vaults/${encodeURIComponent(id)}/events`)).json()),
+      vaultId,
+    );
+    expect(eventsText).not.toContain(samMe.user.id);
+    expect(eventsText).not.toContain(samMe.user.email);
 
     demoGuard.assertClean();
     samGuard.assertClean();

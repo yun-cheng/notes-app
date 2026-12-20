@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useBackToClose } from './backStack';
+import { canPostWithRole, isFeedSpace } from '../domain/chatSettings';
 import { count } from '../domain/plural';
 import { displayTitle } from '../domain/content';
 import type { Card } from '../domain/types';
@@ -9,6 +10,7 @@ import { createPublicLink, deletePublicLink, fetchCardShares, shareCard, unshare
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
 import { useToast } from './Toast';
+import { usePermissions } from './viewOnly';
 
 const ROLE_LABEL: Record<ShareRole, string> = { view: 'Can view', comment: 'Can comment', edit: 'Can edit' };
 const EXPIRY = [
@@ -20,9 +22,9 @@ const EXPIRY = [
 
 const people = (n: number) => count(n, 'person', 'people');
 
-function RoleSelect({ value, onChange, label }: { value: ShareRole; onChange: (role: ShareRole) => void; label: string }) {
+function RoleSelect({ value, onChange, label, disabled }: { value: ShareRole; onChange: (role: ShareRole) => void; label: string; disabled?: boolean }) {
   return (
-    <select value={value} aria-label={label} onChange={(e) => onChange(e.target.value as ShareRole)}>
+    <select value={value} aria-label={label} disabled={disabled} onChange={(e) => onChange(e.target.value as ShareRole)}>
       {(['view', 'comment', 'edit'] as const).map((r) => (
         <option key={r} value={r}>
           {ROLE_LABEL[r]}
@@ -36,6 +38,7 @@ function RoleSelect({ value, onChange, label }: { value: ShareRole; onChange: (r
 export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void }) {
   useBackToClose(onClose);
   const { vaults, locked, engine } = useCards();
+  const may = usePermissions();
   const toast = useToast();
   const dialog = useRef<HTMLDivElement>(null);
   const [shares, setShares] = useState<CardShares | null>(null);
@@ -45,18 +48,48 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
   const [target, setTarget] = useState('');
   const [vaultRole, setVaultRole] = useState<ShareRole>('view');
   const [expiry, setExpiry] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const cardIdRef = useRef(card.id);
+  cardIdRef.current = card.id;
 
+  const canShare = may(card).share && !locked.has(card.vaultId);
   const home = vaults.find((v) => v.id === card.vaultId);
   const isPrivate = home?.lock === 'pin';
   const [confirmed, setConfirmed] = useState(!isPrivate);
-  const others = vaults.filter((v) => v.id !== card.vaultId && !v.encryption && !v.withheld && !locked.has(v.id));
+  const others = vaults.filter(
+    (v) =>
+      v.id !== card.vaultId &&
+      !v.encryption &&
+      !v.withheld &&
+      !locked.has(v.id) &&
+      !v.id.startsWith('reports-') &&
+      !isFeedSpace(v) &&
+      canPostWithRole(v.role, v.chat),
+  );
   const chosen = others.find((v) => v.id === target);
 
+  // Auto-close immediately if View-Only is turned on, the space locks, or sharing permissions are revoked.
   useEffect(() => {
-    fetchCardShares(card.id).then(setShares, (err: unknown) =>
-      setProblem(err instanceof SyncOffline ? 'Sharing needs a connection.' : "This card can't be shared until it has synced."),
+    if (!canShare) onClose();
+  }, [canShare, onClose]);
+
+  useEffect(() => {
+    let live = true;
+    setShares(null);
+    setProblem(null);
+    setConfirmed(!isPrivate);
+    setTarget('');
+    fetchCardShares(card.id).then(
+      (next) => live && setShares(next),
+      (err: unknown) =>
+        live &&
+        setProblem(err instanceof SyncOffline ? 'Sharing needs a connection.' : "This card can't be shared until it has synced."),
     );
-  }, [card.id]);
+    return () => {
+      live = false;
+    };
+  }, [card.id, isPrivate]);
 
   const backdrop = useBackdropClose(onClose);
   useDialogFocus(dialog);
@@ -73,8 +106,13 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
   }, [onClose]);
 
   const run = async (work: () => Promise<CardShares>, done?: string) => {
+    if (busyRef.current || !canShare) return false;
+    busyRef.current = true;
+    setBusy(true);
+    const activeCardId = card.id;
     try {
-      setShares(await work());
+      const next = await work();
+      if (cardIdRef.current === activeCardId) setShares(next);
       // Brings the new list of what's shared into which vault, so the card shows there straight away.
       void engine.sync();
       if (done) toast(done);
@@ -82,6 +120,9 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
     } catch (err) {
       toast(err instanceof SyncOffline ? 'Sharing needs a connection.' : "That didn't work. Try again.");
       return false;
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
   };
 
@@ -136,9 +177,9 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
           <>
             <h3>People</h3>
             <form className="share-form" onSubmit={(e) => void addPerson(e)}>
-              <input className="text-input" type="email" value={email} placeholder="Email address" aria-label="Email address" onChange={(e) => setEmail(e.target.value)} />
-              <RoleSelect value={emailRole} onChange={setEmailRole} label="Access for this person" />
-              <button type="submit" className="btn btn--primary" disabled={!email.trim()}>
+              <input className="text-input" type="email" value={email} placeholder="Email address" aria-label="Email address" disabled={busy} onChange={(e) => setEmail(e.target.value)} />
+              <RoleSelect value={emailRole} onChange={setEmailRole} label="Access for this person" disabled={busy} />
+              <button type="submit" className="btn btn--primary" disabled={busy || !email.trim()}>
                 Share
               </button>
             </form>
@@ -148,8 +189,8 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                   <span>
                     {p.name} <span className="muted">{p.email}</span>
                   </span>
-                  <RoleSelect value={p.role} label={`Access for ${p.name}`} onChange={(r) => void run(() => shareCard(card.id, { email: p.email }, r))} />
-                  <button type="button" className="btn btn--quiet" onClick={() => void run(() => unshareCard(card.id, 'user', p.user_id))}>
+                  <RoleSelect value={p.role} label={`Access for ${p.name}`} disabled={busy} onChange={(r) => void run(() => shareCard(card.id, { email: p.email }, r))} />
+                  <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void run(() => unshareCard(card.id, 'user', p.user_id))}>
                     Remove
                   </button>
                 </li>
@@ -159,40 +200,44 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                   <span>
                     {i.email} <span className="muted">invited, sees it after signing up</span>
                   </span>
-                  <RoleSelect value={i.role} label={`Access for ${i.email}`} onChange={(r) => void run(() => shareCard(card.id, { email: i.email }, r))} />
-                  <button type="button" className="btn btn--quiet" onClick={() => void run(() => unshareCard(card.id, 'invite', i.email))}>
+                  <RoleSelect value={i.role} label={`Access for ${i.email}`} disabled={busy} onChange={(r) => void run(() => shareCard(card.id, { email: i.email }, r))} />
+                  <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void run(() => unshareCard(card.id, 'invite', i.email))}>
                     Remove
                   </button>
                 </li>
               ))}
             </ul>
 
-            {others.length > 0 && (
+            {(others.length > 0 || shares.vaults.length > 0) && (
               <>
                 <h3>A space's members</h3>
-                <div className="share-form">
-                  <select value={target} aria-label="Space to share with" onChange={(e) => setTarget(e.target.value)}>
-                    <option value="">Choose a space</option>
-                    {others.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name}
-                        {v.members ? ` (${people(v.members)})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                  <RoleSelect value={vaultRole} onChange={setVaultRole} label="Access for the space's members" />
-                </div>
-                {chosen && (
-                  <div className="dialog__warn">
-                    <p>
-                      This card is in {home?.name}
-                      {home?.members ? ` (${people(home.members)})` : ''}. Share it with {chosen.name}
-                      {chosen.members ? ` (${people(chosen.members)})` : ''}?
-                    </p>
-                    <button type="button" className="btn btn--primary" onClick={() => void addVault()}>
-                      Share with {chosen.name}
-                    </button>
-                  </div>
+                {others.length > 0 && (
+                  <>
+                    <div className="share-form">
+                      <select value={target} aria-label="Space to share with" disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+                        <option value="">Choose a space</option>
+                        {others.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name}
+                            {v.members ? ` (${people(v.members)})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                      <RoleSelect value={vaultRole} onChange={setVaultRole} label="Access for the space's members" disabled={busy} />
+                    </div>
+                    {chosen && (
+                      <div className="dialog__warn">
+                        <p>
+                          This card is in {home?.name}
+                          {home?.members ? ` (${people(home.members)})` : ''}. Share it with {chosen.name}
+                          {chosen.members ? ` (${people(chosen.members)})` : ''}?
+                        </p>
+                        <button type="button" className="btn btn--primary" disabled={busy} onClick={() => void addVault()}>
+                          Share with {chosen.name}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
                 <ul className="share-list">
                   {shares.vaults.map((v) => (
@@ -200,13 +245,13 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                       <span>
                         {v.name} <span className="muted">{people(v.members)}</span>
                       </span>
-                      {/* Only a vault the sharer is in can have its access changed by them; one shared by someone else just says it. */}
-                      {vaults.some((own) => own.id === v.vault_id) ? (
-                        <RoleSelect value={v.role} label={`Access for ${v.name}'s members`} onChange={(r) => void run(() => shareCard(card.id, { vault_id: v.vault_id }, r))} />
+                      {/* Only a writable, unlocked, unencrypted space the sharer is in can have its role changed; others stay revocable. */}
+                      {others.some((own) => own.id === v.vault_id) ? (
+                        <RoleSelect value={v.role} label={`Access for ${v.name}'s members`} disabled={busy} onChange={(r) => void run(() => shareCard(card.id, { vault_id: v.vault_id }, r))} />
                       ) : (
                         <span className="muted">{ROLE_LABEL[v.role]}</span>
                       )}
-                      <button type="button" className="btn btn--quiet" onClick={() => void run(() => unshareCard(card.id, 'vault', v.vault_id))}>
+                      <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void run(() => unshareCard(card.id, 'vault', v.vault_id))}>
                         Remove
                       </button>
                     </li>
@@ -218,14 +263,14 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
             <h3>Anyone with the link</h3>
             <p className="prose-note">Read only. The link isn't listed anywhere, and you can turn it off.</p>
             <div className="share-form">
-              <select value={expiry} aria-label="Link expiry" onChange={(e) => setExpiry(Number(e.target.value))}>
+              <select value={expiry} aria-label="Link expiry" disabled={busy} onChange={(e) => setExpiry(Number(e.target.value))}>
                 {EXPIRY.map((x, i) => (
                   <option key={x.label} value={i}>
                     {x.label}
                   </option>
                 ))}
               </select>
-              <button type="button" className="btn" onClick={() => void run(() => createPublicLink(card.id, EXPIRY[expiry].days), 'Link created')}>
+              <button type="button" className="btn" disabled={busy} onClick={() => void run(() => createPublicLink(card.id, EXPIRY[expiry].days), 'Link created')}>
                 Create link
               </button>
             </div>
@@ -237,7 +282,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                   <button type="button" className="btn btn--quiet" onClick={() => void copy(linkUrl(l.token))}>
                     Copy
                   </button>
-                  <button type="button" className="btn btn--quiet" onClick={() => void run(() => deletePublicLink(card.id, l.token), 'Link turned off')}>
+                  <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void run(() => deletePublicLink(card.id, l.token), 'Link turned off')}>
                     Turn off
                   </button>
                 </li>

@@ -1,11 +1,12 @@
 import type { Context, Hono } from 'hono';
 import { openCommentCounts } from './comments';
 import { parseChatFolders } from '../src/domain/chatFolders';
+import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { parseNotifyMode } from '../src/domain/notifications';
-import { cardPages, fileAttachments, isOriginal, shownPhotoIds, walk } from '../src/domain/content';
+import { cardPages, fileAttachments, isOriginal, shownPhotoIds } from '../src/domain/content';
 import { DAY, isTimeKey } from '../src/domain/dates';
 import { parsePayload } from '../src/domain/payload';
-import type { CardPayload } from '../src/domain/types';
+import type { CardPayload, JSONNode } from '../src/domain/types';
 import { CAN_WRITE_ACCESS, cardAccess, inEncryptedVault, sharedIntoVaults, sharedWith } from './access';
 import type { SharedResponse } from '../src/sync/protocol';
 import { randomToken } from './auth';
@@ -50,17 +51,37 @@ export async function cardShares(db: Database, cardId: string, now: number): Pro
   return { people: people.results, invites: invites.results, vaults: vaults.results, links: links.results };
 }
 
-/** Only members who can edit a card's own vault may share it onward, and not from encrypted or view-once entries. */
-async function mayShare(c: Context<AppEnv>, cardId: string): Promise<boolean> {
+/** Viewing and revoking existing shares/links is allowed for vault writers even if a card later became view-once or expired. */
+async function mayManageShares(c: Context<AppEnv>, cardId: string): Promise<boolean> {
   const access = await cardAccess(c.env.DB, c.get('user').id, cardId);
   if (!access?.memberWrite) return false;
   if (await inEncryptedVault(c.env.DB, cardId)) return false;
-  const row = await c.env.DB.prepare(`SELECT payload, expires_at FROM cards WHERE id = ? AND deleted = 0`).bind(cardId).first<{ payload: string; expires_at: number | null }>();
+  const row = await c.env.DB.prepare(`SELECT 1 AS ok FROM cards WHERE id = ? AND deleted = 0`).bind(cardId).first();
+  return !!row;
+}
+
+/** Creating new shares or public links additionally forbids view-once and already-expired disappearing cards. */
+async function mayCreateShare(c: Context<AppEnv>, cardId: string, at: number): Promise<boolean> {
+  const access = await cardAccess(c.env.DB, c.get('user').id, cardId);
+  if (!access?.memberWrite) return false;
+  if (await inEncryptedVault(c.env.DB, cardId)) return false;
+  const row = await c.env.DB.prepare(
+    `SELECT c.payload, c.expires_at, v.chat_settings
+     FROM cards c
+     JOIN vaults v ON v.id = c.vault_id
+     WHERE c.id = ? AND c.deleted = 0`,
+  )
+    .bind(cardId)
+    .first<{ payload: string; expires_at: number | null; chat_settings: string | null }>();
   if (!row) return false;
+  if (row.expires_at !== null && row.expires_at <= at) return false;
   if (!row.payload.startsWith('e1:')) {
     try {
       const p = parsePayload(row.payload);
       if (p.viewOnce) return false;
+      const chat = jsonColumn(row.chat_settings, parseVaultChatSettings);
+      const exp = effectiveExpiresAt(p, chat);
+      if (exp !== null && exp <= at) return false;
     } catch {
       // Ignore unparseable.
     }
@@ -85,20 +106,108 @@ interface PublicCard {
   updated_at: number;
 }
 
+function isSafePublicHref(href: unknown): href is string {
+  if (typeof href !== 'string') return false;
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
+/** Strips private node metadata (`cardLink.id`, `photo.place`/`original`/`camera`/`edit`, `file.transcript`, unsafe links) before serving publicly. */
+function sanitizePublicNode(node: JSONNode): JSONNode {
+  const out: JSONNode = { type: node.type };
+  if (typeof node.text === 'string') out.text = node.text;
+  if (Array.isArray(node.marks)) {
+    const safeMarks = node.marks
+      .map((m) => {
+        if (m.type === 'link') {
+          const href = m.attrs?.href;
+          if (!isSafePublicHref(href)) return null;
+          return { type: 'link', attrs: { href: href.trim() } };
+        }
+        return m.attrs ? { type: m.type, attrs: { ...m.attrs } } : { type: m.type };
+      })
+      .filter((m): m is NonNullable<typeof m> => m !== null);
+    if (safeMarks.length > 0) out.marks = safeMarks;
+  }
+  if (node.attrs && typeof node.attrs === 'object') {
+    if (node.type === 'cardLink') {
+      out.attrs = { label: '' };
+    } else if (node.type === 'photo') {
+      const a = node.attrs as Record<string, unknown>;
+      const displayId = typeof a.edited === 'string' && a.edited ? a.edited : typeof a.id === 'string' ? a.id : '';
+      const clean: Record<string, unknown> = { id: displayId };
+      if (typeof a.alt === 'string') clean.alt = a.alt;
+      out.attrs = clean;
+    } else if (node.type === 'file') {
+      const a = node.attrs as Record<string, unknown>;
+      const clean: Record<string, unknown> = {};
+      if (typeof a.id === 'string') clean.id = a.id;
+      if (typeof a.name === 'string') clean.name = a.name;
+      if (typeof a.mime === 'string') clean.mime = a.mime;
+      if (typeof a.size === 'number') clean.size = a.size;
+      if (typeof a.poster === 'string') clean.poster = a.poster;
+      if (typeof a.width === 'number') clean.width = a.width;
+      if (typeof a.height === 'number') clean.height = a.height;
+      out.attrs = clean;
+    } else {
+      out.attrs = { ...node.attrs };
+    }
+  }
+  if (Array.isArray(node.content)) {
+    out.content = node.content.map(sanitizePublicNode);
+  }
+  return out;
+}
+
 /** The card behind a live public link, as plain data for the read-only page. */
-async function publicCard(db: Database, token: string, now: number): Promise<{ card_id: string; created_by: string; payload: CardPayload; updated_at: number; vault_id: string } | null> {
+async function publicCard(
+  db: Database,
+  token: string,
+  now: number,
+): Promise<{ card_id: string; created_by: string; payload: CardPayload; updated_at: number; vault_id: string; expires_at: number | null } | null> {
   const row = await db
     .prepare(
-      `SELECT l.card_id, l.created_by, c.payload, c.updated_at, c.vault_id, c.expires_at FROM public_links l JOIN cards c ON c.id = l.card_id
-       WHERE l.token = ? AND (l.expires_at IS NULL OR l.expires_at > ?) AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?)`,
+      `SELECT l.card_id, l.created_by, l.expires_at AS link_expires_at, c.payload, c.updated_at, c.vault_id, c.expires_at, v.chat_settings
+       FROM public_links l
+       JOIN cards c ON c.id = l.card_id
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE l.token = ?
+         AND v.encryption IS NULL
+         AND (l.expires_at IS NULL OR l.expires_at > ?)
+         AND c.deleted = 0
+         AND (c.expires_at IS NULL OR c.expires_at > ?)`,
     )
     .bind(token, now, now)
-    .first<{ card_id: string; created_by: string; payload: string; updated_at: number; vault_id: string; expires_at: number | null }>();
+    .first<{
+      card_id: string;
+      created_by: string;
+      link_expires_at: number | null;
+      payload: string;
+      updated_at: number;
+      vault_id: string;
+      expires_at: number | null;
+      chat_settings: string | null;
+    }>();
   // An encrypted or view-once card has nothing the server can show publicly.
   if (!row || row.payload.startsWith('e1:')) return null;
-  const parsed = parsePayload(row.payload);
-  if (parsed.viewOnce || (parsed.expiresAt && parsed.expiresAt <= now)) return null;
-  return { card_id: row.card_id, created_by: row.created_by, payload: parsed, updated_at: row.updated_at, vault_id: row.vault_id };
+  let parsed: CardPayload;
+  try {
+    parsed = parsePayload(row.payload);
+  } catch {
+    return null;
+  }
+  const chat = jsonColumn(row.chat_settings, parseVaultChatSettings);
+  const cardExp = effectiveExpiresAt(parsed, chat);
+  if (parsed.viewOnce || (cardExp !== null && cardExp <= now)) return null;
+  const deadlines = [row.link_expires_at, row.expires_at, cardExp].filter((d): d is number => typeof d === 'number' && d > 0);
+  const expires_at = deadlines.length ? Math.min(...deadlines) : null;
+  return { card_id: row.card_id, created_by: row.created_by, payload: parsed, updated_at: row.updated_at, vault_id: row.vault_id, expires_at };
 }
 
 /** Public links: no session, read only. The page itself is the app at /s/:token. */
@@ -107,17 +216,13 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
     const card = await publicCard(c.env.DB, c.req.param('token'), now());
     if (!card) return c.json({ error: 'This link has expired or was turned off' }, 404);
     const p = card.payload;
-    const pages = cardPages(p);
-    // A link's stored label is the linked card's title, which isn't shared. Leave it out.
-    for (const doc of [p.content, ...pages]) {
-      walk(doc, (n) => {
-        if (n.type === 'cardLink' && n.attrs) n.attrs = { ...n.attrs, label: '' };
-      });
-    }
+    const pages = cardPages(p).map(sanitizePublicNode);
+    const content = sanitizePublicNode(p.content);
+    if (card.expires_at !== null) c.header('Cache-Control', 'no-store');
     return c.json<PublicCard>({
       type: p.type,
       title: p.title,
-      content: p.content,
+      content,
       pages,
       status: p.type === 'todo' ? p.status : null,
       due: p.type === 'todo' ? p.due : null,
@@ -141,7 +246,7 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
       const ids = kind === 'photos' ? [...docs.flatMap(shownPhotoIds), ...docs.flatMap(fileAttachments).flatMap((f) => (f.poster ? [f.poster] : []))] : docs.flatMap(fileAttachments).map((f) => f.id);
       if (!card || !ids.includes(id) || isOriginal(id)) return c.json({ error: 'Not found' }, 404);
       // Only an unsealed attachment belonging to the card's vault, or to a vault it moved from that both the link creator
-      // and the version author introducing the attachment still have access to.
+      // and a recorded version author introducing the attachment have access to (fail-closed if version history is absent).
       const row = await c.env.DB.prepare(
         `SELECT id, owner_id, drive_file_id, mime, size, place_bytes FROM attachments
          WHERE id = ? AND sealed = 0 AND (
@@ -149,18 +254,15 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
            OR (
              vault_id IN (SELECT vault_id FROM card_moves WHERE card_id = ?)
              AND vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
-             AND (
-               NOT EXISTS (SELECT 1 FROM card_versions WHERE card_id = ?)
-               OR EXISTS (
-                 SELECT 1 FROM card_versions v
-                 WHERE v.card_id = ? AND instr(v.payload, ?) > 0
-                   AND (v.author_id IS NULL OR EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = attachments.vault_id AND m.user_id = v.author_id))
-               )
+             AND EXISTS (
+               SELECT 1 FROM card_versions v
+               WHERE v.card_id = ? AND instr(v.payload, ?) > 0
+                 AND (v.author_id IS NULL OR EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = attachments.vault_id AND m.user_id = v.author_id))
              )
            )
          )`,
       )
-        .bind(id, card.vault_id, card.card_id, card.created_by, card.card_id, card.card_id, id)
+        .bind(id, card.vault_id, card.card_id, card.created_by, card.card_id, id)
         .first<{ id: string; owner_id: string; drive_file_id: string; mime: string; size: number; place_bytes: string | null }>();
       const { GOOGLE_CLIENT_ID: clientId, GOOGLE_CLIENT_SECRET: clientSecret } = c.env;
       if (!row || !clientId || !clientSecret) return c.json({ error: 'Not found' }, 404);
@@ -171,7 +273,8 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
         const ranges = row.mime.startsWith('video/') ? await videoPlaceBytes(c.env.DB, row, piece) : [];
         if (!ranges) return c.json({ error: 'Not available' }, 404);
         const file = await piece(c.req.header('range'));
-        return sendAttachment(file, row.mime, 'public, max-age=3600', blanked(file, ranges));
+        const cacheControl = card.expires_at !== null ? 'no-store' : 'public, max-age=3600';
+        return sendAttachment(file, row.mime, cacheControl, blanked(file, ranges));
       } catch (err) {
         if (err instanceof DriveNotConnected || err instanceof DriveFailed) return c.json({ error: 'Not available' }, 404);
         throw err;
@@ -185,12 +288,43 @@ export function publicRoutes(app: Hono<AppEnv>, googleFetch: GoogleFetch, now: (
 export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/shared', async (c) => {
     const me = c.get('user').id;
-    const [cards, vaults, comments, folderRow] = await Promise.all([
+    const at = now();
+    const [rawCards, rawVaults, comments, folderRow] = await Promise.all([
       sharedWith(c.env.DB, me),
       sharedIntoVaults(c.env.DB, me),
-      openCommentCounts(c.env.DB, me),
+      openCommentCounts(c.env.DB, me, at),
       c.env.DB.prepare(`SELECT chat_folders, notify_default FROM users WHERE id = ?`).bind(me).first<{ chat_folders: string | null; notify_default: string | null }>(),
     ]);
+    // Filter out expired (including space autoDeleteSeconds) and view-once cards from shared listings (while preserving soft-deleted tombstones so clients reconcile shared Trash cards cleanly).
+    const allCardIds = [...new Set([...rawCards.map((r) => r.card_id), ...rawVaults.map((r) => r.card_id)])];
+    const allowedIds = new Set<string>();
+    if (allCardIds.length > 0) {
+      const { results: meta } = await c.env.DB.prepare(
+        `SELECT c.id, c.deleted, c.payload, c.expires_at, v.chat_settings
+         FROM cards c
+         JOIN vaults v ON v.id = c.vault_id
+         WHERE c.id IN (SELECT value FROM json_each(?))
+           AND (c.expires_at IS NULL OR c.expires_at > ?)`,
+      )
+        .bind(JSON.stringify(allCardIds), at)
+        .all<{ id: string; deleted: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
+      for (const m of meta) {
+        if (m.deleted || m.payload.startsWith('e1:')) {
+          allowedIds.add(m.id);
+          continue;
+        }
+        try {
+          const p = parsePayload(m.payload);
+          const chat = jsonColumn(m.chat_settings, parseVaultChatSettings);
+          const exp = effectiveExpiresAt(p, chat);
+          if (!p.viewOnce && (exp === null || exp > at)) allowedIds.add(m.id);
+        } catch {
+          allowedIds.add(m.id);
+        }
+      }
+    }
+    const cards = rawCards.filter((r) => allowedIds.has(r.card_id));
+    const vaults = rawVaults.filter((r) => allowedIds.has(r.card_id));
     const folders = jsonColumn(folderRow?.chat_folders, parseChatFolders) ?? [];
     const notify_default = parseNotifyMode(folderRow?.notify_default ?? null) ?? null;
     return c.json({ cards, vaults, comments, folders, notify_default } satisfies SharedResponse);
@@ -198,60 +332,84 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
 
   app.get('/cards/:id/shares', async (c) => {
     const cardId = c.req.param('id');
-    if (!(await mayShare(c, cardId))) return c.json({ error: 'Card not found' }, 404);
+    if (!(await mayManageShares(c, cardId))) return c.json({ error: 'Card not found' }, 404);
     return c.json(await cardShares(c.env.DB, cardId, now()));
   });
 
   app.post('/cards/:id/shares', async (c) => {
     const cardId = c.req.param('id');
     const me = c.get('user');
-    if (!(await mayShare(c, cardId))) return c.json({ error: 'Card not found' }, 404);
+    const at = now();
+    if (!(await mayCreateShare(c, cardId, at))) return c.json({ error: 'Card not found' }, 404);
     const body = await c.req.json<{ email?: unknown; vault_id?: unknown; role?: unknown }>().catch(() => null);
     const role = body?.role as ShareRole;
     if (!ROLES.includes(role)) return c.json({ error: 'Choose view, comment or edit' }, 400);
     const db = c.env.DB;
-    const at = now();
 
     if (typeof body?.vault_id === 'string') {
-      // Only into vaults the sharer can post in, and not the card's own vault.
+      // Only into unencrypted, non-Reports vaults the sharer can post in, and not the card's own vault.
       const ok = await db
-        .prepare(`SELECT 1 AS ok FROM vault_access m JOIN cards c ON c.id = ? WHERE m.vault_id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')} AND c.vault_id != m.vault_id`)
+        .prepare(
+          `SELECT 1 AS ok
+           FROM vault_access m
+           JOIN vaults tv ON tv.id = m.vault_id
+           JOIN cards c ON c.id = ?
+           JOIN vaults sv ON sv.id = c.vault_id
+           WHERE m.vault_id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}
+             AND c.vault_id != m.vault_id
+             AND c.deleted = 0
+             AND sv.encryption IS NULL
+             AND tv.encryption IS NULL
+             AND tv.id NOT LIKE 'reports-%'`,
+        )
         .bind(cardId, body.vault_id, me.id)
         .first();
       if (!ok) return c.json({ error: 'Space not found' }, 404);
-      await db
+      const inserted = await db
         .prepare(
-          `INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at) VALUES (?, 'vault', ?, ?, ?, ?)
-           ON CONFLICT(card_id, target_type, target_id) DO UPDATE SET role = excluded.role`,
+          `INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at)
+           SELECT ?, 'vault', ?, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL)
+             AND EXISTS (SELECT 1 FROM vaults tv WHERE tv.id = ? AND tv.encryption IS NULL AND tv.id NOT LIKE 'reports-%')
+           ON CONFLICT(card_id, target_type, target_id) DO UPDATE SET role = excluded.role
+           RETURNING card_id`,
         )
-        .bind(cardId, body.vault_id, role, me.id, at)
-        .run();
+        .bind(cardId, body.vault_id, role, me.id, at, cardId, body.vault_id)
+        .first<{ card_id: string }>();
+      if (!inserted) return c.json({ error: 'Space not found' }, 404);
     } else {
       const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
       if (!isEmail(email)) return c.json({ error: 'Give an email address' }, 400);
       if (email === me.email.toLowerCase()) return c.json({ error: 'That is you' }, 400);
       const user = await db.prepare(`SELECT id FROM users WHERE lower(email) = ?`).bind(email).first<{ id: string }>();
-      await (user
+      const inserted = await (user
         ? db
             .prepare(
-              `INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at) VALUES (?, 'user', ?, ?, ?, ?)
-               ON CONFLICT(card_id, target_type, target_id) DO UPDATE SET role = excluded.role`,
+              `INSERT INTO card_shares (card_id, target_type, target_id, role, shared_by, created_at)
+               SELECT ?, 'user', ?, ?, ?, ?
+               WHERE EXISTS (SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL)
+               ON CONFLICT(card_id, target_type, target_id) DO UPDATE SET role = excluded.role
+               RETURNING card_id`,
             )
-            .bind(cardId, user.id, role, me.id, at)
+            .bind(cardId, user.id, role, me.id, at, cardId)
         : db
             .prepare(
-              `INSERT INTO card_share_invites (card_id, email, role, shared_by, created_at) VALUES (?, ?, ?, ?, ?)
-               ON CONFLICT(card_id, email) DO UPDATE SET role = excluded.role`,
+              `INSERT INTO card_share_invites (card_id, email, role, shared_by, created_at)
+               SELECT ?, ?, ?, ?, ?
+               WHERE EXISTS (SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL)
+               ON CONFLICT(card_id, email) DO UPDATE SET role = excluded.role
+               RETURNING card_id`,
             )
-            .bind(cardId, email, role, me.id, at)
-      ).run();
+            .bind(cardId, email, role, me.id, at, cardId)
+      ).first<{ card_id: string }>();
+      if (!inserted) return c.json({ error: 'Card not found' }, 404);
     }
     return c.json(await cardShares(db, cardId, at));
   });
 
   app.delete('/cards/:id/shares/:type/:target', async (c) => {
     const cardId = c.req.param('id');
-    if (!(await mayShare(c, cardId))) return c.json({ error: 'Card not found' }, 404);
+    if (!(await mayManageShares(c, cardId))) return c.json({ error: 'Card not found' }, 404);
     const { type, target } = c.req.param();
     const db = c.env.DB;
     if (type === 'invite') await db.prepare(`DELETE FROM card_share_invites WHERE card_id = ? AND email = ?`).bind(cardId, target.toLowerCase()).run();
@@ -263,23 +421,29 @@ export function shareRoutes(app: Hono<AppEnv>, now: () => number) {
 
   app.post('/cards/:id/links', async (c) => {
     const cardId = c.req.param('id');
-    if (!(await mayShare(c, cardId))) return c.json({ error: 'Card not found' }, 404);
+    const at = now();
+    if (!(await mayCreateShare(c, cardId, at))) return c.json({ error: 'Card not found' }, 404);
     const raw = await c.req.json<unknown>().catch(() => null);
     const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { expires_in_days?: unknown }) : {};
     const days = body.expires_in_days;
     if (days !== undefined && days !== null && (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 3650)) {
       return c.json({ error: 'Expiry must be 1 to 3650 days, or none' }, 400);
     }
-    const at = now();
-    await c.env.DB.prepare(`INSERT INTO public_links (token, card_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`)
-      .bind(randomToken(), cardId, c.get('user').id, at, typeof days === 'number' ? at + days * DAY : null)
-      .run();
+    const inserted = await c.env.DB.prepare(
+      `INSERT INTO public_links (token, card_id, created_by, created_at, expires_at)
+       SELECT ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ? AND c.deleted = 0 AND v.encryption IS NULL)
+       RETURNING token`,
+    )
+      .bind(randomToken(), cardId, c.get('user').id, at, typeof days === 'number' ? at + days * DAY : null, cardId)
+      .first<{ token: string }>();
+    if (!inserted) return c.json({ error: 'Card not found' }, 404);
     return c.json(await cardShares(c.env.DB, cardId, at));
   });
 
   app.delete('/cards/:id/links/:token', async (c) => {
     const cardId = c.req.param('id');
-    if (!(await mayShare(c, cardId))) return c.json({ error: 'Card not found' }, 404);
+    if (!(await mayManageShares(c, cardId))) return c.json({ error: 'Card not found' }, 404);
     await c.env.DB.prepare(`DELETE FROM public_links WHERE card_id = ? AND token = ?`).bind(cardId, c.req.param('token')).run();
     return c.json(await cardShares(c.env.DB, cardId, now()));
   });

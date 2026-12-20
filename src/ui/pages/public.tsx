@@ -81,10 +81,35 @@ function publicFile(token: string) {
   });
 }
 
+function isSafePublicUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:';
+  } catch {
+    return false;
+  }
+}
+
 function Body({ content, token }: { content: JSONNode; token: string }) {
   const editor = useEditor({
     editable: false,
-    extensions: [StarterKit.configure({ heading: { levels: [1, 2, 3] }, link: { openOnClick: true } }), TaskList, TaskItem.configure({ nested: true }), PublicLink, publicPhoto(token), publicFile(token), CodeHighlight, Hidden],
+    extensions: [
+      StarterKit.configure({
+        heading: { levels: [1, 2, 3] },
+        link: {
+          openOnClick: true,
+          HTMLAttributes: { target: '_blank', rel: 'noopener noreferrer nofollow' },
+          isAllowedUri: (url) => isSafePublicUrl(url),
+        },
+      }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      PublicLink,
+      publicPhoto(token),
+      publicFile(token),
+      CodeHighlight,
+      Hidden,
+    ],
     content,
     editorProps: { attributes: { class: 'prose prose--readonly' } },
   });

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useLeave } from '../useLeave';
 import { AiAccessField, useVaultSaver } from '../AiAccessField';
 import { useEndAiSessionOnLock } from '../AiSession';
@@ -324,6 +324,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
   const encrypted = !!vault.encryption;
   const crypt = useVaultEncryption();
   const [busy, setBusy] = useState<string | null>(null);
+  const busyRef = useRef(false);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [currentPin, setCurrentPin] = useState('');
   const feedSpace = isFeedSpace(vault);
@@ -345,6 +346,8 @@ function VaultSettings({ vault }: { vault: Vault }) {
 
   /** Runs a step that may take a while, reporting any failure. */
   const step = async (label: string, work: () => Promise<void>): Promise<boolean> => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
     setBusy(label);
     try {
       await work();
@@ -353,6 +356,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
       toast(err instanceof NeedsPin || err instanceof SealedOutOfReach ? err.message : err instanceof SyncOffline ? 'Connect to the internet to change a space.' : "That didn't work. Try again.");
       return false;
     } finally {
+      busyRef.current = false;
       setBusy(null);
     }
   };
@@ -392,6 +396,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
 
   const submitPin = async (e: FormEvent) => {
     e.preventDefault();
+    if (busyRef.current) return;
     if (pin.length < MIN_PIN_LENGTH) {
       setError(pinError);
       return;
@@ -412,16 +417,33 @@ function VaultSettings({ vault }: { vault: Vault }) {
       });
     } else {
       const doneMessage = isPrivate ? 'PIN changed' : owner ? 'Space is private' : 'Locked with your PIN';
-      ok = await change({ pin: await hashPin(next) }, doneMessage);
+      busyRef.current = true;
+      setBusy('Saving PIN…');
+      try {
+        ok = await change({ pin: await hashPin(next) }, doneMessage);
+      } finally {
+        busyRef.current = false;
+        setBusy(null);
+      }
     }
     if (ok) setEditingPin(false);
   };
 
   const encryptNow = async (e: FormEvent) => {
     e.preventDefault();
+    if (busyRef.current) return;
     const entered = currentPin;
     setCurrentPin('');
-    if (!vault.pin || !(await verifyPin(entered, vault.pin))) {
+    busyRef.current = true;
+    setBusy('Checking PIN…');
+    let verified = false;
+    try {
+      verified = !!vault.pin && (await verifyPin(entered, vault.pin));
+    } finally {
+      busyRef.current = false;
+      setBusy(null);
+    }
+    if (!verified) {
       setEncryptError("That PIN isn't right.");
       return;
     }
@@ -436,6 +458,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
   /** Keeps the space locked by PIN, storing the cards readable again so the server can work on them. */
   const stopEncrypting = (e?: FormEvent) => {
     e?.preventDefault();
+    if (busyRef.current) return;
     const needsNewPin = !vault.pin;
     if (needsNewPin && stopPin.length < MIN_PIN_LENGTH) {
       setStopError(pinError);
@@ -452,6 +475,7 @@ function VaultSettings({ vault }: { vault: Vault }) {
   };
 
   const removePin = async () => {
+    if (busyRef.current) return;
     if (encrypted && !confirm(`Remove the PIN from ${vault.name}? Its cards, photos and files will be decrypted and stored readable again.`)) return;
     if (encrypted) await step('Decrypting…', async () => (await crypt.decrypt(vault), toast('Space is no longer private')));
     else await change({ pin: null }, owner ? 'Space is no longer private' : 'Your PIN is removed');
@@ -813,31 +837,41 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [again, setAgain] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const sealed = vault.encryption && isMemberCopy(vault.encryption) ? vault.encryption : null;
   const asked = sealed?.member && !again ? sealed.member : null;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (busyRef.current) return;
     if (pin.length < MIN_PIN_LENGTH) return setError(pinError);
     setError(null);
     const next = pin;
     setPin('');
-    if (sealed) {
-      // It saves the vault itself, keyring and all.
-      try {
-        await crypt.askForKey(vault, next);
-        toast('Asked for its key');
-        setAgain(false);
-      } catch (err) {
-        toast(err instanceof SyncOffline ? 'Connect to the internet to change a space.' : "That change couldn't be saved.");
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      if (sealed) {
+        // It saves the vault itself, keyring and all.
+        try {
+          await crypt.askForKey(vault, next);
+          toast('Asked for its key');
+          setAgain(false);
+        } catch (err) {
+          toast(err instanceof SyncOffline ? 'Connect to the internet to change a space.' : "That change couldn't be saved.");
+        }
+        return;
       }
-      return;
+      const hashed = await hashPin(next);
+      if (!(await save(vault.id, { pin: hashed }, 'Locked with your PIN'))) return;
+      // Just typed, so open here; its cards come with the next sync.
+      locks.unlockVerified(vault.id);
+      void engine.sync();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
     }
-    const hashed = await hashPin(next);
-    if (!(await save(vault.id, { pin: hashed }, 'Locked with your PIN'))) return;
-    // Just typed, so open here; its cards come with the next sync.
-    locks.unlockVerified(vault.id);
-    void engine.sync();
   };
 
   if (asked) {
@@ -872,8 +906,8 @@ export function SetOwnPin({ vault }: { vault: Vault }) {
       </p>
       <form className="lock-panel__row" onSubmit={(e) => void submit(e)}>
         <PinInput value={pin} placeholder="New PIN" aria-label={`New PIN for ${vault.name}`} onChange={(e) => setPin(e.target.value)} />
-        <button type="submit" className="btn btn--primary" disabled={!pin}>
-          {sealed ? 'Set PIN and ask' : 'Set PIN'}
+        <button type="submit" className="btn btn--primary" disabled={busy || !pin}>
+          {busy ? 'Saving…' : sealed ? 'Set PIN and ask' : 'Set PIN'}
         </button>
       </form>
       {sealed && <PinStrength pin={pin} />}
@@ -1635,7 +1669,7 @@ export function VaultPage() {
         </>
       }
     >
-      {vault.withheld && <SetOwnPin vault={vault} />}
+      {vault.withheld && <SetOwnPin key={`pin-${vault.id}`} vault={vault} />}
       {/* Feed Spaces promote Feed Sources & Feed Algorithm to the top; normal/chat spaces keep them hidden. */}
       {!vault.withheld && showFeedSources && <FeedSourcesSection key={`feeds-${vault.id}`} vault={vault} />}
       {!vault.withheld && showFeedSources && <FeedAlgorithmSection key={`algo-${vault.id}`} vaultId={vault.id} />}

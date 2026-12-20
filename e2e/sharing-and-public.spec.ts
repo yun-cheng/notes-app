@@ -50,6 +50,10 @@ test('compound: public link renders read-only for anonymous visitor and 404s aft
     allowConsole: (text) => allow404 && text.includes('404 (Not Found)'),
   });
   try {
+    const publicResp = await anonPage.request.get(`/api/public/${target.token}`);
+    expect(publicResp.status()).toBe(200);
+    expect(publicResp.headers()['cache-control'] ?? '').toContain('no-store');
+
     await anonPage.goto(`/s/${target.token}`);
     await expect(anonPage.getByText(/Shared read only\./)).toBeVisible();
 

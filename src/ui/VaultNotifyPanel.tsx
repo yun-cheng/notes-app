@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
@@ -22,6 +22,7 @@ import { SettingToggle } from './DisplaySection';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 import { useNotifyDefault } from '../state/notifyDefault';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -51,6 +52,12 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
   const [now, setNow] = useState(() => Date.now());
   const tz = deviceTimeZone();
   const current: VaultNotify = vault.notify ?? {};
+  // Track the latest optimistic notify state in a ref so rapid consecutive clicks (e.g. toggling two quiet days) merge instead of overwriting.
+  // Only resync when `vault.id` or `vault.notify` changes so `setNow(...)` re-renders never clobber an in-flight optimistic write.
+  const latestRef = useRef<VaultNotify>(current);
+  useEffect(() => {
+    latestRef.current = vault.notify ?? {};
+  }, [vault.id, vault.notify]);
   // A space follows the account's default (Settings, Notifications) until it's given its own (since 2026-12-05).
   const fallback = useNotifyDefault();
   const own = current.mode;
@@ -67,8 +74,9 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
   }, [tempMuted]);
 
   const update = (patch: Partial<VaultNotify>, message?: string) => {
-    const merged: VaultNotify = { ...current, ...patch };
+    const merged: VaultNotify = { ...latestRef.current, ...patch };
     const normalized = normalizeNotify(merged);
+    latestRef.current = normalized ?? {};
     setNow(Date.now());
     void repo
       .updateVaultLocal(vault.id, { notify: normalized })
@@ -97,13 +105,14 @@ export function VaultNotifyEditor({ vault, showSettingsLink = true }: { vault: V
   };
 
   const changeQuiet = (patch: Partial<QuietSchedule>) => {
-    const base: QuietSchedule = quiet ?? { start: '22:00', end: '08:00' };
+    const base: QuietSchedule = latestRef.current.quiet ?? { start: '22:00', end: '08:00' };
     update({ quiet: { ...base, ...patch }, timeZone: tz });
   };
 
   const toggleDay = (day: number) => {
-    if (!quiet) return;
-    const set = new Set(quiet.days ?? []);
+    const latestQuiet = latestRef.current.quiet;
+    if (!latestQuiet) return;
+    const set = new Set(latestQuiet.days ?? []);
     if (set.has(day)) set.delete(day);
     else set.add(day);
     changeQuiet({ days: set.size > 0 && set.size < 7 ? [...set].sort((a, b) => a - b) : undefined });
@@ -249,6 +258,7 @@ export function VaultNotifyButton({
   onOpenChange?: (next: boolean) => void;
 }) {
   const [localOpen, setLocalOpen] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const isControlled = controlledOpen !== undefined;
   const open = isControlled ? controlledOpen : localOpen;
   const setOpen = useCallback(
@@ -260,6 +270,7 @@ export function VaultNotifyButton({
   );
   const backdrop = useBackdropClose(() => setOpen(false));
   useBackToClose(() => setOpen(false), open);
+  useDialogFocus(dialogRef, open);
   const now = Date.now();
   const tz = deviceTimeZone();
   const fallback = useNotifyDefault();
@@ -293,7 +304,7 @@ export function VaultNotifyButton({
       {open &&
         createPortal(
           <div className="dialog-backdrop" {...backdrop}>
-            <div className="dialog notify-dialog" role="dialog" aria-modal="true" aria-label={`Notifications for ${vault.name}`}>
+            <div className="dialog notify-dialog" role="dialog" aria-modal="true" aria-label={`Notifications for ${vault.name}`} tabIndex={-1} ref={dialogRef}>
               <div className="dialog__head">
                 <h2>Notifications · {vault.name}</h2>
                 <button type="button" className="icon-btn" aria-label="Close" onClick={() => setOpen(false)}>

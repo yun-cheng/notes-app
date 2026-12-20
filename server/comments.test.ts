@@ -91,4 +91,80 @@ describe('comments', () => {
     await send(ben.cookie, 'PUT', `/api/vaults/${family.id}/comments`, { comments: [{ id: comments[0].id, body: 'Ben was here' }] });
     expect((await json<{ comments: Comment[] }>(send(ben.cookie, 'GET', '/api/cards/f1/comments'))).comments.map((k) => k.body)).toContain('Readable');
   });
+
+  it('masks departed anonymous commenters, restricts resolve permissions, and blocks deleted/expired/viewOnce cards', async () => {
+    const { ann, ben, push, send, json, advance } = await people();
+    const room = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Anon Room' }));
+    const { link } = await json<{ link: { token: string } }>(
+      send(ann.cookie, 'POST', `/api/vaults/${room.id}/invite-links`, { role: 'viewer', allowAnonymous: true }),
+    );
+    await send(ben.cookie, 'POST', `/api/join/${link.token}`, { anonymous: true, alias: 'Blue Otter' });
+    await push(ann.cookie, [rec(room.id, 'r1')]);
+
+    // Ann and anonymous Ben both comment; viewer Ben can resolve his own comment, NOT Ann's.
+    const afterAnn = await json<{ comments: Comment[] }>(send(ann.cookie, 'POST', '/api/cards/r1/comments', { body: 'Owner note' }));
+    const annCommentId = afterAnn.comments[0].id;
+    const afterBen = await json<{ comments: Comment[] }>(send(ben.cookie, 'POST', '/api/cards/r1/comments', { body: 'Otter note' }));
+    const benComment = afterBen.comments.find((k) => k.body === 'Otter note')!;
+    expect(benComment.author).toBe('Blue Otter');
+    expect(benComment.author_id).not.toBe(ben.user.id);
+
+    expect((await send(ben.cookie, 'PATCH', `/api/cards/r1/comments/${annCommentId}`, { resolved: true })).status).toBe(403);
+    expect((await send(ben.cookie, 'PATCH', `/api/cards/r1/comments/${benComment.id}`, { resolved: true })).status).toBe(200);
+
+    // Once Blue Otter leaves the space, Ann MUST NOT see Ben's real name or user.id on his comment.
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${room.id}/members/${ben.user.id}`)).status).toBe(200);
+    const afterLeave = await json<{ comments: Comment[] }>(send(ann.cookie, 'GET', '/api/cards/r1/comments'));
+    const leftComment = afterLeave.comments.find((k) => k.body === 'Otter note')!;
+    expect(leftComment.author).toBe('Former member');
+    expect(leftComment.author_id).toBe('former');
+    expect(JSON.stringify(afterLeave)).not.toContain(ben.user.id);
+
+    // Expired disappearing cards and view-once cards block comment read/write and are hidden from vault comment dumps & open counts.
+    await push(ann.cookie, [
+      rec(room.id, 'exp1', { expires_at: 1_005_000, payload: JSON.stringify({ type: 'note', title: 'Exp', content: { type: 'doc' }, tags: [], createdAt: 1_000_000, expiresAt: 1_005_000 }) }),
+      rec(room.id, 'vo1', { payload: JSON.stringify({ type: 'note', title: 'VO', content: { type: 'doc' }, tags: [], createdAt: 1_000_000, viewOnce: true }) }),
+    ]);
+    expect((await send(ann.cookie, 'POST', '/api/cards/vo1/comments', { body: 'nope' })).status).toBe(404);
+    expect((await send(ann.cookie, 'POST', '/api/cards/exp1/comments', { body: 'before expiry' })).status).toBe(201);
+    advance(10_000);
+    expect((await send(ann.cookie, 'GET', '/api/cards/exp1/comments')).status).toBe(404);
+    expect((await send(ann.cookie, 'POST', '/api/cards/exp1/comments', { body: 'after expiry' })).status).toBe(404);
+    const vaultDump = await json<{ comments: { card_id: string }[] }>(send(ann.cookie, 'GET', `/api/vaults/${room.id}/comments`));
+    expect(vaultDump.comments.map((k) => k.card_id)).not.toContain('exp1');
+    const shared = await json<SharedResponse>(send(ann.cookie, 'GET', '/api/shared'));
+    expect((shared.comments ?? []).map((k) => k.card_id)).not.toContain('exp1');
+  });
+
+  it('keeps comments on recoverable Trash cards available for E2EE sealing and preserves active vault-share commenter names', async () => {
+    const { ann, ben, push, send, json } = await people();
+    const targetSpace = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Team Space' }));
+    await send(ann.cookie, 'POST', `/api/vaults/${targetSpace.id}/members`, { email: ben.user.email, role: 'editor' });
+
+    // Ann shares a card from her Personal space into Team Space; Ben comments via the vault-level share.
+    await push(ann.cookie, [rec(ann.vault, 'vs1')]);
+    expect((await send(ann.cookie, 'POST', '/api/cards/vs1/shares', { vault_id: targetSpace.id, role: 'comment' })).status).toBe(200);
+    expect((await send(ben.cookie, 'POST', '/api/cards/vs1/comments', { body: 'Vault share comment' })).status).toBe(201);
+    const listForAnn = await json<{ comments: Comment[] }>(send(ann.cookie, 'GET', '/api/cards/vs1/comments'));
+    expect(listForAnn.comments[0].author).toBe(ben.user.name);
+    expect(listForAnn.comments[0].author_id).toBe(ben.user.id);
+
+    // Trashed card's comments remain readable on GET (for /card/:id Trash view) and in /vaults/:id/comments for E2EE toggle,
+    // while mutations (POST/PATCH/DELETE) stay rejected with 404.
+    const sealSpace = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Sealable Space' }));
+    await push(ann.cookie, [rec(sealSpace.id, 'tr1')]);
+    const created = await json<{ comments: Comment[] }>(send(ann.cookie, 'POST', '/api/cards/tr1/comments', { body: 'Trash comment' }));
+    const trashCommentId = created.comments[0].id;
+    await push(ann.cookie, [rec(sealSpace.id, 'tr1', { deleted: true, updated_at: 2_000_000 })]);
+    expect((await send(ann.cookie, 'GET', '/api/cards/tr1/comments')).status).toBe(200);
+    expect((await send(ann.cookie, 'POST', '/api/cards/tr1/comments', { body: 'Blocked in trash' })).status).toBe(404);
+    expect((await send(ann.cookie, 'PATCH', `/api/cards/tr1/comments/${trashCommentId}`, { resolved: true })).status).toBe(404);
+    expect((await send(ann.cookie, 'DELETE', `/api/cards/tr1/comments/${trashCommentId}`)).status).toBe(404);
+    const dump = await json<{ comments: { id: string; card_id: string }[] }>(send(ann.cookie, 'GET', `/api/vaults/${sealSpace.id}/comments`));
+    expect(dump.comments.some((k) => k.id === trashCommentId && k.card_id === 'tr1')).toBe(true);
+    expect((await send(ann.cookie, 'PATCH', `/api/vaults/${sealSpace.id}`, { pin, encryption })).status).toBe(200);
+    expect((await send(ann.cookie, 'PUT', `/api/vaults/${sealSpace.id}/comments`, { comments: [{ id: trashCommentId, body: 'e1:dHJhc2g=' }] })).status).toBe(200);
+    const afterSeal = await json<{ comments: { id: string; body: string }[] }>(send(ann.cookie, 'GET', `/api/vaults/${sealSpace.id}/comments`));
+    expect(afterSeal.comments.find((k) => k.id === trashCommentId)?.body).toBe('e1:dHJhc2g=');
+  });
 });

@@ -200,5 +200,89 @@ describe('public links', () => {
     const benNewLink = (await (await t.call('/api/cards/m1/links', { method: 'POST', body: '{}' }, ben.cookie)).json()) as CardShares;
     const benLinkToken = benNewLink.links.find((l) => l.token !== annShares.links[0].token)!.token;
     expect((await t.call(`/api/public/${benLinkToken}/photos/ann-other-secret`)).status).toBe(404);
+
+    // Even if all card_versions are cleared (e.g. via ephemeral scrub), moved-card attachments fail closed instead of allowing exfiltration.
+    await t.db.prepare(`DELETE FROM card_versions WHERE card_id = 'm1'`).run();
+    expect((await t.call(`/api/public/${annShares.links[0].token}/photos/ann-other-secret`)).status).toBe(404);
+  });
+
+  it('strips private node metadata & unsafe links on public pages, enforces space autoDeleteSeconds, blocks encrypted/expired shares, and allows revoking view-once shares', async () => {
+    const { ann, ben, db, push, send, call, json, advance } = await people();
+    const richContent = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'cardLink', attrs: { id: 'private-uuid-999', label: 'Secret Card' } },
+            { type: 'text', text: 'bad', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] },
+            { type: 'text', text: 'good', marks: [{ type: 'link', attrs: { href: 'https://example.com', target: '_self', rel: 'opener' } }] },
+          ],
+        },
+        {
+          type: 'photo',
+          attrs: {
+            id: 'p-orig',
+            edited: 'p-edit',
+            alt: 'Pic',
+            place: { lat: 35.68, lng: 139.76 },
+            camera: 'iPhone',
+            original: { id: 'p-orig-raw', name: 'IMG_1.DNG' },
+          },
+        },
+        {
+          type: 'file',
+          attrs: { id: 'f-1', name: 'memo.m4a', mime: 'audio/mp4', size: 123, transcript: 'Secret voice transcript' },
+        },
+      ],
+    };
+    const [pushed] = await push(ann.cookie, [rec(ann.vault, 'pub1', { payload: note('Public', { content: richContent }) })]);
+    const { links } = await json<CardShares>(send(ann.cookie, 'POST', '/api/cards/pub1/links', { expires_in_days: 1 }));
+    const res = await call(`/api/public/${links[0].token}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    const body = await res.text();
+    expect(body).not.toContain('private-uuid-999');
+    expect(body).not.toContain('Secret Card');
+    expect(body).not.toContain('javascript:alert');
+    expect(body).not.toContain('35.68');
+    expect(body).not.toContain('iPhone');
+    expect(body).not.toContain('IMG_1.DNG');
+    expect(body).not.toContain('p-orig');
+    expect(body).not.toContain('Secret voice transcript');
+    expect(body).toContain('p-edit');
+    expect(body).toContain('https://example.com');
+
+    // Space autoDeleteSeconds invalidates public links after expiry even when cards.expires_at is NULL.
+    const autoSpace = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Ephemeral' }));
+    await push(ann.cookie, [rec(autoSpace.id, 'ep1', { payload: note('Temp', { createdAt: 1_000_000 }) })]);
+    const epLinks = await json<CardShares>(send(ann.cookie, 'POST', '/api/cards/ep1/links', {}));
+    await send(ann.cookie, 'PATCH', `/api/vaults/${autoSpace.id}`, { chat: { autoDeleteSeconds: 60 } });
+    advance(120_000);
+    expect((await call(`/api/public/${epLinks.links[0].token}`)).status).toBe(404);
+    expect((await send(ann.cookie, 'POST', '/api/cards/ep1/links', {})).status).toBe(404);
+
+    // Sharing plaintext card into an encrypted space is rejected.
+    const encVault = await json<Vault>(
+      send(ann.cookie, 'POST', '/api/vaults', {
+        name: 'Secret E2EE',
+        pin: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 },
+        encryption: { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'd3JhcHBlZA==', recovery: 'cmVjb3Zlcnk=' },
+      }),
+    );
+    expect((await send(ann.cookie, 'POST', '/api/cards/pub1/shares', { vault_id: encVault.id, role: 'view' })).status).toBe(404);
+
+    // If a shared card later becomes viewOnce, GET /api/shared hides it, POST /links fails, but owner can still GET & DELETE existing shares!
+    await send(ann.cookie, 'POST', '/api/cards/pub1/shares', { email: ben.user.email, role: 'view' });
+    expect((await json<{ cards: { card_id: string }[] }>(send(ben.cookie, 'GET', '/api/shared'))).cards.map((c) => c.card_id)).toContain('pub1');
+    await db
+      .prepare(`UPDATE cards SET payload = ? WHERE id = 'pub1'`)
+      .bind(JSON.stringify({ ...JSON.parse(note('Public')), viewOnce: true }))
+      .run();
+    expect((await json<{ cards: { card_id: string }[] }>(send(ben.cookie, 'GET', '/api/shared'))).cards.map((c) => c.card_id)).not.toContain('pub1');
+    expect((await send(ann.cookie, 'POST', '/api/cards/pub1/links', {})).status).toBe(404);
+    expect((await send(ann.cookie, 'GET', '/api/cards/pub1/shares')).status).toBe(200);
+    expect((await send(ann.cookie, 'DELETE', `/api/cards/pub1/shares/user/${ben.user.id}`)).status).toBe(200);
+    void pushed;
   });
 });

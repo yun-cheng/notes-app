@@ -27,6 +27,35 @@ describe('space events', () => {
     expect(eventOf(row('member', role('invited, viewer'), null))).toBeNull();
     expect(eventOf(row('member', role('viewer'), role('editor')))).toBeNull();
     expect(eventOf(row('notify', null, 'all'))).toBeNull();
+    // Departed anonymous member with masked actor (`'former'`) and `self: true` still renders `<Alias> joined` / `<Alias> left`.
+    expect(
+      eventOf({
+        id: 'anon-join',
+        at: 2,
+        actor_id: 'former',
+        actor_name: 'Former member',
+        field: 'member',
+        before: null,
+        after: { who: 'Silver Fox', role: 'editor' },
+        who_id: null,
+        who_name: 'Silver Fox',
+        self: true,
+      }),
+    ).toMatchObject({ kind: 'joined', actor: { id: null, name: 'Silver Fox' } });
+    expect(
+      eventOf({
+        id: 'anon-leave',
+        at: 3,
+        actor_id: 'former',
+        actor_name: 'Former member',
+        field: 'member',
+        before: { who: 'Silver Fox', role: 'editor' },
+        after: null,
+        who_id: null,
+        who_name: 'Silver Fox',
+        self: true,
+      }),
+    ).toMatchObject({ kind: 'left', actor: { id: null, name: 'Silver Fox' } });
   });
 
   it('says it with this account as You, and quotes a pinned message', () => {

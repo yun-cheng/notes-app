@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { effectiveExpiresAt } from '../domain/chatSettings';
 import { formatMoment } from '../domain/dates';
 import type { Card } from '../domain/types';
 import { useCards, useCardsSelect } from '../state/CardsContext';
-import { usePermissions } from './viewOnly';
+import { useInTrash, usePermissions, useViewOnly } from './viewOnly';
 import { SyncOffline } from '../sync/engine';
 import { addComment, deleteComment, fetchComments, resolveComment, type CardComment } from '../sync/http';
 import { decryptComment, encryptComment } from '../crypto/vaultKeys';
@@ -19,7 +20,8 @@ export function useCanComment(card: Card): boolean {
   const members = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.members ?? 1);
   const may = usePermissions();
   const can = may(card);
-  return card.seq > 0 && can.comment && (members > 1 || !!can.sharedBy);
+  const isViewOnce = card.type !== 'tag' && !!card.viewOnce;
+  return card.seq > 0 && !isViewOnce && can.comment && (members > 1 || !!can.sharedBy);
 }
 
 /** Shown for a sealed comment this device can't open: its vault is locked here, or it was sealed in another. */
@@ -49,14 +51,22 @@ async function opened(comments: CardComment[], card: Card, keyring: Keyring): Pr
  */
 export function Comments({ card, focus = false }: { card: Card; focus?: boolean }) {
   const { accountId, engine, drafts, keyring, vaults } = useCards();
-  // In a private or encrypted vault, drafts stay in memory on this device and never sync to the server.
+  const vault = vaults.find((v) => v.id === card.vaultId);
+  // In a private, encrypted, view-once, or disappearing space/entry, drafts stay local-only and never sync to the server.
   const sealed = keyring.isEncrypted(card.vaultId);
-  const isPrivateVault = sealed || vaults.find((v) => v.id === card.vaultId)?.lock === 'pin';
+  const isViewOnce = card.type !== 'tag' && !!card.viewOnce;
+  const isEphemeral = card.type !== 'tag' && (isViewOnce || effectiveExpiresAt(card, vault?.chat) !== null);
+  const keepDraftLocal = sealed || vault?.lock === 'pin' || isEphemeral;
+  const viewOnly = useViewOnly();
+  const inTrash = useInTrash();
   const may = usePermissions();
   const toast = useToast();
   const can = may(card);
   const [comments, setComments] = useState<CardComment[] | null>(null);
   const [offline, setOffline] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
   // Kept as it's written, per entry, and on the account's other devices: a sheet that moves to another entry reads that one's.
   const stored = (id: string) => {
     const text = drafts.get('comment', id);
@@ -66,7 +76,7 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
   const draft = kept.card === card.id ? kept.text : stored(card.id);
   const setDraft = (text: string) => {
     setKept({ card: card.id, text });
-    drafts.set('comment', card.id, text.trim() ? text : null, isPrivateVault);
+    drafts.set('comment', card.id, text.trim() ? text : null, keepDraftLocal);
   };
   const [showResolved, setShowResolved] = useState(false);
   const synced = card.seq > 0;
@@ -90,7 +100,7 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
   useEffect(() => {
     setComments(null);
     setOffline(false);
-    if (!synced) return;
+    if (!synced || isViewOnce) return;
     let live = true;
     fetchComments(card.id)
       .then((got) => opened(got, card, keyring))
@@ -99,7 +109,7 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
       live = false;
     };
     // The card's vault and its key, not every edit or other vaults' locks, decide how comments are opened.
-  }, [card.id, card.vaultId, synced, keyring, vaultKey]);
+  }, [card.id, card.vaultId, synced, isViewOnce, keyring, vaultKey]);
 
   const run = async (work: () => Promise<CardComment[]>) => {
     const targetId = card.id;
@@ -117,16 +127,41 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     const cardId = card.id;
     const text = draft.trim();
+    if (!text) return;
     const key = keyring.key(card.vaultId);
     if (sealed && !key) return toast('Unlock the space to comment in it.');
-    if (text && (await run(async () => addComment(cardId, key && sealed ? await encryptComment(key, text, cardId, card.vaultId) : text)))) {
-      // The entry shown may have changed while it was sending: drop the sent one's draft, not the one now shown.
-      drafts.set('comment', cardId, null);
-      setKept((k) => (k.card === cardId ? { card: cardId, text: '' } : k));
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      if (await run(async () => addComment(cardId, key && sealed ? await encryptComment(key, text, cardId, card.vaultId) : text))) {
+        // The entry shown may have changed while it was sending: drop the sent one's draft, not the one now shown.
+        drafts.set('comment', cardId, null, keepDraftLocal);
+        setKept((k) => (k.card === cardId ? { card: cardId, text: '' } : k));
+      }
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
+
+  const runForComment = async (commentId: string, work: () => Promise<CardComment[]>) => {
+    if (pendingIds.has(commentId)) return;
+    setPendingIds((prev) => new Set(prev).add(commentId));
+    try {
+      await run(work);
+    } finally {
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(commentId);
+        return next;
+      });
+    }
+  };
+
+  const isOwnComment = (authorId: string) => authorId === accountId || (!!vault?.my_alias_id && authorId === vault.my_alias_id);
 
   // On a card only its owner sees, comments would be clutter. They appear once others can see it, or once there are some.
   const writable = useCanComment(card);
@@ -157,13 +192,23 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
           </header>
           <p>{c.body}</p>
           <div className="comment__actions">
-            {can.comment && (
-              <button type="button" className="btn btn--quiet" onClick={() => void run(() => resolveComment(card.id, c.id, !c.resolved_at))}>
+            {!viewOnly && !inTrash && (can.edit || (can.comment && isOwnComment(c.author_id))) && (
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={pendingIds.has(c.id)}
+                onClick={() => void runForComment(c.id, () => resolveComment(card.id, c.id, !c.resolved_at))}
+              >
                 {c.resolved_at ? 'Reopen' : 'Resolve'}
               </button>
             )}
-            {(c.author_id === accountId || can.edit) && (
-              <button type="button" className="btn btn--quiet" onClick={() => void run(() => deleteComment(card.id, c.id))}>
+            {!viewOnly && !inTrash && (isOwnComment(c.author_id) || can.edit) && (
+              <button
+                type="button"
+                className="btn btn--quiet"
+                disabled={pendingIds.has(c.id)}
+                onClick={() => void runForComment(c.id, () => deleteComment(card.id, c.id))}
+              >
                 Delete
               </button>
             )}
@@ -175,11 +220,11 @@ export function Comments({ card, focus = false }: { card: Card; focus?: boolean 
           {showResolved ? 'Hide resolved' : `Show ${resolved.length} resolved`}
         </button>
       )}
-      {can.comment && (
+      {!viewOnly && !inTrash && can.comment && (
         <form className="comment-form" onSubmit={(e) => void submit(e)}>
-          <textarea ref={box} className="text-input" rows={2} value={draft} maxLength={5000} placeholder="Add a comment" aria-label="Add a comment" onChange={(e) => setDraft(e.target.value)} />
-          <button type="submit" className="btn" disabled={!draft.trim()}>
-            Comment
+          <textarea ref={box} className="text-input" rows={2} value={draft} maxLength={5000} placeholder="Add a comment" aria-label="Add a comment" disabled={submitting} onChange={(e) => setDraft(e.target.value)} />
+          <button type="submit" className="btn" disabled={submitting || !draft.trim()}>
+            {submitting ? 'Sending…' : 'Comment'}
           </button>
         </form>
       )}

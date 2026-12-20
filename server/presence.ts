@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import type { VaultRole } from '../src/domain/chatSettings';
 import type { ChatPrivacy, SpaceMemberPresence, SpacePresenceResponse } from '../src/sync/protocol';
+import { CAN_WRITE_ACCESS } from './access';
 import type { AppEnv, Database } from './db';
 import { dailyUserHash } from './telemetry';
 import { utcDay } from './translate';
@@ -125,7 +126,8 @@ export function presenceRoutes(app: Hono<AppEnv>, now: () => number) {
     const { results } = await c.env.DB.prepare(
       `SELECT DISTINCT o.vault_id
        FROM vault_access me
-       JOIN vault_members o ON o.vault_id = me.vault_id AND o.user_id != me.user_id
+       JOIN vault_access o ON o.vault_id = me.vault_id AND o.user_id != me.user_id
+       JOIN vault_members om ON om.vault_id = o.vault_id AND om.user_id = o.user_id AND om.alias IS NULL
        JOIN users u ON u.id = o.user_id
        WHERE me.user_id = ? AND u.share_online = 1 AND u.last_seen_at >= ?`,
     )
@@ -151,9 +153,10 @@ export function presenceRoutes(app: Hono<AppEnv>, now: () => number) {
         `SELECT m.user_id, m.alias, m.alias_id, m.read_at, u.name,
                 COALESCE(u.avatar, u.picture) AS picture,
                 u.last_seen_at, u.share_online, u.share_read
-         FROM vault_members m
+         FROM vault_access a
+         JOIN vault_members m ON m.vault_id = a.vault_id AND m.user_id = a.user_id
          JOIN users u ON u.id = m.user_id
-         WHERE m.vault_id = ?
+         WHERE a.vault_id = ?
          ORDER BY m.role = 'owner' DESC, m.is_admin DESC, COALESCE(m.alias, u.name)`,
       )
         .bind(vaultId)
@@ -183,7 +186,8 @@ export function presenceRoutes(app: Hono<AppEnv>, now: () => number) {
     const members: SpaceMemberPresence[] = memberRows.results.map((r) => {
       const anonymous = !!r.alias;
       const isYou = r.user_id === userId;
-      const canSeeOnline = isYou || (viewerPrivacy.shareOnline && r.share_online !== 0);
+      // Suppress global online/lastSeenAt for anonymous members so exact millisecond timestamps cannot correlate an alias with a real account in another space.
+      const canSeeOnline = isYou || (!anonymous && viewerPrivacy.shareOnline && r.share_online !== 0);
       const canSeeRead = isYou || (viewerPrivacy.shareRead && r.share_read !== 0);
       return {
         id: anonymous && r.alias_id ? r.alias_id : r.user_id,
@@ -224,8 +228,12 @@ export function presenceRoutes(app: Hono<AppEnv>, now: () => number) {
   app.post('/vaults/:id/typing', async (c) => {
     const vaultId = c.req.param('id');
     const userId = c.get('user').id;
-    const role = await activeRoleIn(c.env.DB, vaultId, userId);
-    if (!role || role === 'viewer') return c.json({ error: 'Space not found' }, 404);
+    const canPost = await c.env.DB.prepare(
+      `SELECT 1 AS ok FROM vault_access m WHERE m.vault_id = ? AND m.user_id = ? AND ${CAN_WRITE_ACCESS('m')}`,
+    )
+      .bind(vaultId, userId)
+      .first();
+    if (!canPost) return c.json({ error: 'Space not found' }, 404);
     const body = await c.req.json<{ typing?: unknown }>().catch(() => null);
     const typing = body?.typing !== false;
     const at = now();

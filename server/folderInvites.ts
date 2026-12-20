@@ -66,14 +66,16 @@ async function eligibleSpacesInBundle(
   db: Database,
   creatorId: string,
   vaultIds: readonly string[],
-): Promise<{ id: string; name: string; membersCount: number }[]> {
+): Promise<{ id: string; name: string; membersCount: number; creatorAlias: string | null }[]> {
   if (!vaultIds.length) return [];
   const { results } = await db
     .prepare(
       `SELECT v.id, v.name,
-              (SELECT COUNT(*) FROM vault_members x WHERE x.vault_id = v.id) AS members_count
+              (SELECT COUNT(*) FROM vault_members x WHERE x.vault_id = v.id) AS members_count,
+              mc.alias AS creator_alias
        FROM vaults v
        JOIN vault_access a ON a.vault_id = v.id AND a.user_id = ?
+       LEFT JOIN vault_members mc ON mc.vault_id = v.id AND mc.user_id = ?
        WHERE v.id IN (SELECT value FROM json_each(?))
          AND a.role IN ('owner', 'admin')
          AND v.lock = 'none'
@@ -85,9 +87,9 @@ async function eligibleSpacesInBundle(
          AND v.id NOT LIKE 'notes-%'
          AND v.id NOT LIKE 'reports-%'`,
     )
-    .bind(creatorId, JSON.stringify(vaultIds))
-    .all<{ id: string; name: string; members_count: number }>();
-  const byId = new Map(results.map((r) => [r.id, { id: r.id, name: r.name, membersCount: r.members_count }]));
+    .bind(creatorId, creatorId, JSON.stringify(vaultIds))
+    .all<{ id: string; name: string; members_count: number; creator_alias: string | null }>();
+  const byId = new Map(results.map((r) => [r.id, { id: r.id, name: r.name, membersCount: r.members_count, creatorAlias: r.creator_alias }]));
   return vaultIds.flatMap((id) => {
     const hit = byId.get(id);
     return hit ? [hit] : [];
@@ -138,11 +140,18 @@ export function folderInvitePublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const r = row!;
     const spaces = await eligibleSpacesInBundle(c.env.DB, r.creator_id, parseVaultIdList(r.vault_ids));
     if (!spaces.length) return c.json({ error: 'No joinable spaces remain in this folder link' }, 410);
+    // Never leak real Google name if the bundle creator is anonymous in any eligible space.
+    const aliases = spaces.map((s) => s.creatorAlias).filter((a): a is string => !!a);
+    let inviterName = r.creator_name || 'Someone';
+    if (aliases.length > 0) {
+      const uniqueAliases = new Set(aliases);
+      inviterName = aliases.length === spaces.length && uniqueAliases.size === 1 ? aliases[0] : 'Someone';
+    }
     return c.json<FolderInvitePreview>({
       name: r.name,
-      inviterName: r.creator_name || 'Someone',
+      inviterName,
       role: r.role,
-      spaces,
+      spaces: spaces.map(({ id, name, membersCount }) => ({ id, name, membersCount })),
       expiresAt: r.expires_at,
       remainingUses: r.max_uses !== null ? Math.max(0, r.max_uses - r.uses) : null,
     });
@@ -251,8 +260,6 @@ export function folderInviteSessionRoutes(app: Hono<AppEnv>, now: () => number) 
     const eligible = await eligibleSpacesInBundle(c.env.DB, r.creator_id, requestedIds);
     if (!eligible.length) return c.json({ error: 'No joinable spaces remain in this folder link' }, 410);
     const eligibleIds = eligible.map((s) => s.id);
-    const eligibleSet = new Set(eligibleIds);
-    const skippedVaultIds = requestedIds.filter((id) => !eligibleSet.has(id));
 
     const { results: existingRows } = await c.env.DB.prepare(
       `SELECT vault_id FROM vault_members WHERE user_id = ? AND vault_id IN (SELECT value FROM json_each(?))`,
@@ -264,6 +271,7 @@ export function folderInviteSessionRoutes(app: Hono<AppEnv>, now: () => number) 
     const alreadyMemberVaultIds = eligibleIds.filter((id) => alreadySet.has(id));
 
     let joinedVaultIds: string[] = [];
+    const actualMemberSet = new Set<string>(alreadyMemberVaultIds);
     if (toJoin.length > 0) {
       // Atomically claim a use only if the caller isn't already a member of all toJoin spaces (prevents concurrent double-click burning max_uses).
       const claimed = await c.env.DB.prepare(
@@ -288,23 +296,59 @@ export function folderInviteSessionRoutes(app: Hono<AppEnv>, now: () => number) 
         if (recheck.results.length < eligibleIds.length) {
           return c.json({ error: 'This folder invite link is no longer active' }, 410);
         }
+        for (const row of recheck.results) actualMemberSet.add(row.vault_id);
       } else {
+        // Atomically re-check space eligibility at insert time to prevent TOCTOU admission into locked/encrypted/hidden/demoted spaces.
         const outcomes = await c.env.DB.batch<{ vault_id: string }>(
           toJoin.map((vid) =>
-            c.env.DB.prepare(`INSERT OR IGNORE INTO vault_members (vault_id, user_id, role) VALUES (?, ?, ?) RETURNING vault_id`).bind(vid, me.id, r.role),
+            c.env.DB.prepare(
+              `INSERT INTO vault_members (vault_id, user_id, role)
+               SELECT ?, ?, ?
+               WHERE EXISTS (
+                 SELECT 1 FROM vaults v
+                 JOIN vault_access a ON a.vault_id = v.id AND a.user_id = ?
+                 WHERE v.id = ? AND a.role IN ('owner', 'admin')
+                   AND v.lock = 'none' AND v.encryption IS NULL AND v.hidden = 0 AND v.members_need_pin = 0
+               )
+               ON CONFLICT(vault_id, user_id) DO NOTHING
+               RETURNING vault_id`,
+            ).bind(vid, me.id, r.role, r.creator_id, vid),
           ),
         );
         joinedVaultIds = outcomes.flatMap((o) => o.results.map((x) => x.vault_id));
-        if (joinedVaultIds.length > 0) {
+        for (const vid of joinedVaultIds) actualMemberSet.add(vid);
+        if (joinedVaultIds.length === 0) {
+          // Refund the claimed use when a concurrent join or vault change prevented any new membership.
+          await c.env.DB.prepare(`UPDATE folder_invite_links SET uses = MAX(0, uses - 1) WHERE token = ?`).bind(token).run().catch(() => undefined);
+          const recheck = await c.env.DB.prepare(
+            `SELECT vault_id FROM vault_members WHERE user_id = ? AND vault_id IN (SELECT value FROM json_each(?))`,
+          )
+            .bind(me.id, JSON.stringify(toJoin))
+            .all<{ vault_id: string }>();
+          for (const row of recheck.results) actualMemberSet.add(row.vault_id);
+          if (actualMemberSet.size === 0) {
+            return c.json({ error: 'This folder invite link is no longer active' }, 410);
+          }
+        } else {
+          await c.env.DB.prepare(
+            `DELETE FROM vault_invites WHERE lower(email) = ? AND vault_id IN (SELECT value FROM json_each(?))`,
+          )
+            .bind(me.email.toLowerCase(), JSON.stringify(joinedVaultIds))
+            .run();
           await logSettings(
             c.env.DB,
             { id: me.id },
             at,
-            joinedVaultIds.map((vid) => peopleChange(vid, me.id, me.name, null, r.role)),
+            joinedVaultIds.map((vid) => peopleChange(vid, me.id, me.email.toLowerCase(), null, r.role)),
           );
         }
       }
     }
+
+    const actualVaultIds = eligibleIds.filter((id) => actualMemberSet.has(id));
+    const joinedSet = new Set(joinedVaultIds);
+    const finalAlreadyMemberVaultIds = actualVaultIds.filter((id) => !joinedSet.has(id));
+    const finalSkippedVaultIds = requestedIds.filter((id) => !actualMemberSet.has(id));
 
     // Add or merge the folder tab into the user's `chat_folders` so the Spaces appear grouped immediately.
     const existingFolders = await getChatFolders(c.env.DB, me.id);
@@ -313,16 +357,16 @@ export function folderInviteSessionRoutes(app: Hono<AppEnv>, now: () => number) 
     let nextFolders = existingFolders;
     if (matchIdx >= 0) {
       const prev = existingFolders[matchIdx];
-      const mergedIds = [...new Set([...prev.vaultIds, ...eligibleIds])].slice(0, 200);
+      const mergedIds = [...new Set([...prev.vaultIds, ...actualVaultIds])].slice(0, 200);
       resultFolder = { ...prev, vaultIds: mergedIds };
       nextFolders = existingFolders.map((f, i) => (i === matchIdx ? resultFolder : f));
       await setChatFolders(c.env.DB, me.id, nextFolders, { id: me.id }, at);
     } else if (existingFolders.length < MAX_USER_FOLDERS) {
-      resultFolder = { id: `fld_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`, name: r.name, vaultIds: eligibleIds };
+      resultFolder = { id: `fld_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`, name: r.name, vaultIds: actualVaultIds };
       nextFolders = [...existingFolders, resultFolder];
       await setChatFolders(c.env.DB, me.id, nextFolders, { id: me.id }, at);
     } else {
-      resultFolder = { id: 'all', name: r.name, vaultIds: eligibleIds };
+      resultFolder = { id: 'all', name: r.name, vaultIds: actualVaultIds };
     }
 
     if (joinedVaultIds.length > 0) {
@@ -340,8 +384,8 @@ export function folderInviteSessionRoutes(app: Hono<AppEnv>, now: () => number) 
     return c.json<JoinFolderResult>({
       folder: resultFolder,
       joinedVaultIds,
-      alreadyMemberVaultIds,
-      skippedVaultIds,
+      alreadyMemberVaultIds: finalAlreadyMemberVaultIds,
+      skippedVaultIds: finalSkippedVaultIds,
     });
   });
 }

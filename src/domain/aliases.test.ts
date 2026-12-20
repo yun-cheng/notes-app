@@ -16,6 +16,9 @@ describe('aliases and mention handles', () => {
     expect(normalizeAlias('Friday')).toBeNull();
     expect(normalizeAlias('daily')).toBeNull();
     expect(normalizeAlias('3pm')).toBeNull();
+    expect(normalizeAlias('victim@example.com')).toBeNull();
+    expect(normalizeAlias('Blue\u202EOtter')).toBeNull();
+    expect(normalizeAlias('Blue\nOtter')).toBeNull();
   });
 
   it('generates unique friendly aliases avoiding taken handles', () => {

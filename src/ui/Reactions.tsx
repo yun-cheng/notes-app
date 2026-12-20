@@ -171,6 +171,8 @@ export function ReactionPicker({ mine, onPick }: { mine: (emoji: string) => bool
 /** A smiley that opens the picker, and closes it once an emoji is picked. `look` is the bubble's hover button or the sheet's chip. */
 export function AddReaction({ card, react, look = 'bubble' }: { card: Entry; react: (emoji: string) => void; look?: 'bubble' | 'sheet' }) {
   const { accountId } = useServices();
+  const aliasId = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.my_alias_id ?? null);
+  const myId = aliasId || accountId;
   const { open, root, toggle, close, fixedStyle } = usePopover();
   return (
     // Clicks in the menu stay out of the bubble's own click handling (picking, opening).
@@ -189,7 +191,7 @@ export function AddReaction({ card, react, look = 'bubble' }: { card: Entry; rea
       {open && (
         <div className={`style-menu reaction-menu${open === 'up' ? ' style-menu--up' : ''}`} style={fixedStyle(296)} role="dialog" aria-label="Reactions">
           <ReactionPicker
-            mine={(emoji) => !!card.reactions?.[emoji]?.includes(accountId)}
+            mine={(emoji) => !!card.reactions?.[emoji]?.includes(myId)}
             onPick={(emoji) => {
               react(emoji);
               close();

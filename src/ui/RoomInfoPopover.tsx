@@ -13,6 +13,7 @@ import { Icon } from './Icon';
 import { FILES_PATH, libraryPath, MAP_PATH, PHOTOS_PATH } from './paths';
 import { formatLastSeen } from './spacePresence';
 import { useToast } from './Toast';
+import { useDialogFocus } from './useDialogFocus';
 import { useNotifyDefault } from '../state/notifyDefault';
 
 const ROLE_LABEL: Record<string, string> = {
@@ -45,8 +46,19 @@ export function RoomInfoPopover({
   const [loading, setLoading] = useState(true);
   const [copyingInvite, setCopyingInvite] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const vaultIdRef = useRef(vault.id);
+  vaultIdRef.current = vault.id;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useBackToClose(onClose);
+  useDialogFocus(boxRef);
 
   useEffect(() => {
     let alive = true;
@@ -67,12 +79,26 @@ export function RoomInfoPopover({
   }, [vault.id]);
 
   useEffect(() => {
+    const inAnchor = (x: number, y: number) => x >= anchor.left && x <= anchor.right && y >= anchor.top && y <= anchor.bottom;
     const onDown = (e: PointerEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) onClose();
+      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
+        // If clicking the trigger button that opened this popover, swallow its follow-up click so it closes instead of immediately reopening.
+        if (inAnchor(e.clientX, e.clientY)) {
+          const swallow = (clickEvent: MouseEvent) => {
+            clickEvent.preventDefault();
+            clickEvent.stopPropagation();
+            window.removeEventListener('click', swallow, true);
+          };
+          window.addEventListener('click', swallow, true);
+          window.setTimeout(() => window.removeEventListener('click', swallow, true), 400);
+        }
+        onClose();
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
@@ -82,27 +108,34 @@ export function RoomInfoPopover({
       window.removeEventListener('pointerdown', onDown, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [onClose]);
+  }, [onClose, anchor]);
 
   const presenceById = new Map((presence?.members ?? []).map((m) => [m.id, m]));
   const onlineCount = (presence?.members ?? []).filter((m) => !m.isYou && m.online === true).length;
   const admin = isVaultAdmin(vault.role);
+  const encrypted = !!vault.encryption;
   const effective = effectiveNotify(vault.notify, notifyDefault);
   const currentMode = effective.mode;
 
   const setNotifyMode = (mode: VaultNotify['mode']) => {
+    if (encrypted && mode === 'replies') return;
     const next: VaultNotify = { ...vault.notify, mode, mutedUntil: null };
     void repo
       .updateVaultLocal(vault.id, { notify: next })
-      .then(() => void engine.sync())
-      .then(() => toast(mode === 'off' ? 'Notifications muted' : mode === 'replies' ? 'Only replies & mentions' : 'All notifications on'));
+      .then(() => {
+        void engine.sync();
+        toast(mode === 'off' ? 'Notifications muted' : mode === 'replies' ? 'Only replies & mentions' : 'All notifications on');
+      })
+      .catch(() => toast("Couldn't save notification setting."));
   };
 
   const copyInviteLink = async () => {
     if (copyingInvite) return;
     setCopyingInvite(true);
+    const activeVaultId = vault.id;
     try {
-      const links = await fetchVaultInviteLinks(vault.id);
+      const links = await fetchVaultInviteLinks(activeVaultId);
+      if (!mountedRef.current || vaultIdRef.current !== activeVaultId) return;
       const token = links.find((l) => l.role === 'editor')?.token ?? links[0]?.token;
       if (!token) {
         toast('No active invite link yet — create one in Space settings');
@@ -111,14 +144,14 @@ export function RoomInfoPopover({
       const url = `${window.location.origin}/join/${encodeURIComponent(token)}`;
       try {
         await navigator.clipboard.writeText(url);
-        toast('Invite link copied');
+        if (mountedRef.current) toast('Invite link copied');
       } catch {
-        toast('Could not copy automatically — open Space settings to copy');
+        if (mountedRef.current) toast('Could not copy automatically — open Space settings to copy');
       }
     } catch {
-      toast('Could not load invite links');
+      if (mountedRef.current) toast('Could not load invite links');
     } finally {
-      setCopyingInvite(false);
+      if (mountedRef.current) setCopyingInvite(false);
     }
   };
 
@@ -131,6 +164,7 @@ export function RoomInfoPopover({
       ref={boxRef}
       className="room-info-popover"
       role="dialog"
+      tabIndex={-1}
       aria-label={`${vault.name} room info`}
       style={{ top: `${top}px`, left: `${left}px`, width: `${width}px` }}
     >
@@ -173,6 +207,8 @@ export function RoomInfoPopover({
             <button
               key={m}
               type="button"
+              disabled={encrypted && m === 'replies'}
+              title={encrypted && m === 'replies' ? 'Replies-only isn’t available on encrypted spaces' : undefined}
               className={`room-info__seg-btn${currentMode === m ? ' is-active' : ''}`}
               onClick={() => setNotifyMode(m)}
             >

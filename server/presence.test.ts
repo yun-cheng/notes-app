@@ -195,5 +195,19 @@ describe('chat presence, read receipts, typing, and avatars', () => {
     await call(`/api/vaults/${anonVault.id}/typing`, { method: 'POST', body: JSON.stringify({ typing: false }) }, cam.cookie);
     const afterStop = (await (await call(`/api/vaults/${anonVault.id}/presence`, {}, ann.cookie)).json()) as SpacePresenceResponse;
     expect(afterStop.typing).toHaveLength(0);
+
+    // Anonymous member's global online/lastSeenAt is NEVER exposed to other members (blocks cross-space timestamp correlation).
+    await call('/api/presence/ping', { method: 'POST' }, cam.cookie);
+    const annPres = (await (await call(`/api/vaults/${anonVault.id}/presence`, {}, ann.cookie)).json()) as SpacePresenceResponse;
+    const fox = annPres.members.find((m) => m.name === 'Silver Fox')!;
+    expect(fox.online).toBeNull();
+    expect(fox.lastSeenAt).toBeNull();
+    const annOnline = (await (await call('/api/presence/online', {}, ann.cookie)).json()) as { onlineVaultIds: string[] };
+    expect(annOnline.onlineVaultIds).not.toContain(anonVault.id);
+
+    // Broadcast-only room (onlyAdminsPost) blocks regular editors from broadcasting typing indicators, while allowing owners.
+    await call(`/api/vaults/${anonVault.id}`, { method: 'PATCH', body: JSON.stringify({ chat: { onlyAdminsPost: true } }) }, ann.cookie);
+    expect((await call(`/api/vaults/${anonVault.id}/typing`, { method: 'POST', body: JSON.stringify({ typing: true }) }, cam.cookie)).status).toBe(404);
+    expect((await call(`/api/vaults/${anonVault.id}/typing`, { method: 'POST', body: JSON.stringify({ typing: true }) }, ann.cookie)).status).toBe(200);
   });
 });

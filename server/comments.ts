@@ -1,7 +1,9 @@
 import type { Hono } from 'hono';
+import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
+import { parsePayload } from '../src/domain/payload';
 import type { CommentCount } from '../src/sync/protocol';
 import { allows, cardAccess, inEncryptedVault, SHARED_WITH, writableVault } from './access';
-import type { AppEnv, Database } from './db';
+import { jsonColumn, type AppEnv, type Database } from './db';
 import { notifyVaultMembers } from './live';
 import { notifyNewComment } from './chatNotify';
 import type { SendPush } from './webpush';
@@ -28,38 +30,123 @@ function fits(body: string, encrypted: boolean): boolean {
   return !!body && body.length <= MAX_BODY;
 }
 
-async function listComments(db: Database, cardId: string): Promise<Comment[]> {
+/** Whether a card is live, non-expired (including space autoDeleteSeconds), and not view-once. */
+function isCardCommentablePayload(payload: string, expiresAt: number | null, chatSettings: string | null, at: number): boolean {
+  if (expiresAt !== null && expiresAt <= at) return false;
+  if (payload.startsWith('e1:')) return true;
+  try {
+    const parsed = parsePayload(payload);
+    if (parsed.viewOnce) return false;
+    const chat = jsonColumn(chatSettings, parseVaultChatSettings);
+    const exp = effectiveExpiresAt(parsed, chat);
+    if (exp !== null && exp <= at) return false;
+  } catch {
+    // Allow unparseable legacy payloads that don't carry expiry/viewOnce flags.
+  }
+  return true;
+}
+
+async function isLiveCommentableCard(db: Database, cardId: string, at: number): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT c.deleted, c.payload, c.expires_at, v.chat_settings
+       FROM cards c
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE c.id = ?`,
+    )
+    .bind(cardId)
+    .first<{ deleted: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
+  if (!row || row.deleted) return false;
+  return isCardCommentablePayload(row.payload, row.expires_at, row.chat_settings, at);
+}
+
+/**
+ * Lists comments on a card, masking departed members (or authors whose card moved out of their anonymous space)
+ * as `'former'` / `'Former member'` so leaving, being kicked, or moving a card never deanonymizes an alias.
+ */
+async function listComments(db: Database, cardId: string, viewerId: string): Promise<Comment[]> {
   const { results } = await db
     .prepare(
-      `SELECT k.id, COALESCE(m.alias_id, k.author_id) AS author_id, COALESCE(m.alias, u.name) AS author, k.body, k.created_at, k.resolved_at
+      `SELECT k.id,
+              CASE
+                WHEN m.user_id IS NOT NULL THEN COALESCE(m.alias_id, k.author_id)
+                WHEN EXISTS (
+                  SELECT 1 FROM card_shares s
+                  JOIN vault_members sm ON sm.vault_id = s.target_id AND sm.user_id = k.author_id
+                  WHERE s.card_id = k.card_id AND s.target_type = 'vault'
+                ) THEN COALESCE(
+                  (SELECT COALESCE(sm.alias_id, k.author_id)
+                   FROM card_shares s
+                   JOIN vault_members sm ON sm.vault_id = s.target_id AND sm.user_id = k.author_id
+                   WHERE s.card_id = k.card_id AND s.target_type = 'vault'
+                   ORDER BY sm.alias_id IS NOT NULL DESC, s.created_at ASC LIMIT 1),
+                  k.author_id
+                )
+                WHEN k.author_id = ? THEN k.author_id
+                WHEN EXISTS (
+                  SELECT 1 FROM card_shares s
+                  WHERE s.card_id = k.card_id AND s.target_type = 'user' AND s.target_id = k.author_id
+                ) THEN k.author_id
+                ELSE 'former'
+              END AS author_id,
+              CASE
+                WHEN m.user_id IS NOT NULL THEN COALESCE(m.alias, u.name)
+                WHEN EXISTS (
+                  SELECT 1 FROM card_shares s
+                  JOIN vault_members sm ON sm.vault_id = s.target_id AND sm.user_id = k.author_id
+                  WHERE s.card_id = k.card_id AND s.target_type = 'vault'
+                ) THEN COALESCE(
+                  (SELECT COALESCE(sm.alias, u.name)
+                   FROM card_shares s
+                   JOIN vault_members sm ON sm.vault_id = s.target_id AND sm.user_id = k.author_id
+                   WHERE s.card_id = k.card_id AND s.target_type = 'vault'
+                   ORDER BY sm.alias_id IS NOT NULL DESC, s.created_at ASC LIMIT 1),
+                  u.name
+                )
+                WHEN k.author_id = ? THEN u.name
+                WHEN EXISTS (
+                  SELECT 1 FROM card_shares s
+                  WHERE s.card_id = k.card_id AND s.target_type = 'user' AND s.target_id = k.author_id
+                ) THEN u.name
+                ELSE 'Former member'
+              END AS author,
+              k.body, k.created_at, k.resolved_at
        FROM comments k
        JOIN users u ON u.id = k.author_id
        JOIN cards c ON c.id = k.card_id
        LEFT JOIN vault_members m ON m.vault_id = c.vault_id AND m.user_id = k.author_id
        WHERE k.card_id = ? ORDER BY k.created_at, k.id`,
     )
-    .bind(cardId)
+    .bind(viewerId, viewerId, cardId)
     .all<Comment>();
   return results;
 }
 
 /**
  * How many open comments each card the user can see has, through its vault or a share, for the count on its card.
- * Cards with none are left out.
+ * Excludes deleted, expired, and view-once cards; cards with none are left out.
  */
-export async function openCommentCounts(db: Database, userId: string): Promise<CommentCount[]> {
+export async function openCommentCounts(db: Database, userId: string, at: number = Date.now()): Promise<CommentCount[]> {
   const { results } = await db
     .prepare(
-      `SELECT k.card_id, COUNT(*) AS open FROM comments k
-       WHERE k.resolved_at IS NULL AND (
-         EXISTS (SELECT 1 FROM cards c JOIN vault_access m ON m.vault_id = c.vault_id WHERE c.id = k.card_id AND m.user_id = ? AND c.deleted = 0)
-         OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = k.card_id AND ${SHARED_WITH})
-       )
+      `SELECT k.card_id, COUNT(*) AS open, c.payload, c.expires_at, v.chat_settings
+       FROM comments k
+       JOIN cards c ON c.id = k.card_id
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE k.resolved_at IS NULL
+         AND c.deleted = 0
+         AND (c.expires_at IS NULL OR c.expires_at > ?)
+         AND (
+           EXISTS (SELECT 1 FROM vault_access m WHERE m.vault_id = c.vault_id AND m.user_id = ?)
+           OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = k.card_id AND ${SHARED_WITH})
+         )
        GROUP BY k.card_id ORDER BY k.card_id`,
     )
-    .bind(userId, userId, userId)
-    .all<CommentCount>();
-  return results;
+    .bind(at, userId, userId, userId)
+    .all<{ card_id: string; open: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
+  return results
+    .filter((r) => isCardCommentablePayload(r.payload, r.expires_at, r.chat_settings, at))
+    .map(({ card_id, open }) => ({ card_id, open }));
 }
 
 /** Comments on a card. Anyone who can see it reads them; viewers of its vault and those shared with comment access or more may write. */
@@ -71,22 +158,35 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
 
   app.get('/cards/:id/comments', async (c) => {
     const cardId = c.req.param('id');
-    if (!(await cardAccess(c.env.DB, c.get('user').id, cardId))) return c.json({ error: 'Card not found' }, 404);
-    return c.json({ comments: await listComments(c.env.DB, cardId) });
+    const me = c.get('user').id;
+    if (!(await cardAccess(c.env.DB, me, cardId))) return c.json({ error: 'Card not found' }, 404);
+    if (!(await isLiveCommentableCard(c.env.DB, cardId, now()))) return c.json({ error: 'Card not found' }, 404);
+    return c.json({ comments: await listComments(c.env.DB, cardId, me) });
   });
 
   app.post('/cards/:id/comments', async (c) => {
     const cardId = c.req.param('id');
     const me = c.get('user').id;
+    const at = now();
     if (!allows(await cardAccess(c.env.DB, me, cardId), 'comment')) return c.json({ error: 'Card not found' }, 404);
+    if (!(await isLiveCommentableCard(c.env.DB, cardId, at))) return c.json({ error: 'Card not found' }, 404);
     const body = await c.req.json<{ body?: unknown }>().catch(() => null);
     const text = typeof body?.body === 'string' ? body.body.trim() : '';
     const encrypted = await inEncryptedVault(c.env.DB, cardId);
     if (!fits(text, encrypted)) return c.json({ error: encrypted ? 'A comment in an encrypted space comes sealed' : `Write 1 to ${MAX_BODY} characters` }, 400);
-    const at = now();
-    await c.env.DB.prepare(`INSERT INTO comments (id, card_id, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)`)
-      .bind(crypto.randomUUID(), cardId, me, text, at)
-      .run();
+    // Atomically re-verify liveness, expiry, and vault encryption state against concurrent encryption/deletion.
+    const inserted = await c.env.DB.prepare(
+      `INSERT INTO comments (id, card_id, author_id, body, created_at)
+       SELECT ?, ?, ?, ?, ?
+       WHERE EXISTS (
+         SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id
+         WHERE c.id = ? AND c.deleted = 0 AND (c.expires_at IS NULL OR c.expires_at > ?) AND (v.encryption IS NOT NULL) = ?
+       )
+       RETURNING id`,
+    )
+      .bind(crypto.randomUUID(), cardId, me, text, at, cardId, at, encrypted ? 1 : 0)
+      .first<{ id: string }>();
+    if (!inserted) return c.json({ error: 'Card not found' }, 404);
     await notifyCard(c.env.DB, cardId);
     const pushWork = notifyNewComment(c.env.DB, c.env, c.get('user'), cardId, text, at, sendPush).catch((err) => console.error('Comment push failed', err));
     if (sendPush) {
@@ -98,19 +198,30 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
         await pushWork;
       }
     }
-    return c.json({ comments: await listComments(c.env.DB, cardId) }, 201);
+    return c.json({ comments: await listComments(c.env.DB, cardId, me) }, 201);
   });
 
+  /** Authors resolve/reopen their own comments; anyone who can edit the card may resolve/reopen any. */
   app.patch('/cards/:id/comments/:comment', async (c) => {
     const cardId = c.req.param('id');
-    if (!allows(await cardAccess(c.env.DB, c.get('user').id, cardId), 'comment')) return c.json({ error: 'Card not found' }, 404);
+    const me = c.get('user').id;
+    const at = now();
+    const access = await cardAccess(c.env.DB, me, cardId);
+    if (!allows(access, 'comment')) return c.json({ error: 'Card not found' }, 404);
+    if (!(await isLiveCommentableCard(c.env.DB, cardId, at))) return c.json({ error: 'Card not found' }, 404);
     const body = await c.req.json<{ resolved?: unknown }>().catch(() => null);
     if (typeof body?.resolved !== 'boolean') return c.json({ error: 'Say whether it is resolved' }, 400);
-    await c.env.DB.prepare(`UPDATE comments SET resolved_at = ? WHERE id = ? AND card_id = ?`)
-      .bind(body.resolved ? now() : null, c.req.param('comment'), cardId)
-      .run();
+    const commentId = c.req.param('comment');
+    const updated = allows(access, 'write')
+      ? await c.env.DB.prepare(`UPDATE comments SET resolved_at = ? WHERE id = ? AND card_id = ? RETURNING id`)
+          .bind(body.resolved ? at : null, commentId, cardId)
+          .first<{ id: string }>()
+      : await c.env.DB.prepare(`UPDATE comments SET resolved_at = ? WHERE id = ? AND card_id = ? AND author_id = ? RETURNING id`)
+          .bind(body.resolved ? at : null, commentId, cardId, me)
+          .first<{ id: string }>();
+    if (!updated) return c.json({ error: 'Not allowed to update that comment' }, 403);
     await notifyCard(c.env.DB, cardId);
-    return c.json({ comments: await listComments(c.env.DB, cardId) });
+    return c.json({ comments: await listComments(c.env.DB, cardId, me) });
   });
 
   /** Authors delete their own comments; anyone who can edit the card may delete any. */
@@ -119,12 +230,13 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     const me = c.get('user').id;
     const access = await cardAccess(c.env.DB, me, cardId);
     if (!access) return c.json({ error: 'Card not found' }, 404);
+    if (!(await isLiveCommentableCard(c.env.DB, cardId, now()))) return c.json({ error: 'Card not found' }, 404);
     const sql = allows(access, 'write')
       ? c.env.DB.prepare(`DELETE FROM comments WHERE id = ? AND card_id = ?`).bind(c.req.param('comment'), cardId)
       : c.env.DB.prepare(`DELETE FROM comments WHERE id = ? AND card_id = ? AND author_id = ?`).bind(c.req.param('comment'), cardId, me);
     await sql.run();
     await notifyCard(c.env.DB, cardId);
-    return c.json({ comments: await listComments(c.env.DB, cardId) });
+    return c.json({ comments: await listComments(c.env.DB, cardId, me) });
   });
 
   /**
@@ -133,11 +245,22 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
    */
   app.get('/vaults/:id/comments', async (c) => {
     const vaultId = c.req.param('id');
+    const at = now();
     if (!(await writableVault(c.env.DB, vaultId, c.get('user').id))) return c.json({ error: 'Space not found' }, 404);
-    const { results } = await c.env.DB.prepare(`SELECT k.id, k.card_id, k.body FROM comments k JOIN cards c ON c.id = k.card_id WHERE c.vault_id = ? ORDER BY k.id`)
-      .bind(vaultId)
-      .all<{ id: string; card_id: string; body: string }>();
-    return c.json({ comments: results });
+    const { results } = await c.env.DB.prepare(
+      `SELECT k.id, k.card_id, k.body, c.payload, c.expires_at, v.chat_settings
+       FROM comments k
+       JOIN cards c ON c.id = k.card_id
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE c.vault_id = ? AND c.payload != '{}' AND (c.expires_at IS NULL OR c.expires_at > ?)
+       ORDER BY k.id`,
+    )
+      .bind(vaultId, at)
+      .all<{ id: string; card_id: string; body: string; payload: string; expires_at: number | null; chat_settings: string | null }>();
+    const comments = results
+      .filter((r) => isCardCommentablePayload(r.payload, r.expires_at, r.chat_settings, at))
+      .map(({ id, card_id, body }) => ({ id, card_id, body }));
+    return c.json({ comments });
   });
 
   app.put('/vaults/:id/comments', async (c) => {
@@ -151,7 +274,7 @@ export function commentRoutes(app: Hono<AppEnv>, now: () => number, sendPush?: S
     // Only a comment stored the other way round is stored again: written out in an encrypted vault, sealed in one that
     // isn't. One already as the vault keeps it can't be rewritten here, so this isn't a way to change others' words.
     const update = c.env.DB.prepare(
-      `UPDATE comments SET body = ? WHERE id = ? AND card_id IN (SELECT id FROM cards WHERE vault_id = ?) AND (body GLOB 'e1:*') = ${vault.encrypted ? 0 : 1}`,
+      `UPDATE comments SET body = ? WHERE id = ? AND card_id IN (SELECT id FROM cards WHERE vault_id = ? AND payload != '{}') AND (body GLOB 'e1:*') = ${vault.encrypted ? 0 : 1}`,
     );
     if (list.length) await c.env.DB.batch(list.map((k) => update.bind(k.body as string, k.id as string, vaultId)));
     return c.json({ ok: true });

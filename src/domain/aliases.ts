@@ -79,8 +79,11 @@ export function mentionHandle(name: string): string {
   return parts.join('').slice(0, MAX_ALIAS_LENGTH);
 }
 
-/** Validates and normalizes a user-chosen space alias; returns null if empty, too short, or a reserved due word. */
+const FORBIDDEN_ALIAS_CHARS = /[@\u0000-\u001F\u007F\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
+
+/** Validates and normalizes a user-chosen space alias; returns null if empty, too short, email-shaped, or a reserved due word. */
 export function normalizeAlias(raw: string): string | null {
+  if (FORBIDDEN_ALIAS_CHARS.test(raw)) return null;
   const clean = raw.replace(/\s+/g, ' ').trim();
   if (clean.length < MIN_ALIAS_LENGTH || clean.length > MAX_ALIAS_LENGTH) return null;
   const handle = mentionHandle(clean);

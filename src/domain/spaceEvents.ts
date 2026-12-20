@@ -42,6 +42,8 @@ export interface EventRow {
   after: unknown;
   who_id: string | null;
   who_name: string | null;
+  /** True when the actor acted on themselves (e.g. self-join or self-leave), even if masked after departure. */
+  self?: boolean;
 }
 
 const roleOf = (v: unknown): string | null => (v && typeof v === 'object' && typeof (v as { role?: unknown }).role === 'string' ? (v as { role: string }).role : null);
@@ -62,9 +64,17 @@ export function eventOf(row: EventRow): SpaceEvent | null {
   if (after && !invited(after)) {
     if (invited(before)) return { ...base, actor: who, kind: 'joined' };
     if (before) return null;
-    return row.who_id && row.who_id === row.actor_id ? { ...base, kind: 'joined' } : { ...base, kind: 'added', who };
+    if (row.self || (row.who_id && row.who_id === row.actor_id)) {
+      return { ...base, actor: row.who_name ? who : actor, kind: 'joined' };
+    }
+    return { ...base, kind: 'added', who };
   }
-  if (!after && before && !invited(before)) return row.who_id && row.who_id === row.actor_id ? { ...base, kind: 'left' } : { ...base, kind: 'removed', who };
+  if (!after && before && !invited(before)) {
+    if (row.self || (row.who_id && row.who_id === row.actor_id)) {
+      return { ...base, actor: row.who_name ? who : actor, kind: 'left' };
+    }
+    return { ...base, kind: 'removed', who };
+  }
   return null;
 }
 

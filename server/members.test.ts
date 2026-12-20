@@ -188,4 +188,60 @@ describe('sharing a vault', () => {
     // Cat is still withheld, and can still leave the space on her own.
     expect((await send(cat.cookie, 'DELETE', `/api/vaults/${health.id}/members/${cat.user.id}`)).status).toBe(200);
   });
+
+  it('closes anonymous deanonymization oracles, masks departed events, blocks email-shaped aliases, and revokes kicked/demoted admin invite links', async () => {
+    const { ann, ben, send, signIn, json } = await people();
+    const cat = await signIn('cat');
+    const room = await json<Vault>(send(ann.cookie, 'POST', '/api/vaults', { name: 'Private Forum' }));
+    const { link: anonLink } = await json<{ link: { token: string } }>(
+      send(ann.cookie, 'POST', `/api/vaults/${room.id}/invite-links`, { role: 'editor', allowAnonymous: true }),
+    );
+    // Email-shaped alias is rejected (prevents global users enumeration).
+    expect((await send(ben.cookie, 'POST', `/api/join/${anonLink.token}`, { anonymous: true, alias: cat.user.email })).status).toBe(400);
+
+    const joined = await json<{ aliasId: string }>(
+      send(ben.cookie, 'POST', `/api/join/${anonLink.token}`, { anonymous: true, alias: 'Silver Fox' }),
+    );
+    expect(joined.aliasId).toBeTruthy();
+
+    // Oracle 1: POST /members with Ben's real email does NOT mutate Silver Fox's role or log Ben's email.
+    const afterProbe = await json<{ members: { user_id: string; name: string; role: string }[] }>(
+      send(ann.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: ben.user.email, role: 'viewer' }),
+    );
+    expect(afterProbe.members.find((m) => m.name === 'Silver Fox')?.role).toBe('editor');
+    const hist = await json<{ changes: unknown[] }>(send(ann.cookie, 'GET', `/api/settings-history?vault=${room.id}`));
+    expect(JSON.stringify(hist)).not.toContain(ben.user.email);
+
+    // Oracle 2: PATCH and DELETE using Ben's real user.id (instead of alias_id) return 404 for the owner.
+    expect((await send(ann.cookie, 'PATCH', `/api/vaults/${room.id}/members/${ben.user.id}`, { role: 'viewer' })).status).toBe(404);
+    expect((await send(ann.cookie, 'DELETE', `/api/vaults/${room.id}/members/${ben.user.id}`)).status).toBe(404);
+
+    // Promote Silver Fox to admin via alias_id, verify another admin probing Ben's email does NOT get a 403 admin-role oracle,
+    // let Silver Fox create an invite link, then demote -> link immediately revoked (410).
+    await send(ann.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: cat.user.email, role: 'admin' });
+    expect((await send(ann.cookie, 'PATCH', `/api/vaults/${room.id}/members/${joined.aliasId}`, { role: 'admin' })).status).toBe(200);
+    expect((await send(cat.cookie, 'POST', `/api/vaults/${room.id}/members`, { email: ben.user.email, role: 'editor' })).status).toBe(200);
+    const { link: foxLink } = await json<{ link: { token: string } }>(
+      send(ben.cookie, 'POST', `/api/vaults/${room.id}/invite-links`, { role: 'editor' }),
+    );
+    const dan = await signIn('dan');
+    expect((await send(dan.cookie, 'GET', `/api/join/${foxLink.token}`)).status).toBe(200);
+    expect((await send(ann.cookie, 'PATCH', `/api/vaults/${room.id}/members/${joined.aliasId}`, { role: 'viewer' })).status).toBe(200);
+    expect((await send(dan.cookie, 'GET', `/api/join/${foxLink.token}`)).status).toBe(410);
+    expect((await send(dan.cookie, 'POST', `/api/join/${foxLink.token}`)).status).toBe(410);
+
+    // Self-leave still works using own user.id; even if Dan later reuses the alias "Silver Fox", Ben's earlier leave still renders as "Silver Fox left" with zero identity leak.
+    expect((await send(ben.cookie, 'DELETE', `/api/vaults/${room.id}/members/${ben.user.id}`)).status).toBe(200);
+    expect((await send(dan.cookie, 'POST', `/api/join/${anonLink.token}`, { anonymous: true, alias: 'Silver Fox' })).status).toBe(200);
+    const events = await json<{ events: { kind: string; actor: { id: string | null; name: string } }[] }>(
+      send(ann.cookie, 'GET', `/api/vaults/${room.id}/events`),
+    );
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain(ben.user.id);
+    expect(serialized).not.toContain(ben.user.email);
+    expect(serialized).not.toContain(`"${ben.user.name}"`);
+    expect(events.events.filter((e) => e.kind === 'joined' && e.actor.name === 'Silver Fox').length).toBe(2);
+    expect(events.events.some((e) => e.kind === 'left' && e.actor.name === 'Silver Fox')).toBe(true);
+    expect(events.events.some((e) => e.kind === 'removed' && e.actor.name === 'Former member')).toBe(false);
+  });
 });

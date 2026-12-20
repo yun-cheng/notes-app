@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router';
 import type { ChatFolder } from '../../domain/chatFolders';
 import { isVaultAdmin } from '../../domain/chatSettings';
@@ -93,10 +93,27 @@ export function FolderPage() {
   const folder = id === 'new' ? null : chatFolders.find((f) => f.id === id);
   const [name, setName] = useState(folder?.name ?? '');
   const [picked, setPicked] = useState<Set<string>>(() => new Set(folder?.vaultIds ?? []));
+  const [inAtOpen, setInAtOpen] = useState<Set<string>>(() => new Set(folder?.vaultIds ?? []));
   const [query, setQuery] = useState('');
   const [shareRole, setShareRole] = useState<'editor' | 'viewer'>('editor');
   const [folderLinks, setFolderLinks] = useState<FolderInviteLink[]>([]);
   const [sharingBusy, setSharingBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [revokingTokens, setRevokingTokens] = useState<Set<string>>(() => new Set());
+  const syncedKeyRef = useRef<string | null>(folder ? folder.id : id === 'new' ? 'new' : null);
+
+  // Sync local form fields when `chatFolders` hydrates asynchronously on reload or when navigating `/folders/f-1` -> `/folders/f-2`.
+  useEffect(() => {
+    const nextKey = id === 'new' ? 'new' : (folder?.id ?? null);
+    if (nextKey === syncedKeyRef.current) return;
+    syncedKeyRef.current = nextKey;
+    setName(folder?.name ?? '');
+    setPicked(new Set(folder?.vaultIds ?? []));
+    setInAtOpen(new Set(folder?.vaultIds ?? []));
+    setQuery('');
+    setFolderLinks([]);
+  }, [id, folder?.id, folder?.name, folder?.vaultIds]);
 
   useEffect(() => {
     if (!folder) return;
@@ -110,8 +127,6 @@ export function FolderPage() {
       alive = false;
     };
   }, [folder?.id]);
-  // Those in the folder first, as it was opened, so they're found among hundreds; a tick doesn't move a space.
-  const [inAtOpen] = useState(() => new Set(folder?.vaultIds ?? []));
   const words = query.trim().toLowerCase();
   const visibleVaults = sortVaults(vaults)
     .filter((v) => !(v.hidden && locked.has(v.id)))
@@ -129,6 +144,9 @@ export function FolderPage() {
   }
 
   const saveAll = (next: ChatFolder[], message: string) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
     void repo
       .setChatFoldersLocal(next)
       .then(() => {
@@ -136,7 +154,11 @@ export function FolderPage() {
         toast(message);
         leave();
       })
-      .catch(() => toast("Couldn't save folders."));
+      .catch(() => {
+        savingRef.current = false;
+        setSaving(false);
+        toast("Couldn't save folders.");
+      });
   };
 
   const toggle = (vaultId: string) =>
@@ -187,11 +209,11 @@ export function FolderPage() {
           </div>
         </Section>
         <div className="folder-form__actions">
-          <button type="submit" className="btn btn--primary" disabled={!name.trim() || picked.size === 0}>
+          <button type="submit" className="btn btn--primary" disabled={saving || !name.trim() || picked.size === 0}>
             {folder ? 'Save' : 'Add folder'}
           </button>
           {folder && (
-            <button type="button" className="btn btn--danger" onClick={() => saveAll(chatFolders.filter((f) => f.id !== folder.id), `Deleted “${folder.name}”`)}>
+            <button type="button" className="btn btn--danger" disabled={saving} onClick={() => saveAll(chatFolders.filter((f) => f.id !== folder.id), `Deleted “${folder.name}”`)}>
               Delete folder
             </button>
           )}
@@ -235,11 +257,19 @@ export function FolderPage() {
           }
         };
         const revokeLink = async (token: string) => {
+          if (revokingTokens.has(token)) return;
+          setRevokingTokens((prev) => new Set(prev).add(token));
           try {
             setFolderLinks(await revokeFolderInviteLink(token));
             toast('Folder link revoked');
           } catch {
             toast('Could not revoke folder link');
+          } finally {
+            setRevokingTokens((prev) => {
+              const next = new Set(prev);
+              next.delete(token);
+              return next;
+            });
           }
         };
         return (
@@ -275,11 +305,16 @@ export function FolderPage() {
                       <button
                         type="button"
                         className="btn btn--quiet"
-                        onClick={() => void navigator.clipboard.writeText(url).then(() => toast('Link copied'))}
+                        onClick={() =>
+                          void navigator.clipboard
+                            .writeText(url)
+                            .then(() => toast('Link copied'))
+                            .catch(() => toast("Couldn't copy link."))
+                        }
                       >
                         Copy
                       </button>
-                      <button type="button" className="btn btn--quiet" onClick={() => void revokeLink(l.token)}>
+                      <button type="button" className="btn btn--quiet" disabled={revokingTokens.has(l.token)} onClick={() => void revokeLink(l.token)}>
                         Revoke
                       </button>
                     </div>

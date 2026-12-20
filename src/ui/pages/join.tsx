@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { generateAlias, mentionHandle, normalizeAlias } from '../../domain/aliases';
 import { formatDate } from '../../domain/dates';
@@ -26,8 +26,22 @@ export function JoinPage() {
   const [joining, setJoining] = useState(false);
   const [anonymous, setAnonymous] = useState(false);
   const [alias, setAlias] = useState('');
+  const mountedRef = useRef(true);
+  const tokenRef = useRef(token);
+  const joiningRef = useRef(false);
+  tokenRef.current = token;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setPreview(null);
+    joiningRef.current = false;
+    setJoining(false);
     if (!token) {
       setError('Invite link not found');
       setLoading(false);
@@ -67,19 +81,22 @@ export function JoinPage() {
   const handlePreview = cleanAlias ? mentionHandle(cleanAlias) : '';
 
   const join = async () => {
-    if (!token || joining) return;
+    if (!token || joiningRef.current) return;
     if (anonymous && !cleanAlias) {
       setJoinError('Choose an alias between 2 and 32 characters (not a date word like today).');
       return;
     }
+    const activeToken = token;
+    joiningRef.current = true;
     setJoining(true);
     setJoinError(null);
     try {
       const res = await acceptInviteLink(
-        token,
+        activeToken,
         anonymous ? { anonymous: true, alias: cleanAlias! } : undefined,
       );
       await engine.sync();
+      if (!mountedRef.current || tokenRef.current !== activeToken) return;
       toast(
         res.alreadyMember
           ? `You’re already in “${res.vaultName}”`
@@ -89,11 +106,15 @@ export function JoinPage() {
       );
       void navigate(journalPath({ vaultId: res.vaultId }), { replace: true });
     } catch (err) {
+      if (!mountedRef.current || tokenRef.current !== activeToken) return;
       if (err instanceof SyncOffline) setJoinError('Connect to the internet to join this space.');
       else if (err instanceof Error && err.message) setJoinError(err.message);
       else setJoinError('Could not join this space. Try again.');
     } finally {
-      setJoining(false);
+      if (tokenRef.current === activeToken) {
+        joiningRef.current = false;
+        if (mountedRef.current) setJoining(false);
+      }
     }
   };
 

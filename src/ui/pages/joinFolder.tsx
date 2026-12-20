@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { formatDate } from '../../domain/dates';
 import { useCards } from '../../state/CardsContext';
@@ -23,8 +23,22 @@ export function JoinFolderPage() {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [joining, setJoining] = useState(false);
+  const mountedRef = useRef(true);
+  const tokenRef = useRef(token);
+  const joiningRef = useRef(false);
+  tokenRef.current = token;
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    setPreview(null);
+    joiningRef.current = false;
+    setJoining(false);
     if (!token) {
       setError('Folder invite link not found');
       setLoading(false);
@@ -53,12 +67,15 @@ export function JoinFolderPage() {
   }, [token]);
 
   const join = async () => {
-    if (!token || joining) return;
+    if (!token || joiningRef.current) return;
+    const activeToken = token;
+    joiningRef.current = true;
     setJoining(true);
     setJoinError(null);
     try {
-      const res = await acceptFolderInviteLink(token);
+      const res = await acceptFolderInviteLink(activeToken);
       await engine.sync();
+      if (!mountedRef.current || tokenRef.current !== activeToken) return;
       const total = res.joinedVaultIds.length + res.alreadyMemberVaultIds.length;
       toast(
         res.joinedVaultIds.length
@@ -68,11 +85,15 @@ export function JoinFolderPage() {
       const firstId = res.joinedVaultIds[0] ?? res.alreadyMemberVaultIds[0];
       void navigate(firstId ? journalPath({ vaultId: firstId }) : '/journal', { replace: true });
     } catch (err) {
+      if (!mountedRef.current || tokenRef.current !== activeToken) return;
       if (err instanceof SyncOffline) setJoinError('Connect to the internet to join this folder.');
       else if (err instanceof Error && err.message) setJoinError(err.message);
       else setJoinError('Could not join this folder. Try again.');
     } finally {
-      setJoining(false);
+      if (tokenRef.current === activeToken) {
+        joiningRef.current = false;
+        if (mountedRef.current) setJoining(false);
+      }
     }
   };
 

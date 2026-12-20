@@ -24,10 +24,18 @@ import {
   type FeedTasteSuggestion,
   type RankedFeedItem,
 } from '../domain/feedDigest';
-import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle } from '../domain/feedDisplay';
+import {
+  effectiveFeedCommentCount,
+  feedAvatarInitial,
+  feedPreviewExcerpt,
+  formatFeedHeader,
+  formatRelativeFeedTime,
+  parseFeedTitle,
+} from '../domain/feedDisplay';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from '../domain/feedParser';
 import { decodeEmbedding } from '../domain/photoVision';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
+import { senderColor } from '../domain/senderColor';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect, useServices } from '../state/CardsContext';
 import {
@@ -45,9 +53,14 @@ import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
 import { useEntryMenu, type MenuExtras } from './EntryMenu';
 import { useLiveFeedCommentCounts } from './feedCommentCounts';
-import { isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
+import {
+  formatFeedCategoryFilterLabel,
+  isFeedQuickCategoryActive,
+  isFeedQuickSourceActive,
+  useFeedQuickFilter,
+  type FeedCategoryFilter,
+} from './feedQuickFilter';
 import { useReadFeedIds } from './feedReadState';
-import { stripImageUrlsFromExcerpt } from './FeedReaderBody';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { Icon } from './Icon';
 import { cardPath, sheetState } from './paths';
@@ -121,16 +134,6 @@ const WINDOW_MS: Record<FeedBriefingWindow, number> = {
   '30d': 30 * 86_400_000,
 };
 
-function formatAge(at: number, now: number): string {
-  const diff = Math.max(0, now - at);
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return 'now';
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h`;
-  return `${Math.floor(hrs / 24)}d`;
-}
-
 function trendBadgeText(t: FeedLabelTrend): string {
   if (t.status === 'new') return 'NEW';
   if (t.status === 'spiking' && t.deltaPct !== null) return `↑ +${t.deltaPct}%`;
@@ -181,8 +184,8 @@ export interface FeedNewsroomProps {
   sourceFilter?: string;
   sourceFilterLabel?: string;
   onSourceFilterChange?: (key: string) => void;
-  categoryFilter?: string;
-  onCategoryFilterChange?: (category: string) => void;
+  categoryFilter?: FeedCategoryFilter | null;
+  onCategoryFilterChange?: (category: FeedCategoryFilter | null) => void;
   readFilter?: 'unread' | 'read' | 'all';
   readCount?: number;
   readHiddenCount?: number;
@@ -209,7 +212,7 @@ export default function FeedNewsroom({
   sourceFilter = '',
   sourceFilterLabel = 'Source',
   onSourceFilterChange,
-  categoryFilter = '',
+  categoryFilter = null,
   onCategoryFilterChange,
   readFilter = 'unread',
   readCount = 0,
@@ -997,15 +1000,24 @@ export default function FeedNewsroom({
     handleOpenCard(card);
   };
 
-  const renderItemBody = (item: RankedFeedItem, isRelated = false, onHideMuted?: () => void) => {
+  const renderItemBody = (
+    item: RankedFeedItem,
+    isRelated = false,
+    onHideMuted?: () => void,
+    hasThreadBelow = false,
+  ) => {
     const { card, ai } = item;
-    const excerpt = stripImageUrlsFromExcerpt(plainText(card.content), card.feed?.images).slice(0, isRelated ? 180 : 320);
+    const excerpt = feedPreviewExcerpt(card.content, card.feed?.images, isRelated ? 180 : 360);
     const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
     const displayTitle = card.title ? parseFeedTitle(card.feed, card.title).displayTitle : '';
     const pinned = !!(card.pinnedAt && card.pinnedAt > 0);
     const isRead = readFeedIds.has(card.id);
     const author = card.feed?.author || card.feed?.source || '';
     const whyOpen = expandedWhy.has(card.id);
+    const srcKey = card.feed ? feedSourceKey(card.feed) : '';
+    const avatarSeed = (header?.primary || author || 'feed').toLowerCase();
+    const avatarInitial = feedAvatarInitial(header?.primary || author);
+    const ageInfo = formatRelativeFeedTime(card.createdAt, nowTick);
 
     return (
       <NewsroomCardMenuHost card={card} extras={cardMenuExtras(card)}>
@@ -1015,183 +1027,195 @@ export default function FeedNewsroom({
             onClick={(e) => handleCardSurfaceClick(e, card)}
             onContextMenu={onContextMenu}
           >
-            <div className="newsroom-card__meta">
-              {header && (
-                <span className="bubble__feed-trail">
-                  <span className="bubble__feed-author" title={header.primaryTitle}>
-                    {header.primary}
-                  </span>
-                  {header.destination && (
-                    <>
-                      <span className="bubble__feed-sep" aria-hidden="true">
-                        ›
-                      </span>
-                      {quickFilter?.onPickSource && card.feed && feedSourceKey(card.feed) ? (
-                        <button
-                          type="button"
-                          className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, feedSourceKey(card.feed)) ? ' is-active' : ''}`}
-                          title={`Filter by ${header.destination}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            quickFilter.onPickSource!(feedSourceKey(card.feed));
-                          }}
-                        >
-                          {header.destination}
-                        </button>
-                      ) : (
-                        <span className="bubble__feed-source">{header.destination}</span>
-                      )}
-                    </>
-                  )}
-                  {header.category && (
-                    <>
-                      <span className="bubble__feed-sep" aria-hidden="true">
-                        ›
-                      </span>
-                      {quickFilter?.onPickCategory ? (
-                        <button
-                          type="button"
-                          className={`bubble__feed-category bubble__feed-crumb${quickFilter.activeCategory === header.category ? ' is-active' : ''}`}
-                          title={`Filter by ${header.category}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            quickFilter.onPickCategory!(header.category!);
-                          }}
-                        >
-                          {header.category}
-                        </button>
-                      ) : (
-                        <span className="bubble__feed-category">{header.category}</span>
-                      )}
-                    </>
-                  )}
+            <div className="feed-post__grid">
+              <div className="feed-post__avatar-col" aria-hidden="true">
+                <span className={`feed-post__avatar sender--${senderColor(avatarSeed)}`}>
+                  {avatarInitial}
                 </span>
-              )}
-              <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
-              {isRead && (
-                <span className="feed-read-mark" title="Read" aria-label="Read">
-                  <Icon name="check" size={12} />
-                </span>
-              )}
-              {pinned && (
-                <span className="newsroom-card__pinned" title="Pinned" aria-label="Pinned">
-                  <Icon name="pin" size={12} />
-                </span>
-              )}
-              {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
-              {onHideMuted && (
-                <button type="button" className="bubble__muffler-btn" onClick={onHideMuted}>
-                  Hide
-                </button>
-              )}
-              {!isRelated && (
-                <button
-                  type="button"
-                  className="newsroom-score-pill"
-                  aria-expanded={whyOpen}
-                  title="Why this post is ranked here"
-                  onClick={() => toggleSet(setExpandedWhy, card.id)}
-                >
-                  ★ {item.score}
-                </button>
-              )}
-              <button
-                type="button"
-                className="icon-btn newsroom-card__more"
-                aria-label="Post actions"
-                title="More actions"
-                onClick={openFromButton}
-              >
-                <Icon name="more" size={15} />
-              </button>
-            </div>
-
-            {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
-            {displayTitle && (
-              <h3 className="newsroom-card__title">
-                <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
-                  {displayTitle}
-                </button>
-              </h3>
-            )}
-            {excerpt && (!ai?.summary || excerpt.toLowerCase() !== ai.summary.toLowerCase()) && (
-              <p className="newsroom-card__excerpt">{excerpt}</p>
-            )}
-
-            {!isRelated && (
-              <>
-                <FeedMedia card={card} />
-                <AttachedPhotos card={card} includePureMedia />
-              </>
-            )}
-
-            {ai && ai.labels.length > 0 && (
-              <div className="newsroom-card__labels" aria-label="Topic labels">
-                {ai.labels.map((lbl) => {
-                  const isSelected = feedLabelKey(lbl) === feedLabelKey(selectedLabel);
-                  return (
-                    <button
-                      key={lbl}
-                      type="button"
-                      className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
-                      onClick={() => setSelectedLabel(isSelected ? '' : lbl)}
-                    >
-                      #{lbl}
-                    </button>
-                  );
-                })}
+                {hasThreadBelow && <span className="feed-post__thread-line" />}
               </div>
-            )}
-
-            {!isRelated && whyOpen && (
-              <div className="newsroom-why" role="region" aria-label="Ranking explanation">
-                <div className="newsroom-why__reasons">
-                  <strong>Why ranked #{item.score}:</strong>
-                  {item.reasons.length ? (
-                    item.reasons.map((r, idx) => (
-                      <span key={`${r.text}-${idx}`} className={`newsroom-why__chip${r.delta >= 0 ? ' is-pos' : ' is-neg'}`}>
-                        {r.text} ({r.delta >= 0 ? `+${r.delta}` : r.delta})
+              <div className="feed-post__body-col">
+                <div className="newsroom-card__meta">
+                  {header && (
+                    <span className="bubble__feed-trail">
+                      <span className="bubble__feed-author" title={header.primaryTitle}>
+                        {header.primary}
                       </span>
-                    ))
-                  ) : (
-                    <span>Baseline chronological &amp; quality score</span>
+                      {header.destination && (
+                        <>
+                          <span className="bubble__feed-sep" aria-hidden="true">
+                            ›
+                          </span>
+                          {quickFilter?.onPickSource && srcKey ? (
+                            <button
+                              type="button"
+                              className={`bubble__feed-source bubble__feed-crumb${isFeedQuickSourceActive(quickFilter.activeSource, srcKey) ? ' is-active' : ''}`}
+                              title={`Filter by ${header.destination}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                quickFilter.onPickSource!(srcKey);
+                              }}
+                            >
+                              {header.destination}
+                            </button>
+                          ) : (
+                            <span className="bubble__feed-source">{header.destination}</span>
+                          )}
+                        </>
+                      )}
+                      {header.category && (
+                        <>
+                          <span className="bubble__feed-sep" aria-hidden="true">
+                            ›
+                          </span>
+                          {quickFilter?.onPickCategory ? (
+                            <button
+                              type="button"
+                              className={`bubble__feed-category bubble__feed-crumb${isFeedQuickCategoryActive(quickFilter.activeCategory, header.category, srcKey) ? ' is-active' : ''}`}
+                              title={`Filter by ${header.destination ? `${header.destination} › ` : ''}${header.category}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                quickFilter.onPickCategory!(header.category!, srcKey || undefined);
+                              }}
+                            >
+                              {header.category}
+                            </button>
+                          ) : (
+                            <span className="bubble__feed-category">{header.category}</span>
+                          )}
+                        </>
+                      )}
+                    </span>
                   )}
+                  <time className="newsroom-card__age" title={ageInfo.full}>
+                    {ageInfo.label}
+                  </time>
+                  {isRead && (
+                    <span className="feed-read-mark" title="Read" aria-label="Read">
+                      <Icon name="check" size={12} />
+                    </span>
+                  )}
+                  {pinned && (
+                    <span className="newsroom-card__pinned" title="Pinned" aria-label="Pinned">
+                      <Icon name="pin" size={12} />
+                    </span>
+                  )}
+                  {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
+                  {onHideMuted && (
+                    <button type="button" className="bubble__muffler-btn" onClick={onHideMuted}>
+                      Hide
+                    </button>
+                  )}
+                  {!isRelated && (
+                    <button
+                      type="button"
+                      className="newsroom-score-pill"
+                      aria-expanded={whyOpen}
+                      title="Why this post is ranked here"
+                      onClick={() => toggleSet(setExpandedWhy, card.id)}
+                    >
+                      ★ {item.score}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn newsroom-card__more"
+                    aria-label="Post actions"
+                    title="More actions"
+                    onClick={openFromButton}
+                  >
+                    <Icon name="more" size={15} />
+                  </button>
                 </div>
-                {canMutateTaste && (
-                  <div className="newsroom-why__quick">
-                    {ai?.labels[0] && (
-                      <>
+
+                {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
+                {displayTitle && (
+                  <h3 className="newsroom-card__title">
+                    <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
+                      {displayTitle}
+                    </button>
+                  </h3>
+                )}
+                {excerpt && (!ai?.summary || excerpt.toLowerCase() !== ai.summary.toLowerCase()) && (
+                  <p className="newsroom-card__excerpt">{excerpt}</p>
+                )}
+
+                {!isRelated && (
+                  <>
+                    <FeedMedia card={card} />
+                    <AttachedPhotos card={card} includePureMedia />
+                  </>
+                )}
+
+                {ai && ai.labels.length > 0 && (
+                  <div className="newsroom-card__labels" aria-label="Topic labels">
+                    {ai.labels.map((lbl) => {
+                      const isSelected = feedLabelKey(lbl) === feedLabelKey(selectedLabel);
+                      return (
                         <button
+                          key={lbl}
                           type="button"
-                          className="btn btn--quiet"
-                          onClick={() => void adjustWeight('labelWeights', ai.labels[0], 2, `Boosted #${ai.labels[0]}`)}
+                          className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
+                          onClick={() => setSelectedLabel(isSelected ? '' : lbl)}
                         >
-                          Boost #{ai.labels[0]}
+                          #{lbl}
                         </button>
-                        <button
-                          type="button"
-                          className="btn btn--quiet"
-                          onClick={() => void adjustWeight('labelWeights', ai.labels[0], -2, `Dialed down #${ai.labels[0]}`)}
-                        >
-                          Less #{ai.labels[0]}
-                        </button>
-                      </>
-                    )}
-                    {author && (
-                      <button
-                        type="button"
-                        className="btn btn--quiet"
-                        onClick={() => void adjustWeight('authorWeights', author, 2, `Boosted ${author}`)}
-                      >
-                        Boost {author}
-                      </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!isRelated && whyOpen && (
+                  <div className="newsroom-why" role="region" aria-label="Ranking explanation">
+                    <div className="newsroom-why__reasons">
+                      <strong>Why ranked #{item.score}:</strong>
+                      {item.reasons.length ? (
+                        item.reasons.map((r, idx) => (
+                          <span key={`${r.text}-${idx}`} className={`newsroom-why__chip${r.delta >= 0 ? ' is-pos' : ' is-neg'}`}>
+                            {r.text} ({r.delta >= 0 ? `+${r.delta}` : r.delta})
+                          </span>
+                        ))
+                      ) : (
+                        <span>Baseline chronological &amp; quality score</span>
+                      )}
+                    </div>
+                    {canMutateTaste && (
+                      <div className="newsroom-why__quick">
+                        {ai?.labels[0] && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn--quiet"
+                              onClick={() => void adjustWeight('labelWeights', ai.labels[0], 2, `Boosted #${ai.labels[0]}`)}
+                            >
+                              Boost #{ai.labels[0]}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--quiet"
+                              onClick={() => void adjustWeight('labelWeights', ai.labels[0], -2, `Dialed down #${ai.labels[0]}`)}
+                            >
+                              Less #{ai.labels[0]}
+                            </button>
+                          </>
+                        )}
+                        {author && (
+                          <button
+                            type="button"
+                            className="btn btn--quiet"
+                            onClick={() => void adjustWeight('authorWeights', author, 2, `Boosted ${author}`)}
+                          >
+                            Boost {author}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 )}
-              </div>
-            )}
 
-            {renderCardActions(item)}
+                {renderCardActions(item)}
+              </div>
+            </div>
           </div>
         )}
       </NewsroomCardMenuHost>
@@ -1319,12 +1343,14 @@ export default function FeedNewsroom({
 
   const clearAllFilters = () => {
     if (sourceFilter && onSourceFilterChange) onSourceFilterChange('');
-    if (categoryFilter && onCategoryFilterChange) onCategoryFilterChange('');
+    if (categoryFilter && onCategoryFilterChange) onCategoryFilterChange(null);
     if (readFilter !== 'unread' && onReadFilterChange) onReadFilterChange('unread');
     if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
     if (selectedLabel) setSelectedLabel('');
     if (pinnedOnly && onPinnedOnlyChange) onPinnedOnlyChange(false);
   };
+
+  const categoryChipLabel = categoryFilter ? formatFeedCategoryFilterLabel(categoryFilter, currentSpaceName) : '';
 
   const filterBarNode = (
     <div className={`filter-bar feed-filter-bar${filterBarHost ? ' feed-filter-bar--pinned' : ''}`}>
@@ -1378,10 +1404,10 @@ export default function FeedNewsroom({
           <button
             type="button"
             className="chip filter-chip is-set"
-            aria-label={`Clear category filter: ${categoryFilter}`}
-            onClick={() => onCategoryFilterChange('')}
+            aria-label={`Clear category filter: ${categoryChipLabel}`}
+            onClick={() => onCategoryFilterChange(null)}
           >
-            {categoryFilter} ×
+            {categoryChipLabel} ×
           </button>
         )}
         {onPinnedOnlyChange && (hasPinned || pinnedOnly) && (
@@ -1711,7 +1737,9 @@ export default function FeedNewsroom({
                     const caption =
                       ai?.summary ||
                       displayTitle ||
-                      stripImageUrlsFromExcerpt(plainText(card.content), card.feed?.images).slice(0, 140);
+                      feedPreviewExcerpt(card.content, card.feed?.images, 140);
+                    const visualSrcKey = card.feed ? feedSourceKey(card.feed) : '';
+                    const visualAge = formatRelativeFeedTime(card.createdAt, nowTick);
                     return (
                       <NewsroomCardMenuHost key={card.id} card={card} extras={cardMenuExtras(card)}>
                         {({ onContextMenu, openFromButton }) => (
@@ -1761,11 +1789,11 @@ export default function FeedNewsroom({
                                         {quickFilter?.onPickCategory ? (
                                           <button
                                             type="button"
-                                            className={`bubble__feed-category bubble__feed-crumb${quickFilter.activeCategory === header.category ? ' is-active' : ''}`}
-                                            title={`Filter by ${header.category}`}
+                                            className={`bubble__feed-category bubble__feed-crumb${isFeedQuickCategoryActive(quickFilter.activeCategory, header.category, visualSrcKey) ? ' is-active' : ''}`}
+                                            title={`Filter by ${header.destination ? `${header.destination} › ` : ''}${header.category}`}
                                             onClick={(e) => {
                                               e.stopPropagation();
-                                              quickFilter.onPickCategory!(header.category!);
+                                              quickFilter.onPickCategory!(header.category!, visualSrcKey || undefined);
                                             }}
                                           >
                                             {header.category}
@@ -1777,7 +1805,9 @@ export default function FeedNewsroom({
                                     )}
                                   </span>
                                 )}
-                                <span className="newsroom-card__age">{formatAge(card.createdAt, nowTick)}</span>
+                                <time className="newsroom-card__age" title={visualAge.full}>
+                                  {visualAge.label}
+                                </time>
                                 {isRead && (
                                   <span className="feed-read-mark" title="Read" aria-label="Read">
                                     <Icon name="check" size={12} />
@@ -2033,7 +2063,7 @@ export default function FeedNewsroom({
                           </div>
                         )}
 
-                        {renderItemBody(cluster.primary, false)}
+                        {renderItemBody(cluster.primary, false, undefined, cluster.related.length > 0)}
 
                         {cluster.related.length > 0 && (
                           <div className="newsroom-related">

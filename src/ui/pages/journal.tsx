@@ -46,7 +46,12 @@ import { revealBubble, SelectionProvider, useBoxSelect, useSelection, useSelecti
 import { entries } from '../entryActions';
 import { useEntryShortcuts } from '../useEntryShortcuts';
 import { Board, BoardSetup, useBoardKind } from './board';
-import { FeedQuickFilterContext, type FeedQuickFilterActions } from '../feedQuickFilter';
+import {
+  FeedQuickFilterContext,
+  matchesFeedCategoryFilter,
+  type FeedCategoryFilter,
+  type FeedQuickFilterActions,
+} from '../feedQuickFilter';
 import { getReadFeedIdsSnapshot, useReadFeedIds } from '../feedReadState';
 
 function resolveJournalTitle({
@@ -318,7 +323,7 @@ function JournalStream() {
   // Lightweight feed-native filters inside a dedicated Feed Space & unified Feeds view.
   const [feedFilterHost, setFeedFilterHost] = useState<HTMLDivElement | null>(null);
   const [feedSourceFilter, setFeedSourceFilter] = useState<string>('');
-  const [feedCategoryFilter, setFeedCategoryFilter] = useState<string>('');
+  const [feedCategoryFilter, setFeedCategoryFilter] = useState<FeedCategoryFilter | null>(null);
   const [feedReadFilter, setFeedReadFilter] = useState<'unread' | 'read' | 'all'>('unread');
   const [sessionReadSnapshot, setSessionReadSnapshot] = useState<ReadonlySet<string>>(() => getReadFeedIdsSnapshot());
   const readFeedIds = useReadFeedIds();
@@ -338,7 +343,7 @@ function JournalStream() {
   useEffect(() => {
     feedSyncGenRef.current++;
     setFeedSourceFilter('');
-    setFeedCategoryFilter('');
+    setFeedCategoryFilter(null);
     setFeedReadFilter('unread');
     setSessionReadSnapshot(getReadFeedIdsSnapshot());
     setFeedTimeRange('all');
@@ -561,8 +566,9 @@ function JournalStream() {
     if ((inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) || feedCategoryFilter) {
       preRead = items.filter((item) => {
         const c = item.card;
-        if (inFeedSpace && feedSourceFilter && feedSourceKey(c.feed) !== feedSourceFilter) return false;
-        if (feedCategoryFilter && parseFeedTitle(c.feed, c.title).category !== feedCategoryFilter) return false;
+        const srcKey = feedSourceKey(c.feed);
+        if (inFeedSpace && feedSourceFilter && srcKey !== feedSourceFilter) return false;
+        if (feedCategoryFilter && !matchesFeedCategoryFilter(feedCategoryFilter, parseFeedTitle(c.feed, c.title).category, srcKey)) return false;
         if (cutoff > 0 && c.createdAt < cutoff) return false;
         if (inFeedSpace && feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
         return true;
@@ -1051,8 +1057,12 @@ function JournalStream() {
     (key: string) => {
       if (inFeedSpace) {
         setFeedSourceFilter(key);
+        setFeedCategoryFilter((cur) => (cur && key && cur.sourceKey && cur.sourceKey !== key ? null : cur));
         return;
       }
+      setFeedCategoryFilter((cur) =>
+        cur && key && cur.sourceKey && cur.sourceKey.split(':')[0] !== key ? null : cur,
+      );
       const nextPath = journalPath({
         ...filter,
         feedPlatform: key ? (key as FeedPlatform) : undefined,
@@ -1074,7 +1084,7 @@ function JournalStream() {
       onPickSource: (sourceKey: string) => {
         if (!sourceKey) return;
         if (inFeedSpace) {
-          setFeedSourceFilter((cur) => (cur === sourceKey ? '' : sourceKey));
+          handleFeedSourceFilterChange(feedSourceFilter === sourceKey ? '' : sourceKey);
           return;
         }
         const plat = sourceKey.split(':')[0];
@@ -1082,9 +1092,16 @@ function JournalStream() {
           handleFeedSourceFilterChange(filter.feedPlatform === plat ? '' : plat);
         }
       },
-      onPickCategory: (category: string) => {
+      onPickCategory: (category: string, sourceKey?: string) => {
         if (!category) return;
-        setFeedCategoryFilter((cur) => (cur === category ? '' : category));
+        const cleanSource = sourceKey?.trim() || undefined;
+        setFeedCategoryFilter((cur) => {
+          if (cur && cur.category === category && (cur.sourceKey ?? '') === (cleanSource ?? '')) return null;
+          return { category, ...(cleanSource ? { sourceKey: cleanSource } : {}) };
+        });
+        if (inFeedSpace && cleanSource) {
+          setFeedSourceFilter((cur) => (cur && cur !== cleanSource ? '' : cur));
+        }
       },
     }),
     [inFeedSpace, feedSourceFilter, feedCategoryFilter, filter.feedPlatform, handleFeedSourceFilterChange],
@@ -1292,6 +1309,7 @@ function JournalStream() {
                         items={feedFilteredItems}
                         sort={feedSpaceEffectiveSort}
                         chatRoom={false}
+                        feedColumn
                         vaultAliasId={vault?.my_alias_id}
                         jumpTo={pendingJump}
                         unreadDivider={activeUnreadDivider}
@@ -1439,6 +1457,7 @@ export const Stream = memo(function Stream({
   sort,
   place: view,
   chatRoom = false,
+  feedColumn = false,
   vaultAliasId = null,
   jumpTo = null,
   unreadDivider = null,
@@ -1451,6 +1470,8 @@ export const Stream = memo(function Stream({
   sort: StreamSort;
   place: string;
   chatRoom?: boolean;
+  /** Centers feed entries in a Threads-style 640px reading column. */
+  feedColumn?: boolean;
   vaultAliasId?: string | null;
   jumpTo?: { id: string; n: number } | null;
   unreadDivider?: { beforeId: string; count: number } | null;
@@ -1582,7 +1603,7 @@ export const Stream = memo(function Stream({
     else days.push({ day: item.day, items: [item] });
   }
   return (
-    <div ref={root} className={`stream${chat ? '' : ' stream--top'}${chatRoom ? ' stream--chat' : ''}${selection?.selecting ? ' stream--selecting' : ''}`}>
+    <div ref={root} className={`stream${chat ? '' : ' stream--top'}${chatRoom ? ' stream--chat' : ''}${feedColumn ? ' stream--feed' : ''}${selection?.selecting ? ' stream--selecting' : ''}`}>
       {items.length === 0 && !tail && <Empty>{empty}</Empty>}
       {/* At the top of what's drawn, in the order it was written: asks for earlier messages before they're reached. */}
       {chat && telegramVault && <TelegramEarlier vaultId={telegramVault} hiddenAbove={first} />}

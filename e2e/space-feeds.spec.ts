@@ -866,8 +866,10 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(viewer).toHaveCount(0);
     await expect(sheet).toBeVisible();
 
-    // Native Comments section: subtle OP / ↑ / ↓, IP stripped, no BBS terminal badges or floor columns.
-    await expect(commentsBox).toContainText('12/16 11:53');
+    // Threads-style Comments section: relative timestamp right next to author (exact time in tooltip), subtle OP / ↑ / ↓, IP stripped.
+    const firstCommentTime = commentsBox.locator('.feed-comment__time').first();
+    await expect(firstCommentTime).toHaveAttribute('title', '12/16 11:53');
+    await expect(firstCommentTime).toHaveText(/^(?:now|\d+[mhd]|12\/16 11:53)$/);
     await expect(commentsBox).not.toContainText('114.32.12.5');
     await expect(commentsBox).not.toContainText('2001:b011');
     await expect(commentsBox).toContainText('OP');
@@ -911,12 +913,20 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await sheet.getByRole('button', { name: /Related posts \(1\/2\)/ }).click();
     await expect(sheet.locator('.feed-series__list')).toContainText(`Re: ${postTitle}`);
 
-    // Hide a commenter (`bob`) directly from Comments -> immediately hides bob's comment and shows muted-author footer.
+    // Block a commenter (`bob`) from the ⋯ More menu -> turns bob's comment into an in-place "This comment is blocked" row with Show toggle & Unblock in ⋯ menu.
     const bobComment = commentsBox.locator('.feed-comment', { hasText: '這薪水也太低了吧' });
-    await bobComment.hover();
-    await bobComment.getByRole('button', { name: 'Hide bob' }).click();
-    await expect(bobComment).toHaveCount(0, { timeout: 10_000 });
-    await expect(commentsBox.locator('.feed-comments__muted-note')).toContainText('1 comment hidden from muted authors');
+    // Timestamp renders inline inside `.feed-comment__who` right next to the author (Threads style).
+    await expect(bobComment.locator('.feed-comment__who .feed-comment__time')).toBeVisible();
+    await bobComment.getByRole('button', { name: 'Comment actions for bob' }).click();
+    await page.getByRole('menu', { name: 'Comment actions' }).getByRole('menuitem', { name: 'Block bob' }).click();
+    const blockedRow = commentsBox.locator('.feed-comment--blocked');
+    await expect(blockedRow).toHaveCount(1, { timeout: 10_000 });
+    await expect(blockedRow).toContainText('This comment is blocked');
+    // Peek the blocked comment in-place with Show, then collapse with Hide.
+    await blockedRow.getByRole('button', { name: 'Show' }).click();
+    await expect(commentsBox).toContainText('這薪水也太低了吧');
+    await commentsBox.locator('.feed-comment', { hasText: '這薪水也太低了吧' }).getByRole('button', { name: 'Hide' }).click();
+    await expect(blockedRow).toHaveCount(1);
 
     // 4. Close EntrySheet and verify live comment count updated on the card (7 after Refresh) and clicking Comments opens EntrySheet to Comments directly.
     await page.keyboard.press('Escape');
@@ -1293,7 +1303,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
                 pttBoard: 'Soft_Job',
                 author: 'sysdev',
                 title: sTitle,
-                text: '分散式系統架構筆記重點摘要。',
+                text: '分散式系統架構筆記重點摘要。\n第二行實務建議：保留換行讓閱讀更清楚。',
                 url: `https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.${s}.html`,
                 publishedAt: Date.now() - 120_000,
                 pttPushLabel: '25',
@@ -1312,6 +1322,19 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
                 pttPushLabel: '50',
                 pttPushScore: 50,
                 pttCommentCount: 55,
+              },
+              {
+                externalId: `ptt:Gossiping:M.1766001113.A.${s}`,
+                platform: 'ptt',
+                pttBoard: 'Gossiping',
+                author: 'gossiprep',
+                title: `[新聞] 八卦板同分類新聞 ${s}`,
+                text: '這是八卦板的新聞，不該和股板新聞混在一起。',
+                url: `https://www.ptt.cc/bbs/Gossiping/M.1766001113.A.${s}.html`,
+                publishedAt: Date.now() - 30_000,
+                pttPushLabel: '18',
+                pttPushScore: 18,
+                pttCommentCount: 18,
               },
             ],
           }),
@@ -1338,11 +1361,16 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('button', { name: 'Sync feeds' })).toBeVisible();
 
     // Multi-source PickMenu & direct clickable Board / Subgroup breadcrumbs on cards!
-    await expect(page.locator('.newsroom-card')).toHaveCount(2, { timeout: 25_000 });
-    // Verify who › Board › Category breadcrumb layout on cards (e.g. sysdev › PTT Soft_Job › 情報) + comment count fallback from pttPushScore (25)!
+    await expect(page.locator('.newsroom-card')).toHaveCount(3, { timeout: 25_000 });
+    // Threads-style centered post column width (<= 640px on desktop).
+    const feedColBox = await page.locator('.newsroom-story-list').boundingBox();
+    expect(feedColBox && feedColBox.width <= 642).toBe(true);
+    // Verify who › Board › Category breadcrumb layout on cards + preserved line breaks in preview + comment count fallback from pttPushScore (25)!
     const softCard = page.locator('.newsroom-card', { hasText: postSoftClean });
     await expect(softCard.locator('.bubble__feed-author')).toHaveText('sysdev');
     await expect(softCard.locator('.bubble__feed-category')).toHaveText('情報');
+    const softExcerptText = await softCard.locator('.newsroom-card__excerpt').textContent();
+    expect(softExcerptText).toContain('分散式系統架構筆記重點摘要。\n第二行實務建議：保留換行讓閱讀更清楚。');
     await expect(softCard.getByRole('button', { name: 'Comments (25)' })).toBeVisible();
     // Card has zero Read / More / Less / Original button clutter on its surface, and Post actions hides no-op Select.
     await expect(softCard.getByRole('button', { name: 'Read', exact: true })).toHaveCount(0);
@@ -1351,20 +1379,21 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('menu', { name: 'Feed post' }).getByRole('menuitem', { name: 'Select' })).toHaveCount(0);
     await page.keyboard.press('Escape');
 
-    // Clicking the subgroup (`情報`) directly on the feed card activates the Category filter!
-    await softCard.locator('.bubble__feed-category').click();
+    // Clicking `新聞` on Stock filters strictly to `Stock › 新聞` (excluding `Gossiping › 新聞`!).
+    const stockCard = page.locator('.newsroom-card', { hasText: postStockClean });
+    await stockCard.locator('.bubble__feed-category').click();
     await expect(page.locator('.newsroom-card')).toHaveCount(1);
-    await expect(page.locator('.newsroom-card').first()).toContainText(postSoftClean);
-    await page.getByRole('button', { name: 'Clear category filter: 情報' }).click();
-    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+    await expect(page.locator('.newsroom-card').first()).toContainText(postStockClean);
+    await expect(page.locator('.newsroom-card')).not.toContainText('八卦板同分類新聞');
+    await page.getByRole('button', { name: 'Clear category filter: Stock › 新聞' }).click();
+    await expect(page.locator('.newsroom-card')).toHaveCount(3);
 
     // Clicking the board (`PTT Stock`) directly on the feed card activates the Source filter!
-    const stockCard = page.locator('.newsroom-card', { hasText: postStockClean });
     await stockCard.locator('.bubble__feed-source').click();
     await expect(page.locator('.newsroom-card')).toHaveCount(1);
     await expect(page.locator('.newsroom-card').first()).toContainText(postStockClean);
     await pickMenu(page, /^Filter by source/, 'All sources');
-    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+    await expect(page.locator('.newsroom-card')).toHaveCount(3);
 
     // Space menu (⋯) hides View only, History, and Calls.
     await page.getByRole('button', { name: `More in ${feedSpaceName}` }).click();

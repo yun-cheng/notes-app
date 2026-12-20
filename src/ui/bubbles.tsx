@@ -32,7 +32,7 @@ import { effectiveFeedCommentCount, formatFeedHeader, parseFeedTitle, stripImage
 import { safeHttpHref } from '../domain/feedParser';
 import { useLiveFeedCommentCount } from './feedCommentCounts';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
-import { isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
+import { isFeedQuickCategoryActive, isFeedQuickSourceActive, useFeedQuickFilter } from './feedQuickFilter';
 import { useIsFeedCardRead } from './feedReadState';
 import { formatPttPushLabel } from '../domain/pttParser';
 import { isPttArticleCard, pttPushTone } from './PttComments';
@@ -241,11 +241,11 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
             {!alwaysShowSource && quickFilter?.onPickCategory ? (
               <button
                 type="button"
-                className={`bubble__feed-category bubble__feed-crumb${quickFilter.activeCategory === header.category ? ' is-active' : ''}`}
-                title={`Filter by ${header.category}`}
+                className={`bubble__feed-category bubble__feed-crumb${isFeedQuickCategoryActive(quickFilter.activeCategory, header.category, srcKey) ? ' is-active' : ''}`}
+                title={`Filter by ${header.destination ? `${header.destination} › ` : ''}${header.category}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  quickFilter.onPickCategory!(header.category!);
+                  quickFilter.onPickCategory!(header.category!, srcKey || undefined);
                 }}
               >
                 {header.category}

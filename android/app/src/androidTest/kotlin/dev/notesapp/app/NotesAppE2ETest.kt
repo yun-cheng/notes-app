@@ -677,7 +677,11 @@ class NotesAppE2ETest {
         composeRule.onNodeWithText("Quick notes").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Back").assertDoesNotExist()
         composeRule.onNodeWithText("Theme resilience note").assertIsDisplayed()
-        composeRule.onNodeWithText("Dark mode task").assertIsDisplayed()
+        // In WideFrame, the latest entry ("Dark mode task") appears both in the Personal sidebar preview and in the stream.
+        val darkTaskNodes = composeRule.onAllNodesWithText("Dark mode task")
+        assertTrue(darkTaskNodes.fetchSemanticsNodes().size >= 2)
+        darkTaskNodes[0].assertIsDisplayed()
+        darkTaskNodes[1].assertIsDisplayed()
 
         // 3. Compose a new note while in dark wide mode and verify it persists & syncs.
         composeRule.onNode(hasSetTextAction()).performTextInput("Written in dark landscape")

@@ -1,10 +1,12 @@
 import { canonicalDcardExternalId, dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
-import type { DcardComment, FeedPlatform } from './types';
+import type { DcardComment, FeedPlatform, JSONNode } from './types';
 
 export interface ParsedFeedItem {
   externalId: string;
   title: string;
   markdown: string;
+  /** Optional pre-parsed TipTap document preserving rich platform styles (e.g. PTT ANSI colors/highlights). */
+  contentDoc?: JSONNode;
   url?: string;
   author?: string;
   publishedAt: number;

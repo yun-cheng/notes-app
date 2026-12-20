@@ -1153,4 +1153,145 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
     expect(plainRow?.deleted).toBe(1);
     expect(nonJsonRow?.deleted).toBe(0);
   });
+
+  it('preserves PTT ANSI text styles on native board sync, ANSI push bridge, and upgrades existing plain PTT cards on live fetch', async () => {
+    const start = Date.parse('2026-12-20T08:00:00Z');
+    const styledUrl = 'https://www.ptt.cc/bbs/Stock/M.1766217600.A.555.html';
+    const legacyUrl = 'https://www.ptt.cc/bbs/Stock/M.1766217500.A.444.html';
+    const deletedUpstreamUrl = 'https://www.ptt.cc/bbs/Stock/M.1766217400.A.333.html';
+    const indexHtml = `
+      <div class="r-list-container action-bar-margin bbs-screen">
+        <div class="r-ent">
+          <div class="nrec"><span class="hl f3">52</span></div>
+          <div class="title"><a href="/bbs/Stock/M.1766217600.A.555.html">[標的] 2330 重點分析</a></div>
+          <div class="meta"><div class="author">stockop</div><div class="date">12/20</div></div>
+        </div>
+      </div>
+    `;
+    const styledArticleHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">stockop (分析師)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Stock</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[標的] 2330 重點分析</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 20 16:00:00 2026</span></div>
+        標的：<span class="f1 hl">2330 台積電</span>
+        <span class="b4 f3 hl">藍底黃字重點</span>
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+        <div class="push"><span class="hl push-tag">推 </span><span class="f3 hl push-userid">u1</span><span class="f3 push-content">: 推分析</span><span class="push-ipdatetime"> 12/20 16:05</span></div>
+      </div>
+    `;
+    const legacyArticleHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">oldop (舊文)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Stock</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[心得] 舊文升級</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 20 15:50:00 2026</span></div>
+        <span class="f3 hl">舊文補上亮黃重點</span>
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+      </div>
+    `;
+    const deletedUpstreamHtml = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">作者</span><span class="article-meta-value">oldop (舊文)</span></div>
+        <div class="article-metaline-right"><span class="article-meta-tag">看板</span><span class="article-meta-value">Stock</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">[心得] 已刪文測試</span></div>
+        <div class="article-metaline"><span class="article-meta-tag">時間</span><span class="article-meta-value">Sun Dec 20 15:40:00 2026</span></div>
+        <span class="f1">已刪文</span>
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+      </div>
+    `;
+    const webFetch: WebFetch = async (url) => {
+      if (url === 'https://www.ptt.cc/bbs/Stock/index.html') return new Response(indexHtml, { status: 200 });
+      if (url === styledUrl) return new Response(styledArticleHtml, { status: 200 });
+      if (url === legacyUrl) return new Response(legacyArticleHtml, { status: 200 });
+      if (url === deletedUpstreamUrl) return new Response(deletedUpstreamHtml, { status: 200 });
+      return new Response('Not found', { status: 404 });
+    };
+
+    const { signIn, call, pull } = setup({ startAt: start, webFetch });
+    const ann = await signIn('ann');
+    const vRes = await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PTT Stock' }) }, ann.cookie);
+    const space = (await vRes.json()) as { id: string };
+
+    // 1. Native PTT board sync persists pttStyle marks directly in card.content.
+    const addBoard = await call(
+      `/api/vaults/${space.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', pttBoard: 'Stock', minPush: 0 }) },
+      ann.cookie,
+    );
+    expect(addBoard.status).toBe(201);
+
+    // 2. Push bridge parses ANSI SGR codes into pttStyle marks even when platform is inherited from the feed (no per-item platform/URL);
+    //    also push plain-text legacy PTT cards to verify safe in-place upgrade vs upstream-deletion preservation.
+    const addPush = await call(
+      `/api/vaults/${space.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PyPtt' }) },
+      ann.cookie,
+    );
+    const { token } = (await addPush.json()) as { token: string };
+    const pushRes = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'ptt:Stock:M.1766217700.A.666',
+            title: '[情報] ANSI 推文',
+            text: '\x1b[1;31m漲停板\x1b[m 一般文字',
+            publishedAt: start,
+          },
+          {
+            externalId: 'ptt:Stock:M.1766217500.A.444',
+            platform: 'ptt',
+            title: '[心得] 舊文升級',
+            text: '舊文補上亮黃重點',
+            url: legacyUrl,
+            publishedAt: start - 60_000,
+          },
+          {
+            externalId: 'ptt:Stock:M.1766217400.A.333',
+            platform: 'ptt',
+            title: '[心得] 已刪文測試',
+            text: '珍貴的已備份原文內容不能被覆蓋',
+            url: deletedUpstreamUrl,
+            publishedAt: start - 120_000,
+          },
+        ],
+      }),
+    });
+    expect(pushRes.status).toBe(200);
+
+    const p1 = (await pull(ann.cookie, 0)) as PullResponse;
+    const syncedCard = p1.records.find((r) => r.payload.includes('M.1766217600.A.555'))!;
+    expect(syncedCard.payload).toContain('"type":"pttStyle"');
+    expect(syncedCard.payload).toContain('"fg":"f1"');
+    expect(syncedCard.payload).toContain('"bg":"b4"');
+
+    const ansiCard = p1.records.find((r) => r.payload.includes('M.1766217700.A.666'))!;
+    expect(ansiCard.payload).toContain('"type":"pttStyle"');
+    expect(ansiCard.payload).toContain('"fg":"f1"');
+    expect(ansiCard.payload).not.toContain('\\u001b');
+
+    // 3. Opening the legacy plain-text card with matching text upgrades card.content with pttStyle marks even with 0 comments!
+    const legacyCard = p1.records.find((r) => r.payload.includes('M.1766217500.A.444'))!;
+    expect(legacyCard.payload).not.toContain('"type":"pttStyle"');
+    const commentsRes = await call(`/api/feeds/ptt/comments?cardId=${legacyCard.id}`, {}, ann.cookie);
+    expect(commentsRes.status).toBe(200);
+
+    // 4. Opening a card whose upstream post was wiped ("已刪文") does NOT clobber the archived original body!
+    const archivedCard = p1.records.find((r) => r.payload.includes('M.1766217400.A.333'))!;
+    const delCommentsRes = await call(`/api/feeds/ptt/comments?cardId=${archivedCard.id}`, {}, ann.cookie);
+    expect(delCommentsRes.status).toBe(200);
+
+    const p2 = (await pull(ann.cookie, 0)) as PullResponse;
+    const upgradedLegacy = p2.records.find((r) => r.id === legacyCard.id)!;
+    expect(upgradedLegacy.payload).toContain('"type":"pttStyle"');
+    expect(upgradedLegacy.payload).toContain('"fg":"f3"');
+    const preservedArchived = p2.records.find((r) => r.id === archivedCard.id)!;
+    expect(preservedArchived.payload).toContain('珍貴的已備份原文內容不能被覆蓋');
+    expect(preservedArchived.payload).not.toContain('已刪文"');
+  });
 });

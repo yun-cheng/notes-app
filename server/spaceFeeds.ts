@@ -42,10 +42,12 @@ import {
   parsePttArticleUrl,
   parsePttBoardIndex,
   parsePttBoardUrl,
+  parsePttBodyHtmlToDoc,
   type ParsedPttBoardUrl,
   type PttComment,
   type PttCommentTag,
 } from '../src/domain/pttParser';
+import { docHasPttStyle, docHasUserEdits, hasPttAnsiCodes, parsePttAnsiText } from '../src/domain/pttStyle';
 import type { CardFeedSource, CardRecord, DcardComment, FeedPlatform, NoteCard } from '../src/domain/types';
 import {
   MAX_PAYLOAD_BYTES,
@@ -383,7 +385,7 @@ function buildFeedCardPayload(
   const title = titleDuplicatesBody ? '' : rawTitle;
   // Escape `attachment:` syntax in untrusted feed Markdown so feed content cannot synthesize internal Drive attachment nodes.
   const safeBodyMd = rawBody.replace(/\(attachment:/gi, '(attachment\\:');
-  const content = fromMarkdown(safeBodyMd);
+  const content = item.contentDoc ?? fromMarkdown(safeBodyMd);
   const published = item.publishedAt >= MIN_VALID_EPOCH_MS ? item.publishedAt : opts.now;
   const createdAt = Math.min(published, opts.now + 60_000);
   const feedMeta: CardFeedSource = {
@@ -412,7 +414,11 @@ function buildFeedCardPayload(
     createdAt,
     feed: feedMeta,
   };
-  return JSON.stringify(payload);
+  const encoded = JSON.stringify(payload);
+  if (item.contentDoc && new TextEncoder().encode(encoded).byteLength > MAX_PAYLOAD_BYTES) {
+    return JSON.stringify({ ...payload, content: fromMarkdown(safeBodyMd) });
+  }
+  return encoded;
 }
 
 /**
@@ -678,6 +684,8 @@ interface PttMetricUpdate {
   pttPushLabel?: string;
   pttPushScore?: number;
   pttCommentCount?: number;
+  /** Optional styled TipTap document from live `www.ptt.cc` fetch to upgrade older plain-text PTT cards in place. */
+  contentDoc?: NoteCard['content'];
 }
 
 function serializeCappedComments(comments: readonly PttComment[]): string {
@@ -825,9 +833,37 @@ async function refreshExistingPttCardMetrics(
         changed = true;
       }
     }
+    const nextObj: Record<string, unknown> = { ...obj, feed: nextFeed };
+    let upgradedContent = false;
+    if (upd.contentDoc && docHasPttStyle(upd.contentDoc)) {
+      const prevDoc = obj.content as NoteCard['content'] | undefined;
+      if (!docHasPttStyle(prevDoc) && !docHasUserEdits(prevDoc)) {
+        const normalizeCompare = (s: string) => s.replace(/\s+/g, ' ').trim();
+        const prevPlain = normalizeCompare(prevDoc ? plainText(prevDoc) : '');
+        const nextPlain = normalizeCompare(plainText(upd.contentDoc));
+        // Only upgrade when the body is untouched (empty or same article text) so upstream deletions/edits never clobber archived text.
+        if (!prevPlain || (!!nextPlain && prevPlain === nextPlain)) {
+          const archivedBlocks = collectSavedAttachmentBlocks(prevDoc);
+          const candidateDoc = archivedBlocks.length
+            ? { type: 'doc', content: [...archivedBlocks, ...(upd.contentDoc.content ?? [])] }
+            : upd.contentDoc;
+          if (JSON.stringify(candidateDoc) !== JSON.stringify(prevDoc)) {
+            nextObj.content = candidateDoc;
+            upgradedContent = true;
+            changed = true;
+          }
+        }
+      }
+    }
     if (!changed) continue;
-    const nextPayload = JSON.stringify({ ...obj, feed: nextFeed });
-    if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) continue;
+    let nextPayload = JSON.stringify(nextObj);
+    if (new TextEncoder().encode(nextPayload).byteLength > MAX_PAYLOAD_BYTES) {
+      if (!upgradedContent) continue;
+      // Fall back to saving fresh feed metrics without the oversized styled doc.
+      const metricsOnly = JSON.stringify({ ...obj, feed: nextFeed });
+      if (metricsOnly === r.payload || new TextEncoder().encode(metricsOnly).byteLength > MAX_PAYLOAD_BYTES) continue;
+      nextPayload = metricsOnly;
+    }
     toApply.push({ id: r.id, seq: r.seq, payload: nextPayload });
   }
 
@@ -1290,6 +1326,7 @@ async function syncPttBoardFeed(
               externalId: entry.externalId,
               title: parsed.title || entry.title,
               markdown: parsed.markdown,
+              ...(parsed.hasStyles ? { contentDoc: parsed.contentDoc } : {}),
               url: parsed.url,
               author: parsed.author || entry.author,
               publishedAt: parsed.publishedAt || entry.publishedAt,
@@ -1893,6 +1930,7 @@ export async function pruneExpiredFeedCards(db: Database, now: number): Promise<
 function normalizePushedItem(
   raw: unknown,
   now: number,
+  feedPlatform?: FeedPlatform | null,
 ): { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
@@ -2068,11 +2106,25 @@ function normalizePushedItem(
   const pttPushScore = explicitPushScore ?? derivedPushScore;
   const pttCommentCount = explicitCommentCount ?? derivedCommentCount;
 
+  let finalMarkdown = markdown;
+  let contentDoc: NoteCard['content'] | undefined;
+  if (platform === 'ptt' || feedPlatform === 'ptt' || !!parsedPttUrl) {
+    if (rawMd && hasPttAnsiCodes(rawMd)) {
+      const ansi = parsePttAnsiText(rawMd.slice(0, 16_000));
+      finalMarkdown = ansi.markdown;
+      if (ansi.hasStyles) contentDoc = ansi.doc;
+    } else if (!rawMd && rawHtml) {
+      const styled = parsePttBodyHtmlToDoc(rawHtml);
+      if (styled.hasStyles) contentDoc = styled.doc;
+    }
+  }
+
   return {
     item: {
       externalId,
       title,
-      markdown,
+      markdown: finalMarkdown,
+      ...(contentDoc ? { contentDoc } : {}),
       url: parsedDcardUrl?.canonicalUrl ?? parsedPttUrl?.canonicalUrl ?? url,
       author,
       publishedAt,
@@ -2148,8 +2200,9 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const at = now();
+    const feedPlatform = isFeedPlatform(feed.platform) ? feed.platform : undefined;
     const normalized = body.items
-      .map((raw) => normalizePushedItem(raw, at))
+      .map((raw) => normalizePushedItem(raw, at, feedPlatform))
       .filter((x): x is { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } => x !== null);
 
     if (!normalized.length) {
@@ -2275,7 +2328,10 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
 
 /** Session-authenticated Space feed management routes (owners and admins only) + live PTT comments. */
 export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, now: () => number) {
-  const pttCommentsCache = new Map<string, { data: PttCommentsResponse; expiresAt: number }>();
+  const pttCommentsCache = new Map<
+    string,
+    { data: PttCommentsResponse; styledContentDoc?: NoteCard['content']; expiresAt: number }
+  >();
 
   async function loadAuthorizedPttCard(
     db: Database,
@@ -2404,28 +2460,39 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     auth: { vaultId: string; externalId: string; articleUrl: string },
     at: number,
     refresh: boolean,
-  ): Promise<{ ok: true; data: PttCommentsResponse } | { ok: false; status: 502; error: string }> {
+  ): Promise<
+    | { ok: true; data: PttCommentsResponse; styledContentDoc?: NoteCard['content'] }
+    | { ok: false; status: 502; error: string }
+  > {
     const bbsSnap = await loadBbsCommentsSnapshot(db, auth.vaultId, auth.externalId, auth.articleUrl);
     const cachedHit = !refresh ? pttCommentsCache.get(auth.articleUrl) : undefined;
-    const validWebCache = cachedHit && cachedHit.expiresAt > at ? cachedHit.data : null;
+    const validWebCache = cachedHit && cachedHit.expiresAt > at ? cachedHit : null;
 
     if (!refresh) {
       if (bbsSnap && at - bbsSnap.data.fetchedAt <= BBS_SNAPSHOT_FRESH_MS) {
-        if (validWebCache && webTotalComments(validWebCache) > bbsSnap.totalCount) {
-          return { ok: true, data: { ...validWebCache, cached: true } };
+        if (validWebCache && webTotalComments(validWebCache.data) > bbsSnap.totalCount) {
+          return {
+            ok: true,
+            data: { ...validWebCache.data, cached: true },
+            styledContentDoc: validWebCache.styledContentDoc,
+          };
         }
-        return { ok: true, data: bbsSnap.data };
+        return { ok: true, data: bbsSnap.data, styledContentDoc: validWebCache?.styledContentDoc };
       }
       if (validWebCache) {
-        const cachedTotal = webTotalComments(validWebCache);
+        const cachedTotal = webTotalComments(validWebCache.data);
         if (
           bbsSnap &&
           (bbsSnap.totalCount > cachedTotal ||
-            (bbsSnap.totalCount === cachedTotal && bbsSnap.data.fetchedAt > validWebCache.fetchedAt))
+            (bbsSnap.totalCount === cachedTotal && bbsSnap.data.fetchedAt > validWebCache.data.fetchedAt))
         ) {
-          return { ok: true, data: bbsSnap.data };
+          return { ok: true, data: bbsSnap.data, styledContentDoc: validWebCache.styledContentDoc };
         }
-        return { ok: true, data: { ...validWebCache, cached: true } };
+        return {
+          ok: true,
+          data: { ...validWebCache.data, cached: true },
+          styledContentDoc: validWebCache.styledContentDoc,
+        };
       }
     }
     const fetched = await fetchFeedDocument(
@@ -2443,6 +2510,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       if (bbsSnap) return { ok: true, data: bbsSnap.data };
       return { ok: false, status: 502, error: 'Could not parse PTT article comments' };
     }
+    const styledContentDoc = parsed.hasStyles ? parsed.contentDoc : undefined;
     const cappedComments =
       parsed.comments.length > MAX_WEB_PTT_COMMENTS_RETURNED
         ? parsed.comments.slice(-MAX_WEB_PTT_COMMENTS_RETURNED)
@@ -2470,13 +2538,13 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       const oldestKey = pttCommentsCache.keys().next().value;
       if (oldestKey !== undefined) pttCommentsCache.delete(oldestKey);
     }
-    pttCommentsCache.set(auth.articleUrl, { data, expiresAt: at + PTT_COMMENTS_CACHE_TTL_MS });
+    pttCommentsCache.set(auth.articleUrl, { data, styledContentDoc, expiresAt: at + PTT_COMMENTS_CACHE_TTL_MS });
 
     // Prefer the real-time BBS bridge snapshot when it has more total comments than www.ptt.cc (using uncapped web totals).
     if (bbsSnap && bbsSnap.totalCount > webTotalComments(data)) {
-      return { ok: true, data: bbsSnap.data };
+      return { ok: true, data: bbsSnap.data, styledContentDoc };
     }
-    return { ok: true, data };
+    return { ok: true, data, styledContentDoc };
   }
 
   app.get('/feeds/ptt/comments', async (c) => {
@@ -2491,16 +2559,21 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     const fetched = await fetchLivePttComments(c.env.DB, auth, at, refresh);
     if (!fetched.ok) return c.json({ error: fetched.error }, fetched.status);
     const totalComments = webTotalComments(fetched.data);
-    if (auth.canWrite && totalComments > 0) {
+    if (auth.canWrite && (totalComments > 0 || !!fetched.styledContentDoc)) {
       await refreshExistingPttCardMetrics(
         c.env.DB,
         auth.vaultId,
         [
           {
             externalId: auth.externalId,
-            pttPushLabel: fetched.data.pushLabel,
-            pttPushScore: fetched.data.netScore,
-            pttCommentCount: totalComments,
+            ...(totalComments > 0
+              ? {
+                  pttPushLabel: fetched.data.pushLabel,
+                  pttPushScore: fetched.data.netScore,
+                  pttCommentCount: totalComments,
+                }
+              : {}),
+            ...(fetched.styledContentDoc ? { contentDoc: fetched.styledContentDoc } : {}),
           },
         ],
         at,

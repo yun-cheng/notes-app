@@ -1,4 +1,12 @@
 import { cleanHttpUrl, decodeEntities } from './feedParser';
+import {
+  buildPttStyledDoc,
+  mergePttStyles,
+  parseRawPttSpanClasses,
+  type PttStyleAttrs,
+  type PttStyledRun,
+} from './pttStyle';
+import type { JSONNode } from './types';
 
 /**
  * Pure Taiwan PTT (`www.ptt.cc`) URL helpers, board index parser, and article/comment parser.
@@ -138,6 +146,10 @@ export interface ParsedPttArticle {
   title: string;
   publishedAt: number;
   markdown: string;
+  /** TipTap document preserving PTT ANSI colors/backgrounds/highlights (`pttStyle` marks), links, and `: ` quotes. */
+  contentDoc: JSONNode;
+  /** True when the article body contains at least one PTT ANSI text style (`f0`..`f7`, `b0`..`b7`, `hl`). */
+  hasStyles: boolean;
   images: string[];
   comments: PttComment[];
   pushCount: number;
@@ -189,6 +201,131 @@ function stripRichContentDivs(html: string): string {
 
 function stripTags(html: string): string {
   return decodePttEntities(html.replace(/<[^>]+>/g, ''));
+}
+
+const HTML_TAG_RE = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>/g;
+const ATTR_CLASS_RE = /(?:^|\s)class\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const ATTR_HREF_RE = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const MAX_STYLE_STACK = 24;
+
+/**
+ * Parses PTT `#main-content` body HTML into a TipTap `JSONNode` document, stripping comments/non-content blocks
+ * (`<script>`, `<style>`, `<iframe>`, `<noscript>`, `<svg>`, `<div class="richcontent">`) and preserving nested
+ * `<span class="f0..f7 b0..b7 hl">` text styles, safe HTTP(S) links, basic inline formatting, and `: ` quotes
+ * in a single linear pass with single-pass HTML entity decoding (no double-decoding, no raw HTML rendering).
+ */
+export function parsePttBodyHtmlToDoc(rawBodyHtml: string): { doc: JSONNode; hasStyles: boolean } {
+  const bodyHtml = stripRichContentDivs(
+    rawBodyHtml
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<(?:script|style|iframe|noscript|svg)\b[^>]*\/>/gi, '')
+      .replace(/<(script|style|iframe|noscript|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ''),
+  );
+  const lines: PttStyledRun[][] = [[]];
+  const spanStack: (PttStyleAttrs | null)[] = [];
+  const hrefStack: (string | undefined)[] = [];
+  let boldDepth = 0;
+  let italicDepth = 0;
+  let strikeDepth = 0;
+
+  const currentStyle = (): PttStyleAttrs | null => (spanStack.length ? spanStack[spanStack.length - 1] : null);
+  const currentHref = (): string | undefined => {
+    for (let i = hrefStack.length - 1; i >= 0; i--) {
+      if (hrefStack[i]) return hrefStack[i];
+    }
+    return undefined;
+  };
+
+  const pushText = (rawChunk: string) => {
+    if (!rawChunk) return;
+    const decoded = decodePttEntities(rawChunk).replace(/\r\n?/g, '\n');
+    const style = currentStyle();
+    const href = currentHref();
+    const bold = boldDepth > 0;
+    const italic = italicDepth > 0;
+    const strike = strikeDepth > 0;
+    const parts = decoded.split('\n');
+    parts.forEach((part, idx) => {
+      if (idx > 0) lines.push([]);
+      if (!part) return;
+      const line = lines[lines.length - 1];
+      const prev = line.at(-1);
+      if (
+        prev &&
+        prev.href === href &&
+        !!prev.bold === bold &&
+        !!prev.italic === italic &&
+        !!prev.strike === strike &&
+        (prev.style?.fg ?? '') === (style?.fg ?? '') &&
+        (prev.style?.bg ?? '') === (style?.bg ?? '') &&
+        !!prev.style?.hl === !!style?.hl
+      ) {
+        prev.text += part;
+      } else {
+        line.push({ text: part, style, href, bold, italic, strike });
+      }
+    });
+  };
+
+  let cursor = 0;
+  HTML_TAG_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = HTML_TAG_RE.exec(bodyHtml)) !== null) {
+    if (m.index > cursor) pushText(bodyHtml.slice(cursor, m.index));
+    cursor = m.index + m[0].length;
+
+    const isClose = m[1] === '/';
+    const tag = m[2].toLowerCase();
+    const attrs = m[3] ?? '';
+    const isSelfClose = /\/\s*$/.test(attrs);
+
+    if (tag === 'br') {
+      lines.push([]);
+      continue;
+    }
+    if (tag === 'p' || tag === 'div') {
+      if (isClose || lines[lines.length - 1].length > 0) lines.push([]);
+      continue;
+    }
+    if (tag === 'span') {
+      if (isClose) {
+        if (spanStack.length) spanStack.pop();
+      } else if (!isSelfClose && spanStack.length < MAX_STYLE_STACK) {
+        const cm = ATTR_CLASS_RE.exec(attrs);
+        const classVal = cm ? decodePttEntities(cm[1] ?? cm[2] ?? cm[3] ?? '') : '';
+        spanStack.push(mergePttStyles(currentStyle(), parseRawPttSpanClasses(classVal)));
+      }
+      continue;
+    }
+    if (tag === 'a') {
+      if (isClose) {
+        if (hrefStack.length) hrefStack.pop();
+      } else if (!isSelfClose && hrefStack.length < MAX_STYLE_STACK) {
+        const hm = ATTR_HREF_RE.exec(attrs);
+        // Pass raw attribute value straight to `cleanHttpUrl` so entities decode exactly once.
+        const rawHref = hm ? (hm[1] ?? hm[2] ?? hm[3] ?? '').replace(/\u0000/g, '').trim() : '';
+        hrefStack.push(cleanHttpUrl(rawHref));
+      }
+      continue;
+    }
+    if (tag === 'b' || tag === 'strong') {
+      if (isClose) boldDepth = Math.max(0, boldDepth - 1);
+      else if (!isSelfClose) boldDepth++;
+      continue;
+    }
+    if (tag === 'i' || tag === 'em') {
+      if (isClose) italicDepth = Math.max(0, italicDepth - 1);
+      else if (!isSelfClose) italicDepth++;
+      continue;
+    }
+    if (tag === 's' || tag === 'del' || tag === 'strike') {
+      if (isClose) strikeDepth = Math.max(0, strikeDepth - 1);
+      else if (!isSelfClose) strikeDepth++;
+    }
+  }
+  if (cursor < bodyHtml.length) pushText(bodyHtml.slice(cursor));
+
+  return buildPttStyledDoc(lines);
 }
 
 /** Validates and extracts a PTT board name from either a bare name (`Stock`) or a `ptt.cc` URL. */
@@ -708,7 +845,7 @@ export function parsePttArticleHtml(
   );
 
   // Strip PTT origin signature footer (`--\n※ 發信站: 批踢踢實業坊(ptt.cc)...`, including colored lines ending with `</span>`).
-  const originIdx = bodyHtml.search(/(?:^|\n|<\/span>)--\s*(?:<\/span>)?\s*\n\s*(?:<span[^>]*>)?※ 發信站:/);
+  const originIdx = bodyHtml.search(/(?:^|\n|<\/span>)[ \t]*--\s*(?:<\/span>)?\s*\n\s*(?:<span[^>]*>)?※ 發信站:/);
   if (originIdx >= 0) {
     const cutAt = bodyHtml.slice(originIdx).startsWith('</span>') ? originIdx + 7 : originIdx;
     bodyHtml = bodyHtml.slice(0, cutAt);
@@ -763,6 +900,8 @@ export function parsePttArticleHtml(
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
+  const styled = parsePttBodyHtmlToDoc(bodyHtml);
+
   const mdLines = bodyPlain.split('\n').map((line) => {
     if (/^:(?:\s|$)/.test(line)) return `> ${line.replace(/^:\s?/, '')}`;
     return line;
@@ -779,6 +918,8 @@ export function parsePttArticleHtml(
     title,
     publishedAt,
     markdown,
+    contentDoc: styled.doc,
+    hasStyles: styled.hasStyles,
     images,
     comments,
     pushCount,

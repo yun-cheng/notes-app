@@ -439,6 +439,40 @@ describe('photos in Google Drive', () => {
     expect((await t.call(`/api/attachments/photo-0001?vault=${t.ann.vault}`, { method: 'PUT', body: 'x', headers: { 'content-type': 'text/html' } }, t.ann.cookie)).status).toBe(400);
     expect((await upload(t, 'bad id!', t.ann.cookie, t.ann.vault)).status).toBe(400);
     expect((await upload(t, 'photo-0002', t.ann.cookie, t.ann.vault, new Uint8Array(0))).status).toBe(413);
+    // Oversized Content-Length is rejected with 413 before buffering the stream.
+    expect((await t.call(`/api/attachments/photo-0003?vault=${t.ann.vault}`, { method: 'PUT', body: jpeg.slice().buffer, headers: { 'content-type': 'image/jpeg', 'content-length': String(20 * 1024 * 1024) } }, t.ann.cookie)).status).toBe(413);
+  });
+
+  it('rejects plaintext resumable upload after vault encryption and bad piece content-range headers', async () => {
+    const t = await connected();
+    // Start a plaintext resumable upload in an open vault.
+    expect((await t.call(`/api/attachments/video-enc-1/upload?vault=${t.ann.vault}&kind=file&name=a.mp4&size=10`, { method: 'POST', headers: { 'content-type': 'video/mp4' } }, t.ann.cookie)).status).toBe(200);
+    // Inverted content-range (start > end) and oversized piece range are rejected with 400.
+    expect((await t.call('/api/attachments/video-enc-1/upload', { method: 'PUT', body: new Uint8Array([1]).buffer, headers: { 'content-range': 'bytes 5-2/10' } }, t.ann.cookie)).status).toBe(400);
+    // Mismatched sealed flag on resume returns 409.
+    expect((await t.call(`/api/attachments/video-enc-1/upload?vault=${t.ann.vault}&sealed=1&size=10`, { method: 'POST', headers: { 'content-type': 'video/mp4' } }, t.ann.cookie)).status).toBe(409);
+    // Now encrypt the vault: resuming plaintext upload must return 403 and clear the stale plaintext session so a sealed upload can start.
+    t.db.raw.exec(`UPDATE vaults SET encryption = '{"version":1}' WHERE id = '${t.ann.vault}'`);
+    expect((await t.call(`/api/attachments/video-enc-1/upload?vault=${t.ann.vault}&kind=file&name=a.mp4&size=10`, { method: 'POST', headers: { 'content-type': 'video/mp4' } }, t.ann.cookie)).status).toBe(403);
+    expect((await t.call(`/api/attachments/video-enc-1/upload?vault=${t.ann.vault}&sealed=1&size=10`, { method: 'POST', headers: { 'content-type': 'video/mp4' } }, t.ann.cookie)).status).toBe(200);
+    // Oversized Content-Length on piece PUT returns 413 (> MAX_PIECE_BYTES = 16 MB).
+    expect((await t.call('/api/attachments/video-enc-1/upload', { method: 'PUT', body: new Uint8Array([1, 2]).buffer, headers: { 'content-range': 'bytes 0-1/10', 'content-length': String(17 * 1024 * 1024) } }, t.ann.cookie)).status).toBe(413);
+  });
+
+  it('fails closed with 409 place_kept if stripping video location fails for a non-owner viewer', async () => {
+    const t = await connected();
+    const ben = await t.signIn('ben');
+    t.db.raw.exec(`INSERT INTO vault_members (vault_id, user_id, role) VALUES ('${t.ann.vault}', '${ben.user.id}', 'viewer')`);
+    // Upload a video whose cached place_bytes is corrupted JSON (triggers a parser error inside videoPlaceBytes).
+    const clip = new Uint8Array([0, 0, 0, 12, 0x66, 0x74, 0x79, 0x70, 0x71, 0x74, 0x20, 0x20]);
+    expect((await t.call(`/api/attachments/video-bad-1?vault=${t.ann.vault}&kind=file&name=Bad.mp4`, { method: 'PUT', body: clip.slice().buffer, headers: { 'content-type': 'video/mp4' } }, t.ann.cookie)).status).toBe(201);
+    t.db.raw.exec(`UPDATE attachments SET place_bytes = '{corrupt' WHERE id = 'video-bad-1'`);
+    // Owner still gets their own video.
+    expect((await t.call('/api/attachments/video-bad-1', {}, t.ann.cookie)).status).toBe(200);
+    // Another member in a non-sharePlaces space gets 409 place_kept (not 500 or leaked raw bytes).
+    const res = await t.call('/api/attachments/video-bad-1', {}, ben.cookie);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'place_kept' });
   });
   it('refreshes the access token, and treats a revoked grant as disconnected', async () => {
     const t = await connected();
@@ -504,6 +538,31 @@ describe('photos and files in the Trash', () => {
     const res = await t.call('/api/attachments/photo-0001', { method: 'DELETE' }, t.ann.cookie);
     expect(res.status).toBe(409);
     expect(t.files.size).toBe(1);
+  });
+
+  it('protects attachments while an encrypted scheduled card is pending or referenced in sticker drafts', async () => {
+    const t = await connected();
+    await upload(t, 'photo-sched-1', t.ann.cookie, t.ann.vault);
+    await upload(t, 'sticker-draft-1', t.ann.cookie, t.ann.vault);
+    // An encrypted scheduled_cards row in the same vault cannot be inspected by the server, so it protects vault attachments until delivered.
+    t.db.raw.exec(
+      `INSERT INTO scheduled_cards (id, vault_id, user_id, send_at, payload, remind, remind_scope, sent_at, created_at, updated_at) VALUES ('sc-1', '${t.ann.vault}', '${t.ann.user.id}', 9999999999999, 'e1:ciphertext', 0, 'me', NULL, 1, 1)`,
+    );
+    await state(t, t.ann.cookie, { trash: [{ id: 'photo-sched-1' }] });
+    expect((await list(t, t.ann.cookie)).find((a) => a.id === 'photo-sched-1')?.trashed_at).toBeNull();
+    t.db.raw.exec(`UPDATE attachments SET trashed_at = 1 WHERE id = 'photo-sched-1'`);
+    expect((await t.call('/api/attachments/photo-sched-1', { method: 'DELETE' }, t.ann.cookie)).status).toBe(409);
+
+    // Once the scheduled card is delivered, photo-sched-1 can be trashed, while sticker-draft-1 held in drafts(kind='stickers') stays protected.
+    t.db.raw.exec(`UPDATE scheduled_cards SET sent_at = 2 WHERE id = 'sc-1'`);
+    t.db.raw.exec(`UPDATE attachments SET trashed_at = NULL WHERE id = 'photo-sched-1'`);
+    t.db.raw.exec(
+      `INSERT INTO drafts (user_id, kind, key, body, updated_at) VALUES ('${t.ann.user.id}', 'stickers', 'all', '{"items":[{"attachmentId":"sticker-draft-1"}]}', 1)`,
+    );
+    await state(t, t.ann.cookie, { trash: [{ id: 'photo-sched-1' }, { id: 'sticker-draft-1' }] });
+    const after = await list(t, t.ann.cookie);
+    expect(after.find((a) => a.id === 'photo-sched-1')?.trashed_at).not.toBeNull();
+    expect(after.find((a) => a.id === 'sticker-draft-1')?.trashed_at).toBeNull();
   });
 
   it('counts an entry moved to another of its people\'s vaults, but not a stranger\'s', async () => {

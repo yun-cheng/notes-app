@@ -1,8 +1,9 @@
 import type { Hono } from 'hono';
 import { toBase64 } from '../src/domain/base64';
 import { cleanLabels, parseVisionResponse, quantizeEmbedding, visionSearchText } from '../src/domain/photoVision';
-import { EDITABLE_VAULTS, writableVault } from './access';
+import { writableVault } from './access';
 import type { AppEnv, Database } from './db';
+import { readBoundedBody } from './photos';
 import { PHOTOS_CHANGED, photosVersion } from './photoVersions';
 import { utcDay, type AiBinding } from './translate';
 
@@ -180,13 +181,16 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     if (!vault) return c.json({ error: 'Space not found' }, 404);
     if (vault.encrypted) return c.json({ error: 'Photos in an encrypted space aren’t sent to the server' }, 403);
     if (!vault.photoOcr) return c.json({ error: 'Photo search & OCR is turned off for this space' }, 403);
-    // A photo already here, or read already, is this account's to read only in a space it can edit: an ID alone, seen
-    // in a shared entry or read-only space, doesn't let its description be replaced or taken elsewhere.
+    // A photo already stored or indexed in another space (or sealed) can never be re-indexed under a different space,
+    // preventing cross-space vision hijacking and bypassing photo_ocr = 0 / encryption rules.
     const elsewhere = await c.env.DB.prepare(
-      `SELECT 1 AS yes FROM (SELECT vault_id, sealed FROM attachments WHERE id = ? UNION ALL SELECT vault_id, 0 FROM photo_vision WHERE photo_id = ?)
-       WHERE sealed = 1 OR vault_id NOT IN (${EDITABLE_VAULTS})`,
+      `SELECT 1 AS yes FROM (
+         SELECT vault_id, sealed FROM attachments WHERE id = ?
+         UNION ALL
+         SELECT vault_id, 0 FROM photo_vision WHERE photo_id = ?
+       ) WHERE sealed = 1 OR vault_id != ?`,
     )
-      .bind(id, id, userId)
+      .bind(id, id, vaultId)
       .first();
     if (elsewhere) return c.json({ error: 'Photo not found' }, 404);
 
@@ -215,8 +219,9 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const ai = c.env.AI;
     if (!ai) return c.json({ error: 'Photo search indexing isn’t set up on this server' }, 501);
 
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
-    if (bytes.length > MAX_VISION_BYTES) return c.json({ error: 'Image is too large to analyze' }, 413);
+    const rawBuf = await readBoundedBody(c.req.raw, MAX_VISION_BYTES);
+    if (!rawBuf) return c.json({ error: 'Image is too large to analyze' }, 413);
+    const bytes = new Uint8Array(rawBuf);
     const mime = imageMime(bytes);
     if (!mime) return c.json({ error: 'Unsupported image format' }, 400);
 
@@ -225,19 +230,25 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const dataUri = `data:${mime};base64,${toBase64(bytes)}`;
-    const raw = await ai.run(VISION_MODEL, {
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'text', text: PROMPT },
-            { type: 'image_url', image_url: { url: dataUri } },
-          ],
-        },
-      ],
-      max_tokens: 320,
-      temperature: 0.1,
-    });
+    let raw: unknown;
+    try {
+      raw = await ai.run(VISION_MODEL, {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: PROMPT },
+              { type: 'image_url', image_url: { url: dataUri } },
+            ],
+          },
+        ],
+        max_tokens: 320,
+        temperature: 0.1,
+      });
+    } catch (err) {
+      console.error('Photo vision AI call failed', err);
+      return c.json({ error: 'Could not read what is in this photo' }, 502);
+    }
     const parsed = parseVisionResponse(raw);
     if (!parsed) return c.json({ error: 'Could not read what is in this photo' }, 502);
 

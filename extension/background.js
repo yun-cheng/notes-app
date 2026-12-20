@@ -207,6 +207,7 @@ async function pushPlatformItems(platform, items) {
     lastUpdated: totalUpdated,
     totalImported: Number(prev.totalImported || 0) + totalImported,
     lastError: totalRejected > 0 ? `${totalRejected} item(s) could not be saved` : null,
+    ...(platform === 'dcard' ? { needsVerification: false, needsVerificationAt: null } : {}),
   }));
   return {
     imported: totalImported,
@@ -356,6 +357,18 @@ async function findReusableDcardTab(hint = null) {
   }
 }
 
+const DCARD_VERIFY_TTL_MS = 30 * 60_000;
+
+async function recordDcardVerification(required, errorMessage = null) {
+  await updatePlatformStats('dcard', (prev) => ({
+    ...prev,
+    ...(required ? { lastSyncedAt: Date.now(), lastError: errorMessage || 'Dcard verification required' } : {}),
+    ...(!required && prev.needsVerification ? { lastError: null } : {}),
+    needsVerification: !!required,
+    needsVerificationAt: required ? Date.now() : null,
+  }));
+}
+
 async function syncDcardBoardsBackground(opts = {}) {
   if (activeBoardSyncPromise) return activeBoardSyncPromise;
   activeBoardSyncPromise = (async () => {
@@ -402,11 +415,7 @@ async function syncDcardBoardsBackground(opts = {}) {
         2,
       );
       if (res?.needsVerification) {
-        await updatePlatformStats('dcard', (prev) => ({
-          ...prev,
-          lastSyncedAt: Date.now(),
-          lastError: res.error || 'Dcard verification required',
-        }));
+        await recordDcardVerification(true, res.error);
         return { ok: false, needsVerification: true, error: res.error };
       }
       if (res?.ok && Array.isArray(res.items)) {
@@ -457,11 +466,7 @@ async function syncDcardBoardsBackground(opts = {}) {
           allowScrollFallback: true,
         });
         if (res?.needsVerification) {
-          await updatePlatformStats('dcard', (prev) => ({
-            ...prev,
-            lastSyncedAt: Date.now(),
-            lastError: res.error || 'Dcard verification required',
-          }));
+          await recordDcardVerification(true, res.error);
           return { ok: false, needsVerification: true, error: res.error };
         }
         if (res?.ok && Array.isArray(res.items)) {
@@ -491,6 +496,8 @@ async function syncDcardBoardsBackground(opts = {}) {
         ...prev,
         lastSyncedAt: Date.now(),
         lastError: null,
+        needsVerification: false,
+        needsVerificationAt: null,
       }));
       return {
         ok: true,
@@ -562,6 +569,7 @@ async function syncDcardPostBackground(opts = {}) {
         2,
       );
       if (res?.needsVerification) {
+        await recordDcardVerification(true, res.error);
         return { ok: false, needsVerification: true, error: res.error };
       }
       if (res?.ok && res.item) {
@@ -589,6 +597,7 @@ async function syncDcardPostBackground(opts = {}) {
           allowDomFallback: true,
         });
         if (res?.needsVerification) {
+          await recordDcardVerification(true, res.error);
           return { ok: false, needsVerification: true, error: res.error };
         }
         if (!res?.ok || !res.item) {
@@ -689,6 +698,7 @@ async function syncDcardPostsBatchBackground(opts = {}) {
         2,
       );
       if (res?.needsVerification) {
+        await recordDcardVerification(true, res.error);
         return { ok: false, needsVerification: true, error: res.error };
       }
       if (res?.ok && res.item) {
@@ -728,6 +738,7 @@ async function syncDcardPostsBatchBackground(opts = {}) {
           allowDomFallback: true,
         });
         if (res?.needsVerification) {
+          await recordDcardVerification(true, res.error);
           return { ok: false, needsVerification: true, error: res.error };
         }
         if (res?.ok && res.item) fetchedItems.push(res.item);
@@ -824,9 +835,11 @@ async function fetchDcardTopicBackground(opts = {}) {
         2,
       );
       if (res?.needsVerification) {
+        await recordDcardVerification(true, res.error);
         return { ok: false, needsVerification: true, error: res.error };
       }
       if (res?.ok && Array.isArray(res.items)) {
+        await recordDcardVerification(false);
         return { ok: true, topic, source: res.source || 'api', items: dedupePreviews(res.items) };
       }
     }
@@ -851,11 +864,13 @@ async function fetchDcardTopicBackground(opts = {}) {
         3,
       );
       if (res?.needsVerification) {
+        await recordDcardVerification(true, res.error);
         return { ok: false, needsVerification: true, error: res.error };
       }
       if (!res?.ok || !Array.isArray(res.items)) {
         return { ok: false, error: res?.error || 'Could not load Dcard topic posts.' };
       }
+      await recordDcardVerification(false);
       return { ok: true, topic, source: res.source || 'dom', items: dedupePreviews(res.items) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : 'Topic fetch failed.' };
@@ -912,6 +927,9 @@ async function handleWebBridgeMessage(msg, sender) {
 
   if (action === 'PING') {
     const { tokens, dcardConfig, stats } = await getConfig();
+    const verifyAt = typeof stats?.dcard?.needsVerificationAt === 'number' ? stats.dcard.needsVerificationAt : null;
+    const needsVerification =
+      stats?.dcard?.needsVerification === true && (!verifyAt || Date.now() - verifyAt < DCARD_VERIFY_TTL_MS);
     return {
       ok: true,
       installed: true,
@@ -923,6 +941,8 @@ async function handleWebBridgeMessage(msg, sender) {
       postsPerBoard: dcardConfig.postsPerBoard,
       autoSyncMinutes: dcardConfig.autoSyncMinutes,
       lastSyncedAt: stats?.dcard?.lastSyncedAt || null,
+      needsVerification,
+      needsVerificationAt: needsVerification ? verifyAt : null,
     };
   }
 
@@ -1112,6 +1132,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then(sendResponse)
       .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Dcard sync error' }));
     return true;
+  }
+  if (msg?.type === 'NOTES_DCARD_PAGE_READY') {
+    if (typeof sender?.frameId === 'number' && sender.frameId !== 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    const tabUrl = sender?.tab?.url || sender?.url || '';
+    if (/^https:\/\/(?:www\.|m\.)?dcard\.tw(?:\/|$)/i.test(tabUrl)) {
+      void recordDcardVerification(false).finally(() => sendResponse({ ok: true }));
+      return true;
+    }
+    sendResponse({ ok: false });
+    return false;
   }
   if (msg?.type === 'NOTES_DCARD_UPDATE_ALARM') {
     void syncDcardAlarm(msg.autoSyncMinutes)

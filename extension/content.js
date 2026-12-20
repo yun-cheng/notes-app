@@ -767,5 +767,23 @@
     if (changes.autoCapture) refreshAutoSetting();
   });
 
+  function notifyDcardReadyIfVerified() {
+    if (api.detectPlatformFromUrl(location.href) !== 'dcard') return;
+    // Only clear verification from a freshly loaded top-level Dcard page, never from an older tab programmatically injected hours later.
+    if (window.top !== window) return;
+    if (typeof performance !== 'undefined' && performance.now() > 60_000) return;
+    if (isCloudflareChallengePage(document)) return;
+    if (typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document)) {
+      try {
+        chrome.runtime.sendMessage({ type: 'NOTES_DCARD_PAGE_READY' }, () => {
+          void chrome.runtime.lastError;
+        });
+      } catch {
+        // Ignore extension unload races.
+      }
+    }
+  }
+
   refreshAutoSetting();
+  notifyDcardReadyIfVerified();
 })();

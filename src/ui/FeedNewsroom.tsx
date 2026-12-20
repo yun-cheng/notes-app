@@ -56,10 +56,11 @@ import {
   formatFeedCategoryFilterLabel,
   isFeedQuickCategoryActive,
   isFeedQuickSourceActive,
+  isFeedQuickTopicActive,
   useFeedQuickFilter,
   type FeedCategoryFilter,
 } from './feedQuickFilter';
-import { useReadFeedIds } from './feedReadState';
+import { useReadFeedIds, useReadFeedTimes } from './feedReadState';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { FeedAvatar } from './FeedAvatar';
 import { Icon } from './Icon';
@@ -73,6 +74,7 @@ import { usePermissions, useViewOnly } from './viewOnly';
 export type NewsroomMode = 'for-you' | 'briefing' | 'high-signal' | 'visual' | 'explore' | 'stream';
 export type FeedTimeRange = 'all' | '24h' | '3d' | '7d';
 export type FeedStreamSort = 'newest' | 'hot' | 'oldest';
+export type FeedReadSort = 'read-time' | 'rank';
 
 export interface FeedFilterOption {
   key: string;
@@ -115,6 +117,16 @@ const SORT_LABELS: Record<FeedStreamSort, string> = {
   newest: 'Newest',
   hot: 'Hot',
   oldest: 'Oldest',
+};
+
+const READ_SORT_OPTIONS: readonly { key: FeedReadSort; label: string }[] = [
+  { key: 'read-time', label: 'Read time' },
+  { key: 'rank', label: 'Rank' },
+];
+
+const READ_SORT_LABELS: Record<FeedReadSort, string> = {
+  'read-time': 'Read time',
+  rank: 'Rank',
 };
 
 function parseBriefingWindowParam(search: string): FeedBriefingWindow | null {
@@ -186,10 +198,15 @@ export interface FeedNewsroomProps {
   onSourceFilterChange?: (key: string) => void;
   categoryFilter?: FeedCategoryFilter | null;
   onCategoryFilterChange?: (category: FeedCategoryFilter | null) => void;
+  dcardTopicFilter?: string;
+  onDcardTopicFilterChange?: (topic: string) => void;
+  dcardTopicFooter?: ReactNode;
   readFilter?: 'unread' | 'read' | 'all';
   readCount?: number;
   readHiddenCount?: number;
   onReadFilterChange?: (next: 'unread' | 'read' | 'all') => void;
+  readSort?: FeedReadSort;
+  onReadSortChange?: (next: FeedReadSort) => void;
   timeRange?: FeedTimeRange;
   onTimeRangeChange?: (next: FeedTimeRange) => void;
   pinnedOnly?: boolean;
@@ -216,10 +233,15 @@ export default function FeedNewsroom({
   onSourceFilterChange,
   categoryFilter = null,
   onCategoryFilterChange,
+  dcardTopicFilter = '',
+  onDcardTopicFilterChange,
+  dcardTopicFooter = null,
   readFilter = 'unread',
   readCount = 0,
   readHiddenCount = 0,
   onReadFilterChange,
+  readSort = 'read-time',
+  onReadSortChange,
   timeRange = 'all',
   onTimeRangeChange,
   pinnedOnly = false,
@@ -236,6 +258,7 @@ export default function FeedNewsroom({
   const navigate = useNavigate();
   const location = useLocation();
   const readFeedIds = useReadFeedIds();
+  const readFeedTimes = useReadFeedTimes();
   const liveCommentCounts = useLiveFeedCommentCounts();
   const quickFilter = useFeedQuickFilter();
   const toast = useToast();
@@ -884,12 +907,29 @@ export default function FeedNewsroom({
   const exploreMode = mode === 'explore';
   const clusters = useMemo(() => {
     if (!needsClusters) return [] as FeedStoryCluster[];
-    return groupAndRankFeedCards(unmutedCards, enrichments, rankingProfile, rankingVotes, rankingNow, {
+    const ranked = groupAndRankFeedCards(unmutedCards, enrichments, rankingProfile, rankingVotes, rankingNow, {
       filterLabel: selectedLabel || undefined,
       highSignalOnly,
       exploreMode,
       embeddingsByCard,
     });
+    if (readFilter === 'read' && readSort === 'read-time') {
+      const clusterReadAt = (c: FeedStoryCluster) => {
+        let best = readFeedTimes.get(c.primary.card.id) ?? 0;
+        for (const rel of c.related) {
+          const ts = readFeedTimes.get(rel.card.id) ?? 0;
+          if (ts > best) best = ts;
+        }
+        return best;
+      };
+      return [...ranked].sort(
+        (a, b) =>
+          clusterReadAt(b) - clusterReadAt(a) ||
+          b.score - a.score ||
+          b.primary.card.createdAt - a.primary.card.createdAt,
+      );
+    }
+    return ranked;
   }, [
     needsClusters,
     unmutedCards,
@@ -901,6 +941,9 @@ export default function FeedNewsroom({
     highSignalOnly,
     exploreMode,
     embeddingsByCard,
+    readFilter,
+    readSort,
+    readFeedTimes,
   ]);
 
   const skipTrackKey = useMemo(() => clusters.map((c) => c.primary.card.id).join(','), [clusters]);
@@ -928,8 +971,16 @@ export default function FeedNewsroom({
         if (hasVisualFeedMedia(rel.card, rel.ai)) out.push(rel);
       }
     }
+    if (readFilter === 'read' && readSort === 'read-time') {
+      return [...out].sort(
+        (a, b) =>
+          (readFeedTimes.get(b.card.id) ?? 0) - (readFeedTimes.get(a.card.id) ?? 0) ||
+          b.score - a.score ||
+          b.card.createdAt - a.card.createdAt,
+      );
+    }
     return out;
-  }, [mode, clusters]);
+  }, [mode, clusters, readFilter, readSort, readFeedTimes]);
 
   const labelDisplayByKey = useMemo(() => {
     const map = new Map<string, string>();
@@ -1151,11 +1202,15 @@ export default function FeedNewsroom({
                   <time className="newsroom-card__age" title={ageInfo.full}>
                     {ageInfo.label}
                   </time>
-                  {isRead && (
-                    <span className="feed-read-mark" title="Read" aria-label="Read">
-                      <Icon name="check" size={12} />
-                    </span>
-                  )}
+                  {isRead && (() => {
+                    const readAt = readFeedTimes.get(card.id);
+                    const readLabel = readAt && readAt > 1_000_000_000_000 ? `Read ${formatRelativeFeedTime(readAt, nowTick).label}` : 'Read';
+                    return (
+                      <span className="feed-read-mark" title={readLabel} aria-label="Read">
+                        <Icon name="check" size={12} />
+                      </span>
+                    );
+                  })()}
                   {pinned && (
                     <span className="newsroom-card__pinned" title="Pinned" aria-label="Pinned">
                       <Icon name="pin" size={12} />
@@ -1208,23 +1263,52 @@ export default function FeedNewsroom({
                   </>
                 )}
 
-                {ai && ai.labels.length > 0 && (
-                  <div className="newsroom-card__labels" aria-label="Topic labels">
-                    {ai.labels.map((lbl) => {
-                      const isSelected = feedLabelKey(lbl) === feedLabelKey(selectedLabel);
-                      return (
-                        <button
-                          key={lbl}
-                          type="button"
-                          className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
-                          onClick={() => setSelectedLabel(isSelected ? '' : lbl)}
-                        >
-                          #{lbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {(() => {
+                  const nativeTopics =
+                    card.feed?.platform === 'dcard' && Array.isArray(card.feed.dcardTopics) && quickFilter?.onPickTopic
+                      ? card.feed.dcardTopics.slice(0, 3)
+                      : [];
+                  const nativeKeys = new Set(nativeTopics.map((t) => feedLabelKey(t)));
+                  const aiLabels = (ai?.labels ?? []).filter((l) => !nativeKeys.has(feedLabelKey(l)));
+                  if (aiLabels.length === 0 && nativeTopics.length === 0) return null;
+                  return (
+                    <div className="newsroom-card__labels" aria-label="Topic labels">
+                      {nativeTopics.map((topic) => {
+                        const isSelected = isFeedQuickTopicActive(quickFilter?.activeTopic, topic);
+                        return (
+                          <button
+                            key={`dcard-topic:${topic}`}
+                            type="button"
+                            className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
+                            title={`Filter feed by #${topic}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              quickFilter?.onPickTopic?.(topic);
+                            }}
+                          >
+                            #{topic}
+                          </button>
+                        );
+                      })}
+                      {aiLabels.map((lbl) => {
+                        const isSelected = feedLabelKey(lbl) === feedLabelKey(selectedLabel);
+                        return (
+                          <button
+                            key={lbl}
+                            type="button"
+                            className={`newsroom-label-pill${isSelected ? ' is-active' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedLabel(isSelected ? '' : lbl);
+                            }}
+                          >
+                            #{lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
 
                 {!isRelated && whyOpen && (
                   <div className="newsroom-why" role="region" aria-label="Ranking explanation">
@@ -1305,6 +1389,7 @@ export default function FeedNewsroom({
   const hasActiveFilter =
     !!sourceFilter ||
     !!categoryFilter ||
+    !!dcardTopicFilter ||
     (!!onReadFilterChange && readFilter !== 'unread') ||
     (!!onTimeRangeChange && timeRange !== 'all') ||
     !!selectedLabel ||
@@ -1402,9 +1487,18 @@ export default function FeedNewsroom({
       onPick: () => onStreamSortChange?.(opt.key),
     }));
 
+  const readSortPickItems = (): PickItem[] =>
+    READ_SORT_OPTIONS.map((opt) => ({
+      key: opt.key,
+      label: opt.label,
+      checked: readSort === opt.key,
+      onPick: () => onReadSortChange?.(opt.key),
+    }));
+
   const clearAllFilters = () => {
     if (sourceFilter && onSourceFilterChange) onSourceFilterChange('');
     if (categoryFilter && onCategoryFilterChange) onCategoryFilterChange(null);
+    if (dcardTopicFilter && onDcardTopicFilterChange) onDcardTopicFilterChange('');
     if (readFilter !== 'unread' && onReadFilterChange) onReadFilterChange('unread');
     if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
     if (selectedLabel) setSelectedLabel('');
@@ -1471,6 +1565,16 @@ export default function FeedNewsroom({
             {categoryChipLabel} ×
           </button>
         )}
+        {dcardTopicFilter && onDcardTopicFilterChange && (
+          <button
+            type="button"
+            className="chip filter-chip is-set"
+            aria-label={`Clear tag filter: #${dcardTopicFilter}`}
+            onClick={() => onDcardTopicFilterChange('')}
+          >
+            #{dcardTopicFilter} ×
+          </button>
+        )}
         {onPinnedOnlyChange && (hasPinned || pinnedOnly) && (
           <button
             type="button"
@@ -1489,15 +1593,27 @@ export default function FeedNewsroom({
       </div>
 
       <div className="filter-bar__end">
-        {mode === 'stream' && onStreamSortChange && (
+        {readFilter === 'read' && mode !== 'briefing' && onReadSortChange ? (
           <PickMenu
-            name="Sort"
-            label="Sort posts"
-            title="Sort"
+            name="Read time"
+            label="Sort read posts"
+            title="Sort read posts"
             icon="sort"
-            value={SORT_LABELS[streamSort]}
-            items={sortPickItems}
+            value={READ_SORT_LABELS[readSort]}
+            items={readSortPickItems}
           />
+        ) : (
+          mode === 'stream' &&
+          onStreamSortChange && (
+            <PickMenu
+              name="Sort"
+              label="Sort posts"
+              title="Sort"
+              icon="sort"
+              value={SORT_LABELS[streamSort]}
+              items={sortPickItems}
+            />
+          )
         )}
         {!viewOnly && cloudAiAllowed && (
           <button
@@ -1933,6 +2049,7 @@ export default function FeedNewsroom({
                   })}
                 </section>
               )}
+              {dcardTopicFooter}
             </div>
           ) : (
             <div className="newsroom-list">
@@ -2084,6 +2201,10 @@ export default function FeedNewsroom({
                         ? `You’re all caught up (${readHiddenCount} read ${readHiddenCount === 1 ? 'post' : 'posts'}).`
                         : cards.length === 0 && readFilter === 'read'
                           ? 'No read posts yet.'
+                          : cards.length === 0 && dcardTopicFilter
+                            ? vaultId
+                              ? `No synced posts in this Space are tagged #${dcardTopicFilter}.`
+                              : `No synced posts are tagged #${dcardTopicFilter}.`
                           : cards.length === 0 && filtered
                             ? 'No feed posts match the current filters.'
                             : cards.length === 0
@@ -2203,6 +2324,7 @@ export default function FeedNewsroom({
                     })}
                 </div>
               )}
+              {dcardTopicFooter}
             </div>
           )}
         </div>

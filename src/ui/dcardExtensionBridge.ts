@@ -6,6 +6,9 @@
  * and is pushed down to the extension automatically — no manual copy-paste or board typing in the extension.
  */
 
+import { useSyncExternalStore } from 'react';
+import { parseDcardPostUrl } from '../domain/dcardParser';
+
 const CHANNEL = 'notes-feed-bridge';
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 200;
@@ -22,6 +25,17 @@ export interface DcardExtensionStatus {
   postsPerBoard: number;
   autoSyncMinutes: number;
   lastSyncedAt: number | null;
+  /** True when the extension last hit a Cloudflare browser-verification interstitial on Dcard. */
+  needsVerification?: boolean;
+  needsVerificationAt?: number | null;
+}
+
+export interface DcardVerificationAlert {
+  vaultId: string;
+  message: string;
+  url: string;
+  since: number;
+  dismissed: boolean;
 }
 
 export interface DcardBoardSyncResult {
@@ -155,20 +169,150 @@ function sendBridgeRequest<T>(action: string, payload: Record<string, unknown>, 
   });
 }
 
+const DEFAULT_DCARD_VERIFY_URL = 'https://www.dcard.tw/f';
+const DEFAULT_DCARD_VERIFY_MSG = 'Dcard needs browser verification to fetch posts and comments in this Space.';
+
+function sanitizeDcardVerifyUrl(raw?: string): string {
+  if (!raw) return DEFAULT_DCARD_VERIFY_URL;
+  const parsedPost = parseDcardPostUrl(raw);
+  if (parsedPost) return parsedPost.canonicalUrl;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:' && (u.hostname === 'www.dcard.tw' || u.hostname === 'dcard.tw')) {
+      return u.href;
+    }
+  } catch {
+    // fallback below
+  }
+  return DEFAULT_DCARD_VERIFY_URL;
+}
+
+// Reactive per-vault Dcard verification store shared across Space banner, Post reader, Topic feed, and Settings.
+let verificationAlerts = new Map<string, DcardVerificationAlert>();
+const verificationListeners = new Set<() => void>();
+
+function emitVerificationChange() {
+  verificationAlerts = new Map(verificationAlerts);
+  for (const fn of verificationListeners) fn();
+}
+
+function subscribeVerification(fn: () => void): () => void {
+  verificationListeners.add(fn);
+  return () => verificationListeners.delete(fn);
+}
+
+export function reportDcardVerificationNeeded(
+  vaultId: string | undefined,
+  opts?: { message?: string; url?: string; since?: number; keepDismissed?: boolean },
+): void {
+  const key = vaultId?.trim() || '*';
+  const prev = verificationAlerts.get(key);
+  const nextUrl = opts?.url ? sanitizeDcardVerifyUrl(opts.url) : prev?.url ?? DEFAULT_DCARD_VERIFY_URL;
+  const nextMessage = opts?.message?.trim() || prev?.message || DEFAULT_DCARD_VERIFY_MSG;
+  const nextSince = typeof opts?.since === 'number' && opts.since > 0 ? opts.since : Date.now();
+  const nextDismissed = opts?.keepDismissed ? (prev?.dismissed ?? false) : false;
+  if (
+    prev &&
+    prev.message === nextMessage &&
+    prev.url === nextUrl &&
+    prev.dismissed === nextDismissed &&
+    Math.abs(prev.since - nextSince) < 1000
+  ) {
+    return;
+  }
+  verificationAlerts.set(key, {
+    vaultId: key,
+    message: nextMessage,
+    url: nextUrl,
+    since: nextSince,
+    dismissed: nextDismissed,
+  });
+  emitVerificationChange();
+}
+
+export function clearDcardVerificationNeeded(vaultId?: string): void {
+  if (verificationAlerts.size === 0) return;
+  const key = vaultId?.trim() || '';
+  if (!key) {
+    verificationAlerts.clear();
+    emitVerificationChange();
+    return;
+  }
+  const removedScoped = verificationAlerts.delete(key);
+  const removedWildcard = verificationAlerts.delete('*');
+  if (removedScoped || removedWildcard) emitVerificationChange();
+}
+
+export function dismissDcardVerificationAlert(vaultId: string | undefined): void {
+  const key = vaultId?.trim() || '*';
+  const cur = verificationAlerts.get(key) ?? verificationAlerts.get('*');
+  if (!cur || cur.dismissed) return;
+  verificationAlerts.set(cur.vaultId, { ...cur, dismissed: true });
+  emitVerificationChange();
+}
+
+export function getDcardVerificationAlert(vaultId: string | undefined): DcardVerificationAlert | null {
+  if (!vaultId) return verificationAlerts.get('*') ?? null;
+  return verificationAlerts.get(vaultId) ?? verificationAlerts.get('*') ?? null;
+}
+
+/** Reactive verification alert for a Dcard Space (returns null when verified or cleared). */
+export function useDcardVerification(vaultId: string | undefined): DcardVerificationAlert | null {
+  const map = useSyncExternalStore(
+    subscribeVerification,
+    () => verificationAlerts,
+    () => verificationAlerts,
+  );
+  if (!vaultId) return map.get('*') ?? null;
+  return map.get(vaultId) ?? map.get('*') ?? null;
+}
+
+let inFlightFocusRecheck: Promise<DcardExtensionStatus | null> | null = null;
+let lastFocusRecheckAt = 0;
+
+/**
+ * Coalesced extension ping used by focus/visibilitychange listeners so multiple mounted components
+ * (Space banner, Post reader, Topic feed) share a single ping on tab return instead of spamming 3–4 pings.
+ */
+export function recheckDcardVerificationOnFocus(minGapMs = 1500): Promise<DcardExtensionStatus | null> {
+  const now = Date.now();
+  if (inFlightFocusRecheck) return inFlightFocusRecheck;
+  if (now - lastFocusRecheckAt < minGapMs) return Promise.resolve(null);
+  lastFocusRecheckAt = now;
+  inFlightFocusRecheck = pingDcardExtension().finally(() => {
+    inFlightFocusRecheck = null;
+  });
+  return inFlightFocusRecheck;
+}
+
 /** Fast check for whether the Notes Social Feed Bridge extension is installed and configured for Dcard. */
-export async function pingDcardExtension(timeoutMs = 350): Promise<DcardExtensionStatus | null> {
+export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensionStatus | null> {
   const res = await sendBridgeRequest<Record<string, unknown>>('PING', {}, timeoutMs);
   if (!res || res.ok !== true || res.installed !== true) return null;
+  const dcardVaultId =
+    typeof res.dcardVaultId === 'string' && res.dcardVaultId.trim() ? res.dcardVaultId.trim() : null;
+  const needsVerification = typeof res.needsVerification === 'boolean' ? res.needsVerification : undefined;
+  const needsVerificationAt = typeof res.needsVerificationAt === 'number' ? res.needsVerificationAt : null;
+  if (needsVerification === true) {
+    reportDcardVerificationNeeded(dcardVaultId ?? undefined, {
+      since: needsVerificationAt ?? undefined,
+      keepDismissed: true,
+    });
+  } else if (needsVerification === false) {
+    clearDcardVerificationNeeded(dcardVaultId ?? undefined);
+  }
   return {
     installed: true,
     version: typeof res.version === 'string' ? res.version : '0.3.0',
     hasDcardToken: res.hasDcardToken === true,
-    dcardVaultId: typeof res.dcardVaultId === 'string' && res.dcardVaultId.trim() ? res.dcardVaultId.trim() : null,
+    dcardVaultId,
     dcardSpaceName: typeof res.dcardSpaceName === 'string' && res.dcardSpaceName.trim() ? res.dcardSpaceName.trim() : null,
     dcardBoards: Array.isArray(res.dcardBoards) ? res.dcardBoards.filter((b): b is string => typeof b === 'string') : [],
     postsPerBoard: typeof res.postsPerBoard === 'number' ? res.postsPerBoard : 20,
     autoSyncMinutes: typeof res.autoSyncMinutes === 'number' ? res.autoSyncMinutes : 0,
     lastSyncedAt: typeof res.lastSyncedAt === 'number' ? res.lastSyncedAt : null,
+    needsVerification,
+    needsVerificationAt,
   };
 }
 
@@ -240,6 +384,12 @@ export async function syncDcardBoardsViaExtension(opts?: {
     75_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing Dcard boards.' };
+  if (res.ok) clearDcardVerificationNeeded(opts?.vaultId);
+  else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts?.vaultId, {
+      message: 'Dcard needs browser verification to fetch posts and comments in this Space.',
+    });
+  }
   return res;
 }
 
@@ -261,6 +411,13 @@ export async function syncDcardPostViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing this Dcard post.' };
+  if (res.ok) clearDcardVerificationNeeded(opts.vaultId);
+  else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      message: 'Dcard needs browser verification before syncing posts and comments.',
+      url: opts.url,
+    });
+  }
   return res;
 }
 
@@ -268,6 +425,7 @@ export async function syncDcardPostViaExtension(opts: {
 export async function fetchDcardTopicViaExtension(opts: {
   topic: string;
   limit?: number;
+  vaultId?: string;
 }): Promise<DcardTopicFetchResult> {
   const cleanTopic = opts.topic.replace(/^[#＃]+/, '').trim().slice(0, 40);
   if (!cleanTopic) return { ok: false, error: 'Missing topic name.' };
@@ -280,6 +438,13 @@ export async function fetchDcardTopicViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while loading Dcard topic posts.' };
+  if (res.ok) clearDcardVerificationNeeded(opts.vaultId);
+  else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      message: `Dcard needs browser verification before loading #${cleanTopic} posts.`,
+      url: `https://www.dcard.tw/topics/${encodeURIComponent(cleanTopic)}`,
+    });
+  }
   return res;
 }
 
@@ -297,6 +462,12 @@ export async function syncDcardPostsBatchViaExtension(
     90_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while refreshing existing Dcard posts.' };
+  if (res.ok) clearDcardVerificationNeeded(opts?.vaultId);
+  else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts?.vaultId, {
+      message: 'Dcard needs browser verification to refresh posts in this Space.',
+    });
+  }
   return res;
 }
 
@@ -312,6 +483,10 @@ export function markDcardPostAutoSynced(key: string, now = Date.now()): void {
     if (oldest !== undefined) postAutoSyncTimestamps.delete(oldest);
   }
   postAutoSyncTimestamps.set(key, now);
+}
+
+export function clearDcardPostAutoSynced(key: string): void {
+  postAutoSyncTimestamps.delete(key);
 }
 
 const upgradeKey = (vaultId: string) => `notes:dcard-parser-v${DCARD_PARSER_VERSION}:${vaultId}`;

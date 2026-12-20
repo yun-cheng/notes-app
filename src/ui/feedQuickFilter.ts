@@ -1,5 +1,7 @@
 import { createContext, useContext } from 'react';
+import { plainText } from '../domain/content';
 import { formatFeedSourceKeyLabel } from '../domain/feedAdaptive';
+import type { NoteCard, TodoCard } from '../domain/types';
 
 /**
  * Subgroup / category filter scoped to an optional board/source key so `Stock › 新聞`
@@ -16,14 +18,55 @@ export interface FeedQuickFilterActions {
   onPickSource?: (sourceKey: string) => void;
   /** Directly toggles the board-scoped subgroup / category filter (e.g. `Stock › 新聞`) from a clicked breadcrumb. */
   onPickCategory?: (category: string, sourceKey?: string) => void;
+  /** Directly toggles a native feed `#tag` / Dcard topic filter in the Feeds page. */
+  onPickTopic?: (topic: string) => void;
   activeSource?: string;
   activeCategory?: FeedCategoryFilter | null;
+  activeTopic?: string;
 }
 
 export const FeedQuickFilterContext = createContext<FeedQuickFilterActions | null>(null);
 
 export function useFeedQuickFilter(): FeedQuickFilterActions | null {
   return useContext(FeedQuickFilterContext);
+}
+
+/** Sanitizes a clicked or URL-provided Dcard `#tag` / topic name (returns empty string when invalid). */
+export function normalizeFeedTopic(raw: string | null | undefined): string {
+  const clean = (raw ?? '')
+    .replace(/^[#＃]+/, '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 40);
+  if (!clean || clean === '.' || clean === '..' || clean.includes('/') || clean.includes('\\')) return '';
+  return clean;
+}
+
+/** Case-insensitive match helper for active `#tag` chips. */
+export function isFeedQuickTopicActive(activeTopic: string | undefined, topic: string | null | undefined): boolean {
+  const a = normalizeFeedTopic(activeTopic).toLowerCase();
+  const b = normalizeFeedTopic(topic).toLowerCase();
+  return !!a && a === b;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Returns true when a feed post carries the active `#tag` in its native `dcardTopics` or standalone `#tag` text. */
+export function matchesFeedTopicFilter(
+  topic: string | null | undefined,
+  card: Pick<NoteCard | TodoCard, 'title' | 'content' | 'feed'>,
+): boolean {
+  const clean = normalizeFeedTopic(topic);
+  if (!clean) return true;
+  const low = clean.toLowerCase();
+  const topics = card.feed?.dcardTopics ?? [];
+  if (topics.some((t) => t.trim().toLowerCase() === low)) return true;
+  const hay = `${card.title} ${plainText(card.content)}`.toLowerCase();
+  // Require start/whitespace before `#`/`＃` and non-word/non-CJK boundary after so `#ai` doesn't match `#airbnb` or `https://example.com/#aim`.
+  const re = new RegExp(`(?:^|[\\s(\\[「『（【,，、。!！?？:：;；])[#＃]${escapeRegExp(low)}(?=$|[\\s)\\]」』）】#＃,，、。!！?？:：;；])`);
+  return re.test(hay);
 }
 
 /** Matches either an exact space-level source key (`ptt:gossiping`) or a cross-space platform key (`ptt`). */

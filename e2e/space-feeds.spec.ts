@@ -2273,16 +2273,10 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     });
     expect(quoteInlineOrderOk).toBe(true);
 
-    // Native Dcard #topics open an IN-APP topic dialog (instead of navigating away to dcard.tw) showing matching Space posts!
+    // Native Dcard #topics render in Post tags bar inside the post.
     const topicsBar = postPage.getByLabel('Post tags');
     await expect(topicsBar).toContainText('#外商面試');
     await expect(topicsBar).toContainText('#系統設計');
-    await topicsBar.getByRole('button', { name: '#外商面試' }).click();
-    const topicDialog = page.getByRole('dialog', { name: '#外商面試 posts' });
-    await expect(topicDialog).toBeVisible();
-    await expect(topicDialog.getByRole('region', { name: 'In this Space' })).toContainText(stockTitle);
-    await topicDialog.getByRole('button', { name: 'Close' }).click();
-    await expect(topicDialog).toHaveCount(0);
 
     // Post engagement stats sit BELOW the post body (NOT on top of the post!) and show 20萬+次曝光
     const engagementBelowBody = await postPage.evaluate((el) => {
@@ -2353,23 +2347,75 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await commentsSection.getByRole('button', { name: 'Summarize' }).click();
     await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('原PO也補充了二面考題');
     await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('AI 1/100');
-    await postPage.getByRole('button', { name: 'Back' }).click();
-    await expect(postPage).toHaveCount(0);
 
-    // Clear source filter -> tech post is marked Read (✓) and stays in place, showing floating Refresh feed button until clicked!
-    await pickMenu(page, /^Filter by source/, 'All sources');
+    // Clicking a native Dcard #tag inside the post navigates to the Feeds page filtered by `#外商面試` (like board/subgroup),
+    // showing the removable `#外商面試 ×` chip, matching Space posts, and the inline "More on Dcard #外商面試" section (no modal!).
+    await topicsBar.getByRole('button', { name: '#外商面試' }).click();
+    await expect(postPage).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Clear tag filter: #外商面試' })).toBeVisible();
     await expect(page.locator('.newsroom-card')).toHaveCount(2);
+    await expect(page.getByRole('region', { name: 'More from Dcard #外商面試' })).toBeVisible();
+    await assertLayoutInvariants(page, 'Dcard Space #topic Filter Light');
+
+    // Clear the #tag filter chip -> back to full Space view (source filter was already cleared when jumping to #tag from post).
+    await page.getByRole('button', { name: 'Clear tag filter: #外商面試' }).click();
+    await expect(page.getByRole('button', { name: 'Clear tag filter: #外商面試' })).toHaveCount(0);
+    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+    // Clicking a #tag pill directly on a feed card in the Feeds page also toggles the #tag filter chip cleanly!
+    await page.locator('.newsroom-card', { hasText: techTitle }).getByRole('button', { name: '#系統設計' }).click();
+    await expect(page.getByRole('button', { name: 'Clear tag filter: #系統設計' })).toBeVisible();
+    await expect(page.locator('.newsroom-card')).toHaveCount(1);
+    await expect(page.locator('.newsroom-card').first()).toContainText(techTitle);
+    await page.getByRole('button', { name: 'Clear tag filter: #系統設計' }).click();
+    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+
     await expect(page.locator('.newsroom-card', { hasText: techTitle }).locator('.feed-read-mark')).toBeVisible();
     await expect(page.locator('.scroll-jump-float').getByRole('button', { name: 'Refresh feed' })).toBeVisible();
     await page.locator('.scroll-jump-float').getByRole('button', { name: 'Refresh feed' }).click();
     await expect(page.locator('.newsroom-card')).toHaveCount(1, { timeout: 10_000 });
     await expect(page.locator('.newsroom-card').first()).toContainText(stockTitle);
 
-    // Switch Read status to Read -> shows the read tech post; switch to All posts -> shows both.
+    // Read stockTitle SECOND (after techTitle, which has higher Rank score ★128) so:
+    // - Read time (default) puts stockTitle FIRST, techTitle SECOND
+    // - Switching to Rank genuinely REVERSES order (techTitle FIRST, stockTitle SECOND)!
+    await page.locator('.newsroom-card', { hasText: stockTitle }).getByRole('button', { name: stockTitle, exact: true }).click();
+    await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 10_000 });
+    await page.locator('.feed-post-page').getByRole('button', { name: 'Back' }).click();
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
+
     await pickMenu(page, /^Read status/, /^Read\b/);
-    await expect(page.locator('.newsroom-card')).toHaveCount(1);
-    await expect(page.locator('.newsroom-card').first()).toContainText(techTitle);
+    await expect(page.locator('.newsroom-card')).toHaveCount(2);
+    await expect(page.getByRole('button', { name: /^Sort read posts/ })).toContainText('Read time');
+    await expect(page.locator('.newsroom-card').nth(0)).toContainText(stockTitle);
+    await expect(page.locator('.newsroom-card').nth(1)).toContainText(techTitle);
+
+    // Switching Sort read posts to Rank genuinely flips card order (higher-ranked techTitle FIRST, stockTitle SECOND)!
+    await pickMenu(page, /^Sort read posts/, 'Rank');
+    await expect(page.getByRole('button', { name: /^Sort read posts/ })).toContainText('Rank');
+    await expect(page.locator('.newsroom-card').nth(0)).toContainText(techTitle);
+    await expect(page.locator('.newsroom-card').nth(1)).toContainText(stockTitle);
+
+    // Switch back to Read time -> flips back to stockTitle FIRST!
+    await pickMenu(page, /^Sort read posts/, 'Read time');
+    await expect(page.locator('.newsroom-card').nth(0)).toContainText(stockTitle);
+    await expect(page.locator('.newsroom-card').nth(1)).toContainText(techTitle);
+
+    // Rapid re-open of techTitle bumps techTitle to FIRST under Read time, and Latest (`stream`) mode matches with zero console errors!
+    await page.locator('.newsroom-card', { hasText: techTitle }).getByRole('button', { name: techTitle, exact: true }).click();
+    await expect(page.locator('.feed-post-page')).toBeVisible({ timeout: 10_000 });
+    await page.locator('.feed-post-page').getByRole('button', { name: 'Back' }).click();
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
+    await expect(page.locator('.newsroom-card').nth(0)).toContainText(techTitle);
+    await expect(page.locator('.newsroom-card').nth(1)).toContainText(stockTitle);
+
+    await pickMenu(page, /^Feed view/, 'Latest');
+    await expect(page.locator('.bubble--feed').nth(0)).toContainText(techTitle);
+    await expect(page.locator('.bubble--feed').nth(1)).toContainText(stockTitle);
+    await pickMenu(page, /^Feed view/, 'For You');
+
     await pickMenu(page, /^Read status/, 'All posts');
+    await expect(page.getByRole('button', { name: /^Sort read posts/ })).toHaveCount(0);
     await expect(page.locator('.newsroom-card')).toHaveCount(2);
 
     // Layout invariants across Desktop Light, Desktop Dark, 768px seam, and 390px Mobile Dark.
@@ -2402,6 +2448,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
           boards: ['tech_job', 'stock'],
           postsPerBoard: 20,
           autoSyncMinutes: 0,
+          failVerification: false,
+          needsVerification: false,
           configuredCount: 0,
           configSyncCount: 0,
           boardSyncCount: 0,
@@ -2428,7 +2476,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
             reply({
               ok: true,
               installed: true,
-              version: '0.3.0',
+              version: '0.6.0',
               hasDcardToken: !!state.token,
               dcardVaultId: state.vaultId,
               dcardSpaceName: state.spaceName,
@@ -2436,6 +2484,7 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
               postsPerBoard: state.postsPerBoard,
               autoSyncMinutes: state.autoSyncMinutes,
               lastSyncedAt: Date.now(),
+              needsVerification: state.needsVerification,
             });
             return;
           }
@@ -2497,6 +2546,16 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
           if (msg.action === 'SYNC_DCARD_BOARDS') {
             state.lastBoardSyncPayload = (msg.payload || {}) as Record<string, unknown>;
             state.boardSyncCount++;
+            if (state.failVerification) {
+              state.needsVerification = true;
+              reply({
+                ok: false,
+                needsVerification: true,
+                error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+              });
+              return;
+            }
+            state.needsVerification = false;
             void fetch(state.pushUrl, {
               method: 'POST',
               headers: { Authorization: `Bearer ${state.token || state.initialToken}`, 'Content-Type': 'application/json' },
@@ -2534,6 +2593,16 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
           if (msg.action === 'SYNC_DCARD_POST') {
             state.lastPostSyncPayload = (msg.payload || {}) as Record<string, unknown>;
             state.postSyncCount++;
+            if (state.failVerification) {
+              state.needsVerification = true;
+              reply({
+                ok: false,
+                needsVerification: true,
+                error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+              });
+              return;
+            }
+            state.needsVerification = false;
             void fetch(state.pushUrl, {
               method: 'POST',
               headers: { Authorization: `Bearer ${state.token || state.initialToken}`, 'Content-Type': 'application/json' },
@@ -2665,11 +2734,37 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     );
     expect(boardPayload).toMatchObject({ boards: expect.arrayContaining(['tech_job', 'relationship']), postsPerBoard: 30 });
 
-    // Click the newly synced excerpt post -> automatically triggers SYNC_DCARD_POST in background and live-updates open full-page post view!
+    // Verify immediate Dcard verification hint on FIRST click into a post (no page refresh needed!) + Space-wide verification banner!
+    await page.evaluate(() => {
+      (window as unknown as { __dcardExtMock: { failVerification: boolean } }).__dcardExtMock.failVerification = true;
+    });
     await page.locator('.newsroom-card', { hasText: bgPostTitle }).click();
     const upgradedSheet = page.locator('.feed-post-page');
     await expect(upgradedSheet).toBeVisible({ timeout: 10_000 });
-    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { postSyncCount: number } }).__dcardExtMock.postSyncCount)).toBe(1);
+    await expect(upgradedSheet.locator('.dcard-verify-bar--post')).toBeVisible({ timeout: 10_000 });
+    await expect(upgradedSheet.locator('.dcard-verify-bar--post')).toContainText('Open Dcard to verify');
+    await upgradedSheet.getByRole('button', { name: 'Back' }).click();
+    await expect(upgradedSheet).toHaveCount(0);
+
+    // Space-wide Dcard verification banner is immediately visible at the top of the Dcard Space!
+    const spaceVerifyBanner = page.getByRole('status', { name: 'Dcard browser verification' });
+    await expect(spaceVerifyBanner).toBeVisible({ timeout: 10_000 });
+    await expect(spaceVerifyBanner).toContainText('Open Dcard to verify');
+    await assertLayoutInvariants(page, 'Dcard Space Verification Banner Desktop Dark');
+
+    // Simulate user completing Cloudflare check in Dcard tab -> click Retry sync on Space banner -> banner clears!
+    await page.evaluate(() => {
+      const m = (window as unknown as { __dcardExtMock: { failVerification: boolean; needsVerification: boolean } }).__dcardExtMock;
+      m.failVerification = false;
+      m.needsVerification = false;
+    });
+    await spaceVerifyBanner.getByRole('button', { name: 'Retry sync' }).click();
+    await expect(spaceVerifyBanner).toHaveCount(0, { timeout: 10_000 });
+
+    // Re-click the excerpt post -> cooldown was NOT poisoned by the earlier verification failure, so auto-sync succeeds immediately!
+    await page.locator('.newsroom-card', { hasText: bgPostTitle }).click();
+    await expect(upgradedSheet).toBeVisible({ timeout: 10_000 });
+    await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { postSyncCount: number } }).__dcardExtMock.postSyncCount)).toBe(2);
     const postPayload = await page.evaluate(
       () => (window as unknown as { __dcardExtMock: { lastPostSyncPayload: Record<string, unknown> } }).__dcardExtMock.lastPostSyncPayload,
     );

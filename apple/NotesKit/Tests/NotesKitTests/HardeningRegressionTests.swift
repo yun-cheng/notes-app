@@ -310,4 +310,161 @@ private actor RefusingSyncServer: SyncAPI {
         #expect(locked.from == nil)
         #expect(locked.to == nil)
     }
+
+    @Test func multiStepOfflineEditStormResolvesConflictAndPreservesDisjointAndNewEntries() async throws {
+        let server = FakeServer()
+        let clockA = Clock()
+        clockA.now = 1_000
+        let clockB = Clock()
+        clockB.now = 5_000
+        clockB.ids = 100
+        let a = try await makeRepo(clockA)
+        let b = try await makeRepo(clockB)
+        let syncA = SyncEngine(repo: a, api: server)
+        let syncB = SyncEngine(repo: b, api: server)
+
+        // Seed 4 shared online entries on A and replicate to B.
+        let shared = try await a.createNote(title: "Shared Base")
+        let onlyA = try await a.createNote(title: "Only A v1")
+        let onlyB = try await a.createNote(title: "Only B v1")
+        let toTrash = try await a.createNote(title: "Trash Me Offline")
+        await syncA.sync()
+        await syncB.sync()
+        #expect(try await b.allCards().filter { !$0.deleted }.count == 4)
+
+        // Drop connectivity and run diverging edits + disjoint edits + trash + new creations on both devices.
+        await server.setReachable(false)
+        _ = try await a.update(shared.id) { $0.title = "Shared A" }
+        _ = try await a.update(onlyA.id) { $0.title = "Only A v2" }
+        _ = try await a.createNote(title: "New Offline A")
+
+        _ = try await b.update(shared.id) { $0.title = "Shared B" }
+        _ = try await b.update(onlyB.id) { $0.title = "Only B v2" }
+        try await b.setDeleted(toTrash.id, true)
+        _ = try await b.createNote(title: "New Offline B")
+
+        await syncA.sync()
+        await syncB.sync()
+        #expect(syncA.state == .offline && syncA.pending == 3)
+        #expect(syncB.state == .offline && syncB.pending == 4)
+
+        // Restore connectivity and converge both devices.
+        await server.setReachable(true)
+        await syncA.sync()
+        await syncB.sync()
+        await syncA.sync()
+        await syncB.sync()
+
+        #expect(syncA.state == .idle && syncA.pending == 0)
+        #expect(syncB.state == .idle && syncB.pending == 0)
+
+        let expectedTitles = ["New Offline A", "New Offline B", "Only A v2", "Only B v2", "Shared A (conflict copy)", "Shared B"]
+        let titlesA = try await a.allCards().filter { !$0.deleted }.map(\.title).sorted()
+        let titlesB = try await b.allCards().filter { !$0.deleted }.map(\.title).sorted()
+        #expect(titlesA == expectedTitles)
+        #expect(titlesB == expectedTitles)
+        #expect(try await a.card(toTrash.id)?.deleted == true)
+        #expect(try await b.card(toTrash.id)?.deleted == true)
+    }
+
+    @Test func offlineEncryptedQueueSurvivesRepeatedLockUnlockAndSyncsToSecondDevice() async throws {
+        let server = FakeServer()
+        let key = SymmetricKey(size: .bits256)
+        let encVault = Vault(
+            id: "v-e2ee-cycle",
+            name: "Journal Vault",
+            owner_id: "u1",
+            lock: .pin,
+            ai_access: .off,
+            created_at: 2,
+            pin: nil,
+            hidden: false,
+            encryption: ["version": 1]
+        )
+        await server.setVaults([personal, encVault])
+
+        let a = try await makeRepo()
+        let b = try await makeRepo()
+        _ = try await a.applyAccess(vaults: [personal, encVault], shared: [])
+        _ = try await b.applyAccess(vaults: [personal, encVault], shared: [])
+        let syncA = SyncEngine(repo: a, api: server)
+        let syncB = SyncEngine(repo: b, api: server)
+
+        // Go offline and perform multiple lock/re-unlock cycles while queueing encrypted writes.
+        await server.setReachable(false)
+        a.keyring.set(encVault.id, key: key)
+        let first = try await a.createNote(title: "Secret Draft 1", vaultId: encVault.id)
+
+        // Cycle 1: lock before syncing -> record stays sealed and pushable as e1: ciphertext.
+        a.keyring.forget(encVault.id)
+        #expect(try await a.card(first.id)?.sealed == true)
+        await syncA.sync()
+        #expect(syncA.state == .offline && syncA.pending == 1)
+
+        // Cycle 2: re-unlock, edit first note, create second note, then lock again while still offline.
+        a.keyring.set(encVault.id, key: key)
+        #expect(try await a.card(first.id)?.title == "Secret Draft 1")
+        _ = try await a.update(first.id) { $0.title = "Secret Draft 1 Revised" }
+        let second = try await a.createNote(title: "Secret Draft 2", vaultId: encVault.id)
+        a.keyring.forget(encVault.id)
+
+        let queued = try await a.pushable()
+        #expect(queued.count == 2)
+        #expect(queued.allSatisfy { VaultCrypto.isEncrypted($0.payload) })
+
+        // Reconnect while vault is STILL locked on A -> ciphertext still pushes cleanly and decrypts on B!
+        await server.setReachable(true)
+        await syncA.sync()
+        #expect(syncA.state == .idle && syncA.pending == 0)
+
+        let wireRecords = await server.records
+        #expect(wireRecords.count == 2)
+        #expect(wireRecords.values.allSatisfy { VaultCrypto.isEncrypted($0.payload) })
+
+        b.keyring.set(encVault.id, key: key)
+        await syncB.sync()
+        #expect(try await b.card(first.id)?.title == "Secret Draft 1 Revised")
+        #expect(try await b.card(second.id)?.title == "Secret Draft 2")
+    }
+
+    @Test func serverWonConflictDuringOfflineQueuePreservesBothVersionsAndClearsPending() async throws {
+        let server = FakeServer()
+        let clockA = Clock()
+        clockA.now = 1_000
+        let clockB = Clock()
+        clockB.now = 10_000
+        let a = try await makeRepo(clockA)
+        let b = try await makeRepo(clockB)
+        let syncA = SyncEngine(repo: a, api: server)
+        let syncB = SyncEngine(repo: b, api: server)
+
+        let base = try await a.createNote(title: "Original")
+        await syncA.sync()
+        await syncB.sync()
+
+        // Device B wins on the server with a newer timestamp while Device A edits offline + adds a todo.
+        _ = try await b.update(base.id) { $0.title = "Server Winner From B" }
+        await syncB.sync()
+
+        await server.setReachable(false)
+        _ = try await a.update(base.id) { $0.title = "Stale Offline Edit A" }
+        let offlineTodo = try await a.createTodo(title: "Queued Offline Todo")
+        await syncA.sync()
+        #expect(syncA.state == .offline && syncA.pending == 2)
+
+        // Device A reconnects: server returns serverWon for `base` and ok for `offlineTodo`,
+        // then A pushes the rescued conflict copy cleanly.
+        await server.setReachable(true)
+        await syncA.sync()
+        #expect(syncA.state == .idle && syncA.pending == 0)
+
+        let titlesA = try await a.allCards().filter { !$0.deleted }.map(\.title).sorted()
+        #expect(titlesA == ["Queued Offline Todo", "Server Winner From B", "Stale Offline Edit A (conflict copy)"])
+        #expect(try await a.card(offlineTodo.id)?.title == "Queued Offline Todo")
+
+        // Device B pulls and receives both the rescued conflict copy and the offline todo.
+        await syncB.sync()
+        let titlesB = try await b.allCards().filter { !$0.deleted }.map(\.title).sorted()
+        #expect(titlesB == titlesA)
+    }
 }

@@ -42,6 +42,7 @@ final class FakeNotesHttpServer: Sendable {
         var features: UserFeaturesState = FeatureFlags.defaultState()
         var forceStatusOnSync: Int? = nil
         var conflictOnNextPush = false
+        var conflictCardIds: Set<String> = []
         var closed = false
     }
 
@@ -362,8 +363,9 @@ final class FakeNotesHttpServer: Sendable {
                         results.append(["id": .string(rec.id), "status": "refused"])
                         continue
                     }
-                    if s.conflictOnNextPush, let existing = s.records[rec.id] {
-                        s.conflictOnNextPush = false
+                    let targetedConflict = s.conflictCardIds.remove(rec.id) != nil
+                    if (targetedConflict || s.conflictOnNextPush), let existing = s.records[rec.id] {
+                        if !targetedConflict { s.conflictOnNextPush = false }
                         let encoded = (try? JSONEncoder().encode(existing)).flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) } ?? .null
                         results.append(["id": .string(rec.id), "status": "conflict_server_won", "server": encoded])
                     } else {

@@ -315,4 +315,143 @@ final class AppleHardeningRegressionTests: XCTestCase {
         JournalBox.removeAttachment(from: &list, matching: n1)
         XCTAssertEqual(list, [n2])
     }
+
+    func testMultiStepOfflineQueueAndConflictCopyConvergeThroughAppModel() async throws {
+        let vaultId = try XCTUnwrap(model.quickNotesVault?.id)
+        let saved = await model.save(
+            [
+                Entry(kind: .note, title: "Conflict Note", content: Doc.fromText("Base 1"), tags: []),
+                Entry(kind: .note, title: "Trash Note", content: Doc.fromText("Base 2"), tags: []),
+            ],
+            SaveOptions(vaultId: vaultId)
+        )
+        guard case .saved(let ids, _) = saved, ids.count == 2 else { return XCTFail() }
+        let conflictId = ids[0]
+        let trashId = ids[1]
+        try await NotesTestEnv.waitUntil { self.model.card(conflictId) != nil && self.model.card(trashId) != nil }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            let recs = self.server.snapshot().records
+            return recs[conflictId] != nil && recs[trashId] != nil
+        }
+
+        // Simulate transient server outage (503) while queueing edit + trash + new note locally.
+        server.withState { $0.forceStatusOnSync = 503 }
+        model.updateText(conflictId) { c in
+            c.content = Doc.fromText("Local offline edit")
+        }
+        try await NotesTestEnv.waitUntil { self.model.card(conflictId).map { Doc.plainText($0.content) } == "Local offline edit" }
+        model.trash([trashId])
+        try await NotesTestEnv.waitUntil { self.model.index.trash.contains(where: { $0.id == trashId }) }
+        let newSaved = await model.save(
+            [Entry(kind: .note, title: "Queued New Note", content: Doc.fromText("Created offline"), tags: [])],
+            SaveOptions(vaultId: vaultId)
+        )
+        guard case .saved(let newIds, _) = newSaved, let newId = newIds.first else { return XCTFail() }
+        try await NotesTestEnv.waitUntil { self.model.card(newId) != nil }
+
+        await model.sync?.sync()
+        XCTAssertGreaterThanOrEqual(model.sync?.pending ?? 0, 3)
+
+        // Restore server AND inject a remote winner specifically on `conflictId` so reconnect deterministically exercises both conflict copy and queue drain.
+        server.withState { s in
+            s.forceStatusOnSync = nil
+            s.conflictCardIds.insert(conflictId)
+            if var existing = s.records[conflictId] {
+                existing.payload = #"{"type":"note","title":"Conflict Note","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Remote winner body"}]}]},"tags":[],"createdAt":1000}"#
+                existing.updated_at += 500
+                s.records[conflictId] = existing
+            }
+        }
+
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            self.model.sync?.state == .idle &&
+                self.model.sync?.pending == 0 &&
+                self.model.card(conflictId).map { Doc.plainText($0.content) } == "Remote winner body" &&
+                self.model.index.live.contains(where: {
+                    $0.id != conflictId &&
+                        $0.title.contains("(conflict copy)") &&
+                        Doc.plainText($0.content) == "Local offline edit"
+                })
+        }
+
+        let snap = server.snapshot()
+        XCTAssertEqual(snap.records[trashId]?.deleted, true)
+        XCTAssertNotNil(snap.records[newId])
+        XCTAssertEqual(snap.records[newId]?.deleted, false)
+    }
+
+    func testLockReUnlockStateMachineScrubsWindowStateAndPreservesQueuedEncryptedWrites() async throws {
+        let account = server.snapshot().account
+        let space = FakeNotesHttpServer.makeVault(id: "v-state-\(account.id)", name: "State Machine Vault", ownerId: account.id)
+        server.withState { $0.vaults.append(space) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(space.id) != nil }
+
+        let saved = await model.save(
+            [Entry(kind: .note, title: "Initial E2EE", content: Doc.fromText("Step 0"), tags: [])],
+            SaveOptions(vaultId: space.id)
+        )
+        guard case .saved(let ids, _) = saved, let cardId = ids.first else { return XCTFail() }
+        try await NotesTestEnv.waitUntil { self.model.card(cardId) != nil }
+
+        let targetVault = try XCTUnwrap(model.vault(space.id))
+        _ = try await VaultEncryption(model: model).encrypt(targetVault, pin: "2580")
+        try await NotesTestEnv.waitUntil { self.model.vault(space.id)?.isEncrypted == true }
+
+        // Attach a window with active `replyingTo` referencing the E2EE card.
+        let window = WindowState(initialPage: .journal(StreamFilter(status: .today)), persistsTabs: false)
+        model.registerWindow(window)
+        defer { model.unregisterWindow(window) }
+        let liveCard = try XCTUnwrap(model.card(cardId))
+        window.replyingTo = ReplyTarget(card: liveCard, quote: nil)
+
+        // Cycle 1: lockAll scrubs window reply target, drains before-lock flush, and wipes key.
+        let token = model.registerBeforeLockFlush { [weak self] in
+            self?.model.updateText(cardId, typed: true) { card in
+                card.content = Doc.fromText("Step 1 flushed")
+            }
+        }
+        model.lockAll()
+        model.unregisterBeforeLockFlush(token)
+        XCTAssertTrue(model.lockedVaults.contains(space.id))
+        XCTAssertNil(window.replyingTo)
+        try await NotesTestEnv.waitUntil {
+            self.model.card(cardId) == nil && self.model.repo.keyring.key(space.id) == nil
+        }
+
+        // Wrong PIN fails without unlocking; correct PIN unlocks and reveals flushed Step 1 edit.
+        let encVault = try XCTUnwrap(model.vault(space.id))
+        let wrong = await model.unlock(encVault, pin: "0000")
+        XCTAssertEqual(wrong, .wrong)
+        XCTAssertTrue(model.lockedVaults.contains(space.id))
+
+        let opened1 = await model.unlock(encVault, pin: "2580")
+        XCTAssertEqual(opened1, .ok)
+        XCTAssertEqual(model.pinFailures, 0)
+        try await NotesTestEnv.waitUntil {
+            self.model.card(cardId).map { Doc.plainText($0.content) } == "Step 1 flushed"
+        }
+
+        // Cycle 2: edit again, single-vault lock, re-unlock, and verify Step 2 edit survives cleanly.
+        model.updateText(cardId, typed: true) { card in
+            card.content = Doc.fromText("Step 2 persisted")
+        }
+        try await NotesTestEnv.waitUntil {
+            self.model.card(cardId).map { Doc.plainText($0.content) } == "Step 2 persisted"
+        }
+        model.lock(space.id)
+        try await NotesTestEnv.waitUntil {
+            self.model.lockedVaults.contains(space.id) &&
+                self.model.card(cardId) == nil &&
+                self.model.repo.keyring.key(space.id) == nil
+        }
+
+        let opened2 = await model.unlock(try XCTUnwrap(model.vault(space.id)), pin: "2580")
+        XCTAssertEqual(opened2, .ok)
+        try await NotesTestEnv.waitUntil {
+            self.model.card(cardId).map { Doc.plainText($0.content) } == "Step 2 persisted"
+        }
+    }
 }

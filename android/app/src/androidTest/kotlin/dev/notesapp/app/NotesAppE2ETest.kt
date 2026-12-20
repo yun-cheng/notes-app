@@ -1,11 +1,20 @@
 package dev.notesapp.app
 
 import android.content.Context
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.DeviceConfigurationOverride
+import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -15,6 +24,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import java.util.concurrent.atomic.AtomicReference
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.notesapp.core.Account
@@ -405,6 +417,294 @@ class NotesAppE2ETest {
         model1.scope.cancel()
         val model2 = startSignedInModel(preserveDisk = true)
         assertTrue(model2.index.live.any { "Offline field note" in it.displayTitle })
+    }
+
+    @Test
+    fun todoDueCompletionAndStatusFilterFlowEndToEnd() {
+        val model = startSignedInModel()
+        val personalId = "vault-${server.account.id}"
+        model.page = Page.Journal(StreamFilter(vaultId = personalId))
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+
+        // 1. Compose a due-today todo first (so its checkbox is unambiguous) and complete it.
+        composeRule.onNode(hasSetTextAction()).performTextInput("[] Ship release notes @today")
+        composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.index.todos.any { it.title == "Ship release notes" && it.due != null } &&
+                composeRule.onAllNodesWithText("Ship release notes").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Due today").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Not done").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.index.todos.any { it.title == "Ship release notes" && it.isDone } &&
+                composeRule.onAllNodesWithContentDescription("Done").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 2. Compose a second open todo in the same space.
+        composeRule.onNode(hasSetTextAction()).performTextInput("[] Draft changelog")
+        composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.index.todos.any { it.title == "Draft changelog" && !it.isDone } &&
+                composeRule.onAllNodesWithText("Draft changelog").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 3. Narrow by Type -> Todos, then Status -> Done (only completed todo remains visible).
+        composeRule.onNodeWithText("Type").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Todos").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Todos").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Status").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Status").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Done").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Ship release notes").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Draft changelog").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Ship release notes").assertIsDisplayed()
+        composeRule.onNodeWithText("Draft changelog").assertDoesNotExist()
+
+        // 4. Switch Status -> Open (only open todo remains visible).
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Open").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Open").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Draft changelog").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Ship release notes").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Draft changelog").assertIsDisplayed()
+        composeRule.onNodeWithText("Ship release notes").assertDoesNotExist()
+
+        // 5. Verify both statuses persisted cleanly to the loopback server.
+        runBlocking { model.sync?.sync() }
+        assertTrue(server.records.values.any { "Ship release notes" in it.payload && "\"status\":\"done\"" in it.payload })
+        assertTrue(server.records.values.any { "Draft changelog" in it.payload && "\"status\":\"open\"" in it.payload })
+    }
+
+    @Test
+    fun spaceSwitchingAndInPageSearchFilterFlowEndToEnd() {
+        val quickNotesId = "notes-${server.account.id}"
+        val personalId = "vault-${server.account.id}"
+        server.seq = 3L
+        server.records["e2e-space-qn"] = CardRecord(
+            id = "e2e-space-qn",
+            vault_id = quickNotesId,
+            updated_at = 2_000L,
+            deleted = false,
+            seq = 1L,
+            payload = """{"type":"note","title":"Grocery list oat milk","tags":[],"content":{"type":"doc"}}""",
+        )
+        server.records["e2e-space-p1"] = CardRecord(
+            id = "e2e-space-p1",
+            vault_id = personalId,
+            updated_at = 2_100L,
+            deleted = false,
+            seq = 2L,
+            payload = """{"type":"note","title":"Architecture review memo","tags":[],"content":{"type":"doc"}}""",
+        )
+        server.records["e2e-space-p2"] = CardRecord(
+            id = "e2e-space-p2",
+            vault_id = personalId,
+            updated_at = 2_200L,
+            deleted = false,
+            seq = 3L,
+            payload = """{"type":"note","title":"Weekend hike checklist","tags":[],"content":{"type":"doc"}}""",
+        )
+
+        val model = startSignedInModel()
+        // Start on phone SpacesHome (mixesSpaces == true).
+        model.page = Page.Journal(StreamFilter())
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+
+        // 1. Open Quick notes from SpacesHome and confirm isolation.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Quick notes").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Quick notes").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Grocery list oat milk").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Grocery list oat milk").assertIsDisplayed()
+        composeRule.onNodeWithText("Architecture review memo").assertDoesNotExist()
+
+        // 2. Navigate back to SpacesHome and open Personal.
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Personal").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Personal").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Architecture review memo").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Weekend hike checklist").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 3. Open in-page Search in Personal and verify live filtering + clean close.
+        composeRule.onNodeWithContentDescription("Search").performClick()
+        val searchField = hasSetTextAction() and hasText("Search Personal")
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithContentDescription("Close search").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodes(searchField).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(searchField).performTextInput("Architecture")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Architecture review memo").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Weekend hike checklist").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Architecture review memo").assertIsDisplayed()
+        composeRule.onNodeWithText("Weekend hike checklist").assertDoesNotExist()
+
+        composeRule.onAllNodesWithContentDescription("Close search")[0].performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Weekend hike checklist").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Weekend hike checklist").assertIsDisplayed()
+    }
+
+    @Test
+    fun darkThemeToggleAndLandscapeRecompositionResilience() {
+        val personalId = "vault-${server.account.id}"
+        server.seq = 2L
+        server.records["e2e-theme-1"] = CardRecord(
+            id = "e2e-theme-1",
+            vault_id = personalId,
+            updated_at = 2_000L,
+            deleted = false,
+            seq = 1L,
+            payload = """{"type":"note","title":"Theme resilience note","tags":[],"content":{"type":"doc"}}""",
+        )
+        server.records["e2e-theme-2"] = CardRecord(
+            id = "e2e-theme-2",
+            vault_id = personalId,
+            updated_at = 2_100L,
+            deleted = false,
+            seq = 2L,
+            payload = """{"type":"todo","title":"Dark mode task","status":"open","tags":[],"content":{"type":"doc"}}""",
+        )
+
+        val model = startSignedInModel()
+        model.page = Page.Journal(StreamFilter(vaultId = personalId))
+
+        var wide by mutableStateOf(false)
+        val observedBg = AtomicReference<Color?>(null)
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            val appContent: @Composable () -> Unit = {
+                NotesTheme {
+                    val bg = Theme.bg
+                    SideEffect { observedBg.set(bg) }
+                    CompositionLocalProvider(LocalModel provides model) {
+                        Root()
+                    }
+                }
+            }
+            if (wide) {
+                DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(900.dp, 600.dp))) {
+                    appContent()
+                }
+            } else {
+                appContent()
+            }
+        }
+
+        // 1. Light portrait baseline (PhoneFrame active: Back arrow present, Sidebar absent).
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Theme resilience note").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(LightPalette.bg, observedBg.get())
+        composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
+        composeRule.onNodeWithText("Quick notes").assertDoesNotExist()
+        composeRule.onNodeWithText("Theme resilience note").assertIsDisplayed()
+        composeRule.onNodeWithText("Dark mode task").assertIsDisplayed()
+
+        // 2. Switch to explicit Dark theme AND WideFrame layout (900dp > 840dp wide threshold).
+        composeRule.runOnUiThread {
+            Settings.themeAs("dark")
+            wide = true
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            observedBg.get() == Color(0xFF111312) &&
+                composeRule.onAllNodesWithText("Quick notes").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("dark", Settings.theme)
+        assertEquals(Color(0xFF111312), observedBg.get())
+        composeRule.onNodeWithText("Quick notes").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").assertDoesNotExist()
+        composeRule.onNodeWithText("Theme resilience note").assertIsDisplayed()
+        composeRule.onNodeWithText("Dark mode task").assertIsDisplayed()
+
+        // 3. Compose a new note while in dark wide mode and verify it persists & syncs.
+        composeRule.onNode(hasSetTextAction()).performTextInput("Written in dark landscape")
+        composeRule.onNodeWithContentDescription("Save").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.index.live.any { "Written in dark landscape" in it.displayTitle } &&
+                composeRule.onAllNodesWithText("Written in dark landscape").fetchSemanticsNodes().isNotEmpty()
+        }
+        runBlocking { model.sync?.sync() }
+        assertTrue(server.records.values.any { "Written in dark landscape" in it.payload })
+
+        // 4. Return to Light portrait (PhoneFrame restored) and confirm all entries remain intact.
+        composeRule.runOnUiThread {
+            Settings.themeAs("light")
+            wide = false
+        }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            observedBg.get() == LightPalette.bg &&
+                composeRule.onAllNodesWithContentDescription("Back").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("light", Settings.theme)
+        assertEquals(LightPalette.bg, observedBg.get())
+        composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
+        composeRule.onNodeWithText("Quick notes").assertDoesNotExist()
+        composeRule.onNodeWithText("Written in dark landscape").performScrollTo().assertIsDisplayed()
     }
 
     private fun startSignedInModel(preserveDisk: Boolean = false): AppModel {

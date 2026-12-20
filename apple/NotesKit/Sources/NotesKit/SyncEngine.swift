@@ -78,7 +78,9 @@ public final class SyncEngine {
             again = true
             return await running.value
         }
-        let task = Task { [weak self] in await self?.runUntilSettled() }
+        let task = Task<Void, Never> { [weak self] in
+            await self?.runUntilSettled()
+        }
         running = task
         await task.value
         running = nil

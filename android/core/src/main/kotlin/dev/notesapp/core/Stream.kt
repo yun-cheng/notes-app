@@ -336,14 +336,28 @@ class CardSearch private constructor(
     private val docs: List<SearchDoc>,
     private val postings: HashMap<String, IntArray>,
     private val uniqueTerms: Array<String>,
+    private val termsByLength: HashMap<Int, Array<String>>,
 ) {
     constructor(index: CardIndex) : this(buildDocs(index))
 
     private constructor(docs: List<SearchDoc>) : this(docs, buildPostings(docs))
-    private constructor(docs: List<SearchDoc>, built: Pair<HashMap<String, IntArray>, Array<String>>) : this(docs, built.first, built.second)
+    private constructor(docs: List<SearchDoc>, built: BuiltPostings) : this(docs, built.postings, built.uniqueTerms, built.termsByLength)
 
-    data class Hit(val card: Card, val snippet: String)
-    private class SearchDoc(val card: Card, val text: String, val firstLine: String, val title: Set<String>, val body: Set<String>, val tags: Set<String>)
+    data class Hit(val card: Card, val snippet: String, val kindMask: Int = -1)
+    private class SearchDoc(
+        val card: Card,
+        val text: String,
+        val firstLine: String,
+        val title: Set<String>,
+        val body: Set<String>,
+        val tags: Set<String>,
+        val kindMask: Int,
+    )
+    private class BuiltPostings(
+        val postings: HashMap<String, IntArray>,
+        val uniqueTerms: Array<String>,
+        val termsByLength: HashMap<Int, Array<String>>,
+    )
 
     fun search(query: String): List<Hit> {
         val words = tokenize(query, lowercase = true)
@@ -376,7 +390,7 @@ class CardSearch private constructor(
                 if (s == 0.0) { all = false; break }
                 score += s
             }
-            if (all) scored.add(Hit(d.card, snippet(snippetText(d.card, d.text, words, d.firstLine), words)) to score)
+            if (all) scored.add(Hit(d.card, snippet(snippetText(d.card, d.text, words, d.firstLine), words), d.kindMask) to score)
         }
         scored.sortByDescending { it.second }
         return scored.map { it.first }
@@ -398,16 +412,52 @@ class CardSearch private constructor(
         if (fuzz > 0) {
             val minLen = w.length - fuzz
             val maxLen = w.length + fuzz
-            for (t in uniqueTerms) {
-                if (t.length !in minLen..maxLen || t in scores) continue
-                if (distance(w, t, fuzz) <= fuzz) scores[t] = 0.2
+            for (len in minLen..maxLen) {
+                val bucket = termsByLength[len] ?: continue
+                for (t in bucket) {
+                    if (t in scores) continue
+                    if (distance(w, t, fuzz) <= fuzz) scores[t] = 0.2
+                }
             }
         }
         return scores
     }
 
     companion object {
+        const val KIND_PHOTO = 1
+        const val KIND_LINK = 2
+        const val KIND_FILE = 4
+        private const val KIND_ALL = KIND_PHOTO or KIND_LINK or KIND_FILE
+        private val URL_REGEX = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
         private val CORES = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+
+        /** Bitmask of photo/link/file content inside a card, precomputed off the main thread during search indexing. */
+        fun contentKindMask(card: Card): Int {
+            if (card.type == CardType.tag) return 0
+            var mask = 0
+            for (page in listOf(card.content) + card.morePages) {
+                Doc.walk(page) { n ->
+                    if (mask == KIND_ALL) return@walk
+                    when (n["type"].str) {
+                        "photo" -> if (n["attrs"]["id"].str != null) mask = mask or KIND_PHOTO
+                        "file" -> if (n["attrs"]["id"].str != null) {
+                            mask = mask or KIND_FILE
+                            if (n["attrs"]["mime"].str?.startsWith("video/") == true) mask = mask or KIND_PHOTO
+                        }
+                        "text" -> if ((mask and KIND_LINK) == 0) {
+                            val hasLink = n["marks"].arr?.any { m ->
+                                val href = m["attrs"]["href"].str
+                                m["type"].str == "link" && href != null && (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true))
+                            } == true
+                            val text = n["text"].str
+                            if (hasLink || (text != null && URL_REGEX.containsMatchIn(text))) mask = mask or KIND_LINK
+                        }
+                    }
+                }
+                if (mask == KIND_ALL) break
+            }
+            return mask
+        }
 
         /** Builds `CardSearch` across cores when there are many cards, avoiding long stalls on large accounts. */
         suspend fun build(index: CardIndex): CardSearch {
@@ -447,10 +497,10 @@ class CardSearch private constructor(
                 set
             }
             val firstLine = if (card.title.isBlank()) Doc.firstLineRaw(card.content, index.titleOf) else ""
-            return SearchDoc(card, text, firstLine, titleSet, bodySet, tagSet)
+            return SearchDoc(card, text, firstLine, titleSet, bodySet, tagSet, contentKindMask(card))
         }
 
-        private fun buildPostings(docs: List<SearchDoc>): Pair<HashMap<String, IntArray>, Array<String>> {
+        private fun buildPostings(docs: List<SearchDoc>): BuiltPostings {
             val lists = HashMap<String, IntList>(docs.size.coerceAtLeast(16))
             fun add(term: String, docIdx: Int) {
                 val list = lists.getOrPut(term) { IntList() }
@@ -463,15 +513,19 @@ class CardSearch private constructor(
             }
             val postings = HashMap<String, IntArray>(lists.size * 2)
             val unique = arrayOfNulls<String>(lists.size)
+            val byLenLists = HashMap<Int, ArrayList<String>>()
             var i = 0
             for ((k, v) in lists) {
                 postings[k] = v.toArray()
                 unique[i++] = k
+                byLenLists.getOrPut(k.length) { ArrayList() }.add(k)
             }
             @Suppress("UNCHECKED_CAST")
             val sorted = unique as Array<String>
             sorted.sort()
-            return postings to sorted
+            val termsByLength = HashMap<Int, Array<String>>(byLenLists.size * 2)
+            for ((len, terms) in byLenLists) termsByLength[len] = terms.toTypedArray()
+            return BuiltPostings(postings, sorted, termsByLength)
         }
 
         private class IntList {

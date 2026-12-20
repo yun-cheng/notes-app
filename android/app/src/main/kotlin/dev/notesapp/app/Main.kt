@@ -29,11 +29,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -487,7 +490,7 @@ private fun Sidebar(
     val tabsRow = @Composable {
         val tabBarBg = if (home) Theme.surface else Theme.bg
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             SidebarTabButton(
@@ -759,7 +762,7 @@ private fun Sidebar(
                                 val selected = if (d.key == "archive") filter?.archived == true else model.page == d.page
                                 if (home) {
                                     Row(
-                                        Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(10.dp)).clickable { go(d.page) }.padding(horizontal = 12.dp),
+                                        Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(RoundedCornerShape(10.dp)).clickable { go(d.page) }.padding(horizontal = 12.dp, vertical = 8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
@@ -839,7 +842,7 @@ private fun SidebarTabButton(
         modifier
             .clip(RoundedCornerShape(8.dp))
             .background(if (selected) Theme.accentSoft else Color.Transparent)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = androidx.compose.ui.semantics.Role.Tab, onClick = onClick)
             .padding(vertical = 5.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1469,8 +1472,8 @@ fun TopBar(
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             LaunchedEffect(Unit) { focus.requestFocus() }
             Row(
-                Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(10.dp)).background(Theme.surface)
-                    .border(1.dp, Theme.accent, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp),
+                Modifier.weight(1f).heightIn(min = 38.dp).clip(RoundedCornerShape(10.dp)).background(Theme.surface)
+                    .border(1.dp, Theme.accent, RoundedCornerShape(10.dp)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1481,7 +1484,12 @@ fun TopBar(
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Theme.accent),
                     decorationBox = { inner -> if (search.query.isEmpty()) Text(search.placeholder, color = Theme.muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis); inner() },
                 )
-                Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp).clickable(onClick = search.onClose), tint = Theme.muted)
+                Box(
+                    Modifier.sizeIn(minWidth = 30.dp, minHeight = 30.dp).clip(CircleShape).clickable(onClick = search.onClose),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp), tint = Theme.muted)
+                }
             }
             return@Row
         }

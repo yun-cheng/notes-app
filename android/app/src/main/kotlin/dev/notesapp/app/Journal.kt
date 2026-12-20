@@ -239,8 +239,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             Stream.items(model.shown, model.scoped(filter), model.today, model.sharedInto)
         }
     }
-    val nextExpiryAt = remember(rawBaseAll, model.vaults, expiryTick) {
-        rawBaseAll.mapNotNull { it.card.effectiveExpiresAt(model.vault(it.card.vaultId)?.chat) }
+    val vaultById = remember(model.vaults) { model.vaults.associateBy { it.id } }
+    val nextExpiryAt = remember(rawBaseAll, vaultById, expiryTick) {
+        rawBaseAll.mapNotNull { it.card.effectiveExpiresAt(vaultById[it.card.vaultId]?.chat) }
             .filter { it > expiryTick }
             .minOrNull()
     }
@@ -251,15 +252,19 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         expiryTick = System.currentTimeMillis()
         model.pruneExpiredDisappearingIfDue()
     }
-    val baseAll = remember(rawBaseAll, model.vaults, expiryTick) {
+    val baseAll = remember(rawBaseAll, vaultById, expiryTick) {
         val now = System.currentTimeMillis()
-        rawBaseAll.filterNot { it.card.isExpired(model.vault(it.card.vaultId)?.chat, now) }
+        rawBaseAll.filterNot { it.card.isExpired(vaultById[it.card.vaultId]?.chat, now) }
     }
-    val searchHits = if (searching && query.isNotBlank()) remember(model.index, model.readySearch, model.photoVision, model.readyPhotoText, query) {
-        model.searchFor(query).map { it.card.id }.toSet()
-    } else null
-    var all = remember(baseAll, searchHits, model.shown.stackOf) {
-        if (searchHits != null) baseAll.filter { it.card.id in searchHits } else Stream.foldStacks(baseAll, model.shown.stackOf)
+    var searchHits by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(searching, query, model.index, model.readySearch, model.photoVision, model.readyPhotoText) {
+        searchHits = if (searching && query.isNotBlank()) {
+            model.searchAsync(query).mapTo(HashSet()) { it.card.id }
+        } else null
+    }
+    val activeHits = if (searching && query.isNotBlank()) searchHits else null
+    var all = remember(baseAll, activeHits, model.shown.stackOf) {
+        if (activeHits != null) baseAll.filter { it.card.id in activeHits } else Stream.foldStacks(baseAll, model.shown.stackOf)
     }
     // Whether the stream reads like a chat, newest at the bottom.
     val chat = filter.sort == StreamFilter.Sort.Written || filter.sort == StreamFilter.Sort.Edited
@@ -283,12 +288,12 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
     var showRoomSettings by remember { mutableStateOf(false) }
     var pinnedIndex by remember(filter.vaultId) { mutableIntStateOf(0) }
     var showAllPinned by remember { mutableStateOf(false) }
-    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto, expiryTick) {
+    val pinnedEntries = remember(filter.vaultId, filter.archived, filter.template, filter.board, model.shown, model.lockedVaults, model.sharedInto, vaultById, expiryTick) {
         val vid = filter.vaultId
         val now = System.currentTimeMillis()
         if (vid == null || vid in model.lockedVaults || filter.archived || filter.template || filter.board != null) emptyList()
         else model.shown.live
-            .filter { it.isEntry && !it.archived && !it.template && !it.viewOnce && !it.isExpired(model.vault(it.vaultId)?.chat, now) && it.pinnedAt != null && (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true) }
+            .filter { it.isEntry && !it.archived && !it.template && !it.viewOnce && !it.isExpired(vaultById[it.vaultId]?.chat, now) && it.pinnedAt != null && (it.vaultId == vid || model.sharedInto[it.id]?.contains(vid) == true) }
             .sortedByDescending { it.pinnedAt ?: 0L }
     }
     LaunchedEffect(filter) { model.replyingTo = null }
@@ -407,7 +412,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             if (maxTgId > 0) TelegramLiveService.markRead(model, vid, maxTgId)
         }
     }
-    val visible = if (chat) all.takeLast(shown) else all.take(shown)
+    val visible = remember(all, chat, shown) { if (chat) all.takeLast(shown) else all.take(shown) }
 
     val (presenceLabel, presenceOnline) = remember(liveSharedVault, spacePresence, isTgOpen, tgPresence) {
         when {
@@ -564,9 +569,10 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
         }
         if (openReadableVault != null && !filter.archived && !filter.template && !filter.reminder) {
+            val allCards = remember(all) { all.map { it.card } }
             SpaceCallBanner(openReadableVault.id)
-            LiveLocationBanner(openReadableVault.id, all.map { it.card })
-            SpaceTranslateBar(openReadableVault, all.map { it.card })
+            LiveLocationBanner(openReadableVault.id, allCards)
+            SpaceTranslateBar(openReadableVault, allCards)
         }
         if (pinnedEntries.isNotEmpty()) {
             val safeIdx = pinnedIndex % pinnedEntries.size

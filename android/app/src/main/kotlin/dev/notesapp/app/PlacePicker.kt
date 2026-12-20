@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,7 +83,7 @@ fun PlacePicker(doing: String, initial: PhotoPlace?, dismiss: () -> Unit, save: 
         Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val shape = RoundedCornerShape(10.dp)
             Row(
-                Modifier.fillMaxWidth().height(42.dp).clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().heightIn(min = 42.dp).clip(shape).background(Theme.surface).border(1.dp, Theme.line, shape).padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = Theme.muted)

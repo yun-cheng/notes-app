@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -49,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -250,7 +253,7 @@ private fun <T> HeldList(
                             fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = Theme.text,
                         )
                     }
-                    for ((t, card) in day.items) item(key = keyOf(t, card)) {
+                    items(day.items, key = { (t, card) -> keyOf(t, card) }) { (t, card) ->
                         Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             row(t, card)
                             Row(Modifier.clickable { model.openEntry = card.id }.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -340,16 +343,20 @@ fun FilesPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFil
             val resolver = context.contentResolver
             for (uri in uris) {
                 runCatching {
-                    val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val (queriedName, size) = resolver.queryOpenableMeta(uri)
-                    val name = queriedName ?: "File"
-                    val limit = if (mime.startsWith("video/")) Attachments.MAX_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
-                    if (size != null && size > limit) {
-                        throw Attachments.AddError("$name is ${Attachments.size(size)}. ${if (mime.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(limit.toLong())}.")
+                    val (mime, name, data) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        val m = resolver.getType(uri) ?: "application/octet-stream"
+                        val (queriedName, size) = resolver.queryOpenableMeta(uri)
+                        val n = queriedName ?: "File"
+                        val lim = if (m.startsWith("video/")) Attachments.MAX_IN_MEMORY_VIDEO_BYTES else Attachments.MAX_FILE_BYTES
+                        if (size != null && size > lim) {
+                            throw Attachments.AddError("$n is ${Attachments.size(size)}. ${if (m.startsWith("video/")) "Videos" else "Files"} can be up to ${Attachments.size(lim.toLong())}.")
+                        }
+                        val stream = resolver.openInputStream(uri)
+                            ?: throw Attachments.AddError("$n couldn't be opened.")
+                        val bytes = stream.use { it.readBounded(lim) }
+                            ?: throw Attachments.AddError("$n is too large to attach on this device (max ${Attachments.size(lim.toLong())}).")
+                        Triple(m, n, bytes)
                     }
-                    val data = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        resolver.openInputStream(uri)?.use { it.readBytes() }
-                    } ?: return@runCatching
                     val node = Attachments.addFile(data, name, mime, vid, model)
                     ready.add(Triple(if (mime.startsWith("audio/")) "audio" else "file", node, ""))
                 }.onFailure { model.say(it.message ?: "That file couldn't be added.") }
@@ -394,9 +401,12 @@ object PhotoShapes {
     var version by androidx.compose.runtime.mutableIntStateOf(0)
         private set
 
-    fun keep(id: String, ratio: Float) {
-        if (abs((ratios[id] ?: 0f) - ratio) < 0.01f) return
+    fun keep(id: String, ratio: Float, knownRatio: Float? = null) {
+        val current = ratios[id]
+        if (current != null && abs(current - ratio) < 0.01f) return
         ratios[id] = ratio
+        // If metadata already gave `PhotoRows.layout` this ratio, cache it without forcing a full-library relayout.
+        if (current == null && knownRatio != null && abs(knownRatio - ratio) < 0.01f) return
         version++
     }
 
@@ -710,7 +720,11 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                 Modifier.clip(RoundedCornerShape(50))
                     .background(if (favoritesOnly) Theme.accent else Theme.surface)
                     .border(1.dp, if (favoritesOnly) Theme.accent else Theme.line, RoundedCornerShape(50))
-                    .clickable { favoritesOnly = !favoritesOnly }
+                    .toggleable(
+                        value = favoritesOnly,
+                        role = androidx.compose.ui.semantics.Role.Checkbox,
+                        onValueChange = { favoritesOnly = it },
+                    )
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -719,9 +733,9 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                     if (favoritesOnly) Icons.Outlined.Star else Icons.Outlined.StarBorder,
                     null,
                     Modifier.size(14.dp),
-                    tint = if (favoritesOnly) Color.White else Theme.text,
+                    tint = if (favoritesOnly) Theme.onAccent else Theme.text,
                 )
-                Text("Favorites", fontSize = 13.sp, color = if (favoritesOnly) Color.White else Theme.text)
+                Text("Favorites", fontSize = 13.sp, color = if (favoritesOnly) Theme.onAccent else Theme.text)
             }
         }
         var importingLibrary by remember { mutableStateOf(false) }
@@ -779,7 +793,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                             Modifier.size(170.dp, 120.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Theme.line, RoundedCornerShape(12.dp))
                                 .clickable { viewingCustom = Triple(mem.items, coverMedia.id, null) },
                         ) {
-                            FillThumb(coverMedia, coverCard.vaultId, Modifier.fillMaxSize(), facts = coverFacts)
+                            FillThumb(coverMedia, coverCard.vaultId, Modifier.fillMaxSize(), facts = coverFacts, edge = 400)
                             Box(
                                 Modifier.fillMaxSize().background(
                                     androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))),
@@ -814,6 +828,7 @@ fun PhotosPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFi
                     onLongClick = { menu = true },
                 ),
                 facts = told,
+                edge = 400,
             )
             if (told?.favorite == true) FavoriteMark()
             if (picked.isNotEmpty()) {
@@ -895,7 +910,8 @@ fun PhotoScroll(
                     }, PhotoRows.options(width))
                 }
                 val (tiles, heads, height) = laid
-                laidTiles = remember(laid) { tiles.flatten() }
+                val flatTiles = remember(laid) { tiles.flatten() }
+                SideEffect { if (laidTiles !== flatTiles) laidTiles = flatTiles }
                 // In bands no taller than BAND, each starting with a day below all that's above it: one box as tall as
                 // thousands of photos is more than a layout can say (its constraints top out at about 260,000 pixels).
                 val bands = remember(heads, tiles, height) {
@@ -969,22 +985,28 @@ fun FillThumb(
     modifier: Modifier = Modifier,
     facts: PhotoFacts? = null,
     cornerRadius: Dp = 6.dp,
+    edge: Int = 800,
 ) {
     val model = LocalModel.current
     val id = when (media) {
         is Doc.Media.Photo -> PhotoMeta.displayPhotoId(media.id, facts)
         is Doc.Media.Video -> media.file.poster ?: Doc.posterId(media.file.id)
     }
-    val image by produceState<android.graphics.Bitmap?>(null, id) {
-        value = Attachments.bitmap(id, model, 800)
-        value?.let { if (it.height > 0) PhotoShapes.keep(media.id, it.width.toFloat() / it.height) }
+    val knownRatio = when (media) {
+        is Doc.Media.Photo -> media.ratio?.toFloat()
+        is Doc.Media.Video -> media.file.height?.takeIf { it > 0 }?.let { h -> (media.file.width ?: 1.0).toFloat() / h.toFloat() }
+    }
+    val image by produceState<android.graphics.Bitmap?>(null, id, edge) {
+        value = Attachments.bitmap(id, model, edge)
+        value?.let { if (it.height > 0) PhotoShapes.keep(media.id, it.width.toFloat() / it.height, knownRatio) }
     }
     val isSticker = media.look == "sticker"
     val boxMod = if (cornerRadius > 0.dp) modifier.clip(RoundedCornerShape(cornerRadius)) else modifier
     Box(boxMod.background(if (isSticker) Color.Transparent else Theme.sunken), contentAlignment = Alignment.Center) {
         val b = image
-        if (b != null) androidx.compose.foundation.Image(
-            b.asImageBitmap(), null, Modifier.fillMaxSize(),
+        val img = remember(b) { b?.asImageBitmap() }
+        if (img != null) androidx.compose.foundation.Image(
+            img, null, Modifier.fillMaxSize(),
             contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
         )
         else Icon(Icons.Outlined.Photo, null, tint = Theme.muted)

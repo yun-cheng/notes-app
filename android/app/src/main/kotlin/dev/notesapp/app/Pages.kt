@@ -201,12 +201,17 @@ fun SearchPage(openDrawer: (() -> Unit)?) {
         val ids = scope?.second
         if (ids == null) model.shownVaults else model.shownVaults.filter { it.id in ids }
     }
-    val rawHits = remember(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto) {
-        if (trimmed.isEmpty()) emptyList()
-        else model.searchFor(trimmed).filter { hit -> model.inFolder(hit.card) }
+    var rawHits by remember { mutableStateOf<List<CardSearch.Hit>>(emptyList()) }
+    LaunchedEffect(trimmed, model.index, model.readySearch, model.photoVision, model.readyPhotoText, scope, model.sharedInto) {
+        if (trimmed.isEmpty()) {
+            rawHits = emptyList()
+        } else {
+            rawHits = model.searchAsync(trimmed).filter { hit -> model.inFolder(hit.card) }
+        }
     }
-    val allHits = remember(rawHits, includeArchived) {
-        if (includeArchived) rawHits else rawHits.filter { it.card.type == CardType.tag || !it.card.archived }
+    val effectiveRawHits = if (trimmed.isEmpty()) emptyList() else rawHits
+    val allHits = remember(effectiveRawHits, includeArchived) {
+        if (includeArchived) effectiveRawHits else effectiveRawHits.filter { it.card.type == CardType.tag || !it.card.archived }
     }
     val vaultById = remember(model.vaults) { model.vaults.associateBy { it.id } }
     val (taggedHits, kindCounts) = remember(allHits) { summarizeSearchKinds(allHits) }
@@ -422,42 +427,14 @@ internal enum class SearchKind(val label: String) {
     Tag("Tags"),
 }
 
-internal const val SEARCH_KIND_PHOTO = 1
-internal const val SEARCH_KIND_LINK = 2
-internal const val SEARCH_KIND_FILE = 4
-private const val SEARCH_KIND_ALL_CONTENT = SEARCH_KIND_PHOTO or SEARCH_KIND_LINK or SEARCH_KIND_FILE
-private val SEARCH_URL_REGEX = Regex("""\bhttps?://[^\s<>"']*[^\s<>"'.,;:!?)\]}]""")
+internal const val SEARCH_KIND_PHOTO = CardSearch.KIND_PHOTO
+internal const val SEARCH_KIND_LINK = CardSearch.KIND_LINK
+internal const val SEARCH_KIND_FILE = CardSearch.KIND_FILE
 
-internal fun searchKindMask(card: Card): Int {
-    if (card.type == CardType.tag) return 0
-    var mask = 0
-    for (page in listOf(card.content) + card.morePages) {
-        Doc.walk(page) { n ->
-            if (mask == SEARCH_KIND_ALL_CONTENT) return@walk
-            when (n["type"].str) {
-                "photo" -> if (n["attrs"]["id"].str != null) mask = mask or SEARCH_KIND_PHOTO
-                "file" -> if (n["attrs"]["id"].str != null) {
-                    mask = mask or SEARCH_KIND_FILE
-                    // Videos are stored as file nodes but also belong under Photos.
-                    if (n["attrs"]["mime"].str?.startsWith("video/") == true) mask = mask or SEARCH_KIND_PHOTO
-                }
-                "text" -> if ((mask and SEARCH_KIND_LINK) == 0) {
-                    val hasLink = n["marks"].arr?.any { m ->
-                        val href = m["attrs"]["href"].str
-                        m["type"].str == "link" && href != null && (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true))
-                    } == true
-                    val text = n["text"].str
-                    if (hasLink || (text != null && SEARCH_URL_REGEX.containsMatchIn(text))) mask = mask or SEARCH_KIND_LINK
-                }
-            }
-        }
-        if (mask == SEARCH_KIND_ALL_CONTENT) break
-    }
-    return mask
-}
+internal fun searchKindMask(card: Card): Int = CardSearch.contentKindMask(card)
 
 internal fun summarizeSearchKinds(hits: List<CardSearch.Hit>): Pair<List<Pair<CardSearch.Hit, Int>>, Map<SearchKind, Int>> {
-    val tagged = hits.map { it to searchKindMask(it.card) }
+    val tagged = hits.map { it to (if (it.kindMask >= 0) it.kindMask else searchKindMask(it.card)) }
     val counts = SearchKind.entries.associateWith { kind -> tagged.count { (hit, mask) -> matchesSearchKind(hit.card, mask, kind) } }
     return tagged to counts
 }

@@ -605,14 +605,15 @@ internal fun InlineLoopVideoFile(
 /** Compact LIVE pill shown on Live Photos & Motion Photos across tiles, bubbles, and the viewer. */
 @Composable
 fun LiveBadge(active: Boolean = false, modifier: Modifier = Modifier) {
+    val fg = if (active) Theme.onAccent else Color.White
     Row(
         modifier.padding(6.dp).clip(RoundedCornerShape(50))
             .background(if (active) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
             .padding(horizontal = 7.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(12.dp), tint = Color.White)
-        Text("LIVE", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Icon(Icons.Outlined.PlayCircle, null, Modifier.size(12.dp), tint = fg)
+        Text("LIVE", color = fg, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
@@ -867,6 +868,7 @@ fun MediaViewer(
                 }
                 Spacer(Modifier.weight(1f))
                 if (PhotoMeta.liveMotion(currentFacts) != null && currentMedia is Doc.Media.Photo) {
+                    val liveFg = if (livePlaying) Theme.onAccent else Color.White
                     Row(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(if (livePlaying) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
@@ -875,8 +877,8 @@ fun MediaViewer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(Icons.Outlined.PlayCircle, "Play Live Photo", Modifier.size(15.dp), tint = Color.White)
-                        Text("LIVE", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Outlined.PlayCircle, "Play Live Photo", Modifier.size(15.dp), tint = liveFg)
+                        Text("LIVE", color = liveFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 if (currentCard != null) {
@@ -954,7 +956,7 @@ fun MediaViewer(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             if (isTop) "Top pick ✓" else "Set as top pick",
-                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (isTop) Theme.onAccent else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.clip(RoundedCornerShape(50))
                                 .background(if (isTop) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f))
                                 .clickable { Settings.setPhotoStackTopPick(stackKey, currentMedia.id); model.say("Set as top pick") }

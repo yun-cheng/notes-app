@@ -176,6 +176,7 @@ object Translations {
         usage = null
         spaceConfigs.clear()
         skipLangs = emptyList()
+        closeCaptionTranslators()
         bump()
     }
 
@@ -976,8 +977,31 @@ object Translations {
 
     private data class DeviceOut(val from: String, val to: String, val pieces: List<String>, val same: Boolean)
 
-    private val captionTranslators = java.util.concurrent.ConcurrentHashMap<String, com.google.mlkit.nl.translate.Translator>()
+    private const val MAX_CAPTION_TRANSLATORS = 4
+    private val captionTranslatorsLock = Any()
+    private val captionTranslators = object : LinkedHashMap<String, com.google.mlkit.nl.translate.Translator>(MAX_CAPTION_TRANSLATORS + 1, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, com.google.mlkit.nl.translate.Translator>): Boolean {
+            if (size <= MAX_CAPTION_TRANSLATORS) return false
+            runCatching { eldest.value.close() }
+            return true
+        }
+    }
     private val captionLangId by lazy { LanguageIdentification.getClient() }
+
+    internal fun getOrPutCaptionTranslator(
+        key: String,
+        factory: () -> com.google.mlkit.nl.translate.Translator,
+    ): com.google.mlkit.nl.translate.Translator = synchronized(captionTranslatorsLock) {
+        captionTranslators[key] ?: factory().also { captionTranslators[key] = it }
+    }
+
+    /** Closes and releases all cached on-device NMT translators (e.g. on sign-out or account switch). */
+    fun closeCaptionTranslators() {
+        val toClose = synchronized(captionTranslatorsLock) {
+            captionTranslators.values.toList().also { captionTranslators.clear() }
+        }
+        toClose.forEach { runCatching { it.close() } }
+    }
 
     /**
      * Low-latency (~20-50 ms) on-device ML Kit caption translator that caches active `(source -> target)` clients
@@ -1012,7 +1036,7 @@ object Translations {
         val target = TranslateLanguage.fromLanguageTag(toLang.substringBefore("-")) ?: return null
         if (source == target) return clean to from
         val key = "$source->$target"
-        val translator = captionTranslators.computeIfAbsent(key) {
+        val translator = getOrPutCaptionTranslator(key) {
             Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(source).setTargetLanguage(target).build())
         }
         return runCatching {
@@ -1035,7 +1059,7 @@ object Translations {
         val joined = pieces.joinToString("\n")
         val from = runCatching {
             suspendCancellableCoroutine<String?> { c ->
-                LanguageIdentification.getClient().identifyLanguage(joined)
+                captionLangId.identifyLanguage(joined)
                     .addOnSuccessListener { c.resume(it.takeIf { l -> l != "und" }) }
                     .addOnFailureListener { c.resume(null) }
             }

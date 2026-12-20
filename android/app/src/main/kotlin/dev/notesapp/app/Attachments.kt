@@ -122,22 +122,48 @@ object Attachments {
         if (::cache.isInitialized) runCatching { File(cache, "open").deleteRecursively() }
     }
 
+    /**
+     * Atomically moves `cache/open` aside on the caller thread so subsequent file opens never race with deletion,
+     * then deletes the moved directory off the main thread.
+     */
+    fun clearOpenCacheAsync(scope: kotlinx.coroutines.CoroutineScope) {
+        if (!::cache.isInitialized) return
+        val dir = File(cache, "open")
+        if (!dir.exists()) return
+        val trash = File(cache, "open-trash-${System.nanoTime()}")
+        if (dir.renameTo(trash)) {
+            scope.launch(Dispatchers.IO) { runCatching { trash.deleteRecursively() } }
+        } else {
+            scope.launch(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+        }
+    }
+
     /** Clears decoded bitmaps from RAM (called on vault lock and account switches so sealed photos don't linger). */
     fun evictBitmaps() {
         bitmaps.evictAll()
     }
 
-    /** Deletes an account's photos and files from this device as it signs out, with any still waiting to go up. */
-    fun forget(accountId: String, ids: Set<String>) {
-        val leaving = pending.filter { it.account == accountId }
-        for (id in ids + leaving.map { it.id }) file(id).delete()
-        updatePending { it.filter { item -> item.account != accountId } }
+    /** Clears in-memory & Compose-bound attachment caches on the main thread during sign-out teardown. */
+    fun forgetMemory() {
         bitmaps.evictAll()
-        clearOpenCache()
-        clearStickerCache()
         PhotoShapes.clear()
         VoicePlayback.reset()
         Transcriber.clear()
+    }
+
+    /** Deletes an account's stored attachment files and pending queue entries on disk (safe on `Dispatchers.IO`). */
+    fun forgetDisk(accountId: String, ids: Set<String>) {
+        val leaving = pending.filter { it.account == accountId }
+        for (id in ids + leaving.map { it.id }) file(id).delete()
+        updatePending { it.filter { item -> item.account != accountId } }
+        clearOpenCache()
+        clearStickerCache()
+    }
+
+    /** Deletes an account's photos and files from this device as it signs out, with any still waiting to go up. */
+    fun forget(accountId: String, ids: Set<String>) {
+        forgetDisk(accountId, ids)
+        forgetMemory()
     }
 
     /** The bytes as stored: from this device, or fetched once from the server. */
@@ -732,7 +758,7 @@ object Attachments {
             val stored = key?.let { AttachmentSeal.seal(data, id, vaultId, it, facts) } ?: data
             withContext(Dispatchers.IO) { f.writeBytes(stored) }
         }
-        updatePending { it + item }
+        withContext(Dispatchers.IO) { updatePending { it + item } }
         model.uploads = model.uploads.copy(waiting = waiting(model))
         model.scope.launch { upload(model) }
     }
@@ -776,7 +802,8 @@ object Attachments {
             if (item.vaultId in noDrive) continue
             if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) { problem = UploadState.Problem.failed; continue }
             val f = file(item.id)
-            if (!f.exists()) { updatePending { it.filter { p -> p.id != item.id } }; continue }
+            val exists = withContext(Dispatchers.IO) { f.exists() }
+            if (!exists) { withContext(Dispatchers.IO) { updatePending { it.filter { p -> p.id != item.id } } }; continue }
             val result = try {
                 val data = withContext(Dispatchers.IO) { f.readBytes() }
                 model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
@@ -790,9 +817,9 @@ object Attachments {
             when (result) {
                 ServerApi.UploadResult.Ok -> {
                     refused.remove(item.id)
-                    updatePending { it.filter { p -> p.id != item.id } }
+                    withContext(Dispatchers.IO) { updatePending { it.filter { p -> p.id != item.id } } }
                     model.uploads = model.uploads.copy(waiting = waiting(model))
-                    if (item.dropAfterUpload) f.delete()
+                    if (item.dropAfterUpload) withContext(Dispatchers.IO) { f.delete() }
                 }
                 // Its space may not be on the server yet. Half a minute, then twice as long each time, up to an hour: a
                 // photo that can't go up isn't sent every minute over a phone's connection.

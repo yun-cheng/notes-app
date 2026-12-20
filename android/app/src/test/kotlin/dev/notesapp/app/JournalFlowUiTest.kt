@@ -7,6 +7,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -77,7 +78,9 @@ class JournalFlowUiTest {
         composeRule.runOnUiThread { model.page = Page.Search }
         NotesUiTestEnv.waitUntilUi(composeRule) { model.readySearch != null }
         composeRule.onNode(hasSetTextAction()).performTextInput("oat")
-        composeRule.waitForIdle()
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Buy oat milk").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("Buy oat milk").assertIsDisplayed()
 
         // Move to trash via AppModel, then select and click Restore inside TrashPage UI.

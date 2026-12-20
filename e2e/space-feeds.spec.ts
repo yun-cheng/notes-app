@@ -697,7 +697,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
                 platform: 'ptt',
                 author: 'opdev (原PO工程師)',
                 title,
-                text: '分享最近幾間台北外商與新創的面試流程與心得。\nhttps://i.imgur.com/DemoChart.png\n補充：以上皆為實際面試經驗。',
+                text: '\x1b[1;33m分享最近幾間台北外商與新創的面試流程與心得。\x1b[m\nhttps://i.imgur.com/DemoChart.png\n\x1b[44;1;33m補充：\x1b[1;31m以上皆為實際面試經驗。\x1b[m',
                 images: ['https://i.imgur.com/DemoChart.png', 'https://i.imgur.com/DemoChart2.png'],
                 url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872000.A.777.html',
                 publishedAt: Date.now() - 120_000,
@@ -811,8 +811,9 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(page.locator('.note-sheet')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(pttBubble).not.toHaveAttribute('aria-current', 'true');
-    // Raw image URL is stripped from the bubble text preview in Latest too (rendered via FeedMedia instead).
+    // Raw image URL and raw ANSI escape codes are never leaked into the bubble text preview in Latest.
     await expect(pttBubble.locator('.bubble__text')).not.toContainText('https://i.imgur.com/DemoChart.png');
+    await expect(pttBubble.locator('.bubble__text')).not.toContainText('[1;33m');
     // Threads-style header: inside "PTT Soft_Job ...", redundant board is omitted while `[請益]` moves to `opdev › 請益`!
     await expect(pttBubble.locator('.bubble__feed-author')).toHaveText('opdev');
     await expect(pttBubble.locator('.bubble__feed-source')).toHaveCount(0);
@@ -857,6 +858,10 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(postPage.locator('.feed-reader-prose > *')).toHaveCount(3);
     await expect(postPage.locator('.feed-reader-prose > p').nth(0)).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
     await expect(postPage.locator('.feed-reader-prose > p').nth(1)).toContainText('補充：以上皆為實際面試經驗。');
+    // PTT ANSI text styles render with allowlisted `.ptt-s` classes + `data-ptt-style` and visible colors/backgrounds.
+    await expect(postPage.locator('.feed-reader-prose .ptt-s.ptt-f3.ptt-hl[data-ptt-style="f3 hl"]')).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
+    await expect(postPage.locator('.feed-reader-prose .ptt-s.ptt-b4.ptt-f3.ptt-hl[data-ptt-style="f3 b4 hl"]')).toHaveText('補充：');
+    await expect(postPage.locator('.feed-reader-prose .ptt-s.ptt-b4.ptt-f1.ptt-hl[data-ptt-style="f1 b4 hl"]')).toHaveText('以上皆為實際面試經驗。');
     await expect(postPage.locator('.bubble__feed-media img')).toHaveCount(1);
     await expect(postPage.locator('.bubble__feed-media img')).toHaveAttribute('src', 'https://i.imgur.com/DemoChart2.png');
 
@@ -1327,7 +1332,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
                 pttBoard: 'Soft_Job',
                 author: 'sysdev',
                 title: sTitle,
-                text: '分散式系統架構筆記重點摘要。\n第二行實務建議：保留換行讓閱讀更清楚。',
+                text: '\x1b[1;33m分散式系統架構筆記重點摘要。\x1b[m\n第二行實務建議：保留換行讓閱讀更清楚。',
                 url: `https://www.ptt.cc/bbs/Soft_Job/M.1766001111.A.${s}.html`,
                 publishedAt: Date.now() - 120_000,
                 pttPushLabel: '25',
@@ -1469,6 +1474,7 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     const savedSheet = page.locator('.note-sheet');
     await expect(savedSheet).toBeVisible({ timeout: 10_000 });
     await expect(savedSheet.locator('.ProseMirror')).toHaveAttribute('contenteditable', 'true');
+    await expect(savedSheet.locator('.ProseMirror .ptt-s.ptt-f3.ptt-hl')).toContainText('分散式系統架構筆記重點摘要。');
     await expect(savedSheet.getByRole('button', { name: 'Formatting' })).toBeVisible();
     await page.getByRole('button', { name: 'Done' }).click();
     await page.goto(`/vault/${encodeURIComponent(normalVaultId)}`);

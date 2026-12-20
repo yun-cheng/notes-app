@@ -3,6 +3,7 @@ import { splitLinks } from '../domain/content';
 import { resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
+import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
 import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
@@ -108,19 +109,35 @@ function renderInlineChildren(
       const safe = safeHttpHref(rawHref);
       if (labelTrim) hasVisibleText = true;
       let inner: ReactNode = text;
+      let pttClass = '';
+      let pttToken = '';
       for (const m of marks) {
         if (m.type === 'bold') inner = <strong>{inner}</strong>;
         else if (m.type === 'italic') inner = <em>{inner}</em>;
         else if (m.type === 'code') inner = <code>{inner}</code>;
         else if (m.type === 'strike') inner = <s>{inner}</s>;
+        else if (m.type === 'pttStyle') {
+          const cls = pttStyleClassName(m.attrs);
+          if (cls) {
+            pttClass = cls;
+            pttToken = pttStyleDataToken(m.attrs);
+          }
+        }
       }
+      const linkNode = safe ? (
+        <a key={k} href={safe} target="_blank" rel="noopener noreferrer">
+          {inner}
+        </a>
+      ) : (
+        <Fragment key={k}>{inner}</Fragment>
+      );
       nodes.push(
-        safe ? (
-          <a key={k} href={safe} target="_blank" rel="noopener noreferrer">
-            {inner}
-          </a>
+        pttClass ? (
+          <span key={k} className={pttClass} data-ptt-style={pttToken}>
+            {linkNode}
+          </span>
         ) : (
-          <Fragment key={k}>{inner}</Fragment>
+          linkNode
         ),
       );
       return;
@@ -160,6 +177,16 @@ function renderInlineChildren(
       else if (m.type === 'italic') wrapped = <em key={k}>{wrapped}</em>;
       else if (m.type === 'code') wrapped = <code key={k}>{wrapped}</code>;
       else if (m.type === 'strike') wrapped = <s key={k}>{wrapped}</s>;
+      else if (m.type === 'pttStyle') {
+        const cls = pttStyleClassName(m.attrs);
+        if (cls) {
+          wrapped = (
+            <span key={k} className={cls} data-ptt-style={pttStyleDataToken(m.attrs)}>
+              {wrapped}
+            </span>
+          );
+        }
+      }
     }
     nodes.push(wrapped);
   });

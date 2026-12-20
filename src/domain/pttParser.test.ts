@@ -237,6 +237,11 @@ describe('pttParser', () => {
     ).toBe(false);
 
     expect(normalizePttImageUrl('https://meee.com.tw/AbCd1234')).toBe('https://i.meee.com.tw/AbCd1234.jpg');
+    expect(normalizePttImageUrl('http://i.imgur.com/Legacy12.jpg')).toBe('https://i.imgur.com/Legacy12.jpg');
+    expect(normalizePttImageUrl('http://legacy-host.example.com/pics/photo.JPG')).toBe(
+      'http://legacy-host.example.com/pics/photo.JPG',
+    );
+    expect(normalizePttImageUrl('http://127.0.0.1/secret.jpg')).toBeNull();
     expect(normalizePttImageUrl('https://imgur.com/a/album123')).toBeNull();
     expect(extractYouTubeId('https://youtu.be/dQw4w9WgXcQ?t=42')).toBe('dQw4w9WgXcQ');
     expect(extractYouTubeId('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');

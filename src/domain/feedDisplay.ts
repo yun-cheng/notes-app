@@ -2,7 +2,10 @@ import { splitLinks } from './content';
 import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
 import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl, type PttComment, type PttCommentTag } from './pttParser';
+import { pttDisplayWidth, reflowPttDoc } from './pttReflow';
 import type { CardFeedSource, JSONNode, NoteCard, TodoCard } from './types';
+
+export { pttDisplayWidth };
 
 /**
  * Unified, source-agnostic display formatting for Feed-Linked entries across the stream, Newsroom, and EntrySheet.
@@ -254,17 +257,17 @@ export function formatFeedHeader(
   };
 }
 
-const EXTRA_IMAGE_HOST_RE = /^https:\/\/(?:(?:megapx-assets|megapx|imgur|sticker-assets)\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
+const EXTRA_IMAGE_HOST_RE = /^https?:\/\/(?:(?:megapx-assets|megapx|imgur|sticker-assets)\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
 const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
 
-/** Resolves a raw link/URL into a safe HTTPS image URL if it points to a direct image, Imgur/meee page, or known feed image. */
+/** Resolves a raw link/URL into a safe public HTTP(S) image URL if it points to a direct image, Imgur/meee page, or known feed image. */
 export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   const trimmed = raw.trim().replace(/[.,;:!?)】」）。，、]+$/, '');
   if (!trimmed) return null;
   const pttImg = normalizePttImageUrl(trimmed);
   if (pttImg) return pttImg;
   const safe = safeHttpHref(trimmed);
-  if (!safe || !safe.startsWith('https://')) return null;
+  if (!safe) return null;
   if (feedImageSet?.has(safe) || EXTRA_IMAGE_HOST_RE.test(safe)) return safe;
   return null;
 }
@@ -317,11 +320,16 @@ export function feedPreviewExcerpt(
   content: JSONNode | undefined | null,
   feedImages?: readonly string[],
   maxChars = 360,
+  opts?: { platform?: string },
 ): string {
   if (!content) return '';
   const imgSet = feedImages?.length
     ? new Set(feedImages.map((u) => normalizePttImageUrl(u) ?? u).filter(Boolean))
     : undefined;
+  const effectiveContent =
+    opts?.platform === 'ptt'
+      ? reflowPttDoc(content, { isImageUrl: (raw) => !!resolveInlineImageUrl(raw, imgSet) })
+      : content;
   const parts: string[] = [];
   const walk = (node: JSONNode | undefined) => {
     if (!node) return;
@@ -366,7 +374,7 @@ export function feedPreviewExcerpt(
       parts.push('\n');
     }
   };
-  walk(content);
+  walk(effectiveContent);
 
   const cleaned = stripImageUrlsFromExcerpt(parts.join(''), feedImages);
   if (!cleaned || cleaned.length <= maxChars) return cleaned;
@@ -501,16 +509,6 @@ const NEWLINE_PREFIX_RE = /^(?:\d+[.、)]|[-•*#>@]|Re:)/i;
 const ASCII_WORD_END_RE = /[A-Za-z0-9,.;:]$/;
 const ASCII_WORD_START_RE = /^[A-Za-z0-9]/;
 
-/** Estimates BBS terminal column width (CJK / fullwidth = 2 cols, ASCII = 1 col). */
-export function pttDisplayWidth(text: string): number {
-  let width = 0;
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    width += code > 0x7f ? 2 : 1;
-  }
-  return width;
-}
-
 /** Determines the cleanest join separator (`\n`, ` `, or `''`) between two consecutive split PTT push lines. */
 function pttLineJoinSeparator(prevLine: string, nextLine: string, userId: string): '\n' | ' ' | '' {
   if (
@@ -619,17 +617,16 @@ export function mergePttComments(
   return out;
 }
 
-/** Normalizes any feed image or inline URL to its canonical safe HTTPS image URL (or null if unsafe/not an image). */
+/** Normalizes any feed image or inline URL to its canonical safe HTTP(S) image URL (or null if unsafe/not an image). */
 export function canonicalFeedImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   if (typeof raw !== 'string') return null;
   const resolved = resolveInlineImageUrl(raw, feedImageSet);
   if (resolved) return resolved;
-  const safe = safeHttpHref(raw);
-  return safe?.startsWith('https://') ? safe : null;
+  return safeHttpHref(raw);
 }
 
 /**
- * Collects every safe HTTPS photo URL belonging to a feed entry in document order:
+ * Collects every safe HTTP(S) photo URL belonging to a feed entry in document order:
  * inline image URLs inside `card.content` first, followed by any remaining `card.feed.images` enclosures (deduplicated),
  * excluding any URLs already archived to Google Drive (`card.feed.archivedImages`).
  */
@@ -649,7 +646,7 @@ export function collectFeedEntryPhotoUrls(card: Pick<NoteCard | TodoCard, 'conte
   const out: string[] = [];
   const seen = new Set<string>();
   const add = (url: string | null) => {
-    if (!url || !url.startsWith('https://') || seen.has(url) || archivedSet.has(url)) return;
+    if (!url || (!url.startsWith('https://') && !url.startsWith('http://')) || seen.has(url) || archivedSet.has(url)) return;
     seen.add(url);
     out.push(url);
   };

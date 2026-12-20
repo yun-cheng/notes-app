@@ -1968,14 +1968,14 @@ function normalizePushedItem(
     for (const img of o.images) {
       if (typeof img !== 'string') continue;
       const trimmed = img.trim();
-      if (!trimmed.startsWith('https://') || !isPublicWebUrl(trimmed)) continue;
+      if ((!trimmed.startsWith('https://') && !trimmed.startsWith('http://')) || !isPublicWebUrl(trimmed)) continue;
       let normalizedImg = '';
       try {
         normalizedImg = new URL(trimmed).href;
       } catch {
         continue;
       }
-      if (normalizedImg.startsWith('https://') && !seen.has(normalizedImg)) {
+      if ((normalizedImg.startsWith('https://') || normalizedImg.startsWith('http://')) && !seen.has(normalizedImg)) {
         seen.add(normalizedImg);
         images.push(normalizedImg);
         if (images.length >= 6) break;

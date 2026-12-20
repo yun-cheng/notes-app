@@ -3,13 +3,18 @@ package dev.notesapp.app
 import android.app.Application
 import android.content.Context
 import android.view.View
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -64,12 +69,14 @@ class AndroidHardeningRegressionTest {
 
     @Before
     fun setUp() {
+        KeptPlaces.clearForTest()
         context = ApplicationProvider.getApplicationContext()
         server = FakeNotesHttpServer()
     }
 
     @After
     fun tearDown() {
+        KeptPlaces.clearForTest()
         if (::model.isInitialized) NotesUiTestEnv.tearDown(model, server)
         else server.close()
     }
@@ -564,5 +571,82 @@ class AndroidHardeningRegressionTest {
         NotesUiTestEnv.awaitMainIdle { model.decodePhotoPlacesAsync() }
         assertNull(model.photoPlaces["p-kyoto"])
         assertNull(model.placePatches["p-kyoto"])
+    }
+
+    @Test
+    fun journalRemountWithActiveLastSavedSerializesInitialScrollsWithoutCrashing() {
+        val vaultId = server.vaults.first().id
+        val totalEntries = 30
+        server.seq = totalEntries.toLong()
+        for (idx in 1..totalEntries) {
+            val id = "c-remount-%02d".format(idx)
+            val label = "Scroll target %02d".format(idx)
+            val ts = 1_700_000_000_000L + idx * 60_000L
+            server.records[id] = CardRecord(
+                id = id,
+                vault_id = vaultId,
+                updated_at = ts,
+                deleted = false,
+                seq = idx.toLong(),
+                payload = """{"type":"note","title":"$label","tags":[],"createdAt":$ts,"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Body line for $label"}]}]}}""",
+            )
+        }
+        model = NotesUiTestEnv.createModel(context, server)
+        NotesUiTestEnv.awaitMainIdle { model.sync?.sync() }
+        NotesUiTestEnv.waitUntil { model.card("c-remount-30") != null }
+        model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+
+        var remountEpoch by mutableStateOf(0)
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(260.dp),
+                    ) {
+                        androidx.compose.runtime.key(remountEpoch) {
+                            JournalView(StreamFilter(vaultId = vaultId), openDrawer = null)
+                        }
+                    }
+                }
+            }
+        }
+        // 1. Default chat mount with no explicit target lands at the newest entry; oldest entry is off-screen.
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Scroll target 30").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Scroll target 30").assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll target 01").assertDoesNotExist()
+
+        // 2. Remount with explicit lastSaved targeting the oldest entry (e.g., "Show in journal" or rotation):
+        // must not crash in AwaitFirstLayoutModifier AND must not be overwritten back to the foot by scrollToFoot.
+        composeRule.runOnUiThread {
+            model.lastSaved = "c-remount-01"
+            remountEpoch += 1
+        }
+        NotesUiTestEnv.waitUntilUi(composeRule) {
+            composeRule.onAllNodesWithText("Scroll target 01").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Scroll target 01").assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll target 30").assertDoesNotExist()
+
+        // 3. Repeated remount cycles with concurrent lastSaved + jumpToEntry + KeptPlaces complete cleanly without
+        // AwaitFirstLayoutModifier IndexOutOfBoundsException and honor the explicit jump target.
+        repeat(3) { cycle ->
+            val targetId = if (cycle % 2 == 0) "c-remount-30" else "c-remount-01"
+            val targetLabel = if (cycle % 2 == 0) "Scroll target 30" else "Scroll target 01"
+            val otherLabel = if (cycle % 2 == 0) "Scroll target 01" else "Scroll target 30"
+            composeRule.runOnUiThread {
+                model.lastSaved = targetId
+                model.jumpToEntry = targetId to (cycle + 1)
+                remountEpoch += 1
+            }
+            NotesUiTestEnv.waitUntilUi(composeRule) {
+                composeRule.onAllNodesWithText(targetLabel).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(targetLabel).assertIsDisplayed()
+            composeRule.onNodeWithText(otherLabel).assertDoesNotExist()
+        }
     }
 }

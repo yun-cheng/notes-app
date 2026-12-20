@@ -354,10 +354,16 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                 MapGrip(stop, tall, onSlide = { sliding = it }, onStop = { sliding = null; stop = it })
                 val scroll = rememberScrollState()
                 val list = rememberLazyListState()
+                val listScrollGate = rememberLazyListScrollGate(list)
+                val listVisible = points.isNotEmpty() && count > 0 && photos == null
                 // Moved, the map lists what's there now from its newest; come back to, it's where it was left.
                 var listed by remember { mutableStateOf<MapBounds?>(null) }
                 LaunchedEffect(view) {
-                    if (listed != null && view != listed) { scroll.scrollTo(0); list.scrollToItem(0) }
+                    if (listed != null && view != listed) {
+                        scroll.scrollTo(0)
+                        if (listVisible) listScrollGate.withLock { list.scrollToItem(0) }
+                        else list.requestScrollToItem(0)
+                    }
                     listed = view
                 }
                 when {
@@ -397,7 +403,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                             for ((_, cards) in days) { i++; for (c in cards) m[c.id] = i++ }
                             m
                         }
-                        KeepPlace("${model.accountId} map ${filter.vaultId}", list) { rowOf[it as? String] }
+                        KeepPlace("${model.accountId} map ${filter.vaultId}", list, scrollGate = listScrollGate) { rowOf[it as? String] }
                         // At the top it stays there as newer ones come in above, rather than with the entry that was first.
                         remember(entries) { if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0) }
                         LazyColumn(
@@ -420,7 +426,7 @@ fun MapPage(openDrawer: (() -> Unit)?, initialFilter: StreamFilter = StreamFilte
                         }
                         val railDays = remember(entries) { entries.map { it.first } }
                         val railIds = remember(entries) { entries.map { it.second.id } }
-                        LazyRail(list, railDays, railIds, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
+                        LazyRail(list, railDays, railIds, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd), scrollGate = listScrollGate)
                     }
                 }
             }

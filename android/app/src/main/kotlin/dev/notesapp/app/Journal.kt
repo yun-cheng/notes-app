@@ -650,14 +650,16 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             else -> {
                 val list = rememberLazyListState()
                 val listScope = rememberCoroutineScope()
+                val scrollGate = rememberLazyListScrollGate(list)
                 val groups = remember(visible) { dayGroups(visible) }
                 val dayUnits = remember(groups) { groups.map { (day, items) -> day to MediaEntry.groupBatches(items) } }
                 val scheduledOnTop = scheduleView && visibleScheduled.isNotEmpty() && filter.sort == StreamFilter.Sort.Newest
                 val scheduledRowCount = if (scheduleView && visibleScheduled.isNotEmpty()) 1 + visibleScheduled.size else 0
+                val hasMoreHeader = chat && all.size > visible.size
                 // Rows in the list, in order, for scrolling to an entry: a header and its units (mapping every batched card ID too).
-                val rowOf = remember(dayUnits, scheduledOnTop, scheduledRowCount) {
+                val rowOf = remember(dayUnits, hasMoreHeader, scheduledOnTop, scheduledRowCount) {
                     val m = mutableMapOf<String, Int>()
-                    var i = (if (chat && all.size > visible.size) 1 else 0) + (if (scheduledOnTop) scheduledRowCount else 0)
+                    var i = (if (hasMoreHeader) 1 else 0) + (if (scheduledOnTop) scheduledRowCount else 0)
                     for (g in dayUnits) {
                         i++
                         for (u in g.second) {
@@ -672,12 +674,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     m
                 }
-                val rows = (if (chat && all.size > visible.size) 1 else 0) + scheduledRowCount + dayUnits.sumOf { 1 + it.second.size }
+                val rows = (if (hasMoreHeader) 1 else 0) + scheduledRowCount + dayUnits.sumOf { 1 + it.second.size }
+                val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
+                val latestRows by androidx.compose.runtime.rememberUpdatedState(rows)
                 // Opening the keyboard to write keeps the newest entries in view, as a chat does.
                 val typing = androidx.compose.foundation.layout.WindowInsets.isImeVisible
-                LaunchedEffect(typing) { if (typing && chat) list.scrollToFoot(rows) }
-                LaunchedEffect(model.lastSaved) { model.lastSaved?.let { id -> rowOf[id]?.let { list.animateScrollToItem(it) } } }
-                val latestRowOf by androidx.compose.runtime.rememberUpdatedState(rowOf)
+                LaunchedEffect(typing) {
+                    if (typing && chat) scrollGate.withLock { list.scrollToFoot(latestRows) }
+                }
+                LaunchedEffect(model.lastSaved) {
+                    val id = model.lastSaved ?: return@LaunchedEffect
+                    if (latestRowOf[id] == null) return@LaunchedEffect
+                    // Wait for first layout through the single serialized gate, then animate outside the lock so
+                    // user drags/jumps can preempt multi-frame animations cleanly via LazyListState's MutatorMutex.
+                    scrollGate.awaitFirstLayout()
+                    latestRowOf[id]?.let { list.animateScrollToItem(it) }
+                }
                 LaunchedEffect(model.jumpToEntry) {
                     val targetId = model.jumpToEntry?.first ?: return@LaunchedEffect
                     val at = all.indexOfFirst { it.card.id == targetId }
@@ -688,7 +700,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                             snapshotFlow { latestRowOf[targetId] }.first { it != null }
                         }
                         if (row != null) {
-                            list.scrollToItem(row)
+                            scrollGate.withLock { latestRowOf[targetId]?.let { list.scrollToItem(it) } }
                             highlightedEntry = targetId
                             kotlinx.coroutines.delay(2000)
                             if (highlightedEntry == targetId) highlightedEntry = null
@@ -703,26 +715,31 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 val placeKey = "${model.accountId} journal $filter"
                 LaunchedEffect(filter, rows > 0) {
                     if (rows == 0) return@LaunchedEffect
-                    val unreadTarget = activeUnreadDivider?.beforeId
-                    val unreadAt = unreadTarget?.let { id -> all.indexOfFirst { it.card.id == id } } ?: -1
-                    if (unreadTarget != null && unreadAt >= 0) {
-                        val need = if (chat) all.size - unreadAt else unreadAt + 1
-                        if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
-                        val row = withTimeoutOrNull(2_000) {
-                            snapshotFlow { latestRowOf[unreadTarget] }.first { it != null }
-                        }
-                        if (row != null) list.scrollToItem(row)
-                    } else {
-                        val kept = KeptPlaces.place(placeKey)
-                        val at = kept?.let { k -> all.indexOfFirst { it.card.id == k.key } } ?: -1
-                        if (kept != null && at >= 0) {
-                            val need = if (chat) all.size - at else at + 1
+                    val hasExplicitTarget =
+                        (model.lastSaved != null && latestRowOf[model.lastSaved] != null) ||
+                            (model.jumpToEntry?.first?.let { id -> all.any { it.card.id == id } } == true)
+                    if (!hasExplicitTarget) {
+                        val unreadTarget = activeUnreadDivider?.beforeId
+                        val unreadAt = unreadTarget?.let { id -> all.indexOfFirst { it.card.id == id } } ?: -1
+                        if (unreadTarget != null && unreadAt >= 0) {
+                            val need = if (chat) all.size - unreadAt else unreadAt + 1
                             if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
                             val row = withTimeoutOrNull(2_000) {
-                                snapshotFlow { latestRowOf[kept.key] }.first { it != null }
+                                snapshotFlow { latestRowOf[unreadTarget] }.first { it != null }
                             }
-                            if (row != null) KeptPlaces.goTo(list, row, kept)
-                        } else if (chat) list.scrollToFoot(rows)
+                            if (row != null) scrollGate.withLock { latestRowOf[unreadTarget]?.let { list.scrollToItem(it) } }
+                        } else {
+                            val kept = KeptPlaces.place(placeKey)
+                            val at = kept?.let { k -> all.indexOfFirst { it.card.id == k.key } } ?: -1
+                            if (kept != null && at >= 0) {
+                                val need = if (chat) all.size - at else at + 1
+                                if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
+                                val row = withTimeoutOrNull(2_000) {
+                                    snapshotFlow { latestRowOf[kept.key] }.first { it != null }
+                                }
+                                if (row != null) scrollGate.withLock { latestRowOf[kept.key]?.let { KeptPlaces.goTo(list, it, kept) } }
+                            } else if (chat) scrollGate.withLock { list.scrollToFoot(latestRows) }
+                        }
                     }
                     KeptPlaces.follow(placeKey, list, chat) { it is String && latestRowOf.containsKey(it) }
                 }
@@ -747,7 +764,14 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                 withTimeoutOrNull(2_000) {
                                     snapshotFlow { list.layoutInfo.totalItemsCount }.first { it != before }
                                 }
-                                latestRowOf[keep.key as String]?.let { row -> list.scrollToItem(row); list.scrollBy(-keep.offset.toFloat()) }
+                                latestRowOf[keep.key as String]?.let {
+                                    scrollGate.withLock {
+                                        latestRowOf[keep.key as String]?.let { row ->
+                                            list.scrollToItem(row)
+                                            list.scrollBy(-keep.offset.toFloat())
+                                        }
+                                    }
+                                }
                             }
                         } finally {
                             loadingMore = false
@@ -780,13 +804,21 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                 LaunchedEffect(rows, dayUnits) {
                     if (!chat || !settled || loadingMore || rows <= 0) return@LaunchedEffect
                     if (anchorAtFoot) {
-                        list.scrollToFoot(rows)
+                        scrollGate.withLock {
+                            if (!settled || loadingMore || !anchorAtFoot) return@withLock
+                            list.scrollToFoot(latestRows)
+                        }
                     } else {
                         val k = anchorKey ?: return@LaunchedEffect
-                        val newRow = latestRowOf[k] ?: return@LaunchedEffect
-                        val current = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k }
-                        if (current == null || abs(current.offset - anchorOffset) > 2) {
-                            list.scrollToItem(newRow, -anchorOffset)
+                        val savedOffset = anchorOffset
+                        if (latestRowOf[k] == null) return@LaunchedEffect
+                        scrollGate.withLock {
+                            if (!settled || loadingMore || anchorAtFoot || anchorKey != k) return@withLock
+                            val refreshedRow = latestRowOf[k] ?: return@withLock
+                            val current = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == k }
+                            if (current == null || abs(current.offset - savedOffset) > 2) {
+                                list.scrollToItem(refreshedRow, -savedOffset)
+                            }
                         }
                     }
                 }
@@ -998,7 +1030,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     val railDays = remember(all) { all.map { it.day } }
                     val railIds = remember(all) { all.map { it.card.id } }
-                    if (!partial) LazyRail(list, railDays, railIds, { dayLabel(it, filter.sort, model) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd)) { index ->
+                    if (!partial) LazyRail(list, railDays, railIds, { dayLabel(it, filter.sort, model) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd), scrollGate = scrollGate) { index ->
                         // Past those drawn: draw on to it, as the web's.
                         val need = if (chat) all.size - index else index + 1
                         if (need > shown) shown = minOf(all.size, need + PAGE_SIZE / 2)
@@ -1021,7 +1053,11 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                     // end = 48.dp clears the LazyRail drawn along the end edge.
                     if (away) ScrollJump(chat, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 10.dp).zIndex(11f)) {
-                        listScope.launch { if (chat) list.scrollToFoot(rows) else list.scrollToItem(0) }
+                        listScope.launch {
+                            scrollGate.withLock {
+                                if (chat) list.scrollToFoot(latestRows) else list.scrollToItem(0)
+                            }
+                        }
                     }
                 }
                 val typingText = remember(spacePresence, tgPresence) {

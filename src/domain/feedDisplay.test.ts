@@ -11,6 +11,8 @@ import {
   formatPttCommentTime,
   formatRelativeFeedTime,
   isFeedSourceRedundant,
+  joinSplitPttCommentLines,
+  mergePttComments,
   parseFeedTitle,
   stripImageUrlsFromExcerpt,
 } from './feedDisplay';
@@ -302,5 +304,113 @@ describe('feedDisplay', () => {
     });
     expect(formatRelativeFeedTime(now - 30_000, now).label).toBe('now');
     expect(formatRelativeFeedTime(now - 45 * 60_000, now).label).toBe('45m');
+  });
+
+  it('merges consecutive split same-author PTT comments while preserving floor ranges and smart line breaks', () => {
+    const postAt = Date.UTC(2026, 11, 20, 4, 0, 0);
+    const merged = mergePttComments(
+      [
+        // 1-2: Mid-sentence CJK BBS column wrap (~46+ display cols) within same minute -> joins seamlessly without \n
+        { tag: '推', userId: 'alice', content: '這篇整理真的非常詳細，尤其系統設計那一段完全講到重', time: '114.32.12.5 12/20 14:25' },
+        { tag: '→', userId: 'alice', content: '點，感謝原PO無私分享！', time: '114.32.12.5 12/20 14:25' },
+        // 3-4: Short manual two-line push across minute rollover (14:25 -> 14:26, <= 60s) -> merges with \n
+        { tag: '推', userId: 'bob', content: '推分享！', time: '12/20 14:25' },
+        { tag: '→', userId: 'bob', content: '請問底薪有保14嗎？', time: '12/20 14:26' },
+        // 5: Same author bob, but 5 minutes later -> does NOT merge
+        { tag: '→', userId: 'bob', content: '剛剛忘記問遠端政策', time: '12/20 14:31' },
+        // 6-7: Opposite polarity (推 then 噓) -> never merges even in same minute
+        { tag: '推', userId: 'carol', content: '前半段不錯', time: '12/20 14:32' },
+        { tag: '噓', userId: 'carol', content: '後半段太水', time: '12/20 14:32' },
+        // 8-9: Continuation followed by a fresh 推 -> does NOT merge
+        { tag: '→', userId: 'dave', content: '先卡位', time: '12/20 14:33' },
+        { tag: '推', userId: 'dave', content: '看完補推', time: '12/20 14:33' },
+        // 10-11: Text followed by an image URL on the next → line -> merges with \n so inline thumbnail renders
+        { tag: '→', userId: 'eve', content: '補充一張參考圖給大家看一下', time: '12/20 14:34' },
+        { tag: '→', userId: 'eve', content: 'https://i.imgur.com/Ref123.jpg', time: '12/20 14:34' },
+      ],
+      { postCreatedAt: postAt },
+    );
+
+    expect(merged).toHaveLength(8);
+    expect(merged[0]).toMatchObject({
+      tag: '推',
+      userId: 'alice',
+      floor: 1,
+      endFloor: 2,
+      lineCount: 2,
+      content: '這篇整理真的非常詳細，尤其系統設計那一段完全講到重點，感謝原PO無私分享！',
+    });
+    expect(merged[1]).toMatchObject({
+      tag: '推',
+      userId: 'bob',
+      floor: 3,
+      endFloor: 4,
+      lineCount: 2,
+      content: '推分享！\n請問底薪有保14嗎？',
+    });
+    expect(merged[2]).toMatchObject({
+      tag: '→',
+      userId: 'bob',
+      floor: 5,
+      endFloor: 5,
+      lineCount: 1,
+      content: '剛剛忘記問遠端政策',
+    });
+    expect(merged[3]).toMatchObject({ tag: '推', userId: 'carol', floor: 6, endFloor: 6 });
+    expect(merged[4]).toMatchObject({ tag: '噓', userId: 'carol', floor: 7, endFloor: 7 });
+    expect(merged[5]).toMatchObject({ tag: '→', userId: 'dave', floor: 8, endFloor: 8 });
+    expect(merged[6]).toMatchObject({ tag: '推', userId: 'dave', floor: 9, endFloor: 9 });
+    expect(merged[7]).toMatchObject({
+      tag: '→',
+      userId: 'eve',
+      floor: 10,
+      endFloor: 11,
+      lineCount: 2,
+      content: '補充一張參考圖給大家看一下\nhttps://i.imgur.com/Ref123.jpg',
+    });
+  });
+
+  it('caps merged PTT continuation groups at 12 lines and joins ASCII mid-word-boundary wraps with a space', () => {
+    const joined = joinSplitPttCommentLines(
+      'This is a pretty long English push comment that reaches',
+      'the PTT terminal width cleanly',
+      'enguser',
+    );
+    expect(joined).toBe('This is a pretty long English push comment that reaches the PTT terminal width cleanly');
+
+    const lines = Array.from({ length: 14 }, (_, i) => ({
+      tag: i === 0 ? ('推' as const) : ('→' as const),
+      userId: 'longwriter',
+      content: `第${i + 1}段補充說明內容`,
+      time: '12/20 15:00',
+    }));
+    const merged = mergePttComments(lines, { postCreatedAt: Date.UTC(2026, 11, 20, 4, 0, 0) });
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({ floor: 1, endFloor: 12, lineCount: 12 });
+    expect(merged[1]).toMatchObject({ floor: 13, endFloor: 14, lineCount: 2 });
+  });
+
+  it('preserves line breaks across empty continuation lines and keeps distinct 推/噓 votes separate', () => {
+    const postAt = Date.UTC(2026, 11, 20, 4, 0, 0);
+    const merged = mergePttComments(
+      [
+        { tag: '推', userId: 'alice', content: '第一段寫滿整行快要超過五十個字元的時候如果中間插了一行空', time: '12/20 14:25' },
+        { tag: '→', userId: 'alice', content: '   ', time: '12/20 14:25' },
+        { tag: '→', userId: 'alice', content: '第二段應該換行而不是黏在一起', time: '12/20 14:25' },
+        // Same-minute 推+推 are separate votes and must stay 1:1 with pushCount.
+        { tag: '推', userId: 'bob', content: '一推', time: '12/20 14:26' },
+        { tag: '推', userId: 'bob', content: '二推', time: '12/20 14:26' },
+      ],
+      { postCreatedAt: postAt },
+    );
+    expect(merged).toHaveLength(3);
+    expect(merged[0]).toMatchObject({
+      floor: 1,
+      endFloor: 3,
+      lineCount: 3,
+      content: '第一段寫滿整行快要超過五十個字元的時候如果中間插了一行空\n第二段應該換行而不是黏在一起',
+    });
+    expect(merged[1]).toMatchObject({ floor: 4, endFloor: 4, content: '一推' });
+    expect(merged[2]).toMatchObject({ floor: 5, endFloor: 5, content: '二推' });
   });
 });

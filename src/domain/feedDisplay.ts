@@ -1,7 +1,7 @@
 import { splitLinks } from './content';
 import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
-import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl } from './pttParser';
+import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl, type PttComment, type PttCommentTag } from './pttParser';
 import type { CardFeedSource, JSONNode, NoteCard, TodoCard } from './types';
 
 /**
@@ -473,6 +473,150 @@ export function formatPttCommentTime(
   const epoch = parsePttCommentEpoch(cleaned, opts);
   if (epoch === null) return { label: cleaned, full: cleaned };
   return formatRelativeFeedTime(epoch, opts.now ?? Date.now(), cleaned);
+}
+
+/** A PTT comment after combining consecutive split lines from the same author within PTT's wrap window. */
+export interface MergedPttComment {
+  tag: PttCommentTag;
+  userId: string;
+  content: string;
+  time: string;
+  /** First 1-based raw PTT floor included in this comment. */
+  floor: number;
+  /** Last 1-based raw PTT floor included in this comment (`endFloor === floor` when unmerged). */
+  endFloor: number;
+  /** Number of raw PTT push rows combined into this comment. */
+  lineCount: number;
+  /** Stable React key. */
+  key: string;
+}
+
+const PTT_MERGE_STEP_MS = 60_000;
+const PTT_MERGE_SPAN_MS = 120_000;
+const PTT_MERGE_MAX_LINES = 12;
+const ENDS_WITH_URL_RE = /https?:\/\/\S+$/i;
+const STARTS_WITH_URL_RE = /^https?:\/\//i;
+const SENTENCE_END_RE = /[。！？!?…」】》)~～]$/;
+const NEWLINE_PREFIX_RE = /^(?:\d+[.、)]|[-•*#>@]|Re:)/i;
+const ASCII_WORD_END_RE = /[A-Za-z0-9,.;:]$/;
+const ASCII_WORD_START_RE = /^[A-Za-z0-9]/;
+
+/** Estimates BBS terminal column width (CJK / fullwidth = 2 cols, ASCII = 1 col). */
+export function pttDisplayWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    width += code > 0x7f ? 2 : 1;
+  }
+  return width;
+}
+
+/** Determines the cleanest join separator (`\n`, ` `, or `''`) between two consecutive split PTT push lines. */
+function pttLineJoinSeparator(prevLine: string, nextLine: string, userId: string): '\n' | ' ' | '' {
+  if (
+    ENDS_WITH_URL_RE.test(prevLine) ||
+    STARTS_WITH_URL_RE.test(nextLine) ||
+    SENTENCE_END_RE.test(prevLine) ||
+    NEWLINE_PREFIX_RE.test(nextLine)
+  ) {
+    return '\n';
+  }
+  const prevCols = pttDisplayWidth(prevLine);
+  const totalCols = pttDisplayWidth(userId) + prevCols;
+  // PTT push lines allow ~48-56 cols across `userId + content`; lines well under that were manually broken by Enter.
+  if (prevCols < 34 && totalCols < 46) {
+    return '\n';
+  }
+  return ASCII_WORD_END_RE.test(prevLine) && ASCII_WORD_START_RE.test(nextLine) ? ' ' : '';
+}
+
+/**
+ * Joins two consecutive split PTT push lines from the same author:
+ * - Joins seamlessly without a newline when `prevLine` hit PTT's ~46-54 column BBS wrap limit mid-sentence
+ *   (inserting a space on ASCII word boundaries).
+ * - Preserves a newline (`\n`) when `prevLine` was short, ended a sentence, or either side is a URL / list item.
+ */
+export function joinSplitPttCommentLines(prevLine: string, nextLine: string, userId: string): string {
+  const prev = prevLine.trimEnd();
+  const next = nextLine.trimStart();
+  if (!prev) return next;
+  if (!next) return prev;
+  return `${prev}${pttLineJoinSeparator(prev, next, userId)}${next}`;
+}
+
+/**
+ * Combines consecutive PTT push comments by the same author that were split across multiple BBS lines
+ * (typically `推`/`噓`/`→` followed by `→` lines within the same minute or ≤60s).
+ * Never merges opposite votes (`推` + `噓`) or distinct replies minutes apart, and preserves exact floor ranges.
+ */
+export function mergePttComments(
+  comments: readonly PttComment[],
+  opts: { postCreatedAt?: number; now?: number } = {},
+): MergedPttComment[] {
+  if (!comments.length) return [];
+  const out: MergedPttComment[] = [];
+  let prevUserLow = '';
+  let prevFirstEpoch: number | null = null;
+  let prevLastEpoch: number | null = null;
+  let prevLastCleanedTime = '';
+  let prevLastRawLine = '';
+
+  for (let i = 0; i < comments.length; i++) {
+    const c = comments[i];
+    const floor = i + 1;
+    const userLow = c.userId.trim().toLowerCase();
+    const cleanedTime = cleanPttCommentTime(c.time);
+    const epoch = cleanedTime ? parsePttCommentEpoch(cleanedTime, opts) : null;
+
+    const prev = out[out.length - 1];
+    let canMerge = false;
+    if (prev && userLow && userLow === prevUserLow && prev.lineCount < PTT_MERGE_MAX_LINES) {
+      // On PTT, BBS auto-wrapping always uses `→` for continuation lines; separate `推`/`噓` votes stay 1:1 with vote counts.
+      if (c.tag === '→') {
+        if (epoch !== null && prevLastEpoch !== null) {
+          const stepMs = epoch - prevLastEpoch;
+          const spanMs = prevFirstEpoch !== null ? epoch - prevFirstEpoch : stepMs;
+          canMerge = stepMs >= 0 && stepMs <= PTT_MERGE_STEP_MS && spanMs >= 0 && spanMs <= PTT_MERGE_SPAN_MS;
+        } else if (cleanedTime && cleanedTime === prevLastCleanedTime) {
+          canMerge = true;
+        }
+      }
+    }
+
+    if (canMerge && prev) {
+      const nextClean = c.content.trimStart();
+      if (nextClean) {
+        const prevClean = prevLastRawLine.trimEnd();
+        const sep = prevClean ? pttLineJoinSeparator(prevClean, nextClean, c.userId) : '\n';
+        prev.content = prev.content.trimEnd() ? `${prev.content.trimEnd()}${sep}${nextClean}` : nextClean;
+        prevLastRawLine = nextClean;
+      } else {
+        // Preserve a line break across an empty continuation line rather than fusing paragraphs mid-sentence.
+        prevLastRawLine = '';
+      }
+      prev.endFloor = floor;
+      prev.lineCount += 1;
+      prevLastEpoch = epoch ?? prevLastEpoch;
+      prevLastCleanedTime = cleanedTime || prevLastCleanedTime;
+    } else {
+      out.push({
+        tag: c.tag,
+        userId: c.userId,
+        content: c.content,
+        time: c.time,
+        floor,
+        endFloor: floor,
+        lineCount: 1,
+        key: `${floor}-${c.userId}-${c.time}`,
+      });
+      prevUserLow = userLow;
+      prevFirstEpoch = epoch;
+      prevLastEpoch = epoch;
+      prevLastCleanedTime = cleanedTime;
+      prevLastRawLine = c.content;
+    }
+  }
+  return out;
 }
 
 /** Normalizes any feed image or inline URL to its canonical safe HTTPS image URL (or null if unsafe/not an image). */

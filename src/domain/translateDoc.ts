@@ -8,7 +8,7 @@ import type { JSONNode } from './types';
 
 const isSkippedText = (node: JSONNode): boolean => {
   if (!node.text || !node.text.trim()) return true;
-  if (node.marks?.some((m) => m.type === 'code' || m.type === 'link')) return true;
+  if (node.marks?.some((m) => m.type === 'code' || m.type === 'link' || m.type === 'hidden')) return true;
   return false;
 };
 

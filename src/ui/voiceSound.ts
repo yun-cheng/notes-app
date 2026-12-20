@@ -47,7 +47,10 @@ export function useVoiceVolume(): Volume {
 }
 
 /** Sets the volume, unmuting them. */
-export const setVoiceVolume = (volume: number) => publish({ volume: Math.max(0, Math.min(1, volume)), muted: false });
+export const setVoiceVolume = (volume: number) => {
+  if (!Number.isFinite(volume)) return;
+  publish({ volume: Math.max(0, Math.min(1, volume)), muted: false });
+};
 
 /** Mutes them, or brings them back: at half volume, from none. */
 export const toggleVoiceMute = () => publish(current.muted || current.volume === 0 ? { volume: current.volume || 0.5, muted: false } : { ...current, muted: true });
@@ -140,6 +143,7 @@ export function readySound(el: HTMLMediaElement): void {
     playing = Math.max(0, playing - 1);
     if (!playing) session('auto');
   };
+  const stopEvents = ['pause', 'ended', 'error', 'emptied'] as const;
   let plugged = false;
   const wiring: Wiring = {
     connect() {
@@ -147,14 +151,14 @@ export function readySound(el: HTMLMediaElement): void {
       plugged = true;
       leveler.connect(out);
       el.addEventListener('play', onPlay);
-      el.addEventListener('pause', onStop);
+      for (const ev of stopEvents) el.addEventListener(ev, onStop);
     },
     disconnect() {
       if (!plugged) return;
       plugged = false;
       onStop();
       el.removeEventListener('play', onPlay);
-      el.removeEventListener('pause', onStop);
+      for (const ev of stopEvents) el.removeEventListener(ev, onStop);
       leveler.disconnect();
     },
   };

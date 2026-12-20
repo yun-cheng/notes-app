@@ -401,4 +401,118 @@ describe('translating', () => {
     expect(translationOf('eng-batch-dev')).toMatchObject({ via: 'server', pieces: ['Good night (Gemma 4)'], saved: true });
     expect(saved.get('eng-batch-dev')?.via).toBe('server');
   });
+
+  it('wipes sameLanguageCache from IndexedDB, synthetic quote/reply IDs, and in-flight batches on forgetTranslations', async () => {
+    const saved = new Map<string, SavedTranslation>();
+    const deletedIds: string[] = [];
+    const fakeStore: TranslationStore = {
+      listTranslations: async () => [...saved.values()],
+      putTranslation: async (t) => void saved.set(t.cardId, t),
+      deleteTranslations: async (ids) => {
+        for (const id of ids) {
+          deletedIds.push(id);
+          saved.delete(id);
+        }
+      },
+    };
+    await keepTranslationsIn(fakeStore);
+
+    // Seed a saved same-language entry and a synthetic `:quote` translation for card `c-secret`.
+    hydrateSyncedTranslations([
+      { cardId: 'c-same', source: 'Secret English plaintext', from: 'en', to: 'en', pieces: [], updatedAt: 1 },
+      { cardId: 'c-secret:quote', source: '秘密', from: 'ja', to: 'en', pieces: ['Secret'], updatedAt: 2 },
+    ]);
+    expect(saved.has('c-same')).toBe(true);
+    expect(saved.has('c-secret:quote')).toBe(true);
+
+    // Forgetting base IDs wipes BOTH the same-language IndexedDB row and synthetic `:quote` translation!
+    forgetTranslations((id) => id === 'c-same' || id === 'c-secret', false);
+    await Promise.resolve();
+    expect(isKnownSameLanguage('c-same', 'Secret English plaintext', 'en')).toBe(false);
+    expect(translationOf('c-secret:quote')).toBeUndefined();
+    expect(saved.has('c-same')).toBe(false);
+    expect(saved.has('c-secret:quote')).toBe(false);
+    expect(deletedIds).toContain('c-same');
+    expect(deletedIds).toContain('c-secret:quote');
+
+    // In-flight batch aborted even when `includeMemory = false` (e.g. toggling cloud_translate off).
+    let release!: () => void;
+    vi.stubGlobal('fetch', async () => {
+      await new Promise<void>((r) => (release = r));
+      return Response.json({ results: [{ cardId: 'c-flight', kind: 'done', from: 'ja', to: 'en', pieces: ['Leaked'] }] });
+    });
+    const inflight = translateEntriesBatch([{ cardId: 'c-flight', pieces: ['秘密'] }], { to: 'en', server: true, keep: true });
+    forgetTranslations((id) => id === 'c-flight', false);
+    release();
+    await inflight;
+    expect(translationOf('c-flight')).toBeUndefined();
+    expect(saved.has('c-flight')).toBe(false);
+    await keepTranslationsIn(null);
+  });
+
+  it('prevents cross-account abortBatch leaks, preserves local language on global sync, destroys on-device handles, and releases working markers on signal abort', async () => {
+    const makeDb = (): TranslationStore => ({
+      listTranslations: async () => [],
+      putTranslation: async () => undefined,
+      deleteTranslations: async () => undefined,
+    });
+    const dbA = makeDb();
+    const dbB = makeDb();
+
+    // 1. Account A's in-flight batch must NEVER clobber Account B's active translation for the same cardId.
+    await keepTranslationsIn(dbA);
+    hydrateSyncedTranslations([{ cardId: 'shared-card', source: 'こんにちは', from: 'ja', to: 'en', pieces: ['Account A old'], updatedAt: 1 }]);
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    let callNum = 0;
+    vi.stubGlobal('fetch', async () => {
+      const n = ++callNum;
+      await new Promise<void>((r) => (n === 1 ? (releaseA = r) : (releaseB = r)));
+      return Response.json({ results: [{ cardId: 'shared-card', kind: 'done', from: 'ja', to: 'fr', pieces: [n === 1 ? 'From A' : 'From B'] }] });
+    });
+    const batchA = translateEntriesBatch([{ cardId: 'shared-card', pieces: ['こんにちは'] }], { to: 'fr', server: true });
+    await keepTranslationsIn(dbB);
+    const batchB = translateEntriesBatch([{ cardId: 'shared-card', pieces: ['こんにちは'] }], { to: 'fr', server: true });
+    releaseA();
+    await batchA;
+    // Account B's entry must still be 'working' (NOT overwritten with Account A's previous 'Account A old'!).
+    expect(translationOf('shared-card')).toBe('working');
+    releaseB();
+    await batchB;
+    expect(translationOf('shared-card')).toMatchObject({ pieces: ['From B'] });
+
+    // 2. Global sync (`preserveOtherLang: true`) does not clobber local target language with another member's language.
+    hydrateSyncedTranslations([{ cardId: 'shared-card', source: 'こんにちは', from: 'ja', to: 'de', pieces: ['German'], updatedAt: 2 }], { preserveOtherLang: true });
+    expect(translationOf('shared-card')).toMatchObject({ to: 'fr', pieces: ['From B'] });
+
+    // 3. Aborting a batch via AbortSignal immediately frees 'working' so a new target language runs without stranding cards.
+    const ctrl = new AbortController();
+    let releaseEn!: () => void;
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string) as { to: string };
+      if (body.to === 'en') await new Promise<void>((r) => (releaseEn = r));
+      return Response.json({ results: [{ cardId: 'switch-1', kind: 'done', from: 'ja', to: body.to, pieces: [`${body.to}: ok`] }] });
+    });
+    const enBatch = translateEntriesBatch([{ cardId: 'switch-1', pieces: ['こんにちは'] }], { to: 'en', server: true, signal: ctrl.signal });
+    expect(translationOf('switch-1')).toBe('working');
+    ctrl.abort();
+    expect(translationOf('switch-1')).toBeUndefined();
+    const frBatch = translateEntriesBatch([{ cardId: 'switch-1', pieces: ['こんにちは'] }], { to: 'fr', server: true });
+    releaseEn();
+    await Promise.all([enBatch, frBatch]);
+    expect(translationOf('switch-1')).toMatchObject({ to: 'fr', pieces: ['fr: ok'] });
+
+    // 4. On-device translator destroys native handles and rejects 'und' instead of miscaching as English.
+    const destroyDetector = vi.fn();
+    const destroyTranslator = vi.fn();
+    g.LanguageDetector = { create: async () => ({ detect: async () => [{ detectedLanguage: 'und', confidence: 0 }], destroy: destroyDetector }) };
+    g.Translator = {
+      availability: async () => 'available',
+      create: async () => ({ translate: async (t: string) => t, destroy: destroyTranslator }),
+    };
+    expect(await translateEntry('und-1', ['???'])).toEqual({ kind: 'failed' });
+    expect(destroyDetector).toHaveBeenCalledOnce();
+    expect(isKnownSameLanguage('und-1', '???', 'en')).toBe(false);
+    await keepTranslationsIn(null);
+  });
 });

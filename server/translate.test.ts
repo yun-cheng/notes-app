@@ -4,7 +4,7 @@ import type { ServerTranslation } from '../src/sync/protocol';
 import { removeExpired } from './cleanup';
 import { TELEMETRY_RETENTION_DAYS } from './telemetry';
 import { DAY, notePayload, rec, setup } from './testHarness';
-import { DAILY_TRANSLATIONS, TRANSLATE_MODEL, type AiBinding } from './translate';
+import { DAILY_TRANSLATIONS, TRANSLATE_MODEL, translateIncomingSnippet, type AiBinding } from './translate';
 
 const pin = { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 };
 const encryption = { version: 1, kdf: { name: 'argon2id', salt: 'c2FsdA==', memory: 19456, iterations: 2, parallelism: 1 }, wrapped: 'd3JhcHBlZA==', recovery: 'cmVjb3Zlcnk=' };
@@ -751,5 +751,140 @@ describe('translating on the server', () => {
       ann.cookie,
     );
     expect(blockedBatch.status).toBe(403);
+  });
+
+  it('excludes PIN-locked and hidden spaces from global GET /api/translations sync while allowing space-scoped loads after unlock', async () => {
+    const { ai } = fakeAi('ja');
+    const t = setup({ ai });
+    const ann = await t.signIn('ann');
+    const pinVault = (await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'PinOnly', pin }) }, ann.cookie)).json()) as Vault;
+    const hiddenVault = (await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Hidden', pin, hidden: true }) }, ann.cookie)).json()) as Vault;
+    await t.push(ann.cookie, [
+      rec(ann.vault, 'open-1', { payload: notePayload('オープン') }),
+      rec(pinVault.id, 'pin-1', { payload: notePayload('ピン秘密') }),
+      rec(hiddenVault.id, 'hid-1', { payload: notePayload('隠し秘密') }),
+    ]);
+
+    for (const [id, text] of [
+      ['open-1', 'オープン'],
+      ['pin-1', 'ピン秘密'],
+      ['hid-1', '隠し秘密'],
+    ]) {
+      expect((await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: id, pieces: [text], to: 'en' }) }, ann.cookie)).status).toBe(200);
+    }
+
+    // Global startup sync must NOT return PIN-locked or hidden space plaintext/translations.
+    const globalSync = (await (await t.call('/api/translations?since=0', {}, ann.cookie)).json()) as { translations: { cardId: string }[] };
+    expect(globalSync.translations.map((x) => x.cardId)).toEqual(['open-1']);
+
+    // Space-scoped fetch after unlock still loads PIN-locked and hidden space translations.
+    const pinScoped = (await (await t.call(`/api/translations?vault=${encodeURIComponent(pinVault.id)}&to=en`, {}, ann.cookie)).json()) as { translations: { cardId: string }[] };
+    expect(pinScoped.translations.map((x) => x.cardId)).toEqual(['pin-1']);
+    const hidScoped = (await (await t.call(`/api/translations?vault=${encodeURIComponent(hiddenVault.id)}&to=en`, {}, ann.cookie)).json()) as { translations: { cardId: string }[] };
+    expect(hidScoped.translations.map((x) => x.cardId)).toEqual(['hid-1']);
+  });
+
+  it('prevents viewer cache poisoning, blocks deleted/expired cards, eliminates card-ID oracle, and refunds quota on AI failure', async () => {
+    let failAi = false;
+    let blankAi = false;
+    const ai: AiBinding = {
+      run: async (_model, input) => {
+        if (failAi) throw new Error('workers ai unavailable');
+        const { messages } = input as { messages: { content: string }[] };
+        const parsed = JSON.parse(messages[1].content);
+        const to = /\(([^)]+)\)/.exec(messages[0].content)![1];
+        if (Array.isArray(parsed) && typeof parsed[0] === 'object') {
+          const items = (parsed as { id: number; pieces: string[] }[]).map((it) => ({
+            id: it.id,
+            from: 'ja',
+            same: false,
+            pieces: blankAi ? it.pieces.map(() => '   ') : it.pieces.map((p) => (p.trim() ? `${to}: ${p}` : '')),
+          }));
+          return { choices: [{ message: { content: JSON.stringify({ items }) } }] };
+        }
+        const pieces = parsed as string[];
+        return { choices: [{ message: { content: JSON.stringify({ from: 'ja', pieces: blankAi ? pieces.map(() => '') : pieces.map((p) => `${to}: ${p}`) }) } }] };
+      },
+    };
+    const t = setup({ ai });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+
+    const bodyPayload = JSON.stringify({
+      type: 'note',
+      createdAt: 100,
+      title: 'タイトル',
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '行1\n行2' }] }] },
+      tags: [],
+    });
+    await t.push(ann.cookie, [
+      rec(ann.vault, 'shared-1', { payload: bodyPayload }),
+      rec(ann.vault, 'victim-secret', { payload: notePayload('秘密') }),
+      rec(ann.vault, 'exp-1', { payload: notePayload('消える'), expires_at: 500_000 }),
+      rec(ann.vault, 'del-1', { payload: notePayload('消した'), deleted: true }),
+    ]);
+    await t.call('/api/cards/shared-1/shares', { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'view' }) }, ann.cookie);
+
+    // 1. Canonical translation persists cleanly in D1.
+    expect(
+      (await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'shared-1', pieces: ['タイトル', '行1\n行2'], to: 'en' }) }, ann.cookie)).status,
+    ).toBe(200);
+
+    // 2. Read-only viewer attempting shifted-piece or junk poisoning gets a response for themselves but NEVER mutates shared D1 cache.
+    expect(
+      (await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'shared-1', pieces: ['タイトル\n行1', '行2'], to: 'en' }) }, ben.cookie)).status,
+    ).toBe(200);
+    expect(
+      (await t.call('/api/translate/batch', { method: 'POST', body: JSON.stringify({ to: 'en', items: [{ cardId: 'shared-1', pieces: ['junk'] }] }) }, ben.cookie)).status,
+    ).toBe(200);
+    const stored = await t.db.prepare('SELECT source_text, pieces FROM card_translations WHERE card_id = ?').bind('shared-1').first<{ source_text: string; pieces: string }>();
+    expect(stored).toEqual({
+      source_text: 'タイトル\n行1\n行2',
+      pieces: JSON.stringify(['en: タイトル', 'en: 行1\n行2']),
+    });
+
+    // 3. Soft-deleted and expired cards are rejected with 404.
+    expect((await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'exp-1', pieces: ['消える'], to: 'en' }) }, ann.cookie)).status).toBe(404);
+    expect((await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'del-1', pieces: ['消した'], to: 'en' }) }, ann.cookie)).status).toBe(404);
+
+    // 4. Card-ID existence oracle eliminated: Ben pairing his own vaultId with victim's cardId vs non-existent cardId gets identical 200 status and NEVER writes victim's card_translations.
+    const probeExisting = await t.call(
+      '/api/translate',
+      { method: 'POST', body: JSON.stringify({ cardId: 'victim-secret', vaultId: ben.vault, pieces: ['テスト'], to: 'en' }) },
+      ben.cookie,
+    );
+    const probeMissing = await t.call(
+      '/api/translate',
+      { method: 'POST', body: JSON.stringify({ cardId: 'does-not-exist-xyz', vaultId: ben.vault, pieces: ['テスト'], to: 'en' }) },
+      ben.cookie,
+    );
+    expect(probeExisting.status).toBe(200);
+    expect(probeMissing.status).toBe(200);
+    expect(await t.db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('victim-secret').first()).toEqual({ n: 0 });
+
+    // 5. Overlong BCP 47 language tags are rejected with 400.
+    expect(
+      (await t.call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['hi'], to: 'en-aaaa-bbbb-cccc-dddd-eeee-ffff' }) }, ann.cookie)).status,
+    ).toBe(400);
+
+    // 6. Workers AI throw or blank output returns 502 and refunds quota cleanly.
+    const beforeCount = (await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ann.user.id).first<{ count: number }>())?.count ?? 0;
+    failAi = true;
+    expect((await t.call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['こんにちは'], to: 'en' }) }, ann.cookie)).status).toBe(502);
+    expect((await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ann.user.id).first<{ count: number }>())?.count).toBe(beforeCount);
+    failAi = false;
+    blankAi = true;
+    expect((await t.call('/api/translate/text', { method: 'POST', body: JSON.stringify({ pieces: ['こんにちは'], to: 'en' }) }, ann.cookie)).status).toBe(502);
+    expect((await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ann.user.id).first<{ count: number }>())?.count).toBe(beforeCount);
+
+    // 7. translateIncomingSnippet honors vaultId cloud_translate=0 guard and refunds quota on AI throw.
+    blankAi = false;
+    const noCloud = (await (
+      await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'NoCloud', cloud_translate: false }) }, ann.cookie)
+    ).json()) as Vault;
+    expect(await translateIncomingSnippet(t.db, ai, [ann.user.id], 'こんにちは', 'en', 1_000_000, noCloud.id)).toBeNull();
+    failAi = true;
+    expect(await translateIncomingSnippet(t.db, ai, [ann.user.id], 'こんにちは', 'en', 1_000_000, ann.vault)).toBeNull();
+    expect((await t.db.prepare('SELECT count FROM translation_counts WHERE user_id = ?').bind(ann.user.id).first<{ count: number }>())?.count).toBe(beforeCount);
   });
 });

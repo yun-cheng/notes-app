@@ -93,4 +93,59 @@ describe('transcribing voice on the server', () => {
     await removeExpired(db, 1_000_000 + 3 * DAY);
     expect(await db.prepare('SELECT COUNT(*) AS n FROM transcription_seconds').first<{ n: number }>()).toEqual({ n: 0 });
   });
+
+  it('strictly validates WAV headers, refunds quota on AI failure, and clamps/sorts Whisper cues', async () => {
+    // Reject truncated, odd-byte, or malformed WAV headers.
+    const good = wav(0.5);
+    expect(isPieceWav(good)).toBe(true);
+    expect(isPieceWav(new Uint8Array(44))).toBe(false);
+    expect(isPieceWav(good.subarray(0, good.length - 1))).toBe(false);
+    const badDataTag = new Uint8Array(good);
+    badDataTag[36] = 0x58; // 'Xata'
+    expect(isPieceWav(badDataTag)).toBe(false);
+    const badDataSize = new Uint8Array(good);
+    new DataView(badDataSize.buffer).setUint32(40, 12, true);
+    expect(isPieceWav(badDataSize)).toBe(false);
+    const badFmtSize = new Uint8Array(good);
+    new DataView(badFmtSize.buffer).setUint32(16, 18, true);
+    expect(isPieceWav(badFmtSize)).toBe(false);
+
+    // Throwing AI returns 502 and refunds daily transcription seconds.
+    let mode: 'throw' | 'bad' | 'unsorted' = 'throw';
+    const ai: AiBinding = {
+      run: async () => {
+        if (mode === 'throw') throw new Error('workers ai down');
+        if (mode === 'bad') return { nope: true };
+        return {
+          text: 'Second First',
+          transcription_info: { language: '  ' },
+          segments: [
+            { start: 9999, text: 'Late' },
+            { start: 1.5, text: 'First' },
+            { start: -2, text: 'Neg' },
+          ],
+        };
+      },
+    };
+    const { ann, send, db } = await signedIn(ai);
+    expect((await send(ann.cookie, ann.vault, wav(10))).status).toBe(502);
+    expect(await db.prepare('SELECT seconds FROM transcription_seconds WHERE user_id = ?').bind(ann.user.id).first()).toEqual({ seconds: 0 });
+
+    mode = 'bad';
+    expect((await send(ann.cookie, ann.vault, wav(10))).status).toBe(502);
+    expect(await db.prepare('SELECT seconds FROM transcription_seconds WHERE user_id = ?').bind(ann.user.id).first()).toEqual({ seconds: 0 });
+
+    mode = 'unsorted';
+    const ok = await send(ann.cookie, ann.vault, wav(4));
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({
+      text: 'Second First',
+      language: null,
+      cues: [
+        { start: 0, text: 'Neg' },
+        { start: 1.5, text: 'First' },
+        { start: 125, text: 'Late' },
+      ],
+    });
+  });
 });

@@ -49,4 +49,47 @@ describe('signing in the app through a browser', () => {
     expect((await call('/api/auth/pair/approve', { method: 'POST', body: JSON.stringify({ pair }) }, ann.cookie)).status).toBe(404);
     expect((await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair }) })).status).toBe(404);
   });
+
+  it('blocks login CSRF via non-JSON content-type or cross-site Origin/Sec-Fetch-Site, and prunes expired rows on start', async () => {
+    const { call, signIn, advance, db } = setup();
+    const ann = await signIn('ann');
+
+    // Non-JSON content-type rejected with 415 (blocks form-based login CSRF).
+    expect((await call('/api/auth/pair/start', { method: 'POST', body: '{}', headers: { 'content-type': 'text/plain' } })).status).toBe(415);
+
+    const { pair } = (await (await call('/api/auth/pair/start', { method: 'POST', body: '{}' })).json()) as { pair: string };
+    expect(
+      (await call('/api/auth/pair/approve', { method: 'POST', body: JSON.stringify({ pair }), headers: { 'content-type': 'text/plain' } }, ann.cookie)).status,
+    ).toBe(415);
+    expect(
+      (await call('/api/auth/pair/approve', { method: 'POST', body: JSON.stringify({ pair }), headers: { origin: 'https://evil.example' } }, ann.cookie)).status,
+    ).toBe(403);
+    expect((await call('/api/auth/pair/approve', { method: 'POST', body: JSON.stringify({ pair }) }, ann.cookie)).status).toBe(200);
+
+    // Cross-site cookie claim is rejected without consuming the pairing row.
+    expect(
+      (await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair }), headers: { 'content-type': 'text/plain' } })).status,
+    ).toBe(415);
+    expect(
+      (await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair }), headers: { origin: 'https://evil.example' } })).status,
+    ).toBe(403);
+    expect(
+      (await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair }), headers: { 'sec-fetch-site': 'cross-site' } })).status,
+    ).toBe(403);
+
+    // Short malformed tokens are rejected cleanly.
+    expect((await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair: 'short' }) })).status).toBe(404);
+
+    // Legitimate same-origin claim still succeeds once, and a second replay gets 404.
+    const ok = await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair }) });
+    expect(ok.status).toBe(200);
+    expect((await call('/api/auth/pair/claim', { method: 'POST', body: JSON.stringify({ pair }) })).status).toBe(404);
+
+    // Opportunistic cleanup removes expired pairings when a new pairing starts.
+    await call('/api/auth/pair/start', { method: 'POST', body: '{}' });
+    advance(11 * 60_000);
+    await call('/api/auth/pair/start', { method: 'POST', body: '{}' });
+    const count = await db.prepare('SELECT COUNT(*) AS n FROM device_pairings').first<{ n: number }>();
+    expect(count).toEqual({ n: 1 });
+  });
 });

@@ -57,13 +57,24 @@ const unspaced = (language: string | null) => !!language && /^(zh|ja|th|lo|km|my
  */
 export function joinTranscripts(pieces: { offset: number; text: string; language: string | null; cues: Cue[] }[]): Transcript {
   const heard = new Map<string, number>();
-  for (const p of pieces) if (p.language) heard.set(p.language, (heard.get(p.language) ?? 0) + p.text.length);
+  for (const p of pieces) {
+    const lang = p.language?.trim();
+    if (lang) heard.set(lang, (heard.get(lang) ?? 0) + p.text.length);
+  }
   const language = [...heard].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   const transcript = pieces
     .map((p) => p.text.trim())
     .filter(Boolean)
     .join(unspaced(language) ? '' : ' ');
-  const cues = pieces.flatMap((p) => p.cues.map((c) => ({ start: Math.round((c.start + p.offset) * 100) / 100, text: c.text })));
+  const cues = pieces
+    .flatMap((p) =>
+      p.cues.flatMap((c) => {
+        const text = c.text.trim();
+        const start = Math.round((c.start + p.offset) * 100) / 100;
+        return text && Number.isFinite(start) && start >= 0 ? [{ start, text }] : [];
+      }),
+    )
+    .sort((a, b) => a.start - b.start);
   return { transcript, language, cues };
 }
 
@@ -88,36 +99,46 @@ const MOST_DOWN = -6;
 /** How loud a short stretch of sound is: its RMS in dB below full scale, -Infinity for silence. */
 export function loudness(samples: Float32Array): number {
   let sum = 0;
-  for (const s of samples) sum += s * s;
-  const rms = samples.length ? Math.sqrt(sum / samples.length) : 0;
+  let count = 0;
+  for (const s of samples) {
+    if (!Number.isFinite(s)) continue;
+    sum += s * s;
+    count++;
+  }
+  const rms = count ? Math.sqrt(sum / count) : 0;
   return rms > 0 ? 20 * Math.log10(rms) : -Infinity;
 }
 
 /** How loud a voice message is speaking, from what it was and the stretch just `heard`; null until it's spoken. */
 export function nextLevel(level: number | null, heard: number): number | null {
-  if (!(heard > LEVEL_GATE)) return level;
-  if (level === null) return heard;
+  if (!Number.isFinite(heard) || !(heard > LEVEL_GATE)) return level;
+  if (level === null || !Number.isFinite(level)) return heard;
   return level + (heard - level) * (heard > level ? 0.5 : 0.04);
 }
 
 /** What to multiply a voice message by, speaking at `level`, to be heard at `LEVEL_TARGET`: as it is until it's spoken. */
 export function levelGain(level: number | null): number {
-  if (level === null) return 1;
+  if (level === null || !Number.isFinite(level)) return 1;
   return 10 ** (Math.min(MOST_UP, Math.max(MOST_DOWN, LEVEL_TARGET - level)) / 20);
 }
 
 /** How loud a sound is along its length, in `bars` bars from 0 to 100, the loudest at 100. */
 export function peaksOf(samples: Float32Array, bars = PEAK_BARS): number[] {
-  if (!samples.length) return [];
-  const each = samples.length / bars;
-  const levels = Array.from({ length: bars }, (_, i) => {
+  if (!samples.length || !Number.isFinite(bars) || bars <= 0) return [];
+  const count = Math.floor(bars);
+  const each = samples.length / count;
+  const levels = Array.from({ length: count }, (_, i) => {
     const from = Math.floor(i * each);
     const to = Math.max(from + 1, Math.floor((i + 1) * each));
     let sum = 0;
-    for (let j = from; j < to && j < samples.length; j++) sum += samples[j] * samples[j];
+    for (let j = from; j < to && j < samples.length; j++) {
+      const v = samples[j];
+      if (Number.isFinite(v)) sum += v * v;
+    }
     return Math.sqrt(sum / (to - from));
   });
-  const loudest = Math.max(...levels);
+  let loudest = 0;
+  for (const l of levels) if (l > loudest) loudest = l;
   return levels.map((l) => (loudest > 0 ? Math.round((l / loudest) * 100) : 0));
 }
 
@@ -126,22 +147,28 @@ export function peaksOf(samples: Float32Array, bars = PEAK_BARS): number[] {
  * `PIECE_SECONDS`, each cut at the quietest moment in the 15 seconds before that, so it falls between words.
  */
 export function cutPoints(samples: Float32Array, rate = VOICE_RATE, most = PIECE_SECONDS): number[] {
+  if (!samples.length || !Number.isFinite(rate) || rate <= 0 || !Number.isFinite(most) || most <= 0) return [];
   const cuts: number[] = [];
-  const window = Math.round(rate * 0.05);
-  const span = Math.round(rate * 15);
+  const maxLen = Math.max(1, Math.round(most * rate));
+  const window = Math.max(1, Math.round(rate * 0.05));
+  const span = Math.min(Math.floor(maxLen / 2), Math.round(rate * 15));
   let start = 0;
-  while (samples.length - start > most * rate) {
-    const limit = start + most * rate;
+  while (samples.length - start > maxLen) {
+    const limit = start + maxLen;
     let best = limit;
     let quietest = Infinity;
-    for (let at = limit - span; at + window <= limit; at += window) {
+    for (let at = Math.max(start + 1, limit - span); at + window <= limit; at += window) {
       let sum = 0;
-      for (let j = at; j < at + window; j++) sum += samples[j] * samples[j];
+      for (let j = at; j < at + window; j++) {
+        const v = samples[j];
+        if (Number.isFinite(v)) sum += v * v;
+      }
       if (sum < quietest) {
         quietest = sum;
         best = at + Math.round(window / 2);
       }
     }
+    if (best <= start) best = limit;
     cuts.push(best);
     start = best;
   }

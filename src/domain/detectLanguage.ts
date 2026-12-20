@@ -1,4 +1,4 @@
-import { canonicalLang, extractCardTranslationPieces, sameLanguageTag } from './translatePieces';
+import { canonicalLang, extractCardTranslationPieces, isValidLanguageCode, sameLanguageTag, validSentTranslation } from './translatePieces';
 import type { Card } from './types';
 
 const KANA = /[\u3040-\u309f\u30a0-\u30ff]/g;
@@ -77,16 +77,6 @@ export interface InferredSendLanguage {
   source: 'reply' | 'chat' | 'fallback';
 }
 
-const VALID_LANG = /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
-
-/**
- * Smartly picks the outgoing translation language for a space when `sendTo === 'auto'`.
- * Priority:
- *  1. The entry currently being replied to (if its detected language differs from `readingTo`).
- *  2. The dominant recent language written by other participants in the space (excluding `readingTo`), weighted by recency.
- *  3. Any recent foreign-language entry in the space (covers solo/imported spaces).
- *  4. `fallback` (typically English, or Simplified Chinese when reading in English).
- */
 export function inferSendLanguage({
   cards,
   replyToId,
@@ -101,16 +91,17 @@ export function inferSendLanguage({
   accountId: string;
   myAliasId?: string | null;
   readingTo: string;
-  detectedFrom: (cardId: string) => string | undefined;
+  detectedFrom: (cardId: string, source?: string) => string | undefined;
   fallback: string;
 }): InferredSendLanguage {
   const cardLang = (card: Card): string | null => {
-    const cached = detectedFrom(card.id);
-    if (cached && cached !== 'und' && VALID_LANG.test(cached)) return normalizeTargetLanguage(cached);
-    const sentFrom = card.sentTranslation?.from;
-    if (sentFrom && sentFrom !== 'und' && VALID_LANG.test(sentFrom)) return normalizeTargetLanguage(sentFrom);
     const pieces = extractCardTranslationPieces(card);
     if (!pieces) return null;
+    const source = pieces.join('\n');
+    const cached = detectedFrom(card.id, source);
+    if (cached && cached !== 'und' && isValidLanguageCode(cached)) return normalizeTargetLanguage(cached);
+    const sent = validSentTranslation(card.sentTranslation, pieces);
+    if (sent && sent.from !== 'und' && isValidLanguageCode(sent.from)) return normalizeTargetLanguage(sent.from);
     return detectScriptLanguage(pieces.join(' '));
   };
 

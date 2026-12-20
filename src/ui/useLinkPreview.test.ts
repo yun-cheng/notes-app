@@ -3,7 +3,7 @@ import type { LinkPreview } from '../sync/protocol';
 
 const fetchLinkPreview = vi.fn<(url: string) => Promise<LinkPreview>>();
 vi.mock('../sync/http', () => ({ fetchLinkPreview: (url: string) => fetchLinkPreview(url) }));
-const { readPreview } = await import('./useLinkPreview');
+const { readPreview, shownPreview } = await import('./useLinkPreview');
 
 const DAY = 86_400_000;
 let n = 0;
@@ -58,5 +58,28 @@ describe('readPreview', () => {
     const shown: string[] = [];
     await readPreview(url, store(meta), (k) => shown.push(k.preview.title ?? ''));
     expect(shown).toEqual(['Old']);
+  });
+
+  it('isolates in-memory preview caches per account repo, blocks non-HTTP URLs, and strips non-HTTPS preview images', async () => {
+    const repoA = store({ [`link-preview:${url}`]: { preview: { url, title: 'Secret A', image: 'http://insecure.example/x.png' }, at: Date.now() } });
+    const repoB = store({});
+
+    const shownA: LinkPreview[] = [];
+    await readPreview(url, repoA, (k) => shownA.push(k.preview));
+    expect(shownA[0]).toEqual({ url, title: 'Secret A' });
+    expect(shownA[0].image).toBeUndefined();
+    expect(shownPreview(url)?.title).toBe('Secret A');
+
+    // Switching to repoB must NOT leak Account A's cached preview.
+    fetchLinkPreview.mockResolvedValue({ url, title: 'Fresh B', image: 'https://cdn.example/ok.png' });
+    const shownB: LinkPreview[] = [];
+    await readPreview(url, repoB, (k) => shownB.push(k.preview));
+    expect(shownB).toEqual([{ url, title: 'Fresh B', image: 'https://cdn.example/ok.png' }]);
+    expect(shownPreview(url)?.title).toBe('Fresh B');
+
+    // Non-HTTP URLs never call fetchLinkPreview.
+    fetchLinkPreview.mockClear();
+    await readPreview('javascript:alert(1)', repoB, () => undefined);
+    expect(fetchLinkPreview).not.toHaveBeenCalled();
   });
 });

@@ -16,9 +16,11 @@ import type { SyncedTranslation, TranslateUsage } from '../sync/protocol';
 
 interface Detector {
   detect(text: string): Promise<{ detectedLanguage: string; confidence: number }[]>;
+  destroy?: () => void;
 }
 interface TranslatorInstance {
   translate(text: string): Promise<string>;
+  destroy?: () => void;
 }
 interface TranslatorApi {
   availability(o: { sourceLanguage: string; targetLanguage: string }): Promise<'unavailable' | 'downloadable' | 'downloading' | 'available'>;
@@ -185,17 +187,18 @@ export function useTranslateUsage(): TranslateUsage | null {
 /** Loads the current account's daily server translation usage from `/api/translate/usage`. */
 export async function refreshTranslateUsage(): Promise<TranslateUsage | null> {
   if (usageFetchInFlight) return usageFetchInFlight;
-  const activeStore = store;
-  usageFetchInFlight = within(fetchTranslateUsage(), 10_000)
+  const startStoreGen = storeGen;
+  const req = within(fetchTranslateUsage(), 10_000)
     .then((u) => {
-      if (store === activeStore) recordTranslateUsage(u);
+      if (storeGen === startStoreGen) recordTranslateUsage(u);
       return u;
     })
     .catch(() => null)
     .finally(() => {
-      usageFetchInFlight = null;
+      if (usageFetchInFlight === req) usageFetchInFlight = null;
     });
-  return usageFetchInFlight;
+  usageFetchInFlight = req;
+  return req;
 }
 const listeners = new Set<() => void>();
 let revision = 0;
@@ -211,12 +214,12 @@ export function useTranslationsRevision(): number {
   return useSyncExternalStore(subscribe, () => revision);
 }
 
-/** Returns the detected source language for `id` from cached translations or same-language detections, if known. */
-export function detectedFromOf(id: string): string | undefined {
+/** Returns the detected source language for `id` from cached translations or same-language detections, if known (matching `source` when provided). */
+export function detectedFromOf(id: string, source?: string): string | undefined {
   const tr = translations.get(id);
-  if (tr && tr !== 'working' && tr.from && tr.from !== 'und') return tr.from;
+  if (tr && tr !== 'working' && tr.from && tr.from !== 'und' && (source === undefined || tr.source === source)) return tr.from;
   const same = sameLanguageCache.get(id);
-  if (same && same.from && same.from !== 'und') return same.from;
+  if (same && same.from && same.from !== 'und' && (source === undefined || same.source === source)) return same.from;
   return undefined;
 }
 
@@ -248,6 +251,9 @@ const sidebarQueue = new Map<string, SidebarQueueItem>();
 let sidebarTimer: ReturnType<typeof setTimeout> | null = null;
 let sidebarDraining = false;
 let forgetGen = 0;
+let storeGen = 0;
+/** Tracks which in-flight batch owns a card's `'working'` marker so target-language switches cancel cleanly. */
+const workingOwner = new Map<string, symbol>();
 
 export function waitForLocalTranslations(): Promise<void> {
   return localLoadPromise;
@@ -270,9 +276,9 @@ export function markTranslationsHydrated(): void {
 async function drainSidebarQueue(): Promise<void> {
   if (sidebarDraining || !translationsHydrated || sidebarQueue.size === 0) return;
   sidebarDraining = true;
-  const activeStore = store;
+  const startStoreGen = storeGen;
   try {
-    while (sidebarQueue.size > 0 && store === activeStore) {
+    while (sidebarQueue.size > 0 && storeGen === startStoreGen) {
       // Group queued sidebar previews by (to, server, keep, skipKey) so multiple spaces share one batch call.
       const first = sidebarQueue.values().next().value as SidebarQueueItem | undefined;
       if (!first) break;
@@ -302,7 +308,7 @@ async function drainSidebarQueue(): Promise<void> {
           skipLangs: first.skipLangs,
         },
       );
-      if (store !== activeStore) return;
+      if (storeGen !== startStoreGen) return;
       if (outcome.kind === 'limit' || outcome.kind === 'unavailable') {
         sidebarQueue.clear();
         return;
@@ -313,6 +319,13 @@ async function drainSidebarQueue(): Promise<void> {
     }
   } finally {
     sidebarDraining = false;
+    // If an account switch queued new items while the previous account's drain was finishing, kick off a fresh drain.
+    if (sidebarQueue.size > 0 && translationsHydrated && !sidebarTimer) {
+      sidebarTimer = setTimeout(() => {
+        sidebarTimer = null;
+        void drainSidebarQueue();
+      }, 50);
+    }
   }
 }
 
@@ -381,10 +394,13 @@ const saveSame = (id: string, entry: { source: string; to: string; from: string;
  */
 export function keepTranslationsIn(next: TranslationStore | null): Promise<void> {
   store = next;
+  const myStoreGen = ++storeGen;
   translationsHydrated = false;
   translations.clear();
+  workingOwner.clear();
   sameLanguageCache.clear();
   translateUsage = null;
+  usageFetchInFlight = null;
   notifyUsage();
   sidebarQueue.clear();
   sidebarFailed.clear();
@@ -399,7 +415,7 @@ export function keepTranslationsIn(next: TranslationStore | null): Promise<void>
   }
   const load = (async () => {
     const kept = await next.listTranslations().catch(() => []);
-    if (store !== next) return;
+    if (storeGen !== myStoreGen) return;
     for (const t of kept) {
       if (t.same || t.pieces.length === 0) {
         if (!sameLanguageCache.has(t.cardId)) {
@@ -429,8 +445,12 @@ export function keepTranslationsIn(next: TranslationStore | null): Promise<void>
 /**
  * Merges durable translations synced from D1 into memory and the local account DB, preserving any local
  * per-entry `shown: false` hide override or manual promotion for the exact same source + target language.
+ * Pass `preserveOtherLang: true` for unfiltered global sync so another member's language doesn't clobber ours.
  */
-export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], { auto = true } = {}): number {
+export function hydrateSyncedTranslations(
+  items: readonly SyncedTranslation[],
+  { auto = true, preserveOtherLang = false } = {},
+): number {
   if (!items.length) return 0;
   let updated = 0;
   for (const item of items) {
@@ -444,6 +464,9 @@ export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], {
     }
     const existing = translations.get(item.cardId);
     if (existing === 'working') continue;
+    if (preserveOtherLang && existing && existing.source === item.source && !sameLanguageCode(existing.to, item.to)) {
+      continue;
+    }
     const sameTarget = existing && existing.source === item.source && sameLanguageCode(existing.to, item.to);
     const next: Translation = {
       source: item.source,
@@ -479,10 +502,11 @@ export function hydrateSyncedTranslations(items: readonly SyncedTranslation[], {
 
 /** Pre-fetches durable D1 translations for a single space & target language before lazy batching runs. */
 export async function loadSpaceTranslations(vaultId: string, to: string): Promise<number> {
-  const activeStore = store;
+  const startStoreGen = storeGen;
+  const startForgetGen = forgetGen;
   try {
     const res = await within(fetchTranslations({ vaultId, to }), 15_000);
-    if (store !== activeStore) return 0;
+    if (storeGen !== startStoreGen || forgetGen !== startForgetGen) return 0;
     return hydrateSyncedTranslations(res.translations, { auto: true });
   } catch {
     return 0;
@@ -496,15 +520,16 @@ export async function syncTranslationsFromServer(meta: {
   getMeta(key: string): Promise<unknown>;
   setMeta(key: string, value: unknown): Promise<void>;
 }): Promise<number> {
-  const activeStore = store;
-  if (!activeStore) return 0;
+  const startStoreGen = storeGen;
+  if (!store) return 0;
   let since = Number(await meta.getMeta(TRANSLATIONS_CURSOR_KEY)) || 0;
   let total = 0;
   try {
     for (let page = 0; page < 5; page++) {
+      const startForgetGen = forgetGen;
       const res = await within(fetchTranslations({ since }), 15_000);
-      if (store !== activeStore) return total;
-      total += hydrateSyncedTranslations(res.translations, { auto: true });
+      if (storeGen !== startStoreGen || forgetGen !== startForgetGen) return total;
+      total += hydrateSyncedTranslations(res.translations, { auto: true, preserveOtherLang: true });
       if (res.next > since) {
         since = res.next;
         await meta.setMeta(TRANSLATIONS_CURSOR_KEY, since);
@@ -517,29 +542,44 @@ export async function syncTranslationsFromServer(meta: {
   return total;
 }
 
+const baseCardId = (id: string) => id.replace(/:(quote|reply|composer-quote)$/, '');
+
 /** Forgets translations of entries `drop` picks (e.g. encrypted or newly locked spaces). Pass `includeMemory = true` to also clear in-memory E2EE/private translations. */
 export function forgetTranslations(drop: (cardId: string) => boolean, includeMemory = false) {
+  const matches = (id: string) => drop(id) || drop(baseCardId(id));
   const gone: string[] = [];
-  const savedGone: string[] = [];
+  const savedGone = new Set<string>();
+  let anyMatched = false;
+
   for (const [id, t] of translations) {
-    if (!drop(id)) continue;
-    if (includeMemory || (t !== 'working' && t.saved)) {
+    if (!matches(id)) continue;
+    anyMatched = true;
+    if (includeMemory || t === 'working' || t.saved) {
       gone.push(id);
-      if (t !== 'working' && t.saved) savedGone.push(id);
+      if (t !== 'working' && t.saved) savedGone.add(id);
     }
   }
   for (const id of [...sameLanguageCache.keys()]) {
-    if (drop(id)) sameLanguageCache.delete(id);
+    if (!matches(id)) continue;
+    anyMatched = true;
+    sameLanguageCache.delete(id);
+    // `saveSame` persists plaintext `source` in IndexedDB (`same: true`), so always delete it from disk too.
+    savedGone.add(id);
   }
   for (const id of [...sidebarQueue.keys()]) {
-    if (drop(id)) sidebarQueue.delete(id);
+    if (!matches(id)) continue;
+    anyMatched = true;
+    sidebarQueue.delete(id);
   }
-  if (!gone.length) return;
-  // Only invalidate in-flight translation writes when something matching was actually forgotten.
+  if (!anyMatched) return;
+  // Invalidate in-flight translation/hydration writes whenever any matching entry was forgotten.
   forgetGen++;
-  for (const id of gone) translations.delete(id);
+  for (const id of gone) {
+    translations.delete(id);
+    workingOwner.delete(id);
+  }
   changed();
-  if (savedGone.length) void store?.deleteTranslations(savedGone).catch(() => undefined);
+  if (savedGone.size) void store?.deleteTranslations([...savedGone]).catch(() => undefined);
 }
 
 /** An entry's translation, kept on this device, or 'working' while it's being made. */
@@ -571,6 +611,8 @@ const TIME_LIMIT = 60_000;
 
 /** A promise that gives up after a while: a browser can wait on a model it never gets. */
 const within = <T>(work: Promise<T>, ms = TIME_LIMIT): Promise<T> => {
+  // Prevent unhandled rejections if `work` rejects after the timeout has already won the race.
+  void work.catch(() => undefined);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Took too long')), ms)));
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
@@ -596,28 +638,36 @@ async function onDevice(
   explicitTo?: string,
   skipLangs: readonly string[] = [],
 ): Promise<Outcome> {
-  const detector = await within(detectors.create());
-  const [best] = await within(detector.detect(pieces.join('\n')));
-  const from = best?.detectedLanguage && best.detectedLanguage !== 'und' ? best.detectedLanguage : 'en';
-  if (explicitTo && matchesSkipLang(from, skipLangs)) return { kind: 'same', language: from };
-  const mine = explicitTo ?? deviceLanguage();
-  const same = sameLanguageCode(from, mine);
-  const to = explicitTo ? (same ? null : explicitTo) : same ? (mine === 'en' ? null : 'en') : mine;
-  if (!to) return { kind: 'same', language: from };
-  const targetLang = to === 'zh-Hans' ? 'zh' : to;
-  if ((await within(translator.availability({ sourceLanguage: from, targetLanguage: targetLang }))) === 'unavailable') return { kind: 'unavailable' };
-  const instance = await within(translator.create({ sourceLanguage: from, targetLanguage: targetLang }));
-  const out = await within(Promise.all(pieces.map((p) => (p.trim() ? instance.translate(p) : Promise.resolve(p)))));
-  return { kind: 'done', from, to, pieces: out };
+  let detector: Detector | undefined;
+  let instance: TranslatorInstance | undefined;
+  try {
+    detector = await within(detectors.create());
+    const [best] = await within(detector.detect(pieces.join('\n')));
+    if (!best?.detectedLanguage || best.detectedLanguage === 'und') return { kind: 'failed' };
+    const from = best.detectedLanguage;
+    if (explicitTo && matchesSkipLang(from, skipLangs)) return { kind: 'same', language: from };
+    const mine = explicitTo ?? deviceLanguage();
+    const same = sameLanguageCode(from, mine);
+    const to = explicitTo ? (same ? null : explicitTo) : same ? (mine === 'en' ? null : 'en') : mine;
+    if (!to) return { kind: 'same', language: from };
+    const targetLang = to === 'zh-Hans' ? 'zh' : to;
+    if ((await within(translator.availability({ sourceLanguage: from, targetLanguage: targetLang }))) === 'unavailable') return { kind: 'unavailable' };
+    instance = await within(translator.create({ sourceLanguage: from, targetLanguage: targetLang }));
+    const out = await within(Promise.all(pieces.map((p) => (p.trim() ? instance!.translate(p) : Promise.resolve(p)))));
+    return { kind: 'done', from, to, pieces: out };
+  } finally {
+    instance?.destroy?.();
+    detector?.destroy?.();
+  }
 }
 
 /** The server's translation, into `explicitTo` (when given) or the device's language (or English when already in it). */
-async function onServer(id: string, pieces: string[], explicitTo?: string, vaultId?: string): Promise<Outcome> {
+async function onServer(id: string, pieces: string[], startStoreGen: number, explicitTo?: string, vaultId?: string): Promise<Outcome> {
   const target = explicitTo ?? deviceLanguage();
   const otherwise = explicitTo ? undefined : target === 'en' ? undefined : 'en';
   try {
     const out = await within(translateOnServer(id, pieces, target, otherwise, vaultId), 30_000);
-    recordTranslateUsage(out.usage);
+    if (storeGen === startStoreGen) recordTranslateUsage(out.usage);
     return out.kind === 'same' ? { kind: 'same', language: out.from } : out;
   } catch {
     return { kind: 'failed' };
@@ -636,20 +686,23 @@ export async function translateEntry(
 ): Promise<TranslateResult> {
   const found = api();
   if (!found && !server) return { kind: 'unavailable' };
-  const activeStore = store;
+  const startStoreGen = storeGen;
   const startGen = forgetGen;
+  const token = Symbol('translateEntry');
   const source = pieces.join('\n');
   translations.set(id, 'working');
+  workingOwner.set(id, token);
   changed();
-  const isStale = () => store !== activeStore || (forgetGen !== startGen && translations.get(id) !== 'working');
+  const isStale = () => storeGen !== startStoreGen || (forgetGen !== startGen && workingOwner.get(id) !== token);
   const abortSingle = (): TranslateResult => {
-    if (translations.get(id) === 'working') {
+    if (storeGen === startStoreGen && workingOwner.get(id) === token && translations.get(id) === 'working') {
       translations.delete(id);
+      workingOwner.delete(id);
       changed();
     }
     return { kind: 'failed' };
   };
-  let out: Outcome = server ? await onServer(id, pieces, to, vaultId) : { kind: 'unavailable' };
+  let out: Outcome = server ? await onServer(id, pieces, startStoreGen, to, vaultId) : { kind: 'unavailable' };
   let via: TranslationEngine = 'server';
   if (isStale()) return abortSingle();
   if (found && (out.kind === 'unavailable' || out.kind === 'failed' || out.kind === 'limit')) {
@@ -664,11 +717,15 @@ export async function translateEntry(
   if (out.kind !== 'done') {
     const persistSame = keep && (!server || via === 'server');
     if (out.kind === 'same' && to) saveSame(id, { source, to, from: out.language, skipKey: '' }, persistSame);
-    translations.delete(id);
+    if (workingOwner.get(id) === token) {
+      translations.delete(id);
+      workingOwner.delete(id);
+    }
     changed();
     return out;
   }
   sameLanguageCache.delete(id);
+  workingOwner.delete(id);
   // In cloud-enabled spaces (`server: true`), keep transient on-device fallbacks in memory only so reconnecting or
   // reloading automatically upgrades them to server Gemma 4 + D1.
   const persist = keep && (!server || via === 'server');
@@ -703,6 +760,7 @@ export async function translateEntriesBatch(
     vaultId,
     skipLangs = [],
     upgradeDevice = false,
+    signal,
   }: {
     to: string;
     server?: boolean;
@@ -711,8 +769,11 @@ export async function translateEntriesBatch(
     skipLangs?: readonly string[];
     /** When true with `server: true`, upgrades existing in-memory on-device fallback entries to server Gemma 4 without flickering. */
     upgradeDevice?: boolean;
+    /** Optional abort signal (e.g. target-language change) that releases `'working'` markers immediately. */
+    signal?: AbortSignal;
   },
 ): Promise<BatchTranslateOutcome> {
+  if (signal?.aborted) return { kind: 'failed', translated: 0, same: 0 };
   const found = api();
   const todo = entries.filter((e) => {
     const source = e.pieces.join('\n');
@@ -728,8 +789,9 @@ export async function translateEntriesBatch(
   if (!todo.length) return { kind: 'ok', translated: 0, same: 0 };
   if (!found && !server) return { kind: 'unavailable', translated: 0, same: 0 };
 
-  const activeStore = store;
+  const startStoreGen = storeGen;
   const startGen = forgetGen;
+  const token = Symbol('translateBatch');
   const previous = new Map<string, State | undefined>();
   let markedWorking = false;
   for (const e of todo) {
@@ -738,108 +800,128 @@ export async function translateEntriesBatch(
     // Keep existing on-device fallback text visible while upgrading in the background (no flicker).
     if (!(upgradeDevice && cur && cur !== 'working' && cur.via === 'device')) {
       translations.set(e.cardId, 'working');
+      workingOwner.set(e.cardId, token);
       markedWorking = true;
     }
   }
   if (markedWorking) changed();
 
   const restore = (id: string) => {
+    if (workingOwner.get(id) === token) workingOwner.delete(id);
     const prev = previous.get(id);
     if (prev && prev !== 'working') translations.set(id, prev);
     else translations.delete(id);
   };
-  const abortBatch = (): BatchTranslateOutcome => {
+  let translated = 0;
+  let same = 0;
+  const releaseWorking = () => {
+    if (storeGen !== startStoreGen) return;
     let restored = false;
     for (const e of todo) {
-      if (translations.get(e.cardId) === 'working') {
+      if (workingOwner.get(e.cardId) === token && translations.get(e.cardId) === 'working') {
         restore(e.cardId);
         restored = true;
       }
     }
     if (restored) changed();
+  };
+  const onSignalAbort = () => releaseWorking();
+  signal?.addEventListener('abort', onSignalAbort, { once: true });
+
+  const isStale = () => storeGen !== startStoreGen || forgetGen !== startGen || !!signal?.aborted;
+  const abortBatch = (): BatchTranslateOutcome => {
+    signal?.removeEventListener('abort', onSignalAbort);
+    // Never mutate Account B's `translations` map after an account switch!
+    if (storeGen === startStoreGen) releaseWorking();
     return { kind: 'failed', translated, same };
   };
 
-  let translated = 0;
-  let same = 0;
   let fallback = !server;
   let hitLimit = false;
 
-  if (server) {
-    try {
-      const res = await within(translateBatchOnServer(todo, to, vaultId, skipLangs), 45_000);
-      if (store !== activeStore || forgetGen !== startGen) return abortBatch();
-      recordTranslateUsage(res.usage);
-      if ('kind' in res && res.kind === 'limit') {
-        hitLimit = true;
-        fallback = !!found;
-      } else if ('results' in res) {
-        const byId = new Map(res.results.map((r) => [r.cardId, r]));
-        for (const e of todo) {
-          const source = e.pieces.join('\n');
-          const r = byId.get(e.cardId);
-          if (r?.kind === 'done') {
-            sameLanguageCache.delete(e.cardId);
-            const made: Translation = { source, pieces: r.pieces, from: r.from, to: r.to, shown: true, saved: keep, auto: true, via: 'server' };
-            translations.set(e.cardId, made);
-            if (keep) save(e.cardId, made);
-            translated++;
-          } else if (r?.kind === 'same') {
-            saveSame(e.cardId, { source, to, from: r.from, skipKey: skipKeyOf(skipLangs) }, keep);
-            restore(e.cardId);
-            same++;
-          } else {
-            restore(e.cardId);
+  try {
+    if (server) {
+      try {
+        const res = await within(translateBatchOnServer(todo, to, vaultId, skipLangs), 45_000);
+        if (isStale()) return abortBatch();
+        recordTranslateUsage(res.usage);
+        if ('kind' in res && res.kind === 'limit') {
+          hitLimit = true;
+          fallback = !!found;
+        } else if ('results' in res) {
+          const byId = new Map(res.results.map((r) => [r.cardId, r]));
+          for (const e of todo) {
+            const source = e.pieces.join('\n');
+            const r = byId.get(e.cardId);
+            if (r?.kind === 'done') {
+              sameLanguageCache.delete(e.cardId);
+              workingOwner.delete(e.cardId);
+              const made: Translation = { source, pieces: r.pieces, from: r.from, to: r.to, shown: true, saved: keep, auto: true, via: 'server' };
+              translations.set(e.cardId, made);
+              if (keep) save(e.cardId, made);
+              translated++;
+            } else if (r?.kind === 'same') {
+              saveSame(e.cardId, { source, to, from: r.from, skipKey: skipKeyOf(skipLangs) }, keep);
+              restore(e.cardId);
+              same++;
+            } else {
+              restore(e.cardId);
+            }
           }
+          changed();
+          return { kind: 'ok', translated, same };
         }
-        changed();
-        return { kind: 'ok', translated, same };
-      }
-    } catch {
-      if (store !== activeStore || forgetGen !== startGen) return abortBatch();
-      fallback = !!found;
-    }
-  }
-
-  if (fallback && found) {
-    let anyWorked = false;
-    // In cloud-enabled spaces (`server: true`), keep transient browser fallbacks in memory only so reconnecting or
-    // reloading automatically upgrades them to Gemma 4 + D1.
-    const persistFallback = keep && !server;
-    for (const e of todo) {
-      if (store !== activeStore || forgetGen !== startGen) return abortBatch();
-      const prev = previous.get(e.cardId);
-      if (upgradeDevice && prev && prev !== 'working' && prev.via === 'device') {
-        restore(e.cardId);
-        continue;
-      }
-      const source = e.pieces.join('\n');
-      const out = await onDevice(found, e.pieces, to, skipLangs).catch((): Outcome => ({ kind: 'failed' }));
-      if (store !== activeStore || forgetGen !== startGen) return abortBatch();
-      if (out.kind === 'done') {
-        sameLanguageCache.delete(e.cardId);
-        const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: persistFallback, auto: true, via: 'device' };
-        translations.set(e.cardId, made);
-        if (persistFallback) save(e.cardId, made);
-        translated++;
-        anyWorked = true;
-      } else if (out.kind === 'same') {
-        saveSame(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) }, persistFallback);
-        restore(e.cardId);
-        same++;
-        anyWorked = true;
-      } else {
-        restore(e.cardId);
+      } catch {
+        if (isStale()) return abortBatch();
+        fallback = !!found;
       }
     }
-    changed();
-    if (anyWorked) return { kind: 'ok', translated, same };
-    return { kind: hitLimit ? 'limit' : 'failed', translated, same };
-  }
 
-  for (const e of todo) restore(e.cardId);
-  changed();
-  return { kind: hitLimit ? 'limit' : 'failed', translated: 0, same: 0 };
+    if (fallback && found) {
+      let anyWorked = false;
+      // In cloud-enabled spaces (`server: true`), keep transient browser fallbacks in memory only so reconnecting or
+      // reloading automatically upgrades them to Gemma 4 + D1.
+      const persistFallback = keep && !server;
+      for (const e of todo) {
+        if (isStale()) return abortBatch();
+        const prev = previous.get(e.cardId);
+        if (upgradeDevice && prev && prev !== 'working' && prev.via === 'device') {
+          restore(e.cardId);
+          continue;
+        }
+        const source = e.pieces.join('\n');
+        const out = await onDevice(found, e.pieces, to, skipLangs).catch((): Outcome => ({ kind: 'failed' }));
+        if (isStale()) return abortBatch();
+        if (out.kind === 'done') {
+          sameLanguageCache.delete(e.cardId);
+          workingOwner.delete(e.cardId);
+          const made: Translation = { source, pieces: out.pieces, from: out.from, to: out.to, shown: true, saved: persistFallback, auto: true, via: 'device' };
+          translations.set(e.cardId, made);
+          if (persistFallback) save(e.cardId, made);
+          translated++;
+          anyWorked = true;
+        } else if (out.kind === 'same') {
+          saveSame(e.cardId, { source, to, from: out.language, skipKey: skipKeyOf(skipLangs) }, persistFallback);
+          restore(e.cardId);
+          same++;
+          anyWorked = true;
+        } else {
+          restore(e.cardId);
+        }
+      }
+      changed();
+      if (anyWorked) return { kind: 'ok', translated, same };
+      return { kind: hitLimit ? 'limit' : 'failed', translated, same };
+    }
+
+    if (storeGen === startStoreGen) {
+      for (const e of todo) restore(e.cardId);
+      changed();
+    }
+    return { kind: hitLimit ? 'limit' : 'failed', translated: 0, same: 0 };
+  } finally {
+    signal?.removeEventListener('abort', onSignalAbort);
+  }
 }
 
 export interface DraftTranslateResult {
@@ -866,13 +948,14 @@ export async function translateDraftText(
   const found = api();
   if (!found && !server) return { kind: 'unavailable' };
 
+  const startStoreGen = storeGen;
   let out: Outcome = { kind: 'unavailable' };
   let via: 'server' | 'device' = 'server';
   let sig: string | undefined;
   if (server) {
     try {
       const res = await within(translateTextOnServer(pieces, to), 30_000);
-      recordTranslateUsage(res.usage);
+      if (storeGen === startStoreGen) recordTranslateUsage(res.usage);
       if (res.kind === 'done') sig = res.sig;
       out = res.kind === 'same' ? { kind: 'same', language: res.from } : res;
     } catch {

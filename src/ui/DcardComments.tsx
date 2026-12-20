@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
-import { formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
 import {
   feedImageDedupeKey,
   formatRelativeFeedTime,
@@ -278,6 +278,7 @@ export function DcardComments({
   onUsage,
   syncing = false,
   syncNotice = null,
+  needsVerification = false,
   canRefresh = false,
   onRefresh,
 }: {
@@ -289,6 +290,7 @@ export function DcardComments({
   onUsage?: (usage: FeedAiUsage) => void;
   syncing?: boolean;
   syncNotice?: string | null;
+  needsVerification?: boolean;
   canRefresh?: boolean;
   onRefresh?: () => void;
 }) {
@@ -310,6 +312,7 @@ export function DcardComments({
   const comments: readonly DcardComment[] = card.feed?.dcardComments ?? [];
   const totalCount = Math.max(card.feed?.dcardCommentCount ?? 0, comments.length);
   const safePostUrl = card.feed?.url ? safeHttpHref(card.feed.url) : null;
+  const verifyDcardUrl = parseDcardPostUrl(card.feed?.url)?.canonicalUrl ?? 'https://www.dcard.tw/f';
 
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [filterMode, setFilterMode] = useState<DcardFilterMode>('all');
@@ -766,11 +769,30 @@ export function DcardComments({
         />
       )}
 
-      {syncNotice && (
+      {needsVerification ? (
+        <div className="dcard-verify-bar" role="status">
+          <span>{syncNotice || 'Dcard asked for browser verification before syncing this post.'}</span>
+          <div className="dcard-verify-bar__actions">
+            <a
+              className="btn btn--quiet"
+              href={verifyDcardUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Open Dcard to verify ↗
+            </a>
+            {canRefresh && onRefresh && (
+              <button type="button" className="btn btn--quiet" disabled={syncing} onClick={onRefresh}>
+                {syncing ? 'Retrying…' : 'Retry'}
+              </button>
+            )}
+          </div>
+        </div>
+      ) : syncNotice ? (
         <p className="prose-note" role="status">
           {syncNotice}
         </p>
-      )}
+      ) : null}
 
       {summaryError && (
         <p className="field-error" role="alert">
@@ -923,6 +945,7 @@ export function DcardComments({
                         name={c.author}
                         seed={c.author}
                         gender={c.gender}
+                        avatarUrl={c.avatar}
                         className="feed-comment__avatar"
                       />
                       {hasThreadReplies && <span className="feed-comment__thread-line" />}
@@ -932,7 +955,16 @@ export function DcardComments({
                         <span className="feed-comment__who">
                           <span className="feed-comment__floor">B{c.floor}</span>
                           {!isIdentifiable || isBlocked ? (
-                            <span className="feed-comment__author feed-comment__author--static">{c.author}</span>
+                            <span
+                              className="feed-comment__author feed-comment__author--static"
+                              title={
+                                !isBlocked
+                                  ? 'Anonymous and same-school names are not unique to one person on Dcard'
+                                  : undefined
+                              }
+                            >
+                              {c.author}
+                            </span>
                           ) : (
                             <button
                               type="button"
@@ -1026,6 +1058,7 @@ export function DcardComments({
                                   name={sub.author}
                                   seed={sub.author}
                                   gender={sub.gender}
+                                  avatarUrl={sub.avatar}
                                   className="feed-subcomment__avatar"
                                 />
                                 <div className="feed-subcomment__main">
@@ -1035,7 +1068,10 @@ export function DcardComments({
                                         B{c.floor}-{sub.subFloor}
                                       </span>
                                       {!subIdentifiable ? (
-                                        <span className="feed-comment__author feed-comment__author--static">
+                                        <span
+                                          className="feed-comment__author feed-comment__author--static"
+                                          title="Anonymous and same-school names are not unique to one person on Dcard"
+                                        >
                                           {sub.author}
                                         </span>
                                       ) : (

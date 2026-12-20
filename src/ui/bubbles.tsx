@@ -26,7 +26,7 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
-import { formatDcardCountLabel, formatDcardLikeLabel } from '../domain/dcardParser';
+import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
 import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseFeedTitle, resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
 import { safeHttpHref } from '../domain/feedParser';
@@ -819,12 +819,13 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
   const count = effectiveCount > 0 ? effectiveCount : null;
   const dcardLikeLabel = isDcard ? formatDcardLikeLabel(feed.dcardLikeCount) : '';
   const dcardSavedLabel = isDcard ? formatDcardCountLabel(feed.dcardCollectionCount) : '';
+  const dcardImp = isDcard ? formatDcardImpressionsDisplay(feed.dcardImpressions, feed.dcardImpressionLabel) : null;
   const pttHeatText = !isDcard
     ? (feed.pttPushLabel ?? '').trim() ||
       (typeof feed.pttPushScore === 'number' && feed.pttPushScore !== 0 ? formatPttPushLabel(feed.pttPushScore) : '')
     : '';
   const pttHeatTone = pttHeatText ? pttPushTone(pttHeatText, feed.pttPushScore) : 'neutral';
-  if (!hasSourceComments && !dcardLikeLabel && !pttHeatText && !dcardSavedLabel) return null;
+  if (!hasSourceComments && !dcardLikeLabel && !pttHeatText && !dcardSavedLabel && !dcardImp) return null;
 
   return (
     <>
@@ -872,6 +873,16 @@ function FeedFooterActions({ card }: { card: NoteCard | TodoCard }) {
         >
           <Icon name="bookmark" size={12} />
           <span>{dcardSavedLabel}</span>
+        </span>
+      )}
+      {dcardImp && (
+        <span
+          className={`bubble__feed-stat${dcardImp.isViral ? ' dcard-impressions--viral' : ''}`}
+          aria-label={`Impressions ${dcardImp.full}`}
+          title={dcardImp.full}
+        >
+          <Icon name="eye" size={12} />
+          <span>{dcardImp.compact}</span>
         </span>
       )}
     </>

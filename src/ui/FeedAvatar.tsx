@@ -1,6 +1,8 @@
+import { sanitizeDcardAvatarUrl } from '../domain/dcardParser';
 import { feedAvatarInitial } from '../domain/feedDisplay';
 import { senderColor } from '../domain/senderColor';
 import type { DcardGender } from '../domain/types';
+import { useFeedImageSrc } from './useFeedImageSrc';
 
 function GenderSilhouette({ gender }: { gender: 'M' | 'F' }) {
   if (gender === 'F') {
@@ -22,34 +24,69 @@ function GenderSilhouette({ gender }: { gender: 'M' | 'F' }) {
   );
 }
 
+function CustomAvatarImg({
+  src,
+  className,
+  fallback,
+}: {
+  src: string;
+  className: string;
+  fallback: React.ReactNode;
+}) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(src);
+  if (broken || !displaySrc) return <>{fallback}</>;
+  return (
+    <span className={`${className} feed-avatar--img`} data-has-custom-avatar="true" aria-hidden="true">
+      <img
+        src={displaySrc}
+        alt=""
+        loading="lazy"
+        referrerPolicy="no-referrer"
+        className="feed-avatar__img"
+        onError={onError}
+      />
+    </span>
+  );
+}
+
 /**
- * Shared feed/comment avatar: renders Dcard's signature blue (M) / pink (F) gender icon
- * when `gender` is `'M'` or `'F'`, otherwise falls back to the app's colored initial badge.
+ * Shared feed/comment avatar: renders a persona's custom avatar photo when available (with automatic
+ * fallback on error), otherwise Dcard's blue (M) / pink (F) gender silhouette, or colored initial badge.
  */
 export function FeedAvatar({
   name,
   seed,
   gender,
+  avatarUrl,
   className,
 }: {
   name?: string | null;
   seed?: string | null;
   gender?: DcardGender | null;
+  avatarUrl?: string | null;
   className: string;
 }) {
-  if (gender === 'M' || gender === 'F') {
-    const toneClass = gender === 'M' ? 'feed-avatar--gender-m' : 'feed-avatar--gender-f';
-    return (
-      <span className={`${className} ${toneClass}`} data-gender={gender} aria-hidden="true">
+  const safeAvatar = sanitizeDcardAvatarUrl(avatarUrl);
+  const fallback =
+    gender === 'M' || gender === 'F' ? (
+      <span
+        className={`${className} ${gender === 'M' ? 'feed-avatar--gender-m' : 'feed-avatar--gender-f'}`}
+        data-gender={gender}
+        aria-hidden="true"
+      >
         <GenderSilhouette gender={gender} />
       </span>
+    ) : (
+      <span
+        className={`${className} sender--${senderColor((seed || name || 'feed').toLowerCase())}`}
+        aria-hidden="true"
+      >
+        {feedAvatarInitial(name)}
+      </span>
     );
+
+  if (safeAvatar) {
+    return <CustomAvatarImg src={safeAvatar} className={className} fallback={fallback} />;
   }
-  const initial = feedAvatarInitial(name);
-  const colorSeed = (seed || name || 'feed').toLowerCase();
-  return (
-    <span className={`${className} sender--${senderColor(colorSeed)}`} aria-hidden="true">
-      {initial}
-    </span>
-  );
+  return fallback;
 }

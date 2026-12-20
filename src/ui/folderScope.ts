@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { BUILTIN_ALL, BUILTIN_PERSONAL, BUILTIN_SHARED, filterVaultsByFolder, type ChatFolder } from '../domain/chatFolders';
+import { BUILTIN_ALL, BUILTIN_FEEDS, BUILTIN_PERSONAL, BUILTIN_SHARED, filterVaultsByFolder, type ChatFolder } from '../domain/chatFolders';
+import { isFeedSpace } from '../domain/chatSettings';
 import type { Vault } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 
@@ -36,11 +37,13 @@ export interface FolderTab {
   label: string;
 }
 
-/** The folder tabs there are, given the spaces shown and the account's own folders: Shared and Personal only when some space is shared. */
+/** The folder tabs there are, given the spaces shown and the account's own folders: Feeds when any Feed Space exists; Shared and Personal when some space is shared. */
 export function folderTabs(shown: readonly Vault[], folders: readonly ChatFolder[]): FolderTab[] {
   const hasShared = shown.some((v) => (v.members ?? 1) > 1);
+  const hasFeeds = shown.some((v) => isFeedSpace(v));
   return [
     { id: BUILTIN_ALL, label: 'All' },
+    ...(hasFeeds ? [{ id: BUILTIN_FEEDS, label: 'Feeds' }] : []),
     ...(hasShared ? [{ id: BUILTIN_SHARED, label: 'Shared' }, { id: BUILTIN_PERSONAL, label: 'Personal' }] : []),
     ...folders.map((f) => ({ id: f.id, label: f.name })),
   ];

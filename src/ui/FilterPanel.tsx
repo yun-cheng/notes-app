@@ -84,8 +84,9 @@ export function useJournalFilter(): StreamFilter {
   const { pathname } = useLocation();
   const [params] = useSearchParams();
   const scope = useFolderScope();
-  // A view across spaces keeps to the folder picked above the list of spaces, unless one space is picked.
-  const within = (f: StreamFilter): StreamFilter => (scope && !f.vaultId ? { ...f, vaultIds: scope.ids } : f);
+  // A view across spaces keeps to the folder picked above the list of spaces, unless one space is picked
+  // or we're in the dedicated cross-space Feeds view (which always spans Feed Spaces even if Personal is selected).
+  const within = (f: StreamFilter): StreamFilter => (scope && !f.vaultId && !f.feeds ? { ...f, vaultIds: scope.ids } : f);
   if (isDatedPage(pathname)) return within(datedFilter(parseFilter(params)) ?? {});
   if (pathname === ARCHIVE_PATH) return within({ ...parseFilter(params), archived: true });
   if (pathname === TRASH_PATH) return within(trashFilter(parseFilter(params)));

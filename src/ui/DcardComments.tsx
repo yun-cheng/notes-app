@@ -193,7 +193,9 @@ export function DcardComments({
   const [filterMode, setFilterMode] = useState<DcardFilterMode>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [highlightedUser, setHighlightedUser] = useState<string | null>(null);
   const [focusUser, setFocusUser] = useState<string | null>(null);
+  const highlightJumpIdxRef = useRef(-1);
   const [showAll, setShowAll] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
@@ -214,7 +216,9 @@ export function DcardComments({
     setFilterMode('all');
     setSearchOpen(false);
     setQuery('');
+    setHighlightedUser(null);
     setFocusUser(null);
+    highlightJumpIdxRef.current = -1;
     setShowAll(false);
     setSummary(null);
     setSummaryError(null);
@@ -223,9 +227,11 @@ export function DcardComments({
     setCommentMenu(null);
   }, [card.id, defaultCollapsed]);
 
+  const scrolledForRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!scrollIntoView || collapsed) return;
+    if (!scrollIntoView || collapsed || scrolledForRef.current === card.id) return;
     const raf = requestAnimationFrame(() => {
+      scrolledForRef.current = card.id;
       rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     return () => cancelAnimationFrame(raf);
@@ -265,7 +271,8 @@ export function DcardComments({
     const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), clean], { stripLeadingAt: true });
     const nextChat = parseVaultChatSettings({ ...(homeVault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
     if (nextChat === undefined) return;
-    if (focusUser?.toLowerCase() === clean.toLowerCase()) setFocusUser(null);
+    if (focusUser && normalizeFeedAuthorMatchKey(focusUser) === cleanKey) setFocusUser(null);
+    if (highlightedUser && normalizeFeedAuthorMatchKey(highlightedUser) === cleanKey) setHighlightedUser(null);
     prunePeekedForAuthor(cleanKey);
     void saveVault(homeVault.id, { chat: nextChat }, `Blocked ${clean}`);
   };
@@ -316,6 +323,42 @@ export function DcardComments({
 
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
+  const highlightedLow = highlightedUser?.toLowerCase() ?? '';
+  const highlightCount = useMemo(
+    () =>
+      highlightedLow
+        ? filtered.filter(
+            (c) =>
+              !isGenericAnonymousAuthor(c.author) &&
+              !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author)) &&
+              c.author.trim().toLowerCase() === highlightedLow,
+          ).length
+        : 0,
+    [filtered, highlightedLow, mutedAuthorKeys],
+  );
+  const toggleHighlightUser = (author: string) => {
+    const clean = author.trim();
+    if (!clean || isGenericAnonymousAuthor(clean)) return;
+    highlightJumpIdxRef.current = -1;
+    setHighlightedUser((cur) => (cur?.toLowerCase() === clean.toLowerCase() ? null : clean));
+  };
+  const jumpToNextHighlighted = () => {
+    if (!highlightedLow || highlightCount === 0) return;
+    const visCount = visible.filter(
+      (c) =>
+        !isGenericAnonymousAuthor(c.author) &&
+        !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.author)) &&
+        c.author.trim().toLowerCase() === highlightedLow,
+    ).length;
+    if (!showAll && visCount < highlightCount) setShowAll(true);
+    requestAnimationFrame(() => {
+      const els = [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-highlighted="true"]') ?? [])];
+      if (!els.length) return;
+      const nextIdx = (highlightJumpIdxRef.current + 1) % els.length;
+      highlightJumpIdxRef.current = nextIdx;
+      els[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
 
   const canAiSummarize =
     !viewOnly &&
@@ -442,11 +485,36 @@ export function DcardComments({
         </div>
       </div>
 
-      {focusUser && (
+      {(highlightedUser || focusUser) && (
         <div className="feed-comments__active-filter">
-          <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
-            Author: {focusUser} ×
-          </button>
+          {highlightedUser && (
+            <>
+              <button
+                type="button"
+                className="chip filter-chip is-set"
+                onClick={() => {
+                  highlightJumpIdxRef.current = -1;
+                  setHighlightedUser(null);
+                }}
+              >
+                Highlighting: {highlightedUser} ({highlightCount}) ×
+              </button>
+              {highlightCount > 1 && (
+                <button
+                  type="button"
+                  className="btn btn--quiet feed-comments__jump-hl"
+                  onClick={jumpToNextHighlighted}
+                >
+                  Next ↓
+                </button>
+              )}
+            </>
+          )}
+          {focusUser && (
+            <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
+              Author: {focusUser} ×
+            </button>
+          )}
         </div>
       )}
 
@@ -585,7 +653,8 @@ export function DcardComments({
                   </article>
                 );
               }
-              const isFocusedUser = !isAnon && !isBlocked && !!focusUser && c.author.trim().toLowerCase() === focusUser.toLowerCase();
+              const isHighlighted =
+                !isAnon && !isBlocked && !!highlightedLow && c.author.trim().toLowerCase() === highlightedLow;
               const absTime = formatDcardCommentTime(c.createdAt);
               const timeInfo =
                 typeof c.createdAt === 'number' && c.createdAt > 0
@@ -593,7 +662,11 @@ export function DcardComments({
                   : { label: '', full: '' };
               const initial = feedAvatarInitial(c.author);
               return (
-                <article key={c.floor} className="feed-comment">
+                <article
+                  key={c.floor}
+                  className={`feed-comment${isHighlighted ? ' feed-comment--highlighted' : ''}`}
+                  data-highlighted={isHighlighted ? 'true' : undefined}
+                >
                   <span
                     className={`feed-comment__avatar sender--${senderColor(c.author.toLowerCase())}`}
                     aria-hidden="true"
@@ -609,12 +682,14 @@ export function DcardComments({
                         ) : (
                           <button
                             type="button"
-                            aria-pressed={isFocusedUser}
-                            className="feed-comment__author"
-                            title={`Show only comments by ${c.author}`}
-                            onClick={() =>
-                              setFocusUser((cur) => (cur?.toLowerCase() === c.author.trim().toLowerCase() ? null : c.author.trim()))
+                            aria-pressed={isHighlighted}
+                            className={`feed-comment__author${isHighlighted ? ' is-highlighted' : ''}`}
+                            title={
+                              isHighlighted
+                                ? `Clear highlight for ${c.author}`
+                                : `Highlight all comments by ${c.author}`
                             }
+                            onClick={() => toggleHighlightUser(c.author)}
                           >
                             {c.author}
                           </button>
@@ -673,18 +748,32 @@ export function DcardComments({
             <ContextMenu at={commentMenu.at} label="Comment actions" onClose={() => setCommentMenu(null)}>
               <div className="style-menu__group">
                 {!commentMenu.blocked && (
-                  <Item
-                    icon="search"
-                    onClick={() => {
-                      const target = commentMenu.author.trim();
-                      setCommentMenu(null);
-                      setFocusUser((cur) => (cur?.toLowerCase() === target.toLowerCase() ? null : target));
-                    }}
-                  >
-                    {focusUser?.toLowerCase() === commentMenu.author.trim().toLowerCase()
-                      ? 'Show all authors'
-                      : `Only comments by ${commentMenu.author}`}
-                  </Item>
+                  <>
+                    <Item
+                      icon="eye"
+                      onClick={() => {
+                        const target = commentMenu.author.trim();
+                        setCommentMenu(null);
+                        toggleHighlightUser(target);
+                      }}
+                    >
+                      {highlightedLow === commentMenu.author.trim().toLowerCase()
+                        ? `Clear highlight (${commentMenu.author})`
+                        : `Highlight comments by ${commentMenu.author}`}
+                    </Item>
+                    <Item
+                      icon="search"
+                      onClick={() => {
+                        const target = commentMenu.author.trim();
+                        setCommentMenu(null);
+                        setFocusUser((cur) => (cur?.toLowerCase() === target.toLowerCase() ? null : target));
+                      }}
+                    >
+                      {focusUser?.toLowerCase() === commentMenu.author.trim().toLowerCase()
+                        ? 'Show all authors'
+                        : `Only comments by ${commentMenu.author}`}
+                    </Item>
+                  </>
                 )}
                 {canMuteCommenter &&
                   (commentMenu.blocked ? (

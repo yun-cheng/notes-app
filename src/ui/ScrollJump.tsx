@@ -20,9 +20,22 @@ const distanceTo = (end: 'top' | 'bottom') =>
  * Round jump button(s) to return to the top or bottom of a long page.
  * - Anchored (`floating = false`, default): sits above the journal composer / view-only bar, jumping back to the newest end.
  * - Floating (`floating = true`, since 2026-12-06): sits fixed at the bottom-right (clear of `ScrollRail`) on Photos,
- *   Files, Links, History, Trash and Archive, offering Scroll to top and/or Scroll to bottom whenever the page is long.
+ *   Files, Links, History, Trash, Archive, and Feed Spaces, offering Scroll to top/bottom and optional Refresh feeds.
  */
-export function ScrollJump({ to, floating = false }: { to: 'top' | 'bottom' | 'both'; floating?: boolean }) {
+export function ScrollJump({
+  to,
+  floating = false,
+  onRefresh,
+  refreshing = false,
+  refreshBadge = 0,
+}: {
+  to: 'top' | 'bottom' | 'both';
+  floating?: boolean;
+  /** Optional feed reload callback shown alongside floating Scroll to top once scrolled down (or when read posts await sweep). */
+  onRefresh?: () => void;
+  refreshing?: boolean;
+  refreshBadge?: number;
+}) {
   const [state, setState] = useState({ top: false, bottom: false });
 
   useEffect(() => {
@@ -52,7 +65,8 @@ export function ScrollJump({ to, floating = false }: { to: 'top' | 'bottom' | 'b
     };
   }, [to]);
 
-  if (!state.top && !state.bottom) return null;
+  const showRefresh = floating && !!onRefresh && (state.top || refreshBadge > 0 || !!refreshing);
+  if (!state.top && !state.bottom && !showRefresh) return null;
 
   const button = (end: 'top' | 'bottom') => {
     const label = end === 'top' ? 'Scroll to top' : 'Scroll to bottom';
@@ -65,8 +79,28 @@ export function ScrollJump({ to, floating = false }: { to: 'top' | 'bottom' | 'b
   };
 
   if (floating) {
+    const refreshTitle =
+      refreshBadge > 0
+        ? `Refresh feed & hide ${refreshBadge} read ${refreshBadge === 1 ? 'post' : 'posts'}`
+        : 'Refresh feed & scroll to top';
     return (
       <div className="scroll-jump-float">
+        {showRefresh && (
+          <button
+            type="button"
+            className={`scroll-jump scroll-jump--refresh${refreshing ? ' is-spinning' : ''}${refreshBadge > 0 ? ' has-badge' : ''}`}
+            aria-label="Refresh feed"
+            title={refreshTitle}
+            disabled={refreshing}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onRefresh?.();
+            }}
+          >
+            <Icon name="sync" size={18} />
+            {refreshBadge > 0 && <span className="scroll-jump__dot" aria-hidden="true" />}
+          </button>
+        )}
         {state.top && button('top')}
         {state.bottom && button('bottom')}
       </div>

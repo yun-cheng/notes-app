@@ -20,7 +20,7 @@ import { parsePayload } from '../../domain/payload';
 import { useEntryRemindersState } from '../../state/entryReminders';
 import { stopLiveLocationTracking, useActiveLiveShares } from '../../state/chatWave';
 import { useViewOnly } from '../viewOnly';
-import { ScrollJump } from '../ScrollJump';
+import { ScrollJump, toEnd } from '../ScrollJump';
 import { ACTIVE_DOCK, PAGE_HEAD, ScrollRail } from '../ScrollRail';
 import { useMediaQuery } from '../useMediaQuery';
 import { useShownItems } from '../useShownItems';
@@ -332,6 +332,7 @@ function JournalStream() {
   const [feedPinnedOnly, setFeedPinnedOnly] = useState(false);
   const [feedStreamSort, setFeedStreamSort] = useState<'newest' | 'hot' | 'oldest'>('newest');
   const [syncingFeeds, setSyncingFeeds] = useState(false);
+  const [feedRefreshSeq, setFeedRefreshSeq] = useState(0);
   const feedSyncMountedRef = useRef(true);
   const feedSyncGenRef = useRef(0);
   useEffect(() => {
@@ -351,6 +352,7 @@ function JournalStream() {
     setFeedPinnedOnly(false);
     setFeedStreamSort('newest');
     setSyncingFeeds(false);
+    setFeedRefreshSeq(0);
   }, [openReadableVaultId, filter.feeds, accountId]);
 
   const handleFeedReadFilterChange = useCallback((next: 'unread' | 'read' | 'all') => {
@@ -553,8 +555,8 @@ function JournalStream() {
         return { key, label, count };
       });
   }, [inFeedSpace, items, vault?.name]);
-  const { feedFilteredItems, feedReadCount, feedReadHiddenCount } = useMemo(() => {
-    if (!showFeedNewsroom) return { feedFilteredItems: items, feedReadCount: 0, feedReadHiddenCount: 0 };
+  const { feedFilteredItems, feedReadCount, feedReadHiddenCount, feedPendingReadSweepCount } = useMemo(() => {
+    if (!showFeedNewsroom) return { feedFilteredItems: items, feedReadCount: 0, feedReadHiddenCount: 0, feedPendingReadSweepCount: 0 };
     const cutoff =
       inFeedSpace && feedTimeRange === '24h'
         ? Date.now() - 86_400_000
@@ -607,7 +609,8 @@ function JournalStream() {
         return b.card.createdAt - a.card.createdAt;
       });
     }
-    return { feedFilteredItems: out, feedReadCount: readCount, feedReadHiddenCount: hiddenReadCount };
+    const pendingReadSweepCount = feedReadFilter === 'unread' ? Math.max(0, readCount - hiddenReadCount) : 0;
+    return { feedFilteredItems: out, feedReadCount: readCount, feedReadHiddenCount: hiddenReadCount, feedPendingReadSweepCount: pendingReadSweepCount };
   }, [
     showFeedNewsroom,
     inFeedSpace,
@@ -955,6 +958,8 @@ function JournalStream() {
           return;
         }
         setSessionReadSnapshot(getReadFeedIdsSnapshot());
+        setFeedRefreshSeq((n) => n + 1);
+        if (window.scrollY > 0) toEnd('top');
         if (dcardExtSynced) {
           if (dcardError) {
             toast(dcardError);
@@ -994,6 +999,8 @@ function JournalStream() {
       await engine.sync().catch(() => undefined);
       if (isStale()) return;
       setSessionReadSnapshot(getReadFeedIdsSnapshot());
+      setFeedRefreshSeq((n) => n + 1);
+      if (window.scrollY > 0) toEnd('top');
       if (failed > 0 && imported === 0) {
         toast(dcardError || `Could not sync ${failed === activeRss.length ? 'feeds' : `${failed} of ${activeRss.length} feeds`}.`);
       } else if (imported > 0) {
@@ -1015,6 +1022,31 @@ function JournalStream() {
       }
     }
   }, [openReadableVaultId, syncingFeeds, viewOnly, engine, toast, vault, index]);
+
+  const handleRefreshFeedView = useCallback(async () => {
+    if (inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role)) {
+      await handleSyncFeedSpace();
+      return;
+    }
+    if (syncingFeeds) return;
+    const gen = ++feedSyncGenRef.current;
+    const isStale = () => !feedSyncMountedRef.current || gen !== feedSyncGenRef.current;
+    setSyncingFeeds(true);
+    try {
+      await engine.sync().catch(() => undefined);
+      if (isStale()) return;
+      setSessionReadSnapshot(getReadFeedIdsSnapshot());
+      setFeedRefreshSeq((n) => n + 1);
+      if (window.scrollY > 0) toEnd('top');
+      toast(
+        feedPendingReadSweepCount > 0
+          ? `Refreshed feed · cleared ${feedPendingReadSweepCount} read`
+          : 'Feed refreshed',
+      );
+    } finally {
+      if (!isStale()) setSyncingFeeds(false);
+    }
+  }, [inFeedSpace, viewOnly, vault, handleSyncFeedSpace, syncingFeeds, engine, toast, feedPendingReadSweepCount]);
 
   const newTemplate = useCallback(async () => {
     if (viewOnly) return;
@@ -1038,7 +1070,7 @@ function JournalStream() {
       {inFeedSpace && !viewOnly && vault && isVaultAdmin(vault.role) && (
         <button
           type="button"
-          className="icon-btn"
+          className={`icon-btn${syncingFeeds ? ' is-spinning' : ''}`}
           aria-label="Sync feeds"
           title="Sync feeds now"
           disabled={syncingFeeds}
@@ -1373,6 +1405,7 @@ function JournalStream() {
                   onPinnedOnlyChange={inFeedSpace ? setFeedPinnedOnly : undefined}
                   streamSort={inFeedSpace ? feedStreamSort : undefined}
                   onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
+                  refreshSeq={feedRefreshSeq}
                   chronologicalView={
                     feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (
                       <div className="newsroom-empty">
@@ -1408,12 +1441,20 @@ function JournalStream() {
                       <FloatDock open={selecting || viewOnly}>
                         {viewOnly && !selecting ? <ViewOnlyBar to="top" /> : <BatchBar selection={selection} />}
                       </FloatDock>
-                      {!selecting && !viewOnly && <ScrollJump to="both" floating />}
                     </>
                     )
                   }
                 />
               </Suspense>
+              {!selecting && !viewOnly && (
+                <ScrollJump
+                  to="top"
+                  floating
+                  onRefresh={() => void handleRefreshFeedView()}
+                  refreshing={syncingFeeds}
+                  refreshBadge={feedPendingReadSweepCount}
+                />
+              )}
             </OneOnOneProvider>
             </SpacePresenceProvider>
             </SpaceMembersProvider>

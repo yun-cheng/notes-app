@@ -2,14 +2,17 @@ import { describe, expect, it } from 'vitest';
 import {
   withTelegramFolder,
   BUILTIN_ALL,
+  BUILTIN_FEEDS,
   BUILTIN_PERSONAL,
   BUILTIN_SHARED,
   computeVaultActivity,
   filterVaultsByFolder,
   formatChatTime,
   parseChatFolders,
+  parseStoredChatFolders,
   sortVaultsByActivity,
 } from './chatFolders';
+import { folderTabs } from '../ui/folderScope';
 import type { NoteCard, Vault } from './types';
 
 const vault = (id: string, name: string, members = 1): Vault => ({
@@ -45,8 +48,31 @@ describe('chatFolders', () => {
       { id: 'f1', name: 'Work', vaultIds: ['v1', 'v2'] },
     ]);
     expect(parseChatFolders([{ id: 'all', name: 'All', vaultIds: [] }])).toBeUndefined();
+    expect(parseChatFolders([{ id: 'feeds', name: 'Feeds', vaultIds: [] }])).toBeUndefined();
     expect(parseChatFolders([{ id: 'f1', name: '', vaultIds: [] }])).toBeUndefined();
     expect(parseChatFolders('nope')).toBeUndefined();
+  });
+
+  it('migrates legacy stored custom folder id="feeds" without dropping sibling folders', () => {
+    expect(
+      parseStoredChatFolders([
+        { id: 'work', name: 'Work', vaultIds: ['v1'] },
+        { id: 'feeds', name: 'Feeds', vaultIds: ['v2'] },
+      ]),
+    ).toEqual([
+      { id: 'work', name: 'Work', vaultIds: ['v1'] },
+      { id: 'feeds-custom', name: 'Feeds', vaultIds: ['v2'] },
+    ]);
+    // Avoids colliding when 'feeds-custom' already exists.
+    expect(
+      parseStoredChatFolders([
+        { id: 'feeds-custom', name: 'Custom Feeds', vaultIds: ['v1'] },
+        { id: 'feeds', name: 'Legacy Feeds', vaultIds: ['v2'] },
+      ]),
+    ).toEqual([
+      { id: 'feeds-custom', name: 'Custom Feeds', vaultIds: ['v1'] },
+      { id: 'feeds-custom-2', name: 'Legacy Feeds', vaultIds: ['v2'] },
+    ]);
   });
 
   it('computes last message preview, relative time, sorting, and folder filtering', () => {
@@ -92,6 +118,16 @@ describe('chatFolders', () => {
     expect(filterVaultsByFolder(sorted, BUILTIN_PERSONAL, folders).map((v) => v.id)).toEqual(['v-personal']);
     expect(filterVaultsByFolder(sorted, 'custom-1', folders).map((v) => v.id)).toEqual(['v-family']);
     expect(formatChatTime(now - 24 * 60 * 60_000, now)).toBe('Yesterday');
+
+    // Feed Spaces automatically appear under the built-in Feeds tab and stay out of Personal.
+    const vFeed: Vault = { ...vault('v-feed', 'PTT News', 1), chat: { feed: { enabled: true } } };
+    const withFeed = [vPersonal, vFamily, vFeed];
+    expect(folderTabs([vPersonal, vFamily], []).map((t) => t.id)).toEqual([BUILTIN_ALL, BUILTIN_SHARED, BUILTIN_PERSONAL]);
+    expect(folderTabs(withFeed, []).map((t) => t.id)).toEqual([BUILTIN_ALL, BUILTIN_FEEDS, BUILTIN_SHARED, BUILTIN_PERSONAL]);
+    expect(folderTabs([vPersonal, vFeed], []).map((t) => t.id)).toEqual([BUILTIN_ALL, BUILTIN_FEEDS]);
+    expect(filterVaultsByFolder(withFeed, BUILTIN_FEEDS, []).map((v) => v.id)).toEqual(['v-feed']);
+    expect(filterVaultsByFolder(withFeed, BUILTIN_PERSONAL, []).map((v) => v.id)).toEqual(['v-personal']);
+    expect(filterVaultsByFolder(withFeed, BUILTIN_ALL, []).map((v) => v.id)).toEqual(['v-personal', 'v-family', 'v-feed']);
   });
 });
 

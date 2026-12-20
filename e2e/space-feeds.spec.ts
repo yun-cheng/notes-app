@@ -843,11 +843,18 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(postPage.locator('.bubble__feed-category')).toHaveText('請益');
     await expect(postPage.locator('.note-sheet__feed-title')).toHaveText(postCleanTitle);
 
-    const titleTopBeforeComments = await postPage.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
+    const titleRectBefore = await postPage.locator('.note-sheet__feed-title').evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left };
+    });
     const commentsBox = postPage.getByRole('region', { name: 'Comments' });
     await expect(commentsBox).toContainText('感謝分享，超詳細！', { timeout: 10_000 });
-    const titleTopAfterComments = await postPage.locator('.note-sheet__feed-title').evaluate((el) => el.getBoundingClientRect().top);
-    expect(Math.abs(titleTopAfterComments - titleTopBeforeComments)).toBeLessThan(2);
+    const titleRectAfter = await postPage.locator('.note-sheet__feed-title').evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left };
+    });
+    expect(Math.abs(titleRectAfter.top - titleRectBefore.top)).toBeLessThan(2);
+    expect(Math.abs(titleRectAfter.left - titleRectBefore.left)).toBeLessThan(1);
 
     // Inline image is embedded directly inside the post body between the single-newline lines (no raw URL text);
     // remaining enclosure image #2 shows below via FeedMedia without duplicating #1.
@@ -889,7 +896,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).toContainText('補充一下底薪不含股票，而且今年分紅是看團隊績效跟公司整體獲利來算的');
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(6);
 
-    // Toggle Search comments -> floor jump (#2 and #4 inside merged opdev #3-#4) & click-author filter (`Author: alice ×`).
+    // Toggle Search comments -> floor jump (#2 and #4 inside merged opdev #3-#4) & click-author highlight (`Highlighting: alice (1) ×`) without hiding other comments.
     await commentsBox.getByRole('button', { name: 'Search comments' }).click();
     const commentSearch = commentsBox.getByRole('searchbox', { name: 'Search comments' });
     await commentSearch.fill('#2');
@@ -900,9 +907,11 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).toContainText('體獲利來算的');
     await commentSearch.fill('');
     await commentsBox.getByRole('button', { name: 'alice' }).first().click();
-    await expect(commentsBox.getByRole('button', { name: 'Author: alice ×' })).toBeVisible();
-    await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
-    await commentsBox.getByRole('button', { name: 'Author: alice ×' }).click();
+    await expect(commentsBox.getByRole('button', { name: 'Highlighting: alice (1) ×' })).toBeVisible();
+    await expect(commentsBox.locator('.feed-comment')).toHaveCount(6);
+    await expect(commentsBox.locator('.feed-comment--highlighted')).toHaveCount(1);
+    await commentsBox.getByRole('button', { name: 'Highlighting: alice (1) ×' }).click();
+    await expect(commentsBox.locator('.feed-comment--highlighted')).toHaveCount(0);
 
     // Native PickMenu Filter comments -> Downvoted (↓) -> Author (OP) -> All comments.
     await pickMenu(commentsBox, /^Filter comments/, /Downvoted/);
@@ -1388,6 +1397,14 @@ test('Dedicated Feed Space Reader UX: For You default, read-only Reader Sheet, f
     await expect(page.getByRole('button', { name: 'Type of entry' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: /Voice call/i })).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Sync feeds' })).toBeVisible();
+
+    // Feed Spaces automatically appear under the built-in `Feeds` tab in the sidebar space list (and stay out of `Personal`).
+    const folderTablist = page.getByRole('tablist', { name: 'Folders' });
+    await expect(folderTablist.getByRole('tab', { name: 'Feeds', exact: true })).toBeVisible();
+    await folderTablist.getByRole('tab', { name: 'Feeds', exact: true }).click();
+    await expect(page.locator('.sidebar__vaults .folder-pane')).toContainText(feedSpaceName);
+    await expect(page.locator('.sidebar__vaults .folder-pane')).not.toContainText(normalSpaceName);
+    await folderTablist.getByRole('tab', { name: 'All', exact: true }).click();
 
     // Multi-source PickMenu & direct clickable Board / Subgroup breadcrumbs on cards!
     await expect(page.locator('.newsroom-card')).toHaveCount(3, { timeout: 25_000 });
@@ -2099,11 +2116,12 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(commentsSection.locator('.feed-comment__thumb')).toHaveCount(1);
     await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
 
-    // Clickable author filter on named commenter -> narrows to 1 comment, then clear chip.
+    // Clicking a named commenter highlights all comments by that author without hiding the rest of the thread, then clear chip.
     await commentsSection.getByRole('button', { name: '國立清華大學', exact: true }).click();
-    await expect(commentsSection.locator('.feed-comment')).toHaveCount(1);
-    await commentsSection.getByRole('button', { name: /Author: 國立清華大學 ×/ }).click();
     await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
+    await expect(commentsSection.locator('.feed-comment--highlighted')).toHaveCount(1);
+    await commentsSection.getByRole('button', { name: /Highlighting: 國立清華大學 \(1\) ×/ }).click();
+    await expect(commentsSection.locator('.feed-comment--highlighted')).toHaveCount(0);
 
     await commentsSection.getByRole('button', { name: 'Summarize' }).click();
     await expect(commentsSection.getByRole('region', { name: 'AI comment summary' })).toContainText('原PO也補充了二面考題');
@@ -2111,11 +2129,12 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await postPage.getByRole('button', { name: 'Back' }).click();
     await expect(postPage).toHaveCount(0);
 
-    // Clear source filter -> tech post is marked Read (✓) and stays in place until Refresh/Sync feeds sweeps it out!
+    // Clear source filter -> tech post is marked Read (✓) and stays in place, showing floating Refresh feed button until clicked!
     await pickMenu(page, /^Filter by source/, 'All sources');
     await expect(page.locator('.newsroom-card')).toHaveCount(2);
     await expect(page.locator('.newsroom-card', { hasText: techCleanTitle }).locator('.feed-read-mark')).toBeVisible();
-    await page.getByRole('button', { name: 'Sync feeds' }).click();
+    await expect(page.locator('.scroll-jump-float').getByRole('button', { name: 'Refresh feed' })).toBeVisible();
+    await page.locator('.scroll-jump-float').getByRole('button', { name: 'Refresh feed' }).click();
     await expect(page.locator('.newsroom-card')).toHaveCount(1, { timeout: 10_000 });
     await expect(page.locator('.newsroom-card').first()).toContainText(stockTitle);
 

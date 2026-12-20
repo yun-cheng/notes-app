@@ -676,6 +676,16 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await page.route('https://i.imgur.com/**', (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
     );
+    // Simulate a legacy HTTP-only `.jpg` host whose HTTPS upgrade fails, triggering automatic `/api/fetch-image` proxy fallback.
+    await page.route('https://legacy-ptt.example.test/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'text/plain', body: 'not-an-image' }),
+    );
+    let proxiedHttpImageUrl = '';
+    await page.route('**/api/fetch-image', async (route) => {
+      const body = (route.request().postDataJSON() ?? {}) as { url?: string };
+      proxiedHttpImageUrl = body.url ?? '';
+      await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+    });
     const postCleanTitle = `2026 軟體工程師面試心得 ${stamp}`;
     const postTitle = `[請益] ${postCleanTitle}`;
     await page.evaluate(
@@ -697,7 +707,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
                 platform: 'ptt',
                 author: 'opdev (原PO工程師)',
                 title,
-                text: '\x1b[1;33m分享最近幾間台北外商與新創的面試流程與心得。\x1b[m\nhttps://i.imgur.com/DemoChart.png\n\x1b[44;1;33m補充：\x1b[1;31m以上皆為實際面試經驗。\x1b[m',
+                text:
+                  '\x1b[1;33m分享最近幾間台北外商與新創的面試流程與心得。\x1b[m\nhttps://i.imgur.com/DemoChart.png\n\x1b[44;1;33m補充：\x1b[1;31m以上皆為實際面試經驗。\x1b[m\n\n我覺得這次面試最大的收穫在於團隊非常重視系統架構與長期維護性，加上面試官\n人很友善也給了許多具體建議。\n\n如題\n想問大家怎麼看？\n\nhttp://legacy-ptt.example.test/salary.jpg',
                 images: ['https://i.imgur.com/DemoChart.png', 'https://i.imgur.com/DemoChart2.png'],
                 url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872000.A.777.html',
                 publishedAt: Date.now() - 120_000,
@@ -856,30 +867,47 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     expect(Math.abs(titleRectAfter.top - titleRectBefore.top)).toBeLessThan(2);
     expect(Math.abs(titleRectAfter.left - titleRectBefore.left)).toBeLessThan(1);
 
-    // Inline image is embedded directly inside the post body between the single-newline lines (no raw URL text);
+    // Inline images are embedded directly inside the post body (including legacy `http://` `.jpg` via HTTPS upgrade -> `/api/fetch-image` blob fallback);
     // remaining enclosure image #2 shows below via FeedMedia without duplicating #1.
-    const inlineImg = postPage.locator('.note-sheet__feed-body .feed-inline-img img');
-    await expect(inlineImg).toHaveCount(1);
-    await expect(inlineImg).toHaveAttribute('src', 'https://i.imgur.com/DemoChart.png');
+    const inlineImgs = postPage.locator('.note-sheet__feed-body .feed-inline-img img');
+    await expect(inlineImgs).toHaveCount(2);
+    await expect(inlineImgs.nth(0)).toHaveAttribute('src', 'https://i.imgur.com/DemoChart.png');
+    await expect(inlineImgs.nth(1)).toHaveAttribute('src', /^blob:/, { timeout: 10_000 });
+    expect(proxiedHttpImageUrl).toBe('http://legacy-ptt.example.test/salary.jpg');
     await expect(postPage.locator('.feed-reader-prose')).not.toContainText('https://i.imgur.com/DemoChart.png');
-    await expect(postPage.locator('.feed-reader-prose > *')).toHaveCount(3);
+    await expect(postPage.locator('.feed-reader-prose')).not.toContainText('http://legacy-ptt.example.test/salary.jpg');
+    await expect(postPage.locator('.feed-reader-prose > *')).toHaveCount(6);
     await expect(postPage.locator('.feed-reader-prose > p').nth(0)).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
     await expect(postPage.locator('.feed-reader-prose > p').nth(1)).toContainText('補充：以上皆為實際面試經驗。');
     // PTT ANSI text styles render with allowlisted `.ptt-s` classes + `data-ptt-style` and visible colors/backgrounds.
     await expect(postPage.locator('.feed-reader-prose .ptt-s.ptt-f3.ptt-hl[data-ptt-style="f3 hl"]')).toContainText('分享最近幾間台北外商與新創的面試流程與心得。');
     await expect(postPage.locator('.feed-reader-prose .ptt-s.ptt-b4.ptt-f3.ptt-hl[data-ptt-style="f3 b4 hl"]')).toHaveText('補充：');
     await expect(postPage.locator('.feed-reader-prose .ptt-s.ptt-b4.ptt-f1.ptt-hl[data-ptt-style="f1 b4 hl"]')).toHaveText('以上皆為實際面試經驗。');
+    // Legacy 80-col PTT hard-wrapped prose unwraps cleanly into a single flowing paragraph (0 `<br>`),
+    // while short intentional lines (`如題\n想問大家怎麼看？`) keep their `<br>`.
+    const reflowedPara = postPage.locator('.feed-reader-prose p', { hasText: '我覺得這次面試最大的收穫' });
+    await expect(reflowedPara).toContainText('加上面試官人很友善也給了許多具體建議。');
+    await expect(reflowedPara.locator('br')).toHaveCount(0);
+    const shortPara = postPage.locator('.feed-reader-prose p', { hasText: '想問大家怎麼看？' });
+    await expect(shortPara.locator('br')).toHaveCount(1);
+    // Overflow `⋯` -> "Original line breaks" toggles raw BBS line breaks back on and off cleanly.
+    await postPage.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menu', { name: 'More options' }).getByRole('menuitemcheckbox', { name: 'Original line breaks' }).click();
+    await expect(reflowedPara.locator('br')).toHaveCount(1);
+    await postPage.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('menu', { name: 'More options' }).getByRole('menuitemcheckbox', { name: 'Original line breaks' }).click();
+    await expect(reflowedPara.locator('br')).toHaveCount(0);
     await expect(postPage.locator('.bubble__feed-media img')).toHaveCount(1);
     await expect(postPage.locator('.bubble__feed-media img')).toHaveAttribute('src', 'https://i.imgur.com/DemoChart2.png');
 
-    // Clicking the inline photo opens our app's native PhotoViewer showing ALL 2 photos in the feed entry (1 / 2 -> 2 / 2),
+    // Clicking the inline photo opens our app's native PhotoViewer showing ALL 3 photos in the feed entry (1 / 3 -> 2 / 3),
     // and Escape closes ONLY PhotoViewer while keeping the full-page post view open!
-    await postPage.locator('.feed-inline-img__btn').click();
+    await postPage.locator('.feed-inline-img__btn').first().click();
     const viewer = page.locator('.viewer[role="dialog"]');
     await expect(viewer).toBeVisible({ timeout: 10_000 });
-    await expect(viewer.locator('.viewer__count')).toHaveText('1 / 2');
+    await expect(viewer.locator('.viewer__count')).toHaveText('1 / 3');
     await page.keyboard.press('ArrowRight');
-    await expect(viewer.locator('.viewer__count')).toHaveText('2 / 2');
+    await expect(viewer.locator('.viewer__count')).toHaveText('2 / 3');
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
     await expect(postPage).toBeVisible();
@@ -896,7 +924,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).toContainText('補充一下底薪不含股票，而且今年分紅是看團隊績效跟公司整體獲利來算的');
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(6);
 
-    // Toggle Search comments -> floor jump (#2 and #4 inside merged opdev #3-#4) & click-author highlight (`Highlighting: alice (1) ×`) without hiding other comments.
+    // Toggle Search comments -> floor jump (#2 and #4 inside merged opdev #3-#4) & click-author highlight in-place with ZERO layout shift and without hiding other comments.
     await commentsBox.getByRole('button', { name: 'Search comments' }).click();
     const commentSearch = commentsBox.getByRole('searchbox', { name: 'Search comments' });
     await commentSearch.fill('#2');
@@ -906,11 +934,23 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(1);
     await expect(commentsBox).toContainText('體獲利來算的');
     await commentSearch.fill('');
-    await commentsBox.getByRole('button', { name: 'alice' }).first().click();
-    await expect(commentsBox.getByRole('button', { name: 'Highlighting: alice (1) ×' })).toBeVisible();
+    const aliceBtn = commentsBox.getByRole('button', { name: 'alice' }).first();
+    const listGapBefore = await commentsBox.evaluate((el) => {
+      const head = el.querySelector('.feed-comments__head')!.getBoundingClientRect();
+      const list = el.querySelector('.feed-comments__list')!.getBoundingClientRect();
+      return list.top - head.top;
+    });
+    await aliceBtn.click();
+    await expect(commentsBox.locator('.feed-comments__active-filter')).toHaveCount(0);
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(6);
     await expect(commentsBox.locator('.feed-comment--highlighted')).toHaveCount(1);
-    await commentsBox.getByRole('button', { name: 'Highlighting: alice (1) ×' }).click();
+    const listGapAfter = await commentsBox.evaluate((el) => {
+      const head = el.querySelector('.feed-comments__head')!.getBoundingClientRect();
+      const list = el.querySelector('.feed-comments__list')!.getBoundingClientRect();
+      return list.top - head.top;
+    });
+    expect(Math.abs(listGapAfter - listGapBefore)).toBeLessThanOrEqual(1);
+    await aliceBtn.click();
     await expect(commentsBox.locator('.feed-comment--highlighted')).toHaveCount(0);
 
     // Native PickMenu Filter comments -> Downvoted (↓) -> Author (OP) -> All comments.
@@ -2116,11 +2156,24 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await expect(commentsSection.locator('.feed-comment__thumb')).toHaveCount(1);
     await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
 
-    // Clicking a named commenter highlights all comments by that author without hiding the rest of the thread, then clear chip.
-    await commentsSection.getByRole('button', { name: '國立清華大學', exact: true }).click();
+    // Clicking a named commenter highlights all comments by that author in-place with zero top-bar layout shift, then clicking again clears it.
+    const nthuBtn = commentsSection.getByRole('button', { name: '國立清華大學', exact: true });
+    const dcardGapBefore = await commentsSection.evaluate((el) => {
+      const head = el.querySelector('.feed-comments__head')!.getBoundingClientRect();
+      const list = el.querySelector('.feed-comments__list')!.getBoundingClientRect();
+      return list.top - head.top;
+    });
+    await nthuBtn.click();
+    await expect(commentsSection.locator('.feed-comments__active-filter')).toHaveCount(0);
     await expect(commentsSection.locator('.feed-comment')).toHaveCount(2);
     await expect(commentsSection.locator('.feed-comment--highlighted')).toHaveCount(1);
-    await commentsSection.getByRole('button', { name: /Highlighting: 國立清華大學 \(1\) ×/ }).click();
+    const dcardGapAfter = await commentsSection.evaluate((el) => {
+      const head = el.querySelector('.feed-comments__head')!.getBoundingClientRect();
+      const list = el.querySelector('.feed-comments__list')!.getBoundingClientRect();
+      return list.top - head.top;
+    });
+    expect(Math.abs(dcardGapAfter - dcardGapBefore)).toBeLessThanOrEqual(1);
+    await nthuBtn.click();
     await expect(commentsSection.locator('.feed-comment--highlighted')).toHaveCount(0);
 
     await commentsSection.getByRole('button', { name: 'Summarize' }).click();

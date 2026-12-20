@@ -175,7 +175,7 @@ export function cleanHttpUrl(raw: string | undefined | null, baseUrl?: string): 
 
 function cleanHttpsImage(raw: string | undefined | null, baseUrl?: string): string | undefined {
   const url = cleanHttpUrl(raw, baseUrl);
-  if (!url || !url.startsWith('https://')) return undefined;
+  if (!url) return undefined;
   // Reject 1x1 tracking pixels.
   if (/(?:doubleclick\.net|feedburner\.com\/~|pixel\.wp\.com|\/1x1\.)/i.test(url)) return undefined;
   return url;

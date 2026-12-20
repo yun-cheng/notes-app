@@ -72,7 +72,20 @@ const PTT_ATOM_PATH_RE = /^\/atom\/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\.xml$/;
 const ANNOUNCEMENT_TITLE_RE = /^(?:Re:\s*|Fw:\s*)*\[(?:公告|版務)\]/i;
 const SERIES_PREFIX_RE = /^(?:(Re:\s*)|(Fw:\s*|\[Fw\]\s*))/i;
 const TITLE_TAG_RE = /^\[([^\[\]]{1,16})\]/;
-const IMAGE_URL_RE = /^https:\/\/[^\s<>"']+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s<>"']*)?$/i;
+const IMAGE_URL_RE = /^https?:\/\/[^\s<>"']+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s<>"']*)?$/i;
+const HTTPS_IMAGE_HOSTS = new Set([
+  'i.imgur.com',
+  'imgur.com',
+  'm.imgur.com',
+  'i.meee.com.tw',
+  'meee.com.tw',
+  'www.meee.com.tw',
+  'pbs.twimg.com',
+  'megapx-assets.dcard.tw',
+  'megapx.dcard.tw',
+  'i.redd.it',
+  'preview.redd.it',
+]);
 const IMGUR_PAGE_RE = /^https?:\/\/(?:m\.)?imgur\.com\/([A-Za-z0-9]{5,12})(?:[?#].*)?$/i;
 const MEEE_PAGE_RE = /^https?:\/\/(?:www\.)?meee\.com\.tw\/([A-Za-z0-9]{6,14})(?:[?#].*)?$/i;
 const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
@@ -665,7 +678,11 @@ export function parsePttBoardIndex(html: string, board: string, now = Date.now()
   return { board, entries, prevPageUrl };
 }
 
-/** Normalizes direct HTTPS image URLs plus single-image Imgur and Taiwan `meee.com.tw` links into safe HTTPS image URLs. */
+/**
+ * Normalizes direct HTTP(S) image URLs plus single-image Imgur and Taiwan `meee.com.tw` links into safe public image URLs.
+ * Upgrades known HTTPS-capable hosts (`i.imgur.com`, `i.meee.com.tw`, etc.) from `http://` to `https://` automatically
+ * while preserving clean `http://` URLs for legacy image hosts so the reader can upgrade or proxy them cleanly.
+ */
 export function normalizePttImageUrl(raw: string): string | null {
   const trimmed = raw.trim();
   const imgur = trimmed.match(IMGUR_PAGE_RE);
@@ -679,7 +696,18 @@ export function normalizePttImageUrl(raw: string): string | null {
         : null;
   if (!candidate) return null;
   const cleaned = cleanHttpUrl(candidate);
-  if (!cleaned || !cleaned.startsWith('https://')) return null;
+  if (!cleaned) return null;
+  if (cleaned.startsWith('http://')) {
+    try {
+      const u = new URL(cleaned);
+      if (HTTPS_IMAGE_HOSTS.has(u.hostname.toLowerCase())) {
+        u.protocol = 'https:';
+        return u.href;
+      }
+    } catch {
+      return null;
+    }
+  }
   return cleaned;
 }
 

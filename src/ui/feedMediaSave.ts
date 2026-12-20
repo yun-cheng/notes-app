@@ -132,7 +132,7 @@ export function useSaveFeedImagesToDrive(card: NoteCard | TodoCard | undefined) 
           const archivedSet = new Set<string>(latest.feed.archivedImages ?? []);
           for (const u of savedUrls) {
             const norm = canonicalFeedImageUrl(u, feedImageSet) ?? u;
-            if (norm.startsWith('https://')) archivedSet.add(norm);
+            if (norm.startsWith('https://') || norm.startsWith('http://')) archivedSet.add(norm);
           }
           const nextArchived = [...archivedSet].slice(-MAX_ARCHIVED_URLS);
 

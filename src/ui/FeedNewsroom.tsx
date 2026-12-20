@@ -1036,7 +1036,9 @@ export default function FeedNewsroom({
     hasThreadBelow = false,
   ) => {
     const { card, ai } = item;
-    const excerpt = feedPreviewExcerpt(card.content, card.feed?.images, isRelated ? 180 : 360);
+    const excerpt = feedPreviewExcerpt(card.content, card.feed?.images, isRelated ? 180 : 360, {
+      platform: card.feed?.platform,
+    });
     const header = card.feed ? formatFeedHeader(card.feed, { currentSpaceName, title: card.title }) : null;
     const srcKey = card.feed ? feedSourceKey(card.feed) : '';
     const displayTitle = card.title ? parseFeedTitle(card.feed, card.title).displayTitle : '';
@@ -1781,7 +1783,7 @@ export default function FeedNewsroom({
                     const caption =
                       ai?.summary ||
                       displayTitle ||
-                      feedPreviewExcerpt(card.content, card.feed?.images, 140);
+                      feedPreviewExcerpt(card.content, card.feed?.images, 140, { platform: card.feed?.platform });
                     const visualAge = formatRelativeFeedTime(card.createdAt, nowTick);
                     return (
                       <NewsroomCardMenuHost key={card.id} card={card} extras={cardMenuExtras(card)}>

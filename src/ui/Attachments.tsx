@@ -28,6 +28,7 @@ import { Icon } from './Icon';
 import { useLinkPreview } from './useLinkPreview';
 import { useBackdropClose } from './useBackdrop';
 import { useCopyPhoto } from './copyPhoto';
+import { useFeedImageSrc } from './useFeedImageSrc';
 import { useInView } from './useInView';
 import { HoverPlay, VideoMark, VideoPlayer, VideoStill } from './video';
 import { VoiceMessage } from './voice';
@@ -347,7 +348,8 @@ export function PhotoViewer({
   const displayId = externalUrl ? currentId : displayPhotoId(currentId, shown);
   // A video or external feed photo isn't fetched through the Drive attachment pipeline.
   const { url: storedUrl, state } = usePhotoUrl(video || !displayId || externalUrl ? '' : displayId);
-  const url = externalUrl ?? storedUrl;
+  const externalImg = useFeedImageSrc(externalUrl);
+  const url = externalUrl ? (externalImg.broken ? null : (externalImg.displaySrc ?? null)) : storedUrl;
   const step = (d: number) => {
     if (!ids.length) return;
     pickAt((Math.min(rawAt, ids.length - 1) + d + ids.length) % ids.length);
@@ -542,6 +544,7 @@ export function PhotoViewer({
           src={full ?? url}
           alt={`Photo ${at + 1} of ${ids.length}`}
           referrerPolicy={externalUrl ? 'no-referrer' : undefined}
+          onError={externalUrl ? externalImg.onError : undefined}
           {...zoom.image}
           style={zoom.zoom.scale === 1 && swipe.style ? { ...zoom.image.style, ...swipe.style } : zoom.image.style}
           onContextMenu={(e) => {
@@ -815,7 +818,7 @@ function StripThumb({
     <button ref={ref} type="button" className={`viewer__thumb${current ? ' is-current' : ''}`} aria-label={label} aria-current={current || undefined} onClick={onPick}>
       {seen || current ? (
         externalUrl ? (
-          <img src={externalUrl} alt="" referrerPolicy="no-referrer" draggable={false} />
+          <ExternalStripImage externalUrl={externalUrl} />
         ) : video ? (
           <VideoStill file={video} />
         ) : (
@@ -826,6 +829,15 @@ function StripThumb({
       )}
       {video && <VideoMark duration={video.duration} />}
     </button>
+  );
+}
+
+function ExternalStripImage({ externalUrl }: { externalUrl: string }) {
+  const { displaySrc, broken, onError } = useFeedImageSrc(externalUrl);
+  return !broken && displaySrc ? (
+    <img src={displaySrc} alt="" referrerPolicy="no-referrer" draggable={false} onError={onError} />
+  ) : (
+    <Icon name="image" size={16} />
   );
 }
 

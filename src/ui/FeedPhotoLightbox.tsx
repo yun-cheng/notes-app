@@ -30,10 +30,7 @@ export function FeedPhotoLightbox({
   const { ids, externalUrls, startIndex, facts } = useMemo(() => {
     const extList = urls
       ? urls
-          .map((u) => {
-            const safe = safeHttpHref(u);
-            return safe?.startsWith('https://') ? safe : null;
-          })
+          .map((u) => safeHttpHref(u))
           .filter((u): u is string => !!u)
       : card
         ? collectFeedEntryPhotoUrls(card)

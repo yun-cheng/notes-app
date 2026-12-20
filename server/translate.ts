@@ -604,8 +604,8 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       }
       canPersist = matchesCardPayloadPieces(cardVault.payload, pieces as string[], cardId, cardVault.vault_id, at);
     } else if (vaultId) {
-      // Validate the caller's vault FIRST (without probing `cards` for arbitrary `cardId`s, which would create a
-      // zero-quota card-ID existence oracle). Because `hasCard` is false, this path NEVER reads or writes `card_translations`.
+      // Validate the caller's vault FIRST so encrypted / cloud_translate=0 vaults return 403 uniformly
+      // without leaking card existence via 404 vs 403, then reject any existing unreadable cardId with 404.
       const vaultRow = await c.env.DB.prepare(
         `SELECT (v.encryption IS NOT NULL) AS encrypted, v.cloud_translate
          FROM vaults v
@@ -617,6 +617,8 @@ export function translateRoutes(app: Hono<AppEnv>, now: () => number) {
       if (!vaultRow) return c.json({ error: 'Card not found' }, 404);
       if (vaultRow.encrypted !== 0) return c.json({ error: 'Entries in an encrypted space aren’t sent to the server' }, 403);
       if (vaultRow.cloud_translate === 0) return c.json({ error: 'Cloud translation is turned off for this space' }, 403);
+      const existingCard = await c.env.DB.prepare(`SELECT 1 AS yes FROM cards WHERE id = ?`).bind(cardId).first<{ yes: number }>();
+      if (existingCard) return c.json({ error: 'Card not found' }, 404);
     } else {
       return c.json({ error: 'Card not found' }, 404);
     }

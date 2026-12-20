@@ -236,16 +236,24 @@ describe('fetching a pasted picture', () => {
 
   it('fast-rejects oversized content-length before reading body', async () => {
     let readCalled = false;
-    const body = new ReadableStream({
-      pull() {
-        readCalled = true;
+    let cancelled = false;
+    const body = new ReadableStream(
+      {
+        pull() {
+          readCalled = true;
+        },
+        cancel() {
+          cancelled = true;
+        },
       },
-    });
+      { highWaterMark: 0 },
+    );
     const webFetch = async () =>
       new Response(body, { headers: { 'content-type': 'image/png', 'content-length': String(11 * 1024 * 1024) } });
     const { call, signIn } = setup({ webFetch });
     const { cookie } = await signIn('ann');
     expect((await fetchImage(call, cookie, 'https://a.example/huge.png')).status).toBe(413);
     expect(readCalled).toBe(false);
+    expect(cancelled).toBe(true);
   });
 });

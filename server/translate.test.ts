@@ -847,19 +847,36 @@ describe('translating on the server', () => {
     expect((await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'exp-1', pieces: ['消える'], to: 'en' }) }, ann.cookie)).status).toBe(404);
     expect((await t.call('/api/translate', { method: 'POST', body: JSON.stringify({ cardId: 'del-1', pieces: ['消した'], to: 'en' }) }, ann.cookie)).status).toBe(404);
 
-    // 4. Card-ID existence oracle eliminated: Ben pairing his own vaultId with victim's cardId vs non-existent cardId gets identical 200 status and NEVER writes victim's card_translations.
-    const probeExisting = await t.call(
+    // 4. Card-ID existence oracle eliminated: encrypted vaultId returns 403 identically for existing victim cardId
+    //    and non-existent cardId; batch with open vaultId also returns identical 200 without reading/writing victim's cache.
+    const benEnc = (await (
+      await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'BenEnc', pin, encryption }) }, ben.cookie)
+    ).json()) as Vault;
+    const probeEncExisting = await t.call(
       '/api/translate',
-      { method: 'POST', body: JSON.stringify({ cardId: 'victim-secret', vaultId: ben.vault, pieces: ['テスト'], to: 'en' }) },
+      { method: 'POST', body: JSON.stringify({ cardId: 'victim-secret', vaultId: benEnc.id, pieces: ['テスト'], to: 'en' }) },
       ben.cookie,
     );
-    const probeMissing = await t.call(
+    const probeEncMissing = await t.call(
       '/api/translate',
-      { method: 'POST', body: JSON.stringify({ cardId: 'does-not-exist-xyz', vaultId: ben.vault, pieces: ['テスト'], to: 'en' }) },
+      { method: 'POST', body: JSON.stringify({ cardId: 'does-not-exist-xyz', vaultId: benEnc.id, pieces: ['テスト'], to: 'en' }) },
       ben.cookie,
     );
-    expect(probeExisting.status).toBe(200);
-    expect(probeMissing.status).toBe(200);
+    expect(probeEncExisting.status).toBe(403);
+    expect(probeEncMissing.status).toBe(403);
+
+    const probeBatchExisting = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ vaultId: ben.vault, to: 'en', items: [{ cardId: 'victim-secret', pieces: ['テスト'] }] }) },
+      ben.cookie,
+    );
+    const probeBatchMissing = await t.call(
+      '/api/translate/batch',
+      { method: 'POST', body: JSON.stringify({ vaultId: ben.vault, to: 'en', items: [{ cardId: 'does-not-exist-xyz', pieces: ['テスト'] }] }) },
+      ben.cookie,
+    );
+    expect(probeBatchExisting.status).toBe(200);
+    expect(probeBatchMissing.status).toBe(200);
     expect(await t.db.prepare('SELECT COUNT(*) AS n FROM card_translations WHERE card_id = ?').bind('victim-secret').first()).toEqual({ n: 0 });
 
     // 5. Overlong BCP 47 language tags are rejected with 400.

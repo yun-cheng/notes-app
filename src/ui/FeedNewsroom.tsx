@@ -198,6 +198,8 @@ export interface FeedNewsroomProps {
   onPinnedOnlyChange?: (next: boolean) => void;
   streamSort?: FeedStreamSort;
   onStreamSortChange?: (next: FeedStreamSort) => void;
+  /** Incremented on explicit feed reload/sync to unfreeze and re-snapshot For You ranking order. */
+  refreshSeq?: number;
 }
 
 export default function FeedNewsroom({
@@ -226,6 +228,7 @@ export default function FeedNewsroom({
   onPinnedOnlyChange,
   streamSort = 'newest',
   onStreamSortChange,
+  refreshSeq = 0,
 }: FeedNewsroomProps) {
   const { repo } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
@@ -274,6 +277,16 @@ export default function FeedNewsroom({
   const [rankingProfile, setRankingProfile] = useState<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const [rankingVotes, setRankingVotes] = useState<Map<string, -1 | 0 | 1>>(() => new Map());
   const [rankingNow, setRankingNow] = useState(() => Date.now());
+  const latestLiveRef = useRef({ profile, votes });
+  latestLiveRef.current = { profile, votes };
+  useEffect(() => {
+    if (refreshSeq <= 0) return;
+    const nowMs = Date.now();
+    setRankingProfile(latestLiveRef.current.profile);
+    setRankingVotes(new Map(latestLiveRef.current.votes));
+    setRankingNow(nowMs);
+    setNowTick(nowMs);
+  }, [refreshSeq]);
 
   const [enriching, setEnriching] = useState(false);
   const [savingCheckIn, setSavingCheckIn] = useState(false);

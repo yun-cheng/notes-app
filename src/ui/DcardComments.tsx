@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
@@ -10,6 +10,7 @@ import {
   parseYouTubeEmbed,
   type YouTubeEmbedInfo,
 } from '../domain/feedDisplay';
+import { shouldAutoSummarizeComments } from '../domain/feedDigest';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import type { DcardComment, DcardSubComment, NoteCard, TodoCard } from '../domain/types';
@@ -19,6 +20,7 @@ import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { FeedAvatar } from './FeedAvatar';
+import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
@@ -299,6 +301,7 @@ export function DcardComments({
   const cardIdRef = useRef(card.id);
   const summarySeqRef = useRef(0);
   const summarizingRef = useRef(false);
+  const autoSummarizedForRef = useRef<string | null>(null);
   cardIdRef.current = card.id;
   useEffect(() => {
     mountedRef.current = true;
@@ -356,6 +359,7 @@ export function DcardComments({
     setSummary(null);
     setSummaryError(null);
     setSummarizing(false);
+    autoSummarizedForRef.current = null;
     setPeekedBlocked(new Set());
     setCommentMenu(null);
   }, [card.id, defaultCollapsed]);
@@ -580,30 +584,55 @@ export function DcardComments({
     !!homeVault &&
     !homeVault.encryption &&
     vaultAllowsCloudTranslate(homeVault);
+  const autoSummarizePrefs = useFeedAutoSummarizePrefs(canAiSummarize && !collapsed);
 
-  const handleSummarize = async () => {
-    if (summarizingRef.current || !canAiSummarize) return;
-    summarizingRef.current = true;
-    const targetCardId = card.id;
-    const seq = ++summarySeqRef.current;
-    setSummarizing(true);
-    setSummaryError(null);
-    try {
-      const res = await summarizeDcardComments(targetCardId);
-      if (!mountedRef.current || cardIdRef.current !== targetCardId || seq !== summarySeqRef.current) return;
-      setSummary(res);
-      if (res.usage && onUsage) onUsage(res.usage);
-    } catch (err) {
-      if (mountedRef.current && cardIdRef.current === targetCardId && seq === summarySeqRef.current) {
-        setSummaryError(err instanceof Error ? err.message : 'Could not summarize comments.');
+  const handleSummarize = useCallback(
+    async (force = false) => {
+      if (summarizingRef.current || !canAiSummarize) return;
+      summarizingRef.current = true;
+      autoSummarizedForRef.current = card.id;
+      const targetCardId = card.id;
+      const seq = ++summarySeqRef.current;
+      setSummarizing(true);
+      setSummaryError(null);
+      try {
+        const res = await summarizeDcardComments(targetCardId, force ? { force: true } : undefined);
+        if (!mountedRef.current || cardIdRef.current !== targetCardId || seq !== summarySeqRef.current) return;
+        setSummary(res);
+        if (res.usage && onUsage) onUsage(res.usage);
+      } catch (err) {
+        if (mountedRef.current && cardIdRef.current === targetCardId && seq === summarySeqRef.current) {
+          setSummaryError(err instanceof Error ? err.message : 'Could not summarize comments.');
+        }
+      } finally {
+        if (seq === summarySeqRef.current) {
+          summarizingRef.current = false;
+          if (mountedRef.current && cardIdRef.current === targetCardId) setSummarizing(false);
+        }
       }
-    } finally {
-      if (seq === summarySeqRef.current) {
-        summarizingRef.current = false;
-        if (mountedRef.current && cardIdRef.current === targetCardId) setSummarizing(false);
-      }
+    },
+    [canAiSummarize, card.id, onUsage],
+  );
+
+  useEffect(() => {
+    if (
+      collapsed ||
+      syncing ||
+      summarizing ||
+      summary ||
+      !canAiSummarize ||
+      autoSummarizedForRef.current === card.id
+    ) {
+      return;
     }
-  };
+    if (!shouldAutoSummarizeComments(autoSummarizePrefs, card.feed, comments.length)) return;
+    // Defer via a cancellable macrotask so React `<StrictMode>` simulated unmount cancels mount #1 before firing a duplicate LLM request.
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current || cardIdRef.current !== card.id || autoSummarizedForRef.current === card.id) return;
+      void handleSummarize(false);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [collapsed, syncing, summarizing, summary, canAiSummarize, card.id, card.feed, comments.length, autoSummarizePrefs, handleSummarize]);
 
   if (!comments.length && totalCount === 0 && !safePostUrl && !syncing && !canRefresh) return null;
 
@@ -804,9 +833,24 @@ export function DcardComments({
         <div className="feed-comments__summary" role="region" aria-label="AI comment summary">
           <div className="feed-comments__summary-head">
             <strong>Comment summary</strong>
-            <span className="prose-note">
-              {summary.commentCount} comments
-              {summary.usage ? ` · AI ${summary.usage.used}/${summary.usage.limit}` : ''}
+            <span className="feed-comments__summary-meta">
+              <span className="prose-note">
+                {summary.commentCount} comments
+                {summary.cached ? ' · Cached' : ''}
+                {summary.usage ? ` · AI ${summary.usage.used}/${summary.usage.limit}` : ''}
+              </span>
+              {canAiSummarize && (
+                <button
+                  type="button"
+                  className="btn btn--quiet feed-comments__summary-refresh"
+                  aria-label="Refresh comment summary"
+                  disabled={summarizing}
+                  title="Regenerate fresh comment summary"
+                  onClick={() => void handleSummarize(true)}
+                >
+                  Refresh
+                </button>
+              )}
             </span>
           </div>
           <p className="feed-comments__summary-text">{summary.summary}</p>

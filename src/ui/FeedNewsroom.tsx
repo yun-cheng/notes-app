@@ -51,6 +51,7 @@ import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
 import { useEntryMenu, type MenuExtras } from './EntryMenu';
+import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { useLiveFeedCommentCounts } from './feedCommentCounts';
 import {
   formatFeedCategoryFilterLabel,
@@ -251,7 +252,7 @@ export default function FeedNewsroom({
   onStreamSortChange,
   refreshSeq = 0,
 }: FeedNewsroomProps) {
-  const { repo } = useServices();
+  const { repo, accountId } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
   const may = usePermissions();
   const viewOnly = useViewOnly();
@@ -424,16 +425,20 @@ export default function FeedNewsroom({
     return out;
   }, [unmutedCards, vaultById, enrichments, effectiveLang]);
 
-  const applyServerProfile = useCallback((raw: FeedTasteProfile, seq: number, opts: { rerank?: boolean } = {}) => {
-    if (!mountedRef.current || seq !== profileSeqRef.current) return;
-    const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
-    profileRef.current = p;
-    setProfile(p);
-    if (opts.rerank) {
-      setRankingProfile(p);
-      setRankingNow(Date.now());
-    }
-  }, []);
+  const applyServerProfile = useCallback(
+    (raw: FeedTasteProfile, seq: number, opts: { rerank?: boolean } = {}) => {
+      if (!mountedRef.current || seq !== profileSeqRef.current) return;
+      const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...raw };
+      profileRef.current = p;
+      setProfile(p);
+      updateFeedAutoSummarizePrefs(accountId, p);
+      if (opts.rerank) {
+        setRankingProfile(p);
+        setRankingNow(Date.now());
+      }
+    },
+    [accountId],
+  );
 
   const loadState = useCallback(async () => {
     const reqId = ++stateReqRef.current;
@@ -455,6 +460,7 @@ export default function FeedNewsroom({
         const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
         profileRef.current = p;
         setProfile(p);
+        updateFeedAutoSummarizePrefs(accountId, p);
         setRankingProfile(p);
         setRankingNow(Date.now());
         setVotes(voteMap);
@@ -498,7 +504,8 @@ export default function FeedNewsroom({
 
   const handleEnrich = useCallback(async () => {
     if (viewOnly || !cloudAiAllowed || enriching) return;
-    const targetIds = visibleUnenrichedIds.slice(0, 10);
+    // Send up to 40 visible unenriched cards so shared public-URL cache hits hydrate at 0 quota while capping fresh LLM work to 10.
+    const targetIds = visibleUnenrichedIds.slice(0, 40);
     setEnriching(true);
     try {
       const res = await enrichFeedDigest({
@@ -521,9 +528,15 @@ export default function FeedNewsroom({
       }
       setUsage(res.usage);
       const remaining = Math.max(0, visibleUnenrichedIds.length - res.enriched.length);
+      const cacheHits = res.cacheHits ?? 0;
+      const freshCount = res.freshCount ?? Math.max(0, res.enriched.length - cacheHits);
       toast(
         res.enriched.length > 0
-          ? `AI digested ${res.enriched.length} ${res.enriched.length === 1 ? 'post' : 'posts'}${remaining > 0 ? ` · ${remaining} remaining` : ''}`
+          ? cacheHits > 0 && freshCount === 0
+            ? `Loaded ${cacheHits} cached AI ${cacheHits === 1 ? 'digest' : 'digests'} (0 quota)${remaining > 0 ? ` · ${remaining} remaining` : ''}`
+            : cacheHits > 0
+              ? `AI digested ${res.enriched.length} posts (${cacheHits} cached · ${freshCount} new)${remaining > 0 ? ` · ${remaining} remaining` : ''}`
+              : `AI digested ${res.enriched.length} ${res.enriched.length === 1 ? 'post' : 'posts'}${remaining > 0 ? ` · ${remaining} remaining` : ''}`
           : 'All visible feed posts are already digested',
       );
     } catch (err) {

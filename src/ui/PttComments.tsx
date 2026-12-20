@@ -10,6 +10,7 @@ import {
   parseYouTubeEmbed,
   type YouTubeEmbedInfo,
 } from '../domain/feedDisplay';
+import { shouldAutoSummarizeComments } from '../domain/feedDigest';
 import { safeHttpHref } from '../domain/feedParser';
 import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
@@ -32,6 +33,7 @@ import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { setLiveFeedCommentCount } from './feedCommentCounts';
+import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
@@ -341,6 +343,7 @@ export function PttComments({
   const reqSeqRef = useRef(0);
   const summarySeqRef = useRef(0);
   const summarizingRef = useRef(false);
+  const autoSummarizedForRef = useRef<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -397,6 +400,7 @@ export function PttComments({
     setSummary(null);
     setSummarizing(false);
     setSummaryError(null);
+    autoSummarizedForRef.current = null;
     setFilter('all');
     setSearchOpen(false);
     setSearchQuery('');
@@ -560,29 +564,57 @@ export function PttComments({
     setHighlightedUser((cur) => (cur?.toLowerCase() === user.toLowerCase() ? null : user));
   };
   const cloudAiAllowed = !viewOnly && aiAvailable && !vault?.encryption && (!vault || vaultAllowsCloudTranslate(vault));
+  const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed && !collapsed);
   const canSummarize = cloudAiAllowed && !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
 
-  const handleSummarize = async () => {
-    if (viewOnly || !cloudAiAllowed || summarizingRef.current || !canSummarize) return;
-    summarizingRef.current = true;
-    const seq = ++summarySeqRef.current;
-    setSummarizing(true);
-    setSummaryError(null);
-    try {
-      const res = await summarizePttComments(card.id);
-      if (!mountedRef.current || seq !== summarySeqRef.current) return;
-      setSummary(res);
-      onUsage?.(res.usage);
-    } catch (err) {
-      if (!mountedRef.current || seq !== summarySeqRef.current) return;
-      setSummaryError(err instanceof Error ? err.message : 'Could not summarize comments.');
-    } finally {
-      if (seq === summarySeqRef.current) {
-        summarizingRef.current = false;
-        if (mountedRef.current) setSummarizing(false);
+  const handleSummarize = useCallback(
+    async (force = false) => {
+      if (viewOnly || !cloudAiAllowed || summarizingRef.current || loading || refreshing || !data || data.comments.length === 0) {
+        return;
       }
+      summarizingRef.current = true;
+      autoSummarizedForRef.current = card.id;
+      const seq = ++summarySeqRef.current;
+      setSummarizing(true);
+      setSummaryError(null);
+      try {
+        const res = await summarizePttComments(card.id, force ? { force: true } : undefined);
+        if (!mountedRef.current || seq !== summarySeqRef.current) return;
+        setSummary(res);
+        onUsage?.(res.usage);
+      } catch (err) {
+        if (!mountedRef.current || seq !== summarySeqRef.current) return;
+        setSummaryError(err instanceof Error ? err.message : 'Could not summarize comments.');
+      } finally {
+        if (seq === summarySeqRef.current) {
+          summarizingRef.current = false;
+          if (mountedRef.current) setSummarizing(false);
+        }
+      }
+    },
+    [viewOnly, cloudAiAllowed, loading, refreshing, data, card.id, onUsage],
+  );
+
+  useEffect(() => {
+    if (
+      collapsed ||
+      loading ||
+      refreshing ||
+      summarizing ||
+      summary ||
+      !data ||
+      autoSummarizedForRef.current === card.id
+    ) {
+      return;
     }
-  };
+    if (!shouldAutoSummarizeComments(autoSummarizePrefs, card.feed, data.comments.length)) return;
+    // Defer via a cancellable macrotask so React `<StrictMode>` simulated unmount cancels mount #1 before firing a duplicate request.
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current || autoSummarizedForRef.current === card.id) return;
+      void handleSummarize(false);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [collapsed, loading, refreshing, summarizing, summary, data, card.id, card.feed, autoSummarizePrefs, handleSummarize]);
 
   const filterItems = (): PickItem[] => {
     const total = data ? pttResponseTotalComments(data) : 0;
@@ -717,8 +749,24 @@ export function PttComments({
         <div className="feed-comments__summary" role="region" aria-label="AI comment summary">
           <div className="feed-comments__summary-head">
             <strong>Comment summary</strong>
-            <span className="prose-note">
-              {summary.commentCount} comments · AI {summary.usage.used}/{summary.usage.limit}
+            <span className="feed-comments__summary-meta">
+              <span className="prose-note">
+                {summary.commentCount} comments
+                {summary.cached ? ' · Cached' : ''}
+                {` · AI ${summary.usage.used}/${summary.usage.limit}`}
+              </span>
+              {cloudAiAllowed && (
+                <button
+                  type="button"
+                  className="btn btn--quiet feed-comments__summary-refresh"
+                  aria-label="Refresh comment summary"
+                  disabled={!canSummarize}
+                  title="Regenerate fresh comment summary"
+                  onClick={() => void handleSummarize(true)}
+                >
+                  Refresh
+                </button>
+              )}
             </span>
           </div>
           <p className="feed-comments__summary-text">{summary.summary}</p>

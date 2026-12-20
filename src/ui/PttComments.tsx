@@ -276,7 +276,9 @@ export function PttComments({
   const [filter, setFilter] = useState<CommentFilter>('all');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [highlightedUser, setHighlightedUser] = useState<string | null>(null);
   const [focusUser, setFocusUser] = useState<string | null>(null);
+  const highlightJumpIdxRef = useRef(-1);
   const [showAll, setShowAll] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
   const [summarizing, setSummarizing] = useState(false);
@@ -344,19 +346,38 @@ export function PttComments({
     setFilter('all');
     setSearchOpen(false);
     setSearchQuery('');
+    setHighlightedUser(null);
     setFocusUser(null);
+    highlightJumpIdxRef.current = -1;
     setShowAll(false);
     setPeekedBlocked(new Set());
     setCommentMenu(null);
     if (!defaultCollapsed) void load(false);
   }, [card.id, defaultCollapsed, load]);
 
-  const scrolledLoadedForRef = useRef<string | null>(null);
+  const scrolledForRef = useRef<string | null>(null);
+  const userScrolledRef = useRef(false);
   useEffect(() => {
-    if (!scrollIntoView || collapsed) return;
-    if (!loading && scrolledLoadedForRef.current === card.id) return;
-    if (!loading) scrolledLoadedForRef.current = card.id;
+    userScrolledRef.current = false;
+    if (!scrollIntoView) return;
+    const scroller = sectionRef.current?.closest<HTMLElement>('.feed-post-page');
+    if (!scroller) return;
+    const markUserScroll = () => {
+      userScrolledRef.current = true;
+    };
+    scroller.addEventListener('wheel', markUserScroll, { passive: true, once: true });
+    scroller.addEventListener('touchstart', markUserScroll, { passive: true, once: true });
+    return () => {
+      scroller.removeEventListener('wheel', markUserScroll);
+      scroller.removeEventListener('touchstart', markUserScroll);
+    };
+  }, [card.id, scrollIntoView]);
+
+  useEffect(() => {
+    if (!scrollIntoView || collapsed || loading || scrolledForRef.current === card.id || userScrolledRef.current) return;
     const raf = requestAnimationFrame(() => {
+      if (userScrolledRef.current) return;
+      scrolledForRef.current = card.id;
       sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
     return () => cancelAnimationFrame(raf);
@@ -413,7 +434,8 @@ export function PttComments({
     const nextAuthors = normalizeFeedMuteList([...(prev.mutedAuthors ?? []), clean], { stripLeadingAt: true });
     const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: { ...prev, enabled: true, mutedAuthors: nextAuthors } });
     if (nextChat === undefined) return;
-    if (focusUser?.toLowerCase() === clean.toLowerCase()) setFocusUser(null);
+    if (focusUser && normalizeFeedAuthorMatchKey(focusUser) === cleanKey) setFocusUser(null);
+    if (highlightedUser && normalizeFeedAuthorMatchKey(highlightedUser) === cleanKey) setHighlightedUser(null);
     prunePeekedForAuthor(cleanKey);
     void saveVault(vault.id, { chat: nextChat }, `Blocked ${clean}`);
   };
@@ -480,6 +502,40 @@ export function PttComments({
 
   const visible = showAll ? filtered : filtered.slice(0, INITIAL_VISIBLE_COMMENTS);
   const hiddenCount = Math.max(0, filtered.length - visible.length);
+  const highlightedLow = highlightedUser?.toLowerCase() ?? '';
+  const highlightCount = useMemo(
+    () =>
+      highlightedLow
+        ? filtered.filter(
+            (c) =>
+              !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId)) &&
+              c.userId.toLowerCase() === highlightedLow,
+          ).length
+        : 0,
+    [filtered, highlightedLow, mutedAuthorKeys],
+  );
+  const toggleHighlightUser = (user: string) => {
+    highlightJumpIdxRef.current = -1;
+    setHighlightedUser((cur) => (cur?.toLowerCase() === user.toLowerCase() ? null : user));
+  };
+  const jumpToNextHighlighted = () => {
+    if (!highlightedLow || highlightCount === 0) return;
+    const hasMoreHidden =
+      !showAll &&
+      visible.filter(
+        (c) =>
+          !mutedAuthorKeys.has(normalizeFeedAuthorMatchKey(c.userId)) &&
+          c.userId.toLowerCase() === highlightedLow,
+      ).length < highlightCount;
+    if (hasMoreHidden) setShowAll(true);
+    requestAnimationFrame(() => {
+      const els = [...(sectionRef.current?.querySelectorAll<HTMLElement>('[data-highlighted="true"]') ?? [])];
+      if (!els.length) return;
+      const nextIdx = (highlightJumpIdxRef.current + 1) % els.length;
+      highlightJumpIdxRef.current = nextIdx;
+      els[nextIdx].scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
   const cloudAiAllowed = !viewOnly && aiAvailable && !vault?.encryption && (!vault || vaultAllowsCloudTranslate(vault));
   const canSummarize = cloudAiAllowed && !summarizing && !loading && !refreshing && data !== null && data.comments.length > 0;
 
@@ -600,11 +656,36 @@ export function PttComments({
         </div>
       </div>
 
-      {focusUser && (
+      {(highlightedUser || focusUser) && (
         <div className="feed-comments__active-filter">
-          <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
-            Author: {focusUser} ×
-          </button>
+          {highlightedUser && (
+            <>
+              <button
+                type="button"
+                className="chip filter-chip is-set"
+                onClick={() => {
+                  highlightJumpIdxRef.current = -1;
+                  setHighlightedUser(null);
+                }}
+              >
+                Highlighting: {highlightedUser} ({highlightCount}) ×
+              </button>
+              {highlightCount > 1 && (
+                <button
+                  type="button"
+                  className="btn btn--quiet feed-comments__jump-hl"
+                  onClick={jumpToNextHighlighted}
+                >
+                  Next ↓
+                </button>
+              )}
+            </>
+          )}
+          {focusUser && (
+            <button type="button" className="chip filter-chip is-set" onClick={() => setFocusUser(null)}>
+              Author: {focusUser} ×
+            </button>
+          )}
         </div>
       )}
 
@@ -659,7 +740,18 @@ export function PttComments({
       )}
 
       {loading || (!data && refreshing) ? (
-        <p className="prose-note">Loading comments…</p>
+        <div className="feed-comments__skeleton" role="status" aria-label="Loading comments">
+          <p className="prose-note">Loading comments…</p>
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="feed-comment feed-comment--skeleton" aria-hidden="true">
+              <span className="feed-comment__avatar feed-comment__skeleton-dot" />
+              <div className="feed-comment__main">
+                <span className="feed-comment__skeleton-bar feed-comment__skeleton-bar--short" />
+                <span className="feed-comment__skeleton-bar" />
+              </div>
+            </div>
+          ))}
+        </div>
       ) : error ? (
         <div className="feed-comments__error-row">
           <span className="field-error" role="alert">
@@ -712,14 +804,18 @@ export function PttComments({
                 );
               }
               const isOp = !!authorId && c.userId.toLowerCase() === authorId;
-              const isFocusedUser = !!focusUser && c.userId.toLowerCase() === focusUser.toLowerCase();
+              const isHighlighted = !isBlocked && !!highlightedLow && c.userId.toLowerCase() === highlightedLow;
               const timeInfo = formatPttCommentTime(c.time, {
                 postCreatedAt: data.publishedAt || card.createdAt,
                 now: nowTick,
               });
               const initial = feedAvatarInitial(c.userId);
               return (
-                <article key={commentKey} className="feed-comment">
+                <article
+                  key={commentKey}
+                  className={`feed-comment${isHighlighted ? ' feed-comment--highlighted' : ''}`}
+                  data-highlighted={isHighlighted ? 'true' : undefined}
+                >
                   <span
                     className={`feed-comment__avatar sender--${senderColor(c.userId.toLowerCase())}`}
                     aria-hidden="true"
@@ -734,12 +830,14 @@ export function PttComments({
                         ) : (
                           <button
                             type="button"
-                            aria-pressed={isFocusedUser}
-                            className="feed-comment__author"
-                            title={`Show only comments by ${c.userId}`}
-                            onClick={() =>
-                              setFocusUser((cur) => (cur?.toLowerCase() === c.userId.toLowerCase() ? null : c.userId))
+                            aria-pressed={isHighlighted}
+                            className={`feed-comment__author${isHighlighted ? ' is-highlighted' : ''}`}
+                            title={
+                              isHighlighted
+                                ? `Clear highlight for ${c.userId}`
+                                : `Highlight all comments by ${c.userId}`
                             }
+                            onClick={() => toggleHighlightUser(c.userId)}
                           >
                             {c.userId}
                           </button>
@@ -806,18 +904,32 @@ export function PttComments({
             <ContextMenu at={commentMenu.at} label="Comment actions" onClose={() => setCommentMenu(null)}>
               <div className="style-menu__group">
                 {!commentMenu.blocked && (
-                  <Item
-                    icon="search"
-                    onClick={() => {
-                      const target = commentMenu.author;
-                      setCommentMenu(null);
-                      setFocusUser((cur) => (cur?.toLowerCase() === target.toLowerCase() ? null : target));
-                    }}
-                  >
-                    {focusUser?.toLowerCase() === commentMenu.author.toLowerCase()
-                      ? 'Show all authors'
-                      : `Only comments by ${commentMenu.author}`}
-                  </Item>
+                  <>
+                    <Item
+                      icon="eye"
+                      onClick={() => {
+                        const target = commentMenu.author;
+                        setCommentMenu(null);
+                        toggleHighlightUser(target);
+                      }}
+                    >
+                      {highlightedLow === commentMenu.author.toLowerCase()
+                        ? `Clear highlight (${commentMenu.author})`
+                        : `Highlight comments by ${commentMenu.author}`}
+                    </Item>
+                    <Item
+                      icon="search"
+                      onClick={() => {
+                        const target = commentMenu.author;
+                        setCommentMenu(null);
+                        setFocusUser((cur) => (cur?.toLowerCase() === target.toLowerCase() ? null : target));
+                      }}
+                    >
+                      {focusUser?.toLowerCase() === commentMenu.author.toLowerCase()
+                        ? 'Show all authors'
+                        : `Only comments by ${commentMenu.author}`}
+                    </Item>
+                  </>
                 )}
                 {canMuteCommenter &&
                   (commentMenu.blocked ? (

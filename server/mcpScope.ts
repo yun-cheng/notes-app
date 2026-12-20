@@ -62,7 +62,7 @@ async function loadVaultMeta(db: Database, userId: string, nowMs: number): Promi
     >();
   // The higher of the vault's permanent access and its owner's timed session, if one is running.
   const tempUntilById = new Map<string, number>();
-  const chatByVault = new Map<string, VaultChatSettings | undefined>();
+  const chatByVault = new Map<string, VaultChatSettings | null | undefined>();
   const all = rows.map(({ temp_access, temp_until, hidden, chat_settings, ...v }) => {
     chatByVault.set(v.id, parseVaultChatSettings(chat_settings));
     const base = { ...v, hidden: !!hidden };
@@ -90,7 +90,7 @@ async function loadOpenShares(
   open: string[],
   closedSet: Set<string>,
   nowMs: number,
-): Promise<{ sharedInto: Map<string, string[]>; sharedCardIds: string[]; sharedHomeChats: Map<string, VaultChatSettings | undefined> }> {
+): Promise<{ sharedInto: Map<string, string[]>; sharedCardIds: string[]; sharedHomeChats: Map<string, VaultChatSettings | null | undefined> }> {
   if (!open.length) return { sharedInto: new Map(), sharedCardIds: [], sharedHomeChats: new Map() };
   const { results } = await db
     .prepare(
@@ -109,7 +109,7 @@ async function loadOpenShares(
     .all<{ card_id: string; vault_id: string; home_vault_id: string; chat_settings: string | null }>();
   const sharedInto = new Map<string, string[]>();
   const sharedCardIds: string[] = [];
-  const sharedHomeChats = new Map<string, VaultChatSettings | undefined>();
+  const sharedHomeChats = new Map<string, VaultChatSettings | null | undefined>();
   const openSet = new Set(open);
   const seenExtra = new Set<string>();
   for (const share of results) {
@@ -148,7 +148,7 @@ interface CachedScope {
   uncounted: number;
   /** Earliest future expiration timestamp among cached disappearing cards; cache rebuilds once `nowMs >= earliestExpiry`. */
   earliestExpiry: number | null;
-  chatByVault: Map<string, VaultChatSettings | undefined>;
+  chatByVault: Map<string, VaultChatSettings | null | undefined>;
   closedSet: Set<string>;
   cardsById: Map<string, Card>;
   /** The same cards sorted by ID, which `updateIndex` compares to work out the index from the last one. */
@@ -384,7 +384,7 @@ function buildTargetedScope(
   visibleRows: RawCardRow[],
   lockedRows: { id: string; vault_id: string }[] = [],
   nowMs = Date.now(),
-  extraChats?: Map<string, VaultChatSettings | undefined>,
+  extraChats?: Map<string, VaultChatSettings | null | undefined>,
 ): Scope {
   const records = new Map<string, CardRecord>();
   const cardsById = new Map<string, Card>();
@@ -495,7 +495,7 @@ async function fetchWikiTargets(db: Database, titles: string[], open: string[], 
 }
 
 /** Collects linked card IDs and reply targets referenced by a set of visible rows so locked/deleted titles resolve cleanly. */
-function collectRefIds(rows: RawCardRow[], nowMs: number, meta: VaultMeta, extraChats?: Map<string, VaultChatSettings | undefined>): string[] {
+function collectRefIds(rows: RawCardRow[], nowMs: number, meta: VaultMeta, extraChats?: Map<string, VaultChatSettings | null | undefined>): string[] {
   const refs: string[] = [];
   for (const r of rows) {
     const parsed = parseVisibleCardRow(r, nowMs, meta.chatByVault.get(r.vault_id) ?? extraChats?.get(r.vault_id));

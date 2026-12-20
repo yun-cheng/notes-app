@@ -47,7 +47,7 @@ export interface VaultMeta {
   open: string[];
   closed: string[];
   closedSet: Set<string>;
-  chatByVault: Map<string, VaultChatSettings | undefined>;
+  chatByVault: Map<string, VaultChatSettings | null | undefined>;
 }
 
 export interface Writer {
@@ -77,8 +77,8 @@ export interface Tool {
 }
 
 /** Effective expiration timestamp (ms) for a card considering both `cards.expires_at` and space `autoDeleteSeconds`. */
-export function cardExpiryMs(payload: CardPayload, expiresAtCol?: number | null, vaultChat?: VaultChatSettings): number | null {
-  const fromPayload = effectiveExpiresAt(payload, vaultChat);
+export function cardExpiryMs(payload: CardPayload, expiresAtCol?: number | null, vaultChat?: VaultChatSettings | null): number | null {
+  const fromPayload = effectiveExpiresAt(payload, vaultChat ?? undefined);
   if (typeof expiresAtCol === 'number' && expiresAtCol > 0) {
     return fromPayload !== null ? Math.min(fromPayload, expiresAtCol) : expiresAtCol;
   }
@@ -86,7 +86,7 @@ export function cardExpiryMs(payload: CardPayload, expiresAtCol?: number | null,
 }
 
 /** True when a card is view-once or has passed its disappearing TTL and must never be exposed to MCP/AI callers. */
-export function isCardEphemeralHidden(payload: CardPayload, expiresAtCol: number | null | undefined, nowMs: number, vaultChat?: VaultChatSettings): boolean {
+export function isCardEphemeralHidden(payload: CardPayload, expiresAtCol: number | null | undefined, nowMs: number, vaultChat?: VaultChatSettings | null): boolean {
   if (payload.viewOnce) return true;
   const exp = cardExpiryMs(payload, expiresAtCol, vaultChat);
   return exp !== null && exp <= nowMs;
@@ -99,7 +99,7 @@ export function isCardEphemeralHidden(payload: CardPayload, expiresAtCol: number
 export function parseVisibleCardRow(
   row: RawCardRow,
   nowMs = Date.now(),
-  vaultChat?: VaultChatSettings,
+  vaultChat?: VaultChatSettings | null,
 ): { record: CardRecord; card: Card; expiresAt: number | null } | null {
   if (row.payload.startsWith('e1:')) return null;
   let payload: CardPayload;
@@ -114,7 +114,7 @@ export function parseVisibleCardRow(
   return { record, card, expiresAt: cardExpiryMs(payload, row.expires_at, vaultChat) };
 }
 
-export function rowToCard(row: RawCardRow, nowMs = Date.now(), vaultChat?: VaultChatSettings): { record: CardRecord; card: Card } {
+export function rowToCard(row: RawCardRow, nowMs = Date.now(), vaultChat?: VaultChatSettings | null): { record: CardRecord; card: Card } {
   const record: CardRecord = { id: row.id, vault_id: row.vault_id, updated_at: row.updated_at, deleted: !!row.deleted, seq: row.seq, payload: row.payload };
   const payload = parsePayload(row.payload);
   // View-once and already-expired disappearing entries must never be exposed to MCP/AI callers.

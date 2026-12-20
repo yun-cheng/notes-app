@@ -1,7 +1,7 @@
 import type { Context, Hono } from 'hono';
-import { routePath } from 'hono/route';
+import { matchedRoutes, routePath } from 'hono/route';
 import { DAY } from '../src/domain/dates';
-import { normalizePlatform, normalizeTelemetryRoute, PRODUCT_EVENT_SET, scrubClientErrorMessage, TELEMETRY_PLATFORMS, type TelemetryPlatform } from '../src/domain/telemetry';
+import { normalizePlatform, normalizeTelemetryRoute, PRODUCT_EVENT_SET, scrubClientErrorMessage, scrubErrorName, TELEMETRY_PLATFORMS, type TelemetryPlatform } from '../src/domain/telemetry';
 import type {
   AdminAlertStateRow,
   AdminAnalyticsDailyPoint,
@@ -52,13 +52,17 @@ const cleanClient = (raw: unknown): string => {
 /** Parameterized route pattern for the current Hono request (never raw IDs or tokens). */
 export function safeRoutePattern(c: Context<AppEnv>): string {
   try {
+    const routes = matchedRoutes(c);
+    for (let i = routes.length - 1; i >= 0; i--) {
+      const p = routes[i]?.path;
+      if (p && p !== '/*' && p !== '/api/*') return cleanToken(p, '/api/*', 96);
+    }
     const matched = routePath(c);
-    if (matched) return cleanToken(matched, '/api/*', 96);
+    if (matched && matched !== '/*') return cleanToken(matched, '/api/*', 96);
   } catch {
-    // Fall back to coarse path prefix when no route matched.
+    // Fall back to safe template when no route matched.
   }
-  const segs = c.req.path.split('/').filter(Boolean).slice(0, 2);
-  return segs.length ? `/${segs.join('/')}` : '/';
+  return c.req.path.startsWith('/api/') ? '/api/*' : normalizeTelemetryRoute(c.req.path);
 }
 
 /** Extracts a metadata-only operation label from an incoming MCP JSON-RPC message (never arguments or URIs). */
@@ -325,6 +329,8 @@ export async function recordProductEvents(
   return merged.size;
 }
 
+const MAX_DAILY_ERROR_SIGNATURES = 500;
+
 /** Records a scrubbed frontend crash/error into Workers structured logs and daily D1 rollups (zero user IDs or PII). */
 export async function recordClientError(
   db: Database,
@@ -341,8 +347,26 @@ export async function recordClientError(
   const platform = normalizePlatform(entry.platform);
   const appVersion = typeof entry.appVersion === 'string' ? entry.appVersion.trim().replace(/[^A-Za-z0-9._+-]/g, '').slice(0, 32) : '';
   const route = normalizeTelemetryRoute(entry.route);
-  const errorName = cleanToken(entry.errorName, 'Error', 64);
-  const messageKey = scrubClientErrorMessage(entry.message);
+  const errorName = scrubErrorName(entry.errorName, 'Error');
+  let messageKey = scrubClientErrorMessage(entry.message);
+
+  // Guard daily D1 cardinality so crafted unique error messages can't bloat `client_errors_daily`.
+  const existing = await db
+    .prepare(
+      `SELECT 1 AS yes FROM client_errors_daily
+       WHERE day = ? AND platform = ? AND app_version = ? AND route = ? AND error_name = ? AND message_key = ?`,
+    )
+    .bind(day, platform, appVersion, route, errorName, messageKey)
+    .first<{ yes: number }>();
+  if (!existing) {
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS n FROM client_errors_daily WHERE day = ?`)
+      .bind(day)
+      .first<{ n: number }>();
+    if ((countRow?.n ?? 0) >= MAX_DAILY_ERROR_SIGNATURES) {
+      messageKey = '(other errors)';
+    }
+  }
 
   console.error(
     JSON.stringify({
@@ -899,30 +923,76 @@ export async function loadAdminHealth(
   };
 }
 
+const MAX_TELEMETRY_EVENTS_BYTES = 16 * 1024;
+const MAX_TELEMETRY_ERROR_BYTES = 4 * 1024;
+const RATE_WINDOW_MS = 60_000;
+const MAX_EVENTS_PER_MIN = 60;
+const MAX_ERRORS_PER_MIN = 30;
+const MAX_RATE_KEYS = 5_000;
+
+async function readBoundedJson(c: Context<AppEnv>, maxBytes: number): Promise<Record<string, unknown> | null | 'too_large'> {
+  const cl = Number(c.req.header('content-length'));
+  if (Number.isFinite(cl) && cl > maxBytes) return 'too_large';
+  const text = await c.req.text().catch(() => '');
+  if (text.length > maxBytes) return 'too_large';
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Registers authenticated telemetry ingest endpoints and the owner-only `/api/admin/health` dashboard API. */
 export function monitoringRoutes(app: Hono<AppEnv>, now: () => number) {
+  const rateBuckets = new Map<string, { windowStart: number; count: number }>();
+  const allowRate = (key: string, limit: number, ts: number): boolean => {
+    if (rateBuckets.size > MAX_RATE_KEYS) rateBuckets.clear();
+    const cur = rateBuckets.get(key);
+    if (!cur || ts - cur.windowStart >= RATE_WINDOW_MS) {
+      rateBuckets.set(key, { windowStart: ts, count: 1 });
+      return true;
+    }
+    if (cur.count >= limit) return false;
+    cur.count++;
+    return true;
+  };
+
   app.post('/telemetry/events', async (c) => {
-    const body = await c.req.json<{ platform?: unknown; events?: unknown }>().catch(() => null);
+    const ts = now();
+    if (!allowRate(`ev:${c.get('user').id}`, MAX_EVENTS_PER_MIN, ts)) {
+      return c.json({ error: 'Too many telemetry requests' }, 429);
+    }
+    const body = await readBoundedJson(c, MAX_TELEMETRY_EVENTS_BYTES);
+    if (body === 'too_large') return c.json({ error: 'Telemetry payload too large' }, 413);
     if (!body || !Array.isArray(body.events)) return c.json({ error: 'Invalid events' }, 400);
     const accepted = await recordProductEvents(
       c.env.DB,
       body.platform,
       body.events as { event?: unknown; route?: unknown; count?: unknown }[],
-      now(),
+      ts,
     );
     return c.json({ ok: true as const, accepted });
   });
 
   app.post('/telemetry/errors', async (c) => {
-    const body = await c.req.json<{ platform?: unknown; appVersion?: unknown; route?: unknown; errorName?: unknown; message?: unknown }>().catch(() => null);
+    const ts = now();
+    if (!allowRate(`err:${c.get('user').id}`, MAX_ERRORS_PER_MIN, ts)) {
+      return c.json({ error: 'Too many error reports' }, 429);
+    }
+    const body = await readBoundedJson(c, MAX_TELEMETRY_ERROR_BYTES);
+    if (body === 'too_large') return c.json({ error: 'Error report payload too large' }, 413);
     if (!body) return c.json({ error: 'Invalid error report' }, 400);
+    const hasName = typeof body.errorName === 'string' && body.errorName.trim().length > 0;
+    const hasMsg = typeof body.message === 'string' && body.message.trim().length > 0;
+    if (!hasName && !hasMsg) return c.json({ error: 'Invalid error report' }, 400);
     await recordClientError(c.env.DB, {
       platform: body.platform,
       appVersion: body.appVersion,
       route: body.route,
       errorName: body.errorName,
       message: body.message,
-      at: now(),
+      at: ts,
     });
     return c.json({ ok: true as const });
   });

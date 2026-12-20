@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { normalizeTelemetryRoute, scrubClientErrorMessage, scrubErrorName } from '../src/domain/telemetry';
 import type { AdminHealthResponse } from '../src/sync/protocol';
 import { removeExpired } from './cleanup';
 import { ALERT_COOLDOWN_MS, ALERT_ESCALATION_MIN_GAP_MS, ALERT_STATE_RETENTION_MS, checkMonitoringAlerts } from './monitoringAlerts';
@@ -455,5 +456,71 @@ describe('monitoring telemetry & owner /api/admin/health', () => {
     ).results;
     expect(testCards).toHaveLength(1);
     expect(testCards[0].payload).toContain('Test alert: Proactive monitoring alerts are active');
+  });
+
+  it('scrubs apostrophe-inverted quotes, unclosed quotes, encoded emails, tokens, hidden routes, and enforces telemetry payload & rate limits', async () => {
+    // Route normalization collapses /vaults/hidden and token paths.
+    expect(normalizeTelemetryRoute('/vaults/hidden')).toBe('/vaults');
+    expect(normalizeTelemetryRoute('/join-folder/secretToken123')).toBe('/join-folder/:token');
+    expect(normalizeTelemetryRoute('/invite-links/secretToken123')).toBe('/invite-links/:token');
+    expect(normalizeTelemetryRoute('/folder-invites/secretToken123')).toBe('/folder-invites/:token');
+    expect(normalizeTelemetryRoute('/public/calls/secretToken123')).toBe('/public/calls/:token');
+    expect(normalizeTelemetryRoute('/public/calendar/secretToken123')).toBe('/public/calendar/:token');
+
+    // Error name sanitizer rejects prose & control chars (takes first line only).
+    expect(scrubErrorName('TypeError')).toBe('TypeError');
+    expect(scrubErrorName('  Weird "Secret"\nName  ')).toBe('WeirdSecret');
+    expect(scrubErrorName('!!!')).toBe('Error');
+
+    // Apostrophe quote inversion + unclosed quote + %40 + Bearer/JWT/OAuth KV + non-HTTP URLs + /Users/ + #fragment.
+    const msg1 = scrubClientErrorMessage(`Couldn't decrypt "Top Secret Diary" for alice%40secret.com (550e8400-e29b-41d4-a716-446655440000)`);
+    expect(msg1).not.toContain('Top Secret Diary');
+    expect(msg1).not.toContain('alice');
+    expect(msg1).toContain("Couldn't");
+    // Text after a closed quote must survive (unclosed-quote scrubber must not swallow the rest of the line).
+    expect(msg1).toContain('for ...@...');
+    expect(msg1).toContain('(:id)');
+
+    const msg2 = scrubClientErrorMessage(`Failed reading "Unclosed secret note title`);
+    expect(msg2).not.toContain('Unclosed secret');
+    const msg2Single = scrubClientErrorMessage(`Failed reading 'Unclosed single secret`);
+    expect(msg2Single).not.toContain('Unclosed single');
+
+    const msg3 = scrubClientErrorMessage(
+      `Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig access_token=ghp_123456 wss://sync.test/ws?t=1 file:///Users/alice/secret.txt /s/tok123#frag`,
+    );
+    expect(msg3).not.toContain('eyJhbGci');
+    expect(msg3).not.toContain('ghp_123456');
+    expect(msg3).not.toContain('sync.test');
+    expect(msg3).not.toContain('alice');
+    expect(msg3).not.toContain('tok123');
+    expect(msg3).not.toContain('frag');
+
+    // Server payload size & type validation + rate limiting.
+    const startAt = Date.UTC(2026, 11, 14, 12, 0, 0);
+    const t = setup({ owner: 'ann@example.com', startAt });
+    const ann = await t.signIn('ann');
+
+    const badShape = await t.call('/api/telemetry/events', { method: 'POST', body: '[]' }, ann.cookie);
+    expect(badShape.status).toBe(400);
+
+    const hugeErr = await t.call(
+      '/api/telemetry/errors',
+      { method: 'POST', body: JSON.stringify({ platform: 'web', route: '/journal', errorName: 'E', message: 'x'.repeat(5000) }) },
+      ann.cookie,
+    );
+    expect(hugeErr.status).toBe(413);
+
+    // Rate limit on /api/telemetry/errors (30/min per user).
+    let limited = 0;
+    for (let i = 0; i < 32; i++) {
+      const r = await t.call(
+        '/api/telemetry/errors',
+        { method: 'POST', body: JSON.stringify({ platform: 'web', route: '/journal', errorName: 'E', message: `err ${i}` }) },
+        ann.cookie,
+      );
+      if (r.status === 429) limited++;
+    }
+    expect(limited).toBeGreaterThan(0);
   });
 });

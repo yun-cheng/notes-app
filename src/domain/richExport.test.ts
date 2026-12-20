@@ -290,4 +290,103 @@ describe('richExport (Markdown+Media ZIP, Printable HTML, Outgoing ICS, Web Clip
     expect(decodeURIComponent(unsafe)).toContain('https://notes.example.com/capture');
     expect(decodeURIComponent(unsafe)).not.toContain('alert(1)');
   });
+
+  it('prevents ZIP Slip on malicious attachment IDs, excludes locked/viewOnce/expired cards, enforces size caps & AbortSignal, and renders rich metadata', async () => {
+    const secretLocked: Card = {
+      id: 'locked-1',
+      vaultId: 'v-locked',
+      type: 'note',
+      title: 'Vault Secret',
+      content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-locked' } }] },
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: false,
+      seq: 10,
+    };
+    const viewOnceCard: Card = {
+      id: 'vo-1',
+      vaultId: 'v1',
+      type: 'note',
+      title: 'Burn Secret',
+      viewOnce: true,
+      content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-vo' } }] },
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: false,
+      seq: 11,
+    };
+    const trickyCard: Card = {
+      id: 'rich-1',
+      vaultId: 'v1',
+      type: 'todo',
+      title: 'Rich Item',
+      status: 'open',
+      due: '2026-12-20',
+      completedAt: null,
+      waiting: true,
+      archived: true,
+      color: 'blue',
+      location: { lat: 37.77, lng: -122.41, label: 'SF' },
+      forwardedFrom: 'Dave',
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'cardLink', attrs: { id: 'vo-1', label: 'Burn Secret' } }] },
+          { type: 'photo', attrs: { id: '../../etc/passwd', alt: 'Traversal' } },
+          { type: 'file', attrs: { id: 'big-file', name: 'huge.bin' } },
+        ],
+      },
+      tags: [],
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+      deleted: false,
+      seq: 12,
+    };
+    const all = [secretLocked, viewOnceCard, trickyCard];
+    const index = buildIndex(all, new Set(['v-locked']));
+    const fetched: string[] = [];
+
+    const zipRes = await buildMarkdownMediaZip(
+      index,
+      all,
+      async (id) => {
+        fetched.push(id);
+        if (id === '../../etc/passwd') return new Blob([new Uint8Array([1, 2, 3])], { type: 'image/jpeg' });
+        if (id === 'big-file') return new Blob([new Uint8Array(2048)], { type: 'application/octet-stream' });
+        return null;
+      },
+      undefined,
+      { maxAssetBytes: 512, maxTotalBytes: 1024 },
+    );
+
+    expect(zipRes.cardCount).toBe(1);
+    expect(zipRes.assetCount).toBe(1);
+    expect(zipRes.skippedAssets).toBe(1);
+    expect(fetched).not.toContain('photo-locked');
+    expect(fetched).not.toContain('photo-vo');
+
+    const entries = unzipSync(zipRes.zipBytes);
+    for (const entryPath of Object.keys(entries)) {
+      expect(entryPath).not.toContain('..');
+    }
+    const md = strFromU8(entries['todos/Rich Item.md']);
+    expect(md).toContain('waiting: true');
+    expect(md).toContain('location: "SF (37.77, -122.41)"');
+    expect(md).not.toContain('Burn Secret');
+    expect(md).not.toContain('Vault Secret');
+
+    // Printable HTML excludes hidden cards and renders rich metadata safely.
+    const html = cardsToPrintableHtml(index, all, { title: 'Test' });
+    expect(html).not.toContain('Vault Secret');
+    expect(html).not.toContain('Burn Secret');
+    expect(html).toContain('Waiting');
+    expect(html).toContain('SF');
+
+    // AbortSignal aborts cleanly.
+    const ctrl = new AbortController();
+    ctrl.abort();
+    await expect(buildMarkdownMediaZip(index, all, async () => null, undefined, { signal: ctrl.signal })).rejects.toThrow();
+  });
 });

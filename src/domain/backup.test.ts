@@ -96,4 +96,94 @@ describe('backup', () => {
     expect(card).toMatchObject({ id: 'd', type: 'note', content: old.content });
     expect(card).not.toHaveProperty('date');
   });
+
+  it('excludes withheld, sealed, viewOnce, and expired cards and strips vault secrets in makeBackup', () => {
+    const sealed = { ...note('sealed-1', 'Sealed secret'), [Symbol('sealed')]: true };
+    const viewOnceCard = note('vo-1', 'Burn after reading', { viewOnce: true });
+    const expiredCard = note('exp-1', 'Expired secret', { expiresAt: 500 });
+    const withheldCard = note('wh-1', 'Withheld secret', { vaultId: 'v-withheld' });
+    const okCard = note('ok-1', 'Safe note', { vaultId: 'v-open' });
+    const vaults = [
+      { id: 'v-open', name: 'Open', owner_id: 'u1', lock: 'pin' as const, ai_access: 'off' as const, hidden: false, created_at: 1, pin: { hash: 'secret-hash', salt: 's', iterations: 1000 } as never, encryption: { wrapped: 'key' } as never, my_alias_id: 'anon:123' },
+      { id: 'v-withheld', name: 'Secret Vault', owner_id: 'u2', lock: 'pin' as const, ai_access: 'off' as const, hidden: false, created_at: 1, pin: null, withheld: true },
+    ];
+    const b = makeBackup(vaults, [sealed, viewOnceCard, expiredCard, withheldCard, okCard], 1000);
+    expect(b.vaults).toHaveLength(1);
+    expect(b.vaults[0].id).toBe('v-open');
+    expect(b.vaults[0].pin).toBeNull();
+    expect(b.vaults[0]).not.toHaveProperty('encryption');
+    expect(b.vaults[0]).not.toHaveProperty('my_alias_id');
+    expect(b.cards.map((c) => c.id)).toEqual(['ok-1']);
+  });
+
+  it('normalizes retyped note->todo cards, deduplicates cards/vaults, and rejects non-objects, proto keys, bad timestamps, and deep docs', () => {
+    // Retyped Note -> Todo carrying stale note-only fields (stack/media/batch/call) should still import cleanly.
+    const retypedTodo = {
+      ...todo('rt-1', '2026-12-01', { title: 'Converted', updatedAt: 200 }),
+      pages: [doc(p(text('kept page')))],
+      stack: ['other-1'],
+      media: 'audio',
+      batch: 'batch-1',
+    };
+    const olderDup = { ...todo('rt-1', '2026-12-01', { title: 'Older copy', updatedAt: 100 }) };
+    const vaults = [
+      { id: 'v1', name: 'First', owner_id: 'u1', lock: 'none' as const, created_at: 1 },
+      { id: 'v1', name: 'Second', owner_id: 'u1', lock: 'none' as const, created_at: 2 },
+    ];
+    const parsed = parseBackup(JSON.stringify({ format: 'notes-app-backup', version: 1, exportedAt: '2026-01-01T00:00:00.000Z', vaults, cards: [olderDup, retypedTodo] }));
+    expect(parsed.vaults).toHaveLength(1);
+    expect(parsed.cards).toHaveLength(1);
+    expect(parsed.cards[0].title).toBe('Converted');
+    expect(parsed.cards[0]).toHaveProperty('pages');
+    expect(parsed.cards[0]).not.toHaveProperty('stack');
+    expect(parsed.cards[0]).not.toHaveProperty('media');
+    expect(parsed.cards[0]).not.toHaveProperty('batch');
+
+    // Non-plain-object roots and prototype pollution
+    expect(() => parseBackup('null')).toThrow(/not a backup/);
+    expect(() => parseBackup('[]')).toThrow(/not a backup/);
+    const protoParsed = parseBackup(
+      '{"format":"notes-app-backup","version":1,"exportedAt":"2026-01-01T00:00:00.000Z","vaults":[],"cards":[],"__proto__":{"polluted":true}}',
+    );
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(protoParsed, '__proto__')).toBe(false);
+
+    // Out-of-range timestamps & malformed nested JSONNode
+    const b = makeBackup([], [note('n1', 'Hello')], 1000);
+    expect(() => parseBackup(JSON.stringify({ ...b, cards: [{ ...b.cards[0], createdAt: 1e20 }] }))).toThrow(/damaged/);
+    expect(() =>
+      parseBackup(JSON.stringify({ ...b, cards: [{ ...b.cards[0], content: { type: 'doc', content: [{ type: 123 }] } }] })),
+    ).toThrow(/damaged/);
+    let deep: JSONNode = { type: 'paragraph', content: [text('x')] };
+    for (let i = 0; i < 70; i++) deep = { type: 'blockquote', content: [deep] };
+    expect(() => parseBackup(JSON.stringify({ ...b, cards: [{ ...b.cards[0], content: { type: 'doc', content: [deep] } }] }))).toThrow(/damaged/);
+  });
+
+  it('exports rich metadata and hides viewOnce/expired cards in markdownFiles', () => {
+    const rich = todo('r1', '2026-12-10', {
+      title: 'Rich Todo',
+      waiting: true,
+      archived: true,
+      color: 'blue',
+      pinnedAt: 1_700_000_000_000,
+      location: { lat: 35.68, lng: 139.76, label: 'Tokyo' },
+      forwardedFrom: 'Bob',
+      replyTo: { id: 'secret-vo', authorName: 'Bob', quote: 'prev' },
+    });
+    const secretVo = note('secret-vo', 'Secret One-Time', { viewOnce: true });
+    const expired = note('exp-2', 'Expired Note', { expiresAt: 1 });
+    const index = buildIndex([rich, secretVo, expired]);
+    const files = markdownFiles(index);
+    expect(files).toHaveLength(1);
+    const md = files[0].text;
+    expect(md).toContain('waiting: true');
+    expect(md).toContain('archived: true');
+    expect(md).toContain('color: blue');
+    expect(md).toContain('pinned: 2023-11-14T22:13:20.000Z');
+    expect(md).toContain('location: "Tokyo (35.68, 139.76)"');
+    expect(md).toContain('forwardedFrom: "Bob"');
+    expect(md).toContain('> Replying to Bob: prev');
+    expect(md).not.toContain('Secret One-Time');
+    expect(md).not.toContain('Expired Note');
+  });
 });

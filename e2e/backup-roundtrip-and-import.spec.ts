@@ -42,21 +42,46 @@ test('compound: backup download round-trip restore + Markdown file import sync c
 
     const exportedCard = backup.cards.find((c) => JSON.stringify(c).includes(origMarker));
     expect(exportedCard, 'downloaded backup must include newly created note').toBeTruthy();
+    // Privacy hygiene: vault secrets must never be present in downloaded backups.
+    for (const v of backup.vaults as Record<string, unknown>[]) {
+      expect(v.pin ?? null).toBeNull();
+      expect(v).not.toHaveProperty('encryption');
+      expect(v).not.toHaveProperty('my_alias_id');
+    }
 
-    // 3. Build a single-card backup JSON (cloned from the real exported card with a fresh ID) and restore it via UI.
+    // 2b. Verify malformed backup JSON ("null") is rejected gracefully with an inline error.
+    const backupInput = page.locator('input[type="file"][accept*="json"]');
+    await backupInput.setInputFiles({
+      name: `corrupt-${stamp}.json`,
+      mimeType: 'application/json',
+      buffer: Buffer.from('null', 'utf-8'),
+    });
+    await expect(page.getByText(/not a backup/i)).toBeVisible({ timeout: 10_000 });
+
+    // 3. Build a backup JSON with duplicate card IDs (older + newer copy) and restore it via UI (newest wins).
     const quickNotesVault = backup.vaults.find((v) => v.id === 'notes-u-demo');
     expect(quickNotesVault).toBeTruthy();
-    const clonedCard = JSON.parse(JSON.stringify(exportedCard!).replaceAll(origMarker, restoredMarker)) as { id: string };
-    clonedCard.id = randomUUID();
+    const sharedId = randomUUID();
+    const olderDupCard = JSON.parse(JSON.stringify(exportedCard!).replaceAll(origMarker, `${restoredMarker}-stale`)) as {
+      id: string;
+      updatedAt: number;
+    };
+    olderDupCard.id = sharedId;
+    olderDupCard.updatedAt = Math.max(1, (olderDupCard.updatedAt ?? stamp) - 10_000);
+    const clonedCard = JSON.parse(JSON.stringify(exportedCard!).replaceAll(origMarker, restoredMarker)) as {
+      id: string;
+      updatedAt: number;
+    };
+    clonedCard.id = sharedId;
+    clonedCard.updatedAt = (olderDupCard.updatedAt ?? stamp) + 20_000;
     const trimmedBackup = {
       format: backup.format,
       version: backup.version,
       exportedAt: backup.exportedAt,
       vaults: [quickNotesVault],
-      cards: [clonedCard],
+      cards: [olderDupCard, clonedCard],
     };
 
-    const backupInput = page.locator('input[type="file"][accept*="json"]');
     await backupInput.setInputFiles({
       name: `restore-${stamp}.json`,
       mimeType: 'application/json',

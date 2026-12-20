@@ -17,6 +17,8 @@ export function startReportKeys() {
     (e) => {
       const top = open.at(-1);
       if (!top) return;
+      // Let Tab reach document capture listeners so `useDialogFocus` modal focus trapping keeps working.
+      if (e.key === 'Tab') return;
       e.stopImmediatePropagation();
       // Escape while composing (Chinese, Japanese) leaves the composing, not the form.
       if (e.key === 'Escape' && !e.isComposing) {
@@ -34,6 +36,9 @@ export function useReportKeys(close: () => void, onKey?: (e: KeyboardEvent) => v
   useEffect(() => {
     const entry: Open = { close: () => latest.current.close(), onKey: (e) => latest.current.onKey?.(e) };
     open.push(entry);
-    return () => void open.splice(open.indexOf(entry), 1);
+    return () => {
+      const idx = open.indexOf(entry);
+      if (idx >= 0) open.splice(idx, 1);
+    };
   }, []);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FullReport, Report, ReportsSummary } from '../src/domain/reports';
 import { removeExpired } from './cleanup';
-import { changeReport, getReport, REPORTS_A_DAY, SHOT_DAYS, type OwnerChange } from './reports';
+import { changeReport, getReport, listReports, REPORTS_A_DAY, SHOT_DAYS, type OwnerChange } from './reports';
 import { DAY, setup } from './testHarness';
 import type { SendPush } from './webpush';
 
@@ -106,5 +106,31 @@ describe('reports', () => {
     const again = await t.signIn('fay');
     await t.call('/api/account/delete', { method: 'POST', body: JSON.stringify({ email: 'fay@example.com' }) }, again.cookie);
     expect(await left('reports')).toBe(0);
+  });
+
+  it('prevents delete-and-resubmit quota bypass, handles deleted report messages with 404, and filters listReports in SQL', async () => {
+    const t = await app();
+    // Submit and immediately delete REPORTS_A_DAY reports — deleted tombstones still count toward daily quota.
+    for (let i = 0; i < REPORTS_A_DAY; i++) {
+      const created = await t.report(t.fay);
+      expect(created.status).toBe(201);
+      expect((await t.send(t.fay, 'DELETE', `/${created.id}`)).status).toBe(200);
+    }
+    expect((await t.report(t.fay)).status).toBe(429);
+
+    // Deleting a report and posting a message returns 404 (not 500 or 200 null).
+    t.advance(DAY + 1);
+    const created = await t.report(t.fay);
+    expect((await t.send(t.fay, 'DELETE', `/${created.id}`)).status).toBe(200);
+    expect((await t.send(t.fay, 'POST', `/${created.id}/messages`, { body: 'after delete' })).status).toBe(404);
+
+    // SQL filtering on listReports returns matching kind/status cleanly.
+    const bug = await t.report(t.guy, { kind: 'bug', body: 'Open bug' });
+    const idea = await t.report(t.guy, { kind: 'idea', body: 'Closed idea' });
+    await t.change(idea.id, { status: 'closed' });
+    const onlyOpenBugs = await listReports(t.db, t.olive.user.id, true, { status: 'open', kind: 'bug' });
+    expect(onlyOpenBugs.map((r) => r.id)).toEqual([bug.id]);
+    const onlyClosedIdeas = await listReports(t.db, t.olive.user.id, true, { status: 'closed', kind: 'idea' });
+    expect(onlyClosedIdeas.map((r) => r.id)).toEqual([idea.id]);
   });
 });

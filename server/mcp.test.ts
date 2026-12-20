@@ -2089,7 +2089,7 @@ describe('MCP server', () => {
 
     // Corrupt non-JSON row in an open vault must not crash MCP with HTTP 500.
     db.raw
-      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999999, '{broken')`)
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999999, 'not-json-payload')`)
       .run('corrupt-row-1', ann.vault, now);
     clearMcpScopeCache();
     const afterCorrupt = await annTool('search_cards', {});

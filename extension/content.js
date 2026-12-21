@@ -31,6 +31,7 @@
 
   let autoCapture = false;
   let dcardPassiveEnabled = false;
+  let passiveReadySent = false;
   let autoPausedOnFatal = false;
   let errorStreak = 0;
   let flushTimer = null;
@@ -40,12 +41,13 @@
   let observer = null;
   let lastApiCallAt = 0;
   let lastPassiveRateLimitAt = 0;
+  let syncedRateLimitedUntil = 0;
   // Remembers which Dcard subcomment endpoint succeeded in this session so we never spam 404 retries on a dead path.
   let workingSubcommentMode = null;
 
   // Bounded in-memory caches populated passively from Dcard's own SPA network responses (0 extra requests).
   const passiveBoards = new Map(); // forum -> { items, at }
-  const passivePosts = new Map(); // postId -> { post, commentsByFloor, popularFloors, subCommentsByParent, at, commentsAt }
+  const passivePosts = new Map(); // postId -> { post, commentsByFloor, popularFloors, subCommentsByParent, at, commentsAt, chronologicalCommentsAt }
   const passiveTopics = new Map(); // topicLower -> { items, at }
   const passivePushQueue = new Map(); // externalId -> item
 
@@ -162,7 +164,11 @@
   }
 
   function isRateLimitedRecently() {
-    return lastPassiveRateLimitAt > 0 && Date.now() - lastPassiveRateLimitAt < PASSIVE_RATE_LIMIT_MS;
+    const nowMs = Date.now();
+    return (
+      (lastPassiveRateLimitAt > 0 && nowMs - lastPassiveRateLimitAt < PASSIVE_RATE_LIMIT_MS) ||
+      (syncedRateLimitedUntil > nowMs)
+    );
   }
 
   function notifyPassiveRateLimit(status = 429) {
@@ -272,10 +278,11 @@
     const ordered = buildOrderedDcardComments(entry.post, rawComments, entry.popularFloors);
     const item = api.extractDcardApiPost(entry.post, ordered.length ? ordered : null, fallbackForum, null);
     if (!item) return null;
-    const hasResolvedComments = entry.commentsAt > 0 || entry.post.commentCount === 0;
+    // Only stamp `dcardDetailSyncedAt` once chronological comments (not just popular/subcomments) resolved, or the post has 0 comments.
+    const hasResolvedComments = (entry.chronologicalCommentsAt || 0) > 0 || entry.post.commentCount === 0;
     return {
       ...item,
-      ...(hasResolvedComments ? { dcardDetailSyncedAt: entry.commentsAt || entry.at || Date.now() } : {}),
+      ...(hasResolvedComments ? { dcardDetailSyncedAt: entry.chronologicalCommentsAt || entry.at || Date.now() } : {}),
     };
   }
 
@@ -358,9 +365,16 @@
         .map((post) => api.extractDcardApiPost(post, null, forum === 'trending' ? '' : forum))
         .filter(Boolean);
       if (items.length > 0) {
-        // Only cache non-paginated top-of-board responses so scrolling page 2+ never overwrites the board head.
+        // Only cache non-paginated top-of-board responses, and never let a tiny pinned/widget subset (<5 items)
+        // overwrite a fresh larger board snapshot.
         if (!msg.paginated) {
-          setBoundedMap(passiveBoards, `${forum}:${sortKey}`, { items, at: nowMs }, MAX_PASSIVE_BOARDS);
+          const boardKey = `${forum}:${sortKey}`;
+          const prev = passiveBoards.get(boardKey);
+          const prevIsFreshLarger =
+            prev && nowMs - prev.at < PASSIVE_FRESH_BOARD_MS && prev.items.length >= 5 && items.length < 5;
+          if (!prevIsFreshLarger) {
+            setBoundedMap(passiveBoards, boardKey, { items, at: nowMs }, MAX_PASSIVE_BOARDS);
+          }
         }
         queuePassivePushItems(items);
       }
@@ -377,6 +391,7 @@
         subCommentsByParent: new Map(),
         at: nowMs,
         commentsAt: 0,
+        chronologicalCommentsAt: 0,
       };
       existing.post = msg.data;
       existing.at = nowMs;
@@ -395,7 +410,8 @@
         popularFloors: new Set(),
         subCommentsByParent: new Map(),
         at: nowMs,
-        commentsAt: nowMs,
+        commentsAt: 0,
+        chronologicalCommentsAt: 0,
       };
       const parentId = typeof msg.parentId === 'string' ? msg.parentId.trim() : '';
       if (parentId) {
@@ -407,6 +423,9 @@
           if (!Number.isInteger(fl) || fl < 1) continue;
           existing.commentsByFloor.set(fl, c);
           if (msg.popular) existing.popularFloors.add(fl);
+        }
+        if (!msg.popular && !msg.paginated) {
+          existing.chronologicalCommentsAt = nowMs;
         }
       }
       existing.commentsAt = nowMs;
@@ -436,11 +455,8 @@
       if (!data || data.channel !== PASSIVE_CHANNEL) return;
       handlePassiveMessage(data);
     });
-    try {
-      window.postMessage({ channel: PASSIVE_READY_CHANNEL }, location.origin);
-    } catch {
-      // ignore
-    }
+    // PASSIVE_READY_CHANNEL is posted inside refreshAutoSetting() once `dcardPassiveEnabled` is read from storage
+    // so startup preReadyQueue replays are never dropped while `dcardPassiveEnabled` is still false.
   }
 
   /**
@@ -561,11 +577,12 @@
         .filter(Boolean);
     const prevPostHrefs = snapshotPostHrefs();
 
+    const minBoardItems = Math.min(limit, 5);
     boardLink.click();
     const waitState = await waitForDomCondition(() => {
       if (lastPassiveRateLimitAt >= clickStartedAt) return true;
       const freshPassive = passiveBoards.get(boardCacheKey);
-      if (freshPassive && freshPassive.at >= clickStartedAt && freshPassive.items.length > 0) return true;
+      if (freshPassive && freshPassive.at >= clickStartedAt && freshPassive.items.length >= minBoardItems) return true;
       if (currentDcardBoardAlias() !== targetBoard) return false;
       const curHrefs = snapshotPostHrefs();
       if (!curHrefs.length) return false;
@@ -641,7 +658,6 @@
 
     const clickStartedAt = Date.now();
     const prevHref = location.href;
-    const hadDialogBefore = !!document.querySelector('[role="dialog"]');
     const prevH1Texts = new Set(
       Array.from(document.querySelectorAll('h1'))
         .map((el) => (el.textContent || '').trim())
@@ -658,16 +674,19 @@
     const waitState = await waitForDomCondition(() => {
       if (lastPassiveRateLimitAt >= clickStartedAt) return true;
       const pe = passivePosts.get(postId);
-      if (pe?.post && pe.at >= clickStartedAt && (pe.commentsAt >= clickStartedAt || pe.post.commentCount === 0)) {
+      if (
+        pe?.post &&
+        pe.at >= clickStartedAt &&
+        ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0)
+      ) {
         return true;
       }
       const curPost =
         typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
-      const modalH1 = document.querySelector('[role="dialog"] article h1, [role="dialog"] h1');
-      if (modalH1 && (modalH1.textContent || '').trim()) {
-        if (!hadDialogBefore || curPost?.postId === postId) return true;
-      }
+      // Require URL to match `postId` before accepting modal/article DOM so login/18+ age-gate dialogs are never scraped as post content.
       if (curPost?.postId === postId) {
+        const modalArticleH1 = document.querySelector('[role="dialog"] article h1');
+        if (modalArticleH1 && (modalArticleH1.textContent || '').trim()) return true;
         const articleH1 = document.querySelector('article h1');
         const h1Text = (articleH1?.textContent || '').trim();
         if (h1Text && !prevH1Texts.has(h1Text)) return true;
@@ -679,30 +698,32 @@
     let source = 'spa-click';
     const hitRateLimit = lastPassiveRateLimitAt >= clickStartedAt;
 
-    if (!hitRateLimit && waitState === 'ready') {
-      // Give Dcard's own SPA comments fetch a brief moment to settle into our passive cache.
-      await waitForDomCondition(() => {
-        if (lastPassiveRateLimitAt >= clickStartedAt) return true;
-        const pe = passivePosts.get(postId);
-        return !!(pe?.post && (pe.commentsAt >= clickStartedAt || pe.post.commentCount === 0));
-      }, 1400, 200);
+    if (!hitRateLimit && (waitState === 'ready' || waitState === 'timeout')) {
+      if (waitState === 'ready') {
+        // Give Dcard's own SPA chronological comments fetch a brief moment to settle into our passive cache.
+        await waitForDomCondition(() => {
+          if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+          const pe = passivePosts.get(postId);
+          return !!(pe?.post && ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0));
+        }, 1400, 200);
+      }
 
       const pe = passivePosts.get(postId);
-      const passiveItem = pe?.post ? buildPassivePostItem(pe, forum) : null;
+      const hasFreshPassive = !!(pe?.post && (waitState === 'ready' || pe.at >= clickStartedAt));
+      const passiveItem = hasFreshPassive ? buildPassivePostItem(pe, forum) : null;
       if (passiveItem) {
         extractedItem = passiveItem;
         source = 'spa-passive';
-      } else {
-        const extractUrl =
-          typeof api.parseDcardPostHref === 'function' && api.parseDcardPostHref(location.href, location.href)?.postId === postId
-            ? location.href
-            : forum
-              ? `https://www.dcard.tw/f/${forum}/p/${postId}`
-              : `https://www.dcard.tw/p/${postId}`;
-        const { items } = api.extractPostsForDocument(document, extractUrl);
-        if (items.length > 0) {
-          const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;
-          extractedItem = { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) };
+      } else if (waitState === 'ready') {
+        const curPost =
+          typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+        // Only run DOM fallback when the browser URL actually navigated to `postId` (never scrape unrelated login/age-gate modals).
+        if (curPost?.postId === postId) {
+          const { items } = api.extractPostsForDocument(document, location.href);
+          if (items.length > 0) {
+            const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;
+            extractedItem = { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) };
+          }
         }
       }
     }
@@ -1361,15 +1382,27 @@
   function refreshAutoSetting() {
     const platform = api.detectPlatformFromUrl(location.href);
     if (!platform) return;
-    chrome.storage.local.get(['autoCapture', 'tokens'], (data) => {
-      const map = data?.autoCapture || {};
-      const tokens = data?.tokens || {};
+    chrome.storage.local.get(['autoCapture', 'tokens', 'stats'], (data) => {
+      if (chrome.runtime.lastError || !data) return;
+      const map = data.autoCapture || {};
+      const tokens = data.tokens || {};
       setAutoCapture(!!map[platform]);
       if (platform === 'dcard') {
+        const storedRl = Number(data?.stats?.dcard?.rateLimitedUntil || 0);
+        if (storedRl > syncedRateLimitedUntil) syncedRateLimitedUntil = storedRl;
+        else if (storedRl === 0 || storedRl <= Date.now()) syncedRateLimitedUntil = 0;
         // Passive JSON capture runs automatically on Dcard whenever paired (unless explicitly disabled: `autoCapture.dcard === false`),
         // sending zero extra requests to Dcard.
         const nextEnabled = !!(tokens.dcard || '').trim() && map.dcard !== false;
         dcardPassiveEnabled = nextEnabled;
+        if (!passiveReadySent) {
+          passiveReadySent = true;
+          try {
+            window.postMessage({ channel: PASSIVE_READY_CHANNEL }, location.origin);
+          } catch {
+            // ignore
+          }
+        }
         if (!nextEnabled) {
           passivePushQueue.clear();
           if (passiveFlushTimer !== null) {
@@ -1429,6 +1462,10 @@
       if (autoCapture) scheduleAutoFlush();
     }
     if (changes.autoCapture) refreshAutoSetting();
+    if (changes.stats && api.detectPlatformFromUrl(location.href) === 'dcard') {
+      const storedRl = Number(changes.stats.newValue?.dcard?.rateLimitedUntil || 0);
+      syncedRateLimitedUntil = storedRl > Date.now() ? storedRl : 0;
+    }
   });
 
   function notifyDcardReadyIfVerified() {

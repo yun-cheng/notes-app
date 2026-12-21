@@ -3,11 +3,15 @@ import XCTest
 
 @MainActor
 final class NotesAppUITests: XCTestCase {
+    private struct TestAbortError: Error {}
+
     private var server: UITestLoopbackServer!
     private var activeApp: XCUIApplication?
 
     override func setUp() async throws {
-        continueAfterFailure = false
+        // Never use continueAfterFailure = false in async Swift tests: XCTest's Obj-C interruption exception
+        // leaks Swift concurrency continuations and deadlocks tearDown(). Use `try require(...)` to abort cleanly.
+        continueAfterFailure = true
         server = try UITestLoopbackServer()
     }
 
@@ -17,6 +21,18 @@ final class NotesAppUITests: XCTestCase {
         activeApp = nil
         server?.close()
         server = nil
+    }
+
+    private func require(
+        _ condition: @autoclosure () -> Bool,
+        _ message: String = "Assertion failed",
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        if !condition() {
+            XCTFail(message, file: file, line: line)
+            throw TestAbortError()
+        }
     }
 
     private func launchApp() -> XCUIApplication {
@@ -133,20 +149,20 @@ final class NotesAppUITests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func signInDemo(_ app: XCUIApplication) {
+    private func signInDemo(_ app: XCUIApplication) throws {
         let demoButton = app.buttons["Use the demo account"]
-        XCTAssertTrue(demoButton.waitForExistence(timeout: 15), "Expected Use the demo account CTA")
+        try require(demoButton.waitForExistence(timeout: 15), "Expected Use the demo account CTA")
         demoButton.tap()
-        XCTAssertTrue(app.staticTexts["Quick notes"].firstMatch.waitForExistence(timeout: 15))
+        try require(app.staticTexts["Quick notes"].firstMatch.waitForExistence(timeout: 15), "Expected Spaces list after demo sign-in")
     }
 
-    private func openSpace(_ name: String, in app: XCUIApplication) {
+    private func openSpace(_ name: String, in app: XCUIApplication) throws {
         let row = app.staticTexts[name].firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 15), "Expected space row \(name)")
+        try require(row.waitForExistence(timeout: 15), "Expected space row \(name)")
         row.tap()
     }
 
-    private func popNavigationBar(in app: XCUIApplication) {
+    private func popNavigationBar(in app: XCUIApplication) throws {
         let spacesBack = app.navigationBars.buttons["Spaces"]
         let genericBack = app.navigationBars.buttons["Back"]
         if spacesBack.waitForExistence(timeout: 2) {
@@ -155,18 +171,18 @@ final class NotesAppUITests: XCTestCase {
             genericBack.tap()
         } else {
             let firstNavBtn = app.navigationBars.buttons.element(boundBy: 0)
-            XCTAssertTrue(firstNavBtn.waitForExistence(timeout: 5))
+            try require(firstNavBtn.waitForExistence(timeout: 5), "Expected navigation bar back button")
             firstNavBtn.tap()
         }
     }
 
-    private func goBackToSpaces(in app: XCUIApplication) {
-        popNavigationBar(in: app)
+    private func goBackToSpaces(in app: XCUIApplication) throws {
+        try popNavigationBar(in: app)
         if !app.staticTexts["Quick notes"].firstMatch.waitForExistence(timeout: 3) {
-            let spacesTab = app.buttons["Spaces"].firstMatch
+            let spacesTab = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Spaces")).firstMatch
             if spacesTab.exists { spacesTab.tap() }
         }
-        XCTAssertTrue(app.staticTexts["Quick notes"].firstMatch.waitForExistence(timeout: 10))
+        try require(app.staticTexts["Quick notes"].firstMatch.waitForExistence(timeout: 10), "Expected Spaces list")
     }
 
     private func seedCard(id: String, vaultId: String, payload: String, updatedAt: Int64) {
@@ -194,20 +210,27 @@ final class NotesAppUITests: XCTestCase {
         return false
     }
 
-    private func tapMenuChoice(_ label: String, in app: XCUIApplication) {
-        let button = app.buttons[label].firstMatch
-        if button.waitForExistence(timeout: 3) {
-            button.tap()
-            return
-        }
-        let prefixed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
-        if prefixed.waitForExistence(timeout: 2) {
-            prefixed.tap()
-            return
-        }
+    private func tapMenuChoice(_ label: String, in app: XCUIApplication, timeout: TimeInterval = 8) async throws {
+        let exactBtn = app.buttons[label].firstMatch
+        let containsBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
         let text = app.staticTexts[label].firstMatch
-        XCTAssertTrue(text.waitForExistence(timeout: 5), "Expected menu choice \(label)")
-        text.tap()
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if exactBtn.exists {
+                exactBtn.tap()
+                return
+            }
+            if containsBtn.exists {
+                containsBtn.tap()
+                return
+            }
+            if text.exists {
+                text.tap()
+                return
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        try require(false, "Expected menu choice \(label)")
     }
 
     // MARK: - Expanded E2E Flows
@@ -248,51 +271,51 @@ final class NotesAppUITests: XCTestCase {
         )
 
         let app = launchApp()
-        signInDemo(app)
+        try signInDemo(app)
 
         // 1. Switch across unlocked spaces and verify entries stay scoped to their space.
-        openSpace("Personal", in: app)
-        XCTAssertTrue(app.staticTexts["Personal space entry"].firstMatch.waitForExistence(timeout: 10))
+        try openSpace("Personal", in: app)
+        try require(app.staticTexts["Personal space entry"].firstMatch.waitForExistence(timeout: 10), "Expected Personal entry")
         XCTAssertFalse(app.staticTexts["Diary PIN secret"].exists)
-        goBackToSpaces(in: app)
+        try goBackToSpaces(in: app)
 
-        openSpace("Quick notes", in: app)
-        XCTAssertTrue(app.staticTexts["Quick scratch entry"].firstMatch.waitForExistence(timeout: 10))
+        try openSpace("Quick notes", in: app)
+        try require(app.staticTexts["Quick scratch entry"].firstMatch.waitForExistence(timeout: 10), "Expected Quick notes entry")
         XCTAssertFalse(app.staticTexts["Personal space entry"].exists)
-        goBackToSpaces(in: app)
+        try goBackToSpaces(in: app)
 
         // 2. Global search must not leak entries from PIN-locked Diary.
         let searchButton = app.buttons["Search"].firstMatch
-        XCTAssertTrue(searchButton.waitForExistence(timeout: 8))
+        try require(searchButton.waitForExistence(timeout: 8), "Expected global Search button")
         searchButton.tap()
         let globalField = app.textFields["Search notes, todos and tags"].firstMatch
-        XCTAssertTrue(globalField.waitForExistence(timeout: 8))
+        try require(globalField.waitForExistence(timeout: 8), "Expected global search field")
         globalField.tap()
         globalField.typeText("Diary PIN secret")
         let noResults = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "No results for")).firstMatch
-        XCTAssertTrue(noResults.waitForExistence(timeout: 10), "Expected locked secret search to finish with no results")
+        try require(noResults.waitForExistence(timeout: 10), "Expected locked secret search to finish with no results")
         XCTAssertFalse(app.staticTexts["Diary PIN secret"].exists)
         let closeSearch = app.buttons["Close search"].firstMatch
         if closeSearch.exists { closeSearch.tap() }
 
         // 3. Open Diary, reject wrong PIN, unlock with 1234, then explicitly re-lock.
-        openSpace("Diary", in: app)
+        try openSpace("Diary", in: app)
         let pinField = app.secureTextFields["PIN"]
-        XCTAssertTrue(pinField.waitForExistence(timeout: 10))
+        try require(pinField.waitForExistence(timeout: 10), "Expected PIN prompt for Diary")
         XCTAssertFalse(app.staticTexts["Diary PIN secret"].exists)
 
         pinField.tap()
         pinField.typeText("0000\n")
-        XCTAssertTrue(app.staticTexts["That PIN isn't right."].waitForExistence(timeout: 10))
+        try require(app.staticTexts["That PIN isn't right."].waitForExistence(timeout: 10), "Expected wrong PIN error")
 
         pinField.tap()
         pinField.typeText("1234\n")
-        XCTAssertTrue(app.staticTexts["Diary PIN secret"].firstMatch.waitForExistence(timeout: 15))
+        try require(app.staticTexts["Diary PIN secret"].firstMatch.waitForExistence(timeout: 15), "Expected Diary secret after unlock")
 
         let lockButton = app.buttons["Lock space"].firstMatch
-        XCTAssertTrue(lockButton.waitForExistence(timeout: 8))
+        try require(lockButton.waitForExistence(timeout: 8), "Expected Lock space button")
         lockButton.tap()
-        XCTAssertTrue(app.secureTextFields["PIN"].waitForExistence(timeout: 10))
+        try require(app.secureTextFields["PIN"].waitForExistence(timeout: 10), "Expected PIN prompt after re-lock")
         XCTAssertFalse(app.staticTexts["Diary PIN secret"].exists)
     }
 
@@ -313,22 +336,22 @@ final class NotesAppUITests: XCTestCase {
         )
 
         let app = launchApp()
-        signInDemo(app)
-        openSpace("Personal", in: app)
+        try signInDemo(app)
+        try openSpace("Personal", in: app)
 
         // Open the todo in EntrySheet where TodoCheck is exposed as an independent button (BubbleView combines children).
         let todoRow = app.staticTexts["Ship wave 5 UI test"].firstMatch
-        XCTAssertTrue(todoRow.waitForExistence(timeout: 10))
+        try require(todoRow.waitForExistence(timeout: 10), "Expected seeded todo")
         todoRow.tap()
 
         let notDone = app.buttons["Not done"].firstMatch
-        XCTAssertTrue(notDone.waitForExistence(timeout: 8))
+        try require(notDone.waitForExistence(timeout: 8), "Expected Not done checkbox in EntrySheet")
         notDone.tap()
 
         let syncedDone = try await waitForServerRecord {
             $0.id == "ui-todo-board-1" && $0.payload.contains("\"status\":\"done\"")
         }
-        XCTAssertTrue(syncedDone, "Expected completed todo status to sync to server")
+        try require(syncedDone, "Expected completed todo status to sync to server")
 
         // Close EntrySheet via the top-most Done button in EntrySheetHeader (distinct from TodoCheck's Done label).
         let doneButtons = app.buttons.matching(identifier: "Done").allElementsBoundByIndex
@@ -340,19 +363,27 @@ final class NotesAppUITests: XCTestCase {
 
         // Switch from List layout to Board layout and verify status columns render.
         let showAsList = app.buttons["Show as: List"].firstMatch
-        XCTAssertTrue(showAsList.waitForExistence(timeout: 8))
+        try require(showAsList.waitForExistence(timeout: 8), "Expected Show as: List button")
         showAsList.tap()
-        tapMenuChoice("Board", in: app)
+        try await tapMenuChoice("Board", in: app)
 
-        XCTAssertTrue(app.buttons["Show as: Board"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Open"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Done"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Ship wave 5 UI test"].firstMatch.waitForExistence(timeout: 10))
+        try require(app.buttons["Show as: Board"].firstMatch.waitForExistence(timeout: 10), "Expected Show as: Board button")
+        try require(app.staticTexts["Open"].firstMatch.waitForExistence(timeout: 10), "Expected Open board column")
+        // On compact iPhone (390pt), the 3rd column (Done) starts off-screen horizontally; scroll it into view if needed.
+        let doneCard = app.staticTexts["Ship wave 5 UI test"].firstMatch
+        if !doneCard.waitForExistence(timeout: 3) {
+            app.swipeLeft()
+            if !doneCard.waitForExistence(timeout: 2) {
+                app.swipeLeft()
+            }
+        }
+        try require(app.staticTexts["Done"].firstMatch.waitForExistence(timeout: 10), "Expected Done board column")
+        try require(doneCard.waitForExistence(timeout: 10), "Expected completed todo in Board Done column")
 
         // Switch back to List layout.
         app.buttons["Show as: Board"].firstMatch.tap()
-        tapMenuChoice("List", in: app)
-        XCTAssertTrue(app.buttons["Show as: List"].firstMatch.waitForExistence(timeout: 10))
+        try await tapMenuChoice("List", in: app)
+        try require(app.buttons["Show as: List"].firstMatch.waitForExistence(timeout: 10), "Expected return to List layout")
     }
 
     func testInSpaceSearchAndTypeFilter() async throws {
@@ -378,43 +409,43 @@ final class NotesAppUITests: XCTestCase {
         )
 
         let app = launchApp()
-        signInDemo(app)
-        openSpace("Personal", in: app)
+        try signInDemo(app)
+        try openSpace("Personal", in: app)
 
-        XCTAssertTrue(app.staticTexts["Alpha architecture doc"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Beta release checklist"].firstMatch.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Gamma coffee beans"].firstMatch.waitForExistence(timeout: 10))
+        try require(app.staticTexts["Alpha architecture doc"].firstMatch.waitForExistence(timeout: 10), "Expected Alpha note")
+        try require(app.staticTexts["Beta release checklist"].firstMatch.waitForExistence(timeout: 10), "Expected Beta todo")
+        try require(app.staticTexts["Gamma coffee beans"].firstMatch.waitForExistence(timeout: 10), "Expected Gamma note")
 
         // 1. Filter by Type -> Todos, then clear back to Any type via the leading chip (always visible on iPhone).
-        tapMenuChoice("Type", in: app)
-        tapMenuChoice("Todos", in: app)
+        try await tapMenuChoice("Type", in: app)
+        try await tapMenuChoice("Todos", in: app)
 
-        XCTAssertTrue(app.staticTexts["Beta release checklist"].firstMatch.waitForExistence(timeout: 8))
+        try require(app.staticTexts["Beta release checklist"].firstMatch.waitForExistence(timeout: 8), "Expected Beta todo under Todos filter")
         XCTAssertFalse(app.staticTexts["Alpha architecture doc"].exists)
         XCTAssertFalse(app.staticTexts["Gamma coffee beans"].exists)
 
-        tapMenuChoice("Todos", in: app)
-        tapMenuChoice("Any type", in: app)
-        XCTAssertTrue(app.staticTexts["Alpha architecture doc"].firstMatch.waitForExistence(timeout: 8))
+        try await tapMenuChoice("Todos", in: app)
+        try await tapMenuChoice("Any type", in: app)
+        try require(app.staticTexts["Alpha architecture doc"].firstMatch.waitForExistence(timeout: 8), "Expected Alpha note after clearing filter")
 
         // 2. In-space live search.
         let searchBtn = app.buttons["Search"].firstMatch
-        XCTAssertTrue(searchBtn.waitForExistence(timeout: 8))
+        try require(searchBtn.waitForExistence(timeout: 8), "Expected in-space Search button")
         searchBtn.tap()
         let searchField = app.textFields["Search Personal"].firstMatch
-        XCTAssertTrue(searchField.waitForExistence(timeout: 8))
+        try require(searchField.waitForExistence(timeout: 8), "Expected Search Personal field")
         searchField.tap()
         searchField.typeText("Gamma")
 
-        XCTAssertTrue(app.staticTexts["Gamma coffee beans"].firstMatch.waitForExistence(timeout: 8))
+        try require(app.staticTexts["Gamma coffee beans"].firstMatch.waitForExistence(timeout: 8), "Expected Gamma search result")
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertFalse(app.staticTexts["Alpha architecture doc"].exists)
         XCTAssertFalse(app.staticTexts["Beta release checklist"].exists)
 
         let closeSearch = app.buttons["Close search"].firstMatch
-        XCTAssertTrue(closeSearch.waitForExistence(timeout: 8))
+        try require(closeSearch.waitForExistence(timeout: 8), "Expected Close search button")
         closeSearch.tap()
-        XCTAssertTrue(app.staticTexts["Alpha architecture doc"].firstMatch.waitForExistence(timeout: 8))
+        try require(app.staticTexts["Alpha architecture doc"].firstMatch.waitForExistence(timeout: 8), "Expected full list after closing search")
     }
 
     func testEntryEditToastUndoAndTrashRestore() async throws {
@@ -427,82 +458,90 @@ final class NotesAppUITests: XCTestCase {
             updatedAt: 5_100
         )
 
-        let app = launchApp()
-        signInDemo(app)
-        openSpace("Personal", in: app)
+        var app = launchApp()
+        try signInDemo(app)
+        try openSpace("Personal", in: app)
 
         let entryRow = app.staticTexts["Draft roadmap"].firstMatch
-        XCTAssertTrue(entryRow.waitForExistence(timeout: 10))
+        try require(entryRow.waitForExistence(timeout: 10), "Expected seeded Draft roadmap entry")
         entryRow.tap()
 
         // 1. Edit title in EntrySheet and save with Done.
         // Non-empty SwiftUI TextField("Title", axis: .vertical) exposes its text as `value` and "Title" as `placeholderValue`.
-        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 10), "Expected EntrySheet to open")
+        try require(app.buttons["Done"].firstMatch.waitForExistence(timeout: 10), "Expected EntrySheet to open")
         let titlePred = NSPredicate(format: "value == %@ OR placeholderValue == %@ OR label == %@", "Draft roadmap", "Title", "Title")
-        let titleView = app.textViews.matching(titlePred).firstMatch
         let titleField = app.textFields.matching(titlePred).firstMatch
+        let titleView = app.textViews.matching(titlePred).firstMatch
         let editor: XCUIElement
-        if titleView.waitForExistence(timeout: 6) {
-            editor = titleView
-        } else {
-            XCTAssertTrue(titleField.waitForExistence(timeout: 6), "Expected EntrySheet title editor")
+        if titleField.waitForExistence(timeout: 6) {
             editor = titleField
+        } else {
+            try require(titleView.waitForExistence(timeout: 6), "Expected EntrySheet title editor")
+            editor = titleView
         }
         // Tap near the trailing edge of the title field so the caret lands after "Draft roadmap" cleanly.
         editor.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         editor.typeText(" v2")
         let doneBtn = app.buttons["Done"].firstMatch
-        XCTAssertTrue(doneBtn.waitForExistence(timeout: 6))
+        try require(doneBtn.waitForExistence(timeout: 6), "Expected Done button in EntrySheet")
         doneBtn.tap()
 
-        XCTAssertTrue(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10))
+        try require(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10), "Expected edited title in stream")
         let editedSynced = try await waitForServerRecord {
             $0.id == "ui-edit-1" && $0.payload.contains("Draft roadmap v2")
         }
-        XCTAssertTrue(editedSynced, "Expected edited title to sync to server")
+        try require(editedSynced, "Expected edited title to sync to server")
+
+        // Relaunch against the same loopback server to both assert persistence and start Step 2 with a clean
+        // UIKit animation quiescence state (dismissing a .sheet with an open keyboard can stall XCUITest idle on iOS 27).
+        app.terminate()
+        app = launchApp()
+        try openSpace("Personal", in: app)
+        try require(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10), "Expected edited title to persist after relaunch")
 
         // 2. Move to Trash via EntrySheet overflow menu and Undo via toast.
         app.staticTexts["Draft roadmap v2"].firstMatch.tap()
         let moreOptions = app.buttons["More options"].firstMatch
-        XCTAssertTrue(moreOptions.waitForExistence(timeout: 8))
+        try require(moreOptions.waitForExistence(timeout: 8), "Expected More options button in EntrySheet")
         moreOptions.tap()
-        tapMenuChoice("Move to Trash", in: app)
+        try await tapMenuChoice("Move to Trash", in: app)
 
         let undoBtn = app.buttons["Undo"].firstMatch
-        XCTAssertTrue(undoBtn.waitForExistence(timeout: 6))
+        try require(undoBtn.waitForExistence(timeout: 6), "Expected Undo toast button after Move to Trash")
         undoBtn.tap()
-        XCTAssertTrue(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10))
+        try require(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10), "Expected entry restored by Undo toast")
 
         // 3. Move to Trash again and restore from More -> Trash.
         app.staticTexts["Draft roadmap v2"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["More options"].firstMatch.waitForExistence(timeout: 8))
+        try require(app.buttons["More options"].firstMatch.waitForExistence(timeout: 8), "Expected More options on reopen")
         app.buttons["More options"].firstMatch.tap()
-        tapMenuChoice("Move to Trash", in: app)
+        try await tapMenuChoice("Move to Trash", in: app)
         let deletedSynced = try await waitForServerRecord { $0.id == "ui-edit-1" && $0.deleted }
-        XCTAssertTrue(deletedSynced, "Expected trashed state to sync to server")
+        try require(deletedSynced, "Expected trashed state to sync to server")
 
-        goBackToSpaces(in: app)
+        try goBackToSpaces(in: app)
         let moreTab = app.buttons["More"].firstMatch
-        XCTAssertTrue(moreTab.waitForExistence(timeout: 8))
+        try require(moreTab.waitForExistence(timeout: 8), "Expected More tab")
         moreTab.tap()
         let trashRow = app.staticTexts["Trash"].firstMatch
-        XCTAssertTrue(trashRow.waitForExistence(timeout: 8))
+        if !trashRow.waitForExistence(timeout: 4) {
+            app.swipeUp()
+        }
+        try require(trashRow.waitForExistence(timeout: 8), "Expected Trash row in More tab")
         trashRow.tap()
 
         let trashedEntry = app.staticTexts["Draft roadmap v2"].firstMatch
-        XCTAssertTrue(trashedEntry.waitForExistence(timeout: 10))
+        try require(trashedEntry.waitForExistence(timeout: 10), "Expected trashed entry in Trash page")
         trashedEntry.tap()
         let restoreBtn = app.buttons["Restore"].firstMatch
-        XCTAssertTrue(restoreBtn.waitForExistence(timeout: 8))
+        try require(restoreBtn.waitForExistence(timeout: 8), "Expected Restore button in Trash selection bar")
         restoreBtn.tap()
 
         let restoredSynced = try await waitForServerRecord { $0.id == "ui-edit-1" && !$0.deleted }
-        XCTAssertTrue(restoredSynced, "Expected restored state to sync to server")
+        try require(restoredSynced, "Expected restored state to sync to server")
 
-        goBackToSpaces(in: app)
-        let spacesTab = app.buttons["Spaces"].firstMatch
-        if spacesTab.exists { spacesTab.tap() }
-        openSpace("Personal", in: app)
-        XCTAssertTrue(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10))
+        try goBackToSpaces(in: app)
+        try openSpace("Personal", in: app)
+        try require(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10), "Expected restored entry back in Personal")
     }
 }

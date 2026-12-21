@@ -4,6 +4,7 @@ import XCTest
 @MainActor
 final class NotesAppUITests: XCTestCase {
     private var server: UITestLoopbackServer!
+    private var activeApp: XCUIApplication?
 
     override func setUp() async throws {
         continueAfterFailure = false
@@ -11,6 +12,9 @@ final class NotesAppUITests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        // Terminate the AUT before closing the loopback socket so XCTest teardown never stalls waiting on in-flight requests.
+        activeApp?.terminate()
+        activeApp = nil
         server?.close()
         server = nil
     }
@@ -19,6 +23,7 @@ final class NotesAppUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-server", server.baseURL]
         app.launch()
+        activeApp = app
         return app
     }
 
@@ -431,13 +436,16 @@ final class NotesAppUITests: XCTestCase {
         entryRow.tap()
 
         // 1. Edit title in EntrySheet and save with Done.
-        let titleView = app.textViews["Title"].firstMatch
-        let titleField = app.textFields["Title"].firstMatch
+        // Non-empty SwiftUI TextField("Title", axis: .vertical) exposes its text as `value` and "Title" as `placeholderValue`.
+        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 10), "Expected EntrySheet to open")
+        let titlePred = NSPredicate(format: "value == %@ OR placeholderValue == %@ OR label == %@", "Draft roadmap", "Title", "Title")
+        let titleView = app.textViews.matching(titlePred).firstMatch
+        let titleField = app.textFields.matching(titlePred).firstMatch
         let editor: XCUIElement
         if titleView.waitForExistence(timeout: 6) {
             editor = titleView
         } else {
-            XCTAssertTrue(titleField.waitForExistence(timeout: 6))
+            XCTAssertTrue(titleField.waitForExistence(timeout: 6), "Expected EntrySheet title editor")
             editor = titleField
         }
         // Tap near the trailing edge of the title field so the caret lands after "Draft roadmap" cleanly.

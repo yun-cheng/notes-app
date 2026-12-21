@@ -2992,7 +2992,7 @@ enum Page: Codable, Hashable, Sendable {
     /// Dedicated Feed Spaces default to top-to-bottom newest-first ordering.
     static func forSpace(_ vault: Vault, locked: Bool) -> Page {
         if locked { return .journal(StreamFilter(vaultId: vault.id)) }
-        if vault.isFeedSpace { return .journal(StreamFilter(vaultId: vault.id, sort: .newest)) }
+        if vault.isFeedSpace { return .journal(StreamFilter(sort: .newest, vaultId: vault.id)) }
         switch vault.chat?.defaultLayout {
         case "board": return .journal(StreamFilter(vaultId: vault.id, board: Board.state))
         case "calendar": return .calendar(StreamFilter(type: .todo, vaultId: vault.id, across: false))

@@ -175,9 +175,9 @@ public enum PttStyle {
         return lines
     }
 
-    nonisolated(unsafe) private static let sgrRe = try! NSRegularExpression(pattern: "\\u001B\\[([0-9;]*)m")
-    nonisolated(unsafe) private static let nonSgrRe = try! NSRegularExpression(pattern: "\\u001B\\[[0-9;?]*[A-Za-ln-z]")
-    nonisolated(unsafe) private static let incompleteEscRe = try! NSRegularExpression(pattern: "\\u001B(?:\\[[0-9;?]*)?$")
+    private static let sgrRe = try! NSRegularExpression(pattern: "\\u001B\\[([0-9;]*)m")
+    private static let nonSgrRe = try! NSRegularExpression(pattern: "\\u001B\\[[0-9;?]*[A-Za-ln-z]")
+    private static let incompleteEscRe = try! NSRegularExpression(pattern: "\\u001B(?:\\[[0-9;?]*)?$")
 
     private static func stripNonSgrAnsi(_ text: String) -> String {
         let s1 = nonSgrRe.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
@@ -188,35 +188,35 @@ public enum PttStyle {
 // MARK: - PTT 80-Col Reflow (`src/domain/pttReflow.ts`)
 
 public enum PttReflow {
-    nonisolated(unsafe) private static let trailingUrlRe = try! NSRegularExpression(pattern: "https?://\\S+$", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let leadingUrlRe = try! NSRegularExpression(pattern: "^https?://", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let metaDividerRe = try! NSRegularExpression(
+    private static let trailingUrlRe = try! NSRegularExpression(pattern: "https?://\\S+$", options: [.caseInsensitive])
+    private static let leadingUrlRe = try! NSRegularExpression(pattern: "^https?://", options: [.caseInsensitive])
+    private static let metaDividerRe = try! NSRegularExpression(
         pattern: "^(?:※\\s*|Sent from |(?:--|([-=─═*_~～])\\1{2,})\\s*$|(?:作者|看板|標題|時間)\\s*[:：])",
         options: [.caseInsensitive]
     )
-    nonisolated(unsafe) private static let indentRe = try! NSRegularExpression(pattern: "^(?:\\u3000|[ ]{2,}|\\t)")
-    nonisolated(unsafe) private static let nextListRe = try! NSRegularExpression(
+    private static let indentRe = try! NSRegularExpression(pattern: "^(?:\\u3000|[ ]{2,}|\\t)")
+    private static let nextListRe = try! NSRegularExpression(
         pattern: "^(?:\\d{1,3}(?:\\.(?!\\d)\\s*|[、)）]\\s*)|[（(]\\d{1,3}[）)]\\s*|[①-⑳]\\s*|[一二三四五六七八九十]+[、.．]\\s*|[-*+]\\s+|[•・·●◆■□★☆◎▲▼▶※→⇒>]\\s*|:(?:\\s|$))"
     )
-    nonisolated(unsafe) private static let nextLabelRe = try! NSRegularExpression(
+    private static let nextLabelRe = try! NSRegularExpression(
         pattern: "^(?:(?:Q|A)\\d*|PS|P\\.S\\.|備註|補充|更新|原文|來源|連結|心得|結論|總結|重點|附註|註|媒體來源|記者署名|完整新聞標題|完整新聞內文|完整新聞連結)\\s*[:：]",
         options: [.caseInsensitive]
     )
-    nonisolated(unsafe) private static let sectionBracketStartRe = try! NSRegularExpression(pattern: "^【[^】]{1,24}】")
-    nonisolated(unsafe) private static let sectionBracketFullRe = try! NSRegularExpression(pattern: "^【[^】]{1,24}】$")
-    nonisolated(unsafe) private static let shortKvRe = try! NSRegularExpression(pattern: "^(?:([^\\s:：]{1,10})：|([^\\s:：]{1,14}):(?:\\s|$))")
-    nonisolated(unsafe) private static let boxDrawingRe = try! NSRegularExpression(pattern: "[\\u2500-\\u259f◢◣◤◥]")
-    nonisolated(unsafe) private static let tabularRe = try! NSRegularExpression(pattern: "(?:\\S(?:[ ]{3,}|\\t|\\u3000{2,})\\S|\\|[^|\\n]+\\|)")
-    nonisolated(unsafe) private static let sentenceEndRe = try! NSRegularExpression(pattern: "[。！？!?…][」』）】》\"']?$")
-    nonisolated(unsafe) private static let contPunctRe = try! NSRegularExpression(pattern: "[，、；,]$")
-    nonisolated(unsafe) private static let asciiTokenRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_./+-]+")
-    nonisolated(unsafe) private static let prevAsciiJoinRe = try! NSRegularExpression(pattern: "[A-Za-z0-9,.;:)\\]]$")
-    nonisolated(unsafe) private static let nextAsciiJoinRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9(\\[]")
-    nonisolated(unsafe) private static let trailingWsRe = try! NSRegularExpression(pattern: "[ \\t]+$")
-    nonisolated(unsafe) private static let asciiEndRe = try! NSRegularExpression(pattern: "[A-Za-z0-9]$")
-    nonisolated(unsafe) private static let asciiStartRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9]")
-    nonisolated(unsafe) private static let nonAsciiEndRe = try! NSRegularExpression(pattern: "[^\\x00-\\x7f]$")
-    nonisolated(unsafe) private static let nonAsciiStartRe = try! NSRegularExpression(pattern: "^[^\\x00-\\x7f]")
+    private static let sectionBracketStartRe = try! NSRegularExpression(pattern: "^【[^】]{1,24}】")
+    private static let sectionBracketFullRe = try! NSRegularExpression(pattern: "^【[^】]{1,24}】$")
+    private static let shortKvRe = try! NSRegularExpression(pattern: "^(?:([^\\s:：]{1,10})：|([^\\s:：]{1,14}):(?:\\s|$))")
+    private static let boxDrawingRe = try! NSRegularExpression(pattern: "[\\u2500-\\u259f◢◣◤◥]")
+    private static let tabularRe = try! NSRegularExpression(pattern: "(?:\\S(?:[ ]{3,}|\\t|\\u3000{2,})\\S|\\|[^|\\n]+\\|)")
+    private static let sentenceEndRe = try! NSRegularExpression(pattern: "[。！？!?…][」』）】》\"']?$")
+    private static let contPunctRe = try! NSRegularExpression(pattern: "[，、；,]$")
+    private static let asciiTokenRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_./+-]+")
+    private static let prevAsciiJoinRe = try! NSRegularExpression(pattern: "[A-Za-z0-9,.;:)\\]]$")
+    private static let nextAsciiJoinRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9(\\[]")
+    private static let trailingWsRe = try! NSRegularExpression(pattern: "[ \\t]+$")
+    private static let asciiEndRe = try! NSRegularExpression(pattern: "[A-Za-z0-9]$")
+    private static let asciiStartRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9]")
+    private static let nonAsciiEndRe = try! NSRegularExpression(pattern: "[^\\x00-\\x7f]$")
+    private static let nonAsciiStartRe = try! NSRegularExpression(pattern: "^[^\\x00-\\x7f]")
 
     private static func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
         re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
@@ -589,6 +589,11 @@ public enum DcardCommentSectionKind: String, Sendable, Equatable {
 public struct OrderedDcardCommentSection: Sendable, Equatable {
     public let kind: DcardCommentSectionKind
     public let comments: [DcardComment]
+
+    public init(kind: DcardCommentSectionKind, comments: [DcardComment]) {
+        self.kind = kind
+        self.comments = comments
+    }
 }
 
 public enum DcardFeeds {
@@ -618,10 +623,10 @@ public enum DcardFeeds {
     private static let forumNameByAlias: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.alias, $0.name) })
     private static let forumAliasByName: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.name.lowercased(), $0.alias) })
     private static let dcardHosts: Set<String> = ["dcard.tw", "www.dcard.tw", "m.dcard.tw"]
-    nonisolated(unsafe) private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,47}$")
-    nonisolated(unsafe) private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
-    nonisolated(unsafe) private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
+    private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,47}$")
+    private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
+    private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
+    private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
 
     public static func forumDisplayName(alias: String?, explicitName: String? = nil) -> String {
         if let explicit = explicitName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
@@ -908,9 +913,9 @@ public struct ParsedShortMediaLink: Sendable, Hashable {
 }
 
 public enum ShortMediaLink {
-    nonisolated(unsafe) private static let trailingPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]）】」』》。，、；：！？]+$")
-    nonisolated(unsafe) private static let codeRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{3,40}$")
-    nonisolated(unsafe) private static let rasterExtRe = try! NSRegularExpression(pattern: "\\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$", options: [.caseInsensitive])
+    private static let trailingPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]）】」』》。，、；：！？]+$")
+    private static let codeRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{3,40}$")
+    private static let rasterExtRe = try! NSRegularExpression(pattern: "\\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$", options: [.caseInsensitive])
     private static let reservedPaths: Set<String> = [
         "about", "api", "contact", "dmca", "faq", "help", "img", "index", "index.php",
         "login", "logout", "member", "policy", "privacy", "register", "report",
@@ -1033,23 +1038,23 @@ public struct PttFeedUrlFilters: Sendable, Equatable {
 
 public enum FeedDisplay {
     private static let anonymousNames: Set<String> = ["匿名", "匿名用戶", "anonymous", "dcard", "dcard卡友", "卡友"]
-    nonisolated(unsafe) private static let impressionNoiseRe = try! NSRegularExpression(pattern: "^\\d+(?:[.,]\\d+)?\\s*[kKmM萬億]?\\+?\\s*次(?:曝光|瀏覽|觀看|閱讀)$")
-    nonisolated(unsafe) private static let pttTitleCatRe = try! NSRegularExpression(pattern: "^((?:(?:Re|Fw)\\s*:\\s*)*)(?:\\[([^\\]\\r\\n]{1,12})\\]|［([^］\\r\\n]{1,12})］)\\s*(.*)$", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let numericCatRe = try! NSRegularExpression(pattern: "^[\\d,/\\-.:]+(?:st|nd|rd|th)?$", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let pttFilterSuffixRe = try! NSRegularExpression(pattern: "\\s*\\((?:爆|≥\\d+推)\\)\\s*$")
-    nonisolated(unsafe) private static let compositeSpaceRe = try! NSRegularExpression(pattern: "[&+/|,、]")
-    nonisolated(unsafe) private static let bareUrlRe = try! NSRegularExpression(pattern: "https?://[^\\s<>\"'\\u3000-\\u303f\\uff00-\\uffef\\u4e00-\\u9fff]+", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let trailingUrlPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]】」）。，、]+$")
-    nonisolated(unsafe) private static let dcardMegapxRe = try! NSRegularExpression(pattern: "^https?://(?:megapx-assets|megapx)\\.dcard\\.tw/(?:v1/)?images/([0-9a-f-]{16,64})(?:/([^/?#]+))?/?(?:[?#].*)?$", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let imgurIdRe = try! NSRegularExpression(pattern: "^https?://(?:i\\.imgur\\.com|imgur\\.com|m\\.imgur\\.com|imgur\\.dcard\\.tw)/([A-Za-z0-9]{5,12})(?:[sbtmlh])?(?:\\.(?:jpe?g|png|webp|gif))?(?:[?#].*)?$", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let ytThumbRe = try! NSRegularExpression(pattern: "^https?://i\\d?\\.ytimg\\.com/vi/([A-Za-z0-9_-]{11})/", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let pttMergeNewlinePrevRe = try! NSRegularExpression(pattern: "[。！？!?…」】》)~～]$")
-    nonisolated(unsafe) private static let pttMergeNewlineNextRe = try! NSRegularExpression(pattern: "^(?:\\d+[.、)]|[-•*#>@]|Re:)", options: [.caseInsensitive])
-    nonisolated(unsafe) private static let pttMergeSpacePrevRe = try! NSRegularExpression(pattern: "[A-Za-z0-9,.;:]$")
-    nonisolated(unsafe) private static let pttMergeSpaceNextRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9]")
-    nonisolated(unsafe) private static let pttTimeRe = try! NSRegularExpression(pattern: "(?:(\\d{1,2})/(\\d{1,2})\\s+)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
-    nonisolated(unsafe) private static let ytIdRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{11}$")
-    nonisolated(unsafe) private static let ytTimeRe = try! NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s?)?$", options: [.caseInsensitive])
+    private static let impressionNoiseRe = try! NSRegularExpression(pattern: "^\\d+(?:[.,]\\d+)?\\s*[kKmM萬億]?\\+?\\s*次(?:曝光|瀏覽|觀看|閱讀)$")
+    private static let pttTitleCatRe = try! NSRegularExpression(pattern: "^((?:(?:Re|Fw)\\s*:\\s*)*)(?:\\[([^\\]\\r\\n]{1,12})\\]|［([^］\\r\\n]{1,12})］)\\s*(.*)$", options: [.caseInsensitive])
+    private static let numericCatRe = try! NSRegularExpression(pattern: "^[\\d,/\\-.:]+(?:st|nd|rd|th)?$", options: [.caseInsensitive])
+    private static let pttFilterSuffixRe = try! NSRegularExpression(pattern: "\\s*\\((?:爆|≥\\d+推)\\)\\s*$")
+    private static let compositeSpaceRe = try! NSRegularExpression(pattern: "[&+/|,、]")
+    private static let bareUrlRe = try! NSRegularExpression(pattern: "https?://[^\\s<>\"'\\u3000-\\u303f\\uff00-\\uffef\\u4e00-\\u9fff]+", options: [.caseInsensitive])
+    private static let trailingUrlPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]】」）。，、]+$")
+    private static let dcardMegapxRe = try! NSRegularExpression(pattern: "^https?://(?:megapx-assets|megapx)\\.dcard\\.tw/(?:v1/)?images/([0-9a-f-]{16,64})(?:/([^/?#]+))?/?(?:[?#].*)?$", options: [.caseInsensitive])
+    private static let imgurIdRe = try! NSRegularExpression(pattern: "^https?://(?:i\\.imgur\\.com|imgur\\.com|m\\.imgur\\.com|imgur\\.dcard\\.tw)/([A-Za-z0-9]{5,12})(?:[sbtmlh])?(?:\\.(?:jpe?g|png|webp|gif))?(?:[?#].*)?$", options: [.caseInsensitive])
+    private static let ytThumbRe = try! NSRegularExpression(pattern: "^https?://i\\d?\\.ytimg\\.com/vi/([A-Za-z0-9_-]{11})/", options: [.caseInsensitive])
+    private static let pttMergeNewlinePrevRe = try! NSRegularExpression(pattern: "[。！？!?…」】》)~～]$")
+    private static let pttMergeNewlineNextRe = try! NSRegularExpression(pattern: "^(?:\\d+[.、)]|[-•*#>@]|Re:)", options: [.caseInsensitive])
+    private static let pttMergeSpacePrevRe = try! NSRegularExpression(pattern: "[A-Za-z0-9,.;:]$")
+    private static let pttMergeSpaceNextRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9]")
+    private static let pttTimeRe = try! NSRegularExpression(pattern: "(?:(\\d{1,2})/(\\d{1,2})\\s+)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
+    private static let ytIdRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{11}$")
+    private static let ytTimeRe = try! NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s?)?$", options: [.caseInsensitive])
     private static let ytHosts: Set<String> = ["youtu.be", "youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"]
 
     public static func isPublicHost(_ rawHost: String) -> Bool {
@@ -1801,10 +1806,10 @@ public struct OpmlFeedEntry: Sendable, Hashable, Identifiable {
 
 public enum FeedOpml {
     public static let maxOpmlBytes = 2_000_000
-    nonisolated(unsafe) private static let commentRe = try! NSRegularExpression(pattern: "<!--[\\s\\S]*?-->")
-    nonisolated(unsafe) private static let attrRe = try! NSRegularExpression(pattern: "([A-Za-z_:][A-Za-z0-9_.:-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
-    nonisolated(unsafe) private static let illegalXmlRe = try! NSRegularExpression(pattern: "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]")
-    nonisolated(unsafe) private static let xmlEntityRe = try! NSRegularExpression(pattern: "&(?:#x([0-9a-fA-F]+)|#(\\d+)|(amp|lt|gt|quot|apos));")
+    private static let commentRe = try! NSRegularExpression(pattern: "<!--[\\s\\S]*?-->")
+    private static let attrRe = try! NSRegularExpression(pattern: "([A-Za-z_:][A-Za-z0-9_.:-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
+    private static let illegalXmlRe = try! NSRegularExpression(pattern: "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]")
+    private static let xmlEntityRe = try! NSRegularExpression(pattern: "&(?:#x([0-9a-fA-F]+)|#(\\d+)|(amp|lt|gt|quot|apos));")
 
     public static func parse(_ rawXml: String, maxItems: Int = 200) -> [OpmlFeedEntry] {
         let truncated = rawXml.utf8.count > maxOpmlBytes ? String(rawXml.prefix(maxOpmlBytes)) : rawXml

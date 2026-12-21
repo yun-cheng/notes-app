@@ -35,6 +35,27 @@ final class NotesAppUITests: XCTestCase {
         }
     }
 
+    private func debugSummary(_ app: XCUIApplication) -> String {
+        let buttons = app.buttons.allElementsBoundByIndex.prefix(20).map { $0.label }.filter { !$0.isEmpty }
+        let texts = app.staticTexts.allElementsBoundByIndex.prefix(20).map { $0.label }.filter { !$0.isEmpty }
+        let fields = app.textFields.allElementsBoundByIndex.prefix(5).map { "\($0.label)=\(String(describing: $0.value ?? ""))" }
+        return "buttons=\(buttons) texts=\(texts) fields=\(fields)"
+    }
+
+    private func typeIntoSearchField(_ field: XCUIElement, text: String) {
+        field.tap()
+        field.typeText(text)
+        // PhoneFrame swaps Sidebar -> SearchResults on the first non-empty character; if UIKit drops focus mid-typing,
+        // tap the trailing edge of the now-stable search field and finish typing the remaining characters.
+        if field.exists, let current = field.value as? String, current != text, current != field.placeholderValue, text.hasPrefix(current) {
+            let remaining = String(text.dropFirst(current.count))
+            if !remaining.isEmpty {
+                field.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+                field.typeText(remaining)
+            }
+        }
+    }
+
     private func launchApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-server", server.baseURL]
@@ -212,25 +233,45 @@ final class NotesAppUITests: XCTestCase {
 
     private func tapMenuChoice(_ label: String, in app: XCUIApplication, timeout: TimeInterval = 8) async throws {
         let exactBtn = app.buttons[label].firstMatch
-        let containsBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
-        let text = app.staticTexts[label].firstMatch
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if exactBtn.exists {
-                exactBtn.tap()
-                return
-            }
-            if containsBtn.exists {
-                containsBtn.tap()
-                return
-            }
-            if text.exists {
-                text.tap()
-                return
-            }
-            try await Task.sleep(for: .milliseconds(150))
+        if exactBtn.waitForExistence(timeout: min(timeout, 3)) {
+            exactBtn.tap()
+            return
         }
-        try require(false, "Expected menu choice \(label)")
+        let containsBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        if containsBtn.waitForExistence(timeout: 2) {
+            containsBtn.tap()
+            return
+        }
+        let text = app.staticTexts[label].firstMatch
+        if text.waitForExistence(timeout: 2) {
+            text.tap()
+            return
+        }
+        try require(false, "Expected menu choice \(label) | \(debugSummary(app))")
+    }
+
+    private func trashOpenEntryViaMoreMenu(in app: XCUIApplication) async throws {
+        let moreOptions = app.buttons["More options"].firstMatch
+        try require(moreOptions.waitForExistence(timeout: 8), "Expected More options button in EntrySheet | \(debugSummary(app))")
+        // On compact iPhone, EntrySheet starts at a short bottom detent so a 14-item UIMenu opens upwards and can push
+        // "Move to Trash" off the top edge. Expand the sheet to .large first when its header sits in the lower half.
+        let screenHeight = app.frame.height
+        if screenHeight > 0 && moreOptions.frame.midY > screenHeight * 0.45 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: max(0.2, min(0.9, moreOptions.frame.midY / screenHeight))))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))
+            start.press(forDuration: 0.05, thenDragTo: end)
+        }
+        moreOptions.tap()
+        let trashBtn = app.buttons["Move to Trash"].firstMatch
+        if trashBtn.waitForExistence(timeout: 4) {
+            trashBtn.tap()
+            return
+        }
+        // Retry once if the first tap landed while the sheet detent was finishing its settle animation.
+        if moreOptions.exists {
+            moreOptions.tap()
+        }
+        try await tapMenuChoice("Move to Trash", in: app)
     }
 
     // MARK: - Expanded E2E Flows
@@ -284,19 +325,35 @@ final class NotesAppUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Personal space entry"].exists)
         try goBackToSpaces(in: app)
 
-        // 2. Global search must not leak entries from PIN-locked Diary.
+        // 2. Global search must index unlocked entries while never leaking entries from PIN-locked Diary.
         let searchButton = app.buttons["Search"].firstMatch
-        try require(searchButton.waitForExistence(timeout: 8), "Expected global Search button")
+        try require(searchButton.waitForExistence(timeout: 8), "Expected global Search button | \(debugSummary(app))")
         searchButton.tap()
         let globalField = app.textFields["Search notes, todos and tags"].firstMatch
-        try require(globalField.waitForExistence(timeout: 8), "Expected global search field")
-        globalField.tap()
-        globalField.typeText("Diary PIN secret")
+        try require(globalField.waitForExistence(timeout: 8), "Expected global search field | \(debugSummary(app))")
+        typeIntoSearchField(globalField, text: "Personal space entry")
+        try require(
+            app.staticTexts["Personal space entry"].firstMatch.waitForExistence(timeout: 10),
+            "Expected global search to find unlocked Personal entry | \(debugSummary(app))"
+        )
+        let closeSearch1 = app.buttons["Close search"].firstMatch
+        try require(closeSearch1.waitForExistence(timeout: 8), "Expected Close search button | \(debugSummary(app))")
+        closeSearch1.tap()
+
+        try require(searchButton.waitForExistence(timeout: 8), "Expected Search button after closing search")
+        searchButton.tap()
+        try require(globalField.waitForExistence(timeout: 8), "Expected global search field on reopen")
+        // Search a phrase unique to the locked Diary note body (does not match the space name "Diary").
+        typeIntoSearchField(globalField, text: "Locked private text")
         let noResults = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "No results for")).firstMatch
-        try require(noResults.waitForExistence(timeout: 10), "Expected locked secret search to finish with no results")
+        try require(
+            noResults.waitForExistence(timeout: 10),
+            "Expected locked secret search to finish with no results | \(debugSummary(app))"
+        )
         XCTAssertFalse(app.staticTexts["Diary PIN secret"].exists)
-        let closeSearch = app.buttons["Close search"].firstMatch
-        if closeSearch.exists { closeSearch.tap() }
+        XCTAssertFalse(app.staticTexts["Locked private text"].exists)
+        let closeSearch2 = app.buttons["Close search"].firstMatch
+        if closeSearch2.exists { closeSearch2.tap() }
 
         // 3. Open Diary, reject wrong PIN, unlock with 1234, then explicitly re-lock.
         try openSpace("Diary", in: app)
@@ -501,21 +558,16 @@ final class NotesAppUITests: XCTestCase {
 
         // 2. Move to Trash via EntrySheet overflow menu and Undo via toast.
         app.staticTexts["Draft roadmap v2"].firstMatch.tap()
-        let moreOptions = app.buttons["More options"].firstMatch
-        try require(moreOptions.waitForExistence(timeout: 8), "Expected More options button in EntrySheet")
-        moreOptions.tap()
-        try await tapMenuChoice("Move to Trash", in: app)
+        try await trashOpenEntryViaMoreMenu(in: app)
 
         let undoBtn = app.buttons["Undo"].firstMatch
-        try require(undoBtn.waitForExistence(timeout: 6), "Expected Undo toast button after Move to Trash")
+        try require(undoBtn.waitForExistence(timeout: 6), "Expected Undo toast button after Move to Trash | \(debugSummary(app))")
         undoBtn.tap()
         try require(app.staticTexts["Draft roadmap v2"].firstMatch.waitForExistence(timeout: 10), "Expected entry restored by Undo toast")
 
         // 3. Move to Trash again and restore from More -> Trash.
         app.staticTexts["Draft roadmap v2"].firstMatch.tap()
-        try require(app.buttons["More options"].firstMatch.waitForExistence(timeout: 8), "Expected More options on reopen")
-        app.buttons["More options"].firstMatch.tap()
-        try await tapMenuChoice("Move to Trash", in: app)
+        try await trashOpenEntryViaMoreMenu(in: app)
         let deletedSynced = try await waitForServerRecord { $0.id == "ui-edit-1" && $0.deleted }
         try require(deletedSynced, "Expected trashed state to sync to server")
 

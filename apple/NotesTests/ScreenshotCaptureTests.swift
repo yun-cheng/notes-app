@@ -183,14 +183,17 @@ final class ScreenshotCaptureTests: XCTestCase {
                                 EntryMenu(card: card, picked: false, onPick: {})
                                     #if os(iOS)
                                     .listRowBackground(Theme.surface)
+                                    .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
                                     #endif
                             }
                             .buttonStyle(.plain)
                             #if os(iOS)
-                            // Grouped list avoids UIKit's sticky lighter-gray plain section header band behind "Color" in Dark mode.
+                            // Grouped list avoids UIKit's sticky lighter-gray plain section header band behind "Color" in Dark mode,
+                            // while tight row insets and zero scroll content margins keep Move to Trash fully visible on iPhone.
                             .listStyle(.grouped)
-                            .listSectionSpacing(8)
-                            .environment(\.defaultMinListRowHeight, 36)
+                            .listSectionSpacing(6)
+                            .contentMargins(.vertical, 0, for: .scrollContent)
+                            .environment(\.defaultMinListRowHeight, 34)
                             .frame(maxWidth: 300, maxHeight: 740)
                             #else
                             .listStyle(.plain)

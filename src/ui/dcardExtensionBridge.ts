@@ -128,6 +128,7 @@ export function isDcardExtensionLinkedToVault(
 
 let reqSeq = 0;
 let cachedExtensionId: string | null = null;
+let cachedSupportsPairingPort = false;
 const postAutoSyncTimestamps = new Map<string, number>();
 
 function nextRequestId(): string {
@@ -408,6 +409,7 @@ export function resetDcardExtensionBridgeState(): void {
   clearDcardVerificationNeeded();
   postAutoSyncTimestamps.clear();
   cachedExtensionId = null;
+  cachedSupportsPairingPort = false;
   lastFocusRecheckAt = 0;
 }
 
@@ -417,6 +419,9 @@ export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensi
   if (!res || res.ok !== true || res.installed !== true) return null;
   if (typeof res.extensionId === 'string' && /^[a-p]{32}$/.test(res.extensionId)) {
     cachedExtensionId = res.extensionId;
+  }
+  if (res.supportsPairingPort === true) {
+    cachedSupportsPairingPort = true;
   }
   const dcardVaultId =
     typeof res.dcardVaultId === 'string' && res.dcardVaultId.trim() ? res.dcardVaultId.trim() : null;
@@ -467,28 +472,30 @@ export async function configureDcardExtension(opts: {
     ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
   };
 
-  // 1. Prefer Chrome externally_connectable so bearer tokens bypass window.postMessage completely.
-  if (getExternallyConnectableRuntime()) {
-    if (!cachedExtensionId) await pingDcardExtension(800);
-    if (cachedExtensionId) {
-      const direct = await sendViaExternallyConnectable<DcardConfigureResult>(
-        cachedExtensionId,
-        'CONFIGURE_DCARD',
-        payload,
-        3_000,
-      );
-      if (direct) return direct;
-    }
+  // Discover extension pairing capabilities (externally_connectable / MessageChannel) if not yet cached.
+  if (!cachedExtensionId && !cachedSupportsPairingPort) {
+    await pingDcardExtension(600);
   }
 
-  // 2. Scoped one-time MessageChannel handshake: keeps the bearer token off the page window message bus.
-  if (typeof MessageChannel === 'function') {
+  // 1. Prefer Chrome externally_connectable so bearer tokens bypass window.postMessage completely.
+  if (getExternallyConnectableRuntime() && cachedExtensionId) {
+    const direct = await sendViaExternallyConnectable<DcardConfigureResult>(
+      cachedExtensionId,
+      'CONFIGURE_DCARD',
+      payload,
+      3_000,
+    );
+    if (direct) return direct;
+  }
+
+  // 2. Scoped one-time MessageChannel handshake when supported by notes-bridge.js: keeps the bearer token off the page window message bus.
+  if (cachedSupportsPairingPort && typeof MessageChannel === 'function') {
     const viaPort = await sendPairingViaMessageChannel<DcardConfigureResult>(payload, 3_000);
     if (viaPort) return viaPort;
     return { ok: false, error: 'Chrome extension did not respond.' };
   }
 
-  // 3. Fallback only in environments without MessageChannel support.
+  // 3. Backwards-compatible fallback only when paired with a legacy extension version or test mock without PAIR_PORT / externally_connectable.
   const res = await sendBridgeRequest<DcardConfigureResult>('CONFIGURE_DCARD', payload, 3_000);
   if (!res) return { ok: false, error: 'Chrome extension did not respond.' };
   return res;

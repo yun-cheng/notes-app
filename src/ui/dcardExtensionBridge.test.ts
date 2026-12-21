@@ -187,6 +187,7 @@ describe('dcardExtensionBridge verification store & post sync cooldown', () => {
           ok: true,
           installed: true,
           extensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          supportsPairingPort: true,
           hasDcardToken: false,
         });
       } else if (data.action === 'PAIR_PORT' && Array.isArray(transfer) && transfer[0]) {

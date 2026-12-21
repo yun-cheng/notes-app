@@ -110,6 +110,7 @@
           channel: CHANNEL,
           direction: 'ext-to-web',
           requestId,
+          ...(action === 'PING' ? { supportsPairingPort: true } : {}),
           ...payload,
         },
         currentOrigin,

@@ -1,9 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { claimLegacyNotes } from '../storage/legacy';
 import { CardsProvider, forgetAccountStorage, hasUnsent, openAccountStorage } from '../state/CardsContext';
 import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
+import { clearLiveFeedCommentCounts } from '../ui/feedCommentCounts';
+import { clearFeedMediaSaveState } from '../ui/feedMediaSave';
+import { clearFeedReadState, setFeedReadStateAccount } from '../ui/feedReadState';
+import { clearFeedImageProxyCache } from '../ui/useFeedImageSrc';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
 import type { Account, SessionInfo } from '../sync/protocol';
@@ -71,14 +75,24 @@ export function AuthGate({ children }: { children: ReactNode }) {
     const saved = load<Account | null>(ACCOUNT_KEY, null);
     setRequestAccount(saved?.id ?? null);
     setFeedSignalsAccount(saved?.id ?? null);
+    setFeedReadStateAccount(saved?.id ?? null);
     return saved;
   });
+  const activeAccountIdRef = useRef<string | null>(account?.id ?? null);
   const [signedIn, setSignedIn] = useState<Account[]>(() => load(ACCOUNTS_KEY, []));
   const [adding, setAdding] = useState(false);
 
   const open = useCallback((user: Account | null) => {
-    setRequestAccount(user?.id ?? null);
-    setFeedSignalsAccount(user?.id ?? null);
+    const nextId = user?.id ?? null;
+    if (activeAccountIdRef.current !== nextId) {
+      activeAccountIdRef.current = nextId;
+      clearFeedImageProxyCache();
+      clearLiveFeedCommentCounts();
+      clearFeedMediaSaveState();
+    }
+    setRequestAccount(nextId);
+    setFeedSignalsAccount(nextId);
+    setFeedReadStateAccount(nextId);
     save(ACCOUNT_KEY, user);
     setAccount(user);
     setAdding(false);
@@ -137,7 +151,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setSignedIn(rest);
     open(rest[0] ?? null);
     // Once its notes are closed, which opening another account does.
-    if (leaving) clearFeedAutoSummarizePrefsCache(leaving);
+    if (leaving) {
+      clearFeedAutoSummarizePrefsCache(leaving);
+      clearFeedReadState(leaving);
+    }
     if (leaving && !keep) await forgetAccountStorage(leaving).catch(() => undefined);
   }, [account, signedIn, open]);
 
@@ -151,6 +168,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       // Once its notes are closed, which opening another account does.
       forgetFeaturesCache(account.id);
       clearFeedAutoSummarizePrefsCache(account.id);
+      clearFeedReadState(account.id);
       await forgetAccountStorage(account.id);
     },
     [account, open],

@@ -154,6 +154,8 @@ export function DcardTopicFeedSection({
 
   useEffect(() => {
     importSeqRef.current++;
+    importingRef.current = false;
+    setImportingId(null);
     setLiveItems([]);
     setPendingOpenPostId(null);
     void loadLiveTopic();

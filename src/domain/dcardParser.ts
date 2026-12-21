@@ -423,14 +423,26 @@ export function parseDcardRssHubForum(url?: string | null, title?: string | null
   return null;
 }
 
-/** Truncates comment text to `maxChars` without slicing inside an embedded `https?://` URL. */
-function truncatePreservingUrls(text: string, maxChars: number): string {
+/** Truncates comment text to `maxChars` without splitting UTF-16 surrogate pairs or slicing inside an `https?://` URL (including CJK-adjacent URLs). */
+export function truncatePreservingUrls(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
-  const sliced = text.slice(0, maxChars);
-  // If we cut inside an HTTP(S) URL at the tail, drop the partial URL token rather than corrupting it.
-  const partialUrl = sliced.match(/\s+https?:\/\/\S*$/i);
-  if (partialUrl && partialUrl.index !== undefined) {
-    return sliced.slice(0, partialUrl.index).trimEnd();
+  let end = maxChars;
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end--;
+  }
+  const sliced = text.slice(0, end);
+  // Scan URLs in the original string to catch any URL (including CJK-adjacent `看這個https://...`) cut across `end`.
+  const urlRe = /https?:\/\/[^\s<>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
+  let m: RegExpExecArray | null;
+  while ((m = urlRe.exec(text)) !== null) {
+    const start = m.index;
+    const stop = start + m[0].length;
+    if (start >= end) break;
+    if (stop > end) {
+      if (start > 0) return sliced.slice(0, start).trimEnd();
+      break;
+    }
   }
   return sliced.trimEnd();
 }

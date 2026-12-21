@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { useBackToClose } from './backStack';
 import { currentVisualViewport, onVisualViewportChange, type VisualViewportSnapshot } from './useVisualViewport';
 
@@ -36,7 +36,7 @@ export function computePopoverStyle(
     '--popover-max-h': `${maxHeight}px`,
     overflowY: 'auto',
     ...(end
-      ? { right: Math.max(EDGE_GAP, vv.width - anchor.right), left: 'auto' }
+      ? { right: Math.max(EDGE_GAP, Math.min(vv.width - anchor.right, vv.width - width - EDGE_GAP)), left: 'auto' }
       : { left: Math.max(EDGE_GAP, Math.min(anchor.left, vv.width - width - EDGE_GAP)), right: 'auto' }),
     ...(openUp ? { top: 'auto', bottom } : { top, bottom: 'auto' }),
   };
@@ -116,5 +116,6 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>(
   // `end`: lined up with the button's right edge, for a button at the right of its row.
   const fixedStyle = (width: number, end = false): PopoverStyle | undefined =>
     anchor && open && viewport ? computePopoverStyle(anchor, open, width, end, viewport) : undefined;
-  return { open, root, toggle, fixedStyle, close: () => setOpen(null) };
+  const close = useCallback(() => setOpen(null), []);
+  return { open, root, toggle, fixedStyle, close };
 }

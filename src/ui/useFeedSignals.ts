@@ -15,6 +15,7 @@ const FLUSH_DELAY_MS = 3_500;
 const FLUSH_BATCH_SIZE = 8;
 const DWELL_THRESHOLD_MS = 6_000;
 const SKIP_VISIBLE_MIN_MS = 1_500;
+const MAX_ENGAGED_CARDS = 2_000;
 
 interface QueuedEvent {
   cardId: string;
@@ -121,9 +122,19 @@ function ensureLifecycleHooks(): void {
   });
 }
 
+function recordEngagedCard(cardId: string): void {
+  if (!cardId) return;
+  engagedCards.delete(cardId);
+  engagedCards.add(cardId);
+  if (engagedCards.size > MAX_ENGAGED_CARDS) {
+    const oldest = engagedCards.values().next().value;
+    if (oldest !== undefined) engagedCards.delete(oldest);
+  }
+}
+
 /** Marks a feed card as positively interacted with so scrolling past it later never queues a `skip`. */
 export function markFeedCardEngaged(cardId: string): void {
-  if (cardId) engagedCards.add(cardId);
+  recordEngagedCard(cardId);
 }
 
 /** Queues an implicit feed signal (`open`, `dwell`, `skip`, etc.) deduplicated for this session. */
@@ -131,7 +142,7 @@ export function queueFeedSignal(cardId: string, signal: FeedFeedbackSignal): voi
   if (!cardId || !activeAccountId) return;
   if (signal === 'skip' && engagedCards.has(cardId)) return;
   if (signal !== 'skip' && signal !== 'dismiss' && signal !== 'vote_down') {
-    engagedCards.add(cardId);
+    recordEngagedCard(cardId);
   }
   const key = `${cardId}:${signal}`;
   if (sentSignals.has(key)) return;
@@ -246,7 +257,14 @@ export function useFeedScrollSkipObserver(
           const cardId = el.dataset.feedCardId;
           if (!cardId) continue;
           const rect = entry.boundingClientRect;
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.4 && rect.height > 0) {
+          const viewportH = entry.rootBounds?.height || (typeof window !== 'undefined' ? window.innerHeight : 0);
+          const visiblePx = entry.intersectionRect.height;
+          // Cards taller than ~2.5× viewport height can never reach intersectionRatio >= 0.4; qualify them
+          // once they cover at least half of the viewport height.
+          const sufficientlyVisible =
+            entry.intersectionRatio >= 0.4 ||
+            (viewportH > 0 && visiblePx >= Math.min(rect.height * 0.4, viewportH * 0.5));
+          if (entry.isIntersecting && rect.height > 0 && sufficientlyVisible) {
             if (!visibleSince.has(cardId)) visibleSince.set(cardId, now);
           } else if (!entry.isIntersecting) {
             const started = visibleSince.get(cardId);
@@ -260,7 +278,7 @@ export function useFeedScrollSkipObserver(
           }
         }
       },
-      { threshold: [0, 0.4] },
+      { threshold: [0, 0.1, 0.2, 0.4] },
     );
 
     const nodes = root.querySelectorAll<HTMLElement>('[data-feed-card-id]');

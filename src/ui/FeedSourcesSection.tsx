@@ -228,12 +228,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     }
   }, [admin, vault.id, vault.encryption]);
 
+  const savedDcardBoardsRef = useRef(savedDcardBoards);
+  savedDcardBoardsRef.current = savedDcardBoards;
+
   const resetAddPanel = useCallback((opts?: { clearError?: boolean }) => {
     setAdding(false);
     setMode('rss');
     setPlatform('rss');
     setPlatformTouched(false);
-    setDcardForums([]);
+    setDcardForums(savedDcardBoardsRef.current ? savedDcardBoardsRef.current.split(',') : []);
     setDcardForum('');
     setDcardRsshubUrl('');
     if (opts?.clearError) setError(null);
@@ -242,6 +245,9 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   useEffect(() => {
     setFeeds([]);
     resetAddPanel({ clearError: true });
+    setSubmitting(false);
+    setOpmlImporting(false);
+    setOpmlSelected(new Set());
     setBusyById({});
     setExtBusy(null);
     setRefetchBusy(false);
@@ -581,14 +587,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       toast('OPML file is too large (max 2 MB)');
       return;
     }
+    const targetVaultId = vault.id;
     let text: string;
     try {
       text = await file.text();
     } catch {
-      if (mountedRef.current) toast('Could not read OPML file.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) toast('Could not read OPML file.');
       return;
     }
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
     const existingUrls = new Set(feeds.map((f) => f.url).filter(Boolean));
     const parsed = parseOpml(text).filter((item) => !existingUrls.has(item.url));
     if (!parsed.length) {
@@ -606,6 +613,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       if (remainingFeedSlots === 0) toast(`This space already has the maximum of ${MAX_FEEDS_PER_SPACE} feeds.`);
       return;
     }
+    const targetVaultId = vault.id;
     setOpmlImporting(true);
     let added = 0;
     let skipped = 0;
@@ -613,14 +621,15 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const newFeeds: SpaceFeedItem[] = [];
     const importedUrls = new Set<string>();
 
-    // Bounded concurrency (4 at a time) with immediate abort on offline, expired session, or space cap errors.
+    // Bounded concurrency (4 at a time) with immediate abort on offline, expired session, space switch, or cap errors.
     const CONCURRENCY = 4;
     for (let i = 0; i < chosen.length && !stopReason; i += CONCURRENCY) {
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       const batch = chosen.slice(i, i + CONCURRENCY);
       const settled = await Promise.all(
         batch.map(async (entry) => {
           try {
-            const res = await createSpaceFeed(vault.id, {
+            const res = await createSpaceFeed(targetVaultId, {
               kind: 'rss',
               url: entry.url,
               title: entry.title,
@@ -633,6 +642,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           }
         }),
       );
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       for (const r of settled) {
         if (r.ok) {
           newFeeds.push(r.feed);
@@ -651,7 +661,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       }
     }
 
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
     if (newFeeds.length) setFeeds((cur) => [...newFeeds.reverse(), ...cur]);
     if (stopReason && added === 0) {
       // Keep candidates open so the user can retry once reconnected or after removing a feed.

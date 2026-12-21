@@ -134,6 +134,11 @@ function CommentBodyText({ text, postCreatedAt }: { text: string; postCreatedAt?
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
 
+  useEffect(() => {
+    setBroken(new Set());
+    setViewingUrl(null);
+  }, [text]);
+
   const visibleImages = media.images.filter((src) => !broken.has(src));
   const renderedImageSet = new Set(visibleImages);
   const renderedVidIds = new Set(videos.map((v) => v.videoId));

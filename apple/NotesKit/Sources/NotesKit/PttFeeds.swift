@@ -216,6 +216,22 @@ public enum PttFeeds {
         }
     }
 
+    private static func isValidArticleFilename(_ file: String) -> Bool {
+        let lower = file.lowercased()
+        guard lower.hasSuffix(".html") else { return false }
+        let stem = String(file.dropLast(5))
+        let parts = stem.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        let prefix = parts[0].uppercased()
+        let mid = parts[2].uppercased()
+        return (prefix == "M" || prefix == "G")
+            && (9...12).contains(parts[1].count)
+            && parts[1].unicodeScalars.allSatisfy(isAsciiDigit)
+            && mid == "A"
+            && (1...8).contains(parts[3].count)
+            && parts[3].unicodeScalars.allSatisfy(isAsciiAlphaNum)
+    }
+
     private static func boardFromPttPath(_ rawPath: String) -> String? {
         let noFrag = rawPath.split(separator: "#", maxSplits: 1).first.map(String.init) ?? rawPath
         let noQuery = noFrag.split(separator: "?", maxSplits: 1).first.map(String.init) ?? noFrag
@@ -229,6 +245,9 @@ public enum PttFeeds {
                 if tail.hasPrefix("index"), tail.hasSuffix(".html") {
                     let mid = tail.dropFirst(5).dropLast(5)
                     if mid.unicodeScalars.allSatisfy(isAsciiDigit) { return comps[1] }
+                }
+                if isValidArticleFilename(comps[2]) {
+                    return comps[1]
                 }
             }
             return nil
@@ -271,18 +290,7 @@ public enum PttFeeds {
         guard comps.count == 3,
               comps[0].lowercased() == "bbs",
               isValidBoardName(comps[1]),
-              comps[2].hasSuffix(".html") else {
-            return false
-        }
-        let stem = String(comps[2].dropLast(5))
-        let parts = stem.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4,
-              parts[0] == "M" || parts[0] == "G",
-              (9...12).contains(parts[1].count),
-              parts[1].unicodeScalars.allSatisfy(isAsciiDigit),
-              parts[2] == "A",
-              (1...8).contains(parts[3].count),
-              parts[3].unicodeScalars.allSatisfy(isAsciiAlphaNum) else {
+              isValidArticleFilename(comps[2]) else {
             return false
         }
         return true
@@ -471,6 +479,7 @@ public enum PttFeeds {
         case "bluesky": "Bluesky"
         case "mastodon": "Mastodon"
         case "ptt": "PTT"
+        case "dcard": "Dcard"
         case "rss": "RSS"
         default: "Web"
         }

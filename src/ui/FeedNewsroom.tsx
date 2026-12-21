@@ -252,7 +252,7 @@ export default function FeedNewsroom({
   onStreamSortChange,
   refreshSeq = 0,
 }: FeedNewsroomProps) {
-  const { repo, accountId } = useServices();
+  const { repo, engine, accountId } = useServices();
   const vaults = useCardsSelect((v) => v.vaults);
   const may = usePermissions();
   const viewOnly = useViewOnly();
@@ -265,10 +265,14 @@ export default function FeedNewsroom({
   const toast = useToast();
 
   const mountedRef = useRef(true);
+  const vaultIdRef = useRef(vaultId);
+  vaultIdRef.current = vaultId;
   const stateReqRef = useRef(0);
   const briefingReqRef = useRef(0);
   const askReqRef = useRef(0);
   const profileSeqRef = useRef(0);
+  const voteSeqByCardRef = useRef<Map<string, number>>(new Map());
+  const weightQueueRef = useRef<Promise<void>>(Promise.resolve());
   const profileRef = useRef<FeedTasteProfile>(DEFAULT_FEED_TASTE_PROFILE);
   const loadedVaultKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -481,6 +485,7 @@ export default function FeedNewsroom({
   }, [vaultId]);
 
   useEffect(() => {
+    setEnriching(false);
     void loadState();
   }, [loadState]);
 
@@ -506,15 +511,16 @@ export default function FeedNewsroom({
     if (viewOnly || !cloudAiAllowed || enriching) return;
     // Send up to 40 visible unenriched cards so shared public-URL cache hits hydrate at 0 quota while capping fresh LLM work to 10.
     const targetIds = visibleUnenrichedIds.slice(0, 40);
+    const targetVaultId = vaultId;
     setEnriching(true);
     try {
       const res = await enrichFeedDigest({
         ...(targetIds.length > 0 ? { cardIds: targetIds } : {}),
-        vaultId,
+        vaultId: targetVaultId,
         lang: effectiveLang,
         maxItems: 10,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       if (res.enriched.length > 0) {
         setEnrichments((cur) => {
           const next = new Map(cur);
@@ -540,9 +546,11 @@ export default function FeedNewsroom({
           : 'All visible feed posts are already digested',
       );
     } catch (err) {
-      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not run AI digest.');
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+        toast(err instanceof Error ? err.message : 'Could not run AI digest.');
+      }
     } finally {
-      if (mountedRef.current) setEnriching(false);
+      if (mountedRef.current && vaultIdRef.current === targetVaultId) setEnriching(false);
     }
   }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast]);
 
@@ -709,13 +717,13 @@ export default function FeedNewsroom({
     onModeChange('briefing');
   };
 
-  const adjustWeight = async (
+  const adjustWeight = (
     bucket: 'labelWeights' | 'authorWeights' | 'kindWeights' | 'sourceWeights',
     rawKey: string,
     nextVal: number,
     toastLabel: string,
-  ) => {
-    if (!canMutateTaste) return;
+  ): Promise<void> => {
+    if (!canMutateTaste) return Promise.resolve();
     const key =
       bucket === 'authorWeights'
         ? feedAuthorKey(rawKey)
@@ -724,7 +732,7 @@ export default function FeedNewsroom({
           : bucket === 'sourceWeights'
             ? normalizeSourceKey(rawKey)
             : rawKey;
-    if (!key) return;
+    if (!key) return Promise.resolve();
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
     const curBucketMap = cur[bucket] ?? {};
@@ -735,26 +743,34 @@ export default function FeedNewsroom({
     const optimistic = { ...cur, [bucket]: nextMapSnapshot };
     profileRef.current = optimistic;
     setProfile(optimistic);
-    try {
-      const res = await saveFeedTasteProfile({ [bucket]: nextMapSnapshot });
-      if (mountedRef.current) {
-        applyServerProfile(res.profile, seq, { rerank: true });
-        setLatestMorningBriefing(null);
-        toast(toastLabel);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        if (seq === profileSeqRef.current) {
-          const reverted = { ...(profileRef.current[bucket] ?? {}) };
-          if (prevKeyVal === undefined) delete reverted[key];
-          else reverted[key] = prevKeyVal;
-          const nextRev = { ...profileRef.current, [bucket]: reverted };
-          profileRef.current = nextRev;
-          setProfile(nextRev);
+
+    // Serialize server writes so rapid chip toggles in the same bucket compose cleanly and never overwrite each other.
+    const run = async () => {
+      const latestBucketMap = { ...(profileRef.current[bucket] ?? {}) };
+      try {
+        const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap });
+        if (mountedRef.current) {
+          applyServerProfile(res.profile, seq, { rerank: true });
+          setLatestMorningBriefing(null);
+          toast(toastLabel);
         }
-        toast(err instanceof Error ? err.message : 'Could not update weight.');
+      } catch (err) {
+        if (mountedRef.current) {
+          if (seq === profileSeqRef.current) {
+            const reverted = { ...(profileRef.current[bucket] ?? {}) };
+            if (prevKeyVal === undefined) delete reverted[key];
+            else reverted[key] = prevKeyVal;
+            const nextRev = { ...profileRef.current, [bucket]: reverted };
+            profileRef.current = nextRev;
+            setProfile(nextRev);
+          }
+          toast(err instanceof Error ? err.message : 'Could not update weight.');
+        }
       }
-    }
+    };
+    const queued = weightQueueRef.current.then(run, run);
+    weightQueueRef.current = queued;
+    return queued;
   };
 
   const handleSignal = async (card: NoteCard | TodoCard, signal: FeedFeedbackSignal) => {
@@ -765,7 +781,10 @@ export default function FeedNewsroom({
     const isVote = signal === 'vote_up' || signal === 'vote_down' || signal === 'vote_clear';
     const prevVote = votes.get(card.id) ?? 0;
     const seq = ++profileSeqRef.current;
+    let voteSeq = 0;
     if (isVote) {
+      voteSeq = (voteSeqByCardRef.current.get(card.id) ?? 0) + 1;
+      voteSeqByCardRef.current.set(card.id, voteSeq);
       const nextVote: -1 | 0 | 1 = signal === 'vote_up' ? 1 : signal === 'vote_down' ? -1 : 0;
       setVotes((cur) => {
         const next = new Map(cur);
@@ -779,7 +798,7 @@ export default function FeedNewsroom({
       if (!mountedRef.current) return;
       // Keep current list order & scores frozen while browsing; new preferences take effect on next visit.
       applyServerProfile(res.profile, seq, { rerank: false });
-      if (isVote) {
+      if (isVote && voteSeqByCardRef.current.get(card.id) === voteSeq) {
         setVotes((cur) => {
           const next = new Map(cur);
           if (res.vote === 0) next.delete(card.id);
@@ -791,12 +810,14 @@ export default function FeedNewsroom({
       else if (signal === 'vote_down') toast('Dialed down similar topics & author');
     } catch (err) {
       if (mountedRef.current && isVote) {
-        setVotes((cur) => {
-          const next = new Map(cur);
-          if (prevVote === 0) next.delete(card.id);
-          else next.set(card.id, prevVote);
-          return next;
-        });
+        if (voteSeqByCardRef.current.get(card.id) === voteSeq) {
+          setVotes((cur) => {
+            const next = new Map(cur);
+            if (prevVote === 0) next.delete(card.id);
+            else next.set(card.id, prevVote);
+            return next;
+          });
+        }
         toast(err instanceof Error ? err.message : 'Could not save feedback.');
       }
     }
@@ -846,6 +867,7 @@ export default function FeedNewsroom({
         skipAnnouncements: true,
         intervalMinutes: 30,
       });
+      void engine.sync().catch(() => undefined);
       if (!mountedRef.current) return;
       setDiscoveries((cur) => cur.filter((d) => d.board !== disc.board));
       const imported = res.imported ?? 0;

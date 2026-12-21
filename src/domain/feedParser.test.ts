@@ -241,4 +241,56 @@ describe('feedParser', () => {
     const parsed = parseFeedDocument(xmlWithBadIpv6, 'https://example.com/rss', 1_700_000_000_000)!;
     expect(parsed.items[0].images).toEqual(['https://cdn.example.com/ok.jpg']);
   });
+
+  it('hardens HTML stripping (>20KB script/style/svg, data-href) and XML parsing (CDATA </item>, self-closing <content/>)', () => {
+    const hugeScript = `<script>const x = "${'A'.repeat(25_000)}";</script>`;
+    const hugeStyle = `<style>.a { content: "${'B'.repeat(25_000)}"; }</style>`;
+    const hugeSvg = `<svg><path d="${'M0 0 '.repeat(5_000)}"/></svg>`;
+    const tail = `<p><a data-href="https://evil.example/a" href="https://good.example/b">Good</a> and <a data-href="https://only-data.example/c">Plain</a></p>`;
+
+    for (const [block, needle] of [
+      [hugeScript, 'AAAA'],
+      [hugeStyle, 'BBBB'],
+      [hugeSvg, 'M0 0'],
+    ] as const) {
+      const md = feedHtmlToMarkdown(`${block}${tail}`);
+      expect(md).toContain('[Good](https://good.example/b)');
+      expect(md).not.toContain('evil.example');
+      expect(md).not.toContain('only-data.example');
+      expect(md).toContain('Plain');
+      expect(md).not.toContain(needle);
+    }
+
+    // Literal </item> inside CDATA must not split an RSS item prematurely.
+    const cdataRss = `<?xml version="1.0"?><rss version="2.0"><channel><title>CDATA</title>
+      <item>
+        <title>First</title>
+        <guid>g1</guid>
+        <description><![CDATA[Mentions </item> inside code example]]></description>
+      </item>
+      <item>
+        <title>Second</title>
+        <guid>g2</guid>
+        <description>Second body</description>
+      </item>
+    </channel></rss>`;
+    const parsedRss = parseFeedDocument(cdataRss, 'https://example.com/rss', 1_700_000_000_000)!;
+    expect(parsedRss.items).toHaveLength(2);
+    expect(parsedRss.items[0].title).toBe('First');
+    expect(parsedRss.items[0].markdown).toBe('Mentions inside code example');
+    expect(parsedRss.items[1].title).toBe('Second');
+
+    // Self-closing <content/> in Atom must be skipped cleanly so <summary> is still extracted.
+    const atomSelfClosing = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title>
+      <entry>
+        <id>a1</id>
+        <title>Entry One</title>
+        <content/>
+        <summary type="html">&lt;p&gt;Actual body content&lt;/p&gt;</summary>
+      </entry>
+    </feed>`;
+    const parsedAtom = parseFeedDocument(atomSelfClosing, 'https://example.com/atom.xml', 1_700_000_000_000)!;
+    expect(parsedAtom.items).toHaveLength(1);
+    expect(parsedAtom.items[0].markdown).toContain('Actual body content');
+  });
 });

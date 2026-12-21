@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -859,6 +860,7 @@ fun PttFeedSourcesSection(vault: Vault) {
     if (!vault.isAdmin || vault.isWithheld) return
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
+    val currentVaultId by rememberUpdatedState(vault.id)
 
     if (vault.isEncrypted) {
         FormSection("Feed sources") {
@@ -881,13 +883,18 @@ fun PttFeedSourcesSection(vault: Vault) {
         loading = true
         loadError = null
         try {
-            feeds = model.api.listSpaceFeeds(targetVaultId)
+            val loaded = model.api.listSpaceFeeds(targetVaultId)
+            if (targetVaultId != currentVaultId) return
+            feeds = loaded
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (targetVaultId != currentVaultId) return
             loadError = PttFeeds.friendlyError(e, "Could not load feeds.")
         } finally {
-            loading = false
+            if (targetVaultId == currentVaultId) {
+                loading = false
+            }
         }
     }
 
@@ -917,6 +924,7 @@ fun PttFeedSourcesSection(vault: Vault) {
                     titleTags = chosenTags,
                     keywords = chosenKeywords,
                 )
+                if (targetVaultId != currentVaultId) return@launch
                 feeds = listOf(res.feed) + feeds
                 loadError = null
                 loading = false
@@ -931,9 +939,12 @@ fun PttFeedSourcesSection(vault: Vault) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (targetVaultId != currentVaultId) return@launch
                 error = PttFeeds.friendlyError(e, "Could not add PTT board.")
             } finally {
-                submitting = false
+                if (targetVaultId == currentVaultId) {
+                    submitting = false
+                }
             }
         }
     }
@@ -953,14 +964,18 @@ fun PttFeedSourcesSection(vault: Vault) {
                         scope.launch {
                             try {
                                 model.api.deleteSpaceFeed(targetVaultId, target.id)
+                                if (targetVaultId != currentVaultId) return@launch
                                 feeds = feeds.filterNot { it.id == target.id }
                                 model.say("Feed removed")
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
+                                if (targetVaultId != currentVaultId) return@launch
                                 model.say(PttFeeds.friendlyError(e, "Could not remove feed."))
                             } finally {
-                                busyById = busyById - target.id
+                                if (targetVaultId == currentVaultId) {
+                                    busyById = busyById - target.id
+                                }
                             }
                         }
                     },
@@ -1033,15 +1048,19 @@ fun PttFeedSourcesSection(vault: Vault) {
                                     scope.launch {
                                         try {
                                             val res = model.api.syncSpaceFeedNow(targetVaultId, feed.id)
+                                            if (targetVaultId != currentVaultId) return@launch
                                             feeds = feeds.map { if (it.id == feed.id) res.feed else it }
                                             if (res.imported > 0) model.sync?.sync()
                                             model.say(if (res.imported > 0) "Imported ${res.imported} new posts" else "Already up to date")
                                         } catch (e: CancellationException) {
                                             throw e
                                         } catch (e: Exception) {
+                                            if (targetVaultId != currentVaultId) return@launch
                                             model.say(PttFeeds.friendlyError(e, "Could not sync feed."))
                                         } finally {
-                                            busyById = busyById - feed.id
+                                            if (targetVaultId == currentVaultId) {
+                                                busyById = busyById - feed.id
+                                            }
                                         }
                                     }
                                 },

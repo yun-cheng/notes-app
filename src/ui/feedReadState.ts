@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react';
 
-const STORAGE_KEY = 'notes.feed.readIds.v1';
-const TIMES_STORAGE_KEY = 'notes.feed.readTimes.v1';
+const LEGACY_STORAGE_KEY = 'notes.feed.readIds.v1';
+const LEGACY_TIMES_STORAGE_KEY = 'notes.feed.readTimes.v1';
+const SCOPED_STORAGE_PREFIX = 'notes.feed.readIds.v2:';
+const SCOPED_TIMES_PREFIX = 'notes.feed.readTimes.v2:';
 const MAX_READ_IDS = 2000;
 const RE_READ_BUMP_MIN_MS = 1000;
 
@@ -10,17 +12,62 @@ interface ReadStateSnapshot {
   times: ReadonlyMap<string, number>;
 }
 
+let activeAccountId: string | null = null;
 let cache: ReadStateSnapshot | null = null;
 const listeners = new Set<() => void>();
 let storageListenerBound = false;
+
+function storageKeysFor(accountId: string | null): { idsKey: string; timesKey: string } {
+  if (!accountId) return { idsKey: LEGACY_STORAGE_KEY, timesKey: LEGACY_TIMES_STORAGE_KEY };
+  return {
+    idsKey: `${SCOPED_STORAGE_PREFIX}${accountId}`,
+    timesKey: `${SCOPED_TIMES_PREFIX}${accountId}`,
+  };
+}
+
+function notifyListeners() {
+  for (const fn of listeners) fn();
+}
+
+/** Switches the active account scope for feed read history so separate accounts never share read IDs. */
+export function setFeedReadStateAccount(accountId: string | null): void {
+  const next = accountId || null;
+  if (activeAccountId === next) return;
+  activeAccountId = next;
+  cache = null;
+  notifyListeners();
+}
+
+/** Clears persisted and cached feed read state for an account on sign-out or account deletion. */
+export function clearFeedReadState(accountId?: string | null): void {
+  const target = accountId === undefined ? activeAccountId : accountId || null;
+  const { idsKey, timesKey } = storageKeysFor(target);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(idsKey);
+      localStorage.removeItem(timesKey);
+      if (!target) {
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+        localStorage.removeItem(LEGACY_TIMES_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage removal errors.
+  }
+  if (target === activeAccountId) {
+    cache = null;
+    notifyListeners();
+  }
+}
 
 function ensureStorageListener() {
   if (storageListenerBound || typeof window === 'undefined') return;
   storageListenerBound = true;
   window.addEventListener('storage', (e) => {
-    if (e.key === STORAGE_KEY || e.key === TIMES_STORAGE_KEY || e.key === null) {
+    const { idsKey, timesKey } = storageKeysFor(activeAccountId);
+    if (e.key === idsKey || e.key === timesKey || e.key === null) {
       cache = null;
-      for (const fn of listeners) fn();
+      notifyListeners();
     }
   });
 }
@@ -32,7 +79,23 @@ function loadFromStorage(): ReadStateSnapshot {
   const times = new Map<string, number>();
   try {
     if (typeof localStorage !== 'undefined') {
-      const rawTimes = localStorage.getItem(TIMES_STORAGE_KEY);
+      const { idsKey, timesKey } = storageKeysFor(activeAccountId);
+      let rawTimes = localStorage.getItem(timesKey);
+      let raw = localStorage.getItem(idsKey);
+      // One-time migration from legacy unscoped keys into the first signed-in account, then delete legacy keys
+      // so subsequent accounts on the same browser never inherit them.
+      if (activeAccountId && raw === null && rawTimes === null) {
+        const legacyIds = localStorage.getItem(LEGACY_STORAGE_KEY);
+        const legacyTimes = localStorage.getItem(LEGACY_TIMES_STORAGE_KEY);
+        if (legacyIds !== null || legacyTimes !== null) {
+          raw = legacyIds;
+          rawTimes = legacyTimes;
+          if (legacyIds !== null) localStorage.setItem(idsKey, legacyIds);
+          if (legacyTimes !== null) localStorage.setItem(timesKey, legacyTimes);
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+          localStorage.removeItem(LEGACY_TIMES_STORAGE_KEY);
+        }
+      }
       const parsedTimes: Record<string, number> = {};
       if (rawTimes) {
         const obj = JSON.parse(rawTimes);
@@ -44,7 +107,6 @@ function loadFromStorage(): ReadStateSnapshot {
           }
         }
       }
-      const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -85,19 +147,20 @@ function persist(nextIds: Set<string>, nextTimes: Map<string, number>) {
   cache = { ids: nextIds, times: nextTimes };
   try {
     if (typeof localStorage !== 'undefined') {
+      const { idsKey, timesKey } = storageKeysFor(activeAccountId);
       const idList = [...nextIds].slice(-MAX_READ_IDS);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(idList));
+      localStorage.setItem(idsKey, JSON.stringify(idList));
       const timesObj: Record<string, number> = {};
       for (const id of idList) {
         const ts = nextTimes.get(id);
         if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) timesObj[id] = ts;
       }
-      localStorage.setItem(TIMES_STORAGE_KEY, JSON.stringify(timesObj));
+      localStorage.setItem(timesKey, JSON.stringify(timesObj));
     }
   } catch {
     // Ignore storage quota errors.
   }
-  for (const fn of listeners) fn();
+  notifyListeners();
 }
 
 function subscribe(fn: () => void): () => void {
@@ -193,7 +256,8 @@ export function useIsFeedCardRead(cardId: string, enabled: boolean): boolean {
   return enabled && ids.has(cardId);
 }
 
-/** Test-only helper to clear the in-memory snapshot cache so storage migration & reload paths can be unit-tested. */
+/** Test-only helper to clear the in-memory snapshot cache and account scope between unit tests. */
 export function resetReadFeedCacheForTest(): void {
+  activeAccountId = null;
   cache = null;
 }

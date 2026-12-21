@@ -21,6 +21,7 @@ import {
   parseDcardRssHubForum,
   sanitizeDcardAvatarUrl,
   sanitizeDcardComments,
+  truncatePreservingUrls,
 } from './dcardParser';
 import { computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel, scoreVelocityBoost } from './feedAdaptive';
 import { feedAuthorKey } from './feedDigest';
@@ -106,11 +107,21 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     expect(isDirectDcardHost('https://www.dcard.tw./f/tech_job')).toBe(true);
     expect(isDirectDcardHost('https://rsshub.example/dcard/forum/tech_job')).toBe(false);
 
-    // URL-safe truncation never slices inside a trailing URL
+    // URL-safe truncation never slices inside a trailing URL (including CJK-adjacent URLs) or splits UTF-16 surrogates.
     const longWithUrl = `${'a'.repeat(400)} https://megapx-assets.dcard.tw/images/very-long-cover-image.jpg`;
     const [sanitizedLong] = sanitizeDcardComments([{ floor: 1, author: '匿名', content: longWithUrl }]);
     expect(sanitizedLong.content).not.toContain('https://');
     expect(sanitizedLong.content.length).toBe(400);
+
+    const cjkAdjacent = '看這個https://megapx-assets.dcard.tw/images/very-long-cover-image.jpg';
+    expect(truncatePreservingUrls(cjkAdjacent, 20)).toBe('看這個');
+
+    // Emoji '😀' is a UTF-16 surrogate pair (length 2); cutting at index 10 must back up to 9 instead of emitting a lone high surrogate.
+    const withEmoji = `${'a'.repeat(9)}😀🎉`;
+    const cutEmoji = truncatePreservingUrls(withEmoji, 10);
+    expect(cutEmoji).toBe('a'.repeat(9));
+    const lastCode = cutEmoji.charCodeAt(cutEmoji.length - 1);
+    expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
   });
 
   it('formats Threads-style Dcard headers, parses #category tags, guards 匿名 authors, and scores adaptive velocity', () => {

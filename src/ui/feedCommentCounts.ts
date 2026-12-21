@@ -28,6 +28,13 @@ export function setLiveFeedCommentCount(cardId: string, count: number): void {
   for (const fn of listeners) fn();
 }
 
+/** Clears all cached live comment counts on account switch or sign-out. */
+export function clearLiveFeedCommentCounts(): void {
+  if (!counts.size) return;
+  counts = new Map();
+  for (const fn of listeners) fn();
+}
+
 export function useLiveFeedCommentCounts(): ReadonlyMap<string, number> {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

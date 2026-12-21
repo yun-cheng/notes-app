@@ -3121,3 +3121,396 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     }
   }
 });
+
+test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatars, unified click-to-load subcomments, instant comments jump, space-switch post+scroll persistence, myppt.cc thumbnail suppression, and hot-post prefetch', async ({
+  page,
+}) => {
+  const BARE_MEGAPX = 'https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076';
+  const COMMENT_MEGAPX = 'https://megapx-assets.dcard.tw/images/a11b22c3-d44e-4f55-966a-777888999000';
+  const CUSTOM_AVATAR = 'https://megapx-assets.dcard.tw/images/custom-persona-09.jpg';
+  const guard = watchPageErrors(page, {
+    allowHttp: (url, status) => status === 404 && url === `${BARE_MEGAPX}/full.jpeg`,
+    allowConsole: (text) => text.includes('status of 404'),
+  });
+  const stamp = Date.now().toString(36).slice(-5);
+  const spaceName = `Dcard v09 ${stamp}`;
+  const otherSpaceName = `Notes Switch ${stamp}`;
+  let vaultId = '';
+  let otherVaultId = '';
+
+  const TINY_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+    'base64',
+  );
+
+  let fullJpegHits = 0;
+  let origJpegHits = 0;
+  let mypptThumbHits = 0;
+
+  await page.route('https://megapx-assets.dcard.tw/**', async (route) => {
+    const url = route.request().url();
+    if (url === `${BARE_MEGAPX}/full.jpeg`) {
+      fullJpegHits++;
+      // Simulate /full.jpeg 404 to verify automatic fallback cascade to /orig.jpeg!
+      await route.fulfill({ status: 404, body: 'Not Found' });
+      return;
+    }
+    if (url === `${BARE_MEGAPX}/orig.jpeg`) {
+      origJpegHits++;
+    }
+    await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+  });
+  await page.route('https://myppt.cc/**', async (route) => {
+    mypptThumbHits++;
+    await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+  });
+
+  // Install synthetic extension bridge before page load so PING / SYNC_DCARD_CONFIG / FETCH_DCARD_SUBCOMMENTS work locally.
+  await page.addInitScript(() => {
+    const win = window as unknown as {
+      __dcardExtEvents?: Array<{ action: string; payload: Record<string, unknown> }>;
+      __dcardBoundVaultId?: string;
+    };
+    win.__dcardExtEvents = [];
+    window.addEventListener('message', (ev) => {
+      const msg = ev.data as { channel?: string; direction?: string; requestId?: string; action?: string; payload?: Record<string, unknown> } | null;
+      if (!msg || msg.channel !== 'notes-feed-bridge' || msg.direction !== 'web-to-ext') return;
+      win.__dcardExtEvents?.push({ action: msg.action || '', payload: msg.payload || {} });
+      const reply = (body: Record<string, unknown>) => {
+        window.postMessage(
+          { channel: 'notes-feed-bridge', direction: 'ext-to-web', requestId: msg.requestId, ...body },
+          window.location.origin,
+        );
+      };
+      if (msg.action === 'PING') {
+        reply({
+          ok: true,
+          installed: true,
+          version: '0.9.0',
+          hasDcardToken: true,
+          dcardVaultId: win.__dcardBoundVaultId || null,
+          dcardSpaceName: 'Dcard',
+          dcardBoards: ['tech_job'],
+          postsPerBoard: 20,
+          autoSyncMinutes: 0,
+          hotPrefetchLimit: 10,
+          lastSyncedAt: Date.now() - 60_000,
+          needsVerification: false,
+        });
+      } else if (msg.action === 'SYNC_DCARD_CONFIG') {
+        reply({
+          ok: true,
+          dcardBoards: msg.payload?.boards ?? ['tech_job'],
+          postsPerBoard: msg.payload?.postsPerBoard ?? 20,
+          autoSyncMinutes: msg.payload?.autoSyncMinutes ?? 0,
+          hotPrefetchLimit: msg.payload?.hotPrefetchLimit ?? 10,
+        });
+      } else if (msg.action === 'FETCH_DCARD_SUBCOMMENTS') {
+        window.setTimeout(() => {
+          reply({
+            ok: true,
+            floor: msg.payload?.floor ?? 1,
+            commentId: msg.payload?.commentId ?? 'cid-b1',
+            subComments: [
+              { subFloor: 1, author: '國立清華大學', content: '動態載入的子留言一', gender: 'M', likeCount: 4 },
+              { subFloor: 2, author: '國立政治大學', content: '動態載入的子留言二', gender: 'F', likeCount: 2 },
+              { subFloor: 3, author: '原PO', isHost: true, content: '感謝大家回覆！', gender: 'F', likeCount: 7 },
+            ],
+          });
+        }, 250);
+      } else if (msg.action === 'SYNC_DCARD_POST') {
+        reply({ ok: true, skipped: 1, commentCount: 1 });
+      }
+    });
+  });
+
+  try {
+    await signInDemo(page);
+
+    const setup = await page.evaluate(
+      async ({ sName, oName, s, bareMegapx, commentMegapx, customAvatar }) => {
+        const mkVault = async (name: string, feed: boolean) => {
+          const r = await fetch('/api/vaults', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name,
+              ...(feed ? { chat: { feed: { enabled: true, dcardBoards: ['tech_job'], dcardPostsPerBoard: 20 } } } : {}),
+            }),
+          });
+          if (!r.ok) throw new Error(`create vault failed: ${r.status}`);
+          return ((await r.json()) as { id: string }).id;
+        };
+        const vid = await mkVault(sName, true);
+        const ovid = await mkVault(oName, false);
+
+        const cf = await fetch(`/api/vaults/${encodeURIComponent(vid)}/feeds`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }),
+        });
+        if (!cf.ok) throw new Error(`create feed failed: ${cf.status}`);
+        const feedData = (await cf.json()) as { token?: string };
+        const token = feedData.token ?? '';
+
+        const fillerParagraph = '這是一段用來測試長文捲動與直接跳轉到留言區的模擬心得內容。'.repeat(18);
+        const items: Array<Record<string, unknown>> = [
+          {
+            externalId: `dcard:2710001${s}`,
+            platform: 'dcard',
+            dcardForum: 'tech_job',
+            dcardForumName: '科技業',
+            author: '國立政治大學',
+            dcardAuthorGender: 'F',
+            title: `裸圖與子留言測試 ${s}`,
+            text: `前面正文段落：\n${bareMegapx}\n\n${fillerParagraph}\n\n${fillerParagraph}\n\n${fillerParagraph}\n\n分享連結：https://myppt.cc/Demo09`,
+            url: 'https://www.dcard.tw/f/tech_job/p/271000101',
+            publishedAt: Date.now() - 60_000,
+            images: ['https://myppt.cc/images/link-preview.png'],
+            dcardLikeCount: 188,
+            dcardCommentCount: 18,
+            dcardCollectionCount: 24,
+            dcardComments: [
+              {
+                floor: 1,
+                commentId: 'cid-b1',
+                author: '工程師阿明',
+                gender: 'M',
+                content: `一樓附裸圖連結：\n${commentMegapx}`,
+                likeCount: 19,
+                subCommentCount: 3,
+                createdAt: Date.now() - 30_000,
+              },
+              {
+                floor: 2,
+                commentId: 'cid-b2',
+                author: '設計小幫手',
+                gender: 'F',
+                avatar: customAvatar,
+                authorKey: 'persona:design_helper',
+                content: '二樓自訂頭貼測試',
+                likeCount: 12,
+                createdAt: Date.now() - 20_000,
+              },
+            ],
+          },
+          {
+            externalId: `dcard:2710002${s}`,
+            platform: 'dcard',
+            dcardForum: 'tech_job',
+            dcardForumName: '科技業',
+            author: '工程師阿明',
+            dcardAuthorGender: 'M',
+            title: `男生頭貼縮寫測試 ${s}`,
+            text: '沒有自訂大頭貼的男生作者，應該顯示「工」字在藍色底上。',
+            url: 'https://www.dcard.tw/f/tech_job/p/271000102',
+            publishedAt: Date.now() - 120_000,
+            dcardLikeCount: 45,
+            dcardCommentCount: 2,
+          },
+          {
+            externalId: `dcard:2710003${s}`,
+            platform: 'dcard',
+            dcardForum: 'tech_job',
+            dcardForumName: '科技業',
+            author: '設計小幫手',
+            dcardAuthorGender: 'F',
+            dcardAuthorAvatar: customAvatar,
+            title: `自訂頭貼保留測試 ${s}`,
+            text: '有自訂頭貼的創作者應該繼續顯示真實頭貼圖片。',
+            url: 'https://www.dcard.tw/f/tech_job/p/271000103',
+            publishedAt: Date.now() - 180_000,
+            dcardLikeCount: 62,
+            dcardCommentCount: 3,
+          },
+        ];
+        // Add 10 more filler posts so the feed list scrolls past 700px for space-switch scroll persistence testing.
+        for (let i = 4; i <= 13; i++) {
+          items.push({
+            externalId: `dcard:27100${String(i).padStart(2, '0')}${s}`,
+            platform: 'dcard',
+            dcardForum: 'tech_job',
+            dcardForumName: '科技業',
+            author: '國立臺灣大學',
+            dcardAuthorGender: i % 2 === 0 ? 'M' : 'F',
+            title: `捲動定位測試文章 #${i} ${s}`,
+            text: `第 ${i} 篇模擬長貼文。\n\n${fillerParagraph}\n\n${fillerParagraph}`,
+            url: `https://www.dcard.tw/f/tech_job/p/2710001${String(i).padStart(2, '0')}`,
+            publishedAt: Date.now() - i * 60_000,
+            dcardLikeCount: 20 - i,
+            dcardCommentCount: 1,
+          });
+        }
+
+        const pushRes = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items }),
+        });
+        if (!pushRes.ok) throw new Error(`push failed: ${pushRes.status}`);
+        return { vid, ovid };
+      },
+      {
+        sName: spaceName,
+        oName: otherSpaceName,
+        s: stamp,
+        bareMegapx: BARE_MEGAPX,
+        commentMegapx: COMMENT_MEGAPX,
+        customAvatar: CUSTOM_AVATAR,
+      },
+    );
+    vaultId = setup.vid;
+    otherVaultId = setup.ovid;
+
+    await page.evaluate((vid) => {
+      (window as unknown as { __dcardBoundVaultId?: string }).__dcardBoundVaultId = vid;
+    }, vaultId);
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(page.locator('.newsroom-card')).toHaveCount(13, { timeout: 15_000 });
+
+    // 1. Gender-color initial avatars vs custom photo avatar, AND bare megapx URL & myppt.cc thumbnail hidden on card!
+    const mainCard = page.locator('.newsroom-card', { hasText: `裸圖與子留言測試 ${stamp}` });
+    await expect(mainCard).toBeVisible();
+    await expect(mainCard).not.toContainText(BARE_MEGAPX);
+    await expect(mainCard.locator('.bubble__feed-img')).toHaveCount(0);
+    expect(mypptThumbHits).toBe(0);
+
+    const femaleAvatar = mainCard.locator('.feed-post__avatar[data-gender="F"]');
+    await expect(femaleAvatar).toHaveText('國');
+    await expect(femaleAvatar.locator('svg')).toHaveCount(0);
+
+    const maleCard = page.locator('.newsroom-card', { hasText: `男生頭貼縮寫測試 ${stamp}` });
+    const maleAvatar = maleCard.locator('.feed-post__avatar[data-gender="M"]');
+    await expect(maleAvatar).toHaveText('工');
+    await expect(maleAvatar.locator('svg')).toHaveCount(0);
+
+    const customCard = page.locator('.newsroom-card', { hasText: `自訂頭貼保留測試 ${stamp}` });
+    await expect(customCard.locator('.feed-post__avatar[data-has-custom-avatar="true"] .feed-avatar__img')).toBeVisible();
+
+    // 2. Click Comments button -> opens post and JUMPS DIRECTLY to comments (scrollTop > 0 immediately)!
+    await mainCard.getByRole('button', { name: 'Comments (18)' }).click();
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    const commentsSection = postPage.locator('.feed-comments');
+    await expect(commentsSection).toBeVisible();
+    const jumpedScrollTop = await postPage.evaluate((el) => el.scrollTop);
+    expect(jumpedScrollTop).toBeGreaterThan(150);
+
+    // 3. Bare megapx image in post body & comment renders inline (with /full.jpeg 404 -> /orig.jpeg cascade!) and hides raw link text!
+    await expect(postPage).not.toContainText(BARE_MEGAPX);
+    await expect(postPage).not.toContainText(COMMENT_MEGAPX);
+    await expect(postPage.locator('.feed-inline-img__img')).toHaveCount(1, { timeout: 10_000 });
+    await expect(postPage.locator('.feed-inline-img__img')).toHaveAttribute('src', `${BARE_MEGAPX}/orig.jpeg`, {
+      timeout: 10_000,
+    });
+    expect(fullJpegHits).toBeGreaterThanOrEqual(1);
+    expect(origJpegHits).toBeGreaterThanOrEqual(1);
+    await expect(postPage.locator('.feed-comment__thumb')).toHaveCount(1, { timeout: 10_000 });
+    // myppt.cc link-card thumbnail is suppressed (zero FeedMedia images), only the ShortMediaLinkCard renders!
+    await expect(postPage.locator('.bubble__feed-img')).toHaveCount(0);
+    await expect(postPage.locator('.short-media-card')).toHaveCount(1);
+
+    // 4. Unified click-to-load Dcard subcomments with waiting hint!
+    const b1Comment = postPage.locator('.feed-comment[data-floor="1"]');
+    await expect(b1Comment).toBeVisible();
+    // Single unified expand button (NO separate "3 replies on Dcard" link!)
+    const expandRepliesBtn = b1Comment.getByRole('button', { name: /View 3 replies/ });
+    await expect(expandRepliesBtn).toBeVisible({ timeout: 10_000 });
+    await expect(expandRepliesBtn).toContainText('loads from Dcard');
+    await expect(b1Comment.locator('.feed-comment__replies-more')).toHaveCount(0);
+
+    await expandRepliesBtn.click();
+    // Waiting hint appears while extension fetches!
+    await expect(b1Comment.locator('.feed-comment__replies-loading')).toContainText('Loading replies from Dcard');
+    // Subcomments render in-app and button flips to Hide replies!
+    await expect(b1Comment.locator('.feed-subcomment')).toHaveCount(3, { timeout: 10_000 });
+    await expect(b1Comment).toContainText('動態載入的子留言一');
+    await expect(b1Comment).toContainText('動態載入的子留言二');
+    await expect(b1Comment).toContainText('感謝大家回覆！');
+    await expect(b1Comment.getByRole('button', { name: 'Hide replies' })).toBeVisible();
+
+    // Check comment avatars too: M initial on B1, custom photo on B2!
+    await expect(b1Comment.locator('.feed-comment__avatar[data-gender="M"]')).toHaveText('工');
+    const b2Comment = postPage.locator('.feed-comment[data-floor="2"]');
+    await expect(b2Comment.locator('.feed-comment__avatar[data-has-custom-avatar="true"] .feed-avatar__img')).toBeVisible();
+
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Post Desktop Light');
+
+    // Close post back to feed list
+    await postPage.getByRole('button', { name: 'Back' }).click();
+    await expect(postPage).toHaveCount(0);
+
+    // 5. Space-switch persistence: scroll down feed -> open post #9 -> scroll inside post -> switch to other space -> return -> stay in post #9 -> click Back -> feed scroll position preserved!
+    const targetCard = page.locator('.newsroom-card', { hasText: `捲動定位測試文章 #9 ${stamp}` });
+    await targetCard.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    const feedScrollBeforeOpen = await page.evaluate(() => window.scrollY);
+    expect(feedScrollBeforeOpen).toBeGreaterThan(250);
+
+    await targetCard.click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage).toContainText(`捲動定位測試文章 #9 ${stamp}`);
+    await postPage.evaluate((el) => {
+      el.scrollTop = 260;
+      el.dispatchEvent(new Event('scroll'));
+    });
+
+    // Switch to the other space via desktop sidebar!
+    await page.locator('.sidebar .nav-chat', { hasText: otherSpaceName }).click();
+    await expect(postPage).toHaveCount(0, { timeout: 10_000 });
+    await expect(page).toHaveURL(new RegExp(`vault=${otherVaultId}`));
+
+    // Return to the Dcard Feed Space via desktop sidebar -> must stay directly inside post #9 with its scroll preserved!
+    await page.locator('.sidebar .nav-chat', { hasText: spaceName }).click();
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+    await expect(postPage).toContainText(`捲動定位測試文章 #9 ${stamp}`);
+    const restoredPostScroll = await postPage.evaluate((el) => el.scrollTop);
+    expect(restoredPostScroll).toBeGreaterThanOrEqual(200);
+
+    // Click Back -> returns to the Dcard Feed Space (NOT back to otherSpaceName!) AND preserves feed scroll position!
+    await postPage.getByRole('button', { name: 'Back' }).click();
+    await expect(postPage).toHaveCount(0, { timeout: 10_000 });
+    await expect(page).toHaveURL(new RegExp(`vault=${vaultId}`));
+    await page.waitForTimeout(150);
+    const restoredFeedScroll = await page.evaluate(() => window.scrollY);
+    expect(restoredFeedScroll).toBeGreaterThan(200);
+
+    // 6. Hot-post prefetch setting in Space Settings -> Sources & sync (0 / 10 / 30) persists and pushes to extension!
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
+    const prefetchSelect = page.getByLabel('Dcard hot-post prefetch');
+    await expect(prefetchSelect).toBeVisible({ timeout: 10_000 });
+    await expect(prefetchSelect).toHaveValue('10');
+    await prefetchSelect.selectOption('0');
+    await page.getByRole('button', { name: 'Save Dcard settings' }).click();
+    await expect(page.getByText(/Dcard settings saved/)).toBeVisible({ timeout: 10_000 });
+
+    const syncedHotLimit = await page.evaluate(() => {
+      const events = (window as unknown as { __dcardExtEvents?: Array<{ action: string; payload: Record<string, unknown> }> })
+        .__dcardExtEvents ?? [];
+      return events.filter((e) => e.action === 'SYNC_DCARD_CONFIG').at(-1)?.payload?.hotPrefetchLimit;
+    });
+    expect(syncedHotLimit).toBe(0);
+
+    // Dark theme + 768px seam + Mobile 390px Dark layout invariants
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+    });
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings Desktop Dark');
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings 768px Dark');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'Dcard v0.9.0 Settings Mobile 390px Dark');
+
+    guard.assertClean();
+  } finally {
+    for (const id of [vaultId, otherVaultId]) {
+      if (!id) continue;
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, id)
+        .catch(() => undefined);
+    }
+  }
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
@@ -35,6 +35,7 @@ import { useVaultSaver } from './AiAccessField';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { setLiveFeedCommentCount } from './feedCommentCounts';
 import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { jumpToFeedCommentsInstant } from './feedSpaceSession';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
@@ -455,14 +456,10 @@ export function PttComments({
     };
   }, [card.id, scrollIntoView]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!scrollIntoView || collapsed || loading || scrolledForRef.current === card.id || userScrolledRef.current) return;
-    const raf = requestAnimationFrame(() => {
-      if (userScrolledRef.current) return;
-      scrolledForRef.current = card.id;
-      sectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-    return () => cancelAnimationFrame(raf);
+    scrolledForRef.current = card.id;
+    jumpToFeedCommentsInstant(sectionRef.current);
   }, [scrollIntoView, collapsed, loading, card.id]);
 
   const authorId = useMemo(

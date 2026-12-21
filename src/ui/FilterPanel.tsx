@@ -69,7 +69,14 @@ import { SpaceAvatar } from './Avatar';
 import { useOnlineSpaces } from './spacePresence';
 import { isTelegramOnline, useTelegramPresenceMap } from '../telegram/presence';
 import { lastBoard } from './pages/board';
-import { ARCHIVE_PATH, datedPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, mapShownIn, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
+import { ARCHIVE_PATH, datedPath, entryPath, FILES_PATH, historyPath, isDatedPage, isLibraryPage, journalPath, libraryFilter, libraryPath, LINKS_PATH, MAP_PATH, mapShownIn, PHOTOS_PATH, rememberSpace, spacePath, TRASH_PATH, trashFilter, trashPath, type DatedPage } from './paths';
+import {
+  clearRememberedFeedPost,
+  getRememberedFeedPost,
+  isVaultJournalPath,
+  makeRestoredFeedPostState,
+  requestFeedScrollRestore,
+} from './feedSpaceSession';
 import { hasPlace, type Bounds } from '../domain/mapPoints';
 import { hasMediaInRange } from '../domain/photos';
 import { usePlacePoints } from './photoPlaces';
@@ -1431,6 +1438,7 @@ export const FilterPanel = memo(function FilterPanel({
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const { skipLangs } = useSkipLangs();
   const seen = useVaultSeen(accountId);
+  const indexById = useCardsSelect((v) => v.index.byId);
   const { archivedCount, trashCount, vaults, chatFolders, activity, locked, unread } = useCardsSelect(
     (v) => ({
       archivedCount: v.index.archivedCount,
@@ -1617,20 +1625,43 @@ export const FilterPanel = memo(function FilterPanel({
               const pinned = !!v.pinned_at;
               const act: VaultActivity | undefined = activity.get(v.id);
               const narrowSheet = !!onPick && !!filter.across;
-              const to = isLocked
-                ? journalPath({ vaultId: v.id, sort: navSort })
-                : narrowSheet
-                  ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
-                  : spacePath(v, navSort, lastBoard(tagGroups));
+              const feedSpace = isFeedSpace(v);
+              const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
+              const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
+              const restorePost =
+                rememberedPost &&
+                isVaultJournalPath(rememberedPost.backgroundPath, v.id) &&
+                rememberedCard &&
+                !rememberedCard.deleted &&
+                rememberedCard.vaultId === v.id
+                  ? rememberedPost
+                  : undefined;
+              const to = restorePost
+                ? entryPath(restorePost.cardId)
+                : isLocked
+                  ? journalPath({ vaultId: v.id, sort: navSort })
+                  : narrowSheet
+                    ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
+                    : spacePath(v, navSort, lastBoard(tagGroups));
+              const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
+              const handleSpaceClick = () => {
+                if (active && feedSpace) {
+                  const prev = getRememberedFeedPost(accountId, v.id);
+                  clearRememberedFeedPost(accountId, v.id);
+                  if (prev) requestFeedScrollRestore(accountId, prev.backgroundPath);
+                }
+                onPick?.();
+              };
               return (
                 <div key={v.id} className={`nav-chat__row${active ? ' is-active' : ''}${pinned ? ' is-pinned' : ''}`}>
                   {/* Opens the space in its default layout (or its unlock box when locked); in a sheet over an across-spaces view, narrows it. */}
                   <Link
                     to={to}
+                    state={linkState}
                     replace={narrowSheet}
                     className={`nav-item nav-chat${active ? ' active' : ''}`}
                     aria-current={active ? 'page' : undefined}
-                    onClick={onPick}
+                    onClick={handleSpaceClick}
                     {...hold(v)}
                   >
                     <i className="nav-item__icon">
@@ -1696,19 +1727,42 @@ export const FilterPanel = memo(function FilterPanel({
                     const active = filter.vaultId === v.id;
                     const act: VaultActivity | undefined = activity.get(v.id);
                     const narrowSheet = !!onPick && !!filter.across;
-                    const to = isLocked
-                      ? journalPath({ vaultId: v.id, sort: navSort })
-                      : narrowSheet
-                        ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
-                        : spacePath(v, navSort, lastBoard(tagGroups));
+                    const feedSpace = isFeedSpace(v);
+                    const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
+                    const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
+                    const restorePost =
+                      rememberedPost &&
+                      isVaultJournalPath(rememberedPost.backgroundPath, v.id) &&
+                      rememberedCard &&
+                      !rememberedCard.deleted &&
+                      rememberedCard.vaultId === v.id
+                        ? rememberedPost
+                        : undefined;
+                    const to = restorePost
+                      ? entryPath(restorePost.cardId)
+                      : isLocked
+                        ? journalPath({ vaultId: v.id, sort: navSort })
+                        : narrowSheet
+                          ? path({ ...filter, sort: navSort, vaultId: v.id, across: undefined })
+                          : spacePath(v, navSort, lastBoard(tagGroups));
+                    const linkState = restorePost ? makeRestoredFeedPostState(restorePost.backgroundPath) : undefined;
+                    const handleSpaceClick = () => {
+                      if (active && feedSpace) {
+                        const prev = getRememberedFeedPost(accountId, v.id);
+                        clearRememberedFeedPost(accountId, v.id);
+                        if (prev) requestFeedScrollRestore(accountId, prev.backgroundPath);
+                      }
+                      onPick?.();
+                    };
                     return (
                       <div key={v.id} className={`nav-chat__row nav-chat__row--archived${active ? ' is-active' : ''}`}>
                         <Link
                           to={to}
+                          state={linkState}
                           replace={narrowSheet}
                           className={`nav-item nav-chat${active ? ' active' : ''}`}
                           aria-current={active ? 'page' : undefined}
-                          onClick={onPick}
+                          onClick={handleSpaceClick}
                           {...hold(v)}
                         >
                           <i className="nav-item__icon">

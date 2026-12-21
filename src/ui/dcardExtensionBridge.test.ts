@@ -7,6 +7,7 @@ import {
   clearDcardVerificationNeeded,
   configureDcardExtension,
   dismissDcardVerificationAlert,
+  fetchDcardSubcommentsViaExtension,
   fetchDcardTopicViaExtension,
   getDcardVerificationAlert,
   markDcardPostAutoSynced,
@@ -404,6 +405,194 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
     } finally {
       if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
+
+  it('persists hotPrefetchLimit, enforces cooldown without cold deep-link fallback on 403, prefers unfocused SPA-click, and loads subcomments on demand', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+        postsPerBoard: 20,
+        autoSyncMinutes: 60,
+        hotPrefetchLimit: 10,
+      },
+      stats: {},
+    };
+    const sentTabMessages: Array<{ tabId: number; msg: Record<string, unknown> }> = [];
+    const createdTabs: Array<Record<string, unknown>> = [];
+    const updatedTabs: Array<{ tabId: number; props: Record<string, unknown> }> = [];
+    let mockTabReply: (msg: Record<string, unknown>) => Record<string, unknown> = () => ({ ok: false });
+    let mockTabs = [
+      { id: 10, url: 'https://www.dcard.tw/f/tech_job', status: 'complete', discarded: false, active: true, title: '科技業 - Dcard' },
+      { id: 11, url: 'https://www.dcard.tw/f', status: 'complete', discarded: false, active: false, title: 'Dcard' },
+    ];
+
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', getManifest: () => ({ version: '0.9.0' }) },
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: {
+          get: async () => ({}),
+          set: async () => undefined,
+          remove: async () => undefined,
+        },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+      tabs: {
+        query: async () => mockTabs,
+        create: async (opts: Record<string, unknown>) => {
+          createdTabs.push(opts);
+          return { id: 99 };
+        },
+        update: async (tabId: number, props: Record<string, unknown>) => {
+          updatedTabs.push({ tabId, props });
+          return { id: tabId };
+        },
+        remove: async () => undefined,
+        sendMessage: (tabId: number, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          sentTabMessages.push({ tabId, msg });
+          cb(mockTabReply(msg));
+        },
+      },
+    };
+    try {
+      const bg = await importBackgroundModule();
+      const prodSender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/journal' };
+
+      // 1. SYNC_DCARD_CONFIG persists hotPrefetchLimit (0 / 10 / 30) and PING returns it.
+      const cfgRes = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_CONFIG', payload: { vaultId: 'vault-A', hotPrefetchLimit: 0 } },
+        prodSender,
+      );
+      expect(cfgRes.ok).toBe(true);
+      expect(cfgRes.hotPrefetchLimit).toBe(0);
+      const ping1 = await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, prodSender);
+      expect(ping1.hotPrefetchLimit).toBe(0);
+      expect(ping1.cooldownUntil).toBeNull();
+
+      // 2. FETCH_DCARD_SUBCOMMENTS enforces vaultId, prefers unfocused tab #11, and returns normalized replies.
+      const wrongVaultSub = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_SUBCOMMENTS', payload: { vaultId: 'vault-B', postId: '256789101', floor: 1 } },
+        prodSender,
+      );
+      expect(wrongVaultSub.ok).toBe(false);
+
+      mockTabReply = (msg) => {
+        if (msg.type === 'NOTES_DCARD_FETCH_SUBCOMMENTS') {
+          return {
+            ok: true,
+            floor: 1,
+            commentId: 'cid-b1',
+            subComments: [{ subFloor: 1, author: '國立清華大學', content: '同意這點', gender: 'M' }],
+          };
+        }
+        return { ok: false };
+      };
+      const subRes = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_SUBCOMMENTS', payload: { vaultId: 'vault-A', postId: '256789101', floor: 1, commentId: 'cid-b1' } },
+        prodSender,
+      );
+      expect(subRes.ok).toBe(true);
+      expect(subRes.subComments).toHaveLength(1);
+      // Preferred unfocused tab 11 (not active tab 10).
+      expect(sentTabMessages.at(-1)?.tabId).toBe(11);
+
+      // 3. On 403 blocked reply for SYNC_DCARD_POST:
+      //    - Uses allowSpaClick: true on unfocused tab 11
+      //    - Records 45-min cooldownUntil + needsVerification
+      //    - NEVER opens a new temp tab or calls chrome.tabs.update to cold-navigate the post URL!
+      sentTabMessages.length = 0;
+      mockTabReply = () => ({ ok: false, blocked: true, error: 'Dcard API returned 403' });
+      const blockedRes = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', postId: '256789101', forum: 'tech_job' } },
+        prodSender,
+      );
+      expect(blockedRes.ok).toBe(false);
+      expect(blockedRes.blocked).toBe(true);
+      expect(blockedRes.needsVerification).toBe(true);
+      expect(sentTabMessages[0]?.tabId).toBe(11);
+      expect(sentTabMessages[0]?.msg.allowSpaClick).toBe(true);
+      expect(createdTabs).toHaveLength(0);
+      expect(updatedTabs).toHaveLength(0);
+
+      // 4. While in cooldown, non-manual SYNC_DCARD_POST returns inCooldown immediately without poking any tab,
+      //    while explicit manual: true is allowed to retry (and when only active tab 10 exists, allowSpaClick is false).
+      sentTabMessages.length = 0;
+      const autoSkipped = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', postId: '256789102', forum: 'tech_job' } },
+        prodSender,
+      );
+      expect(autoSkipped.ok).toBe(false);
+      expect(autoSkipped.inCooldown).toBe(true);
+      expect(sentTabMessages).toHaveLength(0);
+
+      mockTabs = [mockTabs[0]]; // Only active tab 10 left
+      const manualRetry = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', postId: '256789102', forum: 'tech_job', manual: true } },
+        prodSender,
+      );
+      expect(manualRetry.ok).toBe(false);
+      expect(sentTabMessages).toHaveLength(1);
+      expect(sentTabMessages[0]?.tabId).toBe(10);
+      expect(sentTabMessages[0]?.msg.allowSpaClick).toBe(false);
+
+      const pingAfter = await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, prodSender);
+      expect(typeof pingAfter.cooldownUntil).toBe('number');
+      expect((pingAfter.cooldownUntil as number) > Date.now()).toBe(true);
+    } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
+
+  it('sanitizes subcomments returned by fetchDcardSubcommentsViaExtension', async () => {
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const { fakeWin, emit } = installFakeTopWindow('https://notes.test', (data) => {
+      if (data.direction !== 'web-to-ext' || data.action !== 'FETCH_DCARD_SUBCOMMENTS') return;
+      emit({
+        channel: 'notes-feed-bridge',
+        direction: 'ext-to-web',
+        requestId: data.requestId,
+        ok: true,
+        floor: 3,
+        commentId: 'cid-3',
+        subComments: [
+          {
+            subFloor: 1,
+            author: '國立成功大學',
+            content: '第一則子留言\n第二行',
+            gender: 'F',
+            avatar: 'javascript:alert(1)',
+          },
+          { subFloor: 2, author: '[object Object]', content: '有效內容', gender: 'M' },
+        ],
+      });
+    });
+    (globalThis as unknown as { window: unknown }).window = fakeWin;
+    try {
+      const res = await fetchDcardSubcommentsViaExtension({
+        vaultId: 'v1',
+        url: 'https://www.dcard.tw/f/tech_job/p/256789101',
+        floor: 3,
+        commentId: 'cid-3',
+      });
+      expect(res.ok).toBe(true);
+      expect(res.subComments).toEqual([
+        { subFloor: 1, author: '國立成功大學', content: '第一則子留言\n第二行', gender: 'F' },
+        { subFloor: 2, author: '匿名', content: '有效內容', gender: 'M' },
+      ]);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = prevWindow;
     }
   });
 });

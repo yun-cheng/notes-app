@@ -26,13 +26,16 @@ import {
 import { computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel, scoreVelocityBoost } from './feedAdaptive';
 import { feedAuthorKey } from './feedDigest';
 import {
+  dcardMegapxFallbackUrls,
   feedImageDedupeKey,
   formatFeedHeader,
   isGenericAnonymousAuthor,
+  normalizeDcardMegapxImageUrl,
   parseFeedTitle,
   parseYouTubeEmbed,
   resolveInlineImageUrl,
 } from './feedDisplay';
+import { isShortMediaHostedUrl } from './shortMediaLink';
 import { detectFeedPlatform, parseFeedDocument } from './feedParser';
 import { buildFeedSpacePayload, suggestFeedSpaceName } from './feedSourcesCatalog';
 import { isDcardExtensionLinkedToVault, type DcardExtensionStatus } from '../ui/dcardExtensionBridge';
@@ -627,7 +630,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     expect(article.children).toHaveLength(1);
   });
 
-  it('validates app-managed dcardPostsPerBoard and dcardAutoSyncMinutes in vault chat settings', async () => {
+  it('validates app-managed dcardPostsPerBoard, dcardAutoSyncMinutes, and dcardHotPrefetchLimit in vault chat settings', async () => {
     const { parseVaultChatSettings } = await import('./chatSettings');
     const parsed = parseVaultChatSettings({
       feed: {
@@ -635,6 +638,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         dcardBoards: ['tech_job', 'stock'],
         dcardPostsPerBoard: 30,
         dcardAutoSyncMinutes: 60,
+        dcardHotPrefetchLimit: 0,
       },
     });
     expect(parsed?.feed).toMatchObject({
@@ -642,9 +646,15 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       dcardBoards: ['tech_job', 'stock'],
       dcardPostsPerBoard: 30,
       dcardAutoSyncMinutes: 60,
+      dcardHotPrefetchLimit: 0,
     });
 
-    // Invalid numbers are stripped safely rather than breaking settings parsing
+    // Default 10 is normalized/omitted; 30 is preserved; invalid numbers are rejected.
+    expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 10 } })?.feed?.dcardHotPrefetchLimit).toBeUndefined();
+    expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 30 } })?.feed?.dcardHotPrefetchLimit).toBe(30);
+    expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 15 as unknown as 10 } })).toBeUndefined();
+
+    // Invalid numbers reject vault settings cleanly
     const cleaned = parseVaultChatSettings({
       feed: {
         enabled: true,
@@ -652,8 +662,26 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         dcardAutoSyncMinutes: 17,
       },
     });
-    expect(cleaned?.feed?.dcardPostsPerBoard).toBeUndefined();
-    expect(cleaned?.feed?.dcardAutoSyncMinutes).toBeUndefined();
+    expect(cleaned).toBeUndefined();
+  });
+
+  it('normalizes bare Dcard megapx UUID image links with fallback cascade and suppresses myppt.cc/lurl.cc hosted thumbnails', () => {
+    const bare = 'https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076';
+    expect(normalizeDcardMegapxImageUrl(bare)).toBe(`${bare}/full.jpeg`);
+    expect(
+      normalizeDcardMegapxImageUrl(bare, new Set([`${bare}/orig.png`])),
+    ).toBe(`${bare}/orig.png`);
+    expect(dcardMegapxFallbackUrls(`${bare}/full.jpeg`)).toEqual([
+      `${bare}/orig.jpeg`,
+      `${bare}/1280.webp`,
+      `${bare}/640.jpeg`,
+    ]);
+    expect(resolveInlineImageUrl(bare)).toBe(`${bare}/full.jpeg`);
+    // myppt.cc / lurl.cc hosted OG/link-preview graphics are never treated as auto-inline feed images.
+    expect(isShortMediaHostedUrl('https://myppt.cc/images/link-preview.png')).toBe(true);
+    expect(isShortMediaHostedUrl('https://lurl.cc/static/og.jpg')).toBe(true);
+    expect(isShortMediaHostedUrl('https://megapx-assets.dcard.tw/images/f59a4724-e40d-4ee9-b4fd-87062dbfa076')).toBe(false);
+    expect(resolveInlineImageUrl('https://myppt.cc/images/link-preview.png')).toBeNull();
   });
 
   it('distinguishes passive Cloudflare scripts/widgets on normal Dcard pages from genuine challenge interstitials', () => {
@@ -875,6 +903,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
     expect(richPost?.dcardComments).toEqual([
       {
         floor: 5,
+        commentId: 'cid-99',
         author: '匿名',
         content: '原PO置頂補充：\n面試題庫放在這邊',
         likeCount: 66,

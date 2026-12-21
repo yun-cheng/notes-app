@@ -101,7 +101,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [dcardManagedExtra, setDcardManagedExtra] = useState('');
   const [dcardPostsPerBoard, setDcardPostsPerBoard] = useState<number>(() => vault.chat?.feed?.dcardPostsPerBoard ?? 20);
   const [dcardAutoSyncMinutes, setDcardAutoSyncMinutes] = useState<number>(() => vault.chat?.feed?.dcardAutoSyncMinutes ?? 0);
-  const [dcardHotPrefetchLimit, setDcardHotPrefetchLimit] = useState<0 | 10 | 30>(() => vault.chat?.feed?.dcardHotPrefetchLimit ?? 10);
+  const [dcardHotPrefetchLimit, setDcardHotPrefetchLimit] = useState<0 | 10 | 30>(() => vault.chat?.feed?.dcardHotPrefetchLimit ?? 0);
   const [dcardSettingsError, setDcardSettingsError] = useState<string | null>(null);
   const [dcardSaving, setDcardSaving] = useState(false);
   const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
@@ -172,7 +172,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
   const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard ?? 20;
   const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes ?? 0;
-  const savedDcardHotPrefetchLimit = currentFeedSettings?.dcardHotPrefetchLimit ?? 10;
+  const savedDcardHotPrefetchLimit = currentFeedSettings?.dcardHotPrefetchLimit ?? 0;
 
   useEffect(() => {
     const boards = savedDcardBoards ? savedDcardBoards.split(',') : [];
@@ -520,6 +520,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
               boards: boardsToUse,
               postsPerBoard: savedDcardPostsPerBoard,
               autoSyncMinutes: savedDcardAutoSyncMinutes,
+              hotPrefetchLimit: savedDcardHotPrefetchLimit,
             });
             if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
             if (paired.ok) {
@@ -800,6 +801,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           boards,
           postsPerBoard: savedDcardPostsPerBoard,
           autoSyncMinutes: savedDcardAutoSyncMinutes,
+          hotPrefetchLimit: savedDcardHotPrefetchLimit,
         });
       }
       const res = await syncDcardBoardsViaExtension({
@@ -847,6 +849,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         !c.deleted &&
         c.feed?.platform === 'dcard' &&
         !!c.feed.url &&
+        !(typeof c.feed.dcardDetailSyncedAt === 'number' && c.feed.dcardDetailSyncedAt > 0) &&
         (isGenericAnonymousAuthor(c.feed.author) || c.feed.dcardCollectionCount === undefined),
     )
     .sort((a, b) => b.createdAt - a.createdAt)
@@ -880,6 +883,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         boards: targetBoards,
         postsPerBoard: savedDcardPostsPerBoard,
         autoSyncMinutes: savedDcardAutoSyncMinutes,
+        hotPrefetchLimit: savedDcardHotPrefetchLimit,
       });
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       if (paired.ok) {
@@ -1011,6 +1015,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       if (dcardPushFeed && !dcardPushFeed.paused && dcardExtLinked) {
         const boards = vault.chat?.feed?.dcardBoards?.length ? vault.chat.feed.dcardBoards : extStatus?.dcardBoards;
+        let rateLimited = false;
         if (boards?.length) {
           await syncDcardConfigToExtension({
             vaultId: targetVaultId,
@@ -1018,6 +1023,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             boards,
             postsPerBoard: savedDcardPostsPerBoard,
             autoSyncMinutes: savedDcardAutoSyncMinutes,
+            hotPrefetchLimit: savedDcardHotPrefetchLimit,
           });
           if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
           const boardRes = await syncDcardBoardsViaExtension({
@@ -1029,13 +1035,17 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           if (boardRes.ok) {
             totalImported += boardRes.imported ?? 0;
             totalUpdated += boardRes.updated ?? 0;
+          }
+          if (boardRes.rateLimited || boardRes.inCooldown) {
+            rateLimited = true;
+            hadError = boardRes.error || 'Dcard rate-limited requests (429) — automatic sync paused temporarily.';
           } else if (boardRes.needsVerification) {
             needsVerification = true;
-          } else if (boardRes.error) {
+          } else if (!boardRes.ok && boardRes.error) {
             hadError = boardRes.error;
           }
         }
-        if (!opts?.skipStaleBatch && !needsVerification && staleDcardCards.length > 0) {
+        if (!opts?.skipStaleBatch && !needsVerification && !rateLimited && staleDcardCards.length > 0) {
           const batchRes = await syncDcardPostsBatchViaExtension(
             staleDcardCards.map((c) => ({
               url: c.type !== 'tag' ? c.feed?.url : undefined,
@@ -1047,9 +1057,13 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           if (batchRes.ok) {
             totalImported += batchRes.imported ?? 0;
             totalUpdated += batchRes.updated ?? 0;
+          }
+          if (batchRes.rateLimited || batchRes.inCooldown) {
+            rateLimited = true;
+            if (!hadError) hadError = batchRes.error || 'Dcard rate-limited requests (429) — automatic sync paused temporarily.';
           } else if (batchRes.needsVerification) {
             needsVerification = true;
-          } else if (batchRes.error && !hadError) {
+          } else if (!batchRes.ok && batchRes.error && !hadError) {
             hadError = batchRes.error;
           }
         }

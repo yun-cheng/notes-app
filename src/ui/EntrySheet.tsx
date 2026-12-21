@@ -461,7 +461,13 @@ function EntryDetail({
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!res.ok) {
         clearDcardPostAutoSynced(cooldownKey);
-        if (res.needsVerification) {
+        if (res.rateLimited) {
+          setDcardSyncNeedsVerify(true);
+          setDcardSyncNotice(
+            res.error ||
+              'Dcard rate-limited requests (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
+          );
+        } else if (res.needsVerification) {
           setDcardSyncNeedsVerify(true);
           setDcardSyncNotice('Dcard needs browser verification before syncing this post.');
         } else if (manual) {
@@ -502,6 +508,13 @@ function EntryDetail({
       const ready = isDcardExtensionLinkedToVault(status, targetCard.vaultId);
       setDcardExtReady(ready);
       if (!ready) return;
+      if (status?.rateLimitedUntil && status.rateLimitedUntil > Date.now()) {
+        setDcardSyncNeedsVerify(true);
+        setDcardSyncNotice(
+          'Dcard rate-limited requests (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
+        );
+        return;
+      }
       if (status?.needsVerification) {
         setDcardSyncNeedsVerify(true);
         setDcardSyncNotice('Dcard needs browser verification before syncing posts and comments.');
@@ -509,12 +522,17 @@ function EntryDetail({
       }
       const cooldownKey = `${targetCard.vaultId}:${targetCard.id}`;
       if (!ready || !shouldAutoSyncDcardPost(cooldownKey)) return;
+      // Once a post's full detail was already captured passively or via SPA/API sync, never re-sync automatically
+      // just because the post happens to be short (<=420 chars), have 0 comments, or have an anonymous author.
+      const hasSyncedDetail =
+        typeof targetCard.feed?.dcardDetailSyncedAt === 'number' && targetCard.feed.dcardDetailSyncedAt > 0;
       const bodyLen = plainText(targetCard.content).trim().length;
       const needsSync =
-        (targetCard.feed?.dcardComments?.length ?? 0) === 0 ||
-        bodyLen <= 420 ||
-        isGenericAnonymousAuthor(targetCard.feed?.author) ||
-        targetCard.feed?.dcardCollectionCount === undefined;
+        !hasSyncedDetail &&
+        ((targetCard.feed?.dcardComments?.length ?? 0) === 0 ||
+          bodyLen <= 420 ||
+          isGenericAnonymousAuthor(targetCard.feed?.author) ||
+          targetCard.feed?.dcardCollectionCount === undefined);
       if (needsSync) {
         void runDcardPostSync(targetCard, false);
       }
@@ -537,11 +555,14 @@ function EntryDetail({
       if (document.visibilityState === 'hidden') return;
       void recheckDcardVerificationOnFocus().then((status) => {
         if (cancelled || !dcardMountedRef.current) return;
-        if (status && status.needsVerification === false) {
+        if (status && status.needsVerification === false && !(status.rateLimitedUntil && status.rateLimitedUntil > Date.now())) {
           setDcardSyncNeedsVerify(false);
           setDcardSyncNotice(null);
           const cur = cardForFocusSyncRef.current;
+          const hasSyncedDetail =
+            typeof cur.feed?.dcardDetailSyncedAt === 'number' && cur.feed.dcardDetailSyncedAt > 0;
           if (
+            !hasSyncedDetail &&
             isDcardExtensionLinkedToVault(status, cur.vaultId) &&
             shouldAutoSyncDcardPost(`${cur.vaultId}:${cur.id}`)
           ) {
@@ -741,35 +762,38 @@ function EntryDetail({
                   {parseFeedTitle(card.feed, card.title).displayTitle}
                 </h1>
               ) : null}
-              {showPostDcardVerify && (
-                <div className="dcard-verify-bar dcard-verify-bar--post" role="status">
-                  <span>
-                    {dcardSyncNotice ||
-                      spaceDcardVerify?.message ||
-                      'Dcard needs browser verification before syncing this post.'}
-                  </span>
-                  <div className="dcard-verify-bar__actions">
-                    <a
-                      className="btn btn--quiet"
-                      href={postDcardVerifyUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Open Dcard to verify ↗
-                    </a>
-                    {(dcardExtReady || !!spaceDcardVerify || dcardSyncNeedsVerify) && (
-                      <button
-                        type="button"
+              {showPostDcardVerify && (() => {
+                const isPostRateLimit = spaceDcardVerify?.kind === 'rate_limit';
+                return (
+                  <div className="dcard-verify-bar dcard-verify-bar--post" role="status">
+                    <span>
+                      {dcardSyncNotice ||
+                        spaceDcardVerify?.message ||
+                        'Dcard needs browser verification before syncing this post.'}
+                    </span>
+                    <div className="dcard-verify-bar__actions">
+                      <a
                         className="btn btn--quiet"
-                        disabled={dcardSyncing}
-                        onClick={() => void runDcardPostSync(card, true)}
+                        href={postDcardVerifyUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
                       >
-                        {dcardSyncing ? 'Retrying…' : 'Retry'}
-                      </button>
-                    )}
+                        {isPostRateLimit ? 'Open on Dcard ↗' : 'Open Dcard to verify ↗'}
+                      </a>
+                      {!isPostRateLimit && (dcardExtReady || !!spaceDcardVerify || dcardSyncNeedsVerify) && (
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          disabled={dcardSyncing}
+                          onClick={() => void runDcardPostSync(card, true)}
+                        >
+                          {dcardSyncing ? 'Retrying…' : 'Retry'}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
               <div key={page} className={`note-sheet__page${slide}`}>
                 <FeedReaderBody
                   card={card}

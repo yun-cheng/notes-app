@@ -282,6 +282,8 @@ export interface CardFeedSource {
   dcardQuotedPosts?: DcardQuotedPost[];
   /** Up to 50 sanitized B1/B2 Dcard comments captured via extension or bridge. */
   dcardComments?: DcardComment[];
+  /** Epoch ms when the full Dcard post detail was last captured (prevents repeat re-syncs of short/0-comment posts). */
+  dcardDetailSyncedAt?: number;
 }
 
 /** Where an imported entry came from in Telegram: the chat's ID and the message's. */

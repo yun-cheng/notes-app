@@ -27,6 +27,7 @@ export interface ParsedFeedItem {
   dcardTopics?: string[];
   dcardQuotedPosts?: DcardQuotedPost[];
   dcardComments?: DcardComment[];
+  dcardDetailSyncedAt?: number;
 }
 
 export interface ParsedFeed {

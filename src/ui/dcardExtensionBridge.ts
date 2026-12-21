@@ -11,7 +11,7 @@ import { parseDcardPostUrl, sanitizeDcardSubComments } from '../domain/dcardPars
 import type { DcardSubComment } from '../domain/types';
 
 const CHANNEL = 'notes-feed-bridge';
-const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
+const AUTO_SYNC_COOLDOWN_MS = 30 * 60_000;
 const MAX_COOLDOWN_ENTRIES = 200;
 
 export interface DcardExtensionStatus {
@@ -27,6 +27,8 @@ export interface DcardExtensionStatus {
   hotPrefetchLimit?: number;
   lastSyncedAt: number | null;
   cooldownUntil?: number | null;
+  /** Epoch ms until automatic Dcard syncing is paused due to HTTP 429 rate limiting. */
+  rateLimitedUntil?: number | null;
   /** True when the extension last hit a Cloudflare browser-verification interstitial on Dcard. */
   needsVerification?: boolean;
   needsVerificationAt?: number | null;
@@ -38,6 +40,8 @@ export interface DcardVerificationAlert {
   url: string;
   since: number;
   dismissed: boolean;
+  kind?: 'verify' | 'rate_limit';
+  until?: number;
 }
 
 export interface DcardBoardSyncResult {
@@ -51,6 +55,8 @@ export interface DcardBoardSyncResult {
   missingToken?: boolean;
   needsVerification?: boolean;
   inCooldown?: boolean;
+  rateLimited?: boolean;
+  rateLimitedUntil?: number;
   error?: string;
 }
 
@@ -67,6 +73,8 @@ export interface DcardPostSyncResult {
   missingToken?: boolean;
   needsVerification?: boolean;
   inCooldown?: boolean;
+  rateLimited?: boolean;
+  rateLimitedUntil?: number;
   error?: string;
 }
 
@@ -79,6 +87,8 @@ export interface DcardPostsBatchSyncResult {
   missingToken?: boolean;
   needsVerification?: boolean;
   inCooldown?: boolean;
+  rateLimited?: boolean;
+  rateLimitedUntil?: number;
   error?: string;
 }
 
@@ -109,6 +119,9 @@ export interface DcardTopicFetchResult {
   source?: string;
   items?: DcardTopicPostPreview[];
   needsVerification?: boolean;
+  rateLimited?: boolean;
+  rateLimitedUntil?: number;
+  inCooldown?: boolean;
   error?: string;
 }
 
@@ -118,6 +131,9 @@ export interface DcardSubcommentsFetchResult {
   commentId?: string;
   subComments?: DcardSubComment[];
   needsVerification?: boolean;
+  rateLimited?: boolean;
+  rateLimitedUntil?: number;
+  inCooldown?: boolean;
   error?: string;
 }
 
@@ -336,20 +352,34 @@ function subscribeVerification(fn: () => void): () => void {
   return () => verificationListeners.delete(fn);
 }
 
+function formatRateLimitMessage(until?: number): string {
+  if (typeof until === 'number' && until > Date.now()) {
+    const mins = Math.max(1, Math.ceil((until - Date.now()) / 60_000));
+    return `Dcard rate-limited requests (429) — automatic sync paused for ~${mins} min. Browsing Dcard normally still passively captures posts.`;
+  }
+  return 'Dcard rate-limited requests (429) — automatic sync paused temporarily. Browsing Dcard normally still passively captures posts.';
+}
+
 export function reportDcardVerificationNeeded(
   vaultId: string | undefined,
-  opts?: { message?: string; url?: string; since?: number; keepDismissed?: boolean },
+  opts?: { message?: string; url?: string; since?: number; keepDismissed?: boolean; kind?: 'verify' | 'rate_limit'; until?: number },
 ): void {
   const key = vaultId?.trim() || '*';
   const prev = verificationAlerts.get(key);
+  const nextKind = opts?.kind ?? 'verify';
   const nextUrl = opts?.url ? sanitizeDcardVerifyUrl(opts.url) : prev?.url ?? DEFAULT_DCARD_VERIFY_URL;
-  const nextMessage = opts?.message?.trim() || prev?.message || DEFAULT_DCARD_VERIFY_MSG;
+  const nextMessage =
+    opts?.message?.trim() ||
+    (nextKind === 'rate_limit' ? formatRateLimitMessage(opts?.until) : prev?.message || DEFAULT_DCARD_VERIFY_MSG);
   const nextSince = typeof opts?.since === 'number' && opts.since > 0 ? opts.since : Date.now();
-  const nextDismissed = opts?.keepDismissed ? (prev?.dismissed ?? false) : false;
+  // Only preserve a dismissed state when updating the same alert kind (never suppress a new rate_limit after a dismissed verify).
+  const nextDismissed = opts?.keepDismissed && prev?.kind === nextKind ? (prev?.dismissed ?? false) : false;
   if (
     prev &&
     prev.message === nextMessage &&
     prev.url === nextUrl &&
+    prev.kind === nextKind &&
+    prev.until === opts?.until &&
     prev.dismissed === nextDismissed &&
     Math.abs(prev.since - nextSince) < 1000
   ) {
@@ -361,21 +391,44 @@ export function reportDcardVerificationNeeded(
     url: nextUrl,
     since: nextSince,
     dismissed: nextDismissed,
+    kind: nextKind,
+    ...(typeof opts?.until === 'number' ? { until: opts.until } : {}),
   });
   emitVerificationChange();
 }
 
-export function clearDcardVerificationNeeded(vaultId?: string): void {
+export function clearDcardVerificationNeeded(vaultId?: string, opts?: { clearRateLimit?: boolean }): void {
   if (verificationAlerts.size === 0) return;
+  const clearRl = opts?.clearRateLimit === true;
+  const shouldKeep = (alert: DcardVerificationAlert | undefined) =>
+    !clearRl && alert?.kind === 'rate_limit' && typeof alert.until === 'number' && alert.until > Date.now();
   const key = vaultId?.trim() || '';
   if (!key) {
-    verificationAlerts.clear();
-    emitVerificationChange();
+    if (clearRl) {
+      verificationAlerts.clear();
+      emitVerificationChange();
+      return;
+    }
+    let changed = false;
+    for (const [k, v] of verificationAlerts.entries()) {
+      if (!shouldKeep(v)) {
+        verificationAlerts.delete(k);
+        changed = true;
+      }
+    }
+    if (changed) emitVerificationChange();
     return;
   }
-  const removedScoped = verificationAlerts.delete(key);
-  const removedWildcard = verificationAlerts.delete('*');
-  if (removedScoped || removedWildcard) emitVerificationChange();
+  let changed = false;
+  if (verificationAlerts.has(key) && !shouldKeep(verificationAlerts.get(key))) {
+    verificationAlerts.delete(key);
+    changed = true;
+  }
+  if (verificationAlerts.has('*') && !shouldKeep(verificationAlerts.get('*'))) {
+    verificationAlerts.delete('*');
+    changed = true;
+  }
+  if (changed) emitVerificationChange();
 }
 
 export function dismissDcardVerificationAlert(vaultId: string | undefined): void {
@@ -422,7 +475,7 @@ export function recheckDcardVerificationOnFocus(minGapMs = 1500): Promise<DcardE
 
 /** Clears all in-memory extension bridge state (verification alerts, post sync cooldowns, cached extension ID) on sign-out. */
 export function resetDcardExtensionBridgeState(): void {
-  clearDcardVerificationNeeded();
+  clearDcardVerificationNeeded(undefined, { clearRateLimit: true });
   postAutoSyncTimestamps.clear();
   cachedExtensionId = null;
   cachedSupportsPairingPort = false;
@@ -443,13 +496,23 @@ export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensi
     typeof res.dcardVaultId === 'string' && res.dcardVaultId.trim() ? res.dcardVaultId.trim() : null;
   const needsVerification = typeof res.needsVerification === 'boolean' ? res.needsVerification : undefined;
   const needsVerificationAt = typeof res.needsVerificationAt === 'number' ? res.needsVerificationAt : null;
-  if (needsVerification === true) {
+  const rateLimitedUntil =
+    typeof res.rateLimitedUntil === 'number' && res.rateLimitedUntil > Date.now() ? res.rateLimitedUntil : null;
+  if (rateLimitedUntil) {
     reportDcardVerificationNeeded(dcardVaultId ?? undefined, {
+      kind: 'rate_limit',
+      until: rateLimitedUntil,
+      message: formatRateLimitMessage(rateLimitedUntil),
+      keepDismissed: true,
+    });
+  } else if (needsVerification === true) {
+    reportDcardVerificationNeeded(dcardVaultId ?? undefined, {
+      kind: 'verify',
       since: needsVerificationAt ?? undefined,
       keepDismissed: true,
     });
   } else if (needsVerification === false) {
-    clearDcardVerificationNeeded(dcardVaultId ?? undefined);
+    clearDcardVerificationNeeded(dcardVaultId ?? undefined, { clearRateLimit: true });
   }
   return {
     installed: true,
@@ -460,9 +523,10 @@ export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensi
     dcardBoards: Array.isArray(res.dcardBoards) ? res.dcardBoards.filter((b): b is string => typeof b === 'string') : [],
     postsPerBoard: typeof res.postsPerBoard === 'number' ? res.postsPerBoard : 20,
     autoSyncMinutes: typeof res.autoSyncMinutes === 'number' ? res.autoSyncMinutes : 0,
-    hotPrefetchLimit: typeof res.hotPrefetchLimit === 'number' ? res.hotPrefetchLimit : 10,
+    hotPrefetchLimit: typeof res.hotPrefetchLimit === 'number' ? res.hotPrefetchLimit : 0,
     lastSyncedAt: typeof res.lastSyncedAt === 'number' ? res.lastSyncedAt : null,
     cooldownUntil: typeof res.cooldownUntil === 'number' ? res.cooldownUntil : null,
+    rateLimitedUntil,
     needsVerification,
     needsVerificationAt,
   };
@@ -565,8 +629,15 @@ export async function syncDcardBoardsViaExtension(opts?: {
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing Dcard boards.' };
   // Check `needsVerification` BEFORE `ok` so partial success (board synced, hot-post prefetch asked to verify) preserves the verification banner.
-  if (res.needsVerification) {
+  if (res.rateLimited) {
     reportDcardVerificationNeeded(opts?.vaultId, {
+      kind: 'rate_limit',
+      until: res.rateLimitedUntil,
+      message: formatRateLimitMessage(res.rateLimitedUntil),
+    });
+  } else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts?.vaultId, {
+      kind: 'verify',
       message: 'Dcard needs browser verification to fetch posts and comments in this Space.',
     });
   } else if (res.ok) {
@@ -595,9 +666,18 @@ export async function syncDcardPostViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while syncing this Dcard post.' };
-  if (res.ok) clearDcardVerificationNeeded(opts.vaultId);
-  else if (res.needsVerification) {
+  if (res.rateLimited) {
     reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'rate_limit',
+      until: res.rateLimitedUntil,
+      message: formatRateLimitMessage(res.rateLimitedUntil),
+      url: opts.url,
+    });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts.vaultId);
+  } else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'verify',
       message: 'Dcard needs browser verification before syncing posts and comments.',
       url: opts.url,
     });
@@ -623,12 +703,21 @@ export async function fetchDcardTopicViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while loading Dcard topic posts.' };
-  if (res.ok) clearDcardVerificationNeeded(opts.vaultId);
-  else if (res.needsVerification) {
+  if (res.rateLimited) {
     reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'rate_limit',
+      until: res.rateLimitedUntil,
+      message: formatRateLimitMessage(res.rateLimitedUntil),
+      url: `https://www.dcard.tw/topics/${encodeURIComponent(cleanTopic)}`,
+    });
+  } else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'verify',
       message: `Dcard needs browser verification before loading #${cleanTopic} posts.`,
       url: `https://www.dcard.tw/topics/${encodeURIComponent(cleanTopic)}`,
     });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts.vaultId);
   }
   return res;
 }
@@ -669,8 +758,16 @@ export async function fetchDcardSubcommentsViaExtension(opts: {
       subComments: sanitized,
     };
   }
-  if (res.needsVerification) {
+  if (res.rateLimited) {
     reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'rate_limit',
+      until: res.rateLimitedUntil,
+      message: formatRateLimitMessage(res.rateLimitedUntil),
+      url: opts.url,
+    });
+  } else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'verify',
       message: 'Dcard needs browser verification before loading replies.',
       url: opts.url,
     });
@@ -692,11 +789,19 @@ export async function syncDcardPostsBatchViaExtension(
     150_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while refreshing existing Dcard posts.' };
-  if (res.ok) clearDcardVerificationNeeded(opts?.vaultId);
-  else if (res.needsVerification) {
+  if (res.rateLimited) {
     reportDcardVerificationNeeded(opts?.vaultId, {
+      kind: 'rate_limit',
+      until: res.rateLimitedUntil,
+      message: formatRateLimitMessage(res.rateLimitedUntil),
+    });
+  } else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts?.vaultId, {
+      kind: 'verify',
       message: 'Dcard needs browser verification to refresh posts in this Space.',
     });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts?.vaultId);
   }
   return res;
 }

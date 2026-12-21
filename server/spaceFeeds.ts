@@ -421,6 +421,9 @@ function buildFeedCardPayload(
     ...(item.dcardTopics?.length ? { dcardTopics: item.dcardTopics } : {}),
     ...(item.dcardQuotedPosts?.length ? { dcardQuotedPosts: item.dcardQuotedPosts } : {}),
     ...(item.dcardComments?.length ? { dcardComments: item.dcardComments } : {}),
+    ...(typeof item.dcardDetailSyncedAt === 'number' && item.dcardDetailSyncedAt > 0
+      ? { dcardDetailSyncedAt: item.dcardDetailSyncedAt }
+      : {}),
     externalId: item.externalId,
   };
   const payload: Omit<NoteCard, 'id' | 'vaultId' | 'updatedAt' | 'deleted' | 'seq'> = {
@@ -937,6 +940,7 @@ interface DcardMetricUpdate {
   dcardTopics?: string[];
   dcardQuotedPosts?: DcardQuotedPost[];
   dcardComments?: DcardComment[];
+  dcardDetailSyncedAt?: number;
 }
 
 function mergeDcardSubComments(
@@ -1318,6 +1322,14 @@ async function refreshExistingDcardCardMetrics(
         nextFeed.dcardComments = mergedComments;
         changed = true;
       }
+    }
+    if (
+      typeof upd.dcardDetailSyncedAt === 'number' &&
+      upd.dcardDetailSyncedAt > 0 &&
+      (typeof feedObj.dcardDetailSyncedAt !== 'number' || upd.dcardDetailSyncedAt > feedObj.dcardDetailSyncedAt)
+    ) {
+      nextFeed.dcardDetailSyncedAt = upd.dcardDetailSyncedAt;
+      changed = true;
     }
     if (!changed) continue;
     let nextPayload = JSON.stringify({ ...nextObj, feed: nextFeed });
@@ -2401,6 +2413,9 @@ function normalizePushedItem(
       ...(dcardTopics.length ? { dcardTopics } : {}),
       ...(dcardQuotedPosts.length ? { dcardQuotedPosts } : {}),
       ...(dcardComments.length ? { dcardComments } : {}),
+      ...(typeof o.dcardDetailSyncedAt === 'number' && Number.isFinite(o.dcardDetailSyncedAt) && o.dcardDetailSyncedAt > 0
+        ? { dcardDetailSyncedAt: Math.min(Math.floor(o.dcardDetailSyncedAt), now + 60_000) }
+        : {}),
     },
     platform,
     ...(pttSnapshot ? { pttSnapshot } : {}),
@@ -2531,6 +2546,7 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
             (n.item.dcardTopics && n.item.dcardTopics.length > 0) ||
             (n.item.dcardQuotedPosts && n.item.dcardQuotedPosts.length > 0) ||
             (n.item.dcardComments && n.item.dcardComments.length > 0) ||
+            (typeof n.item.dcardDetailSyncedAt === 'number' && n.item.dcardDetailSyncedAt > 0) ||
             (!!n.item.author && !isGenericAnonymousAuthor(n.item.author)) ||
             !!n.item.dcardForum ||
             !!n.item.markdown ||
@@ -2554,6 +2570,7 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
         dcardTopics: n.item.dcardTopics,
         dcardQuotedPosts: n.item.dcardQuotedPosts,
         dcardComments: n.item.dcardComments,
+        dcardDetailSyncedAt: n.item.dcardDetailSyncedAt,
       }));
     const dcardRefreshed =
       dcardMetricUpdates.length > 0

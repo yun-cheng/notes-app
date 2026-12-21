@@ -14,14 +14,26 @@ function detectPlatform(url) {
   return typeof extractors.detectPlatformFromUrl === 'function' ? extractors.detectPlatformFromUrl(url) : null;
 }
 
-function originOf(url) {
+function isLocalhostHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+}
+
+function validatePushUrl(raw) {
   try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') throw new Error();
-    return parsed.origin;
+    const parsed = new URL(String(raw || '').trim());
+    if (parsed.username || parsed.password) return null;
+    if (parsed.protocol === 'https:') return parsed;
+    if (parsed.protocol === 'http:' && isLocalhostHost(parsed.hostname)) return parsed;
+    return null;
   } catch {
-    return new URL(DEFAULT_PUSH_URL).origin;
+    return null;
   }
+}
+
+function originOf(url) {
+  const parsed = validatePushUrl(url);
+  return parsed ? parsed.origin : new URL(DEFAULT_PUSH_URL).origin;
 }
 
 function showStatus(el, text, isErr = false) {
@@ -248,18 +260,44 @@ async function init() {
     });
   });
 
+  $('resetDcardPairingBtn')?.addEventListener('click', async () => {
+    const existing = await chrome.storage.local.get(['pushUrl', 'tokens', 'autoCapture', 'stats', 'dcardConfig']);
+    const nextTokens = { ...(existing.tokens || {}) };
+    delete nextTokens.dcard;
+    const nextDcardConfig = {
+      ...(existing.dcardConfig || {}),
+      vaultId: null,
+      spaceName: null,
+      pushUrl: null,
+      autoSyncMinutes: 0,
+    };
+    await chrome.storage.local.set({ tokens: nextTokens, dcardConfig: nextDcardConfig });
+    $('tok-dcard').value = '';
+    chrome.runtime.sendMessage({ type: 'NOTES_DCARD_UPDATE_ALARM', autoSyncMinutes: 0 }, () => {
+      void chrome.runtime.lastError;
+    });
+    chrome.runtime.sendMessage({ type: 'NOTES_SYNC_CUSTOM_BRIDGE_ORIGIN' }, () => {
+      void chrome.runtime.lastError;
+    });
+    refreshTabUI(
+      existing.pushUrl || DEFAULT_PUSH_URL,
+      nextTokens,
+      existing.autoCapture || {},
+      existing.stats || {},
+      nextDcardConfig,
+    );
+    showStatus($('saveMsg'), 'Dcard pairing cleared. You can now pair from any Notes Space.');
+  });
+
   $('settingsForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const nextPushUrl = $('pushUrl').value.trim();
-    let originPattern = '';
-    try {
-      const u = new URL(nextPushUrl);
-      if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error();
-      originPattern = `${u.origin}/*`;
-    } catch {
-      showStatus($('saveMsg'), 'Enter a valid http(s) Push URL.', true);
+    const parsedPush = validatePushUrl(nextPushUrl);
+    if (!parsedPush) {
+      showStatus($('saveMsg'), 'Push URL must use HTTPS (HTTP is only allowed for localhost / 127.0.0.1 / ::1).', true);
       return;
     }
+    const originPattern = `${parsedPush.origin}/*`;
 
     const nextTokens = {};
     for (const p of PLATFORMS) {
@@ -269,12 +307,12 @@ async function init() {
 
     const existing = await chrome.storage.local.get(['tokens', 'pushUrl', 'dcardConfig']);
     const dcardChanged =
-      (existing.tokens?.dcard || '') !== (nextTokens.dcard || '') || (existing.pushUrl || '') !== nextPushUrl;
+      (existing.tokens?.dcard || '') !== (nextTokens.dcard || '') || (existing.pushUrl || '') !== parsedPush.href;
     const nextDcardConfig = dcardChanged
       ? { ...(existing.dcardConfig || {}), vaultId: null, spaceName: null, pushUrl: null }
       : existing.dcardConfig;
     const savePromise = chrome.storage.local.set({
-      pushUrl: nextPushUrl,
+      pushUrl: parsedPush.href,
       tokens: nextTokens,
       ...(nextDcardConfig ? { dcardConfig: nextDcardConfig } : {}),
     });
@@ -295,8 +333,11 @@ async function init() {
     }
 
     await savePromise;
+    chrome.runtime.sendMessage({ type: 'NOTES_SYNC_CUSTOM_BRIDGE_ORIGIN' }, () => {
+      void chrome.runtime.lastError;
+    });
     const latest = await chrome.storage.local.get(['autoCapture', 'stats', 'dcardConfig']);
-    refreshTabUI(nextPushUrl, nextTokens, latest.autoCapture || {}, latest.stats || {}, latest.dcardConfig || {});
+    refreshTabUI(parsedPush.href, nextTokens, latest.autoCapture || {}, latest.stats || {}, latest.dcardConfig || {});
     if (permWarning) {
       showStatus($('saveMsg'), permWarning.trim(), true);
     } else {

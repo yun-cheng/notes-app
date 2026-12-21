@@ -19,7 +19,7 @@ services:
       REDIS_URL: redis://redis:6379/
       CACHE_EXPIRE: "900"
       # Strongly recommended when exposing RSSHub over a public HTTPS tunnel:
-      ACCESS_KEY: ${RSSHUB_ACCESS_KEY:-change-me-before-exposing}
+      ACCESS_KEY: ${RSSHUB_ACCESS_KEY:?Set RSSHUB_ACCESS_KEY before starting}
       # Optional: paste your own browser session cookies for logged-in social routes.
       # INSTAGRAM_COOKIE: "sessionid=...; ds_user_id=...;"
       # TWITTER_AUTH_TOKEN: "..."

@@ -1,18 +1,55 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import vm from 'node:vm';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearDcardPostAutoSynced,
   clearDcardVerificationNeeded,
+  configureDcardExtension,
   dismissDcardVerificationAlert,
+  fetchDcardTopicViaExtension,
   getDcardVerificationAlert,
   markDcardPostAutoSynced,
+  pingDcardExtension,
   reportDcardVerificationNeeded,
+  resetDcardExtensionBridgeState,
   shouldAutoSyncDcardPost,
   syncDcardBoardsViaExtension,
 } from './dcardExtensionBridge';
 
+function installFakeTopWindow(origin: string, onPost: (data: Record<string, unknown>, transfer?: unknown[]) => void) {
+  const listeners = new Set<(e: MessageEvent) => void>();
+  const fakeWin: Record<string, unknown> = {
+    location: { origin },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    addEventListener: (_t: string, fn: (e: MessageEvent) => void) => void listeners.add(fn),
+    removeEventListener: (_t: string, fn: (e: MessageEvent) => void) => void listeners.delete(fn),
+    postMessage: (data: Record<string, unknown>, _targetOrigin?: string, transfer?: unknown[]) => {
+      onPost(data, transfer);
+    },
+  };
+  fakeWin.top = fakeWin;
+  const emit = (data: Record<string, unknown>, eventOrigin = origin, source: unknown = fakeWin) => {
+    for (const fn of [...listeners]) {
+      fn({ source, origin: eventOrigin, data } as unknown as MessageEvent);
+    }
+  };
+  return { fakeWin, emit };
+}
+
+function loadExtensionExtractors() {
+  const src = readFileSync(resolve(process.cwd(), 'extension/extractors.js'), 'utf8');
+  const sandbox: Record<string, unknown> = { URL, Date, Math, Set, Map, RegExp, Number, String, Array, Object, JSON };
+  sandbox.globalThis = sandbox;
+  sandbox.self = sandbox;
+  vm.runInNewContext(src, sandbox);
+  return sandbox.NotesFeedExtractors as Record<string, (...args: unknown[]) => unknown>;
+}
+
 describe('dcardExtensionBridge verification store & post sync cooldown', () => {
   beforeEach(() => {
-    clearDcardVerificationNeeded();
+    resetDcardExtensionBridgeState();
     clearDcardPostAutoSynced('v1:card-1');
   });
 
@@ -47,15 +84,22 @@ describe('dcardExtensionBridge verification store & post sync cooldown', () => {
     expect(getDcardVerificationAlert('v1')).toBeNull();
   });
 
-  it('clears BOTH vault-scoped and wildcard alerts without short-circuiting', () => {
+  it('clears BOTH vault-scoped and wildcard alerts without short-circuiting and resets state on sign-out', () => {
     reportDcardVerificationNeeded(undefined, { message: 'Global Dcard verify' });
     reportDcardVerificationNeeded('v1', { message: 'Space v1 verify' });
+    markDcardPostAutoSynced('v1:card-1', 1000);
     expect(getDcardVerificationAlert('v1')?.message).toBe('Space v1 verify');
 
     // Clearing v1 must also clear '*' so v1 does not immediately fall back to a stale wildcard banner.
     clearDcardVerificationNeeded('v1');
     expect(getDcardVerificationAlert('v1')).toBeNull();
     expect(getDcardVerificationAlert(undefined)).toBeNull();
+
+    // Full sign-out reset clears alerts and post cooldowns.
+    reportDcardVerificationNeeded('v2', { message: 'Space v2 verify' });
+    resetDcardExtensionBridgeState();
+    expect(getDcardVerificationAlert('v2')).toBeNull();
+    expect(shouldAutoSyncDcardPost('v1:card-1', 1500)).toBe(true);
   });
 
   it('allows clearing post auto-sync cooldown after a verification failure so re-open retries immediately', () => {
@@ -68,28 +112,17 @@ describe('dcardExtensionBridge verification store & post sync cooldown', () => {
   });
 
   it('preserves verification alert when board sync succeeds partially but hot-post prefetch hits needsVerification', async () => {
-    const listeners = new Set<(e: MessageEvent) => void>();
     const prevWindow = (globalThis as unknown as { window?: unknown }).window;
     let nextReply: Record<string, unknown> = { ok: true, boardsSynced: 2, imported: 5, needsVerification: true };
-    const fakeWin = {
-      location: { origin: 'https://notes.test' },
-      setTimeout: globalThis.setTimeout.bind(globalThis),
-      clearTimeout: globalThis.clearTimeout.bind(globalThis),
-      addEventListener: (_t: string, fn: (e: MessageEvent) => void) => void listeners.add(fn),
-      removeEventListener: (_t: string, fn: (e: MessageEvent) => void) => void listeners.delete(fn),
-      postMessage: (data: Record<string, unknown>) => {
-        if (data.direction !== 'web-to-ext') return;
-        const reply = {
-          channel: 'notes-feed-bridge',
-          direction: 'ext-to-web',
-          requestId: data.requestId,
-          ...nextReply,
-        };
-        for (const fn of [...listeners]) {
-          fn({ source: fakeWin, data: reply } as unknown as MessageEvent);
-        }
-      },
-    };
+    const { fakeWin, emit } = installFakeTopWindow('https://notes.test', (data) => {
+      if (data.direction !== 'web-to-ext') return;
+      emit({
+        channel: 'notes-feed-bridge',
+        direction: 'ext-to-web',
+        requestId: data.requestId,
+        ...nextReply,
+      });
+    });
     (globalThis as unknown as { window: unknown }).window = fakeWin;
     try {
       const partialRes = await syncDcardBoardsViaExtension({ vaultId: 'v1', boards: ['tech_job'] });
@@ -105,5 +138,348 @@ describe('dcardExtensionBridge verification store & post sync cooldown', () => {
       if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
       else (globalThis as unknown as { window: unknown }).window = prevWindow;
     }
+  });
+
+  it('enforces origin, non-null origin, and top-level window assertions and forwards vaultId on FETCH_DCARD_TOPIC', async () => {
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const seenPayloads: Record<string, unknown>[] = [];
+    const { fakeWin, emit } = installFakeTopWindow('https://notes.test', (data) => {
+      if (data.direction !== 'web-to-ext') return;
+      seenPayloads.push(data);
+      // First emit a spoofed cross-origin reply (must be ignored), then valid same-origin reply.
+      emit({ channel: 'notes-feed-bridge', direction: 'ext-to-web', requestId: data.requestId, ok: false, error: 'spoof' }, 'https://evil.test');
+      emit({ channel: 'notes-feed-bridge', direction: 'ext-to-web', requestId: data.requestId, ok: true, topic: '台積電', items: [] });
+    });
+    (globalThis as unknown as { window: unknown }).window = fakeWin;
+    try {
+      const res = await fetchDcardTopicViaExtension({ topic: '#台積電', limit: 10, vaultId: 'v-paired' });
+      expect(res.ok).toBe(true);
+      expect((seenPayloads[0]?.payload as Record<string, unknown>)?.vaultId).toBe('v-paired');
+
+      // Iframe context must refuse all bridge traffic.
+      fakeWin.top = {};
+      expect(await pingDcardExtension(100)).toBeNull();
+
+      // Opaque "null" origin must refuse all bridge traffic.
+      fakeWin.top = fakeWin;
+      fakeWin.location = { origin: 'null' };
+      expect(await pingDcardExtension(100)).toBeNull();
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = prevWindow;
+    }
+  });
+
+  it('pairs via externally_connectable or MessageChannel port without broadcasting bearer token on window.postMessage', async () => {
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const secretToken = 'secret-dcard-bearer-token-1234567890';
+    const windowBroadcasts: Record<string, unknown>[] = [];
+    const directCalls: { extId: string; msg: Record<string, unknown> }[] = [];
+
+    const { fakeWin, emit } = installFakeTopWindow('https://notes-app.yuncheng-dev.workers.dev', (data, transfer) => {
+      windowBroadcasts.push(data);
+      if (data.action === 'PING') {
+        emit({
+          channel: 'notes-feed-bridge',
+          direction: 'ext-to-web',
+          requestId: data.requestId,
+          ok: true,
+          installed: true,
+          extensionId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          hasDcardToken: false,
+        });
+      } else if (data.action === 'PAIR_PORT' && Array.isArray(transfer) && transfer[0]) {
+        const port = transfer[0] as MessagePort;
+        port.onmessage = (ev) => {
+          const pm = ev.data as { action?: string; requestId?: string; payload?: { token?: string; vaultId?: string } };
+          expect(pm.action).toBe('CONFIGURE_DCARD');
+          expect(pm.payload?.token).toBe(secretToken);
+          port.postMessage({
+            channel: 'notes-feed-bridge',
+            direction: 'ext-to-web',
+            requestId: pm.requestId,
+            ok: true,
+            configured: true,
+            dcardVaultId: pm.payload?.vaultId ?? null,
+          });
+          port.close();
+        };
+        port.postMessage({ channel: 'notes-feed-bridge', direction: 'ext-to-web', requestId: data.requestId, ready: true });
+      }
+    });
+
+    (globalThis as unknown as { window: unknown }).window = fakeWin;
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: {
+        sendMessage: (extId: string, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          directCalls.push({ extId, msg });
+          cb({ ok: true, configured: true, dcardVaultId: 'v-direct' });
+        },
+      },
+    };
+    try {
+      // 1. externally_connectable path: token goes directly to chrome.runtime.sendMessage, never window.postMessage.
+      const directRes = await configureDcardExtension({
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        token: secretToken,
+        vaultId: 'v-direct',
+      });
+      expect(directRes.ok).toBe(true);
+      expect(directCalls).toHaveLength(1);
+      expect(directCalls[0].extId).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+      expect(JSON.stringify(windowBroadcasts)).not.toContain(secretToken);
+
+      // 2. MessageChannel path (no externally_connectable runtime): token travels only on transferred MessagePort.
+      delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      windowBroadcasts.length = 0;
+      const portRes = await configureDcardExtension({
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        token: secretToken,
+        vaultId: 'v-port',
+      });
+      expect(portRes.ok).toBe(true);
+      expect(portRes.dcardVaultId).toBe('v-port');
+      expect(windowBroadcasts.some((m) => m.action === 'PAIR_PORT')).toBe(true);
+      expect(JSON.stringify(windowBroadcasts)).not.toContain(secretToken);
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = prevWindow;
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
+});
+
+type BackgroundModule = {
+  TRUSTED_WEB_ORIGINS: Set<string>;
+  parseAllowedPushUrl: (raw: string) => URL | null;
+  chunkFeedPushItems: (
+    items: Record<string, unknown>[],
+    opts?: { maxItems?: number; maxBytes?: number },
+  ) => Record<string, unknown>[][];
+  handleWebBridgeMessage: (
+    msg: Record<string, unknown>,
+    sender: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+};
+
+async function importBackgroundModule(): Promise<BackgroundModule> {
+  const modPath = '../../extension/background.js';
+  return (await import(/* @vite-ignore */ modPath)) as BackgroundModule;
+}
+
+describe('extension background & manifest security / UTF-8 batching hardening', () => {
+  it('excludes localhost from production manifest.json content_scripts and TRUSTED_WEB_ORIGINS and enforces HTTPS push URLs', async () => {
+    const manifest = JSON.parse(readFileSync(resolve(process.cwd(), 'extension/manifest.json'), 'utf8')) as {
+      content_scripts: { matches: string[]; js: string[] }[];
+      externally_connectable?: { matches: string[] };
+      optional_host_permissions?: string[];
+    };
+    const bridgeScript = manifest.content_scripts.find((c) => c.js.includes('notes-bridge.js'));
+    expect(bridgeScript?.matches).toEqual(['https://notes-app.yuncheng-dev.workers.dev/*']);
+    expect(manifest.externally_connectable?.matches).toEqual(['https://notes-app.yuncheng-dev.workers.dev/*']);
+    expect(manifest.optional_host_permissions).toContain('http://[::1]/*');
+
+    const bg = await importBackgroundModule();
+    expect(bg.TRUSTED_WEB_ORIGINS.has('http://localhost:5191')).toBe(false);
+    expect(bg.TRUSTED_WEB_ORIGINS.has('http://127.0.0.1:5191')).toBe(false);
+    expect(bg.TRUSTED_WEB_ORIGINS.has('https://notes-app.yuncheng-dev.workers.dev')).toBe(true);
+
+    expect(bg.parseAllowedPushUrl('https://notes.example.com/api/feeds/push')?.protocol).toBe('https:');
+    expect(bg.parseAllowedPushUrl('http://localhost:5191/api/feeds/push')?.hostname).toBe('localhost');
+    expect(bg.parseAllowedPushUrl('http://127.0.0.1:5191/api/feeds/push')?.hostname).toBe('127.0.0.1');
+    expect(bg.parseAllowedPushUrl('http://[::1]:5191/api/feeds/push')?.hostname).toBe('[::1]');
+    expect(bg.parseAllowedPushUrl('http://notes.example.com/api/feeds/push')).toBeNull();
+    expect(bg.parseAllowedPushUrl('https://user:pass@notes.example.com/api/feeds/push')).toBeNull();
+  });
+
+  it('splits POST /api/feeds/push batches by UTF-8 byte budget (<=440 KB) and trims oversized single items', async () => {
+    const bg = await importBackgroundModule();
+    const encoder = new TextEncoder();
+    // 10 CJK items of ~60 KB UTF-8 each (<40 items, but ~600 KB total -> must split into multiple <=440 KB batches).
+    const cjkItems = Array.from({ length: 10 }, (_, idx) => ({
+      externalId: `dcard:${100000 + idx}`,
+      platform: 'dcard',
+      text: '台'.repeat(20_000), // 60,000 UTF-8 bytes each
+    }));
+    const batches = bg.chunkFeedPushItems(cjkItems);
+    expect(batches.length).toBeGreaterThan(1);
+    for (const batch of batches) {
+      expect(encoder.encode(JSON.stringify({ items: batch })).length).toBeLessThanOrEqual(440 * 1024);
+    }
+
+    // Single item with huge comment list (>500 KB) must be trimmed below 440 KB instead of triggering HTTP 413.
+    const hugeComments = Array.from({ length: 1200 }, (_, i) => ({
+      floor: i + 1,
+      author: '台大',
+      content: '推'.repeat(180),
+      subComments: [{ subFloor: 1, author: '交大', content: '讚'.repeat(120) }],
+    }));
+    const trimmedBatches = bg.chunkFeedPushItems([
+      { externalId: 'dcard:999999', platform: 'dcard', text: '主文', dcardComments: hugeComments },
+    ]);
+    expect(trimmedBatches).toHaveLength(1);
+    expect(encoder.encode(JSON.stringify({ items: trimmedBatches[0] })).length).toBeLessThanOrEqual(440 * 1024);
+  });
+
+  it('enforces paired vaultId on FETCH_DCARD_TOPIC & SYNC_DCARD_POSTS_BATCH and blocks cross-origin CONFIGURE_DCARD overwrite', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+      },
+      stats: {},
+    };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', getManifest: () => ({ version: '0.8.0' }) },
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+    };
+    try {
+      const bg = await importBackgroundModule();
+      const prodSender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/journal' };
+
+      // FETCH_DCARD_TOPIC requires an active paired vaultId matching dcardConfig.vaultId.
+      const missingVault = await bg.handleWebBridgeMessage({ action: 'FETCH_DCARD_TOPIC', payload: { topic: '科技' } }, prodSender);
+      expect(missingVault.ok).toBe(false);
+      const wrongVault = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_TOPIC', payload: { topic: '科技', vaultId: 'vault-B' } },
+        prodSender,
+      );
+      expect(wrongVault.ok).toBe(false);
+
+      // SYNC_DCARD_POSTS_BATCH validates vaultId immediately before coalescing.
+      const wrongBatchVault = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_POSTS_BATCH', payload: { vaultId: 'vault-B', posts: [{ postId: '256789101' }] } },
+        prodSender,
+      );
+      expect(wrongBatchVault.ok).toBe(false);
+
+      // CONFIGURE_DCARD, PING, SYNC_DCARD_CONFIG, and FETCH_DCARD_TOPIC from a different configured origin are isolated/redacted.
+      store.pushUrl = 'https://selfhosted.example.com/api/feeds/push';
+      const otherOriginSender = { frameId: 0, url: 'https://selfhosted.example.com/vaults' };
+      const otherPing = await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, otherOriginSender);
+      expect(otherPing.ok).toBe(true);
+      expect(otherPing.hasDcardToken).toBe(false);
+      expect(otherPing.dcardVaultId).toBeNull();
+      expect(otherPing.dcardSpaceName).toBeNull();
+      expect(otherPing.dcardBoards).toEqual([]);
+
+      const otherConfig = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_CONFIG', payload: { vaultId: 'vault-A', boards: ['gossiping'] } },
+        otherOriginSender,
+      );
+      expect(otherConfig.ok).toBe(false);
+      const otherTopic = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_TOPIC', payload: { vaultId: 'vault-A', topic: '科技' } },
+        otherOriginSender,
+      );
+      expect(otherTopic.ok).toBe(false);
+
+      const hijack = await bg.handleWebBridgeMessage(
+        {
+          action: 'CONFIGURE_DCARD',
+          payload: {
+            pushUrl: 'https://selfhosted.example.com/api/feeds/push',
+            token: 'attacker-token-1234567890',
+            vaultId: 'vault-evil',
+          },
+        },
+        otherOriginSender,
+      );
+      expect(hijack.ok).toBe(false);
+      expect(String(hijack.error)).toContain('Reset Dcard pairing');
+    } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
+});
+
+describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () => {
+  it('detects expanded Cloudflare block pages (.cf-error-details, Access denied, Sorry you have been blocked)', () => {
+    const ext = loadExtensionExtractors();
+    const makeDoc = (opts: { title?: string; bodyText?: string; selectors?: string[] }) => ({
+      title: opts.title ?? '',
+      body: { textContent: opts.bodyText ?? '' },
+      getElementById: () => null,
+      querySelector: (sel: string) =>
+        (opts.selectors ?? []).some((s) => sel.includes(s)) ? {} : null,
+    });
+
+    expect(ext.isCloudflareChallengeDocument(makeDoc({ selectors: ['.cf-error-details'] }))).toBe(true);
+    expect(
+      ext.isCloudflareChallengeDocument(
+        makeDoc({ title: 'Access denied | www.dcard.tw used Cloudflare', bodyText: 'Error 1020 Access denied Ray ID: abc' }),
+      ),
+    ).toBe(true);
+    expect(
+      ext.isCloudflareChallengeDocument(makeDoc({ bodyText: 'Sorry, you have been blocked. You are unable to access dcard.tw' })),
+    ).toBe(true);
+    // Real hydrated Dcard page is NOT flagged as challenge.
+    expect(
+      ext.isCloudflareChallengeDocument(
+        makeDoc({ title: '分享 - Dcard', selectors: ['script#__NEXT_DATA__'], bodyText: 'Access denied in post body' }),
+      ),
+    ).toBe(false);
+  });
+
+  it('preserves lurl.cc/myppt.cc links in API comments, subcomments, and >8000-char posts without substring false matches', () => {
+    const ext = loadExtensionExtractors();
+    // Exact URL boundary check prevents substring collision (`Demo1` vs `Demo12`).
+    expect(ext.textContainsUrl('看圖 https://lurl.cc/Demo12 這裡', 'https://lurl.cc/Demo1')).toBe(false);
+    expect(ext.textContainsUrl('看圖 https://lurl.cc/Demo12 這裡', 'https://lurl.cc/Demo12')).toBe(true);
+
+    // API comment & subComment preserve external links from `links` and `mediaMeta`.
+    const comment = ext.extractDcardApiComment({
+      floor: 1,
+      content: '附圖 https://lurl.cc/Demo12',
+      links: ['https://lurl.cc/Demo1'],
+      mediaMeta: [{ type: 'link', url: 'https://myppt.cc/AbC99' }],
+      __subComments: [
+        {
+          subFloor: 1,
+          content: '補充連結',
+          links: ['https://lurl.cc/SubLink1'],
+        },
+      ],
+    }) as { content: string; subComments?: { content: string }[] };
+    expect(comment.content).toContain('https://lurl.cc/Demo12');
+    expect(comment.content).toContain('https://lurl.cc/Demo1');
+    expect(comment.content).toContain('https://myppt.cc/AbC99');
+    expect(comment.subComments?.[0]?.content).toContain('https://lurl.cc/SubLink1');
+
+    // Long >8000-char API post reserves tail budget AND preserves a link sitting right near the truncation boundary.
+    const boundaryText = `${'a'.repeat(7975)} https://lurl.cc/Boundary1`;
+    const mergedBoundary = ext.appendExternalLinksPreservingBudget(
+      boundaryText,
+      ['https://myppt.cc/Appended2'],
+      8000,
+    ) as string;
+    expect(mergedBoundary.length).toBeLessThanOrEqual(8000);
+    expect(mergedBoundary).toContain('https://lurl.cc/Boundary1');
+    expect(mergedBoundary).toContain('https://myppt.cc/Appended2');
+
+    const longPost = ext.extractDcardApiPost({
+      id: 256789999,
+      forumAlias: 'tech_job',
+      title: '超長心得',
+      content: '這是一篇很長的心得文章。'.repeat(900), // >10,000 chars
+      links: ['https://lurl.cc/LongTail1', 'https://myppt.cc/LongTail2'],
+    }) as { text: string };
+    expect(longPost.text.length).toBeLessThanOrEqual(8000);
+    expect(longPost.text).toContain('https://lurl.cc/LongTail1');
+    expect(longPost.text).toContain('https://myppt.cc/LongTail2');
   });
 });

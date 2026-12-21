@@ -60,7 +60,42 @@ ANNOUNCEMENT_RE = re.compile(r"^(?:Re:\s*|Fw:\s*)*\[(?:公告|版務)\]", re.IGN
 URL_RE = re.compile(r"https?://[^\s<>\"'\]）」。，、]+", re.IGNORECASE)
 IMAGE_URL_RE = re.compile(r"^https://[^\s<>\"']+\.(?:jpe?g|png|webp|gif|avif)(?:[?#][^\s<>\"']*)?$", re.IGNORECASE)
 IMGUR_PAGE_RE = re.compile(r"^https?://(?:m\.)?imgur\.com/([A-Za-z0-9]{5,12})(?:[?#].*)?$", re.IGNORECASE)
+IMGUR_RESERVED_PATHS = frozenset(
+    {
+        "gallery",
+        "album",
+        "upload",
+        "signin",
+        "signup",
+        "login",
+        "logout",
+        "register",
+        "search",
+        "account",
+        "about",
+        "privacy",
+        "terms",
+        "rules",
+        "new",
+        "hot",
+        "top",
+        "user",
+        "users",
+        "topic",
+        "topics",
+        "random",
+        "score",
+        "emerald",
+        "memegen",
+        "apps",
+        "blog",
+        "jobs",
+        "press",
+        "help",
+    }
+)
 MEEE_PAGE_RE = re.compile(r"^https?://(?:www\.)?meee\.com\.tw/([A-Za-z0-9]{6,14})(?:[?#].*)?$", re.IGNORECASE)
+LOCALHOST_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 TAIPEI_TZ = timezone(timedelta(hours=8))
 MAX_BATCH_ITEMS = 20
@@ -195,11 +230,60 @@ def matches_filters(
     return True
 
 
+def validate_push_url(push_url: str) -> str:
+    parsed = urlparse((push_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.username or parsed.password:
+        raise ValueError("NOTES_PUSH_URL must not contain embedded credentials.")
+    if parsed.scheme == "https" and host:
+        return push_url.strip()
+    if parsed.scheme == "http" and host in LOCALHOST_HOSTS:
+        return push_url.strip()
+    raise ValueError(
+        "NOTES_PUSH_URL must use HTTPS (HTTP is only allowed for localhost, 127.0.0.1, or ::1)."
+    )
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
+def _is_connection_error(exc: BaseException) -> bool:
+    if isinstance(exc, (ConnectionError, TimeoutError, BrokenPipeError, EOFError)):
+        return True
+    name = type(exc).__name__.lower()
+    return any(
+        tok in name
+        for tok in (
+            "connection",
+            "disconnect",
+            "timeout",
+            "socket",
+            "websocket",
+            "login",
+            "unregistered",
+            "wrongidpassword",
+            "session",
+            "kick",
+            "connecterror",
+        )
+    )
+
+
 def normalize_image_url(raw: str) -> str | None:
     trimmed = raw.strip().rstrip(".,;:!?)】」")
     imgur = IMGUR_PAGE_RE.match(trimmed)
     if imgur:
-        return f"https://i.imgur.com/{imgur.group(1)}.jpg"
+        slug = imgur.group(1)
+        if slug.lower() in IMGUR_RESERVED_PATHS:
+            return None
+        return f"https://i.imgur.com/{slug}.jpg"
     meee = MEEE_PAGE_RE.match(trimmed)
     if meee:
         return f"https://i.meee.com.tw/{meee.group(1)}.jpg"
@@ -210,9 +294,9 @@ def normalize_image_url(raw: str) -> str | None:
 
 def clean_bbs_body(raw_content: str) -> tuple[str, list[str]]:
     text = ANSI_RE.sub("", raw_content or "").replace("\r\n", "\n").replace("\r", "\n")
-    sig = ORIGIN_SIG_RE.search(text)
-    if sig:
-        text = text[: sig.start()]
+    sigs = list(ORIGIN_SIG_RE.finditer(text))
+    if sigs:
+        text = text[: sigs[-1].start()]
 
     images: list[str] = []
     seen_img: set[str] = set()
@@ -567,11 +651,13 @@ def sync_board_once(
         try:
             post = _fetch_post_compat(api, board, idx)
         except Exception as exc:
-            # Skip only missing/deleted per-post exceptions; let connection/board/TypeError propagate so main() reconnects.
+            # Propagate connection/session failures so main() reconnects; isolate per-post errors so remaining posts proceed.
+            if _is_connection_error(exc):
+                raise
             name = type(exc).__name__
-            if any(tok in name for tok in ("Deleted", "NoSuchPost", "PostNotFound")):
-                continue
-            raise
+            if not any(tok in name for tok in ("Deleted", "NoSuchPost", "PostNotFound")):
+                print(f"[{board}] Skipping post #{idx} due to {name}: {exc}", file=sys.stderr, flush=True)
+            continue
         if not post:
             continue
         if _is_deleted_post(post, PyPtt):
@@ -607,9 +693,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--once", action="store_true", help="Run a single sync pass and exit (default)")
     mode.add_argument("--watch", action="store_true", help="Continuously poll PTT BBS for instant posts & live 推文")
     parser.add_argument("--boards", default=os.environ.get("PTT_BOARDS", ""), help="Comma-separated board names")
-    parser.add_argument("--interval", type=int, default=int(os.environ.get("PTT_POLL_INTERVAL", "45")), help="Watch poll interval in seconds (min 15)")
-    parser.add_argument("--recent", type=int, default=int(os.environ.get("PTT_SYNC_RECENT", "15")), help="Newest posts to scan per board")
-    parser.add_argument("--min-push", type=int, default=int(os.environ.get("PTT_MIN_PUSH", "0")), help="Minimum push score")
+    parser.add_argument("--interval", type=int, default=_env_int("PTT_POLL_INTERVAL", 45), help="Watch poll interval in seconds (min 15)")
+    parser.add_argument("--recent", type=int, default=_env_int("PTT_SYNC_RECENT", 15), help="Newest posts to scan per board")
+    parser.add_argument("--min-push", type=int, default=_env_int("PTT_MIN_PUSH", 0), help="Minimum push score")
     parser.add_argument("--tags", default=os.environ.get("PTT_TAGS", ""), help="Comma-separated title tags (e.g. 情報,標的)")
     parser.add_argument("--keywords", default=os.environ.get("PTT_KEYWORDS", ""), help="Comma-separated title keywords")
     parser.add_argument("--authors", default=os.environ.get("PTT_AUTHORS", ""), help="Comma-separated PTT author IDs")
@@ -622,9 +708,11 @@ def main(argv: list[str] | None = None) -> int:
     if not push_url or not token:
         print("Set NOTES_PUSH_URL and NOTES_FEED_TOKEN.", file=sys.stderr)
         return 1
-    parsed_push = urlparse(push_url)
-    if parsed_push.scheme != "https" and parsed_push.hostname not in ("localhost", "127.0.0.1", "::1"):
-        print("[ptt-bridge] WARNING: NOTES_PUSH_URL is not HTTPS — bearer token would be sent in cleartext!", file=sys.stderr)
+    try:
+        push_url = validate_push_url(push_url)
+    except ValueError as exc:
+        print(f"[ptt-bridge] {exc}", file=sys.stderr)
+        return 1
     if not ptt_id or not ptt_password:
         print("Set PTT_ID and PTT_PASSWORD for your PTT BBS account.", file=sys.stderr)
         return 1
@@ -666,27 +754,41 @@ def main(argv: list[str] | None = None) -> int:
                     backoff = 10
                     print(f"[ptt-bridge] Connected. Watching boards: {', '.join(boards)}", flush=True)
 
+                had_board_error = False
                 for board in boards:
                     if stop_flag:
                         break
-                    candidates = sync_board_once(
-                        api,
-                        board,
-                        recent_count=recent_count,
-                        min_push=min_push,
-                        skip_announcements=skip_announcements,
-                        title_tags=title_tags,
-                        keywords=keywords,
-                        authors=authors,
-                        seen_state=seen_state,
-                        watch_hot_refresh=watch_hot_refresh,
-                    )
-                    if candidates:
-                        imp, upd, skp = post_batches(push_url, token, candidates, seen_state)
-                        print(f"[{board}] pushed {len(candidates)} -> imported={imp}, updated={upd}, skipped={skp}", flush=True)
+                    try:
+                        candidates = sync_board_once(
+                            api,
+                            board,
+                            recent_count=recent_count,
+                            min_push=min_push,
+                            skip_announcements=skip_announcements,
+                            title_tags=title_tags,
+                            keywords=keywords,
+                            authors=authors,
+                            seen_state=seen_state,
+                            watch_hot_refresh=watch_hot_refresh,
+                        )
+                        if candidates:
+                            imp, upd, skp = post_batches(push_url, token, candidates, seen_state)
+                            print(f"[{board}] pushed {len(candidates)} -> imported={imp}, updated={upd}, skipped={skp}", flush=True)
+                    except requests.RequestException as exc:
+                        had_board_error = True
+                        safe_msg = _redact_secrets(str(exc), ptt_password, token)
+                        print(f"[{board}] Push error: {type(exc).__name__}: {safe_msg}", file=sys.stderr, flush=True)
+                        if not args.watch:
+                            return 1
+                    except Exception as exc:
+                        if _is_connection_error(exc):
+                            raise
+                        had_board_error = True
+                        safe_msg = _redact_secrets(str(exc), ptt_password, token)
+                        print(f"[{board}] Board error (skipping): {type(exc).__name__}: {safe_msg}", file=sys.stderr, flush=True)
 
                 if not args.watch:
-                    return 0
+                    return 1 if had_board_error else 0
 
                 for _ in range(poll_interval):
                     if stop_flag:

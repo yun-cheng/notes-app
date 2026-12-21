@@ -25,12 +25,12 @@ final class NotesAppUITests: XCTestCase {
 
     private func require(
         _ condition: @autoclosure () -> Bool,
-        _ message: String = "Assertion failed",
+        _ message: @autoclosure () -> String = "Assertion failed",
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
         if !condition() {
-            XCTFail(message, file: file, line: line)
+            XCTFail(message(), file: file, line: line)
             throw TestAbortError()
         }
     }
@@ -575,12 +575,17 @@ final class NotesAppUITests: XCTestCase {
         let moreTab = app.buttons["More"].firstMatch
         try require(moreTab.waitForExistence(timeout: 8), "Expected More tab")
         moreTab.tap()
-        let trashRow = app.staticTexts["Trash"].firstMatch
-        if !trashRow.waitForExistence(timeout: 4) {
+        let trashBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Trash")).firstMatch
+        let trashText = app.staticTexts["Trash"].firstMatch
+        if !trashBtn.waitForExistence(timeout: 3) && !trashText.exists {
             app.swipeUp()
         }
-        try require(trashRow.waitForExistence(timeout: 8), "Expected Trash row in More tab")
-        trashRow.tap()
+        if trashBtn.waitForExistence(timeout: 5) {
+            trashBtn.tap()
+        } else {
+            try require(trashText.waitForExistence(timeout: 5), "Expected Trash row in More tab | \(debugSummary(app))")
+            trashText.tap()
+        }
 
         let trashedEntry = app.staticTexts["Draft roadmap v2"].firstMatch
         try require(trashedEntry.waitForExistence(timeout: 10), "Expected trashed entry in Trash page")

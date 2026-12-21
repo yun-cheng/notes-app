@@ -11,7 +11,8 @@ import { buildSearch } from '../domain/search';
 import { usePhotoVision } from './photoVision';
 import { CONTAINS_LABEL, SORT_LABEL, STATUS_LABEL, TYPE_LABEL, WHEN_LABEL, type Contains, type EntryType, type BaseSort, type StreamFilter, type TodoStatus } from '../domain/stream';
 import type { Card } from '../domain/types';
-import { useCards, useToday } from '../state/CardsContext';
+import { isFeedSpace } from '../domain/chatSettings';
+import { useCards, useServices, useToday } from '../state/CardsContext';
 import { useFeature } from '../state/features';
 import { reportUnder } from './reportHere';
 import { useNewNote } from './components';
@@ -19,7 +20,8 @@ import { LINK_STYLES, PHOTO_STYLES, RAIL_SPACINGS, setDisplayPrefs, type LinkSty
 import type { RailSpacingChoice } from '../domain/rail';
 import { CONTAINS_ICON, useFilterPath, useJournalFilter } from './FilterPanel';
 import { Icon, type IconName } from './Icon';
-import { ARCHIVE_PATH, cardPath, FILES_PATH, historyPath, journalPath, libraryPath, LINKS_PATH, MAP_PATH, photosPath, sheetState, spacePath, TRASH_PATH } from './paths';
+import { ARCHIVE_PATH, cardPath, entryPath, FILES_PATH, historyPath, journalPath, libraryPath, LINKS_PATH, MAP_PATH, photosPath, sheetState, spacePath, TRASH_PATH } from './paths';
+import { getRememberedFeedPost, isVaultJournalPath, makeRestoredFeedPostState } from './feedSpaceSession';
 import { MOD, REDO_KEYS } from './Shortcuts';
 import { useToast } from './Toast';
 import { useSaveEntries } from './useSaveEntry';
@@ -67,6 +69,7 @@ const EMPTY_COMMANDS: Command[] = [];
 /** Builds the live list of app commands shared by the Cmd+K palette and `/search`. */
 export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcuts?: () => void; enabled?: boolean } = {}): Command[] {
   const { index, vaults, locked, locks } = useCards();
+  const { accountId } = useServices();
   const navigate = useNavigate();
   const newNote = useNewNote();
   const { undo, redo } = useUndo();
@@ -158,7 +161,25 @@ export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcut
         label: `Space: ${display.name}`,
         icon: isLocked && display.showLockIcon ? 'lock' : undefined,
         keywords: 'space vault private unlock',
-        run: () => void actionsRef.current.navigate(isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, actionsRef.current.current.sort)),
+        run: () => {
+          if (!isLocked && isFeedSpace(vault) && actionsRef.current.current.vaultId !== vault.id) {
+            const saved = getRememberedFeedPost(accountId, vault.id);
+            const savedCard = saved ? index.byId.get(saved.cardId) : undefined;
+            if (
+              saved &&
+              isVaultJournalPath(saved.backgroundPath, vault.id) &&
+              savedCard &&
+              !savedCard.deleted &&
+              savedCard.vaultId === vault.id
+            ) {
+              void actionsRef.current.navigate(entryPath(saved.cardId), {
+                state: makeRestoredFeedPostState(saved.backgroundPath),
+              });
+              return;
+            }
+          }
+          void actionsRef.current.navigate(isLocked ? journalPath({ vaultId: vault.id }) : spacePath(vault, actionsRef.current.current.sort));
+        },
       });
     }
     for (const links of Object.keys(LINK_STYLES) as LinkStyle[]) {
@@ -193,7 +214,7 @@ export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcut
       all.push({ id: 'lock-all', group: 'Spaces', label: 'Lock private spaces', icon: 'lock', keywords: 'close hide pin', run: () => locks.lockAll() });
     }
     return all;
-  }, [enabled, index, vaults, locked, locks, viewOnly, sidebarHidden, boardsOn, planningOn, templatesOn, hasBoard, hasShortcuts, wide]);
+  }, [enabled, accountId, index, vaults, locked, locks, viewOnly, sidebarHidden, boardsOn, planningOn, templatesOn, hasBoard, hasShortcuts, wide]);
 }
 
 /**

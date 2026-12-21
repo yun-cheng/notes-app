@@ -37,15 +37,26 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     });
   });
 
-  it('extracts unlocked images while filtering logos, icons, SVG, and tiny tracking pixels', () => {
+  it('extracts unlocked images while filtering logos, icons, SVG, site chrome, nav/ad links, generic og:image, and tiny tracking pixels', () => {
     const html = `
       <html>
-        <head><title>Cat Photo - LURL</title></head>
+        <head>
+          <title>Cat Photo - LURL</title>
+          <meta property="og:image" content="https://myppt.cc/images/link-preview.png" />
+        </head>
         <body>
+          <header><img src="https://myppt.cc/img/top-brand.png" width="300" height="100" /></header>
+          <nav><a href="/"><img src="https://myppt.cc/img/home.png" width="200" height="80" /></a></nav>
+          <aside><img src="https://myppt.cc/img/sidebar-promo.jpg" width="300" height="250" /></aside>
+          <a href="https://myppt.cc/sponsor"><img src="https://myppt.cc/img/partner.jpg" width="400" height="200" /></a>
           <img class="site-logo" src="https://lurl.cc/static/logo.png" />
           <img src="https://lurl.cc/icons/share.svg" />
           <img src="https://lurl.cc/pixel.gif" width="1" height="1" />
-          <img id="main-photo" data-src="https://img.lurl.cc/uploads/demo-cat.jpg" width="800" height="600" />
+          <img alt="MyPPT 短網址" src="https://myppt.cc/misc/card.png" width="400" height="200" />
+          <main>
+            <img id="main-photo" data-src="https://img.lurl.cc/uploads/demo-cat.jpg" width="800" height="600" />
+          </main>
+          <footer><img src="https://myppt.cc/img/footer-qr.png" width="160" height="160" /></footer>
         </body>
       </html>
     `;
@@ -54,6 +65,30 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       hasVideo: false,
       title: 'Cat Photo',
     });
+
+    // Unlocked page containing ONLY site og:image / chrome graphics (no author-uploaded photo) must return empty images!
+    const chromeOnlyHtml = `
+      <html>
+        <head><meta property="og:image" content="https://myppt.cc/og-link-card.png" /></head>
+        <body>
+          <header><img src="https://myppt.cc/assets/header.png" width="400" height="120" /></header>
+          <p>純文字縮網址頁面</p>
+        </body>
+      </html>
+    `;
+    expect(extractShortMediaFromHtml(chromeOnlyHtml, 'https://myppt.cc/Text01').images).toEqual([]);
+
+    // Author-uploaded photo wrapped in an extensionless viewer/download link or carrying branded alt text is preserved,
+    // and </article> does not falsely terminate <a> stripping.
+    const wrappedUploadHtml = `
+      <html><body>
+        <article><a href="https://myppt.cc/promo"><img src="https://myppt.cc/promo-card.png" width="400" height="200" /></a></article>
+        <a href="/download/abc123"><img alt="LURL photo" src="https://img.lurl.cc/uploads/real-upload.jpg" width="900" height="600" /></a>
+      </body></html>
+    `;
+    expect(extractShortMediaFromHtml(wrappedUploadHtml, 'https://lurl.cc/Wrap01').images).toEqual([
+      'https://img.lurl.cc/uploads/real-upload.jpg',
+    ]);
   });
 
   it('unlocks a password-protected lurl.cc page automatically using the visible upload date MMDD + session cookie', async () => {

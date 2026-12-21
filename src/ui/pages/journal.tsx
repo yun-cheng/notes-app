@@ -28,6 +28,12 @@ import { TelegramEarlier } from '../TelegramEarlier';
 import { useHoldPlace } from '../useHoldPlace';
 import { useTelegramOnScreen } from '../useTelegramOnScreen';
 import { goToPlace, keepPlace, placeOf, useKeepOnLeave } from '../scrollPlace';
+import {
+  consumePendingFeedScrollRestore,
+  getRememberedFeedScroll,
+  restoreFeedListScroll,
+  subscribeFeedScrollRestore,
+} from '../feedSpaceSession';
 import { Empty, Page, useNewNote } from '../components';
 import { BoardMenu, FilterBar, FilterPanel, LayoutMenu, SpaceMenuFor, useSpaceBack, useSpacePlaceTitle, shownTab, sidebarTabLabel, SortMenu, useDatesPicker, useJournalFilter, useSidebarTab } from '../FilterPanel';
 import { canShowVoiceRoom } from '../../domain/calls';
@@ -969,6 +975,7 @@ function JournalStream() {
   const dcardBoardsKey = (vault?.chat?.feed?.dcardBoards ?? []).join(',');
   const dcardPostsPerBoardCfg = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
   const dcardAutoSyncCfg = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
+  const dcardHotPrefetchCfg = vault?.chat?.feed?.dcardHotPrefetchLimit ?? 10;
   const hasDcardPostsInSpace = useMemo(() => {
     if (!openReadableVaultId || !inFeedSpace) return false;
     for (const c of index.byId.values()) {
@@ -992,7 +999,7 @@ function JournalStream() {
   useEffect(() => {
     if (!isDcardManagedSpace || !openReadableVaultId || !vault) return;
     const boards = dcardBoardsKey ? dcardBoardsKey.split(',') : [];
-    const configKey = `${openReadableVaultId}|${vault.name}|${dcardBoardsKey}|${dcardPostsPerBoardCfg}|${dcardAutoSyncCfg}`;
+    const configKey = `${openReadableVaultId}|${vault.name}|${dcardBoardsKey}|${dcardPostsPerBoardCfg}|${dcardAutoSyncCfg}|${dcardHotPrefetchCfg}`;
     if (dcardAutoConfigKeyRef.current === configKey) return;
     let cancelled = false;
     const targetVaultId = openReadableVaultId;
@@ -1009,6 +1016,7 @@ function JournalStream() {
           boards,
           postsPerBoard: dcardPostsPerBoardCfg,
           autoSyncMinutes: dcardAutoSyncCfg,
+          hotPrefetchLimit: dcardHotPrefetchCfg,
         });
       }
     });
@@ -1023,6 +1031,7 @@ function JournalStream() {
     dcardBoardsKey,
     dcardPostsPerBoardCfg,
     dcardAutoSyncCfg,
+    dcardHotPrefetchCfg,
   ]);
 
   // Re-check extension verification state when returning from the Dcard tab so the Space banner clears automatically.
@@ -1084,6 +1093,7 @@ function JournalStream() {
           const boards = observedBoards.length ? observedBoards : (ext?.dcardBoards ?? []);
           const postsPerBoard = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
           const autoSyncMinutes = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
+          const hotPrefetchLimit = vault?.chat?.feed?.dcardHotPrefetchLimit ?? 10;
           if (configuredBoards.length) {
             void syncDcardConfigToExtension({
               vaultId: targetVaultId,
@@ -1091,6 +1101,7 @@ function JournalStream() {
               boards: configuredBoards,
               postsPerBoard,
               autoSyncMinutes,
+              hotPrefetchLimit,
             });
           }
           const res = await syncDcardBoardsViaExtension({ vaultId: targetVaultId, boards, postsPerBoard });
@@ -1435,7 +1446,7 @@ function JournalStream() {
         allCards={translatableCards}
       >
       <Page
-        ownPlace={streamShown}
+        ownPlace={streamShown || inNewsroomPanel}
         className={pageClassName}
         // A space's own Archive has an arrow back to the space, on a computer too.
         back={filter.archived && !vaultLocked ? spaceBack : undefined}
@@ -1843,9 +1854,10 @@ export const Stream = memo(function Stream({
   const targetId = show || unreadDivider?.beforeId;
   const holder = targetId && (items.some((i) => i.card.id === targetId) ? targetId : stacksOf(index).get(targetId));
   const reach = holder ? items.findIndex((i) => i.card.id === holder) : -1;
-  // Where it was left, unless going to an entry or landing on unread messages.
+  const streamViewPath = `${location.pathname}${location.search}`;
+  // Where it was left, unless going to an entry or (outside feed spaces) landing on unread messages.
   const [back] = useState(() => {
-    const kept = show || unreadDivider ? undefined : placeOf(place);
+    const kept = show || (!feedColumn && unreadDivider) ? undefined : placeOf(place);
     if (!kept) return null;
     const at = items.findIndex((i) => i.card.id === kept.id);
     return at < 0 ? null : { at, top: kept.top };
@@ -1853,11 +1865,21 @@ export const Stream = memo(function Stream({
 
   // Once, when the first entries show: they can arrive after the page does. The stream remounts when the filter changes.
   const scrolled = useRef(false);
+  const stopFeedRestoreRef = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
     if (scrolled.current || (!items.length && !tail)) return;
     scrolled.current = true;
     const el = show && root.current?.querySelector<HTMLElement>(`[data-stack-entry="${CSS.escape(show)}"], [data-entry-id="${CSS.escape(show)}"]`);
     if (!el) {
+      if (back && root.current && goToPlace(root.current, back.at, back.top)) return;
+      if (feedColumn) {
+        const savedFeed = getRememberedFeedScroll(accountId, streamViewPath);
+        if (savedFeed && (savedFeed.scrollY > 0 || savedFeed.anchorCardId)) {
+          stopFeedRestoreRef.current?.();
+          stopFeedRestoreRef.current = restoreFeedListScroll(savedFeed, root.current);
+          return;
+        }
+      }
       const dividerEl = !show && unreadDivider ? root.current?.querySelector<HTMLElement>('.stream__unread') : null;
       if (dividerEl) {
         // Place the unread divider just above midpoint of the visible strip between sticky header and composer dock.
@@ -1870,7 +1892,6 @@ export const Stream = memo(function Stream({
         window.scrollTo({ top, behavior: 'instant' });
         return;
       }
-      if (back && root.current && goToPlace(root.current, back.at, back.top)) return;
       return void window.scrollTo(0, chat ? document.documentElement.scrollHeight : 0);
     }
     el.scrollIntoView({ block: 'center' });
@@ -1921,6 +1942,22 @@ export const Stream = memo(function Stream({
   useKeepOnLeave(() => {
     if (scrolled.current && root.current) keepPlace(place, root.current, (at) => items[at]?.card.id, chat);
   });
+  useEffect(() => {
+    if (!feedColumn) return;
+    const unsub = subscribeFeedScrollRestore(() => {
+      if (!consumePendingFeedScrollRestore(accountId, streamViewPath)) return;
+      const saved = getRememberedFeedScroll(accountId, streamViewPath);
+      if (saved) {
+        stopFeedRestoreRef.current?.();
+        stopFeedRestoreRef.current = restoreFeedListScroll(saved, root.current);
+      }
+    });
+    return () => {
+      unsub();
+      stopFeedRestoreRef.current?.();
+      stopFeedRestoreRef.current = null;
+    };
+  }, [feedColumn, accountId, streamViewPath]);
   const prevKeys = useRef<string[]>([]);
   const keys = useMemo(() => {
     const prev = prevKeys.current;

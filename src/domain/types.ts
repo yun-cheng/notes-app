@@ -213,6 +213,8 @@ export interface DcardQuotedPost {
 /** Sanitized B1/B2 comment snapshot captured from a Dcard article. */
 export interface DcardComment {
   floor: number;
+  /** Optional opaque Dcard comment ID used for single-call on-demand subcomment loading. */
+  commentId?: string;
   author: string;
   content: string;
   likeCount?: number;

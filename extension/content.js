@@ -21,6 +21,9 @@
   let inFlight = false;
   let pendingAutoFlush = false;
   let observer = null;
+  // Remembers which Dcard subcomment endpoint succeeded in this session so we never spam 404 retries on a dead path.
+  // Values: null (unknown), 'parentId', 'subComments', 'none' (both returned 400/404).
+  let workingSubcommentMode = null;
 
   function isGenericAnon(author) {
     const clean = String(author || '').trim().toLowerCase();
@@ -181,6 +184,13 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  function jitteredSleep(minMs, maxMs) {
+    const lo = Math.max(0, Number(minMs) || 0);
+    const hi = Math.max(lo, Number(maxMs) || lo);
+    const delay = lo + Math.floor(Math.random() * (hi - lo + 1));
+    return sleep(delay);
+  }
+
   async function waitForDomCondition(predicate, timeoutMs = 4500, intervalMs = 250) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -189,6 +199,177 @@
       await sleep(intervalMs);
     }
     return isCloudflareChallengePage(document) ? 'challenge' : predicate() ? 'ready' : 'timeout';
+  }
+
+  /**
+   * Navigates client-side inside Dcard's React/Next.js SPA by clicking an existing board link (`<a href="/f/...">`)
+   * instead of triggering a cold full-page reload. Never touches Cloudflare challenge interstitials.
+   */
+  async function trySpaClickDcardBoard(forum, limit) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const targetBoard = forum || 'trending';
+    if (currentDcardBoardAlias() === targetBoard) {
+      const { items } = api.extractPostsForDocument(document, location.href);
+      if (items.length > 0) return { ok: true, source: 'dom', items: items.slice(0, limit) };
+    }
+    const anchors = Array.from(document.querySelectorAll('a[href]'));
+    const boardLink = anchors.find((a) => {
+      const href = (a.getAttribute('href') || '').trim();
+      if (!href || href.includes('/p/')) return false;
+      try {
+        const u = new URL(href, location.origin);
+        if (u.origin !== location.origin) return false;
+        const p = u.pathname.toLowerCase().replace(/\/+$/, '') || '/';
+        if (targetBoard === 'trending') return p === '/f' || p === '/';
+        return p === `/f/${targetBoard}`;
+      } catch {
+        return false;
+      }
+    });
+    if (!boardLink) return { ok: false, notOnPage: true };
+
+    const snapshotPostHrefs = () =>
+      Array.from(document.querySelectorAll('article a[href*="/p/"], main a[href*="/p/"]'))
+        .slice(0, 6)
+        .map((a) => a.getAttribute('href') || '')
+        .filter(Boolean);
+    const prevPostHrefs = snapshotPostHrefs();
+
+    boardLink.click();
+    const waitState = await waitForDomCondition(() => {
+      if (currentDcardBoardAlias() !== targetBoard) return false;
+      const curHrefs = snapshotPostHrefs();
+      if (!curHrefs.length) return false;
+      if (targetBoard !== 'trending') {
+        if (curHrefs.some((h) => h.toLowerCase().includes(`/f/${targetBoard}/p/`))) return true;
+      }
+      // For trending or boards whose post URLs don't repeat the forum alias, require the visible post list to actually change.
+      return !prevPostHrefs.length || curHrefs.some((h) => !prevPostHrefs.includes(h));
+    }, 4500);
+    if (waitState === 'challenge') {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    if (waitState !== 'ready') return { ok: false, timeout: true };
+    await jitteredSleep(350, 650);
+    const { items } = api.extractPostsForDocument(document, location.href);
+    if (items.length > 0) return { ok: true, source: 'spa-click', items: items.slice(0, limit) };
+    return { ok: false, empty: true };
+  }
+
+  /**
+   * Opens a Dcard post client-side inside Dcard's own React/Next.js SPA by clicking its `<a href*="/p/{postId}">`
+   * card link (avoiding raw `/service/api/v2/` bursts and cold full-page reloads), extracts the rendered modal/article
+   * DOM, and closes the modal cleanly afterward.
+   */
+  async function trySpaClickDcardPost(postId, forum) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const pagePost =
+      typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+    if (pagePost?.postId === postId) {
+      const { items } = api.extractPostsForDocument(document, location.href);
+      if (items.length > 0) return { ok: true, source: 'dom', item: items[0] };
+    }
+
+    const anchors = Array.from(document.querySelectorAll('a[href*="/p/"]'));
+    const postLink = anchors.find((a) => {
+      if (a.closest('[role="dialog"], [data-floor], [id^="comment-"]')) return false;
+      const parsed =
+        typeof api.parseDcardPostHref === 'function'
+          ? api.parseDcardPostHref(a.getAttribute('href'), location.href)
+          : null;
+      return parsed?.postId === postId;
+    });
+    if (!postLink) return { ok: false, notOnPage: true };
+
+    const prevHref = location.href;
+    const hadDialogBefore = !!document.querySelector('[role="dialog"]');
+    const prevH1Texts = new Set(
+      Array.from(document.querySelectorAll('h1'))
+        .map((el) => (el.textContent || '').trim())
+        .filter(Boolean),
+    );
+    try {
+      postLink.scrollIntoView({ block: 'center', behavior: 'auto' });
+    } catch {
+      // ignore scroll errors
+    }
+    await jitteredSleep(180, 380);
+    postLink.click();
+
+    const waitState = await waitForDomCondition(() => {
+      const curPost =
+        typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+      const modalH1 = document.querySelector('[role="dialog"] article h1, [role="dialog"] h1');
+      if (modalH1 && (modalH1.textContent || '').trim()) {
+        if (!hadDialogBefore || curPost?.postId === postId) return true;
+      }
+      if (curPost?.postId === postId) {
+        // Require a freshly rendered article <h1> whose text differs from the pre-click forum header <h1>.
+        const articleH1 = document.querySelector('article h1');
+        const h1Text = (articleH1?.textContent || '').trim();
+        if (h1Text && !prevH1Texts.has(h1Text)) return true;
+      }
+      return false;
+    }, 4500);
+
+    if (waitState === 'challenge') {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+
+    let extractedItem = null;
+    if (waitState === 'ready') {
+      await jitteredSleep(450, 800);
+      const extractUrl =
+        typeof api.parseDcardPostHref === 'function' && api.parseDcardPostHref(location.href, location.href)?.postId === postId
+          ? location.href
+          : forum
+            ? `https://www.dcard.tw/f/${forum}/p/${postId}`
+            : `https://www.dcard.tw/p/${postId}`;
+      const { items } = api.extractPostsForDocument(document, extractUrl);
+      if (items.length > 0) extractedItem = items[0];
+    }
+
+    // Restore the Dcard board view cleanly so the unfocused tab stays ready for subsequent clicks.
+    try {
+      const closeBtn = document.querySelector(
+        '[role="dialog"] button[aria-label*="關閉"], [role="dialog"] button[aria-label*="close" i], [role="dialog"] [data-key="close"]',
+      );
+      if (closeBtn && typeof closeBtn.click === 'function') {
+        closeBtn.click();
+      } else if (location.href !== prevHref) {
+        history.back();
+      }
+      await waitForDomCondition(
+        () => !document.querySelector('[role="dialog"]') || location.href === prevHref,
+        1500,
+        150,
+      );
+    } catch {
+      // ignore cleanup errors
+    }
+
+    if (extractedItem) return { ok: true, source: 'spa-click', item: extractedItem };
+    return { ok: false, timeout: true };
   }
 
   async function handleDcardFetchBoard(opts = {}) {
@@ -203,6 +384,7 @@
     const limit = Math.max(5, Math.min(40, Number(opts.limit) || 20));
     const popular = opts.sort !== 'latest';
     const allowScrollFallback = opts.allowScrollFallback === true;
+    const allowSpaClick = opts.allowSpaClick === true;
 
     // 1. Primary path: same-origin Dcard v2 JSON API (instant, exact school/job/nickname authors + likes/comments/saved).
     const apiPath =
@@ -228,6 +410,14 @@
         const { items } = api.extractPostsForDocument(document, location.href);
         if (items.length > 0) {
           return { ok: true, source: 'dom', items: items.slice(0, limit) };
+        }
+      }
+      // If allowed on an unfocused Dcard tab, try client-side SPA click on the board link before giving up.
+      if (allowSpaClick) {
+        const spaRes = await trySpaClickDcardBoard(forum, limit);
+        if (spaRes.needsVerification) return spaRes;
+        if (spaRes.ok && Array.isArray(spaRes.items) && spaRes.items.length > 0) {
+          return { ...spaRes, ...(apiRes.blocked ? { apiBlocked: true } : {}) };
         }
       }
       return {
@@ -450,11 +640,30 @@
     const postId = String(opts.postId || '').trim();
     const forum = String(opts.forum || '').trim().toLowerCase();
     const allowDomFallback = opts.allowDomFallback === true;
+    const allowSpaClick = opts.allowSpaClick === true;
+    const lightweight = opts.lightweight === true;
     if (!/^\d{6,15}$/.test(postId)) {
       return { ok: false, error: 'Invalid Dcard post ID.' };
     }
 
-    // 1. Primary path: gentle, sequential same-origin Dcard API v2 calls (avoiding bursty Promise.all fan-outs).
+    // 0. Lowest-footprint path: if this tab is already on this exact post, or if SPA-clicking is allowed on an
+    //    unfocused Dcard tab and the post link is already on screen, let Dcard's own React SPA load the post modal
+    //    with zero raw `/service/api/v2/` calls and zero cold full-page reloads.
+    const curPagePost =
+      typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
+    if (curPagePost?.postId === postId && lightweight) {
+      const { items } = api.extractPostsForDocument(document, location.href);
+      if (items.length > 0) return { ok: true, source: 'dom', item: items[0] };
+    }
+    if (allowSpaClick) {
+      const spaRes = await trySpaClickDcardPost(postId, forum);
+      if (spaRes.needsVerification) return spaRes;
+      if (spaRes.ok && spaRes.item) return spaRes;
+    }
+
+    // 1. Primary API path: gentle, jittered same-origin Dcard API v2 calls.
+    //    In `lightweight` mode (background hot-post prefetch), make at most 2 calls (post + basic comments)
+    //    instead of 10-14 calls, cutting prefetch traffic by ~85%.
     const postRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}`);
     if (postRes.notFound) {
       return {
@@ -475,15 +684,18 @@
       let allRes = { ok: false, data: null, blocked: false };
       let popularRes = { ok: false, data: null, blocked: false };
       if (expectedComments !== 0) {
-        await sleep(160);
-        allRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?limit=50`);
+        await jitteredSleep(lightweight ? 500 : 420, lightweight ? 900 : 820);
+        allRes = await fetchDcardApiJson(
+          `/service/api/v2/posts/${encodedId}/comments?limit=${lightweight ? 30 : 50}`,
+        );
         if (allRes.blocked) apiThrottled = true;
         const shouldFetchPopular =
-          expectedComments !== null
+          !lightweight &&
+          (expectedComments !== null
             ? expectedComments > 10
-            : Array.isArray(allRes.data) && allRes.data.length >= 10;
+            : Array.isArray(allRes.data) && allRes.data.length >= 10);
         if (!apiThrottled && shouldFetchPopular) {
-          await sleep(160);
+          await jitteredSleep(420, 820);
           popularRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?popular=true&limit=10`);
           if (popularRes.blocked) apiThrottled = true;
         }
@@ -512,7 +724,7 @@
         for (const c of allRes.data) addComment(c);
       }
 
-      // Ensure OP-pinned comment is captured at the front even if it's beyond floor 50.
+      // Ensure OP-pinned comment is captured at the front even if it's beyond floor 50 (skip extra fetch in lightweight mode).
       const pinnedId =
         postRes.data.pinnedCommentId !== undefined && postRes.data.pinnedCommentId !== null
           ? String(postRes.data.pinnedCommentId).trim()
@@ -523,8 +735,8 @@
           existingPinned.__isPinned = true;
         } else if (postRes.data.pinnedComment && typeof postRes.data.pinnedComment === 'object') {
           addComment(postRes.data.pinnedComment, { __isPinned: true });
-        } else if (!apiThrottled) {
-          await sleep(160);
+        } else if (!lightweight && !apiThrottled) {
+          await jitteredSleep(420, 820);
           const pinnedRes = await fetchDcardApiJson(
             `/service/api/v2/posts/${encodedId}/comments/${encodeURIComponent(pinnedId)}`,
           );
@@ -542,42 +754,13 @@
         return (Number(a.floor) || 0) - (Number(b.floor) || 0);
       });
 
-      // Gently fetch nested subcomments (B1-1, B1-2…) sequentially for top 4 comments with replies, stopping immediately on 403/503.
-      if (!apiThrottled) {
-        const parentsWithReplies = orderedComments
-          .filter((c) => c.id && typeof c.subCommentCount === 'number' && c.subCommentCount > 0)
-          .sort((a, b) => {
-            const scoreA = (a.__isPinned || a.pinned ? 2 : 0) + (a.__isPopular ? 1 : 0);
-            const scoreB = (b.__isPinned || b.pinned ? 2 : 0) + (b.__isPopular ? 1 : 0);
-            if (scoreA !== scoreB) return scoreB - scoreA;
-            return (Number(a.floor) || 0) - (Number(b.floor) || 0);
-          })
-          .slice(0, 4);
-        for (const parent of parentsWithReplies) {
-          await sleep(180);
-          const pid = encodeURIComponent(String(parent.id));
-          let subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments?parentId=${pid}&limit=15`);
-          if (subRes.blocked) {
-            apiThrottled = true;
-            break;
-          }
-          if (!subRes.ok || !Array.isArray(subRes.data)) {
-            await sleep(160);
-            subRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodedId}/comments/${pid}/subComments?limit=15`);
-            if (subRes.blocked) {
-              apiThrottled = true;
-              break;
-            }
-          }
-          if (subRes.ok && Array.isArray(subRes.data) && subRes.data.length > 0) {
-            parent.__subComments = subRes.data;
-          }
-        }
-      }
+      // Nested subcomments (B1-1, B1-2…) are now fetched strictly on demand when the user clicks
+      // "View X replies" in the app (`NOTES_DCARD_FETCH_SUBCOMMENTS`), eliminating 3–6 eager API
+      // calls per post open to keep traffic gentle and prevent Cloudflare verification.
 
-      // Sequentially resolve up to 2 embedded / referenced Dcard post URLs into rich quoted-post cards.
+      // Sequentially resolve up to 2 embedded / referenced Dcard post URLs (only on explicit post open).
       const extraQuotedPosts = [];
-      if (!apiThrottled && typeof api.extractDcardReferencedPostUrls === 'function') {
+      if (!lightweight && !apiThrottled && typeof api.extractDcardReferencedPostUrls === 'function') {
         const existingQuotedIds = new Set([postId]);
         for (const qField of ['quotePost', 'quotedPost', 'replyPost', 'repliedPost']) {
           const qObj = postRes.data[qField];
@@ -590,7 +773,7 @@
           .filter((r) => !existingQuotedIds.has(r.postId))
           .slice(0, 2);
         for (const ref of refUrls) {
-          await sleep(180);
+          await jitteredSleep(450, 880);
           const rr = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(ref.postId)}`);
           if (rr.blocked) {
             apiThrottled = true;
@@ -609,7 +792,7 @@
           ...orderedComments.flatMap((c) => (Array.isArray(c.__subComments) ? c.__subComments.slice(0, 3) : [])),
           ...extraQuotedPosts,
         ],
-        apiThrottled ? 0 : 2,
+        lightweight || apiThrottled ? 0 : 2,
       );
       const item = api.extractDcardApiPost(
         postRes.data,
@@ -618,7 +801,7 @@
         extraQuotedPosts.length ? extraQuotedPosts : null,
       );
       if (item) {
-        return { ok: true, source: 'api', item };
+        return { ok: true, source: 'api', ...(apiThrottled ? { throttled: true } : {}), item };
       }
     }
 
@@ -659,6 +842,99 @@
       return { ok: false, error: 'Could not read Dcard post content from page.' };
     }
     return { ok: true, source: 'dom', item: items[0] };
+  }
+
+  async function handleDcardFetchSubcomments(opts = {}) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const postId = String(opts.postId || '').trim();
+    const floor = Math.floor(Number(opts.floor) || 0);
+    const limit = Math.max(5, Math.min(30, Number(opts.limit) || 30));
+    const rawCommentId = typeof opts.commentId === 'string' ? opts.commentId.trim() : '';
+    if (!/^\d{6,15}$/.test(postId) || floor < 1 || floor > 100_000) {
+      return { ok: false, error: 'Invalid Dcard post or comment floor.' };
+    }
+    const encodedId = encodeURIComponent(postId);
+    let targetCommentId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawCommentId) ? rawCommentId : '';
+
+    // For older synced cards that don't yet store `commentId`, locate the comment's ID by floor with 1 gentle lookup.
+    if (!targetCommentId) {
+      const afterParam = floor > 40 ? `after=${Math.max(0, floor - 10)}&` : '';
+      const lookupRes = await fetchDcardApiJson(
+        `/service/api/v2/posts/${encodedId}/comments?${afterParam}limit=50`,
+      );
+      if (lookupRes.notFound) {
+        return { ok: false, notFound: true, error: 'Dcard post or comment was not found.' };
+      }
+      if (lookupRes.blocked) {
+        return {
+          ok: false,
+          blocked: true,
+          error: 'Dcard API returned 403/429/503 or challenge HTML',
+        };
+      }
+      if (lookupRes.ok && Array.isArray(lookupRes.data)) {
+        const hit = lookupRes.data.find((c) => c && Number(c.floor) === floor && c.id !== undefined && c.id !== null);
+        if (hit) targetCommentId = String(hit.id).trim();
+      }
+      if (!targetCommentId) {
+        return { ok: false, error: `Could not locate B${floor} on Dcard.` };
+      }
+      await jitteredSleep(380, 720);
+    }
+
+    const pid = encodeURIComponent(targetCommentId);
+    let subRes = { ok: false, data: null, blocked: false, notFound: false, status: 0 };
+    if (workingSubcommentMode === 'subComments') {
+      subRes = await fetchDcardApiJson(
+        `/service/api/v2/posts/${encodedId}/comments/${pid}/subComments?limit=${limit}`,
+      );
+    } else {
+      subRes = await fetchDcardApiJson(
+        `/service/api/v2/posts/${encodedId}/comments?parentId=${pid}&limit=${limit}`,
+      );
+      if (subRes.ok && Array.isArray(subRes.data)) {
+        workingSubcommentMode = 'parentId';
+      } else if (!subRes.blocked && workingSubcommentMode === null) {
+        await jitteredSleep(380, 720);
+        const altRes = await fetchDcardApiJson(
+          `/service/api/v2/posts/${encodedId}/comments/${pid}/subComments?limit=${limit}`,
+        );
+        if (altRes.blocked) {
+          return { ok: false, blocked: true, error: 'Dcard API returned 403/429/503 or challenge HTML' };
+        }
+        if (altRes.ok && Array.isArray(altRes.data)) {
+          workingSubcommentMode = 'subComments';
+          subRes = altRes;
+        } else {
+          // Do not permanently latch 'none' on a single 404 (a deleted/stale comment must not brick other posts).
+          return { ok: false, error: altRes.error || 'Could not load replies from Dcard.' };
+        }
+      }
+    }
+
+    if (subRes.blocked) {
+      return { ok: false, blocked: true, error: 'Dcard API returned 403/429/503 or challenge HTML' };
+    }
+    if (!subRes.ok || !Array.isArray(subRes.data)) {
+      return { ok: false, error: subRes.error || 'Could not load replies from Dcard.' };
+    }
+
+    const subComments = subRes.data
+      .map((s, idx) => api.extractDcardApiSubComment(s, idx + 1))
+      .filter(Boolean)
+      .slice(0, limit);
+    return {
+      ok: true,
+      floor,
+      commentId: targetCommentId,
+      subComments,
+    };
   }
 
   /**
@@ -815,6 +1091,12 @@
       void handleDcardFetchTopic(msg)
         .then(sendResponse)
         .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Topic fetch error' }));
+      return true;
+    }
+    if (msg?.type === 'NOTES_DCARD_FETCH_SUBCOMMENTS') {
+      void handleDcardFetchSubcomments(msg)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Subcomment fetch error' }));
       return true;
     }
     return false;

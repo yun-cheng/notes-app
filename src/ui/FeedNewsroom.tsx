@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
@@ -62,6 +62,14 @@ import {
   type FeedCategoryFilter,
 } from './feedQuickFilter';
 import { useReadFeedIds, useReadFeedTimes } from './feedReadState';
+import {
+  captureFeedListScroll,
+  consumePendingFeedScrollRestore,
+  getRememberedFeedScroll,
+  rememberFeedScroll,
+  restoreFeedListScroll,
+  subscribeFeedScrollRestore,
+} from './feedSpaceSession';
 import { PickMenu, type PickItem } from './FilterPanel';
 import { FeedAvatar } from './FeedAvatar';
 import { Icon } from './Icon';
@@ -397,6 +405,61 @@ export default function FeedNewsroom({
     for (const c of cards) map.set(c.id, c);
     return map;
   }, [cards]);
+
+  const feedScrollPath = `${location.pathname}${location.search}`;
+  const restoredForViewRef = useRef<string | null>(null);
+  const stopRestoreRef = useRef<(() => void) | null>(null);
+
+  // Persist FeedNewsroom scroll position continuously while browsing (ignored when a full-page post overlay covers the stream)
+  // and restore it seamlessly when returning from another space or closing a restored feed post.
+  // Never write on useEffect cleanup, because a sibling route's useLayoutEffect may have already reset window.scrollY to 0.
+  useEffect(() => {
+    if (mode === 'stream') return;
+    const onScroll = () => {
+      if (document.querySelector('.feed-post-page')) return;
+      rememberFeedScroll(accountId, feedScrollPath, captureFeedListScroll(storyListRef.current));
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [accountId, feedScrollPath, mode]);
+
+  useLayoutEffect(() => {
+    if (mode === 'stream') return;
+    const viewKey = `${accountId}::${feedScrollPath}::${mode}`;
+    if (restoredForViewRef.current === viewKey) return;
+    if (cards.length === 0) return;
+    restoredForViewRef.current = viewKey;
+    const saved = getRememberedFeedScroll(accountId, feedScrollPath);
+    if (!saved) {
+      if (!document.querySelector('.feed-post-page')) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+      return;
+    }
+    stopRestoreRef.current?.();
+    stopRestoreRef.current = restoreFeedListScroll(saved, storyListRef.current);
+  }, [accountId, feedScrollPath, mode, cards.length]);
+
+  useEffect(() => {
+    if (mode === 'stream') return;
+    return subscribeFeedScrollRestore(() => {
+      if (!consumePendingFeedScrollRestore(accountId, feedScrollPath)) return;
+      const saved = getRememberedFeedScroll(accountId, feedScrollPath);
+      if (!saved) return;
+      stopRestoreRef.current?.();
+      stopRestoreRef.current = restoreFeedListScroll(saved, storyListRef.current);
+    });
+  }, [accountId, feedScrollPath, mode]);
+
+  useEffect(
+    () => () => {
+      stopRestoreRef.current?.();
+      stopRestoreRef.current = null;
+    },
+    [],
+  );
 
   // Respect per-Space Tapestry soft-mute mufflers across every Newsroom mode.
   const muteReasonByCard = useMemo(() => {
@@ -2278,6 +2341,7 @@ export default function FeedNewsroom({
                     return (
                       <article
                         key={cluster.id}
+                        data-feed-anchor-id={cluster.primary.card.id}
                         data-feed-card-id={canTrackCardSignals(cluster.primary.card) ? cluster.primary.card.id : undefined}
                         className={`newsroom-card${cluster.exploratory ? ' newsroom-card--explore' : ''}`}
                       >

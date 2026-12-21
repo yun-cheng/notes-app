@@ -450,11 +450,15 @@
     }
   }
 
+  const DCARD_MEGAPX_BARE_IMG_RE =
+    /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/?$/i;
+
   function rankDcardImageUrl(url) {
     if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return 4;
     if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;
     if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return 2;
     if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return 1;
+    if (DCARD_MEGAPX_BARE_IMG_RE.test(url)) return 0;
     return 2;
   }
 
@@ -474,7 +478,13 @@
         byKey.set(key, u);
       }
     }
-    return order.map((k) => byKey.get(k)).slice(0, MAX_IMAGES);
+    return order
+      .map((k) => {
+        const chosen = byKey.get(k);
+        const bare = chosen ? chosen.match(DCARD_MEGAPX_BARE_IMG_RE) : null;
+        return bare ? `https://megapx-assets.dcard.tw/images/${bare[1]}/full.jpeg` : chosen;
+      })
+      .slice(0, MAX_IMAGES);
   }
 
   function normalizeDcardGender(raw) {
@@ -939,6 +949,26 @@
     return '匿名';
   }
 
+  function isShortMediaHostedUrl(rawUrl) {
+    if (typeof rawUrl !== 'string') return false;
+    try {
+      const u = new URL(rawUrl.trim());
+      const host = u.hostname.toLowerCase();
+      return host === 'lurl.cc' || host.endsWith('.lurl.cc') || host === 'myppt.cc' || host.endsWith('.myppt.cc');
+    } catch {
+      return false;
+    }
+  }
+
+  function isInsideShortMediaLinkAnchor(img, baseUrl = 'https://www.dcard.tw/') {
+    const anchor = typeof img?.closest === 'function' ? img.closest('a[href]') : null;
+    if (!anchor) return false;
+    const rawHref = (anchor.getAttribute('href') || '').trim();
+    if (!rawHref) return false;
+    const abs = absUrl(rawHref, baseUrl);
+    return !!abs && isShortMediaHostedUrl(abs);
+  }
+
   function isShortMediaOrNonImagePageUrl(rawUrl) {
     if (typeof rawUrl !== 'string') return false;
     try {
@@ -973,14 +1003,23 @@
       const u = raw.trim();
       if (!u.startsWith('https://')) return;
       if (/\.(?:mp4|m3u8|webm)(?:[?#]|$)/i.test(u)) return;
-      if (isShortMediaOrNonImagePageUrl(u)) return;
+      if (isShortMediaOrNonImagePageUrl(u) || isShortMediaHostedUrl(u)) return;
       rawUrls.push(u);
     };
     if (Array.isArray(mediaMeta)) {
       for (const m of mediaMeta) {
         if (!m || typeof m !== 'object') continue;
         const type = String(m.type || '').toLowerCase();
-        if (type.includes('video') || type.includes('thumbnail')) continue;
+        if (type.includes('video') || type.includes('thumbnail') || type.includes('link') || type.includes('external')) {
+          continue;
+        }
+        // Skip OG / external link-card preview images (e.g. myppt.cc / lurl.cc link-card graphics).
+        if (
+          Array.isArray(m.tags) &&
+          m.tags.some((t) => /^(?:og[_-]?image|link|link[_-]?preview|thumbnail)$/i.test(String(t || '')))
+        ) {
+          continue;
+        }
         // Skip non-image link cards (`type: "link"`, `type: "external"`, etc.) so short-link pages never pollute `images`.
         if (type && !type.startsWith('image')) continue;
         // Prefer `normalizedUrl` / `orig` over downscaled thumbnails; dedupeImageUrls keeps the highest-res variant per image UUID.
@@ -1300,8 +1339,11 @@
         : undefined;
     const subCommentCount =
       rawSubCount !== undefined || subComments.length > 0 ? Math.max(rawSubCount ?? 0, subComments.length) : undefined;
+    const rawCommentId = raw.id !== undefined && raw.id !== null ? String(raw.id).trim() : '';
+    const commentId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawCommentId) ? rawCommentId : undefined;
     return {
       floor,
+      ...(commentId ? { commentId } : {}),
       author,
       content,
       ...(likeCount !== undefined ? { likeCount } : {}),
@@ -1785,7 +1827,11 @@
       const commentImgs = collectImages(
         node,
         'img',
-        (img) => belongsToThisComment(img) && !img.closest('header, [data-key="comment-header"]'),
+        (img) =>
+          belongsToThisComment(img) &&
+          !img.closest('header, [data-key="comment-header"]') &&
+          !isInsideShortMediaLinkAnchor(img) &&
+          !isShortMediaHostedUrl(resolveImageSrc(img)),
       ).slice(0, 2);
       const commentLinks = [];
       const seenCommentLinks = new Set(commentImgs.map((u) => normalizeComparableUrl(u)));
@@ -2144,7 +2190,14 @@
         // Keep full hydrated prose while preserving any non-image external links only found in DOM, reserving tail budget.
         text = appendExternalLinksPreservingBudget(hydratedText, allExternalLinks, MAX_TEXT);
       }
-      const domImages = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
+      const domImages = collectImages(
+        article,
+        'img',
+        (img) =>
+          !isInsideDcardComment(img, article) &&
+          !isInsideShortMediaLinkAnchor(img, baseUrl) &&
+          !isShortMediaHostedUrl(resolveImageSrc(img)),
+      );
       const images = domImages.length ? domImages : hydrated?.images || [];
       const domGender = detectDcardGenderFromEl(article, article);
       const authorGender = domGender || hydrated?.dcardAuthorGender;
@@ -2277,7 +2330,11 @@
       }
       const domText = cleanText(excerptParts.join('\n\n'));
       const text = domText || hydrated?.text || '';
-      const domImages = collectImages(card, 'img');
+      const domImages = collectImages(
+        card,
+        'img',
+        (img) => !isInsideShortMediaLinkAnchor(img, baseUrl) && !isShortMediaHostedUrl(resolveImageSrc(img)),
+      );
       const images = domImages.length ? domImages : hydrated?.images || [];
       const counts = extractDcardCounts(card);
       const likeCount = counts.likeCount ?? hydrated?.dcardLikeCount;

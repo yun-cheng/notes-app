@@ -17,7 +17,7 @@ import { NotHere } from './NotHere';
 import { Editor } from './editor/Editor';
 import { Icon, type IconName } from './Icon';
 import { LockedVault } from './LockedVault';
-import { cardPath, entryLink, mapFocusPath, sheetState, type SheetState } from './paths';
+import { cardPath, entryLink, journalPath, mapFocusPath, sheetState, type SheetState } from './paths';
 import { ShareDialog } from './ShareDialog';
 import { isFeedSpace, isVaultAdmin } from '../domain/chatSettings';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel, parseDcardPostUrl } from '../domain/dcardParser';
@@ -69,18 +69,39 @@ import {
   useDcardVerification,
 } from './dcardExtensionBridge';
 import { markFeedCardRead } from './feedReadState';
+import {
+  captureFeedListScroll,
+  clearRememberedFeedPost,
+  getRememberedFeedPost,
+  isVaultJournalPath,
+  rememberFeedPost,
+  rememberFeedScroll,
+  requestFeedScrollRestore,
+  updateRememberedFeedPostScroll,
+} from './feedSpaceSession';
 import { useFeedDwellTracker } from './useFeedSignals';
 
 /** A note or todo, in a sheet over the page it was opened from. */
 export function EntrySheet() {
   const { id } = useParams();
   const { index, vaults } = useCards();
+  const { accountId } = useServices();
   const navigate = useNavigate();
   const location = useLocation();
   const state = location.state as SheetState | null;
   const card = id ? index.byId.get(id) : undefined;
   const lockedIn = id ? index.lockedCards.get(id) : undefined;
   const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
+
+  const entry = card && !card.deleted && (card.type === 'note' || card.type === 'todo') ? card : undefined;
+  const isFeedPage = !!entry?.feed;
+  const isFeedPageRef = useRef(isFeedPage);
+  isFeedPageRef.current = isFeedPage;
+  const bgPath = state?.background
+    ? `${state.background.pathname}${state.background.search}${state.background.hash}`
+    : entry?.feed
+      ? journalPath({ vaultId: entry.vaultId })
+      : '/journal';
 
   const closingRef = useRef(false);
   const cancelCloseRef = useRef<(() => void) | null>(null);
@@ -94,27 +115,42 @@ export function EntrySheet() {
   const close = () => {
     if (closingRef.current) return;
     closingRef.current = true;
+    const isSpaceFeedView = !!entry?.feed && isVaultJournalPath(bgPath, entry.vaultId);
+    if (isSpaceFeedView && entry) {
+      const remembered = getRememberedFeedPost(accountId, entry.vaultId);
+      if (remembered && (remembered.feedScrollY > 0 || remembered.anchorCardId)) {
+        rememberFeedScroll(accountId, bgPath, {
+          scrollY: remembered.feedScrollY,
+          anchorCardId: remembered.anchorCardId,
+          anchorTop: remembered.anchorTop,
+        });
+      }
+      clearRememberedFeedPost(accountId, entry.vaultId);
+    }
     // Dismiss any still-open popover or dialog on this route (e.g. keyboard Done/Discard or hidden-vault auto-lock)
     // so its overlay entry unwinds before popping the sheet route itself.
     dismissOverlaysHere();
     cancelCloseRef.current = afterClosing(() => {
       cancelCloseRef.current = null;
       const historyIdx = (window.history.state as { idx?: number } | null)?.idx ?? 0;
-      if (state?.background && historyIdx > 0) {
+      if (state?.restoredFromSpaceSwitch && state?.background) {
+        void navigate(bgPath, { replace: true });
+      } else if (state?.background && historyIdx > 0) {
         void navigate(-1);
       } else if (state?.background) {
-        void navigate(`${state.background.pathname}${state.background.search}${state.background.hash}`, { replace: true });
+        void navigate(bgPath, { replace: true });
+      } else if (entry?.feed) {
+        void navigate(bgPath, { replace: true });
       } else {
         void navigate('/journal', { replace: true });
+      }
+      if (isSpaceFeedView) {
+        requestFeedScrollRestore(accountId, bgPath);
       }
     });
   };
   const closeRef = useRef(close);
   closeRef.current = close;
-  const entry = card && !card.deleted && (card.type === 'note' || card.type === 'todo') ? card : undefined;
-  const isFeedPage = !!entry?.feed;
-  const isFeedPageRef = useRef(isFeedPage);
-  isFeedPageRef.current = isFeedPage;
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(close);
@@ -149,16 +185,57 @@ export function EntrySheet() {
     };
   }, [isFeedPage]);
 
-  useEffect(() => {
-    if (!isFeedPage) return;
+  useLayoutEffect(() => {
+    if (!isFeedPage || !entry) return;
     const el = dialogRef.current;
     if (!el) return;
-    if (!state?.feedComments) el.scrollTo({ top: 0 });
+    if (state?.restoredFromSpaceSwitch) {
+      const saved = getRememberedFeedPost(accountId, entry.vaultId);
+      if (saved && saved.cardId === entry.id && saved.postScrollTop > 0) {
+        el.scrollTop = saved.postScrollTop;
+      } else if (!state?.feedComments) {
+        el.scrollTo({ top: 0 });
+      }
+    } else {
+      if (isVaultJournalPath(bgPath, entry.vaultId)) {
+        const captured = captureFeedListScroll();
+        const prev = getRememberedFeedPost(accountId, entry.vaultId);
+        const keepPrevFeedScroll =
+          captured.scrollY === 0 &&
+          prev &&
+          prev.backgroundPath === bgPath &&
+          prev.feedScrollY > 0;
+        const feedScroll = keepPrevFeedScroll
+          ? { scrollY: prev.feedScrollY, anchorCardId: prev.anchorCardId, anchorTop: prev.anchorTop }
+          : captured;
+        rememberFeedPost(accountId, entry.vaultId, {
+          cardId: entry.id,
+          backgroundPath: bgPath,
+          feedScrollY: feedScroll.scrollY,
+          postScrollTop: 0,
+          anchorCardId: feedScroll.anchorCardId,
+          anchorTop: feedScroll.anchorTop,
+        });
+        rememberFeedScroll(accountId, bgPath, feedScroll);
+      }
+      if (!state?.feedComments) el.scrollTo({ top: 0 });
+    }
     // Switching posts inside the full-page view (e.g. PttSeriesNav) unmounts the old button; move focus cleanly to the new post.
     if (!el.contains(document.activeElement)) {
       el.focus({ preventScroll: true });
     }
-  }, [id, isFeedPage, state?.feedComments]);
+  }, [id, isFeedPage, entry?.id, entry?.vaultId, accountId, bgPath, state?.feedComments, state?.restoredFromSpaceSwitch]);
+
+  useEffect(() => {
+    if (!isFeedPage || !entry) return;
+    const el = dialogRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      updateRememberedFeedPostScroll(accountId, entry.vaultId, entry.id, el.scrollTop);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, [isFeedPage, entry?.id, entry?.vaultId, accountId]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -376,6 +453,7 @@ function EntryDetail({
         vaultId: targetCard.vaultId,
         url: targetCard.feed.url,
         forum: targetCard.feed.dcardForum,
+        manual,
       });
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!res.ok) {
@@ -816,6 +894,7 @@ function EntryDetail({
                     syncNotice={showPostDcardVerify ? null : dcardSyncNotice}
                     needsVerification={false}
                     canRefresh={canSyncDcardPost && (dcardExtReady || !!spaceDcardVerify)}
+                    extConnected={canSyncDcardPost && dcardExtReady}
                     onRefresh={() => void runDcardPostSync(card, true)}
                   />
                 )}

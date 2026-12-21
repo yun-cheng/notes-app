@@ -1,0 +1,253 @@
+import type { Location } from 'react-router';
+import type { SheetState } from './paths';
+
+export interface SavedFeedScroll {
+  scrollY: number;
+  anchorCardId?: string;
+  anchorTop?: number;
+}
+
+export interface RememberedFeedPost {
+  cardId: string;
+  /** Full path of the feed view beneath the post (e.g. `/journal?vault=v1` or `/journal?vault=v1&mode=stream`). */
+  backgroundPath: string;
+  feedScrollY: number;
+  postScrollTop: number;
+  anchorCardId?: string;
+  anchorTop?: number;
+}
+
+const rememberedPosts = new Map<string, RememberedFeedPost>();
+const rememberedScrolls = new Map<string, SavedFeedScroll>();
+const pendingRestores = new Map<string, number>();
+const restoreListeners = new Set<() => void>();
+let restoreSeq = 0;
+
+function postKey(accountId: string, vaultId: string): string {
+  return `${accountId}::${vaultId}`;
+}
+
+function scrollKey(accountId: string, viewPath: string): string {
+  return `${accountId}::${viewPath}`;
+}
+
+export function rememberFeedPost(accountId: string, vaultId: string, entry: RememberedFeedPost): void {
+  if (!accountId || !vaultId || !entry.cardId) return;
+  rememberedPosts.set(postKey(accountId, vaultId), { ...entry });
+}
+
+export function getRememberedFeedPost(accountId: string, vaultId: string): RememberedFeedPost | undefined {
+  if (!accountId || !vaultId) return undefined;
+  return rememberedPosts.get(postKey(accountId, vaultId));
+}
+
+export function updateRememberedFeedPostScroll(
+  accountId: string,
+  vaultId: string,
+  cardId: string,
+  postScrollTop: number,
+): void {
+  if (!accountId || !vaultId || !cardId) return;
+  const k = postKey(accountId, vaultId);
+  const prev = rememberedPosts.get(k);
+  if (!prev || prev.cardId !== cardId) return;
+  rememberedPosts.set(k, { ...prev, postScrollTop: Math.max(0, Math.round(postScrollTop)) });
+}
+
+export function clearRememberedFeedPost(accountId: string, vaultId: string): void {
+  if (!accountId || !vaultId) return;
+  rememberedPosts.delete(postKey(accountId, vaultId));
+}
+
+export function rememberFeedScroll(accountId: string, viewPath: string, scroll: SavedFeedScroll): void {
+  if (!accountId || !viewPath) return;
+  if (scroll.scrollY < 4 && !scroll.anchorCardId) {
+    rememberedScrolls.delete(scrollKey(accountId, viewPath));
+    return;
+  }
+  rememberedScrolls.set(scrollKey(accountId, viewPath), { ...scroll });
+}
+
+export function getRememberedFeedScroll(accountId: string, viewPath: string): SavedFeedScroll | undefined {
+  if (!accountId || !viewPath) return undefined;
+  return rememberedScrolls.get(scrollKey(accountId, viewPath));
+}
+
+export function clearRememberedFeedScroll(accountId: string, viewPath: string): void {
+  if (!accountId || !viewPath) return;
+  rememberedScrolls.delete(scrollKey(accountId, viewPath));
+}
+
+/** Signals the mounted feed view at `viewPath` to re-apply its saved scroll position immediately (e.g. when closing a restored post). */
+export function requestFeedScrollRestore(accountId: string, viewPath: string): void {
+  if (!accountId || !viewPath) return;
+  pendingRestores.set(scrollKey(accountId, viewPath), ++restoreSeq);
+  for (const fn of restoreListeners) fn();
+}
+
+export function subscribeFeedScrollRestore(fn: () => void): () => void {
+  restoreListeners.add(fn);
+  return () => restoreListeners.delete(fn);
+}
+
+export function consumePendingFeedScrollRestore(accountId: string, viewPath: string): boolean {
+  const k = scrollKey(accountId, viewPath);
+  if (!pendingRestores.has(k)) return false;
+  pendingRestores.delete(k);
+  return true;
+}
+
+export function resetFeedSpaceSession(accountId?: string): void {
+  if (!accountId) {
+    rememberedPosts.clear();
+    rememberedScrolls.clear();
+    pendingRestores.clear();
+    return;
+  }
+  const prefix = `${accountId}::`;
+  for (const k of [...rememberedPosts.keys()]) if (k.startsWith(prefix)) rememberedPosts.delete(k);
+  for (const k of [...rememberedScrolls.keys()]) if (k.startsWith(prefix)) rememberedScrolls.delete(k);
+  for (const k of [...pendingRestores.keys()]) if (k.startsWith(prefix)) pendingRestores.delete(k);
+}
+
+/**
+ * True only when `path` is that specific vault's own journal feed view (`/journal?vault=<vaultId>...`,
+ * excluding Archive, Templates, and cross-space All Feeds / Search views). Prevents opening a post from
+ * More → Feeds or Search from poisoning the Feed Space's remembered post and trapping sidebar clicks.
+ */
+export function isVaultJournalPath(path: string, vaultId: string): boolean {
+  if (!path || !vaultId) return false;
+  try {
+    const parsed = new URL(path, 'https://notes.local');
+    if (parsed.pathname !== '/journal') return false;
+    if (parsed.searchParams.get('vault') !== vaultId) return false;
+    if (parsed.searchParams.get('archived') === '1') return false;
+    if (parsed.searchParams.get('template') === '1') return false;
+    if (parsed.searchParams.get('feeds') === '1') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Builds a React Router `SheetState` that reopens a remembered feed post over its feed space background. */
+export function makeRestoredFeedPostState(backgroundPath: string): SheetState {
+  let pathname = '/journal';
+  let search = '';
+  let hash = '';
+  try {
+    const parsed = new URL(backgroundPath, 'https://notes.local');
+    pathname = parsed.pathname || '/journal';
+    search = parsed.search || '';
+    hash = parsed.hash || '';
+  } catch {
+    pathname = '/journal';
+  }
+  const background: Location = {
+    pathname,
+    search,
+    hash,
+    state: null,
+    key: `restored-${Date.now().toString(36)}`,
+  };
+  return {
+    background,
+    restoredFromSpaceSwitch: true,
+  };
+}
+
+/** Captures the current window scroll position and first visible feed card anchor inside `root`. */
+export function captureFeedListScroll(root?: HTMLElement | null): SavedFeedScroll {
+  if (typeof window === 'undefined') return { scrollY: 0 };
+  const scrollY = Math.max(0, Math.round(window.scrollY));
+  if (scrollY < 4) return { scrollY: 0 };
+  const container = root ?? document.querySelector<HTMLElement>('main.main');
+  if (!container) return { scrollY };
+  const nodes = container.querySelectorAll<HTMLElement>('[data-feed-anchor-id], [data-entry-id]');
+  for (const el of nodes) {
+    const rect = el.getBoundingClientRect();
+    if (rect.bottom <= 0) continue;
+    const id = el.getAttribute('data-feed-anchor-id') || el.getAttribute('data-entry-id');
+    if (id) return { scrollY, anchorCardId: id, anchorTop: Math.round(rect.top) };
+    break;
+  }
+  return { scrollY };
+}
+
+const RESTORE_HOLD_MS = 1500;
+const RESTORE_CANCEL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+
+/**
+ * Restores a feed list's scroll position using its anchor card (exact even when card heights shift),
+ * falling back to raw `scrollY`, and holds it briefly against async image/digest layout shifts until user input.
+ */
+export function restoreFeedListScroll(scroll: SavedFeedScroll, root?: HTMLElement | null): () => void {
+  if (typeof window === 'undefined') return () => {};
+  const align = (): boolean => {
+    const container = root && root.isConnected ? root : document.querySelector<HTMLElement>('main.main');
+    if (scroll.anchorCardId && typeof scroll.anchorTop === 'number' && container) {
+      const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(scroll.anchorCardId)
+        : scroll.anchorCardId.replace(/["\\]/g, '\\$&');
+      const el = container.querySelector<HTMLElement>(
+        `[data-feed-anchor-id="${escaped}"], [data-entry-id="${escaped}"]`,
+      );
+      if (el) {
+        const delta = el.getBoundingClientRect().top - scroll.anchorTop;
+        if (Math.abs(delta) >= 1) {
+          window.scrollTo({ top: Math.max(0, window.scrollY + delta), behavior: 'instant' });
+        }
+        return true;
+      }
+    }
+    if (scroll.scrollY > 0) {
+      const doc = document.documentElement;
+      if (doc.scrollHeight - window.innerHeight >= scroll.scrollY - 2) {
+        window.scrollTo({ top: scroll.scrollY, behavior: 'instant' });
+        return true;
+      }
+      window.scrollTo({ top: scroll.scrollY, behavior: 'instant' });
+      return false;
+    }
+    return true;
+  };
+
+  align();
+  if (typeof ResizeObserver !== 'function') return () => {};
+
+  let stopped = false;
+  const watch = new ResizeObserver(() => {
+    if (stopped) return;
+    align();
+  });
+  const timer = window.setTimeout(stop, RESTORE_HOLD_MS);
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    watch.disconnect();
+    window.clearTimeout(timer);
+    for (const ev of RESTORE_CANCEL_EVENTS) window.removeEventListener(ev, stop);
+  }
+  watch.observe(document.body);
+  if (root && root.isConnected) watch.observe(root);
+  for (const ev of RESTORE_CANCEL_EVENTS) window.addEventListener(ev, stop, { passive: true });
+  return stop;
+}
+
+/**
+ * Jumps directly to an element inside `.feed-post-page` (or the window) with zero smooth-scroll animation,
+ * placing it cleanly below the sticky `.feed-post-page__head` header.
+ */
+export function jumpToFeedCommentsInstant(targetEl: HTMLElement | null): void {
+  if (!targetEl) return;
+  const scroller = targetEl.closest<HTMLElement>('.feed-post-page');
+  if (scroller) {
+    const headHeight = scroller.querySelector<HTMLElement>('.feed-post-page__head')?.getBoundingClientRect().height ?? 0;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = targetEl.getBoundingClientRect();
+    const nextTop = Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - headHeight - 8);
+    scroller.scrollTop = nextTop;
+    return;
+  }
+  targetEl.scrollIntoView({ behavior: 'instant', block: 'start' });
+}

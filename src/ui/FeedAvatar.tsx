@@ -4,26 +4,6 @@ import { senderColor } from '../domain/senderColor';
 import type { DcardGender } from '../domain/types';
 import { useFeedImageSrc } from './useFeedImageSrc';
 
-function GenderSilhouette({ gender }: { gender: 'M' | 'F' }) {
-  if (gender === 'F') {
-    // Dcard-inspired female silhouette (pink avatar icon)
-    return (
-      <svg viewBox="0 0 24 24" width="66%" height="66%" fill="currentColor" aria-hidden="true">
-        <path d="M12 3.2c-2.9 0-5 2.1-5 5.1 0 1.4.4 2.8.9 3.6.2.3.5.4.8.2.2-.1.3-.4.2-.7-.3-.6-.6-1.6-.6-2.5 0-2 1.5-3.4 3.7-3.4s3.7 1.4 3.7 3.4c0 .9-.3 1.9-.6 2.5-.1.3 0 .6.2.7.3.2.6.1.8-.2.5-.8.9-2.2.9-3.6 0-3-2.1-5.1-5-5.1Z" />
-        <circle cx="12" cy="9.1" r="2.9" />
-        <path d="M6.2 19.6c.4-2.8 2.8-4.7 5.8-4.7s5.4 1.9 5.8 4.7c.1.5-.3.9-.8.9H7c-.5 0-.9-.4-.8-.9Z" />
-      </svg>
-    );
-  }
-  // Dcard-inspired male silhouette (blue avatar icon)
-  return (
-    <svg viewBox="0 0 24 24" width="66%" height="66%" fill="currentColor" aria-hidden="true">
-      <circle cx="12" cy="8.4" r="3.6" />
-      <path d="M5.6 19.6c.5-3.1 3.1-5.2 6.4-5.2s5.9 2.1 6.4 5.2c.1.5-.3.9-.8.9H6.4c-.5 0-.9-.4-.8-.9Z" />
-    </svg>
-  );
-}
-
 function CustomAvatarImg({
   src,
   className,
@@ -51,7 +31,8 @@ function CustomAvatarImg({
 
 /**
  * Shared feed/comment avatar: renders a persona's custom avatar photo when available (with automatic
- * fallback on error), otherwise Dcard's blue (M) / pink (F) gender silhouette, or colored initial badge.
+ * fallback on error), otherwise renders the author's first character on Dcard's blue (M) / pink (F)
+ * gender color (or a deterministic sender color when gender is unknown).
  */
 export function FeedAvatar({
   name,
@@ -67,6 +48,7 @@ export function FeedAvatar({
   className: string;
 }) {
   const safeAvatar = sanitizeDcardAvatarUrl(avatarUrl);
+  const initial = feedAvatarInitial(name);
   const fallback =
     gender === 'M' || gender === 'F' ? (
       <span
@@ -74,14 +56,14 @@ export function FeedAvatar({
         data-gender={gender}
         aria-hidden="true"
       >
-        <GenderSilhouette gender={gender} />
+        {initial}
       </span>
     ) : (
       <span
         className={`${className} sender--${senderColor((seed || name || 'feed').toLowerCase())}`}
         aria-hidden="true"
       >
-        {feedAvatarInitial(name)}
+        {initial}
       </span>
     );
 

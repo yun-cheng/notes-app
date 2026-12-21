@@ -239,6 +239,8 @@ export interface SheetState {
   comments?: boolean;
   /** Opened from a feed card's source-comments button in the bottom bar, scrolling directly to its comments section. */
   feedComments?: boolean;
+  /** Reopened automatically when returning to a Feed Space whose open post was remembered across a space switch. */
+  restoredFromSpaceSwitch?: boolean;
 }
 
 /** Keeps the page under an open sheet when one sheet links to another, stripping any transient overlay marker. */

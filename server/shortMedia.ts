@@ -61,10 +61,17 @@ const EXPIRED_TEXT_RE =
 const WRONG_PASSWORD_RE = /(?:密碼錯誤|密碼不正確|驗證失敗|wrong\s+password|incorrect\s+password|invalid\s+password)/i;
 
 const NON_CONTENT_IMG_URL_RE =
-  /(?:logo|favicon|(?:^|[/_.-])icons?(?:[/_.-]|$)|avatar|banner|advert|(?:^|[/_.-])ads?(?:[/_.-]|$)|doubleclick|googlesyndication|googletagmanager|google-analytics|facebook\.com\/tr|line\.me|qrcode|(?:^|[/_.-])(?:spinner|loading|placeholder)(?:[/_.-]|$)|badge|button|apple-touch|mstile)/i;
+  /(?:logo|favicon|(?:^|[/_.-])icons?(?:[/_.-]|$)|avatar|banner|advert|(?:^|[/_.-])ads?(?:[/_.-]|$)|doubleclick|googlesyndication|googletagmanager|google-analytics|facebook\.com\/tr|line\.me|qrcode|(?:^|[/_.-])qr(?:[/_.-]|$)|(?:^|[/_.-])(?:spinner|loading|placeholder)(?:[/_.-]|$)|badge|button|apple-touch|mstile|og[_-]?img|og[_-]?image|(?:^|[/_.-])share(?:[_-]?(?:img|image|card|default|icon))?\.(?:png|jpe?g|webp|gif)|default[_-]?(?:img|image|share|thumb|cover|preview)|link[_-]?(?:icon|img|image|preview|card|bg)|promo|sponsor|donate|app[_-]?store|google[_-]?play|tutorial|guide|howto|watermark|no[_-]?image|not[_-]?found|\/(?:static|assets|public|themes?|dist|css|js|vendor|plugins|components|layout|common|brand|site|template)\/)/i;
 
 const NON_CONTENT_IMG_ATTR_RE =
-  /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|badge|button)/i;
+  /(?:logo|favicon|(?:^|[\s_-])icons?(?:[\s_-]|$)|avatar|banner|advert|(?:^|[\s_-])ads?(?:[\s_-]|$)|qrcode|(?:^|[\s_-])qr(?:[\s_-]|$)|badge|button|brand|header|footer|navbar|sidebar|menu|promo|sponsor|social|share|watermark|tutorial|guide|(?:^|[\s_-])steps?(?:[\s_-]|$))/i;
+
+const BRAND_IMG_ATTR_RE = /(?:myppt|lurl|短網址|縮網址)/i;
+
+const UPLOADED_MEDIA_HINT_RE =
+  /(?:^https:\/\/(?:img|i|cdn|file|files|media|storage|pic|pics|photo|photos|s3|r2)\.|\/(?:upload|uploads|files?|media|photos?|pics?|p|image_upload|user_uploads?|content|data)\/)/i;
+
+const DIRECT_RASTER_HREF_RE = /\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)(?:$|[?#])/i;
 
 const LAZY_PLACEHOLDER_ATTR_RE = /(?:^|[\s_-])(?:spinner|loading|placeholder)(?:[\s_-]|$)/i;
 
@@ -576,65 +583,149 @@ function normalizeCandidateImageUrl(raw: string | undefined, pageUrl: string): s
 }
 
 /**
- * Extracts content images (and video presence) from an unlocked `lurl.cc` / `myppt.cc` HTML page.
- * Ignores logos, icons, ads, SVG, tiny decorative elements, and refuses to trust generic `og:image`
- * tags while a password form is still blocking the page.
+ * Removes `<a href="...">...</a>` blocks whose `href` navigates to a webpage (site nav, homepage,
+ * social links, ads, promos) while keeping anchors that link directly to a raster image, `#` lightbox,
+ * or wrap an author-uploaded media image (`UPLOADED_MEDIA_HINT_RE`).
+ */
+function stripNonImageAnchorBlocks(html: string, pageUrl: string): string {
+  const lower = asciiLower(html);
+  let out = '';
+  let cursor = 0;
+  const len = html.length;
+  const findCloseAnchor = (from: number): number => {
+    let idx = from;
+    while (idx < len) {
+      const hit = lower.indexOf('</a', idx);
+      if (hit < 0) return -1;
+      const ch = lower.charCodeAt(hit + 3);
+      if (ch === 62 || ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 47) return hit;
+      idx = hit + 3;
+    }
+    return -1;
+  };
+  while (cursor < len) {
+    const lt = lower.indexOf('<a', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const after = lower.charCodeAt(lt + 2);
+    if (after !== 62 && after !== 32 && after !== 9 && after !== 10 && after !== 13) {
+      out += html.slice(cursor, lt + 2);
+      cursor = lt + 2;
+      continue;
+    }
+    const openEnd = lower.indexOf('>', lt + 2);
+    if (openEnd < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const closeStart = findCloseAnchor(openEnd + 1);
+    if (closeStart < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const closeEnd = lower.indexOf('>', closeStart + 3);
+    if (closeEnd < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    const attrs = parseTagAttrs(html.slice(lt + 2, openEnd));
+    const href = (attrs.get('href') ?? '').trim();
+    const innerHtml = html.slice(openEnd + 1, closeStart);
+    let wrapsUploadedPhoto = false;
+    if (innerHtml.includes('<img') || innerHtml.includes('<IMG')) {
+      for (const m of innerHtml.matchAll(/<img\b[^>]*>/gi)) {
+        const imgAttrs = parseTagAttrs(m[0]);
+        const rawSrc = imgAttrs.get('data-original') || imgAttrs.get('data-src') || imgAttrs.get('data-lazy-src') || imgAttrs.get('src');
+        const norm = normalizeCandidateImageUrl(rawSrc, pageUrl);
+        if (norm && UPLOADED_MEDIA_HINT_RE.test(norm)) {
+          wrapsUploadedPhoto = true;
+          break;
+        }
+      }
+    }
+    const keepAnchor =
+      !href ||
+      href.startsWith('#') ||
+      /^javascript:/i.test(href) ||
+      DIRECT_RASTER_HREF_RE.test(href) ||
+      wrapsUploadedPhoto;
+    if (keepAnchor) {
+      out += html.slice(cursor, closeEnd + 1);
+    } else {
+      out += html.slice(cursor, lt) + ' ';
+    }
+    cursor = closeEnd + 1;
+  }
+  return out;
+}
+
+/**
+ * Extracts ONLY author-uploaded content images (and video presence) from an unlocked `lurl.cc` / `myppt.cc`
+ * HTML page. Strips page chrome (`<header>`, `<nav>`, `<footer>`, `<aside>`), ad/navigation link wrappers,
+ * logos, icons, site assets, SVG, tiny decorative elements, and never falls back to generic `og:image`
+ * site link-card graphics.
  */
 export function extractShortMediaFromHtml(
   html: string,
   pageUrl: string,
-  opts: { allowOgImage?: boolean } = {},
+  _opts: { allowOgImage?: boolean } = {},
 ): { images: string[]; hasVideo: boolean; title?: string } {
-  const stripped = stripPairedTagBlocks(html, ['script', 'style', 'noscript', 'template']);
-  const images: string[] = [];
+  const withoutScripts = stripPairedTagBlocks(stripHtmlComments(html), ['script', 'style', 'noscript', 'template']);
+  // Strip page-chrome landmarks (`<header>`, `<nav>`, `<footer>`, `<aside>`) and non-image link wrappers (ads/nav/social).
+  const bodyContent = stripNonImageAnchorBlocks(
+    stripPairedTagBlocks(withoutScripts, ['header', 'nav', 'footer', 'aside']),
+    pageUrl,
+  );
+
+  const rawImages: string[] = [];
   const seen = new Set<string>();
   const add = (raw: string | undefined) => {
-    if (images.length >= MAX_IMAGES) return;
+    if (rawImages.length >= MAX_IMAGES * 2) return;
     const norm = normalizeCandidateImageUrl(raw, pageUrl);
     if (!norm || seen.has(norm)) return;
     seen.add(norm);
-    images.push(norm);
+    rawImages.push(norm);
   };
 
-  for (const m of stripped.matchAll(/<img\b[^>]*>/gi)) {
+  for (const m of bodyContent.matchAll(/<img\b[^>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
-    const clsId = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''} ${attrs.get('alt') ?? ''}`;
+    const clsId = `${attrs.get('class') ?? ''} ${attrs.get('id') ?? ''} ${attrs.get('alt') ?? ''} ${attrs.get('title') ?? ''}`;
     const lazySrc = attrs.get('data-original') || attrs.get('data-src') || attrs.get('data-lazy-src');
+    const rawCandidate = lazySrc || attrs.get('src');
+    const normCandidate = normalizeCandidateImageUrl(rawCandidate, pageUrl);
+    if (!normCandidate) continue;
     if (NON_CONTENT_IMG_ATTR_RE.test(clsId)) continue;
+    // Reject brand-named alt/class (e.g. alt="MyPPT 短網址") unless the image URL itself is an uploaded photo path.
+    if (BRAND_IMG_ATTR_RE.test(clsId) && !UPLOADED_MEDIA_HINT_RE.test(normCandidate)) continue;
     // Only filter spinner/loading/placeholder class names when no real lazy `data-src` URL is attached.
     if (!lazySrc && LAZY_PLACEHOLDER_ATTR_RE.test(clsId)) continue;
     const w = Number(attrs.get('width') ?? '');
     const h = Number(attrs.get('height') ?? '');
     if ((Number.isFinite(w) && w > 0 && w < 80) || (Number.isFinite(h) && h > 0 && h < 80)) continue;
-    add(lazySrc || attrs.get('src'));
+    add(normCandidate);
   }
 
   // Also check direct raster image `<a href="...jpg|png|webp">` download links on unlocked pages.
-  if (images.length === 0) {
-    for (const m of stripped.matchAll(/<a\b[^>]*>/gi)) {
+  if (rawImages.length === 0) {
+    for (const m of bodyContent.matchAll(/<a\b[^>]*>/gi)) {
       const attrs = parseTagAttrs(m[0]);
       const href = attrs.get('href');
-      if (href && /\.(?:jpe?g|png|webp|gif|avif)(?:$|[?#])/i.test(href)) {
+      if (href && DIRECT_RASTER_HREF_RE.test(href)) {
         add(href);
       }
     }
   }
 
-  // Fallback to `og:image` / `twitter:image` ONLY when no password lock form is present on the page.
-  if (images.length === 0 && opts.allowOgImage !== false) {
-    for (const m of stripped.matchAll(/<meta\b[^>]*>/gi)) {
-      const attrs = parseTagAttrs(m[0]);
-      const prop = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase();
-      if (prop === 'og:image' || prop === 'og:image:url' || prop === 'twitter:image') {
-        add(attrs.get('content'));
-      }
-    }
-  }
+  // When both dedicated upload/media URLs and ambiguous root-host UI images exist, keep ONLY the uploaded media.
+  const uploadedOnly = rawImages.filter((u) => UPLOADED_MEDIA_HINT_RE.test(u));
+  const images = (uploadedOnly.length > 0 ? uploadedOnly : rawImages).slice(0, MAX_IMAGES);
 
   const hasVideo =
-    /<video\b/i.test(stripped) ||
-    /<source\b[^>]*type=["']video\//i.test(stripped) ||
-    /\.(?:mp4|m3u8|webm)(?:["'?#]|$)/i.test(stripped);
+    /<video\b/i.test(withoutScripts) ||
+    /<source\b[^>]*type=["']video\//i.test(withoutScripts) ||
+    /\.(?:mp4|m3u8|webm)(?:["'?#]|$)/i.test(withoutScripts);
 
   return { images, hasVideo, title: cleanPageTitle(html) };
 }

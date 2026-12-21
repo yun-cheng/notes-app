@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isFeedSpace, isVaultAdmin, normalizeFeedAuthorMatchKey, normalizeFeedMuteList, parseVaultChatSettings } from '../domain/chatSettings';
 import { splitLinks } from '../domain/content';
@@ -19,9 +19,11 @@ import { useCardsSelect } from '../state/CardsContext';
 import { summarizeDcardComments, type PttCommentsSummaryResponse } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { useVaultSaver } from './AiAccessField';
+import { fetchDcardSubcommentsViaExtension } from './dcardExtensionBridge';
 import { ContextMenu, Item, Shield, type Point } from './EntryMenu';
 import { FeedAvatar } from './FeedAvatar';
 import { useFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { jumpToFeedCommentsInstant } from './feedSpaceSession';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { resolveInlineImageUrl } from './FeedReaderBody';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
@@ -307,6 +309,7 @@ export function DcardComments({
   syncNotice = null,
   needsVerification = false,
   canRefresh = false,
+  extConnected = false,
   onRefresh,
 }: {
   card: NoteCard | TodoCard;
@@ -319,6 +322,7 @@ export function DcardComments({
   syncNotice?: string | null;
   needsVerification?: boolean;
   canRefresh?: boolean;
+  extConnected?: boolean;
   onRefresh?: () => void;
 }) {
   const rootRef = useRef<HTMLElement>(null);
@@ -350,6 +354,10 @@ export function DcardComments({
   const [highlightedIdentity, setHighlightedIdentity] = useState<FocusIdentity | null>(null);
   const [focusIdentity, setFocusIdentity] = useState<FocusIdentity | null>(null);
   const [expandedReplies, setExpandedReplies] = useState<Set<number>>(() => new Set());
+  const [loadedSubsByFloor, setLoadedSubsByFloor] = useState<Record<number, DcardSubComment[]>>({});
+  const [loadingReplyFloors, setLoadingReplyFloors] = useState<Set<number>>(() => new Set());
+  const [attemptedReplyFloors, setAttemptedReplyFloors] = useState<Set<number>>(() => new Set());
+  const [replyErrorByFloor, setReplyErrorByFloor] = useState<Record<number, string>>({});
   const [showAll, setShowAll] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
@@ -380,6 +388,10 @@ export function DcardComments({
     setHighlightedIdentity(null);
     setFocusIdentity(null);
     setExpandedReplies(new Set());
+    setLoadedSubsByFloor({});
+    setLoadingReplyFloors(new Set());
+    setAttemptedReplyFloors(new Set());
+    setReplyErrorByFloor({});
     setShowAll(false);
     setSummary(null);
     setSummaryError(null);
@@ -390,13 +402,10 @@ export function DcardComments({
   }, [card.id, defaultCollapsed]);
 
   const scrolledForRef = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!scrollIntoView || collapsed || scrolledForRef.current === card.id) return;
-    const raf = requestAnimationFrame(() => {
-      scrolledForRef.current = card.id;
-      rootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
-    return () => cancelAnimationFrame(raf);
+    scrolledForRef.current = card.id;
+    jumpToFeedCommentsInstant(rootRef.current);
   }, [scrollIntoView, collapsed, card.id]);
 
   const saveVault = useVaultSaver();
@@ -514,6 +523,82 @@ export function DcardComments({
     });
   };
 
+  const getMergedSubComments = useCallback(
+    (c: DcardComment): DcardSubComment[] => {
+      const base = c.subComments ?? [];
+      const extra = loadedSubsByFloor[c.floor];
+      if (!extra || extra.length === 0) return base;
+      if (base.length === 0) return extra;
+      const bySubFloor = new Map<number, DcardSubComment>();
+      for (const s of base) bySubFloor.set(s.subFloor, s);
+      for (const s of extra) bySubFloor.set(s.subFloor, s);
+      return [...bySubFloor.values()].sort((a, b) => a.subFloor - b.subFloor);
+    },
+    [loadedSubsByFloor],
+  );
+
+  const loadRepliesForFloor = useCallback(
+    async (c: DcardComment) => {
+      if (!extConnected || !card.feed?.url || loadingReplyFloors.has(c.floor)) return;
+      const targetCardId = card.id;
+      setExpandedReplies((cur) => {
+        if (cur.has(c.floor)) return cur;
+        const next = new Set(cur);
+        next.add(c.floor);
+        return next;
+      });
+      setLoadingReplyFloors((cur) => {
+        const next = new Set(cur);
+        next.add(c.floor);
+        return next;
+      });
+      setReplyErrorByFloor((cur) => {
+        if (!(c.floor in cur)) return cur;
+        const { [c.floor]: _drop, ...rest } = cur;
+        return rest;
+      });
+      try {
+        const res = await fetchDcardSubcommentsViaExtension({
+          vaultId: card.vaultId,
+          url: card.feed.url,
+          forum: card.feed.dcardForum,
+          floor: c.floor,
+          commentId: c.commentId,
+          limit: 30,
+        });
+        if (!mountedRef.current || cardIdRef.current !== targetCardId) return;
+        if (!res.ok) {
+          setReplyErrorByFloor((cur) => ({
+            ...cur,
+            [c.floor]: res.needsVerification
+              ? 'Dcard needs browser verification before loading replies.'
+              : res.error || 'Could not load replies from Dcard.',
+          }));
+          return;
+        }
+        setAttemptedReplyFloors((cur) => {
+          const next = new Set(cur);
+          next.add(c.floor);
+          return next;
+        });
+        const fetched = res.subComments ?? [];
+        if (fetched.length > 0) {
+          setLoadedSubsByFloor((cur) => ({ ...cur, [c.floor]: fetched }));
+        }
+      } finally {
+        if (mountedRef.current && cardIdRef.current === targetCardId) {
+          setLoadingReplyFloors((cur) => {
+            if (!cur.has(c.floor)) return cur;
+            const next = new Set(cur);
+            next.delete(c.floor);
+            return next;
+          });
+        }
+      }
+    },
+    [card.id, card.vaultId, card.feed?.url, card.feed?.dcardForum, extConnected, loadingReplyFloors],
+  );
+
   const popularCount = useMemo(
     () => comments.filter((c) => c.isPopular || (c.likeCount ?? 0) >= 5).length,
     [comments],
@@ -521,16 +606,16 @@ export function DcardComments({
   const hostCount = useMemo(
     () =>
       comments.filter(
-        (c) => c.isHost || (c.subComments ?? []).some((s) => s.isHost),
+        (c) => c.isHost || getMergedSubComments(c).some((s) => s.isHost),
       ).length,
-    [comments],
+    [comments, getMergedSubComments],
   );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const floorQuery = q.match(/^#?b?(\d+)(?:-(\d+))?$/i);
     return comments.filter((c) => {
-      const subs = c.subComments ?? [];
+      const subs = getMergedSubComments(c);
       if (filterMode === 'popular' && !c.isPopular && (c.likeCount ?? 0) < 5) return false;
       if (filterMode === 'host' && !c.isHost && !subs.some((s) => s.isHost)) return false;
       if (focusIdentity) {
@@ -557,7 +642,7 @@ export function DcardComments({
       }
       return true;
     });
-  }, [comments, mutedAuthorKeys, filterMode, focusIdentity, query]);
+  }, [comments, getMergedSubComments, mutedAuthorKeys, filterMode, focusIdentity, query]);
 
   const orderedItems = useMemo((): CommentSectionItem[] => {
     if (sortMode === 'oldest') {
@@ -997,7 +1082,7 @@ export function DcardComments({
                   ? formatRelativeFeedTime(c.createdAt, nowTick, absTime || undefined)
                   : { label: '', full: '' };
 
-              const allSubs = c.subComments ?? [];
+              const allSubs = getMergedSubComments(c);
               const totalSubCount = Math.max(c.subCommentCount ?? 0, allSubs.length);
               const hasThreadReplies = totalSubCount > 0;
               const isRepliesExpanded =
@@ -1008,6 +1093,22 @@ export function DcardComments({
               const shownSubs = isRepliesExpanded ? allSubs : allSubs.slice(0, INITIAL_VISIBLE_REPLIES);
               const collapsedReplyCount = Math.max(0, allSubs.length - shownSubs.length);
               const uncachedReplyCount = Math.max(0, totalSubCount - allSubs.length);
+              const isLoadingReplies = loadingReplyFloors.has(c.floor);
+              const alreadyFetchedReplies = attemptedReplyFloors.has(c.floor);
+              const replyError = replyErrorByFloor[c.floor] ?? null;
+              const canFetchMoreReplies = extConnected && uncachedReplyCount > 0 && !alreadyFetchedReplies;
+              const remainingVisibleCount = Math.max(0, totalSubCount - shownSubs.length);
+              const showUnifiedExpandBtn =
+                !isLoadingReplies &&
+                !replyError &&
+                (collapsedReplyCount > 0 || (canFetchMoreReplies && (!isRepliesExpanded || allSubs.length === 0 || uncachedReplyCount > 0)));
+              const showCollapseBtn =
+                !isLoadingReplies && !showUnifiedExpandBtn && expandedReplies.has(c.floor) && allSubs.length > INITIAL_VISIBLE_REPLIES;
+              const showExternalRepliesLink =
+                !isLoadingReplies &&
+                uncachedReplyCount > 0 &&
+                (!canFetchMoreReplies || !!replyError) &&
+                (isRepliesExpanded || allSubs.length === 0 || !!replyError);
 
               return (
                 <Fragment key={c.floor}>
@@ -1239,19 +1340,57 @@ export function DcardComments({
                               </div>
                             );
                           })}
-                          {(collapsedReplyCount > 0 || (expandedReplies.has(c.floor) && allSubs.length > INITIAL_VISIBLE_REPLIES)) && (
+                          {isLoadingReplies && (
+                            <span className="feed-comment__replies-loading" role="status" aria-live="polite">
+                              <span className="feed-comment__replies-spinner" aria-hidden="true" />
+                              <span>Loading replies from Dcard… (a brief moment)</span>
+                            </span>
+                          )}
+                          {showUnifiedExpandBtn && (
                             <button
                               type="button"
                               className="feed-comment__replies-toggle"
                               aria-expanded={isRepliesExpanded}
-                              onClick={() => toggleReplies(c.floor)}
+                              onClick={() => {
+                                if (!expandedReplies.has(c.floor)) toggleReplies(c.floor);
+                                if (canFetchMoreReplies) void loadRepliesForFloor(c);
+                              }}
                             >
-                              {collapsedReplyCount > 0
-                                ? `View ${collapsedReplyCount} more ${collapsedReplyCount === 1 ? 'reply' : 'replies'}`
-                                : 'Hide replies'}
+                              <span>
+                                {shownSubs.length === 0
+                                  ? `View ${totalSubCount} ${totalSubCount === 1 ? 'reply' : 'replies'}`
+                                  : `View ${remainingVisibleCount} more ${remainingVisibleCount === 1 ? 'reply' : 'replies'}`}
+                              </span>
+                              {canFetchMoreReplies && (
+                                <span className="feed-comment__replies-hint">· loads from Dcard</span>
+                              )}
                             </button>
                           )}
-                          {uncachedReplyCount > 0 &&
+                          {showCollapseBtn && (
+                            <button
+                              type="button"
+                              className="feed-comment__replies-toggle"
+                              aria-expanded={true}
+                              onClick={() => toggleReplies(c.floor)}
+                            >
+                              Hide replies
+                            </button>
+                          )}
+                          {replyError && !isLoadingReplies && (
+                            <span className="feed-comment__replies-error" role="status">
+                              <span>{replyError}</span>
+                              {extConnected && (
+                                <button
+                                  type="button"
+                                  className="feed-comment__replies-retry"
+                                  onClick={() => void loadRepliesForFloor(c)}
+                                >
+                                  Retry
+                                </button>
+                              )}
+                            </span>
+                          )}
+                          {showExternalRepliesLink &&
                             (safePostUrl ? (
                               <a
                                 className="feed-comment__replies-more"

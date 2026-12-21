@@ -108,7 +108,15 @@ function PttCommentThumb({
   );
 }
 
-function CommentBodyText({ text, postCreatedAt }: { text: string; postCreatedAt?: number }) {
+function CommentBodyText({
+  text,
+  postCreatedAt,
+  autoLoadShortMedia = false,
+}: {
+  text: string;
+  postCreatedAt?: number;
+  autoLoadShortMedia?: boolean;
+}) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const media = useMemo(() => extractPttCommentMedia(text), [text]);
   const { videos, shortMedia } = useMemo(() => {
@@ -210,7 +218,14 @@ function CommentBodyText({ text, postCreatedAt }: { text: string; postCreatedAt?
       {shortMedia.length > 0 && (
         <div className="feed-comment__embeds">
           {shortMedia.map((sm) => (
-            <ShortMediaLinkCard key={sm.canonicalUrl} link={sm} postCreatedAt={postCreatedAt} compact />
+            <ShortMediaLinkCard
+              key={sm.canonicalUrl}
+              link={sm}
+              postCreatedAt={postCreatedAt}
+              compact
+              allowServerPreview={autoLoadShortMedia}
+              autoLoad={autoLoadShortMedia}
+            />
           ))}
         </div>
       )}
@@ -336,6 +351,7 @@ export function PttComments({
   onUsage,
   defaultCollapsed = false,
   scrollIntoView = false,
+  autoLoadShortMedia = false,
 }: {
   card: NoteCard | TodoCard;
   compact?: boolean;
@@ -343,6 +359,7 @@ export function PttComments({
   onUsage?: (usage: FeedAiUsage) => void;
   defaultCollapsed?: boolean;
   scrollIntoView?: boolean;
+  autoLoadShortMedia?: boolean;
 }) {
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const viewOnly = useViewOnly();
@@ -951,7 +968,11 @@ export function PttComments({
                         )}
                       </span>
                     </header>
-                    <CommentBodyText text={c.content} postCreatedAt={card.createdAt} />
+                    <CommentBodyText
+                      text={c.content}
+                      postCreatedAt={card.createdAt}
+                      autoLoadShortMedia={autoLoadShortMedia}
+                    />
                   </div>
                 </article>
               );

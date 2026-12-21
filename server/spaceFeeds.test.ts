@@ -1743,6 +1743,9 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       url: 'https://lurl.cc/Demo01',
       host: 'lurl.cc',
       images: ['https://img.lurl.cc/unlocked-demo.jpg'],
+      mediaKind: 'image',
+      passwordProtected: true,
+      uploadDate: '2026-12-21',
       unlockedWith: '1221',
     });
   });

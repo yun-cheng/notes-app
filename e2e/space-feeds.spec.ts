@@ -3049,22 +3049,19 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     await expect(postPage).toContainText('第一段心得分享，照片放在下面連結（密碼今天日期）：');
     await expect(postPage).toContainText('另外一張有設自訂密碼：');
     await expect(postPage).toContainText('，密碼在留言區');
-    // 2. Zero automatic fetches before user clicks!
+    // 2. Opening the post automatically tries date passwords & loads both short-media cards (zero extra clicks needed)!
     const shortCards = postPage.locator('.short-media-card');
     await expect(shortCards).toHaveCount(2);
-    expect(resolveCalls).toHaveLength(0);
 
-    // 3. Click "Load image" on lurl.cc -> sends Taiwan MMDD date candidate, falls back via /api/fetch-image on simulated 403 hotlink block,
+    // 3. lurl.cc auto-unlocks with Taiwan MMDD date candidate on post open, falls back via /api/fetch-image on simulated 403 hotlink block,
     //    opens cleanly in PhotoViewer using the cached blob, and supports Hide/Show with 0 extra network calls.
     const lurlCard = shortCards.nth(0);
-    await lurlCard.getByRole('button', { name: 'Load image' }).click();
     const lurlImg = lurlCard.locator('.short-media-card__img');
     await expect(lurlImg).toBeVisible({ timeout: 10_000 });
     await expect(lurlImg).toHaveAttribute('src', /^blob:/, { timeout: 10_000 });
     expect(proxiedShortImgCount).toBe(1);
-    expect(resolveCalls).toHaveLength(1);
-    expect(resolveCalls[0].url).toBe('https://lurl.cc/Demo01');
-    expect(resolveCalls[0].candidatePasswords?.[0]).toMatch(/^\d{4}$/);
+    const lurlResolveCall = resolveCalls.find((c) => c.url === 'https://lurl.cc/Demo01');
+    expect(lurlResolveCall?.candidatePasswords?.[0]).toMatch(/^\d{4}$/);
     await expect(lurlCard.locator('.short-media-card__badge')).toContainText(/^Unlocked · \d{4}$/);
 
     // Clicking the proxied image opens PhotoViewer cleanly using the cached blob (0 extra proxy requests!).
@@ -3077,16 +3074,16 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     await expect(viewer).toHaveCount(0);
 
     // Hide & Show without triggering another network call or redundant direct-image failure.
+    const callsBeforeToggle = resolveCalls.length;
     await lurlCard.getByRole('button', { name: 'Hide' }).click();
     await expect(lurlCard.locator('.short-media-card__img')).toHaveCount(0);
-    await lurlCard.getByRole('button', { name: 'Show image' }).click();
+    await lurlCard.getByRole('button', { name: 'Show media' }).click();
     await expect(lurlCard.locator('.short-media-card__img')).toHaveAttribute('src', /^blob:/);
-    expect(resolveCalls).toHaveLength(1);
+    expect(resolveCalls).toHaveLength(callsBeforeToggle);
     expect(proxiedShortImgCount).toBe(1);
 
-    // 4. Click "Load image" on myppt.cc -> date hint fails -> prompts with plain text input (never type="password"!) -> manual unlock succeeds.
+    // 4. myppt.cc also auto-tried date hints on open -> date hint failed -> already prompts with plain text input (never type="password"!) -> manual unlock succeeds.
     const mypptCard = shortCards.nth(1);
-    await mypptCard.getByRole('button', { name: 'Load image' }).click();
     const pwdInput = mypptCard.getByLabel('Password for myppt.cc/Demo02');
     await expect(pwdInput).toBeVisible({ timeout: 10_000 });
     await expect(pwdInput).toHaveAttribute('type', 'text');
@@ -3163,6 +3160,20 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
   await page.route('https://myppt.cc/**', async (route) => {
     mypptThumbHits++;
     await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+  });
+  await page.route('**/api/feeds/resolve-short-media', async (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as { url?: string };
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        status: 'password_required',
+        url: body.url ?? 'https://myppt.cc/Demo09',
+        host: 'myppt.cc',
+        passwordProtected: true,
+        message: 'Tried date password — enter the password to unlock.',
+      }),
+    });
   });
 
   // Install synthetic extension bridge before page load so PING / SYNC_DCARD_CONFIG / FETCH_DCARD_SUBCOMMENTS work locally.
@@ -3510,6 +3521,251 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
         .evaluate(async (vid) => {
           await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
         }, id)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Global short-media (personal notes): auto-loads date-unlocked video + rich metadata, shares manual password across sibling links, marks expired cleanly, and avoids /api/unfurl in stream', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36).slice(-5);
+  const spaceName = `Personal Links ${stamp}`;
+  const noteTitle = `收藏連結清單 ${stamp}`;
+  let vaultId = '';
+
+  const TINY_PNG = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+
+  let unfurlCalls = 0;
+  const resolveCalls: Array<{ url?: string; password?: string; candidatePasswords?: string[] }> = [];
+
+  await page.route('**/api/unfurl', async (route) => {
+    unfurlCalls++;
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: '' }) });
+  });
+  await page.route(/^https:\/\/(?:img|cdn)\.(?:lurl|myppt)\.cc\/.*/i, async (route) => {
+    const u = route.request().url();
+    if (u.endsWith('.mp4')) {
+      // Hold video fetch cleanly or serve minimal valid WebM? Just check direct link / video element cleanly.
+      await route.fulfill({
+        status: 200,
+        contentType: 'video/mp4',
+        headers: { 'content-length': '0' },
+        body: Buffer.alloc(0),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG });
+  });
+  await page.route('**/api/feeds/resolve-short-media', async (route) => {
+    const body = (route.request().postDataJSON() ?? {}) as {
+      url?: string;
+      password?: string;
+      candidatePasswords?: string[];
+    };
+    resolveCalls.push(body);
+    if (body.url === 'https://lurl.cc/AutoVid1') {
+      const pickedDate = body.candidatePasswords?.[0] ?? '1221';
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          url: body.url,
+          host: 'lurl.cc',
+          videos: ['https://cdn.lurl.cc/demo-clip.mp4'],
+          poster: 'https://img.lurl.cc/demo-poster.png',
+          mediaKind: 'video',
+          title: '合歡山日出縮時',
+          description: '清晨五點拍攝的雲海日出',
+          uploadDate: '2026-12-21 05:30',
+          fileSize: '6.4 MB',
+          passwordProtected: true,
+          unlockedWith: pickedDate,
+        }),
+      });
+      return;
+    }
+    if (body.url === 'https://lurl.cc/Expired1') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'external_only',
+          url: body.url,
+          host: 'lurl.cc',
+          reason: 'expired',
+          message: 'Expired',
+        }),
+      });
+      return;
+    }
+    if (body.url === 'https://myppt.cc/LockedA' || body.url === 'https://myppt.cc/LockedB') {
+      if (body.password === 'team88') {
+        const idx = body.url.endsWith('A') ? 'a' : 'b';
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            url: body.url,
+            host: 'myppt.cc',
+            images: [`https://img.myppt.cc/demo-${idx}.png`],
+            mediaKind: 'image',
+            title: `簡報附圖 ${idx.toUpperCase()}`,
+            uploadDate: '2026-12-20',
+            fileSize: '1.8 MB',
+            passwordProtected: true,
+            unlockedWith: 'team88',
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'password_required',
+          url: body.url,
+          host: 'myppt.cc',
+          title: body.url.endsWith('A') ? '加密附圖 A' : '加密附圖 B',
+          uploadDate: '2026-12-20',
+          passwordProtected: true,
+          triedPasswords: body.candidatePasswords ?? [],
+          wrongPassword: !!body.password,
+          message: 'Tried date password — enter the password to unlock.',
+        }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Unexpected URL' }) });
+  });
+
+  try {
+    await signInDemo(page);
+
+    vaultId = await page.evaluate(
+      async ({ sName, title, s }) => {
+        const vRes = await fetch('/api/vaults', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: sName }),
+        });
+        if (!vRes.ok) throw new Error(`vault create failed: ${vRes.status}`);
+        const { id: vid } = (await vRes.json()) as { id: string };
+
+        const cardId = `personal-sm-${s}`;
+        const now = Date.now();
+        const payload = {
+          id: cardId,
+          type: 'note',
+          vaultId: vid,
+          title,
+          content: {
+            type: 'doc',
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: '影片：https://lurl.cc/AutoVid1\n附圖A：https://myppt.cc/LockedA\n附圖B：https://myppt.cc/LockedB\n舊檔：https://lurl.cc/Expired1',
+                  },
+                ],
+              },
+            ],
+          },
+          tags: [],
+          createdAt: now,
+          updatedAt: now,
+          deleted: false,
+          seq: 0,
+        };
+        const pushRes = await fetch('/api/sync/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            records: [{ id: cardId, vault_id: vid, updated_at: now, deleted: false, seq: 0, payload: JSON.stringify(payload) }],
+          }),
+        });
+        if (!pushRes.ok) throw new Error(`sync push failed: ${pushRes.status}`);
+        return vid;
+      },
+      { sName: spaceName, title: noteTitle, s: stamp },
+    );
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const entryBubble = page.locator('[role="article"]', { hasText: noteTitle });
+    await expect(entryBubble).toBeVisible({ timeout: 15_000 });
+    // Stream bubble renders compact ShortMediaLinkCards (capped at MAX_LINKS=3 + "and 1 more links") with ZERO /api/unfurl calls and ZERO auto-resolves before clicking in!
+    await expect(entryBubble.locator('.short-media-card')).toHaveCount(3);
+    await expect(entryBubble).toContainText('and 1 more links');
+    expect(unfurlCalls).toBe(0);
+    expect(resolveCalls).toHaveLength(0);
+
+    // Open the personal note sheet (double-click bubble title) -> auto-loads ALL 4 links immediately!
+    await entryBubble.locator('.bubble__title').dblclick();
+    const sheet = page.locator('.note-sheet[role="dialog"]');
+    await expect(sheet).toBeVisible({ timeout: 10_000 });
+    const cards = sheet.locator('.note-sheet__short-media .short-media-card');
+    await expect(cards).toHaveCount(4);
+
+    // 1. AutoVid1 auto-unlocked with date password -> shows rich metadata (title, date, size, description) & direct video URL!
+    const vidCard = cards.nth(0);
+    await expect(vidCard).toContainText('合歡山日出縮時', { timeout: 10_000 });
+    await expect(vidCard).toContainText('2026-12-21 05:30');
+    await expect(vidCard).toContainText('6.4 MB');
+    await expect(vidCard).toContainText('清晨五點拍攝的雲海日出');
+    await expect(vidCard.locator('a[href="https://cdn.lurl.cc/demo-clip.mp4"]')).toBeVisible();
+
+    // 2. Expired1 cleanly shows "Expired" badge with NO Load button!
+    const expCard = cards.nth(3);
+    await expect(expCard.locator('.short-media-card__expired-badge')).toHaveText('Expired', { timeout: 10_000 });
+    await expect(expCard.locator('.short-media-card__load')).toHaveCount(0);
+
+    // 3. LockedA & LockedB share the same entry password -> both show "Unlock all (2)" and typing ONCE unlocks BOTH!
+    const cardA = cards.nth(1);
+    const cardB = cards.nth(2);
+    await expect(cardA).toContainText('加密附圖 A', { timeout: 10_000 });
+    await expect(cardB).toContainText('加密附圖 B', { timeout: 10_000 });
+    await expect(cardA.getByRole('button', { name: 'Unlock all (2)' })).toBeVisible({ timeout: 10_000 });
+    await expect(cardA).toContainText('Applies the same password to all 2 locked links in this entry.');
+
+    const pwdA = cardA.getByLabel('Password for myppt.cc/LockedA');
+    await expect(pwdA).toHaveAttribute('type', 'text');
+    await pwdA.fill('team88');
+    await cardA.getByRole('button', { name: 'Unlock all (2)' }).click();
+
+    // BOTH LockedA AND LockedB unlock from that single password entry!
+    await expect(cardA.locator('.short-media-card__img')).toBeVisible({ timeout: 10_000 });
+    await expect(cardB.locator('.short-media-card__img')).toBeVisible({ timeout: 10_000 });
+    await expect(cardA).toContainText('簡報附圖 A');
+    await expect(cardB).toContainText('簡報附圖 B');
+
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Desktop Light');
+
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+    });
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Desktop Dark');
+
+    await page.setViewportSize({ width: 768, height: 900 });
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note 768px Dark');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertLayoutInvariants(page, 'Global ShortMedia Personal Note Mobile 390px Dark');
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
         .catch(() => undefined);
     }
   }

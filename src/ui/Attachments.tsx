@@ -4,7 +4,7 @@ import { MediaAlbum } from './MediaAlbum';
 import { useLocation, useNavigate } from 'react-router';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
-import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, linkUrls, mediaItems, siteName, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
+import { displayPhotoId, fileAttachments, liveMotion, isAudio, isVideo, linkUrls, mediaItems, siteName, splitLinks, type FileInfo, type Media, type PhotoFacts, type PhotoOriginal } from '../domain/content';
 import { safeHttpHref } from '../domain/feedParser';
 import { isPureMedia } from '../domain/mediaEntry';
 import { patchMediaAttrs } from '../domain/mediaPatch';
@@ -26,6 +26,8 @@ import { FileChip } from './files';
 import { ContextMenu, PhotoItems, Shield, VideoItems, type Point } from './EntryMenu';
 import { Icon } from './Icon';
 import { useLinkPreview } from './useLinkPreview';
+import { parseShortMediaLink } from '../domain/shortMediaLink';
+import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useBackdropClose } from './useBackdrop';
 import { useCopyPhoto } from './copyPhoto';
 import { useFeedImageSrc } from './useFeedImageSrc';
@@ -67,8 +69,26 @@ const MAX_LINKS = 3;
 function useAttached(card: Card) {
   return useMemo(() => {
     const all = fileAttachments(card.content);
-    return { photos: mediaItems(card.content), voices: all.filter(isAudio), files: all.filter((f) => !isVideo(f) && !isAudio(f)), found: linkUrls(card.content) };
-  }, [card.content]);
+    const rawLinks = linkUrls(card.content);
+    // Single-line todos store their text in `card.title`; include any `lurl.cc`/`myppt.cc` links there too,
+    // and deduplicate canonical short-media URL variants (`http://` vs `https://www.`).
+    const found: string[] = [];
+    const seen = new Set<string>();
+    const addLink = (url: string) => {
+      const sm = parseShortMediaLink(url);
+      const key = sm ? `sm:${sm.canonicalUrl}` : url;
+      if (seen.has(key)) return;
+      seen.add(key);
+      found.push(url);
+    };
+    if (card.type !== 'tag' && card.title) {
+      for (const part of splitLinks(card.title)) {
+        if (part.href && parseShortMediaLink(part.href)) addLink(part.href);
+      }
+    }
+    for (const url of rawLinks) addLink(url);
+    return { photos: mediaItems(card.content), voices: all.filter(isAudio), files: all.filter((f) => !isVideo(f) && !isAudio(f)), found };
+  }, [card.content, card.type, card.type === 'tag' ? '' : card.title]);
 }
 
 /** The entry's own style, from its style menu, or else the device's setting. */
@@ -180,7 +200,7 @@ export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card 
   // Links in an encrypted vault, or in a card from a vault this account can't see, aren't sent anywhere to preview.
   const previews = useCardsSelect((v) => {
     const vault = v.vaults.find((x) => x.id === card.vaultId);
-    return !!vault && !vault.encryption;
+    return !!vault && !vault.encryption && !v.keyring.isEncrypted(card.vaultId);
   });
   const { voices, files, found } = useAttached(card);
   const links = prefs.links === 'off' ? [] : found;
@@ -198,9 +218,22 @@ export const AttachedFiles = memo(function AttachedFiles({ card }: { card: Card 
       {files.map((file) => (
         <FileChip key={file.id} file={file} vaultId={card.vaultId} />
       ))}
-      {links.slice(0, MAX_LINKS).map((url) => (
-        <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />
-      ))}
+      {links.slice(0, MAX_LINKS).map((url) => {
+        const sm = parseShortMediaLink(url);
+        if (sm) {
+          return (
+            <ShortMediaLinkCard
+              key={sm.canonicalUrl}
+              link={sm}
+              postCreatedAt={card.createdAt}
+              compact
+              allowServerPreview={previews}
+              autoLoad={false}
+            />
+          );
+        }
+        return <LinkCard key={url} url={url} preview={previews} compact={prefs.links === 'compact'} />;
+      })}
       {links.length > MAX_LINKS && <span className="attachments__more">and {links.length - MAX_LINKS} more links</span>}
     </div>
   );
@@ -220,8 +253,12 @@ function Thumb({ id, ratio }: { id: string; ratio?: number }) {
  * address shows under it in place of the site, as the Links page has it.
  */
 export function LinkCard({ url, preview: allowed, compact = false, address = false }: { url: string; preview: boolean; compact?: boolean; address?: boolean }) {
-  const preview = useLinkPreview(url, allowed);
+  const shortMedia = parseShortMediaLink(url);
+  const preview = useLinkPreview(url, allowed && !shortMedia);
   const [imageFailed, setImageFailed] = useState(false);
+  if (shortMedia) {
+    return <ShortMediaLinkCard link={shortMedia} compact allowServerPreview={allowed} autoLoad={false} />;
+  }
   let path = '';
   let whole = url;
   try {

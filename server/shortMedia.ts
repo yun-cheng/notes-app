@@ -26,20 +26,30 @@ import { isPublicWebUrl, type WebFetch } from './unfurl';
 const MAX_HTML_BYTES = 512 * 1024;
 const MAX_REDIRECTS = 3;
 const REQUEST_TIMEOUT_MS = 8_000;
-const MAX_CANDIDATE_PASSWORDS = 3;
+const MAX_CANDIDATE_PASSWORDS = 4;
 const MAX_PASSWORD_CHARS = 32;
 const MAX_IMAGES = 6;
+const MAX_VIDEOS = 4;
 const USER_AGENT = 'Mozilla/5.0 (compatible; notes-app short-media preview)';
 
 export type ShortMediaResolveStatus = 'ok' | 'password_required' | 'external_only';
 export type ShortMediaExternalReason = 'challenge' | 'expired' | 'video' | 'no_image' | 'unreachable';
+export type ShortMediaKind = 'image' | 'video' | 'mixed';
 
 export interface ShortMediaResolveResult {
   status: ShortMediaResolveStatus;
   url: string;
   host: ShortMediaHost;
   images?: string[];
+  videos?: string[];
+  poster?: string;
+  mediaKind?: ShortMediaKind;
   title?: string;
+  description?: string;
+  uploadDate?: string;
+  fileSize?: string;
+  expiresText?: string;
+  passwordProtected?: boolean;
   unlockedWith?: string;
   triedPasswords?: string[];
   wrongPassword?: boolean;
@@ -48,6 +58,8 @@ export interface ShortMediaResolveResult {
 }
 
 const RASTER_CT_RE = /^image\/(jpeg|png|gif|webp|avif|bmp|heic|heif)\b/i;
+const VIDEO_CT_RE = /^video\/(mp4|webm|quicktime|ogg)\b/i;
+const DIRECT_VIDEO_URL_RE = /\.(?:mp4|webm|m3u8|mov)(?:$|[?#])/i;
 
 const CHALLENGE_HTML_RE =
   /(?:id=["'](?:challenge-running|challenge-stage|cf-challenge-running|cf-wrapper|challenge-form|turnstile-wrapper)["']|class=["'][^"']*(?:cf-browser-verification|cf-turnstile|g-recaptcha|h-captcha)[^"']*["']|challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform\/[^"']*orchestrate)/i;
@@ -270,6 +282,7 @@ interface FetchStepResult {
   contentType: string;
   html: string;
   isRasterImage: boolean;
+  isDirectVideo: boolean;
 }
 
 async function fetchAllowlistedStep(
@@ -351,12 +364,14 @@ async function fetchAllowlistedStep(
       const nextSameFamily = isSameShortMediaFamily(nextUrl, hostFamily);
       if (!nextSameFamily) {
         // Never forward POST (including 307/308) or HTTPS→HTTP downgrades off-origin,
-        // and only follow off-origin GET redirects that target a public HTTPS raster image path.
+        // and only follow off-origin GET redirects that target a public HTTPS raster image or video path.
         if (nextMethod !== 'GET') return null;
         try {
           const parsedNext = new URL(nextUrl);
           if (parsedNext.protocol !== 'https:') return null;
-          if (!/\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$/i.test(parsedNext.pathname)) return null;
+          if (!DIRECT_RASTER_HREF_RE.test(parsedNext.pathname) && !DIRECT_VIDEO_URL_RE.test(parsedNext.pathname)) {
+            return null;
+          }
         } catch {
           return null;
         }
@@ -369,18 +384,19 @@ async function fetchAllowlistedStep(
     }
 
     const ct = (res.headers.get('content-type') ?? '').trim();
-    if (res.ok && RASTER_CT_RE.test(ct)) {
+    if (res.ok && (RASTER_CT_RE.test(ct) || VIDEO_CT_RE.test(ct))) {
       await res.body?.cancel().catch(() => undefined);
       return {
         status: res.status,
         url: current,
         contentType: ct,
         html: '',
-        isRasterImage: true,
+        isRasterImage: RASTER_CT_RE.test(ct),
+        isDirectVideo: VIDEO_CT_RE.test(ct),
       };
     }
 
-    // Never read or parse HTML from an off-origin redirect target (even if its URL ended with `.jpg`).
+    // Never read or parse HTML from an off-origin redirect target (even if its URL ended with `.jpg`/`.mp4`).
     if (!sameFamily) {
       await res.body?.cancel().catch(() => undefined);
       return null;
@@ -394,6 +410,7 @@ async function fetchAllowlistedStep(
       contentType: ct,
       html,
       isRasterImage: false,
+      isDirectVideo: false,
     };
   }
   return null;
@@ -559,11 +576,98 @@ function extractRawTitle(html: string): string | undefined {
   return decodeEntities(titles[0].inner).replace(/\s+/g, ' ').trim() || undefined;
 }
 
+const GENERIC_SITE_TITLE_RE =
+  /^(?:lurl(?:\.cc)?|myppt(?:\.cc)?|短網址|縮網址|免費縮網址|圖片分享|影片分享|lurl\s*縮網址|myppt\s*縮網址)$/i;
+
+const GENERIC_SITE_DESC_RE =
+  /(?:免費縮網址|短網址產生器|縮短網址|lurl\.cc|myppt\.cc|free url shortener|shorten your url)/i;
+
 function cleanPageTitle(html: string): string | undefined {
   const raw = extractRawTitle(html);
   if (!raw) return undefined;
   const stripped = raw.replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|短網址|縮網址).*$/i, '').trim();
-  return (stripped || raw).slice(0, 120) || undefined;
+  const candidate = (stripped || raw).slice(0, 120).trim();
+  if (!candidate || GENERIC_SITE_TITLE_RE.test(candidate)) return undefined;
+  return candidate;
+}
+
+export interface ShortMediaPageMeta {
+  title?: string;
+  description?: string;
+  uploadDate?: string;
+  fileSize?: string;
+  expiresText?: string;
+}
+
+/** Extracts useful non-boilerplate page metadata (title, description, upload date, file size, expiry) so users see context without opening the link. */
+export function extractShortMediaPageMeta(html: string): ShortMediaPageMeta {
+  const title = cleanPageTitle(html);
+  let description: string | undefined;
+  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    const key = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase();
+    if (key === 'description' || key === 'og:description' || key === 'twitter:description') {
+      const val = (attrs.get('content') ?? '').replace(/\s+/g, ' ').trim();
+      if (val && val.length >= 4 && !GENERIC_SITE_DESC_RE.test(val)) {
+        description = val.slice(0, 200);
+        break;
+      }
+    }
+  }
+
+  const cleanHtml = stripPairedTagBlocks(stripHtmlComments(html), ['script', 'style', 'noscript', 'template']);
+  const text = decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+
+  let uploadDate: string | undefined;
+  const labeledDate = text.match(
+    /(?:上傳(?:時間|日期)?|發布(?:時間|日期)?|建立(?:時間|日期)?|upload(?:ed)?(?:\s+(?:date|time|at))?)[^0-9]{0,16}(20\d{2}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2})?)/i,
+  );
+  if (labeledDate) {
+    uploadDate = labeledDate[1].replace(/\//g, '-');
+  } else {
+    const plainDate = text.match(/\b(20\d{2}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2})?)\b/);
+    if (plainDate) uploadDate = plainDate[1].replace(/\//g, '-');
+  }
+
+  let fileSize: string | undefined;
+  const sizeMatch = text.match(
+    /(?:(?:檔案)?大小|size)[^0-9]{0,12}(\d+(?:\.\d{1,2})?\s*(?:KB|MB|GB|Bytes?))/i,
+  );
+  if (sizeMatch) {
+    fileSize = sizeMatch[1].replace(/\s+/g, ' ').trim();
+  }
+
+  let expiresText: string | undefined;
+  const expMatch = text.match(
+    /(?:到期(?:時間|日期)?|有效期限|過期(?:時間|日期)?|保留至|expires?(?:\s+(?:at|on|in))?)[^0-9\u4e00-\u9fff]{0,10}(20\d{2}[/-]\d{1,2}[/-]\d{1,2}(?:\s+\d{1,2}:\d{2})?|\d+\s*(?:天|小時|日|days?|hours?))/i,
+  );
+  if (expMatch) {
+    expiresText = expMatch[1].replace(/\//g, '-').trim();
+  }
+
+  return {
+    ...(title ? { title } : {}),
+    ...(description && description !== title ? { description } : {}),
+    ...(uploadDate ? { uploadDate } : {}),
+    ...(fileSize ? { fileSize } : {}),
+    ...(expiresText ? { expiresText } : {}),
+  };
+}
+
+function normalizeCandidateVideoUrl(raw: string | undefined, pageUrl: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
+  let resolved: string;
+  try {
+    resolved = new URL(trimmed, pageUrl).href;
+  } catch {
+    return null;
+  }
+  if (!resolved.startsWith('https://')) return null;
+  if (!isPublicWebUrl(resolved)) return null;
+  if (NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
+  return resolved;
 }
 
 function normalizeCandidateImageUrl(raw: string | undefined, pageUrl: string): string | null {
@@ -650,6 +754,7 @@ function stripNonImageAnchorBlocks(html: string, pageUrl: string): string {
       href.startsWith('#') ||
       /^javascript:/i.test(href) ||
       DIRECT_RASTER_HREF_RE.test(href) ||
+      DIRECT_VIDEO_URL_RE.test(href) ||
       wrapsUploadedPhoto;
     if (keepAnchor) {
       out += html.slice(cursor, closeEnd + 1);
@@ -671,13 +776,22 @@ export function extractShortMediaFromHtml(
   html: string,
   pageUrl: string,
   _opts: { allowOgImage?: boolean } = {},
-): { images: string[]; hasVideo: boolean; title?: string } {
-  const withoutScripts = stripPairedTagBlocks(stripHtmlComments(html), ['script', 'style', 'noscript', 'template']);
+): {
+  images: string[];
+  videos: string[];
+  poster?: string;
+  hasVideo: boolean;
+  title?: string;
+  description?: string;
+  uploadDate?: string;
+  fileSize?: string;
+  expiresText?: string;
+} {
+  const withoutComments = stripHtmlComments(html);
+  const withoutScripts = stripPairedTagBlocks(withoutComments, ['script', 'style', 'noscript', 'template']);
   // Strip page-chrome landmarks (`<header>`, `<nav>`, `<footer>`, `<aside>`) and non-image link wrappers (ads/nav/social).
-  const bodyContent = stripNonImageAnchorBlocks(
-    stripPairedTagBlocks(withoutScripts, ['header', 'nav', 'footer', 'aside']),
-    pageUrl,
-  );
+  const mainHtml = stripPairedTagBlocks(withoutScripts, ['header', 'nav', 'footer', 'aside']);
+  const bodyContent = stripNonImageAnchorBlocks(mainHtml, pageUrl);
 
   const rawImages: string[] = [];
   const seen = new Set<string>();
@@ -718,16 +832,73 @@ export function extractShortMediaFromHtml(
     }
   }
 
+  // Extract direct video URLs (`<video src>`, `<source src>`, direct video download `<a href="...mp4|webm">`) and optional poster.
+  const videos: string[] = [];
+  const seenVideos = new Set<string>();
+  const addVideo = (raw: string | undefined) => {
+    if (videos.length >= MAX_VIDEOS) return;
+    const norm = normalizeCandidateVideoUrl(raw, pageUrl);
+    if (!norm || seenVideos.has(norm)) return;
+    seenVideos.add(norm);
+    videos.push(norm);
+  };
+  let poster: string | undefined;
+  for (const m of mainHtml.matchAll(/<video\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    if (attrs.get('src')) addVideo(attrs.get('src'));
+    if (attrs.get('data-src')) addVideo(attrs.get('data-src'));
+    if (!poster && attrs.get('poster')) {
+      const p = normalizeCandidateImageUrl(attrs.get('poster'), pageUrl);
+      if (p) poster = p;
+    }
+  }
+  for (const m of mainHtml.matchAll(/<source\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    const type = (attrs.get('type') ?? '').toLowerCase();
+    const src = attrs.get('src') || attrs.get('data-src');
+    if (src && (type.startsWith('video/') || DIRECT_VIDEO_URL_RE.test(src))) {
+      addVideo(src);
+    }
+  }
+  if (videos.length === 0) {
+    for (const m of bodyContent.matchAll(/<a\b[^>]*>/gi)) {
+      const attrs = parseTagAttrs(m[0]);
+      const href = attrs.get('href');
+      if (href && DIRECT_VIDEO_URL_RE.test(href)) addVideo(href);
+    }
+  }
+  // If `<video>` exists in main HTML without inline src (JS-populated player), look for bounded direct HTTPS video URLs in `<script>` blocks only.
+  // Excludes quotes, parens, commas, semicolons, and whitespace so minified/single-quoted JS literals are never corrupted.
+  if (videos.length === 0 && /<video\b/i.test(mainHtml)) {
+    const scriptVideoRe =
+      /https:\/\/[A-Za-z0-9._~:/?#@!$&*+%=_-]{6,300}\.(?:mp4|webm|m3u8)(?:[?#][A-Za-z0-9._~:/?#@!$&*+%=_-]{0,512})?/gi;
+    for (const block of extractPairedTagBlocks(withoutComments, 'script')) {
+      for (const m of block.inner.matchAll(scriptVideoRe)) {
+        addVideo(m[0]);
+        if (videos.length >= MAX_VIDEOS) break;
+      }
+      if (videos.length >= MAX_VIDEOS) break;
+    }
+  }
+
   // When both dedicated upload/media URLs and ambiguous root-host UI images exist, keep ONLY the uploaded media.
   const uploadedOnly = rawImages.filter((u) => UPLOADED_MEDIA_HINT_RE.test(u));
   const images = (uploadedOnly.length > 0 ? uploadedOnly : rawImages).slice(0, MAX_IMAGES);
 
   const hasVideo =
-    /<video\b/i.test(withoutScripts) ||
-    /<source\b[^>]*type=["']video\//i.test(withoutScripts) ||
-    /\.(?:mp4|m3u8|webm)(?:["'?#]|$)/i.test(withoutScripts);
+    videos.length > 0 ||
+    /<video\b/i.test(mainHtml) ||
+    /<source\b[^>]*type=["']video\//i.test(mainHtml) ||
+    DIRECT_VIDEO_URL_RE.test(bodyContent);
 
-  return { images, hasVideo, title: cleanPageTitle(html) };
+  const meta = extractShortMediaPageMeta(html);
+  return {
+    images,
+    videos,
+    ...(poster ? { poster } : {}),
+    hasVideo,
+    ...meta,
+  };
 }
 
 function isChallengeResponse(step: FetchStepResult): boolean {
@@ -796,6 +967,17 @@ export async function resolveShortMediaLink(
       url: parsed.canonicalUrl,
       host: parsed.host,
       images: [initial.url],
+      mediaKind: 'image',
+    };
+  }
+
+  if (initial.isDirectVideo) {
+    return {
+      status: 'ok',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      videos: [initial.url],
+      mediaKind: 'video',
     };
   }
 
@@ -815,7 +997,7 @@ export async function resolveShortMediaLink(
       url: parsed.canonicalUrl,
       host: parsed.host,
       reason: 'expired',
-      message: `This ${parsed.label} link has expired or been removed.`,
+      message: 'Expired',
     };
   }
 
@@ -829,19 +1011,41 @@ export async function resolveShortMediaLink(
     };
   }
 
+  const initialMeta = extractShortMediaPageMeta(initial.html);
   const pwdForm = parsePasswordForm(initial.html, initial.url, parsed.host);
+
+  const buildOkResult = (
+    media: ReturnType<typeof extractShortMediaFromHtml>,
+    extra: Partial<ShortMediaResolveResult> = {},
+  ): ShortMediaResolveResult => {
+    const mediaKind: ShortMediaKind =
+      media.images.length > 0 && media.videos.length > 0
+        ? 'mixed'
+        : media.videos.length > 0
+          ? 'video'
+          : 'image';
+    return {
+      status: 'ok',
+      url: parsed.canonicalUrl,
+      host: parsed.host,
+      ...(media.images.length > 0 ? { images: media.images } : {}),
+      ...(media.videos.length > 0 ? { videos: media.videos } : {}),
+      ...(media.poster ? { poster: media.poster } : {}),
+      mediaKind,
+      ...(media.title || initialMeta.title ? { title: media.title || initialMeta.title } : {}),
+      ...(media.description || initialMeta.description ? { description: media.description || initialMeta.description } : {}),
+      ...(media.uploadDate || initialMeta.uploadDate ? { uploadDate: media.uploadDate || initialMeta.uploadDate } : {}),
+      ...(media.fileSize || initialMeta.fileSize ? { fileSize: media.fileSize || initialMeta.fileSize } : {}),
+      ...(media.expiresText || initialMeta.expiresText ? { expiresText: media.expiresText || initialMeta.expiresText } : {}),
+      ...extra,
+    };
+  };
 
   // If there is no password gate, extract media immediately.
   if (!pwdForm) {
-    const media = extractShortMediaFromHtml(initial.html, initial.url, { allowOgImage: true });
-    if (media.images.length > 0) {
-      return {
-        status: 'ok',
-        url: parsed.canonicalUrl,
-        host: parsed.host,
-        images: media.images,
-        ...(media.title ? { title: media.title } : {}),
-      };
+    const media = extractShortMediaFromHtml(initial.html, initial.url);
+    if (media.images.length > 0 || media.videos.length > 0) {
+      return buildOkResult(media);
     }
     if (media.hasVideo) {
       return {
@@ -849,7 +1053,8 @@ export async function resolveShortMediaLink(
         url: parsed.canonicalUrl,
         host: parsed.host,
         reason: 'video',
-        ...(media.title ? { title: media.title } : {}),
+        mediaKind: 'video',
+        ...initialMeta,
         message: 'This link contains a video — open it directly to watch.',
       };
     }
@@ -859,7 +1064,8 @@ export async function resolveShortMediaLink(
         url: parsed.canonicalUrl,
         host: parsed.host,
         reason: 'expired',
-        message: `This ${parsed.label} link has expired or been removed.`,
+        ...initialMeta,
+        message: 'Expired',
       };
     }
     return {
@@ -867,8 +1073,8 @@ export async function resolveShortMediaLink(
       url: parsed.canonicalUrl,
       host: parsed.host,
       reason: 'no_image',
-      ...(media.title ? { title: media.title } : {}),
-      message: `No previewable image found on ${parsed.label}.`,
+      ...initialMeta,
+      message: `No previewable media found on ${parsed.label}.`,
     };
   }
 
@@ -945,7 +1151,22 @@ export async function resolveShortMediaLink(
         url: parsed.canonicalUrl,
         host: parsed.host,
         images: [step.url],
+        mediaKind: 'image',
+        passwordProtected: true,
         unlockedWith: candidate,
+        ...initialMeta,
+      };
+    }
+    if (step.isDirectVideo) {
+      return {
+        status: 'ok',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        videos: [step.url],
+        mediaKind: 'video',
+        passwordProtected: true,
+        unlockedWith: candidate,
+        ...initialMeta,
       };
     }
     if (isChallengeResponse(step)) {
@@ -954,7 +1175,18 @@ export async function resolveShortMediaLink(
         url: parsed.canonicalUrl,
         host: parsed.host,
         reason: 'challenge',
+        ...initialMeta,
         message: `${parsed.label} requires browser verification — open it directly.`,
+      };
+    }
+    if (step.status === 404 || step.status === 410) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'expired',
+        ...initialMeta,
+        message: 'Expired',
       };
     }
     if (step.status === 429 || step.status >= 500) {
@@ -963,21 +1195,15 @@ export async function resolveShortMediaLink(
         url: parsed.canonicalUrl,
         host: parsed.host,
         reason: 'unreachable',
+        ...initialMeta,
         message: `${parsed.label} is temporarily unavailable (${step.status}).`,
       };
     }
     const stillLocked = parsePasswordForm(step.html, step.url, parsed.host) !== null;
     if (WRONG_PASSWORD_RE.test(step.html)) sawWrongPassword = true;
-    const media = extractShortMediaFromHtml(step.html, step.url, { allowOgImage: !stillLocked });
-    if (!stillLocked && media.images.length > 0) {
-      return {
-        status: 'ok',
-        url: parsed.canonicalUrl,
-        host: parsed.host,
-        images: media.images,
-        unlockedWith: candidate,
-        ...(media.title ? { title: media.title } : {}),
-      };
+    const media = extractShortMediaFromHtml(step.html, step.url);
+    if (!stillLocked && (media.images.length > 0 || media.videos.length > 0)) {
+      return buildOkResult(media, { passwordProtected: true, unlockedWith: candidate });
     }
     if (!stillLocked && media.hasVideo) {
       return {
@@ -985,9 +1211,22 @@ export async function resolveShortMediaLink(
         url: parsed.canonicalUrl,
         host: parsed.host,
         reason: 'video',
+        mediaKind: 'video',
+        passwordProtected: true,
         unlockedWith: candidate,
+        ...initialMeta,
         ...(media.title ? { title: media.title } : {}),
         message: 'Unlocked a video — open it directly to watch.',
+      };
+    }
+    if (!stillLocked && EXPIRED_TEXT_RE.test(step.html)) {
+      return {
+        status: 'external_only',
+        url: parsed.canonicalUrl,
+        host: parsed.host,
+        reason: 'expired',
+        ...initialMeta,
+        message: 'Expired',
       };
     }
   }
@@ -996,6 +1235,8 @@ export async function resolveShortMediaLink(
     status: 'password_required',
     url: parsed.canonicalUrl,
     host: parsed.host,
+    passwordProtected: true,
+    ...initialMeta,
     triedPasswords,
     wrongPassword: Boolean(explicitPassword) || sawWrongPassword,
     message: explicitPassword

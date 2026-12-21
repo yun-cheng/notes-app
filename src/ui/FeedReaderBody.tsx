@@ -156,6 +156,7 @@ interface ExtractedInline {
 interface RenderContext {
   vaultId: string;
   postCreatedAt: number;
+  autoLoadShortMedia: boolean;
   feedImageSet: ReadonlySet<string>;
   seenImages: Set<string>;
   seenImageKeys: Set<string>;
@@ -463,6 +464,8 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
                 key={`${key}-l${lIdx}-sm-${sm.canonicalUrl}`}
                 link={sm}
                 postCreatedAt={ctx.postCreatedAt}
+                allowServerPreview={ctx.autoLoadShortMedia}
+                autoLoad={ctx.autoLoadShortMedia}
               />,
             );
           });
@@ -499,6 +502,8 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
               key={`${key}-sm-${sm.canonicalUrl}`}
               link={sm}
               postCreatedAt={ctx.postCreatedAt}
+              allowServerPreview={ctx.autoLoadShortMedia}
+              autoLoad={ctx.autoLoadShortMedia}
             />
           ))}
         </Fragment>
@@ -544,7 +549,15 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
       if (sm) {
         if (ctx.seenShortMediaUrls.has(sm.canonicalUrl)) return null;
         ctx.seenShortMediaUrls.add(sm.canonicalUrl);
-        return <ShortMediaLinkCard key={key} link={sm} postCreatedAt={ctx.postCreatedAt} />;
+        return (
+          <ShortMediaLinkCard
+            key={key}
+            link={sm}
+            postCreatedAt={ctx.postCreatedAt}
+            allowServerPreview={ctx.autoLoadShortMedia}
+            autoLoad={ctx.autoLoadShortMedia}
+          />
+        );
       }
       if (isShortMediaHostedUrl(rawSrc)) return null;
       const imgSrc = resolveInlineImageUrl(rawSrc, ctx.feedImageSet) ?? cleanHttpUrl(rawSrc);
@@ -577,10 +590,12 @@ export function FeedReaderBody({
   card,
   content,
   preserveLineBreaks = false,
+  autoLoadShortMedia = false,
 }: {
   card: NoteCard | TodoCard;
   content: JSONNode;
   preserveLineBreaks?: boolean;
+  autoLoadShortMedia?: boolean;
 }) {
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
   const { renderedBlocks, embeddedUrls, embeddedKeys } = useMemo(() => {
@@ -611,6 +626,7 @@ export function FeedReaderBody({
     const ctx: RenderContext = {
       vaultId: card.vaultId,
       postCreatedAt: card.createdAt,
+      autoLoadShortMedia,
       feedImageSet,
       seenImages: seen,
       seenImageKeys: seenKeys,
@@ -642,6 +658,7 @@ export function FeedReaderBody({
     card.feed?.dcardQuotedPosts,
     card.title,
     preserveLineBreaks,
+    autoLoadShortMedia,
   ]);
 
   return (

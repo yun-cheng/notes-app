@@ -136,7 +136,15 @@ function trimStrippedEdgeNewlines(parts: { text: string; href?: string }[]): { t
   return out;
 }
 
-function CommentText({ text, createdAt }: { text: string; createdAt?: number }) {
+function CommentText({
+  text,
+  createdAt,
+  autoLoadShortMedia = false,
+}: {
+  text: string;
+  createdAt?: number;
+  autoLoadShortMedia?: boolean;
+}) {
   const parts = useMemo(() => splitLinks(text), [text]);
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
@@ -250,7 +258,14 @@ function CommentText({ text, createdAt }: { text: string; createdAt?: number }) 
       {shortMedia.length > 0 && (
         <div className="feed-comment__embeds">
           {shortMedia.map((sm) => (
-            <ShortMediaLinkCard key={sm.canonicalUrl} link={sm} postCreatedAt={createdAt} compact />
+            <ShortMediaLinkCard
+              key={sm.canonicalUrl}
+              link={sm}
+              postCreatedAt={createdAt}
+              compact
+              allowServerPreview={autoLoadShortMedia}
+              autoLoad={autoLoadShortMedia}
+            />
           ))}
         </div>
       )}
@@ -310,6 +325,7 @@ export function DcardComments({
   needsVerification = false,
   canRefresh = false,
   extConnected = false,
+  autoLoadShortMedia = false,
   onRefresh,
 }: {
   card: NoteCard | TodoCard;
@@ -323,6 +339,7 @@ export function DcardComments({
   needsVerification?: boolean;
   canRefresh?: boolean;
   extConnected?: boolean;
+  autoLoadShortMedia?: boolean;
   onRefresh?: () => void;
 }) {
   const rootRef = useRef<HTMLElement>(null);
@@ -1202,7 +1219,11 @@ export function DcardComments({
                           )}
                         </span>
                       </header>
-                      <CommentText text={c.content} createdAt={c.createdAt ?? card.createdAt} />
+                      <CommentText
+                        text={c.content}
+                        createdAt={c.createdAt ?? card.createdAt}
+                        autoLoadShortMedia={autoLoadShortMedia}
+                      />
 
                       {hasThreadReplies && (
                         <div className="feed-comment__replies" aria-label={`Replies to B${c.floor}`}>
@@ -1335,7 +1356,11 @@ export function DcardComments({
                                       )}
                                     </span>
                                   </header>
-                                  <CommentText text={sub.content} createdAt={sub.createdAt ?? c.createdAt ?? card.createdAt} />
+                                  <CommentText
+                                    text={sub.content}
+                                    createdAt={sub.createdAt ?? c.createdAt ?? card.createdAt}
+                                    autoLoadShortMedia={autoLoadShortMedia}
+                                  />
                                 </div>
                               </div>
                             );

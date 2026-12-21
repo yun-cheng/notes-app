@@ -34,6 +34,9 @@ import { DueMenu, useTickTodo } from './TodoDue';
 import { useUndo } from './useUndo';
 import { isStack, stackEntries, stacksOf } from '../domain/stacks';
 import { AddToStack, FeedSourceHead } from './bubbles';
+import { extractShortMediaLinksFromDocs } from '../domain/shortMediaLink';
+import { ShortMediaLinkCard } from './ShortMediaLinkCard';
+import { ShortMediaGroupProvider } from './shortMediaStore';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { normalizeFeedTopic } from './feedQuickFilter';
 import { FeedAvatar } from './FeedAvatar';
@@ -672,11 +675,18 @@ function EntryDetail({
     </>
   );
 
+  // Fail-closed: never read cached previews or send encrypted/unknown vault URLs to the server.
+  const canAutoLoadShortMedia =
+    !viewOnly && !!homeVault && !homeVault.encryption && !keyring.isEncrypted(card.vaultId);
+  const entryShortMedia = isFeedReader
+    ? []
+    : extractShortMediaLinksFromDocs([card.content, ...stored], 12, [card.title]);
+
   if (isFeedReader) {
     const hasCommentsSection =
       !onLaterPage && !card.deleted && card.seq > 0 && (isPttArticleCard(card) || isDcardArticleCard(card));
     return (
-      <>
+      <ShortMediaGroupProvider entryId={card.id}>
         <EntrySheetHeader
           card={card}
           homeVault={homeVault}
@@ -765,6 +775,7 @@ function EntryDetail({
                   card={card}
                   content={onLaterPage ? (stored[page - 1] ?? EMPTY_DOC) : card.content}
                   preserveLineBreaks={preserveLineBreaks}
+                  autoLoadShortMedia={canAutoLoadShortMedia}
                 />
               </div>
               {!onLaterPage && isDcardArticleCard(card) && Array.isArray(card.feed?.dcardQuotedPosts) && (() => {
@@ -882,7 +893,12 @@ function EntryDetail({
                 {isPttArticleCard(card) && (
                   <>
                     <PttSeriesNav card={card} />
-                    <PttComments card={card} defaultCollapsed={comments && !feedComments} scrollIntoView={feedComments} />
+                    <PttComments
+                      card={card}
+                      defaultCollapsed={comments && !feedComments}
+                      scrollIntoView={feedComments}
+                      autoLoadShortMedia={canAutoLoadShortMedia}
+                    />
                   </>
                 )}
                 {isDcardArticleCard(card) && (
@@ -895,6 +911,7 @@ function EntryDetail({
                     needsVerification={false}
                     canRefresh={canSyncDcardPost && (dcardExtReady || !!spaceDcardVerify)}
                     extConnected={canSyncDcardPost && dcardExtReady}
+                    autoLoadShortMedia={canAutoLoadShortMedia}
                     onRefresh={() => void runDcardPostSync(card, true)}
                   />
                 )}
@@ -903,12 +920,12 @@ function EntryDetail({
           </article>
         </div>
         {dialogs}
-      </>
+      </ShortMediaGroupProvider>
     );
   }
 
   return (
-    <>
+    <ShortMediaGroupProvider entryId={card.id}>
       <EntrySheetHeader
         card={card}
         homeVault={homeVault}
@@ -981,6 +998,19 @@ function EntryDetail({
           }}
         />
       </div>
+      {entryShortMedia.length > 0 && (
+        <div className="note-sheet__short-media" aria-label="Short-media link previews">
+          {entryShortMedia.map((sm) => (
+            <ShortMediaLinkCard
+              key={sm.canonicalUrl}
+              link={sm}
+              postCreatedAt={card.createdAt}
+              allowServerPreview={canAutoLoadShortMedia}
+              autoLoad={canAutoLoadShortMedia}
+            />
+          ))}
+        </div>
+      )}
       {tagging && canEditHere ? (
         <TagPicker tagIds={card.tags} vaultId={card.vaultId} onChange={(tags) => void repo.update(card.id, { tags })} />
       ) : (
@@ -1084,7 +1114,7 @@ function EntryDetail({
         </div>
       </div>
       {dialogs}
-    </>
+    </ShortMediaGroupProvider>
   );
 }
 

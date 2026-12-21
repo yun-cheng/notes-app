@@ -7,6 +7,9 @@
  * as inline `<img>` URLs or auto-fetched without an explicit user click.
  */
 
+import { splitLinks } from './content';
+import type { JSONNode } from './types';
+
 export type ShortMediaHost = 'lurl.cc' | 'myppt.cc';
 
 export interface ParsedShortMediaLink {
@@ -126,8 +129,8 @@ export function formatTaipeiMmdd(epochMs: number): string | null {
 }
 
 /**
- * Builds up to 3 deduplicated Taiwan `MMDD` date password hints (e.g. `1221` for Dec 21)
- * from the post's publish time and the current date.
+ * Builds up to 4 deduplicated Taiwan `MMDD` date password hints (e.g. `1221` for Dec 21)
+ * from the entry/post publish time, today, and yesterday (Taipei UTC+8).
  */
 export function buildDatePasswordCandidates(opts: {
   postCreatedAt?: number | null;
@@ -136,16 +139,65 @@ export function buildDatePasswordCandidates(opts: {
   const nowMs = typeof opts.now === 'number' && Number.isFinite(opts.now) ? opts.now : Date.now();
   const out: string[] = [];
   const push = (mmdd: string | null) => {
-    if (!mmdd || out.includes(mmdd) || out.length >= 3) return;
+    if (!mmdd || out.includes(mmdd) || out.length >= 4) return;
     out.push(mmdd);
   };
   if (typeof opts.postCreatedAt === 'number' && Number.isFinite(opts.postCreatedAt) && opts.postCreatedAt > 0) {
     push(formatTaipeiMmdd(opts.postCreatedAt));
   }
   push(formatTaipeiMmdd(nowMs));
-  // If postCreatedAt is absent or matches today, also include yesterday (Taipei) in case a post was uploaded late at night.
-  if (out.length < 2) {
-    push(formatTaipeiMmdd(nowMs - 24 * 60 * 60 * 1000));
+  push(formatTaipeiMmdd(nowMs - 24 * 60 * 60 * 1000));
+  return out;
+}
+
+/**
+ * Extracts all unique `lurl.cc` / `myppt.cc` share links from a ProseMirror document (or array of pages)
+ * plus optional plain-text fields (such as `card.title` on single-line todos) across personal notes,
+ * todos, chat entries, and feed posts (capped at `maxLinks`).
+ */
+export function extractShortMediaLinksFromDocs(
+  docs: readonly (JSONNode | null | undefined)[],
+  maxLinks = 12,
+  extraTexts?: readonly (string | null | undefined)[],
+): ParsedShortMediaLink[] {
+  const out: ParsedShortMediaLink[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined) => {
+    if (out.length >= maxLinks) return;
+    const parsed = parseShortMediaLink(raw);
+    if (!parsed || seen.has(parsed.canonicalUrl)) return;
+    seen.add(parsed.canonicalUrl);
+    out.push(parsed);
+  };
+  if (extraTexts) {
+    for (const txt of extraTexts) {
+      if (typeof txt !== 'string' || !txt.trim() || out.length >= maxLinks) continue;
+      for (const part of splitLinks(txt)) {
+        if (part.href) add(part.href);
+      }
+    }
   }
+  const walk = (node: JSONNode | null | undefined) => {
+    if (!node || out.length >= maxLinks) return;
+    if (node.type === 'codeBlock') return;
+    if (node.type === 'image' && typeof node.attrs?.src === 'string') {
+      add(node.attrs.src);
+      return;
+    }
+    if (node.type === 'text' && typeof node.text === 'string') {
+      const linkMark = (node.marks ?? []).find((m) => m.type === 'link' && typeof m.attrs?.href === 'string');
+      if (linkMark) {
+        add(String(linkMark.attrs?.href ?? ''));
+      } else {
+        for (const part of splitLinks(node.text)) {
+          if (part.href) add(part.href);
+        }
+      }
+    }
+    if (Array.isArray(node.content)) {
+      for (const child of node.content) walk(child);
+    }
+  };
+  for (const doc of docs) walk(doc);
   return out;
 }

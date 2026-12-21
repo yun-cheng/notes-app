@@ -746,7 +746,13 @@ final class FakeNotesHttpServer: Sendable {
             if path == "/api/feeds/taste" && method == "PUT" {
                 let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
                 if let prompt = obj["interestPrompt"]?.stringValue { s.feedTasteProfile.interestPrompt = prompt }
-                if let ser = obj["serendipity"]?.doubleValue { s.feedTasteProfile.serendipity = ser }
+                if let serVal = obj["serendipity"] {
+                    switch serVal {
+                    case .double(let d): s.feedTasteProfile.serendipity = d
+                    case .int(let i): s.feedTasteProfile.serendipity = Double(i)
+                    default: break
+                    }
+                }
                 if let ad = obj["autoDigest"]?.boolValue { s.feedTasteProfile.autoDigest = ad }
                 if let mh = obj["morningBriefingHour"] {
                     s.feedTasteProfile.morningBriefingHour = mh.isNull ? nil : mh.intValue.map(Int.init)
@@ -754,8 +760,11 @@ final class FakeNotesHttpServer: Sendable {
                 if let sw = obj["sourceWeights"]?.objectValue {
                     var dict: [String: Double] = [:]
                     for (k, v) in sw {
-                        if let d = v.doubleValue { dict[k] = d }
-                        else if let i = v.intValue { dict[k] = Double(i) }
+                        switch v {
+                        case .double(let d): dict[k] = d
+                        case .int(let i): dict[k] = Double(i)
+                        default: break
+                        }
                     }
                     s.feedTasteProfile.sourceWeights = dict
                 }

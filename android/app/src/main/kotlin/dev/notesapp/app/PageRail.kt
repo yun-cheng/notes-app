@@ -67,7 +67,15 @@ private const val AWAKE_MS = 1500L
  * the items it falls at. Screen readers skip it: the page scrolls as ever.
  */
 @Composable
-private fun RailView(keys: List<String>, name: (String) -> String, x: Double, modifier: Modifier, go: (Float, Double) -> Unit) {
+private fun RailView(
+    keys: List<String>,
+    name: (String) -> String,
+    x: Double,
+    scrolling: Boolean,
+    modifier: Modifier,
+    topClearancePx: Float = 0f,
+    go: (Float, Double) -> Unit,
+) {
     var height by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<Float?>(null) }
     // Spaced by nearness, the year it's spaced around: the one being read, but kept while the handle is held, so
@@ -84,13 +92,22 @@ private fun RailView(keys: List<String>, name: (String) -> String, x: Double, mo
     var heldFrom by remember { mutableFloatStateOf(0f) }
     var moved by remember { mutableFloatStateOf(0f) }
     val latestAt by rememberUpdatedState(at)
+    val latestScrolling by rememberUpdatedState(scrolling)
+    val latestDragging by rememberUpdatedState(drag != null)
     val density = LocalDensity.current
-    // Scrolled lately: the handle shows.
+    // Show the floating thumb only once the user actually scrolls or drags, never on initial composition or layout settle.
     LaunchedEffect(Unit) {
-        snapshotFlow { latestAt }.collectLatest {
-            awake = true
-            delay(AWAKE_MS)
-            awake = false
+        var sawActive = false
+        snapshotFlow { (latestScrolling || latestDragging) to latestAt }.collectLatest { (active, _) ->
+            if (active) {
+                sawActive = true
+                awake = true
+            } else if (sawActive) {
+                awake = true
+                delay(AWAKE_MS)
+                awake = false
+                sawActive = false
+            }
         }
     }
     val marks = remember(keys, height, spacing) { Rail.marks(keys, height.toDouble(), name, spacing = spacing) }
@@ -121,8 +138,13 @@ private fun RailView(keys: List<String>, name: (String) -> String, x: Double, mo
         val thumb = drag ?: at
         val totalDp = with(density) { height.toDp() }
         val handle = minOf(22.dp, totalDp / 2f)
+        // Keep the idle/scrolling thumb below header banners (e.g. Photos Memories) without resizing the rail mid-drag.
+        val minThumbY = if (drag != null || topClearancePx <= 0f) handle else {
+            val topDp = with(density) { topClearancePx.toDp() }
+            minOf(maxOf(handle, topDp + handle), maxOf(handle, totalDp - handle))
+        }
         if (awake || drag != null) Column(
-            Modifier.align(Alignment.TopEnd).offset(y = y(thumb).coerceIn(handle, maxOf(handle, totalDp - handle)) - 22.dp)
+            Modifier.align(Alignment.TopEnd).offset(y = y(thumb).coerceIn(minThumbY, maxOf(minThumbY, totalDp - handle)) - 22.dp)
                 .shadow(4.dp, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                 .background(Theme.surface, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
                 .border(1.dp, Theme.line, RoundedCornerShape(topStart = 22.dp, bottomStart = 22.dp))
@@ -240,7 +262,7 @@ fun LazyRail(
     val scope = rememberCoroutineScope()
     val latestRowOf by rememberUpdatedState(rowOf)
     var job by remember { mutableStateOf<Job?>(null) }
-    RailView(keys, name, x, modifier) { to, at ->
+    RailView(keys, name, x, state.isScrollInProgress, modifier) { to, at ->
         job?.cancel()
         job = scope.launch {
             val index = minOf(n - 1, at.toInt())
@@ -273,7 +295,15 @@ fun LazyRail(
  * the row it falls in, as the web's.
  */
 @Composable
-fun LaidRail(state: ScrollState, keys: List<String>, tops: List<Float>, bottoms: List<Float>, name: (String) -> String, modifier: Modifier) {
+fun LaidRail(
+    state: ScrollState,
+    keys: List<String>,
+    tops: List<Float>,
+    bottoms: List<Float>,
+    name: (String) -> String,
+    modifier: Modifier,
+    topClearancePx: Float = 0f,
+) {
     val n = tops.size
     fun row(index: Int): Triple<Int, Int, Pair<Float, Float>> {
         val top = tops[index]
@@ -309,7 +339,10 @@ fun LaidRail(state: ScrollState, keys: List<String>, tops: List<Float>, bottoms:
     }
     val scope = rememberCoroutineScope()
     var job by remember { mutableStateOf<Job?>(null) }
-    RailView(keys, name, x, modifier) { _, at ->
+    val remainingTopClearance by remember(state, topClearancePx) {
+        derivedStateOf { (topClearancePx - state.value).coerceAtLeast(0f) }
+    }
+    RailView(keys, name, x, state.isScrollInProgress, modifier, topClearancePx = remainingTopClearance) { _, at ->
         val index = minOf(n - 1, at.toInt())
         val into = (at - index).coerceIn(0.0, 1.0)
         val (first, count, stretch) = row(index)

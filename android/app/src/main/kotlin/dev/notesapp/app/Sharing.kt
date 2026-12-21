@@ -127,7 +127,7 @@ fun SharePanel(id: String) {
                 if (model.vault(v.vault_id) != null) ShareRow(v.name, people(v.members), v.role, { remove("vault", v.vault_id) }) { changeVault(v.vault_id, it) }
                 else FormRow(v.name, people(v.members)) {
                     Text(roles.firstOrNull { it.first == v.role }?.second ?: v.role, color = Theme.muted, fontSize = 14.sp)
-                    TextButton(onClick = { remove("vault", v.vault_id) }) { Text("Remove") }
+                    TextButton(onClick = { remove("vault", v.vault_id) }) { Text("Remove", color = Theme.alert) }
                 }
             }
         }
@@ -159,7 +159,7 @@ private fun ShareRow(name: String, detail: String, role: String, remove: () -> U
             Text(roles.firstOrNull { it.first == role }?.second ?: role, Modifier.clickable { open = true }.padding(6.dp), color = Theme.accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             DropdownMenu(open, { open = false }) { for ((r, l) in roles) MenuCheck(l, role == r) { open = false; change(r) } }
         }
-        TextButton(onClick = remove) { Text("Remove") }
+        TextButton(onClick = remove) { Text("Remove", color = Theme.alert) }
     }
 }
 

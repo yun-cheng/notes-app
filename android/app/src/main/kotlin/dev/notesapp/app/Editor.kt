@@ -134,6 +134,78 @@ internal fun styled(rich: RichText, c: EditorColors, scale: Float): AnnotatedStr
     }
 }
 
+/**
+ * Visually strips leading `# ` / `## ` / `### ` heading markers so headings sit flush-left with body paragraphs
+ * (no left-indent ghost width from hidden hashes or the trailing heading-sized space) while keeping an exact
+ * monotonic [OffsetMapping] for `BasicTextField` cursor/selection handling.
+ */
+internal fun transformedHeadingText(rich: RichText, colors: EditorColors, scale: Float = 1f): TransformedText {
+    val base = styled(rich, colors, scale)
+    val text = base.text
+    val hiddenPrefixes = mutableListOf<IntRange>()
+    var start = 0
+    while (start <= text.length) {
+        val nl = text.indexOf('\n', start)
+        val end = if (nl < 0) text.length else nl
+        if (start < end && text[start] == '#') {
+            DocText.headingLevel(text.substring(start, end))?.let { level ->
+                // Strip `# ` / `## ` / `### ` once heading text follows so headings sit flush-left; keep the trailing
+                // space on an empty heading line (`"## "`) so the cursor retains heading height before text is typed.
+                val hideCount = if (end > start + level + 1) level + 1 else level
+                hiddenPrefixes.add(start until (start + hideCount))
+            }
+        }
+        if (nl < 0) break
+        start = nl + 1
+    }
+    if (hiddenPrefixes.isEmpty()) return TransformedText(base, OffsetMapping.Identity)
+
+    // Precompute exact bidirectional offset tables (text length is bounded by a single entry page).
+    val origLen = text.length
+    val origToTrans = IntArray(origLen + 1)
+    val transBuilder = StringBuilder(origLen)
+    var pIdx = 0
+    var tPos = 0
+    var i = 0
+    while (i < origLen) {
+        if (pIdx < hiddenPrefixes.size && i == hiddenPrefixes[pIdx].first) {
+            val skipEnd = hiddenPrefixes[pIdx].last + 1
+            while (i < skipEnd) {
+                origToTrans[i] = tPos
+                i++
+            }
+            pIdx++
+        } else {
+            origToTrans[i] = tPos
+            transBuilder.append(text[i])
+            tPos++
+            i++
+        }
+    }
+    origToTrans[origLen] = tPos
+    val transLen = tPos
+    val transToOrig = IntArray(transLen + 1)
+    // Map each visual offset to the rightmost original offset that collapses to it so typing at column 0 of a
+    // heading inserts immediately after `# ` / `## ` / `### `, preserving the heading prefix.
+    for (o in 0..origLen) {
+        transToOrig[origToTrans[o]] = o
+    }
+
+    val stripped = buildAnnotatedString {
+        append(transBuilder.toString())
+        for (range in base.spanStyles) {
+            val s = origToTrans[range.start.coerceIn(0, origLen)]
+            val e = origToTrans[range.end.coerceIn(0, origLen)]
+            if (s < e) addStyle(range.item, s, e)
+        }
+    }
+    val mapping = object : OffsetMapping {
+        override fun originalToTransformed(offset: Int): Int = origToTrans[offset.coerceIn(0, origLen)]
+        override fun transformedToOriginal(offset: Int): Int = transToOrig[offset.coerceIn(0, transLen)]
+    }
+    return TransformedText(stripped, mapping)
+}
+
 /** A stretch of a page's text, or an attachment between two (a photo or a file), as the Swift app's `DocPart`. */
 private data class DocPart(val key: Int, val node: JsonElement? = null, val blocks: List<JsonElement> = emptyList())
 
@@ -372,7 +444,7 @@ private fun TextStretch(
 
     val scale = Settings.entryScale
     if (!editable) {
-        val rendered = remember(rich, colors, scale) { styled(rich, colors, scale) }
+        val rendered = remember(rich, colors, scale) { transformedHeadingText(rich, colors, scale).text }
         SelectionContainer(modifier) { Text(rendered, color = Theme.text, fontSize = Theme.entrySp(17f), lineHeight = Theme.entrySp(25f)) }
         return
     }
@@ -521,7 +593,7 @@ private fun TextStretch(
     DisposableEffect(Unit) { onDispose { onTools(null) } }
     // The formatting row is offered to the sheet, which shows it from its Aa.
     LaunchedEffect(showHidden) { onTools(tools) }
-    val transformed = remember(rich, colors, scale) { TransformedText(styled(rich, colors, scale), OffsetMapping.Identity) }
+    val transformed = remember(rich, colors, scale) { transformedHeadingText(rich, colors, scale) }
     val visual = remember(transformed) { VisualTransformation { transformed } }
     val wiki = remember(value.text, value.selection) {
         if (value.selection.collapsed) activeWikiLinkQuery(value.text, value.selection.start) else null

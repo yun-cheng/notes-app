@@ -331,6 +331,32 @@ class Sprint2UxUiTest {
 
         assertTrue(annotated.spanStyles.any { it.start == fenceStart && it.end == fenceEnd && it.item.fontFamily == Theme.mono && it.item.color == colors.muted })
         assertTrue(annotated.spanStyles.any { it.start == closingFenceStart && it.end == closingFenceStart + 3 && it.item.fontFamily == Theme.mono })
+
+        // Heading visual transformation strips `# ` / `## ` / `### ` so headings sit flush-left with monotonic OffsetMapping.
+        val transformed = transformedHeadingText(RichText.plain(raw), colors, scale = scale)
+        assertFalse(transformed.text.text.contains("## Section Two"))
+        assertTrue(transformed.text.text.contains("\nSection Two\n"))
+        assertTrue(transformed.text.text.startsWith("Intro\n"))
+        var prevT = 0
+        for (o in 0..raw.length) {
+            val t = transformed.offsetMapping.originalToTransformed(o)
+            assertTrue(t >= prevT && t <= transformed.text.length, "Non-monotonic originalToTransformed at $o: $t < $prevT")
+            prevT = t
+        }
+        var prevO = 0
+        for (t in 0..transformed.text.length) {
+            val o = transformed.offsetMapping.transformedToOriginal(t)
+            assertTrue(o >= prevO && o <= raw.length, "Non-monotonic transformedToOriginal at $t: $o < $prevO")
+            prevO = o
+        }
+        // Visual offset at start of "Section Two" maps right after "## " in original text so typing keeps the heading.
+        val visualH2 = transformed.text.text.indexOf("Section Two")
+        assertEquals(h2Start + 3, transformed.offsetMapping.transformedToOriginal(visualH2))
+
+        // An empty heading line ("## ") keeps its single heading-sized space so the cursor stays tall until text is typed.
+        val emptyHeading = transformedHeadingText(RichText.plain("## "), colors, scale = scale)
+        assertEquals(" ", emptyHeading.text.text)
+        assertTrue(emptyHeading.text.spanStyles.any { it.start == 0 && it.end == 1 && it.item.fontWeight == FontWeight.Bold && it.item.fontSize == (21f * scale).sp })
     }
 
     @Test

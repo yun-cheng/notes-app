@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.rightClick
@@ -452,7 +453,7 @@ private object AndroidScreenshotFixtures {
             resetToJournal()
             rightClickMiddleBubble()
             pumpAndSettle(composeRule, 2)
-            composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
+            composeRule.onNodeWithText("More…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
             pumpAndSettle(composeRule, 2)
             savePng(renderActivity(composeRule, includeDialog = true), File(variantDir, "feature-context-menu-more.png"))
         }

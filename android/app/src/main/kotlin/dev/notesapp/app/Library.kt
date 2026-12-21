@@ -962,8 +962,8 @@ fun PhotoScroll(
         // Each photo by the day it was taken, as the web's.
         val railTops = remember(laidTiles, boxTop, density) { laidTiles.map { boxTop + it.y * density } }
         val railFeet = remember(laidTiles, boxTop, density) { laidTiles.map { boxTop + (it.y + it.h) * density } }
-        LaidRail(scroll, railKeys, railTops, railFeet, { DateKey.relativeDay(it, model.today) }, Modifier.align(Alignment.CenterEnd))
-        if (railKeys.size > 20) {
+        LaidRail(scroll, railKeys, railTops, railFeet, { DateKey.relativeDay(it, model.today) }, Modifier.align(Alignment.CenterEnd), topClearancePx = boxTop)
+        if (railKeys.size > 20 && scroll.maxValue > 0) {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             ScrollTopBottomButtons(
                 onTop = { scope.launch { scroll.animateScrollTo(0) } },

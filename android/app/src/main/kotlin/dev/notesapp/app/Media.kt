@@ -1,5 +1,6 @@
 package dev.notesapp.app
 
+import androidx.compose.ui.zIndex
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -2306,7 +2307,7 @@ private fun EditSliderRow(label: String, value: Int, onChange: (Int) -> Unit) {
 @Composable
 fun ScrollTopBottomButtons(onTop: () -> Unit, onBottom: () -> Unit, modifier: Modifier = Modifier) {
     Column(
-        modifier.padding(end = 34.dp, bottom = 16.dp),
+        modifier.zIndex(11f).padding(end = 44.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(

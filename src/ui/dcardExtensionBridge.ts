@@ -127,6 +127,8 @@ export function isDcardExtensionLinkedToVault(
 }
 
 let reqSeq = 0;
+let cachedExtensionId: string | null = null;
+let cachedSupportsPairingPort = false;
 const postAutoSyncTimestamps = new Map<string, number>();
 
 function nextRequestId(): string {
@@ -134,8 +136,125 @@ function nextRequestId(): string {
   return `nfb-${Date.now().toString(36)}-${reqSeq}`;
 }
 
+function getTrustedTopWindowOrigin(): string | null {
+  if (typeof window === 'undefined') return null;
+  if (window.top !== window) return null;
+  const origin = typeof window.location?.origin === 'string' ? window.location.origin : '';
+  if (!origin || origin === 'null') return null;
+  return origin;
+}
+
+type ChromeRuntimeLike = {
+  sendMessage?: (
+    extensionId: string,
+    message: Record<string, unknown>,
+    callback: (response: unknown) => void,
+  ) => void;
+  lastError?: { message?: string };
+};
+
+function getExternallyConnectableRuntime(): ChromeRuntimeLike | null {
+  const g = globalThis as unknown as { chrome?: { runtime?: ChromeRuntimeLike } };
+  const rt = g.chrome?.runtime;
+  return rt && typeof rt.sendMessage === 'function' ? rt : null;
+}
+
+function sendViaExternallyConnectable<T>(
+  extensionId: string,
+  action: string,
+  payload: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<T | null> {
+  const runtime = getExternallyConnectableRuntime();
+  const sendMessage = runtime?.sendMessage;
+  if (!runtime || !sendMessage || !extensionId) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: T | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    try {
+      sendMessage.call(
+        runtime,
+        extensionId,
+        { type: 'NOTES_WEB_BRIDGE', action, payload },
+        (res) => {
+          if (runtime.lastError || !res || typeof res !== 'object') {
+            finish(null);
+            return;
+          }
+          finish(res as T);
+        },
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
+function sendPairingViaMessageChannel<T>(
+  payload: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<T | null> {
+  const origin = getTrustedTopWindowOrigin();
+  if (!origin || typeof MessageChannel !== 'function') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const requestId = nextRequestId();
+    const mc = new MessageChannel();
+    let settled = false;
+    let sentPayload = false;
+    const finish = (value: T | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      try {
+        mc.port1.onmessage = null;
+        mc.port1.close();
+      } catch {
+        // ignore
+      }
+      resolve(value);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    mc.port1.onmessage = (event: MessageEvent) => {
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object' || data.requestId !== requestId) return;
+      if (data.ready === true && !sentPayload) {
+        sentPayload = true;
+        try {
+          mc.port1.postMessage({ action: 'CONFIGURE_DCARD', requestId, payload });
+        } catch {
+          finish(null);
+        }
+        return;
+      }
+      finish(data as unknown as T);
+    };
+    try {
+      mc.port1.start?.();
+      window.postMessage(
+        {
+          channel: CHANNEL,
+          direction: 'web-to-ext',
+          requestId,
+          action: 'PAIR_PORT',
+        },
+        origin,
+        [mc.port2],
+      );
+    } catch {
+      finish(null);
+    }
+  });
+}
+
 function sendBridgeRequest<T>(action: string, payload: Record<string, unknown>, timeoutMs: number): Promise<T | null> {
-  if (typeof window === 'undefined') return Promise.resolve(null);
+  const origin = getTrustedTopWindowOrigin();
+  if (!origin) return Promise.resolve(null);
   return new Promise((resolve) => {
     const requestId = nextRequestId();
     let settled = false;
@@ -147,7 +266,8 @@ function sendBridgeRequest<T>(action: string, payload: Record<string, unknown>, 
       resolve(value);
     };
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== window) return;
+      if (window.top !== window) return;
+      if (event.source !== window || event.origin !== origin) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object') return;
       if (data.channel !== CHANNEL || data.direction !== 'ext-to-web' || data.requestId !== requestId) return;
@@ -163,7 +283,7 @@ function sendBridgeRequest<T>(action: string, payload: Record<string, unknown>, 
         action,
         payload,
       },
-      window.location.origin,
+      origin,
     );
   });
 }
@@ -284,10 +404,25 @@ export function recheckDcardVerificationOnFocus(minGapMs = 1500): Promise<DcardE
   return inFlightFocusRecheck;
 }
 
+/** Clears all in-memory extension bridge state (verification alerts, post sync cooldowns, cached extension ID) on sign-out. */
+export function resetDcardExtensionBridgeState(): void {
+  clearDcardVerificationNeeded();
+  postAutoSyncTimestamps.clear();
+  cachedExtensionId = null;
+  cachedSupportsPairingPort = false;
+  lastFocusRecheckAt = 0;
+}
+
 /** Fast check for whether the Notes Social Feed Bridge extension is installed and configured for Dcard. */
 export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensionStatus | null> {
   const res = await sendBridgeRequest<Record<string, unknown>>('PING', {}, timeoutMs);
   if (!res || res.ok !== true || res.installed !== true) return null;
+  if (typeof res.extensionId === 'string' && /^[a-p]{32}$/.test(res.extensionId)) {
+    cachedExtensionId = res.extensionId;
+  }
+  if (res.supportsPairingPort === true) {
+    cachedSupportsPairingPort = true;
+  }
   const dcardVaultId =
     typeof res.dcardVaultId === 'string' && res.dcardVaultId.trim() ? res.dcardVaultId.trim() : null;
   const needsVerification = typeof res.needsVerification === 'boolean' ? res.needsVerification : undefined;
@@ -325,19 +460,43 @@ export async function configureDcardExtension(opts: {
   postsPerBoard?: number;
   autoSyncMinutes?: number;
 }): Promise<DcardConfigureResult> {
-  const res = await sendBridgeRequest<DcardConfigureResult>(
-    'CONFIGURE_DCARD',
-    {
-      pushUrl: opts.pushUrl,
-      token: opts.token,
-      ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
-      ...(opts.spaceName ? { spaceName: opts.spaceName } : {}),
-      ...(opts.boards?.length ? { boards: [...opts.boards] } : {}),
-      ...(typeof opts.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
-      ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
-    },
-    3_000,
-  );
+  const origin = getTrustedTopWindowOrigin();
+  if (!origin) return { ok: false, error: 'Extension pairing is only available in a top-level Notes window.' };
+  const payload: Record<string, unknown> = {
+    pushUrl: opts.pushUrl,
+    token: opts.token,
+    ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
+    ...(opts.spaceName ? { spaceName: opts.spaceName } : {}),
+    ...(opts.boards?.length ? { boards: [...opts.boards] } : {}),
+    ...(typeof opts.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
+    ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
+  };
+
+  // Discover extension pairing capabilities (externally_connectable / MessageChannel) if not yet cached.
+  if (!cachedExtensionId && !cachedSupportsPairingPort) {
+    await pingDcardExtension(600);
+  }
+
+  // 1. Prefer Chrome externally_connectable so bearer tokens bypass window.postMessage completely.
+  if (getExternallyConnectableRuntime() && cachedExtensionId) {
+    const direct = await sendViaExternallyConnectable<DcardConfigureResult>(
+      cachedExtensionId,
+      'CONFIGURE_DCARD',
+      payload,
+      3_000,
+    );
+    if (direct) return direct;
+  }
+
+  // 2. Scoped one-time MessageChannel handshake when supported by notes-bridge.js: keeps the bearer token off the page window message bus.
+  if (cachedSupportsPairingPort && typeof MessageChannel === 'function') {
+    const viaPort = await sendPairingViaMessageChannel<DcardConfigureResult>(payload, 3_000);
+    if (viaPort) return viaPort;
+    return { ok: false, error: 'Chrome extension did not respond.' };
+  }
+
+  // 3. Backwards-compatible fallback only when paired with a legacy extension version or test mock without PAIR_PORT / externally_connectable.
+  const res = await sendBridgeRequest<DcardConfigureResult>('CONFIGURE_DCARD', payload, 3_000);
   if (!res) return { ok: false, error: 'Chrome extension did not respond.' };
   return res;
 }
@@ -435,6 +594,7 @@ export async function fetchDcardTopicViaExtension(opts: {
     {
       topic: cleanTopic,
       limit: Math.max(5, Math.min(30, opts.limit ?? 20)),
+      ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
     },
     35_000,
   );

@@ -90,13 +90,16 @@
     return Number.isFinite(ms) && ms > 0 ? ms : undefined;
   }
 
-  function cleanText(raw) {
+  function normalizeTextNoTruncate(raw) {
     return (raw || '')
       .replace(/\r\n|\r/g, '\n')
       .replace(/[ \t]+\n/g, '\n')
       .replace(/\n{3,}/g, '\n\n')
-      .trim()
-      .slice(0, MAX_TEXT);
+      .trim();
+  }
+
+  function cleanText(raw) {
+    return normalizeTextNoTruncate(raw).slice(0, MAX_TEXT);
   }
 
   function collectImages(container, selector, filterFn) {
@@ -1003,11 +1006,131 @@
     'imgur.dcard.tw',
   ]);
 
+  const TEXT_URL_TOKEN_RE = /https?:\/\/[^\s<>"'\]）」。，、)]+/gi;
+
+  function normalizeComparableUrl(raw) {
+    const trimmed = String(raw || '').trim().replace(/[.,;:!?)】」]+$/, '');
+    if (!trimmed) return '';
+    try {
+      return new URL(trimmed).href;
+    } catch {
+      return trimmed;
+    }
+  }
+
+  function extractUrlsFromText(text) {
+    const out = [];
+    const seen = new Set();
+    const matches = String(text || '').match(TEXT_URL_TOKEN_RE) || [];
+    for (const raw of matches) {
+      const cleaned = raw.replace(/[.,;:!?)】」]+$/, '');
+      const norm = normalizeComparableUrl(cleaned);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+    return out;
+  }
+
+  /** Exact URL boundary match so `https://lurl.cc/Demo1` does not false-match `https://lurl.cc/Demo12`. */
+  function textContainsUrl(text, targetUrl) {
+    const targetNorm = normalizeComparableUrl(targetUrl);
+    if (!targetNorm) return false;
+    const rawTarget = String(targetUrl || '').trim();
+    const matches = String(text || '').match(TEXT_URL_TOKEN_RE) || [];
+    for (const m of matches) {
+      const cleaned = m.replace(/[.,;:!?)】」]+$/, '');
+      if (cleaned === rawTarget || normalizeComparableUrl(cleaned) === targetNorm) return true;
+    }
+    return false;
+  }
+
+  function extractExternalUrlsFromText(text) {
+    const out = [];
+    const seen = new Set();
+    for (const href of extractUrlsFromText(text)) {
+      try {
+        const u = new URL(href);
+        const host = u.hostname.toLowerCase();
+        if (
+          host === 'dcard.tw' ||
+          host === 'www.dcard.tw' ||
+          host === 'm.dcard.tw' ||
+          DCARD_IMAGE_CDN_HOSTS.has(host)
+        ) {
+          continue;
+        }
+        if (
+          !isShortMediaOrNonImagePageUrl(href) &&
+          /\.(?:jpe?g|png|webp|gif|avif|heic|heif)(?:$|[?#])/i.test(u.pathname)
+        ) {
+          continue;
+        }
+        if (!seen.has(href)) {
+          seen.add(href);
+          out.push(href);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return out.slice(0, 8);
+  }
+
+  /**
+   * Appends missing external links to a post body while reserving tail budget BEFORE `MAX_TEXT` truncation,
+   * iterating to fixed point so shrinking the head budget never drops another URL near the truncation boundary.
+   */
+  function appendExternalLinksPreservingBudget(rawText, externalLinks, maxLen = MAX_TEXT) {
+    const normalized = normalizeTextNoTruncate(rawText);
+    const allCandidates = [...(externalLinks || []), ...extractExternalUrlsFromText(normalized)];
+    const uniqueCandidates = [];
+    const seenCand = new Set();
+    for (const raw of allCandidates) {
+      const href = normalizeComparableUrl(raw);
+      if (!href || seenCand.has(href)) continue;
+      seenCand.add(href);
+      uniqueCandidates.push(href);
+    }
+    if (!uniqueCandidates.length) return normalized.slice(0, maxLen);
+
+    const maxTailBudget = Math.min(maxLen, 2000);
+    let trimmedHead = normalized.slice(0, maxLen);
+    let fitted = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const missing = uniqueCandidates.filter((href) => !textContainsUrl(trimmedHead, href));
+      const nextFitted = [];
+      let tailLen = 0;
+      for (const href of missing) {
+        const addLen = (nextFitted.length > 0 ? 2 : 0) + href.length;
+        if (tailLen + addLen > maxTailBudget) break;
+        nextFitted.push(href);
+        tailLen += addLen;
+      }
+      const same =
+        nextFitted.length === fitted.length && nextFitted.every((u, idx) => u === fitted[idx]);
+      fitted = nextFitted;
+      if (!fitted.length) return normalized.slice(0, maxLen);
+      const suffix = fitted.join('\n\n');
+      const sep = normalized ? '\n\n' : '';
+      const headBudget = Math.max(0, maxLen - sep.length - suffix.length);
+      const nextHead =
+        normalized.length > headBudget
+          ? normalized.slice(0, headBudget).replace(/\s+https?:\/\/\S*$/i, '').trimEnd()
+          : normalized;
+      if (same && nextHead === trimmedHead) break;
+      trimmedHead = nextHead;
+    }
+    const suffix = fitted.join('\n\n');
+    return [trimmedHead, suffix].filter(Boolean).join('\n\n').slice(0, maxLen);
+  }
+
   /** Collects non-Dcard external URLs (`lurl.cc`, `myppt.cc`, etc.) from `postJson.links` and link-type `mediaMeta`. */
   function collectDcardApiExternalLinks(postJson, imageUrls = []) {
     const out = [];
     const seen = new Set();
-    const imgSet = new Set(imageUrls);
+    const imgSet = new Set(imageUrls.map((u) => normalizeComparableUrl(u)));
     const addLink = (raw) => {
       const candidate =
         typeof raw === 'string'
@@ -1016,7 +1139,6 @@
             ? raw.url.trim()
             : '';
       if (!candidate || (!candidate.startsWith('https://') && !candidate.startsWith('http://'))) return;
-      if (imgSet.has(candidate)) return;
       try {
         const u = new URL(candidate);
         const host = u.hostname.toLowerCase();
@@ -1029,7 +1151,7 @@
           return;
         }
         const href = u.href;
-        if (seen.has(href)) return;
+        if (imgSet.has(href) || seen.has(href)) return;
         seen.add(href);
         out.push(href);
       } catch {
@@ -1058,23 +1180,47 @@
     return out.slice(0, 8);
   }
 
-  function buildDcardCommentContent(rawText, commentImgs) {
+  function buildDcardCommentContent(rawText, commentImgs, commentLinks = []) {
     const MAX_DCARD_COMMENT_CHARS = 420;
-    const fittedImgs = [];
-    let imgBudget = 0;
-    for (const u of commentImgs) {
-      if (rawText.includes(u)) continue;
-      const sep = fittedImgs.length > 0 || rawText ? 1 : 0;
-      if (imgBudget + sep + u.length <= MAX_DCARD_COMMENT_CHARS) {
-        fittedImgs.push(u);
-        imgBudget += sep + u.length;
-      }
+    const normalizedText = normalizeTextNoTruncate(rawText);
+    const rawExtras = [...(commentImgs || []), ...(commentLinks || []), ...extractExternalUrlsFromText(normalizedText)];
+    const uniqueExtras = [];
+    const seenExtras = new Set();
+    for (const rawUrl of rawExtras) {
+      const u = normalizeComparableUrl(rawUrl);
+      if (!u || seenExtras.has(u)) continue;
+      seenExtras.add(u);
+      uniqueExtras.push(u);
     }
-    const imgSuffix = fittedImgs.join('\n');
-    const textBudget = imgSuffix ? Math.max(0, MAX_DCARD_COMMENT_CHARS - imgSuffix.length - 1) : MAX_DCARD_COMMENT_CHARS;
-    const trimmedText =
-      rawText.length > textBudget ? rawText.slice(0, textBudget).replace(/\s+https?:\/\/\S*$/i, '').trimEnd() : rawText;
-    return [trimmedText, imgSuffix].filter(Boolean).join('\n');
+    let trimmedText = normalizedText.slice(0, MAX_DCARD_COMMENT_CHARS);
+    let fittedExtras = [];
+    for (let pass = 0; pass < 3; pass++) {
+      const nextFitted = [];
+      let extraBudget = 0;
+      for (const u of uniqueExtras) {
+        if (textContainsUrl(trimmedText, u)) continue;
+        const sep = nextFitted.length > 0 || normalizedText ? 1 : 0;
+        if (extraBudget + sep + u.length <= MAX_DCARD_COMMENT_CHARS) {
+          nextFitted.push(u);
+          extraBudget += sep + u.length;
+        }
+      }
+      const same =
+        nextFitted.length === fittedExtras.length && nextFitted.every((u, idx) => u === fittedExtras[idx]);
+      fittedExtras = nextFitted;
+      const extraSuffix = fittedExtras.join('\n');
+      const textBudget = extraSuffix
+        ? Math.max(0, MAX_DCARD_COMMENT_CHARS - extraSuffix.length - 1)
+        : MAX_DCARD_COMMENT_CHARS;
+      const nextTrimmed =
+        normalizedText.length > textBudget
+          ? normalizedText.slice(0, textBudget).replace(/\s+https?:\/\/\S*$/i, '').trimEnd()
+          : normalizedText;
+      if (same && nextTrimmed === trimmedText) break;
+      trimmedText = nextTrimmed;
+    }
+    const extraSuffix = fittedExtras.join('\n');
+    return [trimmedText, extraSuffix].filter(Boolean).join('\n');
   }
 
   function extractDcardApiSubComment(raw, fallbackSubFloor) {
@@ -1084,9 +1230,10 @@
     const subFloor = Number.isInteger(rawFloor) && rawFloor >= 1 ? rawFloor : fallbackSubFloor;
     if (!Number.isInteger(subFloor) || subFloor < 1) return null;
     const author = formatDcardApiAuthor(raw).slice(0, 60) || '匿名';
-    const rawText = cleanText(typeof raw.content === 'string' ? raw.content : '');
+    const rawText = normalizeTextNoTruncate(typeof raw.content === 'string' ? raw.content : '');
     const commentImgs = collectDcardApiMediaUrls(raw.mediaMeta, raw.media).slice(0, 2);
-    const content = buildDcardCommentContent(rawText, commentImgs);
+    const commentLinks = collectDcardApiExternalLinks(raw, commentImgs).slice(0, 4);
+    const content = buildDcardCommentContent(rawText, commentImgs, commentLinks);
     if (!content) return null;
     const likeCount =
       typeof raw.likeCount === 'number' && Number.isFinite(raw.likeCount) && raw.likeCount > 0
@@ -1117,9 +1264,10 @@
     const floor = Number(raw.floor);
     if (!Number.isInteger(floor) || floor < 1) return null;
     const author = formatDcardApiAuthor(raw).slice(0, 60) || '匿名';
-    const rawText = cleanText(typeof raw.content === 'string' ? raw.content : '');
+    const rawText = normalizeTextNoTruncate(typeof raw.content === 'string' ? raw.content : '');
     const commentImgs = collectDcardApiMediaUrls(raw.mediaMeta, raw.media).slice(0, 2);
-    const content = buildDcardCommentContent(rawText, commentImgs);
+    const commentLinks = collectDcardApiExternalLinks(raw, commentImgs).slice(0, 4);
+    const content = buildDcardCommentContent(rawText, commentImgs, commentLinks);
     if (!content) return null;
     const likeCount =
       typeof raw.likeCount === 'number' && Number.isFinite(raw.likeCount) && raw.likeCount > 0
@@ -1178,7 +1326,9 @@
     const forum = String(postJson.forumAlias || fallbackForum || '').trim().toLowerCase();
     const forumName = cleanText(String(postJson.forumName || '')).slice(0, 40);
     const title = cleanText(String(postJson.title || '')).slice(0, 240);
-    const rawBodyText = cleanText(typeof postJson.content === 'string' && postJson.content.trim() ? postJson.content : String(postJson.excerpt || ''));
+    const rawBodyText = normalizeTextNoTruncate(
+      typeof postJson.content === 'string' && postJson.content.trim() ? postJson.content : String(postJson.excerpt || ''),
+    );
     const author = formatDcardApiAuthor(postJson);
     const authorGender = normalizeDcardGender(postJson.gender);
     const authorAvatar = extractDcardApiAvatar(postJson);
@@ -1187,11 +1337,9 @@
     const createdAtMs = typeof postJson.createdAt === 'string' ? Date.parse(postJson.createdAt) : typeof postJson.createdAt === 'number' ? postJson.createdAt : NaN;
     const publishedAt = Number.isFinite(createdAtMs) && createdAtMs > 0 ? Math.round(createdAtMs) : undefined;
     const images = collectDcardApiMediaUrls(postJson.mediaMeta, postJson.media);
-    // Preserve external links (e.g. `lurl.cc`, `myppt.cc`) from `postJson.links` / link `mediaMeta` when Dcard stripped them from `excerpt`/`content`.
-    const missingLinks = collectDcardApiExternalLinks(postJson, images).filter((href) => !rawBodyText.includes(href));
-    const text = missingLinks.length
-      ? cleanText([rawBodyText, ...missingLinks].filter(Boolean).join('\n\n'))
-      : rawBodyText;
+    // Preserve external links (e.g. `lurl.cc`, `myppt.cc`) from `postJson.links` / link `mediaMeta` while reserving tail budget before MAX_TEXT truncation.
+    const apiExternalLinks = collectDcardApiExternalLinks(postJson, images);
+    const text = appendExternalLinksPreservingBudget(rawBodyText, apiExternalLinks, MAX_TEXT);
     const likeCount = typeof postJson.likeCount === 'number' && Number.isFinite(postJson.likeCount) ? Math.max(0, Math.round(postJson.likeCount)) : undefined;
     const collectionCount =
       typeof postJson.collectionCount === 'number' && Number.isFinite(postJson.collectionCount)
@@ -1639,7 +1787,34 @@
         'img',
         (img) => belongsToThisComment(img) && !img.closest('header, [data-key="comment-header"]'),
       ).slice(0, 2);
-      const content = buildDcardCommentContent(rawText, commentImgs);
+      const commentLinks = [];
+      const seenCommentLinks = new Set(commentImgs.map((u) => normalizeComparableUrl(u)));
+      for (const a of node.querySelectorAll('a[href]')) {
+        if (!belongsToThisComment(a) || a.closest('header, [data-key="comment-header"]')) continue;
+        const rawHref = (a.getAttribute('href') || '').trim();
+        if (!rawHref || /^\/(?:f\/|topics\/|@)/i.test(rawHref)) continue;
+        const abs = absUrl(rawHref, 'https://www.dcard.tw/');
+        if (!abs) continue;
+        try {
+          const u = new URL(abs);
+          const host = u.hostname.toLowerCase();
+          if (
+            host === 'dcard.tw' ||
+            host === 'www.dcard.tw' ||
+            host === 'm.dcard.tw' ||
+            DCARD_IMAGE_CDN_HOSTS.has(host)
+          ) {
+            continue;
+          }
+          if (seenCommentLinks.has(u.href)) continue;
+          seenCommentLinks.add(u.href);
+          commentLinks.push(u.href);
+          if (commentLinks.length >= 4) break;
+        } catch {
+          // ignore
+        }
+      }
+      const content = buildDcardCommentContent(rawText, commentImgs, commentLinks);
       if (!content) continue;
 
       const likeCand = node.querySelector('[data-like-count], [aria-label*="讚"], [aria-label*="心情"], [aria-label*="like" i]');
@@ -1761,7 +1936,7 @@
         let justEmittedBareUrl = false;
         const flushBlock = () => {
           justEmittedBareUrl = false;
-          const cleaned = cleanText(buf);
+          const cleaned = normalizeTextNoTruncate(buf);
           buf = '';
           if (!cleaned) return;
           const metaStripped = cleaned.replace(/^[\s·•・|｜/／\-–—]+|[\s·•・|｜/／\-–—]+$/g, '').trim();
@@ -1875,7 +2050,7 @@
         };
         walk(rootEl);
         flushBlock();
-        const textOut = cleanText(blocks.join('\n\n'));
+        const textOut = normalizeTextNoTruncate(blocks.join('\n\n'));
         return { text: textOut, proseLength: textOut.length, externalLinks };
       };
 
@@ -1946,7 +2121,7 @@
           }
           if (sub.text && !blocks.includes(sub.text)) blocks.push(sub.text);
         }
-        const textOut = cleanText(blocks.join('\n\n'));
+        const textOut = normalizeTextNoTruncate(blocks.join('\n\n'));
         return { text: textOut, proseLength: textOut.length, externalLinks };
       };
 
@@ -1957,15 +2132,17 @@
             : collectArticleBodyRecursive(bodyScope)
           : { text: '', proseLength: 0, externalLinks: [] };
       const hydratedText = hydrated?.text || '';
+      const hydratedExternalLinks = extractExternalUrlsFromText(hydratedText);
+      const allExternalLinks = [...new Set([...extractedBody.externalLinks, ...hydratedExternalLinks])];
       let text;
       if (!extractedBody.text && hydratedText) {
-        text = hydratedText;
+        text = appendExternalLinksPreservingBudget(hydratedText, allExternalLinks, MAX_TEXT);
       } else if (extractedBody.text.length >= hydratedText.length) {
-        text = extractedBody.text;
+        // Merge external links symmetrically so __NEXT_DATA__ links (e.g. `lurl.cc`) survive even when DOM prose is longer.
+        text = appendExternalLinksPreservingBudget(extractedBody.text, allExternalLinks, MAX_TEXT);
       } else {
-        // Keep full hydrated prose while preserving any non-image external links (e.g. `lurl.cc`) only found in DOM.
-        const missingDomLinks = extractedBody.externalLinks.filter((href) => !hydratedText.includes(href));
-        text = missingDomLinks.length ? cleanText([hydratedText, ...missingDomLinks].join('\n\n')) : hydratedText;
+        // Keep full hydrated prose while preserving any non-image external links only found in DOM, reserving tail budget.
+        text = appendExternalLinksPreservingBudget(hydratedText, allExternalLinks, MAX_TEXT);
       }
       const domImages = collectImages(article, 'img', (img) => !isInsideDcardComment(img, article));
       const images = domImages.length ? domImages : hydrated?.images || [];
@@ -2204,7 +2381,7 @@
   }
 
   const CF_CHALLENGE_TITLE_RE =
-    /^\s*(?:just a moment|attention required|one more step|請稍候|请稍候|確認您是人類|确认您是人类|正在驗證|正在验证|安全性驗證|安全验证)/i;
+    /^\s*(?:just a moment|attention required|one more step|access denied|sorry,\s*you have been blocked|you have been blocked|error\s*1020|error\s*1015|too many requests|請稍候|请稍候|確認您是人類|确认您是人类|正在驗證|正在验证|安全性驗證|安全验证)/i;
   const DCARD_PAGE_TITLE_SUFFIX_RE = /(?:[-|｜]\s*Dcard)\s*$/i;
 
   function hasDcardPageContent(doc) {
@@ -2215,16 +2392,16 @@
   }
 
   /**
-   * Detects ONLY genuine full-page Cloudflare challenge interstitials — never passive
+   * Detects genuine full-page Cloudflare challenge/block interstitials — never passive
    * Bot Management JS detection scripts (`/cdn-cgi/challenge-platform/.../jsd/main.js`)
    * or embedded Turnstile widgets inside an already-loaded Dcard page.
    */
   function isCloudflareChallengeDocument(doc) {
     if (!doc) return false;
-    // Unambiguous full-page Cloudflare interstitial containers always win immediately.
+    // Unambiguous full-page Cloudflare interstitial / WAF block containers always win immediately.
     if (
       doc.querySelector?.(
-        '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, form#challenge-form, #challenge-error-text, .cf-browser-verification',
+        '#challenge-running, #challenge-stage, #cf-challenge-running, #cf-wrapper, form#challenge-form, #challenge-error-text, .cf-browser-verification, .cf-error-details',
       )
     ) {
       return true;
@@ -2243,6 +2420,13 @@
         'script[src*="/cdn-cgi/challenge-platform"][src*="orchestrate"], #turnstile-wrapper, .cf-turnstile, [name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]',
       )
     ) {
+      return true;
+    }
+
+    // Detect Cloudflare WAF block pages ("Sorry, you have been blocked" / "Access denied" + Cloudflare/Ray ID).
+    const bodyText = String(doc.body?.textContent || '').slice(0, 4000);
+    if (/sorry,\s*you have been blocked/i.test(bodyText)) return true;
+    if (/access denied/i.test(bodyText) && /(?:cloudflare|ray\s*id|cf-ray|error\s*1020)/i.test(bodyText)) {
       return true;
     }
     return false;
@@ -2271,6 +2455,9 @@
     extractDcardNextDataPosts,
     extractDcardApiPost,
     extractDcardApiComment,
+    extractDcardApiSubComment,
+    textContainsUrl,
+    appendExternalLinksPreservingBudget,
     extractDcardReferencedPostUrls,
     extractDcardQuotedPostObj,
     formatDcardApiAuthor,

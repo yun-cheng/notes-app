@@ -23,11 +23,17 @@
   "optional_host_permissions": [
     "https://*/*",
     "http://localhost/*",
-    "http://127.0.0.1/*"
+    "http://127.0.0.1/*",
+    "http://[::1]/*"
   ],
   "background": {
     "service_worker": "background.js",
     "type": "module"
+  },
+  "externally_connectable": {
+    "matches": [
+      "https://notes-app.yuncheng-dev.workers.dev/*"
+    ]
   },
   "content_scripts": [
     {
@@ -54,9 +60,7 @@
     },
     {
       "matches": [
-        "https://notes-app.yuncheng-dev.workers.dev/*",
-        "http://localhost:5191/*",
-        "http://127.0.0.1:5191/*"
+        "https://notes-app.yuncheng-dev.workers.dev/*"
       ],
       "js": ["notes-bridge.js"],
       "run_at": "document_idle"

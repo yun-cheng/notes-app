@@ -153,15 +153,22 @@
             ? AbortSignal.timeout(API_TIMEOUT_MS)
             : undefined,
       });
-      if (res.status === 403 || res.status === 503) {
+      if (res.status === 403 || res.status === 429 || res.status === 503) {
         return { ok: false, blocked: true, status: res.status };
+      }
+      if (res.status === 404 || res.status === 410) {
+        return { ok: false, notFound: true, status: res.status };
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        // Cloudflare interstitials or WAF challenge pages often return text/html on /service/api/v2/*.
+        return { ok: false, blocked: true, status: res.status, htmlResponse: true };
       }
       if (!res.ok) {
         return { ok: false, status: res.status };
       }
-      const ct = (res.headers.get('content-type') || '').toLowerCase();
       if (!ct.includes('json')) {
-        return { ok: false, status: res.status };
+        return { ok: false, blocked: true, status: res.status };
       }
       const data = await res.json();
       return { ok: true, data };
@@ -226,7 +233,7 @@
       return {
         ok: false,
         blocked: !!apiRes.blocked,
-        error: apiRes.blocked ? 'Dcard API returned 403/503' : apiRes.error || 'Dcard API unavailable',
+        error: apiRes.blocked ? 'Dcard API returned 403/429/503 or challenge HTML' : apiRes.error || 'Dcard API unavailable',
       };
     }
 
@@ -416,7 +423,7 @@
       return {
         ok: false,
         blocked: !!apiRes.blocked,
-        error: apiRes.blocked ? 'Dcard API returned 403/503' : apiRes.error || 'Dcard topic API unavailable',
+        error: apiRes.blocked ? 'Dcard API returned 403/429/503 or challenge HTML' : apiRes.error || 'Dcard topic API unavailable',
       };
     }
 
@@ -449,6 +456,14 @@
 
     // 1. Primary path: gentle, sequential same-origin Dcard API v2 calls (avoiding bursty Promise.all fan-outs).
     const postRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}`);
+    if (postRes.notFound) {
+      return {
+        ok: false,
+        notFound: true,
+        status: postRes.status,
+        error: 'Dcard post was deleted or not found.',
+      };
+    }
     if (postRes.ok && postRes.data && typeof postRes.data === 'object' && !Array.isArray(postRes.data)) {
       const encodedId = encodeURIComponent(postId);
       const expectedComments =
@@ -620,7 +635,7 @@
       return {
         ok: false,
         blocked: !!postRes.blocked,
-        error: postRes.blocked ? 'Dcard API returned 403/503' : postRes.error || 'Dcard post API unavailable',
+        error: postRes.blocked ? 'Dcard API returned 403/429/503 or challenge HTML' : postRes.error || 'Dcard post API unavailable',
       };
     }
 
@@ -821,16 +836,55 @@
     // Only clear verification from a freshly loaded top-level Dcard page, never from an older tab programmatically injected hours later.
     if (window.top !== window) return;
     if (typeof performance !== 'undefined' && performance.now() > 60_000) return;
-    if (isCloudflareChallengePage(document)) return;
-    if (typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document)) {
-      try {
-        chrome.runtime.sendMessage({ type: 'NOTES_DCARD_PAGE_READY' }, () => {
-          void chrome.runtime.lastError;
-        });
-      } catch {
-        // Ignore extension unload races.
+
+    const tryCheck = () => {
+      if (isCloudflareChallengePage(document)) return 'blocked';
+      if (typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document)) {
+        try {
+          chrome.runtime.sendMessage({ type: 'NOTES_DCARD_PAGE_READY' }, () => {
+            void chrome.runtime.lastError;
+          });
+        } catch {
+          // Ignore extension unload races.
+        }
+        return 'sent';
       }
+      return 'pending';
+    };
+
+    if (tryCheck() !== 'pending') return;
+
+    // Client-hydrated Dcard SPA pages may finish rendering shortly after document_idle; observe briefly up to 15s.
+    let done = false;
+    let pollId = null;
+    let timeoutId = null;
+    let readyObserver = null;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      if (readyObserver) {
+        readyObserver.disconnect();
+        readyObserver = null;
+      }
+      if (pollId !== null) {
+        clearInterval(pollId);
+        pollId = null;
+      }
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+    const tick = () => {
+      if (done) return;
+      if (tryCheck() !== 'pending') cleanup();
+    };
+    if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+      readyObserver = new MutationObserver(tick);
+      readyObserver.observe(document.body || document.documentElement, { childList: true, subtree: true });
     }
+    pollId = setInterval(tick, 1000);
+    timeoutId = setTimeout(cleanup, 15_000);
   }
 
   refreshAutoSetting();

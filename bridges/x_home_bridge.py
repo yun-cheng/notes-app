@@ -19,11 +19,27 @@ import os
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
-from twikit import Client
 
 MAX_BATCH = 40
+MAX_TEXT_CHARS = 8000
+LOCALHOST_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def validate_push_url(push_url: str) -> str:
+    parsed = urlparse((push_url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.username or parsed.password:
+        raise ValueError("NOTES_PUSH_URL must not contain embedded credentials.")
+    if parsed.scheme == "https" and host:
+        return push_url.strip()
+    if parsed.scheme == "http" and host in LOCALHOST_HOSTS:
+        return push_url.strip()
+    raise ValueError(
+        "NOTES_PUSH_URL must use HTTPS (HTTP is only allowed for localhost, 127.0.0.1, or ::1)."
+    )
 
 
 def media_url_of(media: Any) -> str | None:
@@ -34,21 +50,16 @@ def media_url_of(media: Any) -> str | None:
     return url if isinstance(url, str) and url.startswith("https://") else None
 
 
-async def fetch_following_tweets(cookies_path: Path, count: int = 30) -> list[dict[str, Any]]:
-    if not cookies_path.exists():
-        raise SystemExit(f"Cookies file not found: {cookies_path}")
-    client = Client("en-US")
-    client.load_cookies(str(cookies_path))
-    tweets = await client.get_latest_timeline(count=count)
-
+def normalize_tweets(tweets: Any) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for t in tweets:
+    for t in tweets or []:
         tid = str(getattr(t, "id", "") or "").strip()
         if not tid:
             continue
         user = getattr(t, "user", None)
-        screen_name = getattr(user, "screen_name", "") if user else ""
-        text = (getattr(t, "full_text", None) or getattr(t, "text", "") or "").strip()
+        screen_name = str(getattr(user, "screen_name", "") or "").strip() if user else ""
+        raw_text = getattr(t, "full_text", None) or getattr(t, "text", "") or ""
+        text = str(raw_text).strip()[:MAX_TEXT_CHARS]
 
         dt = getattr(t, "created_at_datetime", None)
         if dt is not None and hasattr(dt, "timestamp"):
@@ -64,6 +75,8 @@ async def fetch_following_tweets(cookies_path: Path, count: int = 30) -> list[di
                 images.append(url)
             if len(images) >= 6:
                 break
+        if not text and not images:
+            continue
         items.append(
             {
                 "externalId": f"x:{tid}",
@@ -78,15 +91,32 @@ async def fetch_following_tweets(cookies_path: Path, count: int = 30) -> list[di
     return items
 
 
+async def fetch_following_tweets(cookies_path: Path, count: int = 30) -> list[dict[str, Any]]:
+    from twikit import Client
+
+    if not cookies_path.exists():
+        raise SystemExit(f"Cookies file not found: {cookies_path}")
+    client = Client("en-US")
+    client.load_cookies(str(cookies_path))
+    tweets = await client.get_latest_timeline(count=count)
+    return normalize_tweets(tweets)
+
+
 def main() -> int:
     push_url = os.environ.get("NOTES_PUSH_URL", "").strip()
     token = os.environ.get("NOTES_FEED_TOKEN", "").strip()
     if not push_url or not token:
         print("Set NOTES_PUSH_URL and NOTES_FEED_TOKEN.", file=sys.stderr)
         return 1
+    try:
+        push_url = validate_push_url(push_url)
+    except ValueError as exc:
+        print(f"[x-bridge] {exc}", file=sys.stderr)
+        return 1
 
     cookies_path = Path(
-        os.environ.get("X_COOKIES_FILE", str(Path.home() / ".config/notes-bridges/x-cookies.json"))
+        os.environ.get("X_COOKIES_FILE", "").strip()
+        or str(Path.home() / ".config/notes-bridges/x-cookies.json")
     )
     items = asyncio.run(fetch_following_tweets(cookies_path))
     if not items:

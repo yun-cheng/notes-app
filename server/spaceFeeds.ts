@@ -3556,7 +3556,7 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
       password = cleanPwd;
     }
     const candidatePasswords = Array.isArray(body?.candidatePasswords)
-      ? body.candidatePasswords.filter((v): v is string => typeof v === 'string').slice(0, 3)
+      ? body.candidatePasswords.filter((v): v is string => typeof v === 'string').slice(0, 4)
       : undefined;
     const result = await resolveShortMediaLink(rawUrl, webFetch, {
       password,

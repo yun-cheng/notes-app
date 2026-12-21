@@ -3,6 +3,7 @@ import { splitLinks } from './content';
 import { canonicalFeedImageUrl, resolveInlineImageUrl } from './feedDisplay';
 import {
   buildDatePasswordCandidates,
+  extractShortMediaLinksFromDocs,
   formatTaipeiMmdd,
   isShortMediaLinkUrl,
   parseShortMediaLink,
@@ -48,10 +49,49 @@ describe('shortMediaLink', () => {
     const dec21Taipei = Date.UTC(2026, 11, 20, 18, 0, 0);
     const dec19Taipei = Date.UTC(2026, 11, 19, 4, 0, 0);
     expect(formatTaipeiMmdd(dec21Taipei)).toBe('1221');
-    expect(buildDatePasswordCandidates({ postCreatedAt: dec19Taipei, now: dec21Taipei })).toEqual(['1219', '1221']);
-    // When post date matches today, includes yesterday as a second fallback candidate
+    expect(buildDatePasswordCandidates({ postCreatedAt: dec19Taipei, now: dec21Taipei })).toEqual(['1219', '1221', '1220']);
+    // When post date matches today, includes yesterday as a fallback candidate
     expect(buildDatePasswordCandidates({ postCreatedAt: dec21Taipei, now: dec21Taipei })).toEqual(['1221', '1220']);
     expect(buildDatePasswordCandidates({ now: dec21Taipei })).toEqual(['1221', '1220']);
+  });
+
+  it('extracts unique lurl.cc and myppt.cc links from personal notes & multi-page ProseMirror docs while skipping code blocks', () => {
+    const doc1 = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'Check https://lurl.cc/Note01 and ' },
+            {
+              type: 'text',
+              text: 'this video',
+              marks: [{ type: 'link', attrs: { href: 'https://myppt.cc/Vid02' } }],
+            },
+          ],
+        },
+        {
+          type: 'codeBlock',
+          content: [{ type: 'text', text: 'https://lurl.cc/InCode99' }],
+        },
+      ],
+    };
+    const doc2 = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Duplicate https://lurl.cc/Note01 plus https://myppt.cc/Page2A' }],
+        },
+      ],
+    };
+    const links = extractShortMediaLinksFromDocs([doc1, doc2], 12, ['Watch https://lurl.cc/TodoTitle1']);
+    expect(links.map((l) => l.canonicalUrl)).toEqual([
+      'https://lurl.cc/TodoTitle1',
+      'https://lurl.cc/Note01',
+      'https://myppt.cc/Vid02',
+      'https://myppt.cc/Page2A',
+    ]);
   });
 
   it('keeps CJK punctuation and password hints separate in splitLinks', () => {

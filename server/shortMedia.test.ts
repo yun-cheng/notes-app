@@ -62,6 +62,7 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     `;
     expect(extractShortMediaFromHtml(html, 'https://lurl.cc/Demo01')).toEqual({
       images: ['https://img.lurl.cc/uploads/demo-cat.jpg'],
+      videos: [],
       hasVideo: false,
       title: 'Cat Photo',
     });
@@ -135,8 +136,11 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       url: 'https://lurl.cc/Demo01',
       host: 'lurl.cc',
       images: ['https://img.lurl.cc/p/sunset.webp'],
+      mediaKind: 'image',
+      passwordProtected: true,
       unlockedWith: '1221',
       title: 'Sunset',
+      uploadDate: '2026-12-21',
     });
     expect(calls).toHaveLength(2);
     expect(calls[1].cookie).toContain('PHPSESSID=sess_abc');
@@ -213,19 +217,85 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
     });
   });
 
-  it('reports expired links and video-only links cleanly as external_only', async () => {
+  it('reports expired links cleanly as Expired and extracts playable videos + rich metadata from unlocked pages', async () => {
     const expiredFetch: WebFetch = async () => htmlRes('<html><body>此連結已失效或已過期</body></html>', { status: 404 });
     expect(await resolveShortMediaLink('https://lurl.cc/Old01', expiredFetch)).toMatchObject({
       status: 'external_only',
       reason: 'expired',
+      message: 'Expired',
     });
 
     const videoFetch: WebFetch = async () =>
-      htmlRes('<html><body><video controls><source src="https://cdn.lurl.cc/clip.mp4" type="video/mp4" /></video></body></html>');
-    expect(await resolveShortMediaLink('https://lurl.cc/Vid01', videoFetch)).toMatchObject({
-      status: 'external_only',
-      reason: 'video',
+      htmlRes(
+        `<html>
+          <head>
+            <title>夜市逛街影片 - LURL</title>
+            <meta name="description" content="週五晚上逛夜市實拍紀錄" />
+          </head>
+          <body>
+            <p>上傳時間：2026-12-21 20:15 · 檔案大小：8.5 MB · 有效期限：2026-12-28</p>
+            <video controls poster="https://img.lurl.cc/uploads/thumb.jpg">
+              <source src="https://cdn.lurl.cc/clip.mp4" type="video/mp4" />
+            </video>
+          </body>
+        </html>`,
+      );
+    expect(await resolveShortMediaLink('https://lurl.cc/Vid01', videoFetch)).toEqual({
+      status: 'ok',
+      url: 'https://lurl.cc/Vid01',
+      host: 'lurl.cc',
+      videos: ['https://cdn.lurl.cc/clip.mp4'],
+      poster: 'https://img.lurl.cc/uploads/thumb.jpg',
+      mediaKind: 'video',
+      title: '夜市逛街影片',
+      description: '週五晚上逛夜市實拍紀錄',
+      uploadDate: '2026-12-21 20:15',
+      fileSize: '8.5 MB',
+      expiresText: '2026-12-28',
     });
+
+    // Password-protected video unlocked automatically via date hint returns direct video URLs + metadata!
+    const lockedVideoFetch: WebFetch = async (_u, init) => {
+      if ((init.method ?? 'GET') === 'GET') {
+        return htmlRes(
+          `<html>
+            <head><title>LURL</title></head>
+            <body>
+              <div>上傳日期：2026-12-21</div>
+              <form action="/VidPwd" method="POST"><input type="password" name="password" /></form>
+            </body>
+          </html>`,
+        );
+      }
+      const pwd = new URLSearchParams(typeof init.body === 'string' ? init.body : '').get('password');
+      if (pwd === '1221') {
+        return htmlRes(
+          `<html><head><title>開箱短片 - LURL</title></head><body><video src="https://cdn.lurl.cc/unbox.mp4"></video></body></html>`,
+        );
+      }
+      return htmlRes(`<html><body>密碼錯誤<form method="POST"><input type="password" name="password" /></form></body></html>`);
+    };
+    expect(await resolveShortMediaLink('https://lurl.cc/VidPwd', lockedVideoFetch)).toMatchObject({
+      status: 'ok',
+      videos: ['https://cdn.lurl.cc/unbox.mp4'],
+      mediaKind: 'video',
+      passwordProtected: true,
+      unlockedWith: '1221',
+      title: '開箱短片',
+      uploadDate: '2026-12-21',
+    });
+
+    // Script video URL extraction handles minified single-quoted JS & signed query strings cleanly and ignores HTML comments
+    const minifiedScriptVideoHtml = `<html><body>
+      <!-- https://evil.example/comment-fake.mp4 -->
+      <video id="player"></video>
+      <script>initPlayer({poster:'https://img.lurl.cc/a.jpg',src:'https://cdn.lurl.cc/clip.mp4?sig=1&exp=2',autoplay:false});play('https://cdn.lurl.cc/second.webm?tok=xyz');done();</script>
+    </body></html>`;
+    const extracted = extractShortMediaFromHtml(minifiedScriptVideoHtml, 'https://lurl.cc/MinVid');
+    expect(extracted.videos).toEqual([
+      'https://cdn.lurl.cc/clip.mp4?sig=1&exp=2',
+      'https://cdn.lurl.cc/second.webm?tok=xyz',
+    ]);
   });
 
   it('enforces SSRF defenses: rejects non-allowlisted hosts, off-origin HTML redirects, off-origin form actions, and never leaks cookies off-origin', async () => {

@@ -831,13 +831,26 @@ export interface JoinFolderResult {
   skippedVaultIds: string[];
 }
 
-/** Response from `POST /api/feeds/resolve-short-media` for click-to-load `lurl.cc` / `myppt.cc` previews. */
+/** Response from `POST /api/feeds/resolve-short-media` for `lurl.cc` / `myppt.cc` previews across all entries. */
 export interface ShortMediaResolveResponse {
   status: 'ok' | 'password_required' | 'external_only';
   url: string;
   host: 'lurl.cc' | 'myppt.cc';
   images?: string[];
+  /** Direct playable HTTPS video URLs (`.mp4` / `.webm` / `.m3u8` / `.mov`) extracted from unlocked pages. */
+  videos?: string[];
+  /** Optional HTTPS poster thumbnail image URL for video previews. */
+  poster?: string;
+  mediaKind?: 'image' | 'video' | 'mixed';
   title?: string;
+  description?: string;
+  /** Visible upload date/time parsed from the page (e.g. `2026-12-21 15:30`). */
+  uploadDate?: string;
+  /** Visible file size string when present on the page (e.g. `4.2 MB`). */
+  fileSize?: string;
+  /** Visible expiration note when present on the page (e.g. `2026-12-28`). */
+  expiresText?: string;
+  passwordProtected?: boolean;
   unlockedWith?: string;
   triedPasswords?: string[];
   wrongPassword?: boolean;

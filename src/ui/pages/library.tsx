@@ -400,12 +400,12 @@ function HeldDays<T extends { id: string }>({ title, days: held, filtered, noun,
  */
 export function LinksPage() {
   const { days, filter } = useLibrary<LinkInfo>(linkDays);
-  const { repo, vaults } = useCards();
+  const { repo, vaults, keyring } = useCards();
   // Its search finds a link by its page's title and description too, as this device has them: none is asked for to search.
   const previewed = useMemo(() => {
-    const open = new Set(vaults.filter((v) => !v.encryption).map((v) => v.id));
+    const open = new Set(vaults.filter((v) => !v.encryption && !keyring.isEncrypted(v.id)).map((v) => v.id));
     return new Set(days.flatMap((d) => d.items.filter((i) => open.has(i.card.vaultId)).map((i) => i.id)));
-  }, [days, vaults]);
+  }, [days, vaults, keyring]);
   // Read again only when the links change, not each time an entry does.
   const asked = [...previewed].sort().join('\n');
   const [kept, setKept] = useState<ReadonlyMap<string, LinkPreview>>(new Map());
@@ -445,13 +445,13 @@ export function LinksPage() {
 const fileText = (file: DayItem<FileInfo>) => file.name;
 
 function LinkRow({ url, card }: { url: string; card: Card }) {
-  const { vaults } = useCards();
+  const { vaults, keyring } = useCards();
   const vault = vaults.find((v) => v.id === card.vaultId);
   const ref = useRef<HTMLSpanElement>(null);
   const near = useInView(ref, '600px 0px');
   return (
     <span ref={ref} className="held__thing">
-      <LinkCard url={url} preview={near && !!vault && !vault.encryption} address />
+      <LinkCard url={url} preview={near && !!vault && !vault.encryption && !keyring.isEncrypted(card.vaultId)} address />
     </span>
   );
 }

@@ -480,4 +480,87 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       'https://img.lurl.cc/real-after-unicode.jpg',
     ]);
   });
+
+  it('rejects query-string .mp4 traps, http posters, and script/comment i18n false positives, and scrubs BiDi metadata', async () => {
+    // 1. `<script>` video fallback rejects query/fragment `.mp4` traps and userinfo URLs while keeping real signed `.mp4` URLs, and rejects `http://` poster.
+    const scriptTrapHtml = `
+      <html>
+        <head>
+          <!-- <title>Comment Title</title><meta name="description" content="Comment desc should be ignored" /> -->
+          <title>日出\u202e縮時\u0007 — LURL</title>
+          <meta property="og:description" content="清晨\u2066五點\u2069拍攝的\u001b雲海" />
+        </head>
+        <body>
+          <!-- 上傳時間：2026-01-01 -->
+          <video controls poster="http://img.lurl.cc/insecure-poster.jpg"></video>
+          <script>
+            const pixel = "https://tracker.example/ping?next=fake.mp4&x=1";
+            const userinfo = "https://user:pass@cdn.lurl.cc/secret.mp4";
+            const real = "https://cdn.lurl.cc/videos/clip.mp4?token=abc123&exp=999";
+          </script>
+          <p>上傳時間：2026-12-21</p>
+        </body>
+      </html>
+    `;
+    const extracted = extractShortMediaFromHtml(scriptTrapHtml, 'https://lurl.cc/Trap1');
+    expect(extracted.videos).toEqual(['https://cdn.lurl.cc/videos/clip.mp4?token=abc123&exp=999']);
+    expect(extracted.poster).toBeUndefined();
+    expect(extracted.title).toBe('日出縮時');
+    expect(extracted.description).toBe('清晨五點拍攝的雲海');
+    expect(extractUploadDateMmdd(scriptTrapHtml)).toBe('1221');
+
+    // 2. JS bundle i18n strings (`連結已失效` / `密碼錯誤`) inside `<script>` or comments must NOT trigger false expired or wrongPassword.
+    const jsI18nNoMediaFetch: WebFetch = async () =>
+      htmlRes(`
+        <html><body>
+          <!-- 連結已失效 -->
+          <script>const i18n = { expired: "連結已失效", badPwd: "密碼錯誤" };</script>
+          <p>頁面載入中</p>
+        </body></html>
+      `);
+    expect(await resolveShortMediaLink('https://lurl.cc/JsI18n', jsI18nNoMediaFetch)).toMatchObject({
+      status: 'external_only',
+      reason: 'no_image',
+    });
+
+    const jsI18nLockedFetch: WebFetch = async () =>
+      htmlRes(`
+        <html><body>
+          <script>const errMsg = "密碼錯誤";</script>
+          <form method="POST"><input type="password" name="pwd" /></form>
+        </body></html>
+      `);
+    const lockedRes = await resolveShortMediaLink('https://lurl.cc/JsLock', jsI18nLockedFetch, {
+      candidatePasswords: ['1221'],
+      now: Date.UTC(2026, 11, 21),
+    });
+    expect(lockedRes).toMatchObject({
+      status: 'password_required',
+      wrongPassword: false,
+    });
+
+    // 3. Literal `"<!--"` inside inline `<script>` must NOT truncate subsequent title, form, upload date, or script video extraction.
+    const commentInsideScriptHtml = `
+      <html>
+        <head>
+          <script>const commentRe = /<!--/; const src = "https://cdn.lurl.cc/v/real-clip.mp4";</script>
+          <title>Inline\u0085Comment\u200fSafe</title>
+        </head>
+        <body>
+          <video controls></video>
+          <p>上傳時間：2026-12-21</p>
+        </body>
+      </html>
+    `;
+    const safeExtracted = extractShortMediaFromHtml(commentInsideScriptHtml, 'https://lurl.cc/ScriptComment');
+    expect(safeExtracted.title).toBe('InlineCommentSafe');
+    expect(safeExtracted.videos).toEqual(['https://cdn.lurl.cc/v/real-clip.mp4']);
+    expect(extractUploadDateMmdd(commentInsideScriptHtml)).toBe('1221');
+
+    // 4. `<a href="https://tracker.example/?next=fake.mp4">` must NOT misclassify a no-media page as `hasVideo`.
+    const queryTrapLinkHtml = `<html><body><a href="https://tracker.example/?next=fake.mp4">Track</a></body></html>`;
+    const queryTrapExtracted = extractShortMediaFromHtml(queryTrapLinkHtml, 'https://lurl.cc/QueryTrap');
+    expect(queryTrapExtracted.videos).toEqual([]);
+    expect(queryTrapExtracted.hasVideo).toBe(false);
+  });
 });

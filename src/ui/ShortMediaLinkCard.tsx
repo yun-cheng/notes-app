@@ -219,6 +219,7 @@ export function ShortMediaLinkCard({
 
         // Store only transient uncached results in localResult; cached results flow through `useCachedShortMedia`.
         if (res.status === 'external_only' && res.reason === 'unreachable') {
+          if (trimmedPwd) triedSharedPwdsRef.current.delete(trimmedPwd);
           setLocalResult(res);
         } else {
           setLocalResult(null);
@@ -226,9 +227,12 @@ export function ShortMediaLinkCard({
         setBrokenImages(new Set());
         if (res.status === 'ok') {
           setPasswordInput('');
-          if (res.unlockedWith) {
-            group?.broadcastPassword(res.unlockedWith, link.canonicalUrl, { verified: true });
+          const verifiedPwd = res.unlockedWith || (res.passwordProtected ? trimmedPwd : undefined);
+          if (verifiedPwd && !opts.fromGroupBroadcast) {
+            group?.broadcastPassword(verifiedPwd, link.canonicalUrl, { verified: true });
           }
+        } else if (res.status === 'external_only' && res.reason === 'video' && res.unlockedWith && !opts.fromGroupBroadcast) {
+          group?.broadcastPassword(res.unlockedWith, link.canonicalUrl, { verified: true });
         } else if (res.status === 'password_required' && group && (!trimmedPwd || opts.fromGroupBroadcast)) {
           // If a sibling link in this entry already unlocked with a verified password we haven't tried, try it once!
           const shared = group.getSharedPasswords().find((p) => !triedSharedPwdsRef.current.has(p));
@@ -240,6 +244,7 @@ export function ShortMediaLinkCard({
         }
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return;
+        if (trimmedPwd) triedSharedPwdsRef.current.delete(trimmedPwd);
         setErrorMsg(err instanceof Error && err.message ? err.message : `Could not load ${link.label} right now.`);
       } finally {
         if (mountedRef.current && seq === seqRef.current) {
@@ -315,9 +320,10 @@ export function ShortMediaLinkCard({
           .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
           .filter((u): u is string => !!u && u.startsWith('https://') && isPublicFeedImageUrl(u))
       : [];
+  const safePoster = result?.poster ? safeHttpHref(result.poster) : null;
   const poster =
-    result?.poster && safeHttpHref(result.poster) && isPublicFeedImageUrl(result.poster)
-      ? result.poster
+    safePoster && safePoster.startsWith('https://') && isPublicFeedImageUrl(safePoster)
+      ? safePoster
       : undefined;
 
   const visibleImages = images.filter((u) => !brokenImages.has(u));
@@ -353,10 +359,8 @@ export function ShortMediaLinkCard({
     e.preventDefault();
     const clean = passwordInput.trim();
     if (!clean || loading || !canFetch) return;
-    triedSharedPwdsRef.current.add(clean);
+    // Verify against this link first; on `status === 'ok'`, `runResolve` broadcasts `{ verified: true }` to all locked siblings.
     void runResolve({ explicitPassword: clean });
-    // Propagate the entered password live to currently locked siblings without polluting verifiedPasswordsRef until confirmed.
-    group?.broadcastPassword(clean, link.canonicalUrl, { verified: false });
   };
 
   return (

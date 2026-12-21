@@ -12,6 +12,7 @@ interface CacheEntry {
 
 const resultCache = new Map<string, CacheEntry>();
 const inFlightAuto = new Map<string, Promise<ShortMediaResolveResponse>>();
+const urlSeq = new Map<string, number>();
 const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
@@ -36,10 +37,20 @@ export function getCachedShortMedia(canonicalUrl: string, now = Date.now()): Sho
   return hit.res;
 }
 
-export function setCachedShortMedia(canonicalUrl: string, res: ShortMediaResolveResponse, now = Date.now()): void {
+export function setCachedShortMedia(
+  canonicalUrl: string,
+  res: ShortMediaResolveResponse,
+  now = Date.now(),
+  opts?: { allowDowngrade?: boolean },
+): void {
   // Don't cache transient network failures so retry works immediately on next open.
   if (res.status === 'external_only' && res.reason === 'unreachable') return;
-  if (resultCache.size >= MAX_CACHE_ENTRIES && !resultCache.has(canonicalUrl)) {
+  // Never allow a slower/non-forced locked result to overwrite a fresh unlocked media result.
+  const existing = getCachedShortMedia(canonicalUrl, now);
+  if (!opts?.allowDowngrade && existing?.status === 'ok' && res.status === 'password_required') return;
+  if (resultCache.has(canonicalUrl)) {
+    resultCache.delete(canonicalUrl);
+  } else if (resultCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = resultCache.keys().next().value;
     if (oldest !== undefined) resultCache.delete(oldest);
   }
@@ -60,13 +71,26 @@ export function resetShortMediaCache(): void {
   cacheEpoch++;
   resultCache.clear();
   inFlightAuto.clear();
+  urlSeq.clear();
   emitCacheChange();
+}
+
+function nextUrlSeq(url: string): number {
+  const next = (urlSeq.get(url) ?? 0) + 1;
+  if (urlSeq.has(url)) urlSeq.delete(url);
+  else if (urlSeq.size >= MAX_CACHE_ENTRIES * 2) {
+    const oldest = urlSeq.keys().next().value;
+    if (oldest !== undefined) urlSeq.delete(oldest);
+  }
+  urlSeq.set(url, next);
+  return next;
 }
 
 /**
  * Resolves a `lurl.cc` / `myppt.cc` link through `/api/feeds/resolve-short-media`, deduplicating concurrent
  * auto-load requests for the same URL and caching successful/expired/locked results in memory.
- * Uses `cacheEpoch` so in-flight responses from a previous account never repopulate the cache after sign-out/switch.
+ * Uses `cacheEpoch` + per-URL monotonic `urlSeq` so stale in-flight responses from a previous account or
+ * slower auto-load can never overwrite a newer manual unlock or forced retry.
  */
 export async function resolveShortMediaWithCache(opts: {
   url: string;
@@ -82,9 +106,10 @@ export async function resolveShortMediaWithCache(opts: {
     if (cached) return cached;
     const inflight = inFlightAuto.get(url);
     if (inflight) return inflight;
+    const seq = nextUrlSeq(url);
     const p = resolveShortMedia({ url, ...(mutableCands ? { candidatePasswords: mutableCands } : {}) })
       .then((res) => {
-        if (epoch === cacheEpoch) setCachedShortMedia(url, res);
+        if (epoch === cacheEpoch && urlSeq.get(url) === seq) setCachedShortMedia(url, res);
         return res;
       })
       .finally(() => {
@@ -93,11 +118,19 @@ export async function resolveShortMediaWithCache(opts: {
     inFlightAuto.set(url, p);
     return p;
   }
+  inFlightAuto.delete(url);
+  const seq = nextUrlSeq(url);
   const res = await resolveShortMedia({
     url,
     ...(password ? { password } : mutableCands ? { candidatePasswords: mutableCands } : {}),
   });
-  if (epoch === cacheEpoch) setCachedShortMedia(url, res);
+  if (epoch === cacheEpoch) {
+    const isLatest = urlSeq.get(url) === seq;
+    const existing = getCachedShortMedia(url);
+    if (isLatest || (res.status === 'ok' && (!existing || existing.status === 'password_required'))) {
+      setCachedShortMedia(url, res, Date.now(), { allowDowngrade: Boolean(force) && isLatest });
+    }
+  }
   return res;
 }
 

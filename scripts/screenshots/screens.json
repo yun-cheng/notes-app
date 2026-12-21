@@ -497,6 +497,41 @@
       "differences": [
         "Native apps (Android / Apple): Sign-in opens system OAuth browser / ASWebAuthenticationSession and returns via custom URL scheme."
       ]
+    },
+    {
+      "id": "feed-space",
+      "title": "Feed Space (For You)",
+      "group": "Feeds",
+      "webOnly": true,
+      "description": "Dedicated Feed Space in For You view combining PTT ANSI, Dcard discussions, and rich link excerpts.",
+      "expected": "Pinned single-row Feed filter bar in the header (For You / source / read status / time), centered story cards with source badges, topic pills, and engagement counts, and no bottom composer.",
+      "differences": [
+        "Android / Apple: Feed Space UI capture pending full native Feed Space parity."
+      ]
+    },
+    {
+      "id": "feed-post-detail",
+      "title": "Feed Post Detail & Comments",
+      "group": "Feeds",
+      "fullPage": true,
+      "webOnly": true,
+      "description": "Full-page Feed post reader with PTT ANSI color styling, auto-unlocked lurl.cc rich media card, and BBS/Dcard comments.",
+      "expected": "Sticky reader header with Back and space name, readable ANSI-colored body text in both Light and Dark themes, unlocked lurl.cc image card, and structured comments list below without horizontal overflow.",
+      "differences": [
+        "Android / Apple: Feed post reader screenshot capture pending full native Feed Space parity."
+      ]
+    },
+    {
+      "id": "feed-algorithm",
+      "title": "Feed Algorithm Settings",
+      "group": "Feeds",
+      "fullPage": true,
+      "webOnly": true,
+      "description": "Feed taste profile and algorithm controls: interest prompt, digest language, serendipity slider, and source/topic weight pills.",
+      "expected": "Clean Settings sub-page with interest prompt textarea, digest language selector, serendipity range slider, board/source weights, and Save algorithm preferences CTA.",
+      "differences": [
+        "Android / Apple: Feed Algorithm Settings capture pending native parity."
+      ]
     }
   ],
   "videos": [

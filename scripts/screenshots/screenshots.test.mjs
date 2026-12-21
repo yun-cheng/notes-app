@@ -44,6 +44,7 @@ describe('resolve-screens.mjs', () => {
     const pages = resolveScreens('pages');
     assert.equal(pages.some((id) => id.startsWith('feature-')), false);
     assert.equal(features.length + pages.length, catalog.screens.length);
+    assert.deepEqual(resolveScreens('feeds'), ['feed-space', 'feed-post-detail', 'feed-algorithm']);
     assert.deepEqual(resolveScreens('all'), []);
     assert.throws(() => resolveScreens('does-not-exist'), /Unknown screen/);
   });
@@ -74,8 +75,9 @@ describe('cross-platform capture parity', () => {
   const jvmExcluded = new Set(['map', 'feature-place-picker']);
 
   it('references every catalog screen across Web, Android JVM, Android Emulator, and Apple', () => {
-    for (const { id } of catalog.screens) {
+    for (const { id, webOnly } of catalog.screens) {
       assert.ok(webScreensSrc.includes(`'${id}'`), `capture-web.mjs missing screen: ${id}`);
+      if (webOnly) continue;
       assert.ok(androidEmuSrc.includes(`"${id}"`), `EmulatorScreenshotTest.kt missing screen: ${id}`);
       assert.ok(appleSrc.includes(`"${id}"`), `ScreenshotCaptureTests.swift missing screen: ${id}`);
       if (!jvmExcluded.has(id)) {

@@ -87,11 +87,17 @@ const MIN_VALID_EPOCH_MS = Date.UTC(1995, 0, 1);
 const PRIVATE_V4 = [
   /^0\./,
   /^10\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
   /^127\./,
   /^169\.254\./,
   /^172\.(1[6-9]|2\d|3[01])\./,
+  /^192\.0\.0\./,
+  /^192\.0\.2\./,
+  /^192\.88\.99\./,
   /^192\.168\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+  /^198\.1[89]\./,
+  /^198\.51\.100\./,
+  /^203\.0\.113\./,
   /^22[4-9]\./,
   /^2[3-5]\d\./,
 ];
@@ -101,9 +107,22 @@ function isPublicHost(url: URL): boolean {
   if (url.port && url.port !== '80' && url.port !== '443') return false;
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host.includes('.') && !host.includes(':')) return false;
-  if (host === 'localhost' || /\.(localhost|local|internal|lan|home|arpa)$/.test(host)) return false;
+  if (
+    host === 'localhost' ||
+    host === 'metadata.goog' ||
+    /\.(localhost|local|localdomain|internal|intranet|corp|lan|home|private|arpa)$/.test(host)
+  ) {
+    return false;
+  }
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
-  if (host.includes(':')) return !/^(::|::1|0:|fc|fd|fe[89abcdef]|ff|::ffff:|64:ff9b:|100:|2001:db8:|2001:0?0?0?0?:|2002:)/.test(host);
+  if (host.includes(':')) {
+    if (host.includes('%')) return false;
+    const first = host.split(':')[0];
+    if (!first) return false;
+    const h0 = parseInt(first, 16);
+    if (!Number.isFinite(h0) || (h0 & 0xe000) !== 0x2000) return false;
+    return !/^(2001:db8:|2001:0?0?0?0?:|2002:|3fff:0?)/i.test(host);
+  }
   return true;
 }
 
@@ -207,20 +226,88 @@ export function extractImagesFromHtml(html: string, baseUrl?: string): string[] 
   return out;
 }
 
+/** Strictly 1-to-1 ASCII lowercasing so UTF-16 slice offsets never shift on Unicode case expansions (e.g. `İ`). */
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+
+function stripHtmlCommentsLinear(src: string): string {
+  let out = '';
+  let pos = 0;
+  while (pos < src.length) {
+    const start = src.indexOf('<!--', pos);
+    if (start < 0) {
+      out += src.slice(pos);
+      break;
+    }
+    out += src.slice(pos, start);
+    const end = src.indexOf('-->', start + 4);
+    if (end < 0) break;
+    pos = end + 3;
+  }
+  return out;
+}
+
+function findCloseTagLinear(lower: string, tag: string, from: number, skipCdata = false): { start: number; end: number } | null {
+  const needle = `</${tag}`;
+  let idx = from;
+  while (idx < lower.length) {
+    const closeIdx = lower.indexOf(needle, idx);
+    if (closeIdx < 0) return null;
+    if (skipCdata) {
+      const cdataStart = lower.indexOf('<![cdata[', idx);
+      if (cdataStart >= 0 && cdataStart < closeIdx) {
+        const cdataEnd = lower.indexOf(']]>', cdataStart + 9);
+        if (cdataEnd < 0) return null;
+        idx = cdataEnd + 3;
+        continue;
+      }
+    }
+    let end = closeIdx + needle.length;
+    while (end < lower.length && (lower[end] === ' ' || lower[end] === '\t' || lower[end] === '\n' || lower[end] === '\r')) end++;
+    if (lower[end] === '>') return { start: closeIdx, end: end + 1 };
+    idx = closeIdx + needle.length;
+  }
+  return null;
+}
+
+/** Strips paired/self-closing non-content blocks (`script`, `style`, `iframe`, `noscript`, `svg`) of ANY size in O(N). */
+function stripNonContentBlocks(src: string): string {
+  const lower = asciiLower(src);
+  const openRe = /<(script|style|iframe|noscript|svg)(?=[\s/>])[^<>]*>/gi;
+  let out = '';
+  let pos = 0;
+  let m: RegExpExecArray | null;
+  while ((m = openRe.exec(src)) !== null) {
+    const openStart = m.index;
+    const openTag = m[0];
+    const openEnd = openStart + openTag.length;
+    out += src.slice(pos, openStart);
+    if (openTag.endsWith('/>')) {
+      pos = openEnd;
+      continue;
+    }
+    const close = findCloseTagLinear(lower, m[1].toLowerCase(), openEnd);
+    if (!close) {
+      pos = src.length;
+      break;
+    }
+    pos = close.end;
+    openRe.lastIndex = close.end;
+  }
+  if (pos < src.length) out += src.slice(pos);
+  return out;
+}
+
 /** Converts an RSS/Atom/JSON-Feed HTML snippet into clean readable Markdown (stripping images/scripts). */
 export function feedHtmlToMarkdown(html: string, baseUrl?: string): string {
   let src = html.length > MAX_HTML_INPUT_CHARS ? html.slice(0, MAX_HTML_INPUT_CHARS) : html;
-  // Strip self-closing non-content tags BEFORE paired tags so `<svg ... />` cannot consume following content.
-  src = src
-    .replace(/<!--[\s\S]{0,4000}?-->/g, '')
-    .replace(/<(?:script|style|iframe|noscript|svg)\b[^>]{0,500}\/>/gi, '')
-    .replace(/<(script|style|iframe|noscript|svg)\b[^>]{0,500}>[\s\S]{0,20000}?<\/\1\s*>/gi, '')
-    .replace(/<(?:img|video|source|audio|hr)\b[^>]{0,1000}\/?>/gi, '\n');
+  // Strip comments and non-content blocks of any size (even > 20 KB) in strict O(N) time.
+  src = stripNonContentBlocks(stripHtmlCommentsLinear(src)).replace(/<(?:img|video|source|audio|hr)\b[^<>]{0,1000}\/?>/gi, '\n');
 
   // Keep entity decoding to a single final pass so `&lt;...&gt;` inside links/blockquotes is never stripped as HTML.
+  // Require whitespace before `href=` so `data-href=` is never misread as the link target.
   src = src
     .replace(
-      /<a\b[^>]{0,600}href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]{0,400}>([^<]{0,500}(?:<(?!\/a\b)[^>]{0,200}>[^<]{0,500}){0,8})<\/a\s*>/gi,
+      /<a\b[^<>]{0,600}?\s+href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s<>]+))[^<>]{0,400}>([^<]{0,500}(?:<(?!\/a\b)[^<>]{0,200}>[^<]{0,500}){0,8})<\/a\s*>/gi,
       (_, a: string | undefined, b: string | undefined, c: string | undefined, inner: string) => {
         const href = cleanHttpUrl(a ?? b ?? c, baseUrl);
         const label = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().replace(/[\[\]]/g, '');
@@ -319,29 +406,38 @@ function dedupeImages(candidates: (string | undefined)[], baseUrl?: string): str
   return out;
 }
 
-/** Linear-time XML element extractor (`<item>...</item>` or `<entry>...</entry>`) with hard count cap (zero ReDoS). */
+/** Linear-time XML element extractor (`<item>...</item>` or `<entry>...</entry>`) skipping CDATA sections (zero ReDoS). */
 function extractTagBlocks(xml: string, tagName: 'item' | 'entry', limit: number): string[] {
-  const lower = xml.toLowerCase();
+  const lower = asciiLower(xml);
   const openNeedle = `<${tagName}`;
-  const closeNeedle = `</${tagName}`;
   const blocks: string[] = [];
   let pos = 0;
-  while (blocks.length < limit) {
+  while (blocks.length < limit && pos < xml.length) {
     const start = lower.indexOf(openNeedle, pos);
     if (start < 0) break;
+    // Skip any CDATA section occurring before this candidate open tag.
+    const cdataStart = lower.indexOf('<![cdata[', pos);
+    if (cdataStart >= 0 && cdataStart < start) {
+      const cdataEnd = lower.indexOf(']]>', cdataStart + 9);
+      if (cdataEnd < 0) break;
+      pos = cdataEnd + 3;
+      continue;
+    }
     const afterName = lower[start + openNeedle.length];
-    if (afterName !== '>' && afterName !== ' ' && afterName !== '\t' && afterName !== '\n' && afterName !== '\r') {
+    if (afterName !== '>' && afterName !== ' ' && afterName !== '\t' && afterName !== '\n' && afterName !== '\r' && afterName !== '/') {
       pos = start + openNeedle.length;
       continue;
     }
     const openEnd = xml.indexOf('>', start + openNeedle.length);
     if (openEnd < 0) break;
-    const closeStart = lower.indexOf(closeNeedle, openEnd + 1);
-    if (closeStart < 0) break;
-    const closeEnd = xml.indexOf('>', closeStart + closeNeedle.length);
-    if (closeEnd < 0) break;
-    blocks.push(xml.slice(openEnd + 1, closeStart));
-    pos = closeEnd + 1;
+    if (xml[openEnd - 1] === '/') {
+      pos = openEnd + 1;
+      continue;
+    }
+    const close = findCloseTagLinear(lower, tagName, openEnd + 1, true);
+    if (!close) break;
+    blocks.push(xml.slice(openEnd + 1, close.start));
+    pos = close.end;
   }
   return blocks;
 }
@@ -407,12 +503,40 @@ function parseJsonFeed(text: string, feedUrl: string, now: number): ParsedFeed |
 }
 
 function readTagWithAttrs(xml: string, names: string[]): { value: string; attrs: Map<string, string> } | undefined {
+  const lower = asciiLower(xml);
   for (const name of names) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`<${escaped}(\\s[^>]{0,400})?>([\\s\\S]*?)</${escaped}\\s*>`, 'i');
-    const m = re.exec(xml);
-    if (m?.[2] !== undefined) {
-      return { value: unwrapCdata(m[2]).trim(), attrs: m[1] ? readAttrs(m[1]) : new Map() };
+    const lowerName = name.toLowerCase();
+    const openNeedle = `<${lowerName}`;
+    let pos = 0;
+    while (pos < xml.length) {
+      const start = lower.indexOf(openNeedle, pos);
+      if (start < 0) break;
+      const cdataStart = lower.indexOf('<![cdata[', pos);
+      if (cdataStart >= 0 && cdataStart < start) {
+        const cdataEnd = lower.indexOf(']]>', cdataStart + 9);
+        if (cdataEnd < 0) break;
+        pos = cdataEnd + 3;
+        continue;
+      }
+      const afterName = lower[start + openNeedle.length];
+      if (afterName !== '>' && afterName !== ' ' && afterName !== '\t' && afterName !== '\n' && afterName !== '\r' && afterName !== '/') {
+        pos = start + openNeedle.length;
+        continue;
+      }
+      const openEnd = xml.indexOf('>', start + openNeedle.length);
+      if (openEnd < 0) break;
+      const rawAttrs = xml.slice(start + openNeedle.length, openEnd);
+      // Skip self-closing empty tags like `<summary/>` or `<summary type="html" />` so fallback tags can still match.
+      if (rawAttrs.trimEnd().endsWith('/')) {
+        pos = openEnd + 1;
+        continue;
+      }
+      const close = findCloseTagLinear(lower, lowerName, openEnd + 1, true);
+      if (!close) break;
+      return {
+        value: unwrapCdata(xml.slice(openEnd + 1, close.start)).trim(),
+        attrs: rawAttrs.trim() ? readAttrs(rawAttrs) : new Map(),
+      };
     }
   }
   return undefined;

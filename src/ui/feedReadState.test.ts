@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  clearFeedReadState,
   getFeedCardReadAt,
   getReadFeedTimesSnapshot,
   isFeedCardRead,
   markFeedCardRead,
   markFeedCardUnread,
   resetReadFeedCacheForTest,
+  setFeedReadStateAccount,
 } from './feedReadState';
 
 function resetStorage() {
@@ -19,6 +21,7 @@ function resetStorage() {
       clear: () => store.clear(),
     },
   });
+  setFeedReadStateAccount(null);
   resetReadFeedCacheForTest();
   return store;
 }
@@ -66,5 +69,40 @@ describe('feedReadState timestamps & read-time ordering', () => {
     expect(isFeedCardRead('legacy-3')).toBe(true);
     expect(getFeedCardReadAt('legacy-3')!).toBeGreaterThan(getFeedCardReadAt('legacy-2')!);
     expect(getFeedCardReadAt('legacy-2')!).toBeGreaterThan(getFeedCardReadAt('legacy-1')!);
+  });
+
+  it('scopes read state by accountId, migrates legacy v1 once, and clears on sign-out / deletion', () => {
+    const store = resetStorage();
+    store.set('notes.feed.readIds.v1', JSON.stringify(['legacy-post']));
+
+    // First signed-in account inherits legacy v1 once and deletes legacy unscoped keys.
+    setFeedReadStateAccount('acct-a');
+    expect(isFeedCardRead('legacy-post')).toBe(true);
+    expect(store.has('notes.feed.readIds.v1')).toBe(false);
+    expect(store.has('notes.feed.readIds.v2:acct-a')).toBe(true);
+
+    markFeedCardRead('a-only');
+    expect(isFeedCardRead('a-only')).toBe(true);
+
+    // Second account on the same browser does not see Account A's read IDs or deleted legacy keys.
+    setFeedReadStateAccount('acct-b');
+    expect(isFeedCardRead('legacy-post')).toBe(false);
+    expect(isFeedCardRead('a-only')).toBe(false);
+    markFeedCardRead('b-only');
+    expect(isFeedCardRead('b-only')).toBe(true);
+
+    // Switching back restores Account A's scoped history.
+    setFeedReadStateAccount('acct-a');
+    expect(isFeedCardRead('a-only')).toBe(true);
+    expect(isFeedCardRead('b-only')).toBe(false);
+
+    // Clearing Account A removes its persisted keys without touching Account B.
+    clearFeedReadState('acct-a');
+    expect(isFeedCardRead('a-only')).toBe(false);
+    expect(store.has('notes.feed.readIds.v2:acct-a')).toBe(false);
+    expect(store.has('notes.feed.readTimes.v2:acct-a')).toBe(false);
+
+    setFeedReadStateAccount('acct-b');
+    expect(isFeedCardRead('b-only')).toBe(true);
   });
 });

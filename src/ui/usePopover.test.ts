@@ -39,4 +39,25 @@ describe('computePopoverStyle', () => {
     expect(popoverDirection({ bottom: 320 }, iosWithKeyboard)).toBe('up');
     expect(popoverDirection({ bottom: 200 }, iosWithKeyboard)).toBe('down');
   });
+
+  it('clamps right-aligned popovers on narrow mobile viewports so the left edge never clips', () => {
+    const narrowPhone = {
+      innerWidth: 375,
+      innerHeight: 667,
+      width: 375,
+      height: 667,
+      top: 0,
+      bottom: 667,
+      scale: 1,
+    };
+    // Anchor on the left half of a 375px screen with a 260px end-aligned popover:
+    // raw right would be 375 - 160 = 215 (left edge = -100px off-screen). Clamped right = 375 - 260 - 8 = 107 (left = 8px).
+    const style = computePopoverStyle({ left: 120, right: 160, top: 80, bottom: 112 }, 'down', 260, true, narrowPhone);
+    expect(style.right).toBe(107);
+    expect(style.left).toBe('auto');
+
+    // Anchor flush with the right edge still preserves the 8px right margin.
+    const rightEdge = computePopoverStyle({ left: 340, right: 372, top: 80, bottom: 112 }, 'down', 260, true, narrowPhone);
+    expect(rightEdge.right).toBe(8);
+  });
 });

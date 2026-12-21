@@ -293,4 +293,22 @@ describe('pttParser', () => {
     expect(cleanPttCommentTime('12/18 14:20')).toBe('12/18 14:20');
     expect(cleanPttCommentTime('14:20:35')).toBe('14:20:35');
   });
+
+  it('strips trailing punctuation from bare image URLs in PTT article bodies', () => {
+    const html = `
+      <div id="main-content" class="bbs-screen bbs-content">
+        <div class="article-metaline"><span class="article-meta-tag">標題</span><span class="article-meta-value">Punctuation</span></div>
+        參考圖 (https://i.imgur.com/Paren123.jpg) 以及 https://i.imgur.com/Cjk456.png。還有 [https://i.imgur.com/Brack789.webp],
+        --
+        <span class="f2">※ 發信站: 批踢踢實業坊(ptt.cc)</span>
+      </div>
+    `;
+    const parsed = parsePttArticleHtml(html, 'https://www.ptt.cc/bbs/Stock/M.1765936800.A.002.html');
+    expect(parsed).not.toBeNull();
+    expect(parsed!.images).toEqual([
+      'https://i.imgur.com/Paren123.jpg',
+      'https://i.imgur.com/Cjk456.png',
+      'https://i.imgur.com/Brack789.webp',
+    ]);
+  });
 });

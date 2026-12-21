@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveInlineImageUrl, stripImageUrlsFromExcerpt } from './FeedReaderBody';
+import { resolveInlineImageUrl, splitInlineLines, stripImageUrlsFromExcerpt } from './FeedReaderBody';
 
 describe('resolveInlineImageUrl', () => {
   it('normalizes direct image links and Imgur / meee.com.tw pages to HTTPS', () => {
@@ -30,11 +30,28 @@ describe('resolveInlineImageUrl', () => {
     expect(resolveInlineImageUrl('https://imgur.com/AbCd123，')).toBe('https://i.imgur.com/AbCd123.jpg');
   });
 
-  it('rejects non-image web pages and unsafe schemes', () => {
+  it('rejects non-image web pages, unsafe schemes, and private/localhost image hosts', () => {
     expect(resolveInlineImageUrl('https://www.ptt.cc/bbs/Stock/M.1700000001.A.111.html')).toBeNull();
     expect(resolveInlineImageUrl('javascript:alert(1)')).toBeNull();
     expect(resolveInlineImageUrl('data:image/svg+xml,<svg/>')).toBeNull();
     expect(resolveInlineImageUrl('http://example.com/plain-page')).toBeNull();
+    expect(resolveInlineImageUrl('http://127.0.0.1/secret.jpg')).toBeNull();
+    expect(resolveInlineImageUrl('https://10.0.0.5/internal.png')).toBeNull();
+    expect(resolveInlineImageUrl('https://localhost/local.webp')).toBeNull();
+    expect(resolveInlineImageUrl('https://[fc00::1]/ula.jpg')).toBeNull();
+  });
+});
+
+describe('splitInlineLines', () => {
+  it('splits literal LF and CRLF newlines inside text nodes', () => {
+    expect(splitInlineLines([{ type: 'text', text: 'Line 1\nLine 2\r\nLine 3' }])).toEqual([
+      [{ type: 'text', text: 'Line 1' }],
+      [{ type: 'text', text: 'Line 2' }],
+      [{ type: 'text', text: 'Line 3' }],
+    ]);
+    expect(splitInlineLines([{ type: 'text', text: 'Single line' }])).toEqual([
+      [{ type: 'text', text: 'Single line' }],
+    ]);
   });
 });
 

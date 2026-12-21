@@ -139,6 +139,11 @@ function CommentText({ text, createdAt }: { text: string; createdAt?: number }) 
   const [broken, setBroken] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
 
+  useEffect(() => {
+    setBroken(new Set());
+    setViewingUrl(null);
+  }, [text]);
+
   const { images, videos, shortMedia } = useMemo(() => {
     const imgs: string[] = [];
     const seenImgKeys = new Set<string>();
@@ -349,7 +354,7 @@ export function DcardComments({
   const [summarizing, setSummarizing] = useState(false);
   const [summary, setSummary] = useState<PttCommentsSummaryResponse | null>(null);
   const [summaryError, setSummaryError] = useState<string | null>(null);
-  const [peekedBlocked, setPeekedBlocked] = useState<Set<number>>(() => new Set());
+  const [peekedBlocked, setPeekedBlocked] = useState<Set<string>>(() => new Set());
   const [commentMenu, setCommentMenu] = useState<{
     author: string;
     authorKey: string;
@@ -431,7 +436,15 @@ export function DcardComments({
         const matchesAuthor = authorMatchKey && normalizeFeedAuthorMatchKey(c.author) === authorMatchKey;
         const matchesIdentity = identityKey && cIdKey === identityKey;
         if (matchesAuthor || matchesIdentity) {
-          if (next.delete(c.floor)) changed = true;
+          if (next.delete(String(c.floor))) changed = true;
+        }
+        for (const sub of c.subComments ?? []) {
+          const subIdKey = uniqueCommentAuthorKey(sub);
+          const subMatchesAuthor = authorMatchKey && normalizeFeedAuthorMatchKey(sub.author) === authorMatchKey;
+          const subMatchesIdentity = identityKey && subIdKey === identityKey;
+          if (subMatchesAuthor || subMatchesIdentity) {
+            if (next.delete(`${c.floor}-${sub.subFloor}`)) changed = true;
+          }
         }
       }
       return changed ? next : cur;
@@ -468,11 +481,11 @@ export function DcardComments({
     prunePeekedForAuthor(cleanKey, identityKey);
     void saveVault(homeVault.id, { chat: nextChat }, `Unblocked ${authorName.trim()}`);
   };
-  const togglePeekBlocked = (floor: number) => {
+  const togglePeekBlocked = (peekKey: string) => {
     setPeekedBlocked((cur) => {
       const next = new Set(cur);
-      if (next.has(floor)) next.delete(floor);
-      else next.add(floor);
+      if (next.has(peekKey)) next.delete(peekKey);
+      else next.add(peekKey);
       return next;
     });
   };
@@ -936,7 +949,8 @@ export function DcardComments({
               const idKey = uniqueCommentAuthorKey(c);
               const isIdentifiable = idKey !== null;
               const isBlocked = isCommentAuthorBlocked(c.author, idKey);
-              const isPeeked = isBlocked && peekedBlocked.has(c.floor);
+              const peekKey = String(c.floor);
+              const isPeeked = isBlocked && peekedBlocked.has(peekKey);
               const canBlockThisAuthor =
                 canMuteCommenter && isIdentifiable && idKey !== 'op' && !isGenericAnonymousAuthor(c.author);
               const showMoreMenu = isBlocked ? canBlockThisAuthor : isIdentifiable;
@@ -954,7 +968,7 @@ export function DcardComments({
                         <button
                           type="button"
                           className="feed-comment__blocked-toggle"
-                          onClick={() => togglePeekBlocked(c.floor)}
+                          onClick={() => togglePeekBlocked(peekKey)}
                         >
                           Show
                         </button>
@@ -1068,7 +1082,7 @@ export function DcardComments({
                             <button
                               type="button"
                               className="feed-comment__blocked-toggle"
-                              onClick={() => togglePeekBlocked(c.floor)}
+                              onClick={() => togglePeekBlocked(peekKey)}
                             >
                               Hide
                             </button>
@@ -1095,17 +1109,43 @@ export function DcardComments({
                             const subIdKey = uniqueCommentAuthorKey(sub);
                             const subIdentifiable = subIdKey !== null;
                             const subBlocked = isCommentAuthorBlocked(sub.author, subIdKey);
-                            if (subBlocked) {
+                            const subPeekKey = `${c.floor}-${sub.subFloor}`;
+                            const subPeeked = subBlocked && peekedBlocked.has(subPeekKey);
+                            const subCanBlock =
+                              canMuteCommenter && subIdentifiable && subIdKey !== 'op' && !isGenericAnonymousAuthor(sub.author);
+                            const subShowMoreMenu = subBlocked ? subCanBlock : subIdentifiable;
+                            if (subBlocked && !subPeeked) {
                               return (
                                 <div key={sub.subFloor} className="feed-subcomment feed-subcomment--blocked">
                                   <span className="feed-subcomment__avatar feed-comment__avatar--blocked" aria-hidden="true">
                                     <Icon name="hide" size={10} />
                                   </span>
-                                  <span className="feed-comment__blocked-text">This reply is blocked</span>
+                                  <div className="feed-subcomment__main feed-comment__blocked-row">
+                                    <span className="feed-comment__blocked-text">This reply is blocked</span>
+                                    <button
+                                      type="button"
+                                      className="feed-comment__blocked-toggle"
+                                      onClick={() => togglePeekBlocked(subPeekKey)}
+                                    >
+                                      Show
+                                    </button>
+                                    {subCanBlock && subIdKey && (
+                                      <button
+                                        type="button"
+                                        className="icon-btn feed-comment__more"
+                                        aria-label={`Comment actions for ${sub.author}`}
+                                        aria-haspopup="menu"
+                                        title="More"
+                                        onClick={(e) => openCommentMenu(e, sub.author, subIdKey, true, true)}
+                                      >
+                                        <Icon name="more" size={14} />
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               );
                             }
-                            const subHighlighted = !!highlightedIdentity && subIdKey === highlightedIdentity.key;
+                            const subHighlighted = !subBlocked && !!highlightedIdentity && subIdKey === highlightedIdentity.key;
                             const subAbsTime = formatDcardCommentTime(sub.createdAt);
                             const subTime =
                               typeof sub.createdAt === 'number' && sub.createdAt > 0
@@ -1131,10 +1171,14 @@ export function DcardComments({
                                       <span className="feed-comment__floor">
                                         B{c.floor}-{sub.subFloor}
                                       </span>
-                                      {!subIdentifiable ? (
+                                      {!subIdentifiable || subBlocked ? (
                                         <span
                                           className="feed-comment__author feed-comment__author--static"
-                                          title="Anonymous and same-school names are not unique to one person on Dcard"
+                                          title={
+                                            !subBlocked
+                                              ? 'Anonymous and same-school names are not unique to one person on Dcard'
+                                              : undefined
+                                          }
                                         >
                                           {sub.author}
                                         </span>
@@ -1164,6 +1208,29 @@ export function DcardComments({
                                           <Icon name="heart" size={11} />
                                           <span>{formatDcardLikeLabel(sub.likeCount)}</span>
                                         </span>
+                                      )}
+                                    </span>
+                                    <span className="feed-comment__right">
+                                      {subPeeked && (
+                                        <button
+                                          type="button"
+                                          className="feed-comment__blocked-toggle"
+                                          onClick={() => togglePeekBlocked(subPeekKey)}
+                                        >
+                                          Hide
+                                        </button>
+                                      )}
+                                      {subShowMoreMenu && subIdKey && (
+                                        <button
+                                          type="button"
+                                          className="icon-btn feed-comment__more"
+                                          aria-label={`Comment actions for ${sub.author}`}
+                                          aria-haspopup="menu"
+                                          title="More"
+                                          onClick={(e) => openCommentMenu(e, sub.author, subIdKey, subBlocked, subCanBlock)}
+                                        >
+                                          <Icon name="more" size={14} />
+                                        </button>
                                       )}
                                     </span>
                                   </header>

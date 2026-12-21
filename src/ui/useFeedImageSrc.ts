@@ -16,9 +16,77 @@ import { useViewOnly } from './viewOnly';
 const MAX_PROXY_CACHE = 60;
 const MAX_FAILED_CACHE = 200;
 
+const PRIVATE_V4 = [
+  /^0\./,
+  /^10\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
+  /^127\./,
+  /^169\.254\./,
+  /^172\.(1[6-9]|2\d|3[01])\./,
+  /^192\.0\.0\./,
+  /^192\.0\.2\./,
+  /^192\.88\.99\./,
+  /^192\.168\./,
+  /^198\.1[89]\./,
+  /^198\.51\.100\./,
+  /^203\.0\.113\./,
+  /^22[4-9]\./,
+  /^2[3-5]\d\./,
+];
+
+/** Defense-in-depth check ensuring direct `<img>` tags only load public `http:`/`https:` hosts (never private/LAN/non-HTTP URLs). */
+export function isPublicFeedImageUrl(raw: string | undefined): raw is string {
+  if (!raw) return false;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  if (url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!host || (!host.includes('.') && !host.includes(':'))) return false;
+  if (
+    host === 'localhost' ||
+    host === 'metadata.goog' ||
+    /\.(localhost|local|localdomain|internal|intranet|corp|lan|home|private|arpa)$/.test(host)
+  ) {
+    return false;
+  }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !PRIVATE_V4.some((r) => r.test(host));
+  if (host.includes(':')) {
+    if (host.includes('%')) return false;
+    const first = host.split(':')[0];
+    if (!first) return false;
+    const h0 = parseInt(first, 16);
+    if (!Number.isFinite(h0) || (h0 & 0xe000) !== 0x2000) return false;
+    if (/^(2001:db8:|2001:0?0?0?0?:|2002:|3fff:0?)/i.test(host)) return false;
+  }
+  return true;
+}
+
 const proxyCache = new Map<string, string>();
 const inflightProxy = new Map<string, Promise<string>>();
 const failedProxy = new Set<string>();
+let proxyEpoch = 0;
+
+function revokeSafe(blobUrl: string) {
+  try {
+    URL.revokeObjectURL(blobUrl);
+  } catch {
+    // Ignore revoke errors in non-DOM test environments.
+  }
+}
+
+/** Revokes all cached proxy blob URLs and clears failure/in-flight state on account switch or sign-out. */
+export function clearFeedImageProxyCache(): void {
+  proxyEpoch++;
+  for (const blobUrl of proxyCache.values()) revokeSafe(blobUrl);
+  proxyCache.clear();
+  inflightProxy.clear();
+  failedProxy.clear();
+}
 
 function touchProxyCache(url: string, blobUrl: string) {
   if (proxyCache.has(url)) proxyCache.delete(url);
@@ -27,11 +95,7 @@ function touchProxyCache(url: string, blobUrl: string) {
     const oldest = proxyCache.entries().next().value as [string, string] | undefined;
     if (!oldest) break;
     proxyCache.delete(oldest[0]);
-    try {
-      URL.revokeObjectURL(oldest[1]);
-    } catch {
-      // Ignore revoke errors in non-DOM test environments.
-    }
+    revokeSafe(oldest[1]);
   }
 }
 
@@ -53,25 +117,28 @@ function markProxyFailed(url: string) {
 }
 
 function loadProxiedHttpImage(httpUrl: string): Promise<string> {
+  if (!isPublicFeedImageUrl(httpUrl)) return Promise.reject(new Error('Unsafe image URL'));
   const cached = readProxyCache(httpUrl);
   if (cached) return Promise.resolve(cached);
   const existing = inflightProxy.get(httpUrl);
   if (existing) return existing;
+  const myEpoch = proxyEpoch;
   const req = fetchWebPicture(httpUrl)
     .then((blob) => {
+      if (myEpoch !== proxyEpoch) throw new Error('Account switched');
       const objectUrl = URL.createObjectURL(blob);
       touchProxyCache(httpUrl, objectUrl);
       return objectUrl;
     })
     .catch((err) => {
-      // Never poison the session cache on transient offline or auth-refresh errors.
-      if (!(err instanceof SyncOffline) && !(err instanceof SyncAuthExpired)) {
+      // Never poison the session cache on transient offline, auth-refresh, or account-switch errors.
+      if (myEpoch === proxyEpoch && !(err instanceof SyncOffline) && !(err instanceof SyncAuthExpired)) {
         markProxyFailed(httpUrl);
       }
       throw err;
     })
     .finally(() => {
-      inflightProxy.delete(httpUrl);
+      if (inflightProxy.get(httpUrl) === req) inflightProxy.delete(httpUrl);
     });
   inflightProxy.set(httpUrl, req);
   return req;
@@ -79,7 +146,7 @@ function loadProxiedHttpImage(httpUrl: string): Promise<string> {
 
 /** Returns the initial `<img src>` to try for an external feed URL (preferring cached proxy blob or HTTPS upgrade for `http://`). */
 export function initialFeedImageSrc(rawUrl: string | undefined): string | undefined {
-  if (!rawUrl) return undefined;
+  if (!isPublicFeedImageUrl(rawUrl)) return undefined;
   const cached = readProxyCache(rawUrl);
   if (cached) return cached;
   if (/^http:\/\//i.test(rawUrl)) {
@@ -97,13 +164,19 @@ interface FeedImgState {
 }
 
 function initStateFor(rawUrl: string | undefined): FeedImgState {
-  const isHttp = !!rawUrl && /^http:\/\//i.test(rawUrl);
+  if (!rawUrl) {
+    return { forUrl: rawUrl, src: undefined, triedProxy: false, retriedEvicted: false, broken: false };
+  }
+  if (!isPublicFeedImageUrl(rawUrl)) {
+    return { forUrl: rawUrl, src: undefined, triedProxy: true, retriedEvicted: true, broken: true };
+  }
+  const isHttp = /^http:\/\//i.test(rawUrl);
   // Always check `proxyCache` regardless of scheme so Referer-protected `https://` short-media images
   // reuse their cached proxy blob immediately across Hide/Show toggles and inside PhotoViewer.
-  const cached = rawUrl ? readProxyCache(rawUrl) : undefined;
+  const cached = readProxyCache(rawUrl);
   return {
     forUrl: rawUrl,
-    src: cached ?? (isHttp && rawUrl ? rawUrl.replace(/^http:\/\//i, 'https://') : rawUrl),
+    src: cached ?? (isHttp ? rawUrl.replace(/^http:\/\//i, 'https://') : rawUrl),
     triedProxy: !!cached,
     retriedEvicted: false,
     broken: false,
@@ -119,8 +192,9 @@ export function useFeedImageSrc(
   onError: () => void;
 } {
   const viewOnly = useViewOnly();
-  const isHttp = !!rawUrl && /^http:\/\//i.test(rawUrl);
-  const proxyAllowed = isHttp || Boolean(opts.proxyOnError && rawUrl && /^https:\/\//i.test(rawUrl));
+  const safe = isPublicFeedImageUrl(rawUrl);
+  const isHttp = safe && /^http:\/\//i.test(rawUrl);
+  const proxyAllowed = safe && (isHttp || Boolean(opts.proxyOnError && /^https:\/\//i.test(rawUrl)));
 
   const [state, setState] = useState<FeedImgState>(() => initStateFor(rawUrl));
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { feedMuteReason } from './chatSettings';
 import {
+  canonicalFeedImageUrl,
   collectFeedEntryPhotoUrls,
   effectiveFeedCommentCount,
   feedAvatarInitial,
@@ -412,5 +413,28 @@ describe('feedDisplay', () => {
     });
     expect(merged[1]).toMatchObject({ floor: 4, endFloor: 4, content: '一推' });
     expect(merged[2]).toMatchObject({ floor: 5, endFloor: 5, content: '二推' });
+  });
+
+  it('rejects private, loopback, link-local, and ULA hosts in canonicalFeedImageUrl and collectFeedEntryPhotoUrls', () => {
+    expect(canonicalFeedImageUrl('https://cdn.example.com/ok.jpg')).toBe('https://cdn.example.com/ok.jpg');
+    expect(canonicalFeedImageUrl('http://127.0.0.1/secret.jpg')).toBeNull();
+    expect(canonicalFeedImageUrl('https://169.254.169.254/latest.png')).toBeNull();
+    expect(canonicalFeedImageUrl('https://localhost/local.png')).toBeNull();
+    expect(canonicalFeedImageUrl('https://[fc00::1]/ula.jpg')).toBeNull();
+
+    const urls = collectFeedEntryPhotoUrls({
+      content: {
+        type: 'doc',
+        content: [
+          { type: 'image', attrs: { src: 'http://127.0.0.1/private.jpg' } },
+          { type: 'image', attrs: { src: 'https://cdn.example.com/public.jpg' } },
+        ],
+      },
+      feed: {
+        platform: 'rss',
+        images: ['https://10.0.0.1/lan.png', 'https://cdn.example.com/enclosure.webp'],
+      },
+    });
+    expect(urls).toEqual(['https://cdn.example.com/public.jpg', 'https://cdn.example.com/enclosure.webp']);
   });
 });

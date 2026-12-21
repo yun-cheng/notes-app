@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { safeHttpHref } from '../domain/feedParser';
 import { buildDatePasswordCandidates, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import { resolveShortMedia, type ShortMediaResolveResponse } from '../sync/http';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { Icon } from './Icon';
-import { useFeedImageSrc } from './useFeedImageSrc';
+import { isPublicFeedImageUrl, useFeedImageSrc } from './useFeedImageSrc';
 import { useViewOnly } from './viewOnly';
 
 function ResolvedShortImage({
@@ -136,7 +137,12 @@ export function ShortMediaLinkCard({
     [viewOnly, loading, link.canonicalUrl, link.label, postCreatedAt],
   );
 
-  const images = result?.status === 'ok' && Array.isArray(result.images) ? result.images : [];
+  const images =
+    result?.status === 'ok' && Array.isArray(result.images)
+      ? result.images
+          .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
+          .filter((u): u is string => !!u && isPublicFeedImageUrl(u))
+      : [];
   const visibleImages = images.filter((u) => !brokenImages.has(u));
   const isUnlocked = result?.status === 'ok' && images.length > 0;
   const needsPassword = result?.status === 'password_required';

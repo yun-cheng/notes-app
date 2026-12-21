@@ -2,6 +2,7 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { canonicalFeedImageUrl, collectFeedEntryPhotoUrls } from '../domain/feedDisplay';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import type { JSONNode, NoteCard, TodoCard } from '../domain/types';
+import { VaultClosed } from '../photos/service';
 import { useServices } from '../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
@@ -19,6 +20,7 @@ const MAX_ARCHIVED_URLS = 60;
  */
 const inFlightSaves = new Map<string, SaveProgress>();
 const saveListeners = new Set<() => void>();
+let saveEpoch = 0;
 
 function notifySaveListeners() {
   for (const fn of saveListeners) fn();
@@ -28,6 +30,30 @@ function setCardSaveProgress(cardId: string, progress: SaveProgress | null) {
   if (progress) inFlightSaves.set(cardId, progress);
   else inFlightSaves.delete(cardId);
   notifySaveListeners();
+}
+
+/** Clears per-card save locks and invalidates any in-flight save from a previous account session. */
+export function clearFeedMediaSaveState(): void {
+  saveEpoch++;
+  if (!inFlightSaves.size) return;
+  inFlightSaves.clear();
+  notifySaveListeners();
+}
+
+/** Collects every stored blob ID created by `photos.addBlock('photo', ...)` (display + optional original/motion). */
+export function collectPhotoNodeBlobIds(node: JSONNode): string[] {
+  const ids: string[] = [];
+  const attrs = node.attrs as
+    | { id?: unknown; original?: string | { id?: unknown } | null; motion?: string | { id?: unknown } | null }
+    | undefined;
+  if (typeof attrs?.id === 'string' && attrs.id) ids.push(attrs.id);
+  const orig = attrs?.original;
+  if (typeof orig === 'string' && orig) ids.push(orig);
+  else if (orig && typeof orig === 'object' && typeof orig.id === 'string' && orig.id) ids.push(orig.id);
+  const mot = attrs?.motion;
+  if (typeof mot === 'string' && mot) ids.push(mot);
+  else if (mot && typeof mot === 'object' && typeof mot.id === 'string' && mot.id) ids.push(mot.id);
+  return ids;
 }
 
 function subscribeSaveProgress(onStoreChange: () => void): () => void {
@@ -68,25 +94,45 @@ export function useSaveFeedImagesToDrive(card: NoteCard | TodoCard | undefined) 
     if (!card || !canSave || !card.feed || !targets.length) return empty;
     if (inFlightSaves.has(card.id)) return empty;
 
+    const myEpoch = saveEpoch;
+    const expectedVaultId = card.vaultId;
     setCardSaveProgress(card.id, { done: 0, total: targets.length });
     const savedNodes: JSONNode[] = [];
-    const savedPhotoIds: string[] = [];
+    const savedBlobIds: string[] = [];
     const savedUrlToPhotoId = new Map<string, string>();
     const savedUrls = new Set<string>();
     let failed = 0;
     let fatalMsg: string | null = null;
 
+    const forgetAll = async () => {
+      if (!savedBlobIds.length) return;
+      await Promise.all(savedBlobIds.map((pid) => photos.forget(pid).catch(() => undefined)));
+    };
+
     try {
       for (let i = 0; i < targets.length; i++) {
+        if (myEpoch !== saveEpoch) {
+          await forgetAll();
+          return empty;
+        }
         const rawSrc = targets[i];
         const src = canonicalFeedImageUrl(rawSrc) ?? rawSrc;
         try {
           const blob = await fetchWebPicture(src);
-          const { node } = await photos.addBlock('photo', blob, card.vaultId);
+          if (myEpoch !== saveEpoch) {
+            await forgetAll();
+            return empty;
+          }
+          const { node } = await photos.addBlock('photo', blob, expectedVaultId);
+          const blobIds = collectPhotoNodeBlobIds(node);
+          savedBlobIds.push(...blobIds);
+          if (myEpoch !== saveEpoch) {
+            await forgetAll();
+            return empty;
+          }
           savedNodes.push(node);
           const photoId = typeof node.attrs?.id === 'string' ? node.attrs.id : '';
           if (photoId) {
-            savedPhotoIds.push(photoId);
             savedUrlToPhotoId.set(rawSrc, photoId);
             savedUrlToPhotoId.set(src, photoId);
           }
@@ -101,15 +147,34 @@ export function useSaveFeedImagesToDrive(card: NoteCard | TodoCard | undefined) 
             fatalMsg = 'Your session expired — sign in again to save photos.';
             break;
           }
+          if (err instanceof VaultClosed) {
+            fatalMsg = err.message || 'Open the space first to save photos.';
+            break;
+          }
           failed++;
         }
-        setCardSaveProgress(card.id, { done: i + 1, total: targets.length });
+        if (myEpoch === saveEpoch) {
+          setCardSaveProgress(card.id, { done: i + 1, total: targets.length });
+        }
+      }
+
+      if (myEpoch !== saveEpoch) {
+        await forgetAll();
+        return empty;
       }
 
       if (savedNodes.length > 0) {
-        opts?.onBeforePatch?.(savedUrlToPhotoId);
+        let abortReason: 'deleted' | 'moved' | null = null;
         const updated = await repo.patchWith(card.id, (latest) => {
-          if (latest.type !== 'note' && latest.type !== 'todo') return null;
+          if (latest.type !== 'note' && latest.type !== 'todo') {
+            abortReason = 'deleted';
+            return null;
+          }
+          // Re-verify vault inside the write queue so E2EE sealing always matches the card's current space.
+          if (latest.vaultId !== expectedVaultId) {
+            abortReason = 'moved';
+            return null;
+          }
           const existingBlocks = (latest.content.content ?? []).filter(
             (b) => !(b.type === 'paragraph' && (!b.content || b.content.length === 0)),
           );
@@ -117,7 +182,10 @@ export function useSaveFeedImagesToDrive(card: NoteCard | TodoCard | undefined) 
             type: 'doc',
             content: [...savedNodes, ...(existingBlocks.length ? existingBlocks : [{ type: 'paragraph' }])],
           };
-          if (!latest.feed) return { content: nextContent };
+          if (!latest.feed) {
+            if (myEpoch === saveEpoch) opts?.onBeforePatch?.(savedUrlToPhotoId);
+            return { content: nextContent };
+          }
 
           const latestImages = latest.feed.images ?? [];
           const feedImageSet = new Set(
@@ -142,37 +210,56 @@ export function useSaveFeedImagesToDrive(card: NoteCard | TodoCard | undefined) 
             ...(remainingImages.length ? { images: remainingImages } : {}),
             ...(nextArchived.length ? { archivedImages: nextArchived } : {}),
           };
+          // Notify callers (e.g. lightbox URL->photoId remapping) inside build after guards pass so liveQuery
+          // sees the remapping immediately on putCards without firing on deleted/sealed/moved cards.
+          if (myEpoch === saveEpoch) {
+            opts?.onBeforePatch?.(savedUrlToPhotoId);
+          }
           return { content: nextContent, feed: nextFeed };
         });
 
         if (!updated) {
-          await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
-          toast('Entry was deleted before photos could be saved.');
+          await forgetAll();
+          if (myEpoch === saveEpoch) {
+            toast(
+              abortReason === 'moved'
+                ? 'Entry moved to another space before photos could be saved.'
+                : 'Entry was deleted or locked before photos could be saved.',
+            );
+          }
           return empty;
         }
 
         await photos.upload().catch(() => undefined);
-        const these = savedNodes.length === 1 ? 'This photo stays' : 'These photos stay';
-        if (!keptHere(these, card.vaultId)) {
-          toast(
-            fatalMsg
-              ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} before stopping: ${fatalMsg}`
-              : failed > 0
-                ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive (${failed} expired/unavailable)`
-                : `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive`,
-          );
+        if (myEpoch === saveEpoch) {
+          const these = savedNodes.length === 1 ? 'This photo stays' : 'These photos stay';
+          if (!keptHere(these, expectedVaultId)) {
+            toast(
+              fatalMsg
+                ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} before stopping: ${fatalMsg}`
+                : failed > 0
+                  ? `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive (${failed} expired/unavailable)`
+                  : `Saved ${savedNodes.length} ${savedNodes.length === 1 ? 'photo' : 'photos'} to Drive`,
+            );
+          }
         }
         return savedUrlToPhotoId;
       }
 
-      toast(fatalMsg ?? 'Could not download preview photos (links may have expired)');
+      if (myEpoch === saveEpoch) {
+        toast(fatalMsg ?? 'Could not download preview photos (links may have expired)');
+      }
       return empty;
     } catch (err) {
-      await Promise.all(savedPhotoIds.map((pid) => photos.forget(pid).catch(() => undefined)));
-      toast(err instanceof Error ? err.message : 'Could not save preview photos.');
+      await forgetAll();
+      if (myEpoch === saveEpoch) {
+        toast(err instanceof Error ? err.message : 'Could not save preview photos.');
+      }
       return empty;
     } finally {
-      setCardSaveProgress(card.id, null);
+      if (myEpoch === saveEpoch) {
+        setCardSaveProgress(card.id, null);
+      }
     }
   };
 

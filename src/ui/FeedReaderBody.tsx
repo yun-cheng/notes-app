@@ -1,5 +1,6 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react';
-import { splitLinks } from '../domain/content';
+import { Link, useLocation } from 'react-router';
+import { displayTitle, splitLinks } from '../domain/content';
 import { parseDcardPostUrl } from '../domain/dcardParser';
 import {
   feedImageDedupeKey,
@@ -8,17 +9,19 @@ import {
   stripImageUrlsFromExcerpt,
   type YouTubeEmbedInfo,
 } from '../domain/feedDisplay';
-import { safeHttpHref } from '../domain/feedParser';
+import { cleanHttpUrl, safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
 import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
+import { useCardsSelect } from '../state/CardsContext';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { FeedYouTubeEmbed } from './FeedYouTubeEmbed';
+import { cardPath, sheetState } from './paths';
 import { ShortMediaLinkCard } from './ShortMediaLinkCard';
 import { useFeedImageSrc } from './useFeedImageSrc';
 
@@ -59,6 +62,40 @@ export function collectInlineDcardQuotedPostIds(
   };
   walk(content);
   return out;
+}
+
+function FeedCardLink({ id, label }: { id: string; label: string }) {
+  const { target, locked } = useCardsSelect(
+    (v) => ({ target: v.index.byId.get(id), locked: v.index.lockedCards.has(id) }),
+    (a, b) => a.target === b.target && a.locked === b.locked,
+  );
+  const location = useLocation();
+  if (locked) {
+    return (
+      <span className="card-link card-link--dead" title="This card is in a locked space">
+        Locked
+      </span>
+    );
+  }
+  if (!target) {
+    return (
+      <span className="card-link card-link--dead" title="This card isn't shared with you">
+        Not shared
+      </span>
+    );
+  }
+  if (target.deleted) {
+    return (
+      <span className="card-link card-link--dead" title="This card was deleted">
+        {label}
+      </span>
+    );
+  }
+  return (
+    <Link className="card-link" to={cardPath(target)} state={sheetState(location, target)}>
+      {displayTitle(target)}
+    </Link>
+  );
 }
 
 function FeedInlineImage({
@@ -183,6 +220,15 @@ function renderInlineChildren(
     const k = `${keyPrefix}-${idx}`;
     if (child.type === 'hardBreak') {
       nodes.push(<br key={k} />);
+      return;
+    }
+    if (child.type === 'cardLink') {
+      const linkId = typeof child.attrs?.id === 'string' ? child.attrs.id : '';
+      const linkLabel = typeof child.attrs?.label === 'string' && child.attrs.label.trim() ? child.attrs.label : 'Untitled';
+      if (linkId) {
+        hasVisibleText = true;
+        nodes.push(<FeedCardLink key={k} id={linkId} label={linkLabel} />);
+      }
       return;
     }
     if (child.type !== 'text' || typeof child.text !== 'string') return;
@@ -330,15 +376,24 @@ function renderInlineChildren(
   return { nodes, images, videos, quotedPosts, shortMedia, hasVisibleText };
 }
 
-function splitInlineLines(children: readonly JSONNode[] | undefined): JSONNode[][] {
+/** Splits inline paragraph children into logical lines on both `hardBreak` nodes and literal `\n` characters. */
+export function splitInlineLines(children: readonly JSONNode[] | undefined): JSONNode[][] {
   if (!children?.length) return [];
   const lines: JSONNode[][] = [[]];
   for (const child of children) {
     if (child.type === 'hardBreak') {
       lines.push([]);
-    } else {
-      lines[lines.length - 1].push(child);
+      continue;
     }
+    if (child.type === 'text' && typeof child.text === 'string' && /[\r\n]/.test(child.text)) {
+      const parts = child.text.split(/\r\n?|\n/);
+      parts.forEach((part, idx) => {
+        if (idx > 0) lines.push([]);
+        if (part) lines[lines.length - 1].push({ ...child, text: part });
+      });
+      continue;
+    }
+    lines[lines.length - 1].push(child);
   }
   return lines;
 }
@@ -488,7 +543,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
         ctx.seenShortMediaUrls.add(sm.canonicalUrl);
         return <ShortMediaLinkCard key={key} link={sm} postCreatedAt={ctx.postCreatedAt} />;
       }
-      const imgSrc = resolveInlineImageUrl(rawSrc, ctx.feedImageSet) ?? safeHttpHref(rawSrc);
+      const imgSrc = resolveInlineImageUrl(rawSrc, ctx.feedImageSet) ?? cleanHttpUrl(rawSrc);
       const dedupeKey = imgSrc ? feedImageDedupeKey(imgSrc) : '';
       if (!imgSrc || ctx.seenImages.has(imgSrc) || (dedupeKey && ctx.seenImageKeys.has(dedupeKey))) return null;
       ctx.seenImages.add(imgSrc);

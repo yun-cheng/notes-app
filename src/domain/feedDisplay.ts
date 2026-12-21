@@ -1,6 +1,6 @@
 import { splitLinks } from './content';
 import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
-import { feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
+import { cleanHttpUrl, feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
 import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl, type PttComment, type PttCommentTag } from './pttParser';
 import { pttDisplayWidth, reflowPttDoc } from './pttReflow';
 import { isShortMediaLinkUrl } from './shortMediaLink';
@@ -260,7 +260,7 @@ export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<st
   if (!trimmed || isShortMediaLinkUrl(trimmed)) return null;
   const pttImg = normalizePttImageUrl(trimmed);
   if (pttImg) return pttImg;
-  const safe = safeHttpHref(trimmed);
+  const safe = cleanHttpUrl(trimmed);
   if (!safe) return null;
   if (feedImageSet?.has(safe) || EXTRA_IMAGE_HOST_RE.test(safe)) return safe;
   return null;
@@ -726,12 +726,12 @@ export function parseYouTubeEmbed(raw: string | undefined | null): YouTubeEmbedI
   }
 }
 
-/** Normalizes any feed image or inline URL to its canonical safe HTTP(S) image URL (or null if unsafe/not an image). */
+/** Normalizes any feed image or inline URL to its canonical public HTTP(S) image URL (or null if unsafe/private). */
 export function canonicalFeedImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   if (typeof raw !== 'string' || isShortMediaLinkUrl(raw)) return null;
   const resolved = resolveInlineImageUrl(raw, feedImageSet);
   if (resolved) return resolved;
-  return safeHttpHref(raw);
+  return cleanHttpUrl(raw) ?? null;
 }
 
 /**

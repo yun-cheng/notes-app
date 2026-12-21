@@ -896,9 +896,10 @@ export function parsePttArticleHtml(
     if (images.length >= 6) break;
   }
   if (images.length < 6) {
-    const bareUrlRe = /https?:\/\/[^\s<>"']+/gi;
+    const bareUrlRe = /https?:\/\/[^\s<>"'\u3000-\u303f\uff00-\uffef\u4e00-\u9fff]+/gi;
     while ((m = bareUrlRe.exec(bodyHtml)) !== null) {
-      addImageCandidate(m[0]);
+      const cleaned = m[0].replace(/[.,;:!?)\]}】」』）。，、]+$/, '');
+      if (cleaned) addImageCandidate(cleaned);
       if (images.length >= 6) break;
     }
   }

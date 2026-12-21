@@ -127,7 +127,10 @@ object PttFeeds {
     }
 
     private val BOARD_NAME_RE = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
-    private val PTT_BOARD_PATH_RE = Regex("^/bbs/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})(?:/(?:index\\d*\\.html)?)?$", RegexOption.IGNORE_CASE)
+    private val PTT_BOARD_PATH_RE = Regex(
+        "^/bbs/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})(?:/(?:(?:index\\d*|[MG]\\.\\d{9,12}\\.A\\.[A-Za-z0-9]{1,8})\\.html)?)?$",
+        RegexOption.IGNORE_CASE,
+    )
     private val PTT_ATOM_PATH_RE = Regex("^/atom/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})\\.xml$", RegexOption.IGNORE_CASE)
     private val PTT_ARTICLE_URL_RE = Regex("^https?://(?:www\\.)?ptt\\.cc/bbs/([A-Za-z0-9][A-Za-z0-9_.-]{0,39})/([MG]\\.\\d{9,12}\\.A\\.[A-Za-z0-9]{1,8})\\.html$", RegexOption.IGNORE_CASE)
     private val SERIES_PREFIX_RE = Regex("^(?:Re:\\s*|Fw:\\s*|\\[Fw\\]\\s*)", RegexOption.IGNORE_CASE)
@@ -285,6 +288,7 @@ object PttFeeds {
         "bluesky" -> "Bluesky"
         "mastodon" -> "Mastodon"
         "ptt" -> "PTT"
+        "dcard" -> "Dcard"
         "rss" -> "RSS"
         else -> "Web"
     }

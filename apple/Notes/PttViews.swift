@@ -1,10 +1,8 @@
+import Darwin
+import Foundation
+import ImageIO
 import NotesKit
 import SwiftUI
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
 
 private enum PttPalette {
     static let badgeBg = Theme.color(0x1B3B6F, 0x388BFD).opacity(0.16)
@@ -801,29 +799,479 @@ private struct PttCommentThumbView: View {
         }
         .task(id: url) {
             loadedImage = nil
-            loadedImage = await Self.fetchThumbnail(url: url)
+            if let cgImage = await PttCommentThumbLoader.shared.load(url: url) {
+                loadedImage = Image(decorative: cgImage, scale: 1.0)
+            }
+        }
+    }
+}
+
+private enum PttThumbFetchOutcome: Sendable {
+    case data(Data)
+    case redirect(String)
+    case failed
+}
+
+private final class PttThumbDownloadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var redirectLocation: String?
+    private var outcome: PttThumbFetchOutcome?
+    private var continuation: CheckedContinuation<PttThumbFetchOutcome, Never>?
+    private var task: URLSessionDataTask?
+
+    init(maxBytes: Int) {
+        self.maxBytes = maxBytes
+    }
+
+    func start(request: URLRequest, on session: URLSession) async -> PttThumbFetchOutcome {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<PttThumbFetchOutcome, Never>) in
+                let dataTask: URLSessionDataTask?
+                lock.lock()
+                if Task.isCancelled {
+                    outcome = .failed
+                    lock.unlock()
+                    cont.resume(returning: .failed)
+                    return
+                }
+                continuation = cont
+                let created = session.dataTask(with: request)
+                created.delegate = self
+                task = created
+                dataTask = created
+                lock.unlock()
+                dataTask?.resume()
+            }
+        } onCancel: {
+            self.cancel()
         }
     }
 
-    private static func fetchThumbnail(url: URL) async -> Image? {
-        guard url.scheme?.lowercased() == "https" else { return nil }
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 8
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
-              http.url?.scheme?.lowercased() == "https",
-              data.count <= 2 * 1024 * 1024 else {
+    private func cancel() {
+        let taskToCancel: URLSessionDataTask?
+        let contToResume: CheckedContinuation<PttThumbFetchOutcome, Never>?
+        lock.lock()
+        taskToCancel = task
+        task = nil
+        if outcome == nil {
+            outcome = .failed
+        }
+        buffer.removeAll(keepingCapacity: false)
+        contToResume = continuation
+        continuation = nil
+        lock.unlock()
+        taskToCancel?.cancel()
+        contToResume?.resume(returning: .failed)
+    }
+
+    private func finish(_ result: PttThumbFetchOutcome) {
+        let contToResume: CheckedContinuation<PttThumbFetchOutcome, Never>?
+        lock.lock()
+        if outcome == nil {
+            outcome = result
+        }
+        let finalOutcome = outcome ?? .failed
+        task = nil
+        buffer.removeAll(keepingCapacity: false)
+        contToResume = continuation
+        continuation = nil
+        lock.unlock()
+        contToResume?.resume(returning: finalOutcome)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let loc = response.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        lock.lock()
+        if let loc, !loc.isEmpty {
+            redirectLocation = loc
+        }
+        lock.unlock()
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        if (300..<400).contains(http.statusCode) {
+            let loc = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            lock.lock()
+            if redirectLocation == nil, let loc, !loc.isEmpty {
+                redirectLocation = loc
+            }
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        guard (200..<300).contains(http.statusCode),
+              http.url?.scheme?.lowercased() == "https" else {
+            completionHandler(.cancel)
+            return
+        }
+        if let mime = http.mimeType?.lowercased(), !mime.isEmpty, !mime.hasPrefix("image/") {
+            completionHandler(.cancel)
+            return
+        }
+        if http.expectedContentLength > Int64(maxBytes) {
+            completionHandler(.cancel)
+            return
+        }
+        if http.expectedContentLength > 0 {
+            let expected = Int(min(http.expectedContentLength, Int64(maxBytes)))
+            lock.lock()
+            buffer.reserveCapacity(expected)
+            lock.unlock()
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        var exceeded = false
+        lock.lock()
+        if outcome != nil || buffer.count + data.count > maxBytes {
+            buffer.removeAll(keepingCapacity: false)
+            outcome = .failed
+            exceeded = true
+        } else {
+            buffer.append(data)
+        }
+        lock.unlock()
+        if exceeded {
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        let loc: String?
+        let alreadySet: PttThumbFetchOutcome?
+        let collected: Data
+        lock.lock()
+        loc = redirectLocation
+        alreadySet = outcome
+        collected = buffer
+        lock.unlock()
+
+        if let loc {
+            finish(.redirect(loc))
+            return
+        }
+        if let alreadySet {
+            finish(alreadySet)
+            return
+        }
+        if error != nil || collected.isEmpty {
+            finish(.failed)
+            return
+        }
+        finish(.data(collected))
+    }
+}
+
+actor PttCommentThumbLoader {
+    static let shared = PttCommentThumbLoader()
+
+    static let maxBytes = 2 * 1024 * 1024
+    static let maxRedirects = 3
+    private static let maxThumbnailPixelSize = 480
+    private static let maxCacheEntries = 40
+    private static let maxCacheBytes = 16 * 1024 * 1024
+    private static let maxConcurrentDownloads = 4
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 8
+        config.timeoutIntervalForResource = 12
+        return URLSession(configuration: config)
+    }()
+
+    private struct CacheEntry {
+        let image: CGImage
+        let bytes: Int
+    }
+
+    private var cache: [URL: CacheEntry] = [:]
+    private var cacheOrder: [URL] = []
+    private var cacheBytes = 0
+
+    private var activeCount = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    func load(url: URL) async -> CGImage? {
+        if let cached = cachedImage(for: url) {
+            return cached
+        }
+        do {
+            try await acquireSlot()
+        } catch {
             return nil
         }
-        if let mime = http.mimeType?.lowercased(), !mime.hasPrefix("image/") { return nil }
-        #if os(macOS)
-        guard let nsImage = NSImage(data: data) else { return nil }
-        return Image(nsImage: nsImage)
-        #else
-        guard let uiImage = UIImage(data: data) else { return nil }
-        return Image(uiImage: uiImage)
-        #endif
+        defer { releaseSlot() }
+
+        if let cached = cachedImage(for: url) {
+            return cached
+        }
+
+        guard let cgImage = await Self.fetchThumbnail(url: url) else { return nil }
+        storeCached(cgImage, for: url)
+        return cgImage
+    }
+
+    private func cachedImage(for url: URL) -> CGImage? {
+        guard let entry = cache[url] else { return nil }
+        if let idx = cacheOrder.firstIndex(of: url) {
+            cacheOrder.remove(at: idx)
+        }
+        cacheOrder.append(url)
+        return entry.image
+    }
+
+    private func storeCached(_ image: CGImage, for url: URL) {
+        let cost = max(1, image.bytesPerRow * image.height)
+        if let existing = cache.removeValue(forKey: url) {
+            cacheBytes -= existing.bytes
+            cacheOrder.removeAll { $0 == url }
+        }
+        cache[url] = CacheEntry(image: image, bytes: cost)
+        cacheOrder.append(url)
+        cacheBytes += cost
+        while cacheOrder.count > Self.maxCacheEntries || (cacheBytes > Self.maxCacheBytes && cacheOrder.count > 1) {
+            let oldest = cacheOrder.removeFirst()
+            if let removed = cache.removeValue(forKey: oldest) {
+                cacheBytes -= removed.bytes
+            }
+        }
+    }
+
+    private func acquireSlot() async throws {
+        if activeCount < Self.maxConcurrentDownloads {
+            activeCount += 1
+            return
+        }
+        let waiterId = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if activeCount < Self.maxConcurrentDownloads {
+                    activeCount += 1
+                    continuation.resume()
+                    return
+                }
+                waiters.append((id: waiterId, continuation: continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterId) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let idx = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: idx)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func releaseSlot() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume()
+        } else {
+            activeCount = max(0, activeCount - 1)
+        }
+    }
+
+    private nonisolated static func fetchThumbnail(url: URL) async -> CGImage? {
+        var current = url
+        for hop in 0...maxRedirects {
+            if Task.isCancelled { return nil }
+            guard current.scheme?.lowercased() == "https",
+                  current.user() == nil,
+                  current.password() == nil,
+                  let host = current.host(),
+                  !host.isEmpty else {
+                return nil
+            }
+            let isPublic = await Task.detached(priority: .utility) {
+                Self.resolveAndValidatePublicHost(host)
+            }.value
+            guard isPublic, !Task.isCancelled else { return nil }
+
+            var req = URLRequest(url: current)
+            req.timeoutInterval = 8
+            req.httpShouldHandleCookies = false
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+
+            let delegate = PttThumbDownloadDelegate(maxBytes: maxBytes)
+            switch await delegate.start(request: req, on: session) {
+            case .redirect(let loc):
+                guard hop < maxRedirects,
+                      let nextURL = URL(string: loc, relativeTo: current)?.absoluteURL else {
+                    return nil
+                }
+                current = nextURL
+                continue
+            case .data(let data):
+                guard !data.isEmpty, !Task.isCancelled else { return nil }
+                return decodeThumbnail(from: data)
+            case .failed:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    private nonisolated static func decodeThumbnail(from data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixelSize,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    nonisolated static func isPublicHostName(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty, !host.contains("%") else { return false }
+        if host == "localhost" || host == "metadata.goog" || host.hasSuffix(".localhost") || host.hasSuffix(".local") || host.hasSuffix(".internal") || host.hasSuffix(".arpa") {
+            return false
+        }
+        return true
+    }
+
+    nonisolated static func isPublicIPv4(_ b0: UInt8, _ b1: UInt8, _ b2: UInt8, _ b3: UInt8) -> Bool {
+        if b0 == 0 || b0 == 10 || b0 == 127 { return false }
+        if b0 == 100 && (b1 & 0xC0) == 64 { return false }
+        if b0 == 169 && b1 == 254 { return false }
+        if b0 == 172 && (b1 & 0xF0) == 16 { return false }
+        if b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2) { return false }
+        if b0 == 192 && b1 == 88 && b2 == 99 { return false }
+        if b0 == 192 && b1 == 168 { return false }
+        if b0 == 198 && (b1 == 18 || b1 == 19) { return false }
+        if b0 == 198 && b1 == 51 && b2 == 100 { return false }
+        if b0 == 203 && b1 == 0 && b2 == 113 { return false }
+        if b0 >= 224 { return false }
+        return true
+    }
+
+    nonisolated static func isPublicIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return false }
+        let first10Zero = bytes[0..<10].allSatisfy { $0 == 0 }
+        // IPv4-mapped ::ffff:0:0/96
+        if first10Zero && bytes[10] == 0xFF && bytes[11] == 0xFF {
+            return isPublicIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+        }
+        // NAT64 well-known prefix 64:ff9b::/96
+        if bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B && bytes[4..<12].allSatisfy({ $0 == 0 }) {
+            return isPublicIPv4(bytes[12], bytes[13], bytes[14], bytes[15])
+        }
+        // Unspecified ::, loopback ::1, IPv4-compatible ::/96
+        if first10Zero && bytes[10] == 0 && bytes[11] == 0 {
+            return false
+        }
+        // ULA fc00::/7
+        if (bytes[0] & 0xFE) == 0xFC { return false }
+        // Link-local fe80::/10 and site-local fec0::/10
+        if bytes[0] == 0xFE && ((bytes[1] & 0xC0) == 0x80 || (bytes[1] & 0xC0) == 0xC0) { return false }
+        // Multicast ff00::/8
+        if bytes[0] == 0xFF { return false }
+        // Teredo 2001::/32, documentation 2001:db8::/32, 6to4 2002::/16, RFC 9637 documentation 3fff::/20
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x00 && bytes[3] == 0x00 { return false }
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8 { return false }
+        if bytes[0] == 0x20 && bytes[1] == 0x02 { return false }
+        if bytes[0] == 0x3F && bytes[1] == 0xFF && (bytes[2] & 0xF0) == 0x00 { return false }
+        // Require Global Unicast 2000::/3
+        return (bytes[0] & 0xE0) == 0x20
+    }
+
+    nonisolated static func isPublicIPString(_ raw: String) -> Bool? {
+        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, host, &addr4) == 1 {
+            return withUnsafeBytes(of: addr4) { buf in
+                isPublicIPv4(buf[0], buf[1], buf[2], buf[3])
+            }
+        }
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, host, &addr6) == 1 {
+            return withUnsafeBytes(of: addr6) { buf in
+                isPublicIPv6(Array(buf))
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func resolveAndValidatePublicHost(_ rawHost: String) -> Bool {
+        guard isPublicHostName(rawHost) else { return false }
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if let literal = isPublicIPString(host) {
+            return literal
+        }
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        let status = getaddrinfo(host, nil, &hints, &result)
+        guard status == 0, let head = result else { return false }
+        defer { freeaddrinfo(head) }
+
+        var count = 0
+        var ptr: UnsafeMutablePointer<addrinfo>? = head
+        while let current = ptr {
+            let info = current.pointee
+            if info.ai_family == AF_INET, let sa = info.ai_addr {
+                let sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+                let ok = withUnsafeBytes(of: sin.sin_addr) { buf in
+                    isPublicIPv4(buf[0], buf[1], buf[2], buf[3])
+                }
+                if !ok { return false }
+                count += 1
+            } else if info.ai_family == AF_INET6, let sa = info.ai_addr {
+                let sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+                let ok = withUnsafeBytes(of: sin6.sin6_addr) { buf in
+                    isPublicIPv6(Array(buf))
+                }
+                if !ok { return false }
+                count += 1
+            } else {
+                return false
+            }
+            ptr = info.ai_next
+        }
+        return count > 0
     }
 }
 

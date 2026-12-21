@@ -374,13 +374,14 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     }
   };
 
-  const adjustWeight = async (
+  const weightQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const adjustWeight = (
     bucket: 'labelWeights' | 'authorWeights' | 'kindWeights' | 'sourceWeights',
     rawKey: string,
     nextVal: number,
     toastLabel: string,
-  ) => {
-    if (!canMutate) return;
+  ): Promise<void> => {
+    if (!canMutate) return Promise.resolve();
     const key =
       bucket === 'authorWeights'
         ? feedAuthorKey(rawKey)
@@ -389,7 +390,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           : bucket === 'sourceWeights'
             ? normalizeSourceKey(rawKey)
             : rawKey;
-    if (!key) return;
+    if (!key) return Promise.resolve();
     const seq = ++profileSeqRef.current;
     const cur = profileRef.current;
     const curBucketMap = cur[bucket] ?? {};
@@ -400,25 +401,33 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     const optimistic = { ...cur, [bucket]: nextMapSnapshot };
     profileRef.current = optimistic;
     setProfile(optimistic);
-    try {
-      const res = await saveFeedTasteProfile({ [bucket]: nextMapSnapshot });
-      if (mountedRef.current) {
-        applyServerProfile(res.profile, seq);
-        toast(toastLabel);
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        if (seq === profileSeqRef.current) {
-          const reverted = { ...(profileRef.current[bucket] ?? {}) };
-          if (prevKeyVal === undefined) delete reverted[key];
-          else reverted[key] = prevKeyVal;
-          const nextRev = { ...profileRef.current, [bucket]: reverted };
-          profileRef.current = nextRev;
-          setProfile(nextRev);
+
+    // Serialize weight saves so rapid toggles in the same bucket never overwrite each other on the server.
+    const run = async () => {
+      const latestBucketMap = { ...(profileRef.current[bucket] ?? {}) };
+      try {
+        const res = await saveFeedTasteProfile({ [bucket]: latestBucketMap });
+        if (mountedRef.current) {
+          applyServerProfile(res.profile, seq);
+          toast(toastLabel);
         }
-        toast(err instanceof Error ? err.message : 'Could not update weight.');
+      } catch (err) {
+        if (mountedRef.current) {
+          if (seq === profileSeqRef.current) {
+            const reverted = { ...(profileRef.current[bucket] ?? {}) };
+            if (prevKeyVal === undefined) delete reverted[key];
+            else reverted[key] = prevKeyVal;
+            const nextRev = { ...profileRef.current, [bucket]: reverted };
+            profileRef.current = nextRev;
+            setProfile(nextRev);
+          }
+          toast(err instanceof Error ? err.message : 'Could not update weight.');
+        }
       }
-    }
+    };
+    const queued = weightQueueRef.current.then(run, run);
+    weightQueueRef.current = queued;
+    return queued;
   };
 
   const handleResetLearned = async () => {

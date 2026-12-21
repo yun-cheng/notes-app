@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { safeHttpHref } from '../domain/feedParser';
 import { buildDatePasswordCandidates, type ParsedShortMediaLink } from '../domain/shortMediaLink';
-import { resolveShortMedia, type ShortMediaResolveResponse } from '../sync/http';
+import type { ShortMediaResolveResponse } from '../sync/protocol';
 import { FeedPhotoLightbox } from './FeedPhotoLightbox';
 import { Icon } from './Icon';
+import {
+  resolveShortMediaWithCache,
+  useCachedShortMedia,
+  useShortMediaGroup,
+  type ShortMediaMemberStatus,
+} from './shortMediaStore';
 import { isPublicFeedImageUrl, useFeedImageSrc } from './useFeedImageSrc';
 import { useViewOnly } from './viewOnly';
 
@@ -57,32 +63,103 @@ function ResolvedShortImage({
   );
 }
 
+function ResolvedShortVideo({
+  src,
+  poster,
+  fallbackUrl,
+  label,
+}: {
+  src: string;
+  poster?: string;
+  fallbackUrl: string;
+  label: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <p className="short-media-card__img-fallback">
+        <span>Video preview requires opening directly.</span>{' '}
+        <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+          Open video ↗
+        </a>{' '}
+        <a href={fallbackUrl} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+          Open {label} ↗
+        </a>
+      </p>
+    );
+  }
+
+  return (
+    <div className="short-media-card__video-wrap" onClick={(e) => e.stopPropagation()}>
+      <video
+        className="short-media-card__video"
+        src={src}
+        poster={poster}
+        controls
+        playsInline
+        preload="metadata"
+        onError={() => setFailed(true)}
+      />
+      <div className="short-media-card__video-bar">
+        <a href={src} target="_blank" rel="noopener noreferrer">
+          Direct video link ↗
+        </a>
+      </div>
+    </div>
+  );
+}
+
 /**
- * Click-to-load inline preview card for Taiwan `lurl.cc` and `myppt.cc` links.
- * Never auto-fetches on mount; when the user clicks "Load image", asks the authenticated server resolver
- * to try Taiwan `MMDD` date hints (post date / today, e.g. `1221`) if password-protected, or prompts
- * cleanly for a manual password with a direct external link fallback.
+ * Global preview card for Taiwan `lurl.cc` and `myppt.cc` links across personal notes, todos, chat entries,
+ * feed posts, and comments:
+ * - Fails closed when `allowServerPreview` is false (e.g. E2E-encrypted spaces or missing vaults): never reads
+ *   the cross-space cache, never sends URLs to the server, and renders only a local external link.
+ * - Auto-loads and tries Taiwan `MMDD` date passwords immediately when `autoLoad` & `allowServerPreview` are true,
+ *   showing rich page info (title, upload date, file size, media counts) and unlocked images/videos inline.
+ * - Coordinates with `ShortMediaGroupProvider` so entering or discovering a password on one link unlocks all
+ *   sibling locked links in the same entry.
+ * - Clearly marks expired links as "Expired" without showing broken buttons.
  */
 export function ShortMediaLinkCard({
   link,
   postCreatedAt,
   compact = false,
+  autoLoad = false,
+  allowServerPreview = false,
 }: {
   link: ParsedShortMediaLink;
   postCreatedAt?: number;
   compact?: boolean;
+  /** Automatically resolve and try date passwords on mount (enabled inside opened non-encrypted entries). */
+  autoLoad?: boolean;
+  /** Must be explicitly true (non-encrypted visible space) before reading cache or calling `/api/feeds/resolve-short-media`. */
+  allowServerPreview?: boolean;
 }) {
+  const memberId = useId();
   const viewOnly = useViewOnly();
+  const canFetch = allowServerPreview && !viewOnly;
+  const group = useShortMediaGroup();
+  const cached = useCachedShortMedia(allowServerPreview ? link.canonicalUrl : null);
+
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<ShortMediaResolveResponse | null>(null);
+  const [localResult, setLocalResult] = useState<ShortMediaResolveResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
   const [brokenImages, setBrokenImages] = useState<Set<string>>(() => new Set());
   const [viewingUrl, setViewingUrl] = useState<string | null>(null);
 
+  // Shared cache takes precedence over transient local results so unlocking in one view updates all cards for this URL.
+  const result = allowServerPreview ? (cached ?? localResult) : null;
+
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
+  const autoAttemptedForRef = useRef<string | null>(null);
+  const triedSharedPwdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -94,36 +171,72 @@ export function ShortMediaLinkCard({
   useEffect(() => {
     seqRef.current++;
     setLoading(false);
-    setResult(null);
+    setLocalResult(null);
     setErrorMsg(null);
     setHidden(false);
     setPasswordInput('');
     setBrokenImages(new Set());
     setViewingUrl(null);
+    triedSharedPwdsRef.current = new Set();
+    autoAttemptedForRef.current = null;
   }, [link.canonicalUrl]);
 
-  const handleLoad = useCallback(
-    async (explicitPassword?: string) => {
-      if (viewOnly || loading) return;
-      const trimmedPwd = explicitPassword !== undefined ? explicitPassword.trim() : undefined;
-      if (explicitPassword !== undefined && !trimmedPwd) return;
+  // Clear transient uncached localResult once a canonical cached result arrives.
+  useEffect(() => {
+    if (cached) {
+      setLocalResult(null);
+      if (Array.isArray(cached.triedPasswords)) {
+        for (const p of cached.triedPasswords) triedSharedPwdsRef.current.add(p);
+      }
+      if (cached.unlockedWith) triedSharedPwdsRef.current.add(cached.unlockedWith);
+    }
+  }, [cached]);
+
+  const runResolve = useCallback(
+    async (opts: { explicitPassword?: string; fromGroupBroadcast?: boolean; force?: boolean } = {}) => {
+      if (!canFetch) return;
+      const trimmedPwd = opts.explicitPassword !== undefined ? opts.explicitPassword.trim() : undefined;
+      if (opts.explicitPassword !== undefined && !trimmedPwd) return;
+      if (trimmedPwd) triedSharedPwdsRef.current.add(trimmedPwd);
 
       const seq = ++seqRef.current;
       setLoading(true);
       setErrorMsg(null);
       setHidden(false);
       try {
-        const res = await resolveShortMedia({
+        const res = await resolveShortMediaWithCache({
           url: link.canonicalUrl,
           ...(trimmedPwd
             ? { password: trimmedPwd }
             : { candidatePasswords: buildDatePasswordCandidates({ postCreatedAt }) }),
+          force: opts.force,
         });
         if (!mountedRef.current || seq !== seqRef.current) return;
-        setResult(res);
+        if (Array.isArray(res.triedPasswords)) {
+          for (const p of res.triedPasswords) triedSharedPwdsRef.current.add(p);
+        }
+        if (res.unlockedWith) triedSharedPwdsRef.current.add(res.unlockedWith);
+
+        // Store only transient uncached results in localResult; cached results flow through `useCachedShortMedia`.
+        if (res.status === 'external_only' && res.reason === 'unreachable') {
+          setLocalResult(res);
+        } else {
+          setLocalResult(null);
+        }
         setBrokenImages(new Set());
         if (res.status === 'ok') {
           setPasswordInput('');
+          if (res.unlockedWith) {
+            group?.broadcastPassword(res.unlockedWith, link.canonicalUrl, { verified: true });
+          }
+        } else if (res.status === 'password_required' && group && (!trimmedPwd || opts.fromGroupBroadcast)) {
+          // If a sibling link in this entry already unlocked with a verified password we haven't tried, try it once!
+          const shared = group.getSharedPasswords().find((p) => !triedSharedPwdsRef.current.has(p));
+          if (shared) {
+            triedSharedPwdsRef.current.add(shared);
+            void runResolve({ explicitPassword: shared, fromGroupBroadcast: true });
+            return;
+          }
         }
       } catch (err) {
         if (!mountedRef.current || seq !== seqRef.current) return;
@@ -134,8 +247,61 @@ export function ShortMediaLinkCard({
         }
       }
     },
-    [viewOnly, loading, link.canonicalUrl, link.label, postCreatedAt],
+    [canFetch, link.canonicalUrl, link.label, postCreatedAt, group],
   );
+
+  const runResolveRef = useRef(runResolve);
+  runResolveRef.current = runResolve;
+
+  // Auto-load & try date passwords immediately when the user opens an unencrypted entry (`autoLoad={true}`).
+  useEffect(() => {
+    if (!autoLoad || !canFetch) return;
+    if (autoAttemptedForRef.current === link.canonicalUrl) return;
+    autoAttemptedForRef.current = link.canonicalUrl;
+    if (cached) {
+      if (Array.isArray(cached.triedPasswords)) {
+        for (const p of cached.triedPasswords) triedSharedPwdsRef.current.add(p);
+      }
+      if (cached.status === 'ok' && cached.unlockedWith) {
+        triedSharedPwdsRef.current.add(cached.unlockedWith);
+        group?.broadcastPassword(cached.unlockedWith, link.canonicalUrl, { verified: true });
+      } else if (cached.status === 'password_required' && group) {
+        const shared = group.getSharedPasswords().find((p) => !triedSharedPwdsRef.current.has(p));
+        if (shared) {
+          triedSharedPwdsRef.current.add(shared);
+          void runResolveRef.current({ explicitPassword: shared, fromGroupBroadcast: true });
+        }
+      }
+      return;
+    }
+    void runResolveRef.current();
+  }, [autoLoad, canFetch, link.canonicalUrl, cached, group]);
+
+  // Register live status with the entry's shared-password group so filling a password unlocks all links in the same entry.
+  const memberStatus: ShortMediaMemberStatus = loading
+    ? 'loading'
+    : result?.status === 'ok'
+      ? 'ok'
+      : result?.status === 'password_required'
+        ? 'password_required'
+        : result?.status === 'external_only'
+          ? 'external_only'
+          : 'idle';
+
+  useEffect(() => {
+    if (!group || !canFetch) return;
+    const applyShared = (pwd: string) => {
+      if (triedSharedPwdsRef.current.has(pwd)) return;
+      triedSharedPwdsRef.current.add(pwd);
+      void runResolveRef.current({ explicitPassword: pwd, fromGroupBroadcast: true });
+    };
+    group.reportMember(memberId, link.canonicalUrl, memberStatus, applyShared);
+  }, [group, canFetch, memberId, link.canonicalUrl, memberStatus]);
+
+  useEffect(() => {
+    if (!group || !canFetch) return;
+    return () => group.unregisterMember(memberId);
+  }, [group, canFetch, memberId]);
 
   const images =
     result?.status === 'ok' && Array.isArray(result.images)
@@ -143,10 +309,36 @@ export function ShortMediaLinkCard({
           .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
           .filter((u): u is string => !!u && isPublicFeedImageUrl(u))
       : [];
+  const videos =
+    result?.status === 'ok' && Array.isArray(result.videos)
+      ? result.videos
+          .map((u) => (typeof u === 'string' ? safeHttpHref(u) : null))
+          .filter((u): u is string => !!u && u.startsWith('https://') && isPublicFeedImageUrl(u))
+      : [];
+  const poster =
+    result?.poster && safeHttpHref(result.poster) && isPublicFeedImageUrl(result.poster)
+      ? result.poster
+      : undefined;
+
   const visibleImages = images.filter((u) => !brokenImages.has(u));
-  const isUnlocked = result?.status === 'ok' && images.length > 0;
-  const needsPassword = result?.status === 'password_required';
-  const isExternalOnly = result?.status === 'external_only';
+  const isUnlocked = result?.status === 'ok' && (images.length > 0 || videos.length > 0);
+  const needsPassword = canFetch && result?.status === 'password_required';
+  const isExpired = result?.status === 'external_only' && result.reason === 'expired';
+  const isExternalOnly = result?.status === 'external_only' && !isExpired;
+  const groupLockedCount = group?.lockedCount ?? 0;
+
+  const metaParts: string[] = [];
+  if (result?.uploadDate) metaParts.push(result.uploadDate);
+  if (result?.fileSize) metaParts.push(result.fileSize);
+  if (isUnlocked) {
+    const mediaBits: string[] = [];
+    if (images.length > 0) mediaBits.push(`${images.length} ${images.length === 1 ? 'photo' : 'photos'}`);
+    if (videos.length > 0) mediaBits.push(`${videos.length} ${videos.length === 1 ? 'video' : 'videos'}`);
+    if (mediaBits.length) metaParts.push(mediaBits.join(' · '));
+  } else if (result?.mediaKind === 'video') {
+    metaParts.push('Video');
+  }
+  if (result?.expiresText && !isExpired) metaParts.push(`Expires ${result.expiresText}`);
 
   const markBroken = useCallback((u: string) => {
     setBrokenImages((prev) => {
@@ -157,10 +349,24 @@ export function ShortMediaLinkCard({
     });
   }, []);
 
+  const handlePasswordSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = passwordInput.trim();
+    if (!clean || loading || !canFetch) return;
+    triedSharedPwdsRef.current.add(clean);
+    void runResolve({ explicitPassword: clean });
+    // Propagate the entered password live to currently locked siblings without polluting verifiedPasswordsRef until confirmed.
+    group?.broadcastPassword(clean, link.canonicalUrl, { verified: false });
+  };
+
   return (
     <div
-      className={`short-media-card${compact ? ' short-media-card--compact' : ''}${isUnlocked && !hidden ? ' is-unlocked' : ''}`}
-      onClick={(e) => e.stopPropagation()}
+      className={`short-media-card${compact ? ' short-media-card--compact' : ''}${isUnlocked && !hidden ? ' is-unlocked' : ''}${isExpired ? ' short-media-card--expired' : ''}`}
+      data-short-media-status={isExpired ? 'expired' : memberStatus}
+      onClick={(e) => {
+        if (!compact) e.stopPropagation();
+        else if ((e.target as HTMLElement | null)?.closest('button, a, input, form, video')) e.stopPropagation();
+      }}
     >
       <div className="short-media-card__bar">
         <span className="short-media-card__host">{link.label}</span>
@@ -171,23 +377,28 @@ export function ShortMediaLinkCard({
           rel="noopener noreferrer"
           title={link.canonicalUrl}
         >
-          {link.label}/{link.code}
+          {result?.title ? result.title : `${link.label}/${link.code}`}
         </a>
+        {isExpired && (
+          <span className="short-media-card__expired-badge" role="status">
+            Expired
+          </span>
+        )}
         {result?.unlockedWith && isUnlocked && (
           <span className="short-media-card__badge" title={`Unlocked using password ${result.unlockedWith}`}>
             Unlocked · {result.unlockedWith}
           </span>
         )}
         <div className="short-media-card__actions">
-          {!viewOnly && !isUnlocked && (
+          {canFetch && !isUnlocked && !isExpired && (
             <button
               type="button"
               className="btn btn--quiet short-media-card__load"
               disabled={loading}
-              onClick={() => void handleLoad()}
+              onClick={() => void runResolve({ force: true })}
             >
               <Icon name="image" size={13} />
-              <span>{loading ? 'Loading…' : needsPassword ? 'Retry date' : 'Load image'}</span>
+              <span>{loading ? 'Loading…' : needsPassword ? 'Retry date' : 'Load preview'}</span>
             </button>
           )}
           {isUnlocked && (
@@ -196,7 +407,7 @@ export function ShortMediaLinkCard({
               className="btn btn--quiet short-media-card__load"
               onClick={() => setHidden((v) => !v)}
             >
-              {hidden ? 'Show image' : 'Hide'}
+              {hidden ? (videos.length > 0 && images.length === 0 ? 'Show video' : 'Show media') : 'Hide'}
             </button>
           )}
           <a
@@ -211,14 +422,32 @@ export function ShortMediaLinkCard({
         </div>
       </div>
 
-      {needsPassword && (
-        <form
-          className="short-media-card__pwd"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleLoad(passwordInput);
-          }}
-        >
+      {(metaParts.length > 0 || result?.description) && (
+        <div className="short-media-card__info">
+          {metaParts.length > 0 && <div className="short-media-card__meta">{metaParts.join(' · ')}</div>}
+          {result?.description && <p className="short-media-card__desc">{result.description}</p>}
+        </div>
+      )}
+
+      {loading && !isUnlocked && (
+        <div className="short-media-card__loading" role="status" aria-live="polite">
+          <span className="short-media-card__spinner" aria-hidden="true" />
+          <span>
+            {passwordInput.trim()
+              ? `Unlocking ${link.label}…`
+              : `Checking ${link.label} & trying date password…`}
+          </span>
+        </div>
+      )}
+
+      {isExpired && (
+        <div className="short-media-card__status short-media-card__status--expired" role="status">
+          <span>This {link.label} link has expired or been removed.</span>
+        </div>
+      )}
+
+      {needsPassword && !loading && (
+        <form className="short-media-card__pwd" onSubmit={handlePasswordSubmit}>
           <p className="short-media-card__hint" role="status">
             {result.message || 'This link requires a password to view.'}
           </p>
@@ -241,13 +470,18 @@ export function ShortMediaLinkCard({
               className="btn btn--quiet short-media-card__unlock-btn"
               disabled={loading || !passwordInput.trim()}
             >
-              {loading ? 'Unlocking…' : 'Unlock'}
+              {groupLockedCount > 1 ? `Unlock all (${groupLockedCount})` : 'Unlock'}
             </button>
           </div>
+          {groupLockedCount > 1 && (
+            <p className="short-media-card__group-hint">
+              Applies the same password to all {groupLockedCount} locked links in this entry.
+            </p>
+          )}
         </form>
       )}
 
-      {(isExternalOnly || errorMsg) && (
+      {(isExternalOnly || errorMsg) && !loading && (
         <div className="short-media-card__status" role="status">
           <span>{errorMsg || result?.message || `Open ${link.label} directly to view.`}</span>
           <a href={link.canonicalUrl} target="_blank" rel="noopener noreferrer">
@@ -258,11 +492,20 @@ export function ShortMediaLinkCard({
 
       {isUnlocked && !hidden && (
         <div className="short-media-card__media">
+          {videos.map((videoUrl, idx) => (
+            <ResolvedShortVideo
+              key={videoUrl}
+              src={videoUrl}
+              poster={idx === 0 ? poster : undefined}
+              fallbackUrl={link.canonicalUrl}
+              label={link.label}
+            />
+          ))}
           {images.map((src, idx) => (
             <ResolvedShortImage
-              key={`${idx}-${src}`}
+              key={src}
               src={src}
-              alt={result.title ? `${result.title} (${idx + 1})` : `${link.label} image ${idx + 1}`}
+              alt={result?.title ? `${result.title} (${idx + 1})` : `${link.label} image ${idx + 1}`}
               fallbackUrl={link.canonicalUrl}
               onOpen={setViewingUrl}
               onBroken={markBroken}
@@ -272,7 +515,12 @@ export function ShortMediaLinkCard({
       )}
 
       {viewingUrl && visibleImages.length > 0 && (
-        <FeedPhotoLightbox urls={visibleImages} startUrl={viewingUrl} proxyOnError onClose={() => setViewingUrl(null)} />
+        <FeedPhotoLightbox
+          urls={visibleImages}
+          proxyOnError
+          startUrl={viewingUrl}
+          onClose={() => setViewingUrl(null)}
+        />
       )}
     </div>
   );

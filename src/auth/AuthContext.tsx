@@ -8,6 +8,7 @@ import { clearLiveFeedCommentCounts } from '../ui/feedCommentCounts';
 import { clearFeedMediaSaveState } from '../ui/feedMediaSave';
 import { clearFeedReadState, setFeedReadStateAccount } from '../ui/feedReadState';
 import { clearFeedImageProxyCache } from '../ui/useFeedImageSrc';
+import { resetShortMediaCache } from '../ui/shortMediaStore';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
 import type { Account, SessionInfo } from '../sync/protocol';
@@ -89,6 +90,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedImageProxyCache();
       clearLiveFeedCommentCounts();
       clearFeedMediaSaveState();
+      resetShortMediaCache();
     }
     setRequestAccount(nextId);
     setFeedSignalsAccount(nextId);

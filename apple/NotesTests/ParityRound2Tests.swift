@@ -199,7 +199,7 @@ final class ParityRound2Tests: XCTestCase {
         var masked = text
         DocEditor.dress(&masked, showHidden: false)
 
-        XCTAssertEqual(try color(of: "##", in: masked), .clear)
+        XCTAssertEqual(try color(of: "## ", in: masked), .clear)
         XCTAssertEqual(try color(of: "Title", in: masked), Theme.text)
         XCTAssertEqual(try color(of: "☑", in: masked), Theme.accent)
         XCTAssertEqual(try color(of: "Example", in: masked), Theme.accent)

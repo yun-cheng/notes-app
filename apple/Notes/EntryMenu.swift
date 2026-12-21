@@ -42,7 +42,9 @@ struct EntryMenu: View {
         if model.canManage(card) {
             Section {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
-                Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
+                Button(role: .destructive) { model.trash([card.id]) } label: {
+                    Label("Move to Trash", systemImage: "trash").foregroundStyle(Theme.alert)
+                }
             }
         }
     }
@@ -278,12 +280,14 @@ struct EntryMenu: View {
         if model.canManage(card) {
             Section {
                 Button { model.archive([card.id], !card.archived) } label: { Label(card.archived ? "Unarchive" : "Archive", systemImage: "archivebox") }
-                Button(role: .destructive) { model.trash([card.id]) } label: { Label("Move to Trash", systemImage: "trash") }
+                Button(role: .destructive) { model.trash([card.id]) } label: {
+                    Label("Move to Trash", systemImage: "trash").foregroundStyle(Theme.alert)
+                }
                 if model.telegram.isConnected, model.canDeleteInTelegram(card) {
-                    Button {
+                    Button(role: .destructive) {
                         model.trash([card.id], keepInTelegram: true)
                     } label: {
-                        Label("Remove here only", systemImage: "trash")
+                        Label("Remove here only", systemImage: "trash").foregroundStyle(Theme.alert)
                     }
                 }
             }

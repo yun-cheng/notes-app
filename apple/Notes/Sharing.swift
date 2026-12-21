@@ -78,7 +78,9 @@ struct SharePanel: View {
                                     VStack(alignment: .leading) { Text(v.name); Text(people(v.members)).font(.caption).foregroundStyle(Theme.muted) }
                                     Spacer()
                                     Text(Self.roles.first { $0.0 == v.role }?.1 ?? "").foregroundStyle(Theme.muted)
-                                    Button("Remove") { remove("vault", v.vault_id) }.buttonStyle(.borderless)
+                                    Button("Remove") { remove("vault", v.vault_id) }
+                                        .buttonStyle(.borderless)
+                                        .foregroundStyle(Theme.alert)
                                 }
                             }
                         }
@@ -179,7 +181,9 @@ struct SharePanel: View {
             }
             Spacer()
             Picker("", selection: Binding(get: { role }, set: change)) { ForEach(Self.roles, id: \.0) { Text($0.1).tag($0.0) } }.labelsHidden().fixedSize()
-            Button("Remove", action: remove).buttonStyle(.borderless)
+            Button("Remove", action: remove)
+                .buttonStyle(.borderless)
+                .foregroundStyle(Theme.alert)
         }
     }
 

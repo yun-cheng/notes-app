@@ -1233,9 +1233,15 @@ struct MediaViewer: View {
 
         HStack(spacing: 0) {
             ZStack {
-                Color.black.opacity(0.92).ignoresSafeArea()
+                #if os(iOS)
+                Color.black.opacity(0.98).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
+                #else
+                Color.black.opacity(0.95).ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
+                #endif
                 if let m = currentMedia {
                     MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, scale: $scale, liveReplayToken: liveReplayToken, livePlaying: $livePlaying)
                         .id(m.id)
@@ -2640,6 +2646,21 @@ struct PhotoEditorSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            #if os(iOS)
+            HStack {
+                Button("Cancel", action: dismiss)
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(saving)
+                Spacer()
+                Text("Edit photo").font(.headline)
+                Spacer()
+                Button(saving ? "Saving…" : "Save") { Task { await saveEdit() } }
+                    .prominentOnAccent()
+                    .controlSize(.small)
+                    .disabled(saving || sourceData == nil)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            #else
             HStack {
                 Text("Edit photo").font(.headline)
                 Spacer()
@@ -2663,6 +2684,7 @@ struct PhotoEditorSheet: View {
                     .disabled(saving || sourceData == nil)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
+            #endif
             Divider()
 
             ZStack {
@@ -2705,15 +2727,31 @@ struct PhotoEditorSheet: View {
                                 .buttonStyle(.bordered).controlSize(.small).fixedSize()
                             }
                         }
-                        Text("Hold to compare")
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
-                            .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
-                            .gesture(DragGesture(minimumDistance: 0)
-                                .updating($comparingOriginal) { _, state, _ in state = true })
+                        HStack(spacing: 8) {
+                            Text("Hold to compare")
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Capsule().fill(comparingOriginal ? Theme.accentSoft : Self.chipFill))
+                                .foregroundStyle(comparingOriginal ? Theme.accent : Self.chipText)
+                                .gesture(DragGesture(minimumDistance: 0)
+                                    .updating($comparingOriginal) { _, state, _ in state = true })
+                            #if os(iOS)
+                            Spacer(minLength: 4)
+                            if facts?.edit != nil {
+                                Button("Revert") {
+                                    model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
+                                    dismiss()
+                                }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .disabled(saving)
+                            }
+                            Button("Reset") { edit = PhotoEdit() }
+                                .buttonStyle(.bordered).controlSize(.small)
+                                .disabled(edit.isEmpty || saving)
+                            #endif
+                        }
                     }
 
                     // Aspect crop presets

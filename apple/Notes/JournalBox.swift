@@ -493,6 +493,7 @@ struct JournalBox: View {
                             .accessibilityHidden(true)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 2)
                 #endif
                 Button {
@@ -591,6 +592,7 @@ struct JournalBox: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: 22).fill(Theme.surface))
@@ -770,8 +772,12 @@ struct JournalBox: View {
         .onChange(of: window.pastePictureToBox) { _, _ in pasteFromClipboard() }
         #endif
         .onChange(of: Drafts.shared.arrived["journal:\(draftKey)"]) {
-            // From another device: taken in while the box here is empty.
-            if TodoLines.isBlank(text), let doc = Drafts.shared.get("journal", draftKey) { text = Drafts.text(doc) }
+            // From another device: taken in while the box here is empty, or cleared if sent elsewhere while unfocused.
+            if let doc = Drafts.shared.get("journal", draftKey) {
+                if TodoLines.isBlank(text) { text = Drafts.text(doc) }
+            } else if !focused, !TodoLines.isBlank(text) {
+                text = start
+            }
         }
         .onChange(of: window.focusBox) { _, count in
             guard count > 0 else { return }
@@ -1916,6 +1922,7 @@ private struct IOSBoxTextView: UIViewRepresentable {
         view.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
         view.textContainer.lineFragmentPadding = 0
         view.isScrollEnabled = false
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.onPaste = { [weak coordinator = context.coordinator] in
             coordinator?.handlePaste(in: view) ?? false
@@ -1961,9 +1968,19 @@ private struct IOSBoxTextView: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: PasteAwareTextView, context: Context) -> CGSize? {
-        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? uiView.bounds.width
-        guard width.isFinite && width > 0 else { return nil }
         let lineHeight = uiView.font?.lineHeight ?? 20
+        let minHeight = ceil(lineHeight) + 12
+        if let proposedWidth = proposal.width {
+            if proposedWidth <= 0 {
+                // Report a small flexible minimum so HStack ranks this view as flexible and gives it all leftover width.
+                return CGSize(width: 44, height: minHeight)
+            }
+            if !proposedWidth.isFinite {
+                return CGSize(width: max(uiView.bounds.width, 44), height: minHeight)
+            }
+        }
+        let width = proposal.width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? uiView.bounds.width
+        guard width.isFinite && width > 0 else { return CGSize(width: 44, height: minHeight) }
         let maxHeight = ceil(lineHeight * 8) + uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         let needsScroll = fitted.height > maxHeight
@@ -1981,7 +1998,7 @@ private struct IOSBoxTextView: UIViewRepresentable {
                 if shouldScroll { uiView.scrollRangeToVisible(uiView.selectedRange) }
             }
         }
-        return CGSize(width: width, height: min(max(fitted.height, ceil(lineHeight) + 12), maxHeight))
+        return CGSize(width: width, height: min(max(fitted.height, minHeight), maxHeight))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

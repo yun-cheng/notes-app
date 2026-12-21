@@ -97,7 +97,7 @@ function refreshDcardBgUI(pushUrl, tokens, dcardConfig) {
     Array.isArray(dcardConfig?.boards) && dcardConfig.boards.length ? dcardConfig.boards : DEFAULT_DCARD_BOARDS;
   const limit = Number(dcardConfig?.postsPerBoard) || 20;
   const mins = Number(dcardConfig?.autoSyncMinutes) || 0;
-  const sched = mins > 0 ? `Auto-sync every ${mins >= 60 ? `${mins / 60}h` : `${mins}m`}` : 'Manual sync';
+  const sched = mins > 0 ? `Auto-sync every ${mins >= 60 ? `${mins / 60}h` : `${mins}m`}` : 'Passive capture + manual sync';
   summaryEl.textContent = `Managed by Notes · ${limit} posts/board · ${sched}`;
 
   chipsEl.textContent = '';

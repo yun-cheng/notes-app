@@ -548,6 +548,21 @@ describe('extension background & manifest security / UTF-8 batching hardening', 
       const pingAfter = await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, prodSender);
       expect(typeof pingAfter.cooldownUntil).toBe('number');
       expect((pingAfter.cooldownUntil as number) > Date.now()).toBe(true);
+
+      // 5. v0.10.0: On HTTP 429 (`rateLimited: true`), sets `rateLimitedUntil` separately from `needsVerification`,
+      //    and `NOTES_DCARD_PAGE_READY` (user browsing Dcard) NEVER erases an active `rateLimitedUntil`!
+      mockTabReply = () => ({ ok: false, blocked: true, rateLimited: true, error: 'Dcard rate-limited (429)' });
+      const rlRes = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_POST', payload: { vaultId: 'vault-A', postId: '256789103', forum: 'tech_job', manual: true } },
+        prodSender,
+      );
+      expect(rlRes.ok).toBe(false);
+      expect(rlRes.rateLimited).toBe(true);
+      expect(rlRes.needsVerification).toBeUndefined();
+
+      const pingRl = await bg.handleWebBridgeMessage({ action: 'PING', payload: {} }, prodSender);
+      expect(typeof pingRl.rateLimitedUntil).toBe('number');
+      expect((pingRl.rateLimitedUntil as number) > Date.now()).toBe(true);
     } finally {
       if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
@@ -671,5 +686,114 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
     expect(longPost.text.length).toBeLessThanOrEqual(8000);
     expect(longPost.text).toContain('https://lurl.cc/LongTail1');
     expect(longPost.text).toContain('https://myppt.cc/LongTail2');
+  });
+
+  it('v0.10.0: preserves active rate_limit alert across passive res.ok and does not suppress new rate_limit after dismissed verify', () => {
+    resetDcardExtensionBridgeState();
+    const future = Date.now() + 30 * 60_000;
+    reportDcardVerificationNeeded('v-rl', { kind: 'verify', message: 'Verify please' });
+    dismissDcardVerificationAlert('v-rl');
+    expect(getDcardVerificationAlert('v-rl')?.dismissed).toBe(true);
+
+    // A new rate_limit alert with keepDismissed=true must NOT inherit dismissed=true from a different alert kind!
+    reportDcardVerificationNeeded('v-rl', { kind: 'rate_limit', until: future, keepDismissed: true });
+    const rlAlert = getDcardVerificationAlert('v-rl');
+    expect(rlAlert?.kind).toBe('rate_limit');
+    expect(rlAlert?.dismissed).toBe(false);
+    expect(rlAlert?.until).toBe(future);
+
+    // Passive res.ok calling clearDcardVerificationNeeded() without clearRateLimit must preserve the active rate_limit alert.
+    clearDcardVerificationNeeded('v-rl');
+    expect(getDcardVerificationAlert('v-rl')?.kind).toBe('rate_limit');
+
+    // Explicit clearRateLimit: true (from PING once cooldown expired) clears it cleanly.
+    clearDcardVerificationNeeded('v-rl', { clearRateLimit: true });
+    expect(getDcardVerificationAlert('v-rl')).toBeNull();
+  });
+
+  it('v0.10.0: dcard-passive-hook.js blocks reused-XHR private leaks, detects 429, and replays buffered startup events', () => {
+    const code = readFileSync(resolve(process.cwd(), 'extension/dcard-passive-hook.js'), 'utf8');
+    const posted: unknown[] = [];
+    const msgListeners: Array<(ev: { source: unknown; origin: string; data: unknown }) => void> = [];
+
+    class FakeXHR {
+      status = 200;
+      responseType = '';
+      responseText = '';
+      response: unknown = null;
+      private headers: Record<string, string> = { 'content-type': 'application/json' };
+      private listeners: Array<() => void> = [];
+      open(_m: string, _u: string) {}
+      send() {}
+      addEventListener(type: string, fn: () => void) {
+        if (type === 'load') this.listeners.push(fn);
+      }
+      getResponseHeader(name: string) {
+        return this.headers[name.toLowerCase()] ?? null;
+      }
+      triggerLoad(status: number, body: unknown) {
+        this.status = status;
+        this.responseText = JSON.stringify(body);
+        for (const fn of this.listeners) fn();
+      }
+    }
+
+    const fakeWindow: Record<string, unknown> = {
+      location: { origin: 'https://www.dcard.tw' },
+      postMessage: (msg: unknown) => posted.push(msg),
+      addEventListener: (type: string, fn: (ev: { source: unknown; origin: string; data: unknown }) => void) => {
+        if (type === 'message') msgListeners.push(fn);
+      },
+      fetch: async () => new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } }),
+      XMLHttpRequest: FakeXHR,
+    };
+    const sandbox = {
+      globalThis: fakeWindow,
+      window: fakeWindow,
+      location: fakeWindow.location,
+      URL,
+      setTimeout,
+      clearTimeout,
+    };
+    vm.runInNewContext(code, sandbox);
+
+    // 1. Reused XHR: public board request followed by private /service/api/v2/me request MUST NOT leak /me!
+    const xhr = new FakeXHR();
+    xhr.open('GET', '/service/api/v2/forums/tech_job/posts?popular=true');
+    xhr.send();
+    xhr.triggerLoad(200, [{ id: 256789001, title: 'Public post' }]);
+
+    xhr.open('GET', '/service/api/v2/me');
+    xhr.send();
+    xhr.triggerLoad(200, { email: 'private@user.test', token: 'secret' });
+
+    // 2. Paginated request marks paginated=true; 429 emits rate_limit.
+    xhr.open('GET', '/service/api/v2/forums/tech_job/posts?popular=false&before=256789001');
+    xhr.send();
+    xhr.triggerLoad(429, { error: 'rate limit' });
+
+    const beforeReadyCount = posted.length;
+    expect(beforeReadyCount).toBe(2);
+    expect(posted[0]).toMatchObject({
+      channel: 'notes-dcard-passive',
+      kind: 'board',
+      forum: 'tech_job',
+      popular: true,
+      paginated: false,
+    });
+    expect(posted[1]).toMatchObject({
+      channel: 'notes-dcard-passive',
+      kind: 'rate_limit',
+      status: 429,
+    });
+    expect(JSON.stringify(posted)).not.toContain('private@user.test');
+
+    // 3. Once content.js signals ready, pre-ready buffered messages replay cleanly.
+    for (const fn of msgListeners) {
+      fn({ source: fakeWindow, origin: 'https://www.dcard.tw', data: { channel: 'notes-dcard-passive-ready' } });
+    }
+    expect(posted.length).toBe(4);
+    expect(posted[2]).toMatchObject({ kind: 'board', forum: 'tech_job' });
+    expect(posted[3]).toMatchObject({ kind: 'rate_limit', status: 429 });
   });
 });

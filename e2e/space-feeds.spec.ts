@@ -3487,12 +3487,12 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
     const restoredFeedScroll = await page.evaluate(() => window.scrollY);
     expect(restoredFeedScroll).toBeGreaterThan(200);
 
-    // 6. Hot-post prefetch setting in Space Settings -> Sources & sync (0 / 10 / 30) persists and pushes to extension!
+    // 6. Hot-post prefetch setting in Space Settings -> Sources & sync defaults to 0 (Off · Passive capture only) and persists 10/30 to extension!
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
     const prefetchSelect = page.getByLabel('Dcard hot-post prefetch');
     await expect(prefetchSelect).toBeVisible({ timeout: 10_000 });
-    await expect(prefetchSelect).toHaveValue('10');
-    await prefetchSelect.selectOption('0');
+    await expect(prefetchSelect).toHaveValue('0');
+    await prefetchSelect.selectOption('10');
     await page.getByRole('button', { name: 'Save Dcard settings' }).click();
     await expect(page.getByText(/Dcard settings saved/)).toBeVisible({ timeout: 10_000 });
 
@@ -3501,7 +3501,7 @@ test('Dcard v0.9.0: bare megapx image hide+show, gender initial vs custom avatar
         .__dcardExtEvents ?? [];
       return events.filter((e) => e.action === 'SYNC_DCARD_CONFIG').at(-1)?.payload?.hotPrefetchLimit;
     });
-    expect(syncedHotLimit).toBe(0);
+    expect(syncedHotLimit).toBe(10);
 
     // Dark theme + 768px seam + Mobile 390px Dark layout invariants
     await page.evaluate(() => {

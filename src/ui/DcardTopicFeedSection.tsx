@@ -134,10 +134,16 @@ export function DcardTopicFeedSection({
       }
       setExtInstalled(true);
       setExtLinked(!viewOnly && !!vaultId && isDcardExtensionLinkedToVault(status, vaultId));
+      if (status.rateLimitedUntil && status.rateLimitedUntil > Date.now()) {
+        setError('Dcard rate-limited requests (429) — loading more tag posts is paused temporarily.');
+        return;
+      }
       const res = await fetchDcardTopicViaExtension({ topic: cleanTopic, limit: 20, vaultId });
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
       if (!res.ok) {
-        if (res.needsVerification) {
+        if (res.rateLimited) {
+          setError(res.error || 'Dcard rate-limited requests (429) — loading more tag posts is paused temporarily.');
+        } else if (res.needsVerification) {
           setNeedsVerify(true);
         } else {
           setError(res.error || 'Could not load more Dcard posts for this tag.');
@@ -179,7 +185,7 @@ export function DcardTopicFeedSection({
       if (document.visibilityState === 'hidden') return;
       void recheckDcardVerificationOnFocus().then((status) => {
         if (cancelled || !mountedRef.current) return;
-        if (status && status.needsVerification === false) {
+        if (status && status.needsVerification === false && !(status.rateLimitedUntil && status.rateLimitedUntil > Date.now())) {
           setNeedsVerify(false);
           void loadLiveTopic();
         }

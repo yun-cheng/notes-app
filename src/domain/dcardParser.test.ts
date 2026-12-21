@@ -638,7 +638,7 @@ describe('dcardParser & first-class Dcard feed integration', () => {
         dcardBoards: ['tech_job', 'stock'],
         dcardPostsPerBoard: 30,
         dcardAutoSyncMinutes: 60,
-        dcardHotPrefetchLimit: 0,
+        dcardHotPrefetchLimit: 10,
       },
     });
     expect(parsed?.feed).toMatchObject({
@@ -646,11 +646,11 @@ describe('dcardParser & first-class Dcard feed integration', () => {
       dcardBoards: ['tech_job', 'stock'],
       dcardPostsPerBoard: 30,
       dcardAutoSyncMinutes: 60,
-      dcardHotPrefetchLimit: 0,
+      dcardHotPrefetchLimit: 10,
     });
 
-    // Default 10 is normalized/omitted; 30 is preserved; invalid numbers are rejected.
-    expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 10 } })?.feed?.dcardHotPrefetchLimit).toBeUndefined();
+    // Default 0 (Off · Passive capture only) is normalized/omitted; 10 and 30 are preserved; invalid numbers are rejected.
+    expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 0 } })?.feed?.dcardHotPrefetchLimit).toBeUndefined();
     expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 30 } })?.feed?.dcardHotPrefetchLimit).toBe(30);
     expect(parseVaultChatSettings({ feed: { enabled: true, dcardHotPrefetchLimit: 15 as unknown as 10 } })).toBeUndefined();
 

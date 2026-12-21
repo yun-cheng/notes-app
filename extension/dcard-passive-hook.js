@@ -1,0 +1,259 @@
+// Read-only MAIN-world passive observer for Dcard's own SPA network responses.
+// Runs at document_start strictly on dcard.tw so when the user browses (or our extension
+// gently SPA-clicks a board/post link), Dcard's OWN JSON responses are captured with ZERO
+// extra artificial /service/api/v2/ requests.
+//
+// Strict invariants:
+// - Read-only: never alters, delays, blocks, retries, or initiates any network request.
+// - Never reads cookies, tokens, Authorization headers, or private endpoints (/me, /messages, etc.).
+// - Only observes same-origin GET responses to public Dcard post/board/comment/topic JSON endpoints.
+// - Emits `kind: 'rate_limit'` immediately on HTTP 429 so background sync halts for 45 minutes.
+(() => {
+  if (globalThis.__notesDcardPassiveHooked) return;
+  globalThis.__notesDcardPassiveHooked = true;
+
+  const CHANNEL = 'notes-dcard-passive';
+  const READY_CHANNEL = 'notes-dcard-passive-ready';
+  const MAX_JSON_BYTES = 1_500_000;
+  const MAX_PRE_READY_QUEUE = 10;
+
+  let contentReady = false;
+  let preReadyQueue = [];
+
+  // Auto-drop pre-ready buffer after 15s in case content.js never mounts (e.g. non-standard frame).
+  const preReadyTimer = setTimeout(() => {
+    preReadyQueue = [];
+  }, 15_000);
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || ev.origin !== location.origin) return;
+    if (ev.data && ev.data.channel === READY_CHANNEL) {
+      contentReady = true;
+      clearTimeout(preReadyTimer);
+      const pending = preReadyQueue;
+      preReadyQueue = [];
+      for (const item of pending) {
+        try {
+          window.postMessage(item, location.origin);
+        } catch {
+          // Never disturb Dcard's own runtime.
+        }
+      }
+    }
+  });
+
+  function classifyDcardEndpoint(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    let u;
+    try {
+      u = new URL(rawUrl, location.origin);
+    } catch {
+      return null;
+    }
+    if (u.origin !== location.origin) return null;
+    const p = u.pathname;
+    if (!p.startsWith('/service/api/v2/')) return null;
+
+    // 1. Single post comments: /service/api/v2/posts/:id/comments
+    const commentsMatch = p.match(/^\/service\/api\/v2\/posts\/(\d{6,15})\/comments\/?$/);
+    if (commentsMatch) {
+      return {
+        kind: 'comments',
+        postId: commentsMatch[1],
+        popular: u.searchParams.get('popular') === 'true',
+        parentId: (u.searchParams.get('parentId') || '').trim(),
+      };
+    }
+
+    // 2. Subcomments alternate route: /service/api/v2/posts/:id/comments/:cid/subComments
+    const subMatch = p.match(/^\/service\/api\/v2\/posts\/(\d{6,15})\/comments\/([a-zA-Z0-9_-]{1,64})\/subComments\/?$/);
+    if (subMatch) {
+      return {
+        kind: 'comments',
+        postId: subMatch[1],
+        popular: false,
+        parentId: subMatch[2],
+      };
+    }
+
+    // 3. Single post detail: /service/api/v2/posts/:id
+    const postMatch = p.match(/^\/service\/api\/v2\/posts\/(\d{6,15})\/?$/);
+    if (postMatch) {
+      return {
+        kind: 'post',
+        postId: postMatch[1],
+      };
+    }
+
+    // 4. Forum board list: /service/api/v2/forums/:forum/posts
+    const forumMatch = p.match(/^\/service\/api\/v2\/forums\/([a-z0-9_]{1,40})\/posts\/?$/i);
+    if (forumMatch) {
+      return {
+        kind: 'board',
+        forum: forumMatch[1].toLowerCase(),
+        popular: u.searchParams.get('popular') !== 'false',
+        paginated: u.searchParams.has('before'),
+      };
+    }
+
+    // 5. All/trending board list: /service/api/v2/posts
+    if (p === '/service/api/v2/posts' || p === '/service/api/v2/posts/') {
+      return {
+        kind: 'board',
+        forum: 'trending',
+        popular: u.searchParams.get('popular') !== 'false',
+        paginated: u.searchParams.has('before'),
+      };
+    }
+
+    // 6. Topic posts: /service/api/v2/topics/:topic/posts
+    const topicMatch = p.match(/^\/service\/api\/v2\/topics\/([^/]{1,120})\/posts\/?$/);
+    if (topicMatch) {
+      let topic = topicMatch[1];
+      try {
+        topic = decodeURIComponent(topic);
+      } catch {
+        // keep raw
+      }
+      return {
+        kind: 'topic',
+        topic,
+      };
+    }
+
+    // 7. Search posts: /service/api/v2/search/posts?query=...
+    if (p === '/service/api/v2/search/posts' || p === '/service/api/v2/search/posts/') {
+      const q = (u.searchParams.get('query') || '').trim();
+      if (q) return { kind: 'topic', topic: q };
+    }
+
+    return null;
+  }
+
+  function postPassive(payload) {
+    const envelope = { channel: CHANNEL, ...payload };
+    if (!contentReady) {
+      if (preReadyQueue.length >= MAX_PRE_READY_QUEUE) preReadyQueue.shift();
+      preReadyQueue.push(envelope);
+    }
+    try {
+      window.postMessage(envelope, location.origin);
+    } catch {
+      // Never disturb Dcard's own runtime.
+    }
+  }
+
+  function handleStatus(meta, status) {
+    if (status === 429) {
+      postPassive({ kind: 'rate_limit', status: 429 });
+      return false;
+    }
+    return status >= 200 && status < 300;
+  }
+
+  // 1. Passive fetch observer
+  if (typeof window.fetch === 'function') {
+    const origFetch = window.fetch;
+    window.fetch = function notesPassiveFetch(input, init) {
+      let url = '';
+      let method = 'GET';
+      try {
+        if (typeof input === 'string') url = input;
+        else if (input instanceof URL) url = input.href;
+        else if (input && typeof input.url === 'string') {
+          url = input.url;
+          if (typeof input.method === 'string') method = input.method.toUpperCase();
+        }
+        if (init && typeof init.method === 'string') method = init.method.toUpperCase();
+      } catch {
+        url = '';
+      }
+
+      const meta = method === 'GET' ? classifyDcardEndpoint(url) : null;
+      const promise = origFetch.apply(this, arguments);
+      if (!meta || !promise || typeof promise.then !== 'function') return promise;
+
+      try {
+        promise.then(
+          (res) => {
+            try {
+              if (!res || !handleStatus(meta, res.status)) return;
+              const ct = (res.headers && typeof res.headers.get === 'function' ? res.headers.get('content-type') || '' : '').toLowerCase();
+              if (!ct.includes('json')) return;
+              const len = Number(res.headers?.get?.('content-length') || 0);
+              if (len > MAX_JSON_BYTES) return;
+              if (typeof res.clone !== 'function') return;
+              res
+                .clone()
+                .text()
+                .then((text) => {
+                  try {
+                    if (typeof text !== 'string' || text.length === 0 || text.length > MAX_JSON_BYTES) return;
+                    const data = JSON.parse(text);
+                    if (data !== null && typeof data === 'object') {
+                      postPassive({ ...meta, data });
+                    }
+                  } catch {
+                    // Ignore malformed JSON.
+                  }
+                })
+                .catch(() => undefined);
+            } catch {
+              // Never allow unhandled rejections into Dcard's page runtime.
+            }
+          },
+          () => undefined,
+        );
+      } catch {
+        // Ignore observer errors.
+      }
+      return promise;
+    };
+  }
+
+  // 2. Passive XMLHttpRequest observer
+  if (typeof window.XMLHttpRequest === 'function' && window.XMLHttpRequest.prototype) {
+    const proto = window.XMLHttpRequest.prototype;
+    const origOpen = proto.open;
+    const origSend = proto.send;
+    proto.open = function notesPassiveOpen(method, url) {
+      try {
+        const m = String(method || 'GET').toUpperCase();
+        this.__notesPassiveMeta = m === 'GET' ? classifyDcardEndpoint(String(url || '')) : null;
+      } catch {
+        this.__notesPassiveMeta = null;
+      }
+      return origOpen.apply(this, arguments);
+    };
+    proto.send = function notesPassiveSend() {
+      if (this.__notesPassiveMeta && !this.__notesPassiveBound) {
+        this.__notesPassiveBound = true;
+        this.addEventListener('load', () => {
+          // Always read current meta on `this` (never close over an earlier request's meta) so reused XHR instances
+          // cannot leak private/mutating responses under a stale public endpoint tag.
+          const meta = this.__notesPassiveMeta;
+          this.__notesPassiveMeta = null;
+          if (!meta) return;
+          try {
+            if (!handleStatus(meta, this.status)) return;
+            const ct = String(this.getResponseHeader('content-type') || '').toLowerCase();
+            if (!ct.includes('json')) return;
+            const cl = Number(this.getResponseHeader('content-length') || 0);
+            if (cl > MAX_JSON_BYTES) return;
+            if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
+              postPassive({ ...meta, data: this.response });
+            } else if ((!this.responseType || this.responseType === 'text') && typeof this.responseText === 'string' && this.responseText.length <= MAX_JSON_BYTES) {
+              const data = JSON.parse(this.responseText);
+              if (data !== null && typeof data === 'object') {
+                postPassive({ ...meta, data });
+              }
+            }
+          } catch {
+            // Ignore malformed JSON.
+          }
+        });
+      }
+      return origSend.apply(this, arguments);
+    };
+  }
+})();

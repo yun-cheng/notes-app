@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Notes Social Feed Bridge",
-  "version": "0.9.0",
-  "description": "Sync posts from Instagram, Threads, X, Facebook, and Dcard into your Notes Feed Spaces — with background Dcard board sync and click-to-sync posts.",
+  "version": "0.10.0",
+  "description": "Passively capture Dcard boards & posts as you browse (with slow SPA-click navigation) and sync Instagram, Threads, X, and Facebook posts into your Notes Feed Spaces.",
   "icons": {
     "64": "icons/icon-64.png",
     "128": "icons/icon-192.png"
@@ -36,6 +36,16 @@
     ]
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://dcard.tw/*",
+        "https://www.dcard.tw/*",
+        "https://m.dcard.tw/*"
+      ],
+      "js": ["dcard-passive-hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
     {
       "matches": [
         "https://instagram.com/*",

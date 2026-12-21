@@ -975,7 +975,7 @@ function JournalStream() {
   const dcardBoardsKey = (vault?.chat?.feed?.dcardBoards ?? []).join(',');
   const dcardPostsPerBoardCfg = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
   const dcardAutoSyncCfg = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
-  const dcardHotPrefetchCfg = vault?.chat?.feed?.dcardHotPrefetchLimit ?? 10;
+  const dcardHotPrefetchCfg = vault?.chat?.feed?.dcardHotPrefetchLimit ?? 0;
   const hasDcardPostsInSpace = useMemo(() => {
     if (!openReadableVaultId || !inFeedSpace) return false;
     for (const c of index.byId.values()) {
@@ -1093,7 +1093,7 @@ function JournalStream() {
           const boards = observedBoards.length ? observedBoards : (ext?.dcardBoards ?? []);
           const postsPerBoard = vault?.chat?.feed?.dcardPostsPerBoard ?? 20;
           const autoSyncMinutes = vault?.chat?.feed?.dcardAutoSyncMinutes ?? 0;
-          const hotPrefetchLimit = vault?.chat?.feed?.dcardHotPrefetchLimit ?? 10;
+          const hotPrefetchLimit = vault?.chat?.feed?.dcardHotPrefetchLimit ?? 0;
           if (configuredBoards.length) {
             void syncDcardConfigToExtension({
               vaultId: targetVaultId,
@@ -1501,38 +1501,47 @@ function JournalStream() {
           !vaultLocked && (
             <>
               {showFeedNewsroom && <div ref={setFeedFilterHost} className="feed-filter-host" />}
-              {showDcardSpaceVerifyBanner && dcardSpaceVerify && (
-                <div className="dcard-space-verify-banner" role="status" aria-label="Dcard browser verification">
-                  <span className="dcard-space-verify-banner__text">{dcardSpaceVerify.message}</span>
-                  <div className="dcard-space-verify-banner__actions">
-                    <a
-                      className="btn btn--quiet"
-                      href={dcardSpaceVerify.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Open Dcard to verify ↗
-                    </a>
-                    <button
-                      type="button"
-                      className="btn btn--quiet"
-                      disabled={syncingFeeds}
-                      onClick={() => void handleSyncFeedSpace()}
-                    >
-                      {syncingFeeds ? 'Syncing…' : 'Retry sync'}
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      aria-label="Dismiss verification notice"
-                      title="Dismiss"
-                      onClick={() => dismissDcardVerificationAlert(openReadableVaultId ?? undefined)}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
+              {showDcardSpaceVerifyBanner && dcardSpaceVerify && (() => {
+                const isRateLimit = dcardSpaceVerify.kind === 'rate_limit';
+                return (
+                  <div
+                    className="dcard-space-verify-banner"
+                    role="status"
+                    aria-label={isRateLimit ? 'Dcard rate limit' : 'Dcard browser verification'}
+                  >
+                    <span className="dcard-space-verify-banner__text">{dcardSpaceVerify.message}</span>
+                    <div className="dcard-space-verify-banner__actions">
+                      <a
+                        className="btn btn--quiet"
+                        href={dcardSpaceVerify.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {isRateLimit ? 'Open Dcard (passive capture) ↗' : 'Open Dcard to verify ↗'}
+                      </a>
+                      {!isRateLimit && (
+                        <button
+                          type="button"
+                          className="btn btn--quiet"
+                          disabled={syncingFeeds}
+                          onClick={() => void handleSyncFeedSpace()}
+                        >
+                          {syncingFeeds ? 'Syncing…' : 'Retry sync'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={isRateLimit ? 'Dismiss rate-limit notice' : 'Dismiss verification notice'}
+                        title="Dismiss"
+                        onClick={() => dismissDcardVerificationAlert(openReadableVaultId ?? undefined)}
+                      >
+                        <Icon name="close" size={14} />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
               {!showFeedNewsroom && (
                 <FilterBar
                   filter={filter}

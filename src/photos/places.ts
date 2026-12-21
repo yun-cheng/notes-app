@@ -93,28 +93,37 @@ export class PhotoPlaces {
 
   /** What was kept on this device, then the server's, at most every minute unless `force`. */
   load(force = false): Promise<void> {
+    if (!this.active) return Promise.resolve();
     if (this.loading) return this.loading;
     this.loading = (async () => {
       if (!this.hydrated) {
-        this.hydrated = true;
         const cached = (await this.meta.get(CACHE).catch(() => null)) as PlaceRow[] | null;
+        if (!this.active) return;
         const waiting = (await this.meta.get(PENDING).catch(() => null)) as [string, { vaultId: string; data: string } | null][] | null;
+        if (!this.active) return;
         for (const r of cached ?? []) this.rows.set(r.photo_id, r);
         for (const [id, p] of waiting ?? []) if (!this.pending.has(id)) this.pending.set(id, p);
         if (cached) this.version = ((await this.meta.get(VERSION).catch(() => null)) as string | null) ?? '';
+        if (!this.active) return;
+        this.hydrated = true;
         await this.decode();
       }
+      if (!this.active) return;
       if (!force && this.now() - this.last < EVERY_MS) return;
-      this.last = this.now();
       await this.flush();
+      if (!this.active) return;
       try {
         const { places: rows, version = '' } = await this.api.list(this.version);
+        if (!this.active) return;
+        this.last = this.now();
         if (!rows) return;
         this.rows = new Map(rows.map((r) => [r.photo_id, r]));
         this.version = version;
         // The rows first: a version kept without them would never ask for them.
         await this.meta.set(CACHE, rows);
+        if (!this.active) return;
         await this.meta.set(VERSION, version);
+        if (!this.active) return;
         await this.decode();
       } catch {
         // Offline: what was kept shows.
@@ -194,15 +203,27 @@ export class PhotoPlaces {
     await this.meta.set(PENDING, [...this.pending]).catch(() => undefined);
   }
 
+  private active = true;
+
+  /** Re-enables background flushing on mount / StrictMode remount and stops it on unmount. */
+  start(): () => void {
+    this.active = true;
+    return () => {
+      this.active = false;
+    };
+  }
+
   /** Sends what's waiting, oldest first; what can't go now waits for the next time. */
   private async flush() {
     for (const [id, p] of [...this.pending]) {
+      if (!this.active) return;
       try {
         if (p) await this.api.put(id, p.vaultId, p.data);
         else await this.api.remove(id);
       } catch {
         return;
       }
+      if (!this.active) return;
       if (this.pending.get(id) !== p) continue;
       this.pending.delete(id);
       if (p) this.rows.set(id, { photo_id: id, vault_id: p.vaultId, data: p.data, mine: true });

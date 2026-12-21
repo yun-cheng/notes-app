@@ -15,7 +15,7 @@ import { CardRepository, isSealed } from '../storage/repository';
 import { SyncEngine, SyncOffline, type SyncStatus } from '../sync/engine';
 import { LiveSync } from '../sync/live';
 import type { CommentCount, SharedCard, VaultShare } from '../sync/protocol';
-import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransport, placesApi, sendDrafts, visionApi } from '../sync/http';
+import { deleteAttachment, fetchDrafts, httpTransport, listAttachments, markAttachments, photoTransportFor, placesApiFor, sendDrafts, visionApiFor } from '../sync/http';
 import { AttachmentKeeper } from '../photos/keeper';
 import { reminderOf } from '../domain/reminders';
 import { sealReminders } from '../reminders/sealed';
@@ -59,11 +59,24 @@ export async function hasUnsent(accountId: string): Promise<boolean> {
   }
 }
 
+const activeAccountTeardowns = new Map<string, (permanent: boolean) => void>();
+
 /** Removes an account's copy on this device: its notes, photos, keys, unsaved-edit journal and drafts. */
 export async function forgetAccountStorage(accountId: string) {
+  // Tear down all background loops & permanently close the open Dexie handle BEFORE deleting localStorage/IDB
+  // so no in-flight sync/draft/photo write can resurrect the deleted database or keys while React unmounts.
+  const teardown = activeAccountTeardowns.get(accountId);
+  if (teardown) {
+    activeAccountTeardowns.delete(accountId);
+    teardown(true);
+  }
   try {
     localStorage.removeItem(`notes-app:journal:${accountId}`);
     localStorage.removeItem(recentSearchesKey(accountId));
+    localStorage.removeItem(`notes-app:view-once:${accountId}`);
+    localStorage.removeItem(`notes-app:view-once-pending:${accountId}`);
+    localStorage.removeItem(`notes-app:last-space:${accountId}`);
+    localStorage.removeItem(`notes-app:notify-default:${accountId}`);
   } catch {
     // Storage the browser refuses holds nothing to remove.
   }
@@ -77,7 +90,7 @@ export const deviceKeyName = (vaultId: string) => `devicekey:${vaultId}`;
 
 function openAccount(accountId: string) {
   const { store, repo, keyring } = openAccountStorage(accountId);
-  const engine = new SyncEngine(repo, httpTransport(() => repo.deviceId()));
+  const engine = new SyncEngine(repo, httpTransport(() => repo.deviceId(), accountId));
   repo.onChange = () => engine.schedule();
   engine.onNotifyDefault = (mode) => setNotifyDefaultLocal(accountId, mode);
   // Deferring `keyring.forget*` until `repo.settled()` lets editor writes queued during `BEFORE_LOCK_EVENT` finish
@@ -111,9 +124,9 @@ function openAccount(accountId: string) {
       });
     },
   };
-  const photos = new PhotoService(store, photoTransport, preparePhoto, undefined, undefined, probeVideo, keyring);
+  const photos = new PhotoService(store, photoTransportFor(accountId), preparePhoto, undefined, undefined, probeVideo, keyring);
   // Where photos were taken, apart from the entries: sealed with an encrypted space's key, opened here as it's open.
-  const places = new PhotoPlaces(placesApi, { get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) }, {
+  const places = new PhotoPlaces(placesApiFor(accountId), { get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) }, {
     isEncrypted: (vaultId) => keyring.isEncrypted(vaultId),
     seal: async (vaultId, photoId, text) => {
       const key = keyring.key(vaultId);
@@ -128,7 +141,7 @@ function openAccount(accountId: string) {
   photos.places = places;
   photos.restore = places.restore;
   const vision = new PhotoVisionStore(
-    visionApi,
+    visionApiFor(accountId),
     { get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) },
     (vaultId) => keyring.isEncrypted(vaultId),
     () => getDisplayPrefs().photoSearch === 'on',
@@ -151,12 +164,16 @@ function openAccount(accountId: string) {
   photos.people = people;
   // The server's list says which are sealed, so a sealed video is known without fetching its start.
   const listed = async () => {
-    const stored = await listAttachments();
+    const stored = await listAttachments(accountId);
     photos.learn(stored);
     return stored;
   };
   const attachments = new AttachmentKeeper(
-    { list: listed, mark: markAttachments, remove: deleteAttachment },
+    {
+      list: listed,
+      mark: (change) => markAttachments(change, accountId),
+      remove: (id) => deleteAttachment(id, accountId),
+    },
     { get: (key) => repo.getMeta(key), set: (key, value) => repo.setMeta(key, value) },
     (id) => photos.forget(id),
     undefined,
@@ -197,7 +214,10 @@ function openAccount(accountId: string) {
     attachments,
     reseal,
     unsynced: new Unsynced(),
-    drafts: new Drafts(accountId, { fetch: fetchDrafts, send: sendDrafts }),
+    drafts: new Drafts(accountId, {
+      fetch: (since) => fetchDrafts(since, accountId),
+      send: (items) => sendDrafts(items, accountId),
+    }),
   };
 }
 
@@ -668,6 +688,8 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     let stopSync: (() => void) | null = null;
     let stopPhotos: (() => void) | null = null;
     let stopLive: (() => void) | null = null;
+    const stopPlaces = photos.places?.start() ?? null;
+    const stopVision = photos.vision?.start() ?? null;
     const live = new LiveSync(
       accountId,
       () => repo.getCursor(),
@@ -689,17 +711,22 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       },
       () => engine.getStatus().state !== 'expired',
     );
-    repo
-      .init()
-      .then(() => {
-        if (!active) return;
-        stopSync = engine.start();
-        stopPhotos = photos.start();
-        stopLive = live.start();
-        void photos.vision?.loadCached();
-        void photos.people?.loadCached();
-      })
-      .catch((e: unknown) => active && setError(String(e)));
+    void (async () => {
+      // Hydrate vault encryption & privacy metadata BEFORE `repo.init()` (which replays crash journal) and
+      // BEFORE starting `SyncEngine`/`PhotoService`, so cold-boot writes & uploads never fail open.
+      const initialVaults = await repo.store.listVaults();
+      if (!active) return;
+      keyring.setVaults(initialVaults);
+      photos.vision?.setPrivate(initialVaults.filter((v) => !vaultAllowsPhotoOcr(v)).map((v) => v.id));
+      photos.places?.setShares(new Map(initialVaults.map((v) => [v.id, !!v.chat?.sharePlaces])));
+      await repo.init();
+      if (!active) return;
+      stopSync = engine.start();
+      stopPhotos = photos.start();
+      stopLive = live.start();
+      void photos.vision?.loadCached();
+      void photos.people?.loadCached();
+    })().catch((e: unknown) => active && setError(String(e)));
     void navigator.storage?.persist?.();
     const stop = repo.store.subscribe((records) => {
       load(records).catch((e: unknown) => active && setError(String(e)));
@@ -729,7 +756,10 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     };
     lockAsSet();
     const stopLockPrefs = subscribeDisplayPrefs(lockAsSet);
-    return () => {
+    let tornDown = false;
+    const teardown = (permanent: boolean) => {
+      if (tornDown) return;
+      tornDown = true;
       active = false;
       stop();
       stopKeys();
@@ -738,11 +768,17 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       stopDirty();
       stopLocks();
       stopDrafts();
-      stopSync?.();
+      if (stopSync) stopSync();
+      else engine.stop();
       stopPhotos?.();
       stopLive?.();
-      store.close();
+      stopPlaces?.();
+      stopVision?.();
+      if (activeAccountTeardowns.get(accountId) === teardown) activeAccountTeardowns.delete(accountId);
+      store.close({ permanent });
     };
+    activeAccountTeardowns.set(accountId, teardown);
+    return () => teardown(false);
   }, [store, repo, engine, locks, photos, unsynced, drafts, accountId]);
 
   current.current = value;

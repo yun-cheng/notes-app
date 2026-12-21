@@ -7,6 +7,7 @@ import { MemoryStore } from '../storage/memoryStore';
 import { CardRepository } from '../storage/repository';
 import { jsonCodec } from '../storage/types';
 import { describeSync, syncSummary, SyncAuthExpired, SyncEngine, SyncHttpError, SyncOffline, type SyncTransport } from './engine';
+import { httpTransport, setRequestAccount } from './http';
 import { PUSH_LIMIT, type PullResponse, type PushResult, type SessionInfo, type SharedResponse } from './protocol';
 
 const doc = (t: string): JSONNode => ({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: t }] }] });
@@ -717,5 +718,101 @@ describe('syncSummary', () => {
     expect(syncSummary({ ...s, state: 'offline' }, 1).detail).toBe("1 change saved on this device will sync when you're back online.");
     expect(syncSummary({ ...s, state: 'error' }, 3)).toMatchObject({ look: 'trouble', label: 'Not synced' });
     expect(syncSummary({ ...s, state: 'expired' }, 0)).toMatchObject({ look: 'trouble', label: 'Sign in to sync' });
+  });
+});
+
+describe('SyncEngine lifecycle & account isolation hardening', () => {
+  it('aborts in-flight sync writes after start() cleanup and resumes cleanly on StrictMode remount', async () => {
+    const origWindow = globalThis.window;
+    const origDocument = globalThis.document;
+    vi.stubGlobal('window', { addEventListener: () => {}, removeEventListener: () => {} });
+    vi.stubGlobal('document', { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} });
+    try {
+      const store = new MemoryStore();
+      const repo = new CardRepository(store, jsonCodec);
+      await repo.init();
+      let resolveVaults!: (v: Vault[]) => void;
+      let markVaultsCalled!: () => void;
+      const vaultsCalled = new Promise<void>((r) => { markVaultsCalled = r; });
+      let pullCalls = 0;
+      const transport: SyncTransport = {
+        push: async () => [],
+        pull: async () => {
+          pullCalls++;
+          return { records: [], next: 1, more: false };
+        },
+        vaults: () => {
+          markVaultsCalled();
+          return new Promise<Vault[]>((r) => { resolveVaults = r; });
+        },
+        shared: async () => ({ cards: [] }),
+      };
+      const engine = new SyncEngine(repo, transport);
+      const stop1 = engine.start();
+      await vaultsCalled;
+      // Unmount / account switch while vaults() is still in flight.
+      stop1();
+      resolveVaults([]);
+      await engine.settled();
+      // Stale run must NOT proceed to pull() or mutate the closed store.
+      expect(pullCalls).toBe(0);
+
+      // StrictMode remount on the same instance must run cleanly again.
+      (transport as { vaults: () => Promise<Vault[]> }).vaults = async () => [];
+      const stop2 = engine.start();
+      await engine.settled();
+      expect(pullCalls).toBe(1);
+      stop2();
+    } finally {
+      vi.stubGlobal('window', origWindow);
+      vi.stubGlobal('document', origDocument);
+    }
+  });
+
+  it('catches IndexedDB failures during runOnce finalization without wedging state or throwing unhandled rejections', async () => {
+    const store = new MemoryStore();
+    const repo = new CardRepository(store, jsonCodec);
+    await repo.init();
+    const transport: SyncTransport = {
+      push: async () => [],
+      pull: async () => ({ records: [], next: 0, more: false }),
+      vaults: async () => [],
+      shared: async () => ({ cards: [] }),
+    };
+    const engine = new SyncEngine(repo, transport);
+    const origPushable = repo.pushable.bind(repo);
+    let calls = 0;
+    repo.pushable = async (...args) => {
+      calls++;
+      if (calls === 2) throw new Error('DatabaseClosedError');
+      return origPushable(...args);
+    };
+    await expect(engine.sync()).resolves.toBeUndefined();
+    expect(engine.getStatus().state).toBe('error');
+  });
+
+  it('binds X-Account per transport so switching global requestAccount never mixes accounts in-flight', async () => {
+    const origFetch = globalThis.fetch;
+    const seenAccounts: Array<string | null> = [];
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const h = new Headers(init?.headers);
+      seenAccounts.push(h.get('X-Account'));
+      return new Response(JSON.stringify({ vaults: [], records: [], next: 0, more: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    try {
+      setRequestAccount('acct-A');
+      const transportA = httpTransport(async () => 'dev-1', 'acct-A');
+      // User switches to acct-B before transportA fires its next request.
+      setRequestAccount('acct-B');
+      await transportA.vaults();
+      await transportA.pull(0);
+      expect(seenAccounts).toEqual(['acct-A', 'acct-A']);
+    } finally {
+      setRequestAccount(null);
+      vi.stubGlobal('fetch', origFetch);
+    }
   });
 });

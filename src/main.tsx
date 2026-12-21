@@ -58,7 +58,8 @@ startReportKeys();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <CrashScreen>
-      <BrowserRouter>
+      {/* Keep route updates synchronous with window.history so rapid space switching never commits a stale intermediate transition. */}
+      <BrowserRouter useTransitions={false}>
         <App />
       </BrowserRouter>
     </CrashScreen>

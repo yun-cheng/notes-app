@@ -1,6 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { claimLegacyNotes } from '../storage/legacy';
 import { CardsProvider, forgetAccountStorage, hasUnsent, openAccountStorage } from '../state/CardsContext';
+import { resetViewOnceState } from '../state/chatWave';
+import { resetEntryReminders } from '../state/entryReminders';
 import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
@@ -91,6 +93,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearLiveFeedCommentCounts();
       clearFeedMediaSaveState();
       resetShortMediaCache();
+      resetEntryReminders(nextId);
+      resetViewOnceState();
     }
     setRequestAccount(nextId);
     setFeedSignalsAccount(nextId);
@@ -126,9 +130,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const finish = useCallback(
     async ({ user, vaults, features }: SessionInfo) => {
       if (features) hydrateFeatures(user.id, features);
-      const { store, repo } = openAccountStorage(user.id);
+      const { store, keyring, repo } = openAccountStorage(user.id);
       try {
         await repo.putVaults(vaults);
+        // Hydrate keyring before repo.init() so crash-journal replay respects encrypted vaults.
+        keyring.setVaults(vaults);
         await repo.init();
         await claimLegacyNotes(repo);
       } finally {

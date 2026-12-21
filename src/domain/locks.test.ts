@@ -211,6 +211,121 @@ describe('VaultLocks', () => {
       vi.stubGlobal('window', origWindow);
     }
   });
+
+  it('aborts async unlock and forgets CryptoKey if lockAll() or visibility hidden occurs mid-Argon2id', async () => {
+    const origDocument = globalThis.document;
+    let resolveUnlock!: (ok: boolean) => void;
+    let resolveStored!: (ok: boolean) => void;
+    const forgotten: string[] = [];
+    const l = new VaultLocks(() => now, 60_000, {
+      unlock: () => new Promise<boolean>((r) => { resolveUnlock = r; }),
+      unlockStored: () => new Promise<boolean>((r) => { resolveStored = r; }),
+      forget: (id) => forgotten.push(id),
+      forgetAll: () => forgotten.push('*'),
+    });
+    const encVault = make('enc', { lock: 'pin', encryption: { version: 1 } as Vault['encryption'] });
+
+    // 1. lockAll() fires while tryUnlock is awaiting Argon2id -> key is forgotten and vault stays locked.
+    const p1 = l.tryUnlock(encVault, '1234');
+    l.lockAll();
+    resolveUnlock(true);
+    expect(await p1).toBe('wrong');
+    expect(l.getOpen().has('enc')).toBe(false);
+    expect(forgotten).toEqual(['*', 'enc']);
+
+    // 2. Tab hides while unlockWithDevice is awaiting device key -> key is forgotten and vault stays locked.
+    forgotten.length = 0;
+    vi.stubGlobal('document', { visibilityState: 'visible' });
+    try {
+      const p2 = l.unlockWithDevice(encVault);
+      vi.stubGlobal('document', { visibilityState: 'hidden' });
+      resolveStored(true);
+      expect(await p2).toBe(false);
+      expect(l.getOpen().has('enc')).toBe(false);
+      expect(forgotten).toEqual(['enc']);
+    } finally {
+      vi.stubGlobal('document', origDocument);
+    }
+  });
+
+  it('lockExcept(keepId) preserves an in-flight unlock of keepId while aborting other vaults', async () => {
+    let resolveEnc!: (ok: boolean) => void;
+    let resolveOther!: (ok: boolean) => void;
+    const forgotten: string[] = [];
+    const l = new VaultLocks(() => now, 60_000, {
+      unlock: (v) =>
+        new Promise<boolean>((r) => {
+          if (v.id === 'enc') resolveEnc = r;
+          else resolveOther = r;
+        }),
+      unlockStored: async () => false,
+      forget: (id) => forgotten.push(id),
+      forgetAll: () => forgotten.push('*'),
+    });
+    const encVault = make('enc', { lock: 'pin', encryption: { version: 1 } as Vault['encryption'] });
+    const otherVault = make('other', { lock: 'pin', encryption: { version: 1 } as Vault['encryption'] });
+
+    const pEnc = l.tryUnlock(encVault, '1234');
+    const pOther = l.tryUnlock(otherVault, '1234');
+    // Navigating into 'enc' calls lockExcept('enc'): must NOT abort 'enc', MUST abort 'other'.
+    l.lockExcept('enc');
+    resolveEnc(true);
+    resolveOther(true);
+    expect(await pEnc).toBe('ok');
+    expect(await pOther).toBe('wrong');
+    expect([...l.getOpen()]).toEqual(['enc']);
+    expect(forgotten).toEqual(['other']);
+  });
+
+  it('tryUnlockAny forgets unwrapped keys when aborted even if a sibling vault throws', async () => {
+    let resolveGood!: (ok: boolean) => void;
+    const forgotten: string[] = [];
+    const l = new VaultLocks(() => now, 60_000, {
+      unlock: (v) => {
+        if (v.id === 'broken') return Promise.reject(new Error('corrupt-key-material'));
+        return new Promise<boolean>((r) => {
+          resolveGood = r;
+        });
+      },
+      unlockStored: async () => false,
+      forget: (id) => forgotten.push(id),
+      forgetAll: () => forgotten.push('*'),
+    });
+    const goodVault = make('good', { lock: 'pin', encryption: { version: 1 } as Vault['encryption'] });
+    const brokenVault = make('broken', { lock: 'pin', encryption: { version: 1 } as Vault['encryption'] });
+
+    const p = l.tryUnlockAny([goodVault, brokenVault], '1234');
+    l.lockAll();
+    resolveGood(true);
+    expect(await p).toBe('wrong');
+    expect(l.getOpen().size).toBe(0);
+    expect(forgotten).toEqual(['*', 'good']);
+  });
+
+  it('aborted stale unlock does not forget CryptoKey if vault was already re-opened', async () => {
+    let resolveSlowPin!: (ok: boolean) => void;
+    const forgotten: string[] = [];
+    const l = new VaultLocks(() => now, 60_000, {
+      unlock: () => new Promise<boolean>((r) => { resolveSlowPin = r; }),
+      unlockStored: async () => true,
+      forget: (id) => forgotten.push(id),
+      forgetAll: () => forgotten.push('*'),
+    });
+    const encVault = make('enc', { lock: 'pin', encryption: { version: 1 } as Vault['encryption'] });
+
+    const pSlow = l.tryUnlock(encVault, '1234');
+    l.lockAll();
+    forgotten.length = 0;
+    // User returns and immediately unlocks via device key before the slow Argon2id resolves.
+    expect(await l.unlockWithDevice(encVault)).toBe(true);
+    expect(l.getOpen().has('enc')).toBe(true);
+
+    // Slow aborted unlock now resolves -> must NOT call forget('enc')!
+    resolveSlowPin(true);
+    expect(await pSlow).toBe('wrong');
+    expect(l.getOpen().has('enc')).toBe(true);
+    expect(forgotten).toEqual([]);
+  });
 });
 
 describe('vault helpers', () => {

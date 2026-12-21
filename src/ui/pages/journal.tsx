@@ -1794,7 +1794,9 @@ function JournalStream() {
             </SpaceMembersProvider>
           </StreamChatProvider>
         )}
-        <Outlet />
+        <Suspense fallback={null}>
+          <Outlet />
+        </Suspense>
       </Page>
       </SpaceTranslateProvider>
     </SelectionProvider>

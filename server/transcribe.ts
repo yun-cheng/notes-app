@@ -53,7 +53,7 @@ export function isPieceWav(bytes: Uint8Array): boolean {
  * Counts `seconds` more for an account today, unless that would pass `DAILY_SECONDS`: false then. One statement, so
  * two at once can't both take the last of it.
  */
-async function countSeconds(db: Database, userId: string, day: string, seconds: number): Promise<boolean> {
+export async function countSeconds(db: Database, userId: string, day: string, seconds: number): Promise<boolean> {
   const row = await db
     .prepare(
       `INSERT INTO transcription_seconds (user_id, day, seconds) SELECT ?, ?, ? WHERE ? <= ?
@@ -66,7 +66,7 @@ async function countSeconds(db: Database, userId: string, day: string, seconds: 
 }
 
 /** Refunds daily transcription seconds when Workers AI fails or returns malformed output. */
-async function refundSeconds(db: Database, userId: string, day: string, seconds: number): Promise<void> {
+export async function refundSeconds(db: Database, userId: string, day: string, seconds: number): Promise<void> {
   await db
     .prepare(`UPDATE transcription_seconds SET seconds = MAX(0, seconds - ?) WHERE user_id = ? AND day = ?`)
     .bind(seconds, userId, day)

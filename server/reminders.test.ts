@@ -214,4 +214,21 @@ describe('reminders on the server', () => {
     expect(sent.filter((s) => s.endpoint === 'https://push.example.com/ben')).toEqual([]);
     expect(sent.some((s) => s.endpoint === 'https://push.example.com/ann' && (s.msg as { title?: string }).title === 'Admin announcement')).toBe(true);
   });
+
+  it('never reminds on view-once todos or expired disappearing cards', async () => {
+    const { db, signIn, call, push } = setup();
+    const ann = await signIn('ann');
+    await call('/api/push/subscription', { method: 'PUT', body: JSON.stringify({ ...subscription('https://push.example.com/ann-ephem'), timeZone: 'UTC', lead: 0 }) }, ann.cookie);
+    const fireMs = Date.parse('2026-11-20T15:01:00Z');
+    await push(ann.cookie, [
+      rec(ann.vault, 't-vo', { payload: JSON.stringify({ type: 'todo', title: 'Secret VO todo', status: 'open', due: '2026-11-20', dueTime: '15:00', viewOnce: true, content: { type: 'doc', content: [] }, tags: [], createdAt: 1 }) }),
+      rec(ann.vault, 't-exp', { expires_at: fireMs - 10_000, payload: JSON.stringify({ type: 'todo', title: 'Expired todo', status: 'open', due: '2026-11-20', dueTime: '15:00', expiresAt: fireMs - 10_000, content: { type: 'doc', content: [] }, tags: [], createdAt: 1 }) }),
+    ]);
+    // viewOnce todo is never even indexed into reminders.
+    expect(await db.prepare(`SELECT 1 FROM reminders WHERE card_id = 't-vo'`).first()).toBeNull();
+    // Expired disappearing todo is skipped by sendReminders even before cron prunes it.
+    const sent: unknown[] = [];
+    await sendReminders(db, async (_target, message) => (sent.push(message), 'sent'), fireMs);
+    expect(sent).toEqual([]);
+  });
 });

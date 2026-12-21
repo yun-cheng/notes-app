@@ -408,7 +408,7 @@ async function getTranslationCount(db: Database, userId: string, day: string): P
  * Counts one more translation for an account today, unless it has had `DAILY_TRANSLATIONS` already (`null` then).
  * One statement, so two at once can't both take the last one.
  */
-async function countTranslation(db: Database, userId: string, day: string): Promise<number | null> {
+export async function countTranslation(db: Database, userId: string, day: string): Promise<number | null> {
   const row = await db
     .prepare(
       `INSERT INTO translation_counts (user_id, day, count) VALUES (?, ?, 1)
@@ -421,7 +421,7 @@ async function countTranslation(db: Database, userId: string, day: string): Prom
 }
 
 /** Refunds one daily translation unit when Workers AI fails or returns malformed output. */
-async function refundTranslation(db: Database, userId: string, day: string): Promise<void> {
+export async function refundTranslation(db: Database, userId: string, day: string): Promise<void> {
   await db
     .prepare(`UPDATE translation_counts SET count = MAX(0, count - 1) WHERE user_id = ? AND day = ?`)
     .bind(userId, day)
@@ -1183,16 +1183,14 @@ export async function translateIncomingSnippet(
   text: string,
   to: string,
   now: number,
-  vaultId?: string,
+  vaultId: string,
 ): Promise<{ from: string; text: string } | null> {
-  if (!ai || !text.trim() || text.length > MAX_CHARS || !isValidLanguageCode(to)) return null;
-  if (vaultId) {
-    const allowed = await db
-      .prepare(`SELECT 1 AS ok FROM vaults WHERE id = ? AND encryption IS NULL AND cloud_translate = 1`)
-      .bind(vaultId)
-      .first<{ ok: number }>();
-    if (!allowed) return null;
-  }
+  if (!ai || !text.trim() || text.length > MAX_CHARS || !isValidLanguageCode(to) || !vaultId) return null;
+  const allowed = await db
+    .prepare(`SELECT 1 AS ok FROM vaults WHERE id = ? AND encryption IS NULL AND cloud_translate = 1`)
+    .bind(vaultId)
+    .first<{ ok: number }>();
+  if (!allowed) return null;
   const day = utcDay(now);
   let billedUser: string | null = null;
   for (const uid of userIds) {

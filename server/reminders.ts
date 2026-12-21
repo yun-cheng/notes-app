@@ -1,4 +1,5 @@
 import type { Context, Hono } from 'hono';
+import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { isTimeKey } from '../src/domain/dates';
 import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { parsePayload } from '../src/domain/payload';
@@ -99,13 +100,15 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
     for (let page = 0; page < MAX_SCAN_PAGES && pushes < MAX_PUSHES_PER_RUN; page++) {
       const { results } = await db
         .prepare(
-          `SELECT r.card_id, r.title, r.due, r.due_time,
+          `SELECT r.card_id, r.title, r.due, r.due_time, c.payload AS card_payload, v.chat_settings,
                   (v.lock = 'pin' OR vm.pin_hash IS NOT NULL OR vm.encryption IS NOT NULL) AS pinned,
                   (CASE WHEN vm.role = 'owner' THEN v.hidden ELSE COALESCE(vm.hidden, 0) END) AS is_hidden,
                   (CASE WHEN vm.role = 'owner' THEN v.locked_display ELSE vm.locked_display END) AS locked_display,
                   s.id, s.user_id, s.endpoint, s.p256dh, s.auth, s.time_zone, s.locale, s.remind_at, s.lead_minutes
            FROM reminders r
            JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
+             AND (CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)
            JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NULL
            JOIN vault_access m ON m.vault_id = r.vault_id AND ${CAN_WRITE_ACCESS('m')}
            JOIN vault_members vm ON vm.vault_id = r.vault_id AND vm.user_id = m.user_id
@@ -116,8 +119,18 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
            ORDER BY r.due ASC, r.card_id ASC, s.id ASC
            LIMIT ?`,
         )
-        .bind(minDue, maxDue, cursorDue, cursorDue, cursorCard, cursorCard, cursorSub, REMINDER_PAGE_SIZE)
-        .all<Reminder & Subscription & { card_id: string; pinned: number; is_hidden: number; locked_display: string | null }>();
+        .bind(now, minDue, maxDue, cursorDue, cursorDue, cursorCard, cursorCard, cursorSub, REMINDER_PAGE_SIZE)
+        .all<
+          Reminder &
+            Subscription & {
+              card_id: string;
+              card_payload: string;
+              chat_settings: string | null;
+              pinned: number;
+              is_hidden: number;
+              locked_display: string | null;
+            }
+        >();
       if (!results.length) break;
 
       for (const row of results) {
@@ -126,6 +139,16 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
         cursorSub = row.id;
         if (pushes >= MAX_PUSHES_PER_RUN) break;
         if (gone.has(row.id)) continue;
+        // Skip plaintext cards that have expired via legacy `expiresAt` or space `autoDeleteSeconds` even before cron prunes them.
+        if (row.card_payload && !row.card_payload.startsWith('e1:')) {
+          try {
+            const parsed = parsePayload(row.card_payload);
+            const exp = effectiveExpiresAt(parsed, jsonColumn(row.chat_settings, parseVaultChatSettings));
+            if (parsed.viewOnce || (exp !== null && exp <= now)) continue;
+          } catch {
+            // Ignore malformed payloads.
+          }
+        }
         const at = fireAt(row, row);
         if (at > now) continue;
         if (now - at > LATE) {
@@ -179,12 +202,13 @@ export async function sendReminders(db: Database, send: SendPush, now: number): 
            JOIN vaults v ON v.id = r.vault_id AND v.encryption IS NOT NULL
            JOIN vault_access m ON m.vault_id = r.vault_id AND m.user_id = s.user_id AND ${CAN_WRITE_ACCESS('m')}
            JOIN cards c ON c.id = r.card_id AND c.vault_id = r.vault_id AND c.deleted = 0
+             AND (c.expires_at IS NULL OR c.expires_at > ?)
            WHERE r.fire_at <= ? AND r.fire_at >= ?
              AND NOT EXISTS (SELECT 1 FROM reminders_sent x WHERE x.card_id = r.card_id AND x.subscription_id = s.id AND x.due_key = 'sealed ' || r.fire_at)
            ORDER BY r.fire_at ASC
            LIMIT ?`,
         )
-        .bind(now, now - LATE, REMINDER_PAGE_SIZE)
+        .bind(now, now, now - LATE, REMINDER_PAGE_SIZE)
         .all<PushTarget & { id: string; card_id: string; fire_at: number; body: string }>();
       for (const row of sealed) {
         if (pushes >= MAX_PUSHES_PER_RUN) break;

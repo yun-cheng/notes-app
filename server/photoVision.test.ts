@@ -265,4 +265,59 @@ describe('photo vision indexing on the server', () => {
     const errRes = await failed.analyze(failed.ann.cookie, 'photo-ai-fail', failed.ann.vault);
     expect(errRes.status).toBe(502);
   });
+
+  it('blocks OCR indexing and visibility for view-once and expired photos and scrubs pre-indexed rows on view-once push', async () => {
+    const { ann, call, db, push, analyze } = await signedIn(fakeAi().ai);
+    // Pre-index a photo before the card is pushed (upload-before-push race).
+    expect((await analyze(ann.cookie, 'photo-vo-race', ann.vault)).status).toBe(200);
+    expect(await db.prepare(`SELECT 1 FROM photo_vision WHERE photo_id = 'photo-vo-race'`).first()).toBeTruthy();
+
+    // Pushing a viewOnce card referencing photo-vo-race scrubs its pre-indexed photo_vision row immediately.
+    await push(ann.cookie, [
+      {
+        id: 'card-vo-race',
+        vault_id: ann.vault,
+        updated_at: 2_000_000,
+        deleted: false,
+        seq: 0,
+        payload: JSON.stringify({
+          type: 'note',
+          title: '',
+          viewOnce: true,
+          tags: [],
+          createdAt: 2_000_000,
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-vo-race' } }] },
+        }),
+      },
+      {
+        id: 'card-exp-vis',
+        vault_id: ann.vault,
+        updated_at: 2_000_000,
+        deleted: false,
+        seq: 0,
+        expires_at: 500,
+        payload: JSON.stringify({
+          type: 'note',
+          title: '',
+          expiresAt: 500,
+          tags: [],
+          createdAt: 100,
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-exp-vis' } }] },
+        }),
+      },
+    ]);
+    expect(await db.prepare(`SELECT 1 FROM photo_vision WHERE photo_id = 'photo-vo-race'`).first()).toBeNull();
+
+    // Direct POST /photo-vision/:id for either viewOnce or expired photo is rejected with 403.
+    expect((await analyze(ann.cookie, 'photo-vo-race', ann.vault)).status).toBe(403);
+    expect((await analyze(ann.cookie, 'photo-exp-vis', ann.vault)).status).toBe(403);
+
+    // Even if a stale photo_vision row existed in D1, GET /photo-vision hides it.
+    await db
+      .prepare(`INSERT INTO photo_vision (photo_id, vault_id, summary, labels, ocr, updated_at) VALUES (?, ?, 'secret', '[]', 'OTP 1234', 100)`)
+      .bind('photo-exp-vis', ann.vault)
+      .run();
+    const listRes = (await (await call('/api/photo-vision', {}, ann.cookie)).json()) as { items: { photo_id: string }[] };
+    expect(listRes.items.map((i) => i.photo_id)).not.toContain('photo-exp-vis');
+  });
 });

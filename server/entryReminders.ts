@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { parseVaultChatSettings } from '../src/domain/chatSettings';
+import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
 import { cardPayloadTitle } from '../src/domain/entryReminders';
 import { parseLockedDisplay } from '../src/domain/lockedDisplay';
 import { parsePayload } from '../src/domain/payload';
@@ -472,32 +472,63 @@ export async function sendEntryReminders(
   const { results } = onlyUserId
     ? await db
         .prepare(
-          `SELECT r.*, c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload
+          `SELECT r.*, c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload,
+                  c.expires_at AS card_expires_at, v.chat_settings AS vault_chat_settings
            FROM entry_reminders r
            LEFT JOIN cards c ON c.id = r.card_id
+           LEFT JOIN vaults v ON v.id = c.vault_id
            WHERE r.sent_at IS NULL AND r.remind_at <= ? AND r.remind_at >= ?
              AND (r.user_id = ? OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)))
            ORDER BY r.remind_at LIMIT ?`,
         )
         .bind(now, now - LATE, onlyUserId, onlyUserId, USER_DELIVER_LIMIT)
-        .all<EntryReminderRow & { card_deleted: number | null; card_vault_id: string | null; card_payload: string | null }>()
+        .all<
+          EntryReminderRow & {
+            card_deleted: number | null;
+            card_vault_id: string | null;
+            card_payload: string | null;
+            card_expires_at: number | null;
+            vault_chat_settings: string | null;
+          }
+        >()
     : await db
         .prepare(
-          `SELECT r.*, c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload
+          `SELECT r.*, c.deleted AS card_deleted, c.vault_id AS card_vault_id, c.payload AS card_payload,
+                  c.expires_at AS card_expires_at, v.chat_settings AS vault_chat_settings
            FROM entry_reminders r
            LEFT JOIN cards c ON c.id = r.card_id
+           LEFT JOIN vaults v ON v.id = c.vault_id
            WHERE r.sent_at IS NULL AND r.remind_at <= ? AND r.remind_at >= ?
            ORDER BY CASE WHEN r.updated_at > r.remind_at THEN 1 ELSE 0 END, r.updated_at ASC, r.remind_at ASC
            LIMIT ?`,
         )
         .bind(now, now - LATE, CRON_BATCH_LIMIT)
-        .all<EntryReminderRow & { card_deleted: number | null; card_vault_id: string | null; card_payload: string | null }>();
+        .all<
+          EntryReminderRow & {
+            card_deleted: number | null;
+            card_vault_id: string | null;
+            card_payload: string | null;
+            card_expires_at: number | null;
+            vault_chat_settings: string | null;
+          }
+        >();
 
   let sent = 0;
   for (const row of results) {
     try {
-      // Discard reminders for deleted cards or cards moved to another space.
-      if (row.card_deleted === 1 || (row.card_vault_id !== null && row.card_vault_id !== row.vault_id)) {
+      // Discard reminders for deleted, moved, expired disappearing, or view-once cards.
+      let cardExpiredOrViewOnce = row.card_expires_at !== null && row.card_expires_at <= now;
+      if (!cardExpiredOrViewOnce && row.card_payload && !row.card_payload.startsWith('e1:')) {
+        try {
+          const parsed = parsePayload(row.card_payload);
+          const chat = jsonColumn(row.vault_chat_settings, parseVaultChatSettings);
+          const exp = effectiveExpiresAt(parsed, chat);
+          if (parsed.viewOnce || (exp !== null && exp <= now)) cardExpiredOrViewOnce = true;
+        } catch {
+          // Ignore malformed payloads.
+        }
+      }
+      if (row.card_deleted === 1 || cardExpiredOrViewOnce || (row.card_vault_id !== null && row.card_vault_id !== row.vault_id)) {
         await db.prepare(`UPDATE entry_reminders SET sent_at = ?, updated_at = ? WHERE id = ? AND sent_at IS NULL`).bind(now, now, row.id).run();
         continue;
       }
@@ -596,10 +627,32 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
                  (r.user_id = ? AND (r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = r.card_id AND ${SHARED_WITH})))
                  OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?))
                )
-               AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND (c.deleted = 1 OR c.vault_id != r.vault_id))
+               AND NOT EXISTS (
+                 SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = r.card_id
+                   AND (
+                     c.deleted = 1 OR c.vault_id != r.vault_id OR (c.expires_at IS NOT NULL AND c.expires_at <= ?)
+                     OR (
+                       substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+                       AND (
+                         COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
+                         OR (json_extract(c.payload, '$.expiresAt') IS NOT NULL AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ?)
+                         OR (
+                           COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
+                           AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
+                           AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
+                           AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
+                           AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
+                           AND json_extract(c.payload, '$.service') IS NULL
+                           AND json_extract(c.payload, '$.createdAt') IS NOT NULL
+                           AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ?
+                         )
+                       )
+                     )
+                   )
+               )
              ORDER BY r.remind_at`,
           )
-            .bind(userId, vaultId, userId, userId, userId, userId, userId)
+            .bind(userId, vaultId, userId, userId, userId, userId, userId, serverNow, serverNow, serverNow)
             .all<EntryReminderRow>()
         : c.env.DB.prepare(
             `SELECT r.id, r.card_id, r.vault_id,
@@ -612,10 +665,32 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
                  (r.user_id = ? AND (r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) OR EXISTS (SELECT 1 FROM card_shares s WHERE s.card_id = r.card_id AND ${SHARED_WITH})))
                  OR (r.scope = 'everyone' AND r.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?))
                )
-               AND NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND (c.deleted = 1 OR c.vault_id != r.vault_id))
+               AND NOT EXISTS (
+                 SELECT 1 FROM cards c JOIN vaults v ON v.id = c.vault_id WHERE c.id = r.card_id
+                   AND (
+                     c.deleted = 1 OR c.vault_id != r.vault_id OR (c.expires_at IS NOT NULL AND c.expires_at <= ?)
+                     OR (
+                       substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+                       AND (
+                         COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0
+                         OR (json_extract(c.payload, '$.expiresAt') IS NOT NULL AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ?)
+                         OR (
+                           COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
+                           AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
+                           AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
+                           AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
+                           AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
+                           AND json_extract(c.payload, '$.service') IS NULL
+                           AND json_extract(c.payload, '$.createdAt') IS NOT NULL
+                           AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ?
+                         )
+                       )
+                     )
+                   )
+               )
              ORDER BY r.remind_at`,
           )
-            .bind(userId, userId, userId, userId, userId, userId)
+            .bind(userId, userId, userId, userId, userId, userId, serverNow, serverNow, serverNow)
             .all<EntryReminderRow>(),
       vaultId
         ? c.env.DB.prepare(
@@ -661,15 +736,32 @@ export function entryReminderRoutes(app: Hono<AppEnv>, now: () => number, sendPu
     const remindAt = body.remindAt;
 
     // Resolve card access & vault. Supports an entry that exists locally before its background push lands if vaultId is readable.
-    const cardRow = await c.env.DB.prepare(`SELECT id, vault_id, deleted, payload FROM cards WHERE id = ?`)
+    const cardRow = await c.env.DB.prepare(
+      `SELECT c.id, c.vault_id, c.deleted, c.payload, c.expires_at, v.chat_settings
+       FROM cards c JOIN vaults v ON v.id = c.vault_id
+       WHERE c.id = ?`,
+    )
       .bind(cardId)
-      .first<{ id: string; vault_id: string; deleted: number; payload: string }>();
+      .first<{ id: string; vault_id: string; deleted: number; payload: string; expires_at: number | null; chat_settings: string | null }>();
     let vaultId = cardRow?.vault_id ?? vaultIdInput;
     if (!vaultId) return c.json({ error: 'Entry not found' }, 404);
     if (cardRow) {
-      if (cardRow.deleted) return c.json({ error: 'Entry not found' }, 404);
+      // Verify read access BEFORE inspecting deleted/expired/viewOnce state so unauthorized callers never get a 400 vs 404 oracle.
       const role = await cardAccess(c.env.DB, userId, cardId);
       if (!allows(role, 'read')) return c.json({ error: 'Entry not found' }, 404);
+      if (cardRow.deleted) return c.json({ error: 'Entry not found' }, 404);
+      if (cardRow.expires_at !== null && cardRow.expires_at <= at) return c.json({ error: 'Entry not found' }, 404);
+      if (!cardRow.payload.startsWith('e1:')) {
+        try {
+          const parsed = parsePayload(cardRow.payload);
+          if (parsed.viewOnce) return c.json({ error: 'View-once entries can’t have reminders' }, 400);
+          const chat = jsonColumn(cardRow.chat_settings, parseVaultChatSettings);
+          const exp = effectiveExpiresAt(parsed, chat);
+          if (exp !== null && exp <= at) return c.json({ error: 'Entry not found' }, 404);
+        } catch {
+          // Ignore malformed payloads.
+        }
+      }
     } else {
       const writable = await writableVault(c.env.DB, vaultId, userId);
       if (!writable) return c.json({ error: 'Entry not found' }, 404);

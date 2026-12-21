@@ -43,6 +43,7 @@ describe('eligibleVisionPhotos', () => {
       makeVault({ id: 'v-ocr-off', photo_ocr: false }),
       makeVault({ id: 'v-enc', lock: 'pin', encryption: enc, photo_ocr: true }),
       makeVault({ id: 'v-viewer', role: 'viewer' }),
+      makeVault({ id: 'v-auto', chat: { autoDeleteSeconds: 3600 } }),
     ];
     const tagCard: Card = {
       id: 't1',
@@ -65,6 +66,9 @@ describe('eligibleVisionPhotos', () => {
       photoNote('c5', 'v-ocr-off', 'p-ocr-off'),
       photoNote('c6', 'v-enc', 'p-enc'),
       photoNote('c7', 'v-viewer', 'p-viewer'),
+      { ...photoNote('c8', 'v-std', 'p-view-once'), viewOnce: true },
+      { ...photoNote('c9', 'v-std', 'p-expired'), expiresAt: 500 },
+      photoNote('c10', 'v-auto', 'p-auto-delete'),
       tagCard,
     ];
 

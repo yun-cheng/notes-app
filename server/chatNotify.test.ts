@@ -269,4 +269,51 @@ describe('chat push notifications & per-vault notification settings', () => {
     expect(sent[0].msg).toMatchObject({ title: 'Groceries', body: 'Milk' });
     expect(sent[0].msg.title).not.toContain('Ann');
   });
+
+  it('never sends comment push snippets to Workers AI when cloud_translate is disabled on the space', async () => {
+    const sent: { endpoint: string; msg: PushMessage }[] = [];
+    let aiCalls = 0;
+    const sendPush: SendPush = async (target, message) => {
+      if (!(message instanceof Uint8Array)) sent.push({ endpoint: target.endpoint, msg: message as PushMessage });
+      return 'sent';
+    };
+    const startAt = new Date('2026-12-03T12:00:00Z').getTime();
+    const t = setup({
+      sendPush,
+      startAt,
+      ai: {
+        run: async () => {
+          aiCalls++;
+          return { response: JSON.stringify({ from: 'ja', pieces: ['Translated secret'] }) };
+        },
+      },
+    });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+    await send(ben.cookie, 'PUT', '/api/push/subscription', {
+      endpoint: 'https://push.example/ben',
+      keys: { p256dh: 'B'.repeat(80), auth: 'A'.repeat(22) },
+      timeZone: 'UTC',
+      locale: 'en-US',
+      remindAt: '09:00',
+      lead: 0,
+    });
+    const noCloud = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Private AI Off' })).json()) as { id: string };
+    await send(ann.cookie, 'PATCH', `/api/vaults/${noCloud.id}`, { cloud_translate: false });
+    await send(ann.cookie, 'POST', `/api/vaults/${noCloud.id}/members`, { email: ben.user.email, role: 'editor' });
+    await t.db
+      .prepare(`INSERT INTO drafts (user_id, kind, key, body, updated_at) VALUES (?, 'translate', ?, ?, ?)`)
+      .bind(ben.user.id, noCloud.id, JSON.stringify({ enabled: true, to: 'en' }), startAt)
+      .run();
+    await t.push(ann.cookie, [rec(noCloud.id, 'c-nocloud', { updated_at: startAt, payload: notePayload('Hello', { id: ann.user.id, name: 'Ann' }) })]);
+    sent.length = 0;
+    aiCalls = 0;
+
+    await send(ann.cookie, 'POST', '/api/cards/c-nocloud/comments', { body: '秘密のコメント' });
+    expect(aiCalls).toBe(0);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].msg.body).toBe('秘密のコメント');
+  });
 });

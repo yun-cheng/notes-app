@@ -15,23 +15,27 @@ function isExemptFromSpaceAutoDelete(parsed: ReturnType<typeof parsePayload>): b
 }
 
 async function pruneOneBatch(db: Database, now: number): Promise<{ deleted: number; more: boolean }> {
-  // 1. Fast indexed lookup for cards with explicit `expires_at <= now` (covers both plaintext & E2EE).
+  // 1. Fast indexed lookup for cards with explicit `expires_at <= now` (covers live & trashed, plaintext & E2EE).
   const { results: direct } = await db
     .prepare(
-      `SELECT c.id, c.vault_id, c.payload, v.chat_settings
+      `SELECT c.id, c.vault_id, c.deleted, c.payload, c.expires_at, v.chat_settings
        FROM cards c
        JOIN vaults v ON v.id = c.vault_id
-       WHERE c.deleted = 0 AND c.expires_at IS NOT NULL AND c.expires_at <= ?
+       WHERE c.expires_at IS NOT NULL AND c.expires_at <= ?
        ORDER BY c.expires_at ASC LIMIT ?`,
     )
     .bind(now, PRUNE_BATCH)
-    .all<{ id: string; vault_id: string; payload: string; chat_settings: string | null }>();
+    .all<{ id: string; vault_id: string; deleted: number; payload: string; expires_at: number; chat_settings: string | null }>();
 
   const toDelete = new Map<string, { vaultId: string; payload: string }>();
   const clearStaleExpiry: string[] = [];
 
   for (const r of direct) {
-    if (!r.payload.startsWith('e1:')) {
+    if (r.deleted === 1 && r.payload === '{}') {
+      clearStaleExpiry.push(r.id);
+      continue;
+    }
+    if (r.deleted === 0 && !r.payload.startsWith('e1:')) {
       try {
         const parsed = parsePayload(r.payload);
         // Protect exempt plaintext cards (tags, pinned, archived, templates, service cards) that carry a stale space-derived expires_at without an explicit per-card expiry.
@@ -153,7 +157,7 @@ async function pruneOneBatch(db: Database, now: number): Promise<{ deleted: numb
     const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${offset}`;
     stmts.push(
       db
-        .prepare(`UPDATE cards SET deleted = 1, updated_at = MAX(updated_at + 1, ?), seq = ${seq}, payload = '{}', expires_at = NULL WHERE id = ? AND deleted = 0`)
+        .prepare(`UPDATE cards SET deleted = 1, updated_at = MAX(updated_at + 1, ?), seq = ${seq}, payload = '{}', expires_at = NULL WHERE id = ? AND (deleted = 0 OR payload != '{}' OR expires_at IS NOT NULL)`)
         .bind(now, cardId),
     );
   });

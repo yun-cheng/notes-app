@@ -85,6 +85,35 @@ function mediaIdsIn(payload: string): string[] {
   }
 }
 
+/** Preserves existing ephemeral flags (`expiresAt` and `viewOnce: true`) in plaintext JSON so editors cannot strip or extend them. */
+function enforceMonotonicEphemeralFlags(nextPayload: string, prevPayload: string | undefined): string {
+  if (!prevPayload || prevPayload.startsWith('e1:') || nextPayload.startsWith('e1:')) return nextPayload;
+  try {
+    const prev = JSON.parse(prevPayload) as { expiresAt?: unknown; viewOnce?: unknown };
+    const prevExp = typeof prev?.expiresAt === 'number' && Number.isFinite(prev.expiresAt) && prev.expiresAt > 0 ? prev.expiresAt : null;
+    const prevViewOnce = prev?.viewOnce === true;
+    if (prevExp === null && !prevViewOnce) return nextPayload;
+    const next = JSON.parse(nextPayload) as Record<string, unknown>;
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return nextPayload;
+    let changed = false;
+    if (prevExp !== null) {
+      const nextExp = next.expiresAt;
+      if (typeof nextExp !== 'number' || !Number.isFinite(nextExp) || nextExp <= 0 || nextExp > prevExp) {
+        next.expiresAt = prevExp;
+        changed = true;
+      }
+    }
+    if (prevViewOnce && next.viewOnce !== true) {
+      next.viewOnce = true;
+      changed = true;
+    }
+    if (changed) return JSON.stringify(next);
+  } catch {
+    // Ignore non-JSON payloads.
+  }
+  return nextPayload;
+}
+
 /** A plaintext card's payload with its pin set to `pinnedAt` (taken off for null). */
 function withPin(payload: string, pinnedAt: number | null): string {
   try {
@@ -141,8 +170,20 @@ export async function pushRecords(
   }
 
   const resolveExpiry = (record: CardRecord, chat: VaultChatSettings | null | undefined): number | null => {
-    if (record.deleted) return null;
     const prevExp = existing.get(record.id)?.expires_at ?? null;
+    if (record.deleted) {
+      // Preserve existing expiry on soft-delete so trashing a disappearing card never clears its purge timer.
+      if (prevExp !== null && prevExp > 0) return prevExp;
+      if (!record.payload.startsWith('e1:')) {
+        try {
+          const exp = effectiveExpiresAt(parsePayload(record.payload), chat);
+          if (exp !== null) return Math.floor(exp);
+        } catch {
+          // Scrubbed '{}' or unparseable payload.
+        }
+      }
+      return null;
+    }
     const clientExp =
       typeof record.expires_at === 'number' && Number.isFinite(record.expires_at) && record.expires_at > 0
         ? Math.floor(record.expires_at)
@@ -219,10 +260,14 @@ export async function pushRecords(
     const pinLocked = !meta?.isAdmin && !!meta?.chat?.onlyAdminsPin && !encrypted.has(raw.vault_id);
     const sameVault = !!current && current.vault_id === raw.vault_id;
     const serverPin = sameVault ? pinnedOf(current.payload) : null;
-    const record =
+    const pinAdjusted =
       pinLocked && sameVault && current.seq !== raw.seq && pinnedOf(raw.payload) !== serverPin
         ? { ...raw, payload: withPin(raw.payload, serverPin) }
         : raw;
+    const record =
+      current && pinAdjusted.payload !== '{}'
+        ? { ...pinAdjusted, payload: enforceMonotonicEphemeralFlags(pinAdjusted.payload, current.payload) }
+        : pinAdjusted;
     const pinBlocked = pinLocked && pinnedOf(record.payload) !== serverPin;
 
     const notePost = () => {
@@ -298,6 +343,36 @@ export async function pushRecords(
                  WHERE id = ? AND seq = ? AND EXISTS (SELECT 1 FROM vaults WHERE id = ?) RETURNING seq`,
               )
               .bind(r.vault_id, r.updated_at, r.deleted ? 1 : 0, r.payload, expiresAt, r.id, expected, r.vault_id),
+      );
+    });
+    // Scrub any pre-indexed photo_vision rows if a plaintext view-once card is pushed (defense against client upload-before-push race).
+    writes.forEach(({ record: r }, i) => {
+      if (r.deleted || r.payload.startsWith('e1:')) return;
+      let isViewOnce = false;
+      try {
+        isViewOnce = !!parsePayload(r.payload).viewOnce;
+      } catch {
+        return;
+      }
+      if (!isViewOnce) return;
+      const attIds = mediaIdsIn(r.payload);
+      if (!attIds.length) return;
+      const seq = `(SELECT value FROM seq_counter WHERE id = 1) - ${writes.length - 1 - i}`;
+      const attJson = JSON.stringify(attIds);
+      statements.push(
+        db
+          .prepare(
+            PHOTOS_CHANGED(
+              'vision',
+              `SELECT vault_id FROM photo_vision WHERE vault_id = ? AND photo_id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+            ),
+          )
+          .bind(r.vault_id, attJson, r.id),
+        db
+          .prepare(
+            `DELETE FROM photo_vision WHERE vault_id = ? AND photo_id IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM cards WHERE id = ? AND seq = ${seq})`,
+          )
+          .bind(r.vault_id, attJson, r.id),
       );
     });
     // Soft-deleted cards purge any server-stored AI feed enrichments & view-once/ephemeral state immediately.

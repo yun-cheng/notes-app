@@ -26,17 +26,27 @@ export interface PlaceRow {
   updated_at: number;
 }
 
-/** The places this account may read: its own, and the others' in spaces that share photo locations. */
+/** The places this account may read: its own, and the others' in spaces that share photo locations (masking anonymous/departed member IDs). */
 export async function visiblePlaces(db: Database, userId: string): Promise<(PlaceRow & { mine: boolean })[]> {
   const { results } = await db
     .prepare(
-      `SELECT p.photo_id, p.vault_id, p.user_id, p.data, p.updated_at FROM photo_places p
-       JOIN vault_access a ON a.vault_id = p.vault_id AND a.user_id = ?1 JOIN vaults v ON v.id = p.vault_id
+      `SELECT p.photo_id, p.vault_id,
+              CASE
+                WHEN p.user_id = ?1 THEN p.user_id
+                WHEN pm.user_id IS NULL THEN 'former'
+                ELSE COALESCE(pm.alias_id, p.user_id)
+              END AS user_id,
+              (p.user_id = ?1) AS is_mine,
+              p.data, p.updated_at
+       FROM photo_places p
+       JOIN vault_access a ON a.vault_id = p.vault_id AND a.user_id = ?1
+       JOIN vaults v ON v.id = p.vault_id
+       LEFT JOIN vault_members pm ON pm.vault_id = p.vault_id AND pm.user_id = p.user_id
        WHERE p.user_id = ?1 OR ${SHARES_PLACES('v')}`,
     )
     .bind(userId)
-    .all<PlaceRow>();
-  return results.map((r) => ({ ...r, mine: r.user_id === userId }));
+    .all<PlaceRow & { is_mine: number }>();
+  return results.map(({ is_mine, ...r }) => ({ ...r, mine: !!is_mine }));
 }
 
 export function photoPlaceRoutes(app: Hono<AppEnv>, now: () => number) {

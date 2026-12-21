@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router';
 import { effectiveExpiresAt, formatCountdown, isActiveLiveLocation } from '../domain/chatSettings';
@@ -13,6 +13,7 @@ import { useEntryMenu } from './EntryMenu';
 import { Icon } from './Icon';
 import { mapFocusPath } from './paths';
 import { isOwnAuthor } from './spaceMembers';
+import { useToast } from './Toast';
 
 /** Subtle countdown badge rendered in BubbleMeta when an entry has a per-entry or space auto-delete timer. */
 export function DisappearingMark({ card }: { card: NoteCard | TodoCard }) {
@@ -119,11 +120,22 @@ export function ViewOnceBubble({
   mine?: boolean;
   grouped?: boolean;
 }) {
-  const { accountId } = useServices();
+  const { accountId, photos } = useServices();
+  const toast = useToast();
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const record = useViewOnceRecord(card.id);
   const [reveal, setReveal] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const openingRef = useRef(false);
+  const mountedRef = useRef(true);
   const menu = useEntryMenu(card);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const isAuthor = isOwnAuthor(card.author?.id, accountId, vault?.my_alias_id ? { my_alias_id: vault.my_alias_id } : undefined);
   const shared = (vault?.members ?? 1) > 1;
@@ -142,10 +154,30 @@ export function ViewOnceBubble({
       : `Tap to view ${kindLabel.toLowerCase()} once`;
 
   const openOnce = () => {
-    if (!canOpen) return;
-    setReveal(true);
-    // Mark consumed immediately on open so refreshing or closing the tab cannot replay view-once content.
-    void consumeViewOnce(card.id, accountId);
+    if (!canOpen || openingRef.current) return;
+    const mediaIds = mediaItems(card.content).map((m) => (m.video ? m.video.id : displayPhotoId(m.id, m.facts)));
+    if (!mediaIds.length) {
+      setReveal(true);
+      // Mark consumed immediately on open so refreshing or closing the tab cannot replay view-once content.
+      void consumeViewOnce(card.id, accountId);
+      return;
+    }
+    openingRef.current = true;
+    setOpening(true);
+    // Preload view-once media URLs into PhotoService before marking consumed on the server so GET /attachments/:id
+    // succeeds for this single open while subsequent downloads are blocked with 404. If preloading fails or the
+    // component unmounts mid-download, never burn the user's only view unseen.
+    void Promise.all(mediaIds.map((id) => photos.url(id).catch(() => null))).then((urls) => {
+      openingRef.current = false;
+      if (!mountedRef.current) return;
+      setOpening(false);
+      if (urls.some((u) => !u)) {
+        toast('Couldn’t load media. Check your connection and try again.');
+        return;
+      }
+      setReveal(true);
+      void consumeViewOnce(card.id, accountId);
+    });
   };
 
   const closeModal = () => {
@@ -161,14 +193,14 @@ export function ViewOnceBubble({
       <button
         type="button"
         className="view-once-pill"
-        disabled={!canOpen}
+        disabled={!canOpen || opening}
         onClick={openOnce}
       >
         <span className="view-once-pill__badge" aria-hidden="true">
           <Icon name={kindIcon} size={16} />
           <span className="view-once-pill__one">1</span>
         </span>
-        <span className="view-once-pill__label">{statusLabel}</span>
+        <span className="view-once-pill__label">{opening ? 'Loading…' : statusLabel}</span>
       </button>
       <span className="bubble__meta">
         <span className="bubble__end">

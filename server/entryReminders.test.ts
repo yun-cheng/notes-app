@@ -410,4 +410,37 @@ describe('entry reminders and scheduled send on the server', () => {
     clock = advance(1_000);
     expect(await db.prepare(`SELECT COUNT(*) AS n FROM scheduled_cards WHERE id = ?`).bind(scheduled.id).first<{ n: number }>()).toEqual({ n: 1 });
   });
+
+  it('rejects view-once and expired cards on POST /entry-reminders and discards expired/view-once reminders on list and delivery', async () => {
+    const startAt = Date.parse('2026-12-10T10:00:00Z');
+    const { db, signIn, call, push } = setup({ startAt });
+    const ann = await signIn('ann');
+    await call(
+      '/api/push/subscription',
+      { method: 'PUT', body: JSON.stringify({ endpoint: 'https://push.example/ann-er', keys: { p256dh: 'B'.repeat(80), auth: 'A'.repeat(22) }, timeZone: 'UTC', locale: 'en-US', remindAt: '09:00', lead: 0 }) },
+      ann.cookie,
+    );
+    await push(ann.cookie, [
+      rec(ann.vault, 'c-vo-er', { payload: JSON.stringify({ type: 'note', title: 'Secret VO', viewOnce: true, tags: [], createdAt: startAt, content: { type: 'doc', content: [] } }) }),
+      rec(ann.vault, 'c-exp-er', { expires_at: startAt + 30_000, payload: JSON.stringify({ type: 'note', title: 'Soon gone', expiresAt: startAt + 30_000, tags: [], createdAt: startAt, content: { type: 'doc', content: [] } }) }),
+    ]);
+
+    // View-once card cannot have a reminder created (400 for authorized reader, 404 for unauthorized user to avoid existence oracle).
+    const bob = await signIn('bob');
+    expect(
+      (await call('/api/entry-reminders', { method: 'POST', body: JSON.stringify({ cardId: 'c-vo-er', vaultId: ann.vault, remindAt: startAt + 60_000 }) }, bob.cookie)).status,
+    ).toBe(404);
+    expect(
+      (await call('/api/entry-reminders', { method: 'POST', body: JSON.stringify({ cardId: 'c-vo-er', vaultId: ann.vault, remindAt: startAt + 60_000 }) }, ann.cookie)).status,
+    ).toBe(400);
+
+    // Reminder created BEFORE c-exp-er expires succeeds, then is skipped once c-exp-er expires.
+    expect(
+      (await call('/api/entry-reminders', { method: 'POST', body: JSON.stringify({ cardId: 'c-exp-er', vaultId: ann.vault, remindAt: startAt + 60_000 }) }, ann.cookie)).status,
+    ).toBe(201);
+
+    const sent: unknown[] = [];
+    await sendEntryReminders(db, async (_target, msg) => (sent.push(msg), 'sent'), startAt + 65_000);
+    expect(sent).toEqual([]);
+  });
 });

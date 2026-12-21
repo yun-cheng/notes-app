@@ -23,8 +23,9 @@ import { pushSender } from './chatNotify';
 import { jsonColumn, type AppEnv, type Bindings, type Database } from './db';
 import { fetchWithTimeout } from './integrationUtils';
 import { wakeUsers } from './live';
-import { isPieceWav, TRANSCRIBE_MODEL } from './transcribe';
-import { TRANSLATE_MODEL, translatePieces, type AiBinding } from './translate';
+import { readBoundedBody } from './photos';
+import { countSeconds, isPieceWav, refundSeconds, TRANSCRIBE_MODEL } from './transcribe';
+import { countTranslation, refundTranslation, TRANSLATE_MODEL, translatePieces, utcDay, type AiBinding } from './translate';
 import type { WebFetch } from './unfurl';
 import type { SendPush } from './webpush';
 
@@ -175,6 +176,7 @@ interface SignalRow {
 const VALID_KINDS = new Set<CallKind>(['voice', 'video']);
 const VALID_SIGNALS = new Set<CallSignalKind>(['offer', 'answer', 'ice', 'bye', 'caption']);
 const CALL_CAPTION_MAX_WAV_BYTES = 44 + 16 * 16_000 * 2; // Up to 16s of 16 kHz 16-bit mono PCM WAV.
+const CALL_STREAM_QUOTA_SECONDS = 60;
 const CALL_CAPTION_MAX_TEXT_LEN = 600;
 const CALL_SUMMARY_MAX_LINES = 400;
 const CALL_SUMMARY_MAX_CHARS = 24_000;
@@ -194,6 +196,8 @@ async function callVaultMeta(
 ): Promise<{
   vaultId: string;
   vaultName: string;
+  createdBy: string;
+  billingUserId: string;
   encrypted: boolean;
   locked: boolean;
   cloudTranslate: boolean;
@@ -202,7 +206,8 @@ async function callVaultMeta(
   const row = userId
     ? await db
         .prepare(
-          `SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption, v.lock, v.members_need_pin, v.cloud_translate,
+          `SELECT c.vault_id, c.created_by, COALESCE((SELECT u.id FROM users u WHERE u.id = c.created_by), v.owner_id) AS billing_user_id,
+                  c.state, v.name AS vault_name, v.encryption, v.lock, v.members_need_pin, v.cloud_translate,
                   (m.pin_hash IS NOT NULL OR m.encryption IS NOT NULL) AS member_locked
            FROM calls c
            JOIN vaults v ON v.id = c.vault_id
@@ -212,6 +217,8 @@ async function callVaultMeta(
         .bind(userId, callId)
         .first<{
           vault_id: string;
+          created_by: string;
+          billing_user_id: string;
           state: CallSessionState;
           vault_name: string;
           encryption: string | null;
@@ -222,13 +229,16 @@ async function callVaultMeta(
         }>()
     : await db
         .prepare(
-          `SELECT c.vault_id, c.state, v.name AS vault_name, v.encryption, v.lock, v.members_need_pin, v.cloud_translate,
+          `SELECT c.vault_id, c.created_by, COALESCE((SELECT u.id FROM users u WHERE u.id = c.created_by), v.owner_id) AS billing_user_id,
+                  c.state, v.name AS vault_name, v.encryption, v.lock, v.members_need_pin, v.cloud_translate,
                   0 AS member_locked
            FROM calls c JOIN vaults v ON v.id = c.vault_id WHERE c.id = ?`,
         )
         .bind(callId)
         .first<{
           vault_id: string;
+          created_by: string;
+          billing_user_id: string;
           state: CallSessionState;
           vault_name: string;
           encryption: string | null;
@@ -241,6 +251,8 @@ async function callVaultMeta(
   return {
     vaultId: row.vault_id,
     vaultName: row.vault_name,
+    createdBy: row.created_by,
+    billingUserId: row.billing_user_id,
     encrypted: !!row.encryption,
     locked: row.lock === 'pin' || row.members_need_pin !== 0 || !!row.member_locked,
     cloudTranslate: row.cloud_translate !== 0,
@@ -317,6 +329,9 @@ async function openCallTranscribeStream(
 }
 
 async function transcribeCallAudio(
+  db: Database,
+  billingUserId: string,
+  at: number,
   ai: AiBinding,
   bytes: Uint8Array,
   langHint?: string,
@@ -327,6 +342,11 @@ async function transcribeCallAudio(
   if (!isPieceWav(bytes)) {
     return { status: 400, body: { error: 'Invalid WAV audio chunk' } };
   }
+  const day = utcDay(at);
+  const seconds = Math.max(1, Math.ceil((bytes.length - 44) / 32_000));
+  if (!(await countSeconds(db, billingUserId, day, seconds))) {
+    return { status: 429, body: { error: 'Daily transcription limit reached' } };
+  }
   const input: Record<string, unknown> = {
     audio: toBase64(bytes),
     vad_filter: true,
@@ -335,11 +355,18 @@ async function transcribeCallAudio(
   if (langHint && BCP47_RE.test(langHint)) {
     input.language = langHint.split('-')[0].toLowerCase();
   }
-  const out = (await ai.run(TRANSCRIBE_MODEL, input)) as {
-    text?: unknown;
-    transcription_info?: { language?: unknown };
-  };
+  let out: { text?: unknown; transcription_info?: { language?: unknown } };
+  try {
+    out = (await ai.run(TRANSCRIBE_MODEL, input)) as {
+      text?: unknown;
+      transcription_info?: { language?: unknown };
+    };
+  } catch {
+    await refundSeconds(db, billingUserId, day, seconds);
+    return { status: 502, body: { error: 'Could not transcribe audio chunk' } };
+  }
   if (typeof out?.text !== 'string') {
+    await refundSeconds(db, billingUserId, day, seconds);
     return { status: 502, body: { error: 'Could not transcribe audio chunk' } };
   }
   const language = typeof out.transcription_info?.language === 'string' ? out.transcription_info.language : null;
@@ -347,6 +374,9 @@ async function transcribeCallAudio(
 }
 
 async function translateCallText(
+  db: Database,
+  billingUserId: string,
+  at: number,
   ai: AiBinding,
   text: string,
   to: string,
@@ -364,8 +394,13 @@ async function translateCallText(
   if (sourceHint && normalizedLangTag(sourceHint) === normalizedLangTag(target)) {
     return { status: 200, body: { text: clean, from: sourceHint, to: target, unchanged: true } };
   }
-  const res = await translatePieces(ai, [clean], target);
+  const day = utcDay(at);
+  if ((await countTranslation(db, billingUserId, day)) === null) {
+    return { status: 429, body: { error: 'Daily translation limit reached' } };
+  }
+  const res = await translatePieces(ai, [clean], target).catch(() => null);
   if (!res) {
+    await refundTranslation(db, billingUserId, day);
     return { status: 502, body: { error: 'Could not translate caption' } };
   }
   const unchanged = normalizedLangTag(res.from) === normalizedLangTag(target);
@@ -1573,9 +1608,16 @@ export function callPublicRoutes(
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
+    const day = utcDay(now());
+    if (!(await countSeconds(c.env.DB, meta.billingUserId, day, CALL_STREAM_QUOTA_SECONDS))) {
+      return c.json({ error: 'Daily transcription limit reached' }, 429);
+    }
     const langHint = c.req.query('lang')?.trim() || undefined;
     const opened = await openCallTranscribeStream(ai, langHint);
-    if ('error' in opened) return c.json({ error: opened.error }, 502);
+    if ('error' in opened) {
+      await refundSeconds(c.env.DB, meta.billingUserId, day, CALL_STREAM_QUOTA_SECONDS);
+      return c.json({ error: opened.error }, 502);
+    }
     return opened.response;
   });
 
@@ -1593,9 +1635,11 @@ export function callPublicRoutes(
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const rawBuf = await readBoundedBody(c.req.raw, CALL_CAPTION_MAX_WAV_BYTES);
+    if (!rawBuf) return c.json({ error: 'Audio chunk too long for live captions' }, 413);
+    const bytes = new Uint8Array(rawBuf);
     const langHint = c.req.query('lang')?.trim() || undefined;
-    const res = await transcribeCallAudio(ai, bytes, langHint);
+    const res = await transcribeCallAudio(c.env.DB, meta.billingUserId, now(), ai, bytes, langHint);
     return c.json(res.body, res.status as 200);
   });
 
@@ -1617,7 +1661,7 @@ export function callPublicRoutes(
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     if (!meta.cloudTranslate) return c.json({ error: 'Cloud translation is disabled in this space' }, 403);
-    const res = await translateCallText(ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
+    const res = await translateCallText(c.env.DB, meta.billingUserId, now(), ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
     return c.json(res.body, res.status as 200);
   });
 }
@@ -2173,6 +2217,9 @@ export function callRoutes(
       if (!targetPart) {
         return c.json({ error: 'Co-host must be a joined signed-in member' }, 400);
       }
+      if (!(await userCanWriteVault(c.env.DB, targetUserId, current.vaultId))) {
+        return c.json({ error: 'Only editors and admins can be promoted to co-host' }, 403);
+      }
       if (!currentSet.has(targetUserId) && currentSet.size >= 10) {
         return c.json({ error: 'Up to 10 co-hosts are allowed per call' }, 400);
       }
@@ -2399,14 +2446,15 @@ export function callRoutes(
             .bind(callId),
         ]);
       } else if (membersLeft > 0) {
-        // Ensure at least one joined space member retains moderation rights if the host leaves an active group/voice room.
+        // Ensure at least one joined writable space member retains moderation rights if the host leaves an active group/voice room.
         const remainingMembers = await c.env.DB
           .prepare(
-            `SELECT user_id FROM call_participants
-             WHERE call_id = ? AND is_guest = 0 AND state = 'joined' AND user_id IS NOT NULL
-             ORDER BY joined_at ASC, peer_id ASC`,
+            `SELECT p.user_id FROM call_participants p
+             JOIN vault_access a ON a.vault_id = ? AND a.user_id = p.user_id AND ${CAN_WRITE_ACCESS('a')}
+             WHERE p.call_id = ? AND p.is_guest = 0 AND p.state = 'joined' AND p.user_id IS NOT NULL
+             ORDER BY p.joined_at ASC, p.peer_id ASC`,
           )
-          .bind(callId)
+          .bind(current.vaultId, callId)
           .all<{ user_id: string }>();
         const joinedMemberIds = remainingMembers.results.map((r) => r.user_id);
         const coHosts = current.coHosts ?? [];
@@ -2572,9 +2620,16 @@ export function callRoutes(
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
+    const day = utcDay(now());
+    if (!(await countSeconds(c.env.DB, user.id, day, CALL_STREAM_QUOTA_SECONDS))) {
+      return c.json({ error: 'Daily transcription limit reached' }, 429);
+    }
     const langHint = c.req.query('lang')?.trim() || undefined;
     const opened = await openCallTranscribeStream(ai, langHint);
-    if ('error' in opened) return c.json({ error: opened.error }, 502);
+    if ('error' in opened) {
+      await refundSeconds(c.env.DB, user.id, day, CALL_STREAM_QUOTA_SECONDS);
+      return c.json({ error: opened.error }, 502);
+    }
     return opened.response;
   });
 
@@ -2599,9 +2654,11 @@ export function callRoutes(
     if (!meta) return c.json({ error: 'Call not found' }, 404);
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
-    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    const rawBuf = await readBoundedBody(c.req.raw, CALL_CAPTION_MAX_WAV_BYTES);
+    if (!rawBuf) return c.json({ error: 'Audio chunk too long for live captions' }, 413);
+    const bytes = new Uint8Array(rawBuf);
     const langHint = c.req.query('lang')?.trim() || undefined;
-    const res = await transcribeCallAudio(ai, bytes, langHint);
+    const res = await transcribeCallAudio(c.env.DB, user.id, now(), ai, bytes, langHint);
     return c.json(res.body, res.status as 200);
   });
 
@@ -2631,7 +2688,7 @@ export function callRoutes(
     if (meta.state === 'ended') return c.json({ error: 'Call has ended' }, 410);
     if (meta.encrypted || meta.locked) return c.json({ error: 'Private space calls aren’t sent to server AI' }, 403);
     if (!meta.cloudTranslate) return c.json({ error: 'Cloud translation is disabled in this space' }, 403);
-    const res = await translateCallText(ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
+    const res = await translateCallText(c.env.DB, user.id, now(), ai, body.text, body.to, typeof body.from === 'string' ? body.from : undefined);
     return c.json(res.body, res.status as 200);
   });
 
@@ -2668,9 +2725,16 @@ export function callRoutes(
         return speaker && text ? [{ speaker, text }] : [];
       });
     if (lines.length === 0) return c.json({ error: 'Provide at least one valid transcript line' }, 400);
+    const day = utcDay(now());
+    if ((await countTranslation(c.env.DB, user.id, day)) === null) {
+      return c.json({ error: 'Daily AI limit reached' }, 429);
+    }
     const language = typeof body.language === 'string' ? body.language.trim() : undefined;
-    const summary = await summarizeCallTranscript(ai, meta.vaultName, lines, language);
-    if (!summary) return c.json({ error: 'Could not generate call summary' }, 502);
+    const summary = await summarizeCallTranscript(ai, meta.vaultName, lines, language).catch(() => null);
+    if (!summary) {
+      await refundTranslation(c.env.DB, user.id, day);
+      return c.json({ error: 'Could not generate call summary' }, 502);
+    }
     return c.json(summary);
   });
 }

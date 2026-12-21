@@ -1,9 +1,11 @@
 import type { Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
+import { effectiveExpiresAt, parseVaultChatSettings } from '../src/domain/chatSettings';
+import { parsePayload } from '../src/domain/payload';
 import { CAN_WRITE_ACCESS, EDITABLE_VAULTS, SHARED_WITH } from './access';
 import { randomToken, resolveSessions } from './auth';
 import type { StoredAttachment } from '../src/domain/attachments';
-import type { AppEnv } from './db';
+import { jsonColumn, type AppEnv, type Database } from './db';
 import { setOAuthBindingCookie, takeOAuthBindingCookie } from './integrationUtils';
 import { blanked, SHARES_PLACES, videoPlaceBytes, withoutPlaceFor } from './photoPlaces';
 import { PHOTOS_CHANGED } from './photoVersions';
@@ -472,30 +474,157 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
   });
 
   /**
+   * Evaluates view-once / disappearing status for a plaintext attachment by inspecting all referencing cards in its vault.
+   * Fails closed whenever any referencing card is view-once or expired so pushing another note containing the ID
+   * cannot unlock consumed view-once media, expired disappearing media, or public Drive link sharing.
+   */
+  const attachmentEphemeralPolicy = async (
+    db: Database,
+    vaultId: string,
+    attachmentId: string,
+    userId: string,
+    at: number,
+    sealed: number,
+  ): Promise<{ downloadBlocked: boolean; shareBlocked: boolean; ephemeral: boolean }> => {
+    if (sealed) {
+      const vRow = await db
+        .prepare(`SELECT chat_settings FROM vaults WHERE id = ?`)
+        .bind(vaultId)
+        .first<{ chat_settings: string | null }>();
+      const chat = jsonColumn(vRow?.chat_settings ?? null, parseVaultChatSettings);
+      return { downloadBlocked: false, shareBlocked: false, ephemeral: !!chat?.autoDeleteSeconds };
+    }
+    const baseId = attachmentId.replace(/-(?:original|motion|poster)$/, '');
+    const { results } = await db
+      .prepare(
+        `SELECT c.id, c.deleted, c.expires_at, c.payload, v.chat_settings,
+                EXISTS (SELECT 1 FROM card_view_once vo WHERE vo.card_id = c.id AND vo.user_id = ?) AS viewed_by_me
+         FROM cards c
+         JOIN vaults v ON v.id = c.vault_id
+         WHERE c.vault_id = ?
+           AND (instr(c.payload, ?) > 0 OR (? != ? AND instr(c.payload, ?) > 0))`,
+      )
+      .bind(userId, vaultId, attachmentId, baseId, attachmentId, baseId)
+      .all<{
+        id: string;
+        deleted: number;
+        expires_at: number | null;
+        payload: string;
+        chat_settings: string | null;
+        viewed_by_me: number;
+      }>();
+
+    if (!results.length) {
+      const vRow = await db
+        .prepare(`SELECT chat_settings FROM vaults WHERE id = ?`)
+        .bind(vaultId)
+        .first<{ chat_settings: string | null }>();
+      const chat = jsonColumn(vRow?.chat_settings ?? null, parseVaultChatSettings);
+      return { downloadBlocked: false, shareBlocked: false, ephemeral: !!chat?.autoDeleteSeconds };
+    }
+
+    let downloadBlocked = false;
+    let shareBlocked = false;
+    let ephemeral = false;
+
+    for (const r of results) {
+      const chat = jsonColumn(r.chat_settings, parseVaultChatSettings);
+      if (chat?.autoDeleteSeconds) ephemeral = true;
+      let isViewOnce = false;
+      let effExp: number | null = r.expires_at;
+      if (!r.payload.startsWith('e1:')) {
+        try {
+          const parsed = parsePayload(r.payload);
+          isViewOnce = !!parsed.viewOnce;
+          const computed = effectiveExpiresAt(parsed, chat);
+          if (computed !== null) effExp = effExp !== null ? Math.min(effExp, computed) : computed;
+        } catch {
+          // Ignore malformed payloads.
+        }
+      }
+      if (isViewOnce || effExp !== null) ephemeral = true;
+      const expired = effExp !== null && effExp <= at;
+      if (expired) {
+        downloadBlocked = true;
+        shareBlocked = true;
+      }
+      if (isViewOnce) {
+        shareBlocked = true;
+        if (r.deleted === 1 || r.viewed_by_me) downloadBlocked = true;
+      }
+    }
+
+    return { downloadBlocked, shareBlocked, ephemeral };
+  };
+
+  /**
    * Whether a photo, video or file is shared by its Google Drive link, and the link if so, for anyone in its vault;
-   * and whether this account may share it: one who can change the vault, unless the vault is private (encrypted), whose
-   * entries aren't shared or published either.
+   * and whether this account may share it: one who can change the vault, unless the vault is private (encrypted),
+   * the attachment is trashed, belongs to a view-once/expired entry, or would bypass GPS stripping for another member's
+   * original photo/video in a non-location-sharing space.
    */
   app.get('/attachments/:id/link', async (c) => {
     const userId = c.get('user').id;
     const row = await c.env.DB.prepare(
-      `SELECT a.drive_link, (a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0) AS can FROM attachments a JOIN vaults v ON v.id = a.vault_id
+      `SELECT a.id, a.vault_id, a.mime, a.sealed, a.added_by, a.trashed_at, a.drive_link,
+              (a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0 AND a.trashed_at IS NULL) AS can,
+              ${SHARES_PLACES('v')} AS shares_places
+       FROM attachments a JOIN vaults v ON v.id = a.vault_id
        WHERE a.id = ? AND a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)`,
     )
       .bind(userId, c.req.param('id'), userId)
-      .first<{ drive_link: string | null; can: number }>();
+      .first<{
+        id: string;
+        vault_id: string;
+        mime: string;
+        sealed: number;
+        added_by: string | null;
+        trashed_at: number | null;
+        drive_link: string | null;
+        can: number;
+        shares_places: number;
+      }>();
     if (!row) return c.json({ error: 'Not found' }, 404);
-    return c.json({ url: row.drive_link, can: !!row.can });
+    const hidesPlace =
+      !row.sealed &&
+      !!row.added_by &&
+      row.added_by !== userId &&
+      !row.shares_places &&
+      (isOriginal(row.id) || row.mime.startsWith('video/'));
+    const policy = await attachmentEphemeralPolicy(c.env.DB, row.vault_id, row.id, userId, now(), row.sealed);
+    if (policy.downloadBlocked) return c.json({ error: 'Not found' }, 404);
+    const hideLink = hidesPlace || policy.shareBlocked || row.trashed_at !== null;
+    return c.json({ url: hideLink ? null : row.drive_link, can: !!row.can && !hideLink });
   });
 
   /** One this account may share by link (`GET /attachments/:id/link`), with its Drive file. */
-  const linkable = (c: Context<AppEnv>) =>
-    c.env.DB.prepare(
-      `SELECT a.id, a.owner_id, a.drive_file_id FROM attachments a JOIN vaults v ON v.id = a.vault_id
-       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0`,
+  const linkable = async (c: Context<AppEnv>) => {
+    const userId = c.get('user').id;
+    const row = await c.env.DB.prepare(
+      `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.sealed, a.added_by,
+              ${SHARES_PLACES('v')} AS shares_places
+       FROM attachments a JOIN vaults v ON v.id = a.vault_id
+       WHERE a.id = ? AND a.vault_id IN (${EDITABLE_VAULTS}) AND v.encryption IS NULL AND a.sealed = 0 AND a.trashed_at IS NULL`,
     )
-      .bind(c.req.param('id'), c.get('user').id)
-      .first<{ id: string; owner_id: string; drive_file_id: string }>();
+      .bind(c.req.param('id'), userId)
+      .first<{
+        id: string;
+        owner_id: string;
+        vault_id: string;
+        drive_file_id: string;
+        mime: string;
+        sealed: number;
+        added_by: string | null;
+        shares_places: number;
+      }>();
+    if (!row) return null;
+    if (row.added_by && row.added_by !== userId && !row.shares_places && (isOriginal(row.id) || row.mime.startsWith('video/'))) {
+      return null;
+    }
+    const policy = await attachmentEphemeralPolicy(c.env.DB, row.vault_id, row.id, userId, now(), row.sealed);
+    if (policy.shareBlocked) return null;
+    return row;
+  };
 
   /**
    * Shares a photo, video or file by its Google Drive link, which anyone with it can open, and answers with the link.
@@ -577,26 +706,62 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
   /** Streams a photo or file from the owner's Drive to any member of its vault, in part when a player asks for a range. */
   app.get('/attachments/:id', async (c) => {
     const userId = c.get('user').id;
-    // Members of its vault see a photo, and so do people a card holding it was shared with.
+    const at = now();
+    // Members of its vault see a photo, and so do people a live, non-expired, non-view-once card holding it was shared with.
     const row = await c.env.DB.prepare(
       `SELECT a.id, a.owner_id, a.vault_id, a.drive_file_id, a.mime, a.size, a.sealed, a.added_by, a.place_bytes,
+         (a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)) AS is_member,
          (SELECT ${SHARES_PLACES('v')} FROM vaults v WHERE v.id = a.vault_id)
            AND a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?) AS shares_places FROM attachments a
        WHERE a.id = ?
          AND (a.vault_id IN (SELECT vault_id FROM vault_access WHERE user_id = ?)
               OR EXISTS (SELECT 1 FROM cards c JOIN card_shares s ON s.card_id = c.id
-                         WHERE c.vault_id = a.vault_id AND instr(c.payload, a.id) > 0 AND ${SHARED_WITH}))`,
+                         WHERE c.vault_id = a.vault_id
+                           AND c.deleted = 0
+                           AND (c.expires_at IS NULL OR c.expires_at > ?)
+                           AND (CASE WHEN substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) THEN COALESCE(json_extract(c.payload, '$.viewOnce'), 0) = 0 ELSE 1 END)
+                           AND instr(c.payload, a.id) > 0
+                           AND ${SHARED_WITH}))`,
     )
-      .bind(userId, c.req.param('id'), userId, userId, userId)
-      .first<AttachmentRow & { size: number; sealed: number; added_by: string | null; place_bytes: string | null; shares_places: number | null }>();
+      .bind(userId, userId, c.req.param('id'), userId, at, userId, userId)
+      .first<AttachmentRow & { size: number; sealed: number; added_by: string | null; place_bytes: string | null; is_member: number; shares_places: number | null }>();
     if (!row) return c.json({ error: 'Photo not found' }, 404);
+    if (!row.is_member) {
+      // Non-member accessing via card_shares: verify at least one shared card is live, non-viewOnce, and not expired via space autoDeleteSeconds.
+      const { results: sharedCards } = await c.env.DB.prepare(
+        `SELECT c.expires_at, c.payload, v.chat_settings
+         FROM cards c
+         JOIN card_shares s ON s.card_id = c.id
+         JOIN vaults v ON v.id = c.vault_id
+         WHERE c.vault_id = ? AND c.deleted = 0 AND instr(c.payload, ?) > 0 AND ${SHARED_WITH}`,
+      )
+        .bind(row.vault_id, row.id, userId, userId)
+        .all<{ expires_at: number | null; payload: string; chat_settings: string | null }>();
+      const validShare = sharedCards.some((sc) => {
+        if (sc.expires_at !== null && sc.expires_at <= at) return false;
+        if (sc.payload.startsWith('e1:')) return true;
+        try {
+          const parsed = parsePayload(sc.payload);
+          if (parsed.viewOnce) return false;
+          const exp = effectiveExpiresAt(parsed, jsonColumn(sc.chat_settings, parseVaultChatSettings));
+          return exp === null || exp > at;
+        } catch {
+          return false;
+        }
+      });
+      if (!validShare) return c.json({ error: 'Photo not found' }, 404);
+    }
+    const policy = await attachmentEphemeralPolicy(c.env.DB, row.vault_id, row.id, userId, at, row.sealed);
+    if (policy.downloadBlocked) return c.json({ error: 'Photo not found' }, 404);
+    const immutableCache = policy.ephemeral ? 'private, no-store' : 'private, max-age=31536000, immutable';
+    const shortCache = policy.ephemeral ? 'private, no-store' : 'private, max-age=3600';
     // A report's screenshot, in the owner's Reports space, is kept with the report.
     if (!row.drive_file_id) {
       const shot = await c.env.DB.prepare(`SELECT mime, data FROM report_shots WHERE id = ?`).bind(row.id).first<{ mime: string; data: string }>();
       if (shot) {
         try {
           const bytes = Uint8Array.from(atob(shot.data), (ch) => ch.charCodeAt(0));
-          return new Response(bytes as BodyInit, { headers: attachmentHeaders(shot.mime, 'private, max-age=31536000, immutable') });
+          return new Response(bytes as BodyInit, { headers: attachmentHeaders(shot.mime, immutableCache) });
         } catch {
           return c.json({ error: 'Photo not found' }, 404);
         }
@@ -612,12 +777,12 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
     const hidePlace = isOriginal(row.id) && row.mime.startsWith('image/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
     try {
       if (hidePlace) {
-        const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now());
+        const file = await downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, at);
         const bytes = await withoutPlaceFor(file).catch(() => null);
         if (!bytes) return c.json({ error: 'place_kept' }, 409);
-        return new Response(bytes as BodyInit, { headers: { ...attachmentHeaders(row.mime, 'private, max-age=3600'), 'content-length': String(bytes.length) } });
+        return new Response(bytes as BodyInit, { headers: { ...attachmentHeaders(row.mime, shortCache), 'content-length': String(bytes.length) } });
       }
-      const piece = (range?: string) => downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, now(), range);
+      const piece = (range?: string) => downloadFile(c.env.DB, config, row.owner_id, row.drive_file_id, at, range);
       // Someone else's video, in a space that doesn't share where it was shot, or to someone not in it: the few bytes
       // that say where blanked in each piece as it goes by (since 2026-12-06).
       const hiddenTo = row.mime.startsWith('video/') && !row.sealed && !!row.added_by && row.added_by !== userId && !row.shares_places;
@@ -629,9 +794,9 @@ export function photoRoutes(app: Hono<AppEnv>, fetcher: GoogleFetch, now: () => 
         : [];
       if (!ranges) return c.json({ error: 'place_kept' }, 409);
       const file = await piece(c.req.header('range'));
-      if (ranges.length) return sendAttachment(file, row.mime, 'private, max-age=3600', blanked(file, ranges));
-      // A photo never changes under its ID, so devices may keep it.
-      return sendAttachment(file, row.mime, 'private, max-age=31536000, immutable');
+      if (ranges.length) return sendAttachment(file, row.mime, shortCache, blanked(file, ranges));
+      // A photo never changes under its ID, so devices may keep it unless it is view-once or disappearing.
+      return sendAttachment(file, row.mime, immutableCache);
     } catch (err) {
       return driveError(c, err);
     }

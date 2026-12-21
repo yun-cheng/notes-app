@@ -399,4 +399,56 @@ describe('server Google Calendar & ICS integration', () => {
     const st = (await (await t.call('/api/integrations/google-calendar/status', {}, ann.cookie)).json()) as { connected: boolean };
     expect(st.connected).toBe(true);
   });
+
+  it('forwards pageToken and reports nextPageToken/truncated on Google Calendar pull', async () => {
+    const seenTokens: (string | null)[] = [];
+    const t = setup({
+      clientSecret: 'secret',
+      googleFetch: async (url) => {
+        const u = new URL(String(url));
+        if (u.pathname.includes('/events')) {
+          const pt = u.searchParams.get('pageToken');
+          seenTokens.push(pt);
+          const idx = pt ? Number(pt.replace('p', '')) : 1;
+          return new Response(
+            JSON.stringify({
+              items: [{ id: `ev-${idx}`, summary: `Event ${idx}`, start: { date: '2026-12-20' }, end: { date: '2026-12-21' } }],
+              nextPageToken: idx < 12 ? `p${idx + 1}` : undefined,
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+    const ann = await t.signIn('ann');
+    await t.db
+      .prepare(
+        `INSERT INTO user_integrations (user_id, provider, access_token, refresh_token, access_expires_at, account_label, connected_at)
+         VALUES (?, 'google_calendar', 'tok-1', 'ref-1', ?, 'ann@example.com', 1000)`,
+      )
+      .bind(ann.user.id, 9_999_999_999)
+      .run();
+
+    // First pull hits MAX_PULL_PAGES (10) and signals truncated + nextPageToken.
+    const page1 = (await (
+      await t.call('/api/integrations/google-calendar/pull', { method: 'POST', body: JSON.stringify({ calendarId: 'primary' }) }, ann.cookie)
+    ).json()) as { events: { uid: string }[]; nextPageToken: string | null; truncated: boolean };
+    expect(page1.events).toHaveLength(10);
+    expect(page1.truncated).toBe(true);
+    expect(page1.nextPageToken).toBe('p11');
+
+    // Second pull resumes cleanly from pageToken='p11' until exhausted.
+    const page2 = (await (
+      await t.call(
+        '/api/integrations/google-calendar/pull',
+        { method: 'POST', body: JSON.stringify({ calendarId: 'primary', pageToken: page1.nextPageToken }) },
+        ann.cookie,
+      )
+    ).json()) as { events: { uid: string }[]; nextPageToken: string | null; truncated: boolean };
+    expect(page2.events.map((e) => e.uid)).toEqual(['ev-11', 'ev-12']);
+    expect(page2.truncated).toBe(false);
+    expect(page2.nextPageToken).toBeNull();
+    expect(seenTokens[10]).toBe('p11');
+  });
 });

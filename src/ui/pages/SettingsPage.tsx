@@ -173,41 +173,44 @@ function AppVersionSection() {
   const update = useAppUpdate();
   const isError = update.step === 'error';
   return (
-    <Section title="App version">
-      <div className="setting-value-row">
-        <span className="setting-value-row__label">
-          <strong>Notes {SHORT_APP_VERSION}</strong>
-          {/* Always mounted so screen readers announce each new status; errors go to a separate alert. */}
-          <span className="prose-note" role="status">
-            {!isError && update.message}
-          </span>
-          {isError && (
-            <span className="prose-note" role="alert">
-              {update.message}
+    <section className="settings-section">
+      <h2 className="settings-group-heading">App version</h2>
+      <div className="section__card">
+        <div className="setting-value-row">
+          <span className="setting-value-row__label">
+            <strong>Notes {SHORT_APP_VERSION}</strong>
+            {/* Always mounted so screen readers announce each new status; errors go to a separate alert. */}
+            <span className="prose-note" role="status">
+              {!isError && update.message}
             </span>
+            {isError && (
+              <span className="prose-note" role="alert">
+                {update.message}
+              </span>
+            )}
+          </span>
+          {update.step === 'available' || update.step === 'applying' ? (
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={update.step === 'applying'}
+              onClick={() => void applyAppUpdate()}
+            >
+              {update.step === 'applying' ? 'Updating…' : 'Update now'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={update.step === 'checking'}
+              onClick={() => void checkForAppUpdates()}
+            >
+              {update.step === 'checking' ? 'Checking…' : 'Check for updates'}
+            </button>
           )}
-        </span>
-        {update.step === 'available' || update.step === 'applying' ? (
-          <button
-            type="button"
-            className="btn btn--primary"
-            disabled={update.step === 'applying'}
-            onClick={() => void applyAppUpdate()}
-          >
-            {update.step === 'applying' ? 'Updating…' : 'Update now'}
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn"
-            disabled={update.step === 'checking'}
-            onClick={() => void checkForAppUpdates()}
-          >
-            {update.step === 'checking' ? 'Checking…' : 'Check for updates'}
-          </button>
-        )}
+        </div>
       </div>
-    </Section>
+    </section>
   );
 }
 

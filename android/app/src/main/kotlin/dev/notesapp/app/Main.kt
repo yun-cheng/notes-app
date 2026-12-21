@@ -537,13 +537,36 @@ private fun Sidebar(
         val folderScroll = rememberScrollState()
         val bg = Theme.bg
         val edgeFade = remember(bg) { Brush.horizontalGradient(listOf(Color.Transparent, bg)) }
-        Row(Modifier.fillMaxWidth().background(bg), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
+        val actionsRow = @Composable {
+            Text(
+                "+ New",
+                Modifier
+                    .padding(start = 4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Theme.accentSoft)
+                    .clickable {
+                        model.openNewSpace = true
+                        onPick()
+                    }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Theme.accent,
+                maxLines = 1,
+            )
+            Text(
+                "Edit",
+                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 10.dp, vertical = 6.dp),
+                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1,
+            )
+        }
+        val pillsStrip = @Composable { stripMod: Modifier ->
+            Box(stripMod) {
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(folderScroll)
-                        .padding(start = 8.dp, end = ScrollStripFadeWidth + 2.dp, top = 4.dp, bottom = 4.dp),
+                        .padding(start = if (paged) 8.dp else 4.dp, end = ScrollStripFadeWidth + 2.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -568,32 +591,29 @@ private fun Sidebar(
                     }
                 }
                 if (rawVaults.size > 1 && folderScroll.canScrollForward) {
-                    // Soft right-edge fade so scrolled folder pills disappear smoothly into the divider rather than hard-clipping.
+                    // Soft right-edge fade so scrolled folder pills disappear smoothly into the edge rather than hard-clipping.
                     Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(ScrollStripFadeWidth).background(edgeFade))
                 }
             }
-            if (rawVaults.size > 1) Box(Modifier.width(1.dp).height(18.dp).background(Theme.line.copy(alpha = 0.6f)))
-            Text(
-                "+ New",
-                Modifier
-                    .padding(start = 4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Theme.accentSoft)
-                    .clickable {
-                        model.openNewSpace = true
-                        onPick()
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = Theme.accent,
-                maxLines = 1,
-            )
-            Text(
-                "Edit",
-                Modifier.clip(RoundedCornerShape(999.dp)).clickable { go(Page.Vaults) }.padding(horizontal = 10.dp, vertical = 6.dp),
-                fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent, maxLines = 1,
-            )
+        }
+        if (paged) {
+            Row(Modifier.fillMaxWidth().background(bg), verticalAlignment = Alignment.CenterVertically) {
+                pillsStrip(Modifier.weight(1f))
+                if (rawVaults.size > 1) Box(Modifier.width(1.dp).height(18.dp).background(Theme.line.copy(alpha = 0.6f)))
+                actionsRow()
+            }
+        } else {
+            // In the 280dp tablet sidebar, keep + New / Edit in a clean header row so All / Shared / Personal pills never clip.
+            Column(Modifier.fillMaxWidth().background(bg)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 6.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Spaces", Modifier.weight(1f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                    actionsRow()
+                }
+                if (rawVaults.size > 1) pillsStrip(Modifier.fillMaxWidth())
+            }
         }
     }
     val spaceItems: androidx.compose.foundation.lazy.LazyListScope.(String) -> Unit = { folderId ->
@@ -727,6 +747,21 @@ private fun Sidebar(
                         }
                     }
                     Button(onClick = { model.newNote(); onPick() }, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { Text("New note") }
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (model.page == Page.Search) Theme.accentSoft else Theme.surface)
+                            .border(1.dp, if (model.page == Page.Search) Theme.accent.copy(alpha = 0.35f) else Theme.line, RoundedCornerShape(10.dp))
+                            .clickable { go(Page.Search) }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = if (model.page == Page.Search) Theme.accent else Theme.muted)
+                        Text("Search", Modifier.weight(1f), fontSize = 14.sp, color = if (model.page == Page.Search) Theme.accent else Theme.muted)
+                    }
                 }
             }
             LazyColumn(Modifier.weight(1f).padding(horizontal = 10.dp), contentPadding = PaddingValues(top = if (phone) 12.dp else 4.dp, bottom = 12.dp)) {

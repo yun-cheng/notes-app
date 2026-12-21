@@ -32,6 +32,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performMouseInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.rightClick
@@ -591,7 +592,7 @@ class EmulatorScreenshotTest {
                     recorder.record(flowId) {
                         rightClickMiddleBubble()
                         pumpFrames(900L)
-                        composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
+                        composeRule.onNodeWithText("More…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
                         pumpFrames(1_000L)
                         runCatching {
                             composeRule.onNode(hasContentDescription("Back") and hasText("More")).performClick()
@@ -732,12 +733,16 @@ class EmulatorScreenshotTest {
                         val sample = m.card(sampleNoteId) ?: m.cards.firstOrNull { it.vaultId == personalVaultId && !it.deleted && it.isEntry }
                         if (sample != null) {
                             composeRule.runOnUiThread { m.startReply(sample) }
-                            pumpFrames(900L)
+                            pumpFrames(400L)
+                            dismissKeyboard()
+                            pumpFrames(500L)
                             composeRule.runOnUiThread { m.replyingTo = null }
+                            dismissKeyboard()
+                            pumpFrames(350L)
                         }
                         rightClickMiddleBubble()
                         pumpFrames(600L)
-                        composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+                        composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
                         pumpFrames(900L)
                     }
                 }
@@ -786,7 +791,7 @@ class EmulatorScreenshotTest {
             resetToJournal()
             rightClickMiddleBubble()
             pumpFrames(350L)
-            composeRule.onNodeWithText("More…", useUnmergedTree = true).performClick()
+            composeRule.onNodeWithText("More…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
             pumpFrames(350L)
             saveShot("feature-context-menu-more")
             count++

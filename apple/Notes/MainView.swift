@@ -39,7 +39,7 @@ struct MainView: View {
         .overlay { if let id = window.openEntry { EntryOverlay(id: id).id(id) } }
         .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
         #else
-        .fullScreenCover(item: $window.viewer, onDismiss: { window.flushPendingOpenEntry() }) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.clear) }
+        .fullScreenCover(item: $window.viewer, onDismiss: { window.flushPendingOpenEntry() }) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.black) }
         .sheet(id: $window.openEntry) { id in EntrySheet(id: id).id(id) }
         #endif
         .sheet(isPresented: $window.showPalette, onDismiss: { window.flushPendingOpenEntry() }) { CommandPalette() }
@@ -849,48 +849,73 @@ struct Sidebar: View {
     /// the spaces and the folders, as the web's.
     private var folderTabs: some View {
         let picked = window.pickedFolder(in: model).id
-        return HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+        let pills = ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                if model.shownVaults.count > 1 {
+                    ForEach(model.folderTabs) { f in folderPill(f.id, f.label, active: picked == f.id) }
+                }
+            }
+            .padding(.leading, 12)
+            // Past the right-edge fade below so the last scrolled folder pill reads cleanly.
+            .padding(.trailing, 20)
+            .padding(.vertical, home ? 6 : 4)
+        }
+        .mask {
+            HStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 18)
+            }
+        }
+        let newButton = Button {
+            onPick()
+            window.showNewSpace = true
+        } label: {
+            Label("New", systemImage: "plus")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Theme.accentSoft, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help("New space (notes or feed source)")
+        .accessibilityLabel("New space")
+        let editButton = Button("Edit") { go(.vaults) }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Theme.accent)
+            .buttonStyle(.plain)
+            .padding(.trailing, 14)
+            .fixedSize()
+            .help("Edit spaces and folders")
+            .accessibilityLabel("Edit spaces and folders")
+
+        return Group {
+            if home {
+                HStack(spacing: 6) {
+                    pills
+                    newButton
+                    editButton
+                }
+            } else {
+                // In narrow macOS/iPad sidebars, place + New and Edit in a compact header row so All / Shared / Personal pills never clip.
+                VStack(spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Spaces")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.leading, 14)
+                        Spacer(minLength: 4)
+                        newButton
+                        editButton
+                    }
+                    .padding(.top, 4)
                     if model.shownVaults.count > 1 {
-                        ForEach(model.folderTabs) { f in folderPill(f.id, f.label, active: picked == f.id) }
+                        pills
                     }
                 }
-                .padding(.leading, 12)
-                // Past the right-edge fade below so the last scrolled folder pill reads cleanly before + New.
-                .padding(.trailing, 20)
-                .padding(.vertical, 6)
             }
-            .mask {
-                HStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 18)
-                }
-            }
-            Button {
-                onPick()
-                window.showNewSpace = true
-            } label: {
-                Label("New", systemImage: "plus")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Theme.accentSoft, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .fixedSize()
-            .help("New space (notes or feed source)")
-            .accessibilityLabel("New space")
-            Button("Edit") { go(.vaults) }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.accent)
-                .buttonStyle(.plain)
-                .padding(.trailing, 14)
-                .fixedSize()
-                .help("Edit spaces and folders")
-                .accessibilityLabel("Edit spaces and folders")
         }
     }
 

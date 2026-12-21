@@ -878,12 +878,15 @@ private fun StyleItems(card: Card, close: () -> Unit) {
 
 /** The colors as a row of swatches, none struck through, as the web's. */
 @Composable
-fun Swatches(value: CardColor?, pick: (CardColor?) -> Unit) {
-    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(22.dp).clip(CircleShape).border(if (value == null) 2.dp else 1.dp, if (value == null) Theme.text else Theme.line, CircleShape).clickable { pick(null) }, contentAlignment = Alignment.Center) {
-            Box(Modifier.size(14.dp, 2.dp).background(Theme.alert).graphicsLayer { rotationZ = -45f })
+fun Swatches(value: CardColor?, compact: Boolean = !LocalCompactLayout.current, pick: (CardColor?) -> Unit) {
+    val swatchSize = if (compact) 18.dp else 22.dp
+    val strikeWidth = if (compact) 11.dp else 14.dp
+    val spacing = if (compact) 4.dp else 6.dp
+    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        Box(Modifier.size(swatchSize).clip(CircleShape).border(if (value == null) 2.dp else 1.dp, if (value == null) Theme.text else Theme.line, CircleShape).clickable { pick(null) }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(strikeWidth, 2.dp).background(Theme.alert).graphicsLayer { rotationZ = -45f })
         }
-        for (c in CardColor.entries) Box(Modifier.size(22.dp).clip(CircleShape).background(Theme.tint(c)).border(if (value == c) 2.dp else 0.dp, Theme.text, CircleShape).clickable { pick(c) })
+        for (c in CardColor.entries) Box(Modifier.size(swatchSize).clip(CircleShape).background(Theme.tint(c)).border(if (value == c) 2.dp else 0.dp, Theme.text, CircleShape).clickable { pick(c) })
     }
 }
 
@@ -992,6 +995,7 @@ fun EntryMenu(card: Card, open: Boolean, onDismiss: () -> Unit, onRevealHidden: 
             DropdownMenu(
                 expanded = true,
                 onDismissRequest = onDismiss,
+                modifier = Modifier.widthIn(min = 228.dp, max = 264.dp),
                 containerColor = Theme.raised,
                 shape = RoundedCornerShape(14.dp),
             ) {
@@ -1039,21 +1043,53 @@ private fun EntryMenuItem(
     trailingIcon: (@Composable () -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    DropdownMenuItem(
-        text = { Text(label, color = color ?: Theme.text, maxLines = maxLines, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { Icon(icon, null, Modifier.size(EntryMenuIconSize), tint = color ?: Theme.muted) },
-        trailingIcon = trailingIcon,
-        onClick = onClick,
-    )
+    if (LocalCompactLayout.current) {
+        DropdownMenuItem(
+            text = { Text(label, color = color ?: Theme.text, maxLines = maxLines, overflow = TextOverflow.Ellipsis) },
+            leadingIcon = { Icon(icon, null, Modifier.size(EntryMenuIconSize), tint = color ?: Theme.muted) },
+            trailingIcon = trailingIcon,
+            onClick = onClick,
+        )
+    } else {
+        // Compact desktop/tablet menu rows keep More…, Archive, and Move to Trash visible above the fold on 800dp landscape screens.
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 34.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(icon, null, Modifier.size(18.dp), tint = color ?: Theme.muted)
+            Text(label, Modifier.weight(1f), color = color ?: Theme.text, fontSize = 14.sp, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+            if (trailingIcon != null) trailingIcon()
+        }
+    }
 }
 
 @Composable
 private fun EntryMenuBackHeader(title: String, onClick: () -> Unit) {
-    DropdownMenuItem(
-        text = { Text(title, fontWeight = FontWeight.SemiBold, color = Theme.muted) },
-        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(EntryMenuIconSize), tint = Theme.muted) },
-        onClick = onClick,
-    )
+    if (LocalCompactLayout.current) {
+        DropdownMenuItem(
+            text = { Text(title, fontWeight = FontWeight.SemiBold, color = Theme.muted) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(EntryMenuIconSize), tint = Theme.muted) },
+            onClick = onClick,
+        )
+    } else {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 34.dp)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", Modifier.size(18.dp), tint = Theme.muted)
+            Text(title, fontWeight = FontWeight.SemiBold, color = Theme.muted, fontSize = 14.sp)
+        }
+    }
     HorizontalDivider()
 }
 
@@ -1344,7 +1380,7 @@ private fun EntryMenuContent(
             model.trash(listOf(card.id)); if (fromEntrySheet) model.openEntry = null
         }
         if (canDelTg) {
-            Item("Remove here only", Icons.Outlined.Delete) {
+            Item("Remove here only", Icons.Outlined.Delete, color = Theme.alert) {
                 model.trash(listOf(card.id), keepInTelegram = true); if (fromEntrySheet) model.openEntry = null
             }
         }

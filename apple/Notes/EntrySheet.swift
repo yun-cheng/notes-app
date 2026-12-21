@@ -74,7 +74,7 @@ struct EntrySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     #if os(iOS)
-    private static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    fileprivate static var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     #endif
     let id: String
     #if os(macOS)
@@ -550,7 +550,13 @@ private struct EntrySheetHeader: View {
                 .fixedSize()
         }
         .padding(.horizontal, 14)
+        #if os(iOS)
+        // Clear the system sheet grabber pill on iPhone so it never overlaps the centered PageTabs control.
+        .padding(.top, EntrySheet.isPad ? 10 : 20)
+        .padding(.bottom, 8)
+        #else
         .padding(.vertical, 8)
+        #endif
         .background(Theme.surface)
     }
 

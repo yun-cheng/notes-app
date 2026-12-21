@@ -501,8 +501,11 @@ struct DocEditor: View {
             let line = String(text.characters[start..<end])
             let hashes = line.prefix { $0 == "#" }.count
             if (1...3).contains(hashes), line.dropFirst(hashes).hasPrefix(" ") {
-                let marks = start..<text.characters.index(start, offsetBy: hashes)
-                text[marks].font = .system(size: 1)
+                // Hide the trailing space too once text follows so headings align flush-left with body paragraphs;
+                // keep the space at heading size only on an empty heading line so newly typed characters inherit it.
+                let hideCount = line.count > hashes + 1 ? hashes + 1 : hashes
+                let marks = start..<text.characters.index(start, offsetBy: hideCount)
+                text[marks].font = .system(size: 0.1)
                 text[marks].foregroundColor = .clear
             }
             if let task = DocText.taskMarker(line), task.checked {

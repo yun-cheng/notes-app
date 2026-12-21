@@ -50,6 +50,13 @@ interface Place {
 const JUMP_ROOM = 48;
 /** Room kept above a feedback tab parked low on the right edge. */
 const FEEDBACK_GAP = 8;
+/** Vertical track padding inside `.scroll-rail` so top/bottom year ticks never collide with header borders or viewport edges. */
+const RAIL_INSET = 14;
+
+function trackMetrics(height: number): { inset: number; span: number } {
+  const inset = Math.min(RAIL_INSET, Math.max(0, (height - 28) / 2));
+  return { inset, span: Math.max(1, height - inset * 2) };
+}
 
 /** What's in view, below the title bar and above the writing box (and the room for its button on a phone), or the tab bar; or the bounds of a scroll pane. */
 function viewBounds(scroller?: HTMLElement | null): { top: number; height: number } {
@@ -220,6 +227,10 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
     watch.observe(document.body);
     if (scrollerEl) watch.observe(scrollerEl);
     if (root.current && root.current !== scrollerEl) watch.observe(root.current);
+    const pageHead = document.querySelector(PAGE_HEAD);
+    if (pageHead) watch.observe(pageHead);
+    const mapStage = document.querySelector('.main .map-stage-wrap');
+    if (mapStage) watch.observe(mapStage);
     return () => {
       cancelAnimationFrame(frame);
       clearTimeout(sleep);
@@ -277,21 +288,24 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
 
   const scale = useMemo(() => railScale(keys), [keys]);
   const height = place?.height ?? 0;
-  const marks = useMemo(() => railMarks(keys, height, latest.current.name, undefined, spacing), [keys, height, spacing]);
+  const { inset, span } = trackMetrics(height);
+  const marks = useMemo(() => railMarks(keys, span, latest.current.name, undefined, spacing), [keys, span, spacing]);
 
   // Held at the thumb, it moves with the pointer from where it was; pressed elsewhere, it goes there.
   const held = useRef<{ id: number; y: number; from: number } | null>(null);
   const along = (clientY: number) => {
     const p = latest.current.place;
     if (!p || !p.height) return 0;
+    const m = trackMetrics(p.height);
     const h = held.current;
-    return Math.min(1, Math.max(0, h ? h.from + (clientY - h.y) / p.height : (clientY - p.top) / p.height));
+    return Math.min(1, Math.max(0, h ? h.from + (clientY - h.y) / m.span : (clientY - p.top - m.inset) / m.span));
   };
   const start = (e: ReactPointerEvent, onThumb: boolean) => {
     if (e.button !== 0 || !place) return;
     e.preventDefault();
     e.stopPropagation();
-    held.current = { id: e.pointerId, y: e.clientY, from: onThumb ? at : (e.clientY - place.top) / place.height };
+    const m = trackMetrics(place.height);
+    held.current = { id: e.pointerId, y: e.clientY, from: onThumb ? at : Math.min(1, Math.max(0, (e.clientY - place.top - m.inset) / m.span)) };
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch {
@@ -307,7 +321,8 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
       setDrag(to);
       go(to);
     } else if (e.pointerType === 'mouse' && place) {
-      setPoint(Math.min(1, Math.max(0, (e.clientY - place.top) / place.height)));
+      const m = trackMetrics(place.height);
+      setPoint(Math.min(1, Math.max(0, (e.clientY - place.top - m.inset) / m.span)));
     }
   };
   const end = (e: ReactPointerEvent) => {
@@ -320,8 +335,8 @@ export function ScrollRail({ keys: given, name, root, scroller, reveal }: Props)
   const thumb = drag ?? at;
   const told = drag ?? point;
   const label = told === null ? null : railLabel(keys[railItem(told, n, spacing).index], scale, name);
-  const y = (along: number) => along * place.height;
-  const edge = window.matchMedia(COMPACT).matches ? Math.min(HANDLE, place.height / 2) : 0;
+  const y = (along: number) => inset + along * span;
+  const edge = window.matchMedia(COMPACT).matches ? Math.min(HANDLE, place.height / 2) : inset;
   return (
     <div
       className={`scroll-rail${drag !== null ? ' is-dragging' : ''}${awake ? ' is-awake' : ''}`}

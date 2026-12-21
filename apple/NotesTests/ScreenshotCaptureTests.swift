@@ -134,6 +134,10 @@ final class ScreenshotCaptureTests: XCTestCase {
             FilterPickItem(id: "file", label: "Attach a file", icon: "paperclip", checked: false) {},
             FilterPickItem(id: "location", label: "Current location", icon: "mappin.and.ellipse", checked: false) {},
             FilterPickItem(id: "map", label: "Choose on map", icon: "map", checked: false) {},
+            FilterPickItem(id: "live-location", label: "Share live location", icon: "location.fill", checked: false) {},
+            FilterPickItem(id: "view-once", label: "View once", icon: "1.circle", checked: false) {},
+            FilterPickItem(id: "disappear", label: "Disappearing timer", icon: "hourglass", checked: false) {},
+            FilterPickItem(id: "translate", label: "Translate on send", icon: "translate", checked: false) {},
         ]
 
         var body: some View {
@@ -177,13 +181,19 @@ final class ScreenshotCaptureTests: XCTestCase {
                         if let card = model.card(cardId) {
                             List {
                                 EntryMenu(card: card, picked: false, onPick: {})
+                                    #if os(iOS)
+                                    .listRowBackground(Theme.surface)
+                                    #endif
                             }
                             .buttonStyle(.plain)
-                            .listStyle(.plain)
                             #if os(iOS)
+                            // Grouped list avoids UIKit's sticky lighter-gray plain section header band behind "Color" in Dark mode.
+                            .listStyle(.grouped)
+                            .listSectionSpacing(8)
                             .environment(\.defaultMinListRowHeight, 36)
                             .frame(maxWidth: 300, maxHeight: 740)
                             #else
+                            .listStyle(.plain)
                             .environment(\.defaultMinListRowHeight, 26)
                             .frame(width: 260, height: 440)
                             #endif
@@ -256,6 +266,10 @@ final class ScreenshotCaptureTests: XCTestCase {
                         if case .place = panel { return true }
                         return false
                     }()
+                    let isShare: Bool = {
+                        if case .share = panel { return true }
+                        return false
+                    }()
                     modalCardOverlay {
                         // PlacePicker specifies minWidth 560 / idealWidth 640 on macOS.
                         #if os(macOS)
@@ -263,7 +277,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                             .frame(maxWidth: isPlace ? 640 : 460, maxHeight: isPlace ? 620 : 580)
                         #else
                         EntryPanelView(panel: panel)
-                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 680 : 660)
+                            .frame(maxWidth: isPlace ? 640 : 440, maxHeight: isPlace ? 680 : (isShare ? 760 : 660))
                         #endif
                     }
                 case .datePickerOverlay(let vaultId):
@@ -315,6 +329,12 @@ final class ScreenshotCaptureTests: XCTestCase {
                     .background(Theme.bg)
                     #endif
                 case .stickerPickerOverlay(let vaultId):
+                    #if os(macOS)
+                    // JournalBox is centered (maxWidth: 720) inside the 1191pt detail column, so its emoji button sits ~295pt from the right window edge.
+                    let trayTrailing: CGFloat = 270
+                    #else
+                    let trayTrailing: CGFloat = 12
+                    #endif
                     mainContent
                         .overlay(alignment: .bottomTrailing) {
                             ZStack(alignment: .bottomTrailing) {
@@ -328,14 +348,15 @@ final class ScreenshotCaptureTests: XCTestCase {
                                     onOrganize: { _ in },
                                     onClose: {}
                                 )
-                                .padding(.horizontal, 12)
+                                .padding(.leading, 12)
+                                .padding(.trailing, trayTrailing)
                                 .padding(.bottom, 64)
                             }
                         }
                 case .composerAddOverlay:
                     #if os(macOS)
-                    // 31pt past the sidebar lines the menu up with the composer's + button in the detail column.
-                    let addPadding = EdgeInsets(top: 16, leading: Self.macSidebarSpan + 31, bottom: 66, trailing: 16)
+                    // JournalBox is centered (maxWidth: 720) in the 1191pt detail column: (1191 - 720)/2 + 16 + 6 ≈ 258pt past the sidebar.
+                    let addPadding = EdgeInsets(top: 16, leading: Self.macSidebarSpan + 258, bottom: 66, trailing: 16)
                     #else
                     let addPadding = EdgeInsets(top: 16, leading: 16, bottom: 66, trailing: 16)
                     #endif
@@ -346,7 +367,7 @@ final class ScreenshotCaptureTests: XCTestCase {
                         cardPadding: addPadding
                     ) {
                         PickMenuContent(title: "Add to entry", searchNoun: nil, emptyText: nil, items: Self.composerAddItems, close: {})
-                            .frame(width: 240, height: 270)
+                            .frame(width: 240, height: 430)
                     }
                 }
             }
@@ -804,11 +825,24 @@ final class ScreenshotCaptureTests: XCTestCase {
 
         case "flow-compose-send":
             let draft = "Quick weekend packing checklist"
-            await pumpRunLoop(milliseconds: 600)
-            m.perform { repo in
-                _ = try await repo.createNote(title: draft, content: Doc.empty, vaultId: prepared.personalVaultId)
+            let draftKey = StreamFilter(vaultId: prepared.personalVaultId).with { $0.sort = .written }.journalPath
+            await pumpRunLoop(milliseconds: 500)
+            // Drive visible compose -> send -> scroll -> toast redraws so VFR simctl recordVideo captures full motion.
+            Drafts.shared.set("journal", draftKey, Drafts.doc(draft), onlyHere: true)
+            Drafts.shared.arrived["journal:\(draftKey)", default: 0] += 1
+            await pumpRunLoop(milliseconds: 800)
+            Drafts.shared.set("journal", draftKey, nil, onlyHere: true)
+            Drafts.shared.arrived["journal:\(draftKey)", default: 0] += 1
+            m.perform { [windowState] repo in
+                let created = try await repo.createNote(title: draft, content: Doc.empty, vaultId: prepared.personalVaultId)
+                let createdId = created.id
+                await MainActor.run { windowState.lastSaved = createdId }
             }
-            await pumpRunLoop(milliseconds: 1_400)
+            await pumpRunLoop(milliseconds: 900)
+            m.say("Saved")
+            await pumpRunLoop(milliseconds: 500)
+            m.toast = nil
+            await pumpRunLoop(milliseconds: 500)
 
         case "flow-search-filter":
             hostState.mode = .searchResultsOverlay("")

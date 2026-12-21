@@ -216,6 +216,7 @@ export function DcardTopicFeedSection({
         postId: item.postId,
         forum: item.dcardForum,
         url: safeUrl,
+        manual: true,
       });
       if (!mountedRef.current || seq !== importSeqRef.current) return;
       if (!res.ok) {

@@ -78,6 +78,8 @@ export interface SpaceFeedSettings {
   dcardPostsPerBoard?: number;
   /** Optional background Dcard auto-sync cadence in minutes (0 = manual only, 30, 60, or 180). */
   dcardAutoSyncMinutes?: number;
+  /** How many hot Dcard posts to lightly prefetch in the background after board sync (0 = off, 10 = default, 30 = slow). */
+  dcardHotPrefetchLimit?: 0 | 10 | 30;
 }
 
 export const DCARD_POSTS_PER_BOARD_OPTIONS = [
@@ -91,6 +93,12 @@ export const DCARD_AUTO_SYNC_OPTIONS = [
   { minutes: 30, label: 'Every 30 min' },
   { minutes: 60, label: 'Every hour' },
   { minutes: 180, label: 'Every 3 hours' },
+] as const;
+
+export const DCARD_HOT_PREFETCH_OPTIONS = [
+  { limit: 0 as const, label: 'Off (on-click only)' },
+  { limit: 10 as const, label: 'Top 10 (Recommended)' },
+  { limit: 30 as const, label: 'Top 30 (Slow)' },
 ] as const;
 
 export const FEED_DEFAULT_MODE_OPTIONS = [
@@ -327,6 +335,16 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
         return undefined;
       }
       if (f.dcardAutoSyncMinutes > 0) parsedFeed.dcardAutoSyncMinutes = f.dcardAutoSyncMinutes;
+    }
+    if (f.dcardHotPrefetchLimit !== undefined && f.dcardHotPrefetchLimit !== null) {
+      if (
+        typeof f.dcardHotPrefetchLimit !== 'number' ||
+        !Number.isInteger(f.dcardHotPrefetchLimit) ||
+        ![0, 10, 30].includes(f.dcardHotPrefetchLimit)
+      ) {
+        return undefined;
+      }
+      if (f.dcardHotPrefetchLimit !== 10) parsedFeed.dcardHotPrefetchLimit = f.dcardHotPrefetchLimit as 0 | 30;
     }
     if (Object.keys(parsedFeed).length) out.feed = parsedFeed;
   }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import {
   DCARD_AUTO_SYNC_OPTIONS,
+  DCARD_HOT_PREFETCH_OPTIONS,
   DCARD_POSTS_PER_BOARD_OPTIONS,
   FEED_RETENTION_OPTIONS,
   isVaultAdmin,
@@ -100,6 +101,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [dcardManagedExtra, setDcardManagedExtra] = useState('');
   const [dcardPostsPerBoard, setDcardPostsPerBoard] = useState<number>(() => vault.chat?.feed?.dcardPostsPerBoard ?? 20);
   const [dcardAutoSyncMinutes, setDcardAutoSyncMinutes] = useState<number>(() => vault.chat?.feed?.dcardAutoSyncMinutes ?? 0);
+  const [dcardHotPrefetchLimit, setDcardHotPrefetchLimit] = useState<0 | 10 | 30>(() => vault.chat?.feed?.dcardHotPrefetchLimit ?? 10);
   const [dcardSettingsError, setDcardSettingsError] = useState<string | null>(null);
   const [dcardSaving, setDcardSaving] = useState(false);
   const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
@@ -170,6 +172,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
   const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard ?? 20;
   const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes ?? 0;
+  const savedDcardHotPrefetchLimit = currentFeedSettings?.dcardHotPrefetchLimit ?? 10;
 
   useEffect(() => {
     const boards = savedDcardBoards ? savedDcardBoards.split(',') : [];
@@ -186,6 +189,10 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   useEffect(() => {
     setDcardAutoSyncMinutes(savedDcardAutoSyncMinutes);
   }, [vault.id, savedDcardAutoSyncMinutes]);
+
+  useEffect(() => {
+    setDcardHotPrefetchLimit(savedDcardHotPrefetchLimit);
+  }, [vault.id, savedDcardHotPrefetchLimit]);
 
   useEffect(() => {
     if (!confirming && !clearConfirmOpen) return;
@@ -283,7 +290,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
   const saveDcardPrefsToVault = async (
     targetVaultId: string,
-    patch: Partial<Pick<SpaceFeedSettings, 'dcardBoards' | 'dcardPostsPerBoard' | 'dcardAutoSyncMinutes'>>,
+    patch: Partial<Pick<SpaceFeedSettings, 'dcardBoards' | 'dcardPostsPerBoard' | 'dcardAutoSyncMinutes' | 'dcardHotPrefetchLimit'>>,
   ): Promise<boolean> => {
     const nextFeed: SpaceFeedSettings = {
       ...(vault.chat?.feed ?? {}),
@@ -950,6 +957,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         dcardBoards: resolved,
         dcardPostsPerBoard: dcardPostsPerBoard as 10 | 20 | 30,
         dcardAutoSyncMinutes: dcardAutoSyncMinutes as 0 | 30 | 60 | 180,
+        dcardHotPrefetchLimit,
       });
       if (!ok || !mountedRef.current || vaultIdRef.current !== targetVaultId) return;
       setDcardManagedBoards(resolved);
@@ -961,6 +969,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
           boards: resolved,
           postsPerBoard: dcardPostsPerBoard,
           autoSyncMinutes: dcardAutoSyncMinutes,
+          hotPrefetchLimit: dcardHotPrefetchLimit,
         });
         if (mountedRef.current && vaultIdRef.current === targetVaultId) {
           const latest = await pingDcardExtension();
@@ -1597,6 +1606,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                   boards: targetBoards,
                   postsPerBoard: dcardPostsPerBoard,
                   autoSyncMinutes: dcardAutoSyncMinutes,
+                  hotPrefetchLimit: dcardHotPrefetchLimit,
                 });
                 if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
                 if (res.ok) {
@@ -2034,6 +2044,24 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                   ))}
                 </select>
               </label>
+              <label className="feed-cfg__mute-field">
+                <span>Hot-post prefetch</span>
+                <select
+                  aria-label="Dcard hot-post prefetch"
+                  value={dcardHotPrefetchLimit}
+                  disabled={dcardSaving}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (n === 0 || n === 10 || n === 30) setDcardHotPrefetchLimit(n);
+                  }}
+                >
+                  {DCARD_HOT_PREFETCH_OPTIONS.map((opt) => (
+                    <option key={opt.limit} value={opt.limit}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
             {dcardSettingsError && (
@@ -2151,6 +2179,7 @@ export function FeedReaderPrefsSection({ vault }: { vault: Vault }) {
   const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
   const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard;
   const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes;
+  const savedDcardHotPrefetchLimit = currentFeedSettings?.dcardHotPrefetchLimit;
   const savedDefaultMode = currentFeedSettings?.defaultMode;
 
   useEffect(() => {
@@ -2159,9 +2188,17 @@ export function FeedReaderPrefsSection({ vault }: { vault: Vault }) {
       dcardBoards: savedDcardBoards ? savedDcardBoards.split(',') : undefined,
       dcardPostsPerBoard: savedDcardPostsPerBoard,
       dcardAutoSyncMinutes: savedDcardAutoSyncMinutes,
+      dcardHotPrefetchLimit: savedDcardHotPrefetchLimit,
       defaultMode: savedDefaultMode,
     };
-  }, [vault.id, savedDcardBoards, savedDcardPostsPerBoard, savedDcardAutoSyncMinutes, savedDefaultMode]);
+  }, [
+    vault.id,
+    savedDcardBoards,
+    savedDcardPostsPerBoard,
+    savedDcardAutoSyncMinutes,
+    savedDcardHotPrefetchLimit,
+    savedDefaultMode,
+  ]);
 
   useEffect(() => {
     setRetentionDays(savedRetention);

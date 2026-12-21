@@ -7,7 +7,8 @@
  */
 
 import { useSyncExternalStore } from 'react';
-import { parseDcardPostUrl } from '../domain/dcardParser';
+import { parseDcardPostUrl, sanitizeDcardSubComments } from '../domain/dcardParser';
+import type { DcardSubComment } from '../domain/types';
 
 const CHANNEL = 'notes-feed-bridge';
 const AUTO_SYNC_COOLDOWN_MS = 5 * 60_000;
@@ -23,7 +24,9 @@ export interface DcardExtensionStatus {
   dcardBoards: string[];
   postsPerBoard: number;
   autoSyncMinutes: number;
+  hotPrefetchLimit?: number;
   lastSyncedAt: number | null;
+  cooldownUntil?: number | null;
   /** True when the extension last hit a Cloudflare browser-verification interstitial on Dcard. */
   needsVerification?: boolean;
   needsVerificationAt?: number | null;
@@ -47,6 +50,7 @@ export interface DcardBoardSyncResult {
   rejected?: number;
   missingToken?: boolean;
   needsVerification?: boolean;
+  inCooldown?: boolean;
   error?: string;
 }
 
@@ -62,6 +66,7 @@ export interface DcardPostSyncResult {
   collectionCount?: number;
   missingToken?: boolean;
   needsVerification?: boolean;
+  inCooldown?: boolean;
   error?: string;
 }
 
@@ -73,6 +78,7 @@ export interface DcardPostsBatchSyncResult {
   skipped?: number;
   missingToken?: boolean;
   needsVerification?: boolean;
+  inCooldown?: boolean;
   error?: string;
 }
 
@@ -106,6 +112,15 @@ export interface DcardTopicFetchResult {
   error?: string;
 }
 
+export interface DcardSubcommentsFetchResult {
+  ok: boolean;
+  floor?: number;
+  commentId?: string;
+  subComments?: DcardSubComment[];
+  needsVerification?: boolean;
+  error?: string;
+}
+
 export interface DcardConfigureResult {
   ok: boolean;
   configured?: boolean;
@@ -114,6 +129,7 @@ export interface DcardConfigureResult {
   dcardBoards?: string[];
   postsPerBoard?: number;
   autoSyncMinutes?: number;
+  hotPrefetchLimit?: number;
   error?: string;
 }
 
@@ -444,7 +460,9 @@ export async function pingDcardExtension(timeoutMs = 1200): Promise<DcardExtensi
     dcardBoards: Array.isArray(res.dcardBoards) ? res.dcardBoards.filter((b): b is string => typeof b === 'string') : [],
     postsPerBoard: typeof res.postsPerBoard === 'number' ? res.postsPerBoard : 20,
     autoSyncMinutes: typeof res.autoSyncMinutes === 'number' ? res.autoSyncMinutes : 0,
+    hotPrefetchLimit: typeof res.hotPrefetchLimit === 'number' ? res.hotPrefetchLimit : 10,
     lastSyncedAt: typeof res.lastSyncedAt === 'number' ? res.lastSyncedAt : null,
+    cooldownUntil: typeof res.cooldownUntil === 'number' ? res.cooldownUntil : null,
     needsVerification,
     needsVerificationAt,
   };
@@ -459,6 +477,7 @@ export async function configureDcardExtension(opts: {
   boards?: readonly string[];
   postsPerBoard?: number;
   autoSyncMinutes?: number;
+  hotPrefetchLimit?: number;
 }): Promise<DcardConfigureResult> {
   const origin = getTrustedTopWindowOrigin();
   if (!origin) return { ok: false, error: 'Extension pairing is only available in a top-level Notes window.' };
@@ -470,6 +489,7 @@ export async function configureDcardExtension(opts: {
     ...(opts.boards?.length ? { boards: [...opts.boards] } : {}),
     ...(typeof opts.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
     ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
+    ...(typeof opts.hotPrefetchLimit === 'number' ? { hotPrefetchLimit: opts.hotPrefetchLimit } : {}),
   };
 
   // Discover extension pairing capabilities (externally_connectable / MessageChannel) if not yet cached.
@@ -508,6 +528,7 @@ export async function syncDcardConfigToExtension(opts: {
   boards?: readonly string[];
   postsPerBoard?: number;
   autoSyncMinutes?: number;
+  hotPrefetchLimit?: number;
 }): Promise<DcardConfigureResult> {
   const res = await sendBridgeRequest<DcardConfigureResult>(
     'SYNC_DCARD_CONFIG',
@@ -517,6 +538,7 @@ export async function syncDcardConfigToExtension(opts: {
       ...(opts.boards?.length ? { boards: [...opts.boards] } : {}),
       ...(typeof opts.postsPerBoard === 'number' ? { postsPerBoard: opts.postsPerBoard } : {}),
       ...(typeof opts.autoSyncMinutes === 'number' ? { autoSyncMinutes: opts.autoSyncMinutes } : {}),
+      ...(typeof opts.hotPrefetchLimit === 'number' ? { hotPrefetchLimit: opts.hotPrefetchLimit } : {}),
     },
     3_000,
   );
@@ -559,6 +581,7 @@ export async function syncDcardPostViaExtension(opts: {
   url?: string;
   postId?: string;
   forum?: string;
+  manual?: boolean;
 }): Promise<DcardPostSyncResult> {
   const res = await sendBridgeRequest<DcardPostSyncResult>(
     'SYNC_DCARD_POST',
@@ -567,6 +590,7 @@ export async function syncDcardPostViaExtension(opts: {
       ...(opts.url ? { url: opts.url } : {}),
       ...(opts.postId ? { postId: opts.postId } : {}),
       ...(opts.forum ? { forum: opts.forum } : {}),
+      ...(opts.manual ? { manual: true } : {}),
     },
     35_000,
   );
@@ -604,6 +628,51 @@ export async function fetchDcardTopicViaExtension(opts: {
     reportDcardVerificationNeeded(opts.vaultId, {
       message: `Dcard needs browser verification before loading #${cleanTopic} posts.`,
       url: `https://www.dcard.tw/topics/${encodeURIComponent(cleanTopic)}`,
+    });
+  }
+  return res;
+}
+
+/** Fetches nested replies (B{floor}-1, B{floor}-2…) for a single Dcard comment on demand via the Chrome extension. */
+export async function fetchDcardSubcommentsViaExtension(opts: {
+  vaultId?: string;
+  url?: string;
+  postId?: string;
+  forum?: string;
+  floor: number;
+  commentId?: string;
+  limit?: number;
+}): Promise<DcardSubcommentsFetchResult> {
+  const floor = Math.floor(Number(opts.floor) || 0);
+  if (floor < 1) return { ok: false, error: 'Invalid comment floor.' };
+  const res = await sendBridgeRequest<DcardSubcommentsFetchResult>(
+    'FETCH_DCARD_SUBCOMMENTS',
+    {
+      ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
+      ...(opts.url ? { url: opts.url } : {}),
+      ...(opts.postId ? { postId: opts.postId } : {}),
+      ...(opts.forum ? { forum: opts.forum } : {}),
+      floor,
+      ...(opts.commentId ? { commentId: opts.commentId } : {}),
+      limit: Math.max(5, Math.min(30, opts.limit ?? 30)),
+    },
+    35_000,
+  );
+  if (!res) return { ok: false, error: 'Chrome extension timed out while loading replies from Dcard.' };
+  if (res.ok) {
+    clearDcardVerificationNeeded(opts.vaultId);
+    const sanitized = sanitizeDcardSubComments(res.subComments, { remaining: 30 }, 30);
+    return {
+      ok: true,
+      floor: typeof res.floor === 'number' ? res.floor : floor,
+      ...(typeof res.commentId === 'string' && res.commentId ? { commentId: res.commentId } : {}),
+      subComments: sanitized,
+    };
+  }
+  if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      message: 'Dcard needs browser verification before loading replies.',
+      url: opts.url,
     });
   }
   return res;

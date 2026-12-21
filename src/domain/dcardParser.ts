@@ -447,12 +447,16 @@ export function truncatePreservingUrls(text: string, maxChars: number): string {
   return sliced.trimEnd();
 }
 
-function sanitizeDcardSubComments(raw: unknown, budget: { remaining: number }): DcardSubComment[] {
+export function sanitizeDcardSubComments(
+  raw: unknown,
+  budget: { remaining: number } = { remaining: 30 },
+  maxPerComment = MAX_DCARD_SUBCOMMENTS_PER_COMMENT,
+): DcardSubComment[] {
   if (!Array.isArray(raw) || raw.length === 0 || budget.remaining <= 0) return [];
   const out: DcardSubComment[] = [];
   const seenSubFloor = new Set<number>();
-  const scanLimit = Math.min(raw.length, 40);
-  for (let i = 0; i < scanLimit && out.length < MAX_DCARD_SUBCOMMENTS_PER_COMMENT && budget.remaining > 0; i++) {
+  const scanLimit = Math.min(raw.length, Math.max(40, maxPerComment * 2));
+  for (let i = 0; i < scanLimit && out.length < maxPerComment && budget.remaining > 0; i++) {
     const item = raw[i];
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const obj = item as Record<string, unknown>;
@@ -544,9 +548,12 @@ export function sanitizeDcardComments(raw: unknown): DcardComment[] {
       typeof obj.subCommentCount === 'number' && Number.isFinite(obj.subCommentCount) && obj.subCommentCount > 0
         ? Math.min(10_000, Math.round(obj.subCommentCount))
         : undefined;
+    const rawCommentId = typeof obj.commentId === 'string' ? obj.commentId.trim() : '';
+    const commentId = /^[a-zA-Z0-9_-]{1,64}$/.test(rawCommentId) ? rawCommentId : undefined;
     parsed.push({
       comment: {
         floor,
+        ...(commentId ? { commentId } : {}),
         author,
         content,
         ...(likeCount !== undefined && likeCount > 0 ? { likeCount } : {}),

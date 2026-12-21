@@ -18,6 +18,7 @@
     'SYNC_DCARD_POST',
     'SYNC_DCARD_POSTS_BATCH',
     'FETCH_DCARD_TOPIC',
+    'FETCH_DCARD_SUBCOMMENTS',
   ]);
 
   function forwardToBackground(action, payload, sendReply) {

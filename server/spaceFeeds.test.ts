@@ -1746,4 +1746,137 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       unlockedWith: '1221',
     });
   });
+
+  it('hardens E2EE ptt_comments_snapshots TOCTOU, token-gated RSS isolation, and feeds/clear cleanup', async () => {
+    const start = 1_766_200_000_000;
+    const tokenRssXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>Private Token Feed</title>
+      <item><title>Secret Internal Memo</title><link>https://private.example/memo-1</link><guid>m-1</guid><description>Confidential details</description></item>
+    </channel></rss>`;
+    const mediumRssXml = `<?xml version="1.0"?><rss version="2.0"><channel><title>Medium</title>
+      <item><title>Spoofed Medium Post</title><link>https://medium.com/@victim/post-1</link><guid>med-1</guid><description>Forged</description></item>
+    </channel></rss>`;
+    const webFetch: WebFetch = async (url) => {
+      if (url.startsWith('https://private.example/rss')) {
+        return new Response(tokenRssXml, { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+      }
+      if (url === 'https://medium.com/feed/@attacker') {
+        return new Response(mediumRssXml, { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const { signIn, call, db } = setup({ startAt: start, webFetch });
+    const ann = await signIn('ann');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Hardening Space' }) }, ann.cookie)
+    ).json()) as { id: string };
+    await call(`/api/vaults/${space.id}`, { method: 'PATCH', body: JSON.stringify({ cloud_translate: true }) }, ann.cookie);
+
+    // 1. Token-gated RSS (`?token=...`) and multi-tenant hosts (`medium.com`) MUST NOT enter global `feed_url_embeddings`.
+    const tokenFeedRes = await call(
+      `/api/vaults/${space.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://private.example/rss?token=topsecret' }) },
+      ann.cookie,
+    );
+    expect(tokenFeedRes.status).toBe(201);
+    const mediumFeedRes = await call(
+      `/api/vaults/${space.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://medium.com/feed/@attacker' }) },
+      ann.cookie,
+    );
+    expect(mediumFeedRes.status).toBe(201);
+    const embCount = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_url_embeddings WHERE url LIKE '%private.example%' OR url LIKE '%medium.com%'`)
+      .first<{ n: number }>();
+    expect(embCount?.n).toBe(0);
+
+    // 2. `POST /vaults/:vaultId/feeds/clear` with `keepPinned: true` keeps pinned cards, prunes orphaned
+    //    `ptt_comments_snapshots` while retaining pinned snapshots, and invalidates owner's `feed_briefings`.
+    const clearBridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'Clear Bridge' }) }, ann.cookie)
+    ).json()) as { token: string };
+    const pushedTwo = (await (
+      await call('/api/feeds/push', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${clearBridge.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: 'ptt:Stock:M.1766200001.A.001',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              title: 'Pinned PTT',
+              text: 'Keep me',
+              url: 'https://www.ptt.cc/bbs/Stock/M.1766200001.A.001.html',
+              pttComments: [{ tag: '推', userId: 'u1', content: 'pinned', time: '12/20 10:00' }],
+            },
+            {
+              externalId: 'ptt:Stock:M.1766200002.A.002',
+              platform: 'ptt',
+              pttBoard: 'Stock',
+              title: 'Unpinned PTT',
+              text: 'Clear me',
+              url: 'https://www.ptt.cc/bbs/Stock/M.1766200002.A.002.html',
+              pttComments: [{ tag: '推', userId: 'u2', content: 'unpinned', time: '12/20 10:01' }],
+            },
+          ],
+        }),
+      })
+    ).json()) as { cardIds: string[] };
+    // Pin the first PTT card directly in DB.
+    const pinnedRow = await db.prepare(`SELECT payload FROM cards WHERE id = ?`).bind(pushedTwo.cardIds[0]).first<{ payload: string }>();
+    const pinnedObj = JSON.parse(pinnedRow!.payload);
+    pinnedObj.pinnedAt = start;
+    await db.prepare(`UPDATE cards SET payload = ? WHERE id = ?`).bind(JSON.stringify(pinnedObj), pushedTwo.cardIds[0]).run();
+    await db
+      .prepare(
+        `INSERT INTO feed_briefings (user_id, scope_key, window_key, headline, highlights, card_count, generated_at)
+         VALUES (?, '["24h","all","all","en"]', '24h', 'Old Briefing', '[]', 1, ?)`,
+      )
+      .bind(ann.user.id, start)
+      .run();
+    const clearRes = await call(`/api/vaults/${space.id}/feeds/clear`, { method: 'POST', body: JSON.stringify({ keepPinned: true }) }, ann.cookie);
+    expect(clearRes.status).toBe(200);
+    const clearBody = (await clearRes.json()) as { cleared: number; keptPinned: number; hasMore?: boolean };
+    expect(clearBody.keptPinned).toBe(1);
+    expect(clearBody.cleared).toBeGreaterThanOrEqual(1);
+    expect(clearBody.hasMore).toBeUndefined();
+    const remainingSnaps = (await db
+      .prepare(`SELECT external_id FROM ptt_comments_snapshots WHERE vault_id = ?`)
+      .bind(space.id)
+      .all<{ external_id: string }>()).results.map((r) => r.external_id);
+    expect(remainingSnaps).toEqual(['ptt:Stock:M.1766200001.A.001']);
+    const briefingAfterClear = await db
+      .prepare(`SELECT COUNT(*) AS n FROM feed_briefings WHERE user_id = ?`)
+      .bind(ann.user.id)
+      .first<{ n: number }>();
+    expect(briefingAfterClear?.n).toBe(0);
+
+    // 3. E2EE SQL guard: pushing into an encrypted vault (even via direct SQL snapshot check) rejects encrypted vaults.
+    const bridge = (await (
+      await call(`/api/vaults/${space.id}/feeds`, { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'ptt', title: 'PTT' }) }, ann.cookie)
+    ).json()) as { token: string };
+    await db.prepare(`UPDATE vaults SET encryption = '{"salt":"abc"}' WHERE id = ?`).bind(space.id).run();
+    const encPush = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({
+        items: [{
+          externalId: 'ptt:Stock:M.1766200003.A.003',
+          platform: 'ptt',
+          pttBoard: 'Stock',
+          title: 'Secret',
+          text: 'Body',
+          url: 'https://www.ptt.cc/bbs/Stock/M.1766200003.A.003.html',
+          pttComments: [{ tag: '推', userId: 'u1', content: 'hi', time: '12/20 10:00' }],
+        }],
+      }),
+    });
+    expect(encPush.status).toBe(409);
+    const snapOnEnc = await db
+      .prepare(`SELECT COUNT(*) AS n FROM ptt_comments_snapshots WHERE vault_id = ? AND external_id = 'ptt:Stock:M.1766200003.A.003'`)
+      .bind(space.id)
+      .first<{ n: number }>();
+    expect(snapOnEnc?.n).toBe(0);
+  });
 });

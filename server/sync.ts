@@ -174,6 +174,15 @@ export async function pushRecords(
     }
   };
 
+  const isValidJsonPayload = (payload: string): boolean => {
+    try {
+      JSON.parse(payload);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   // A message, as slow mode counts them: an entry or todo, not a tag, a stack, a template or a conflict copy. An
   // encrypted card can't be told apart, so it counts.
   const isPost = (payload: string): boolean => {
@@ -233,6 +242,9 @@ export async function pushRecords(
     } else if (!encrypted.has(record.vault_id) && record.payload.startsWith('e1:')) {
       // A non-encrypted vault refuses ciphertext so an offline device can't overwrite decrypted cards with unreadable e1: blobs.
       // Return the server's decrypted copy when readable so a device without the old key converges instead of looping forever.
+      results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
+    } else if (!encrypted.has(record.vault_id) && record.payload.startsWith('{') && !isValidJsonPayload(record.payload)) {
+      // Reject malformed JSON object strings on unencrypted vaults so SQL JSON indexes/extracts never see corrupt objects.
       results.set(id, { id, status: 'forbidden', ...(current ? { server: current } : {}) });
     } else if (!mayWrite(record, current, writable, editable) || slowBlocked || pinBlocked) {
       // Its version goes back with the refusal, when this account can still read it, so the device can take it.

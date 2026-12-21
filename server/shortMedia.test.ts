@@ -339,4 +339,40 @@ describe('shortMedia resolver (synthetic mocked fetch)', () => {
       unlockedWith: '1221',
     });
   });
+
+  it('ignores password forms inside scripts/comments and preserves offsets with expanding UTF-16 chars', () => {
+    const htmlWithScriptAndCommentForms = `
+      <html><body>
+        <!-- <form method="POST"><input type="password" name="pwd" /></form> -->
+        <script>const tpl = '<form method="POST"><input type="password" name="pwd" /></form>';</script>
+        <template><form><input type="password" name="secret" /></form></template>
+        <img src="https://img.lurl.cc/public-pic.jpg" />
+      </body></html>
+    `;
+    expect(parsePasswordForm(htmlWithScriptAndCommentForms, 'https://lurl.cc/NoGate', 'lurl.cc')).toBeNull();
+    expect(extractShortMediaFromHtml(htmlWithScriptAndCommentForms, 'https://lurl.cc/NoGate').images).toEqual([
+      'https://img.lurl.cc/public-pic.jpg',
+    ]);
+
+    // `\u0130` (Turkish İ) expands from 1 UTF-16 unit to 2 on `.toLowerCase()`, which would shift slices without 1-to-1 ASCII lowering.
+    const expandingUnicodeHtml = `
+      <html><body>
+        <p>\u0130\u0130\u0130\u0130\u0130</p>
+        <SCRIPT>var noise = "https://img.lurl.cc/fake-script.jpg";</SCRIPT>
+        <FORM action="/UnlockMe" method="POST"><input type="hidden" name="csrf" value="ok123" /><input type="password" name="pwd" /></FORM>
+        <img src="https://img.lurl.cc/real-after-unicode.jpg" />
+      </body></html>
+    `;
+    const form = parsePasswordForm(expandingUnicodeHtml, 'https://lurl.cc/Uni1', 'lurl.cc');
+    expect(form).toEqual({
+      actionUrl: 'https://lurl.cc/UnlockMe',
+      method: 'POST',
+      passwordFieldName: 'pwd',
+      hiddenFields: { csrf: 'ok123' },
+      hasExplicitForm: true,
+    });
+    expect(extractShortMediaFromHtml(expandingUnicodeHtml, 'https://lurl.cc/Uni1').images).toEqual([
+      'https://img.lurl.cc/real-after-unicode.jpg',
+    ]);
+  });
 });

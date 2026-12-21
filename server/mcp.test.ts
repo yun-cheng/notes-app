@@ -2115,5 +2115,83 @@ describe('MCP server', () => {
     const afterLeaveHistory = await annTool('get_card_history', { id: sharedCardId });
     expect(afterLeaveHistory.text).toContain('Former member');
     expect(afterLeaveHistory.text).not.toContain(cat.user.name);
+
+    // 13. MCP feed tools hardening: expired cards excluded, vote doesn't pollute signals, PTT URL normalized, resume clears error_streak.
+    const expiredFeedId = 'expired-feed-card-1';
+    db.raw
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload, expires_at) VALUES (?, ?, ?, 0, 999998, ?, ?)`)
+      .run(
+        expiredFeedId,
+        ann.vault,
+        now,
+        JSON.stringify({
+          id: expiredFeedId,
+          type: 'note',
+          title: 'Expired Feed Post',
+          content: { type: 'doc', content: [] },
+          tags: [],
+          createdAt: now,
+          updatedAt: now,
+          feed: { platform: 'web', source: 'Test', url: 'https://example.com/exp' },
+        }),
+        now - 1000,
+      );
+    const digestRes = await annTool('get_feed_digest', { vault: ann.vault });
+    expect(digestRes.text).not.toContain('Expired Feed Post');
+    expect((await annTool('rate_feed_item', { card_id: expiredFeedId, vote: 'up' })).error).toBe(true);
+
+    // Active feed card vote must NOT write 'vote_up' into `feed_feedback.signals`.
+    const liveFeedId = 'live-feed-card-1';
+    db.raw
+      .prepare(`INSERT INTO cards (id, vault_id, updated_at, deleted, seq, payload) VALUES (?, ?, ?, 0, 999997, ?)`)
+      .run(
+        liveFeedId,
+        ann.vault,
+        now,
+        JSON.stringify({
+          id: liveFeedId,
+          type: 'note',
+          title: 'Live Feed Post',
+          content: { type: 'doc', content: [] },
+          tags: [],
+          createdAt: now,
+          updatedAt: now,
+          feed: { platform: 'web', source: 'Test', url: 'https://example.com/live' },
+        }),
+      );
+    expect((await annTool('rate_feed_item', { card_id: liveFeedId, vote: 'up' })).error).toBe(false);
+    const fbRow = db.raw
+      .prepare(`SELECT vote, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`)
+      .get(ann.user.id, liveFeedId) as { vote: number; signals: string };
+    expect(fbRow.vote).toBe(1);
+    expect(fbRow.signals).toBe('[]');
+
+    // manage_feed normalizes PTT URL, deduplicates case-insensitively, and clears error_streak on resume.
+    const addPtt = await annTool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://www.ptt.cc/bbs/stock/index.html' });
+    expect(addPtt.error).toBe(false);
+    const pttFeedId = addPtt.text.match(/id: ([a-f0-9-]+)/)?.[1]!;
+    expect(pttFeedId).toBeTruthy();
+    expect((await annTool('manage_feed', { action: 'add', vault: ann.vault, url: 'https://www.ptt.cc/bbs/Stock/index.html' })).error).toBe(true);
+    db.raw.prepare(`UPDATE space_feeds SET paused = 1, error_streak = 5, last_error = 'boom' WHERE id = ?`).run(pttFeedId);
+    expect((await annTool('manage_feed', { action: 'update', id: pttFeedId, paused: false })).error).toBe(false);
+    const resumed = db.raw.prepare(`SELECT paused, error_streak, last_error FROM space_feeds WHERE id = ?`).get(pttFeedId) as {
+      paused: number;
+      error_streak: number;
+      last_error: string | null;
+    };
+    expect(resumed).toEqual({ paused: 0, error_streak: 0, last_error: null });
+
+    // update_feed_taste preserves learned weights (mode='explicit') and invalidates feed_briefings on serendipity change.
+    db.raw
+      .prepare(
+        `INSERT INTO feed_briefings (user_id, scope_key, window_key, headline, highlights, card_count, generated_at)
+         VALUES (?, '["24h","all","all","en"]', '24h', 'Serendipity Stale', '[]', 1, ?)`,
+      )
+      .run(ann.user.id, now);
+    expect((await annTool('update_feed_taste', { serendipity: 0.4 })).error).toBe(false);
+    const briefingsLeft = db.raw
+      .prepare(`SELECT COUNT(*) AS n FROM feed_briefings WHERE user_id = ?`)
+      .get(ann.user.id) as { n: number };
+    expect(briefingsLeft.n).toBe(0);
   });
 });

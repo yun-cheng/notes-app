@@ -2,11 +2,9 @@ import { isVaultAdmin, type VaultRole } from '../src/domain/chatSettings';
 import { displayTitle, plainText } from '../src/domain/content';
 import {
   applyTasteDelta,
-  clampBriefingHour,
   clampSerendipity,
   clampTzOffsetMinutes,
   computeLabelTrends,
-  DEFAULT_FEED_TASTE_PROFILE,
   FEED_CONTENT_KINDS,
   feedAuthorKey,
   feedLabelKey,
@@ -21,8 +19,9 @@ import {
 } from '../src/domain/feedDigest';
 import { isDirectDcardHost } from '../src/domain/dcardParser';
 import { detectFeedPlatform, isFeedPlatform } from '../src/domain/feedParser';
+import { parsePttBoardUrl } from '../src/domain/pttParser';
 import type { NoteCard, TodoCard } from '../src/domain/types';
-import type { Database } from './db';
+import { loadTasteProfile, persistTasteProfile } from './feedDigest';
 import { notifyVaultMembers } from './live';
 import {
   aiMayChangeSettings,
@@ -79,26 +78,6 @@ interface SpaceFeedRow {
   paused: number;
 }
 
-interface FeedTasteRow {
-  lang: string;
-  interest_prompt: string;
-  label_weights: string;
-  author_weights: string;
-  kind_weights: string;
-  learned_labels: string;
-  learned_authors: string;
-  learned_kinds: string;
-  serendipity: number;
-  auto_digest: number;
-  morning_briefing_hour: number | null;
-  tz_offset_minutes: number;
-  time_zone: string;
-  morning_briefing_push: number;
-  last_morning_briefing_day: string;
-  checkin_dismissed_at: number;
-  updated_at: number;
-}
-
 interface FeedCardAiRow {
   card_id: string;
   vault_id: string;
@@ -113,16 +92,6 @@ interface FeedCardAiRow {
   updated_at: number;
 }
 
-function parseJsonObject<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
 function parseStringArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -131,89 +100,6 @@ function parseStringArray(raw: string | null | undefined): string[] {
   } catch {
     return [];
   }
-}
-
-async function loadTasteProfile(db: Database, userId: string): Promise<FeedTasteProfile> {
-  const row = await db
-    .prepare(
-      `SELECT lang, interest_prompt, label_weights, author_weights, kind_weights,
-              learned_labels, learned_authors, learned_kinds, serendipity,
-              auto_digest, morning_briefing_hour, tz_offset_minutes, time_zone,
-              morning_briefing_push, last_morning_briefing_day, checkin_dismissed_at, updated_at
-       FROM feed_taste_profiles WHERE user_id = ?`,
-    )
-    .bind(userId)
-    .first<FeedTasteRow>();
-  if (!row) return { ...DEFAULT_FEED_TASTE_PROFILE };
-  return {
-    lang: row.lang || '',
-    interestPrompt: row.interest_prompt || '',
-    labelWeights: sanitizeWeightMap(parseJsonObject(row.label_weights, {}), -3, 3, feedLabelKey),
-    authorWeights: sanitizeWeightMap(parseJsonObject(row.author_weights, {}), -3, 3, feedAuthorKey),
-    kindWeights: sanitizeWeightMap(parseJsonObject(row.kind_weights, {}), -3, 3, (k) => (isFeedContentKind(k) ? k : '')),
-    learnedLabels: sanitizeWeightMap(parseJsonObject(row.learned_labels, {}), -2, 2, feedLabelKey),
-    learnedAuthors: sanitizeWeightMap(parseJsonObject(row.learned_authors, {}), -2, 2, feedAuthorKey),
-    learnedKinds: sanitizeWeightMap(parseJsonObject(row.learned_kinds, {}), -2, 2, (k) => (isFeedContentKind(k) ? k : '')),
-    serendipity: clampSerendipity(row.serendipity),
-    autoDigest: row.auto_digest !== 0,
-    morningBriefingHour: clampBriefingHour(row.morning_briefing_hour),
-    tzOffsetMinutes: typeof row.tz_offset_minutes === 'number' ? row.tz_offset_minutes : 0,
-    timeZone: sanitizeTimeZone(row.time_zone),
-    morningBriefingPush: row.morning_briefing_push !== 0,
-    lastMorningBriefingDay: row.last_morning_briefing_day || '',
-    checkinDismissedAt: typeof row.checkin_dismissed_at === 'number' ? row.checkin_dismissed_at : 0,
-    updatedAt: row.updated_at || 0,
-  };
-}
-
-async function saveTasteProfile(db: Database, userId: string, profile: FeedTasteProfile, at: number): Promise<void> {
-  await db
-    .prepare(
-      `INSERT INTO feed_taste_profiles (
-         user_id, lang, interest_prompt, label_weights, author_weights, kind_weights,
-         learned_labels, learned_authors, learned_kinds, serendipity,
-         auto_digest, morning_briefing_hour, tz_offset_minutes, time_zone,
-         morning_briefing_push, last_morning_briefing_day, checkin_dismissed_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id) DO UPDATE SET
-         lang = excluded.lang,
-         interest_prompt = excluded.interest_prompt,
-         label_weights = excluded.label_weights,
-         author_weights = excluded.author_weights,
-         kind_weights = excluded.kind_weights,
-         learned_labels = excluded.learned_labels,
-         learned_authors = excluded.learned_authors,
-         learned_kinds = excluded.learned_kinds,
-         serendipity = excluded.serendipity,
-         auto_digest = excluded.auto_digest,
-         morning_briefing_hour = excluded.morning_briefing_hour,
-         tz_offset_minutes = excluded.tz_offset_minutes,
-         time_zone = excluded.time_zone,
-         morning_briefing_push = excluded.morning_briefing_push,
-         checkin_dismissed_at = excluded.checkin_dismissed_at,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(
-      userId,
-      profile.lang,
-      profile.interestPrompt,
-      JSON.stringify(profile.labelWeights),
-      JSON.stringify(profile.authorWeights),
-      JSON.stringify(profile.kindWeights),
-      JSON.stringify(profile.learnedLabels),
-      JSON.stringify(profile.learnedAuthors),
-      JSON.stringify(profile.learnedKinds),
-      profile.serendipity,
-      profile.autoDigest ? 1 : 0,
-      profile.morningBriefingHour,
-      profile.tzOffsetMinutes,
-      profile.timeZone,
-      profile.morningBriefingPush ? 1 : 0,
-      profile.lastMorningBriefingDay,
-      profile.checkinDismissedAt,
-      at,
-    )
-    .run();
 }
 
 function toFeedCardAi(row: FeedCardAiRow): FeedCardAi {
@@ -406,19 +292,22 @@ export const FEED_TOOLS: Tool[] = [
         const vault = await settingsVault(w, found.id, { write: true });
         if (!isVaultAdmin(vault.role)) throw new ToolError(`Only the owner or an admin of "${vault.name}" can manage feeds.`);
 
-        const url = parseFeedUrl(str(args, 'url', { max: 2048 })!);
-        if (isDirectDcardHost(url)) {
+        const rawUrl = parseFeedUrl(str(args, 'url', { max: 2048 })!);
+        if (isDirectDcardHost(rawUrl)) {
           throw new ToolError(
             'Direct www.dcard.tw URLs are blocked by Cloudflare on the server. Create a Dcard Browser Extension Push Bridge in the app instead, or subscribe to a self-hosted RSSHub Dcard URL.',
           );
         }
+        const pttBoard = parsePttBoardUrl(rawUrl);
+        const url = pttBoard ? pttBoard.canonicalUrl : rawUrl;
         const rawTitle = str(args, 'title', { optional: true, max: 120 })?.trim();
-        const title = rawTitle || new URL(url).hostname.replace(/^www\./, '').slice(0, 120);
+        const title =
+          rawTitle || (pttBoard ? `PTT ${pttBoard.board}` : new URL(url).hostname.replace(/^www\./, '')).slice(0, 120);
         const rawPlatform = str(args, 'platform', { optional: true })?.trim().toLowerCase();
         if (rawPlatform && !isFeedPlatform(rawPlatform)) {
           throw new ToolError(`Unknown feed platform "${rawPlatform}".`);
         }
-        const platform = rawPlatform ? rawPlatform : detectFeedPlatform(url, title);
+        const platform = pttBoard ? 'ptt' : rawPlatform ? rawPlatform : detectFeedPlatform(url, title);
         const interval =
           args.interval_minutes !== undefined
             ? intArg(args, 'interval_minutes', { min: MIN_INTERVAL_MINUTES, max: MAX_INTERVAL_MINUTES })
@@ -426,7 +315,10 @@ export const FEED_TOOLS: Tool[] = [
 
         const [countRow, dupRow] = await Promise.all([
           w.db.prepare(`SELECT COUNT(*) AS n FROM space_feeds WHERE vault_id = ?`).bind(vault.id).first<{ n: number }>(),
-          w.db.prepare(`SELECT id, title FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND url = ?`).bind(vault.id, url).first<{ id: string; title: string }>(),
+          w.db
+            .prepare(`SELECT id, title FROM space_feeds WHERE vault_id = ? AND kind = 'rss' AND lower(url) = lower(?)`)
+            .bind(vault.id, url)
+            .first<{ id: string; title: string }>(),
         ]);
         if (dupRow) throw new ToolError(`"${dupRow.title}" is already subscribed to that URL in "${vault.name}" (id: ${dupRow.id}).`);
         if ((countRow?.n ?? 0) >= MAX_FEEDS_PER_VAULT) {
@@ -492,8 +384,8 @@ export const FEED_TOOLS: Tool[] = [
         sets.push('paused = ?');
         binds.push(nextPaused ? 1 : 0);
         if (!nextPaused) {
-          sets.push('next_poll_at = ?');
-          binds.push(at);
+          sets.push('user_id = ?', 'error_streak = 0', 'last_error = NULL', 'next_poll_at = ?');
+          binds.push(w.caller.user.id, at);
         }
         changes.push(nextPaused ? 'paused' : 'resumed');
       }
@@ -549,14 +441,16 @@ export const FEED_TOOLS: Tool[] = [
             `SELECT id, vault_id, updated_at, deleted, seq, payload
              FROM cards
              WHERE deleted = 0
+               AND (expires_at IS NULL OR expires_at > ?)
                AND vault_id IN ${IN_JSON}
                AND substr(payload, 1, 1) = '{'
+               AND json_valid(payload)
                AND json_type(payload, '$.feed') = 'object'
                AND COALESCE(json_extract(payload, '$.createdAt'), updated_at) >= ?
              ORDER BY COALESCE(json_extract(payload, '$.createdAt'), updated_at) DESC
              LIMIT ?`,
           )
-          .bind(JSON.stringify(openVaultIds), sinceMs, MAX_DIGEST_SCAN)
+          .bind(at, JSON.stringify(openVaultIds), sinceMs, MAX_DIGEST_SCAN)
           .all<RawCardRow>(),
         loadTasteProfile(db, userId),
       ]);
@@ -702,9 +596,14 @@ export const FEED_TOOLS: Tool[] = [
       const voteStr = enumArg(args, 'vote', ['up', 'down', 'clear'] as const, 'up');
       const nextVote: -1 | 0 | 1 = voteStr === 'up' ? 1 : voteStr === 'down' ? -1 : 0;
 
+      const at = w.now();
       const row = await w.db
-        .prepare(`SELECT id, vault_id, updated_at, deleted, seq, payload FROM cards WHERE id = ?`)
-        .bind(cardId)
+        .prepare(
+          `SELECT id, vault_id, updated_at, deleted, seq, payload
+           FROM cards
+           WHERE id = ? AND (expires_at IS NULL OR expires_at > ?)`,
+        )
+        .bind(cardId, at)
         .first<RawCardRow>();
       if (!row || row.deleted || row.payload.startsWith('e1:')) throw new ToolError(`No visible feed card with ID ${cardId}.`);
       const vault = w.scope.vaults.get(row.vault_id);
@@ -714,9 +613,8 @@ export const FEED_TOOLS: Tool[] = [
       if (!card.feed) throw new ToolError(`"${displayTitle(card)}" is not a feed item.`);
 
       const userId = w.caller.user.id;
-      const at = w.now();
       const [prevRow, aiRow, profile] = await Promise.all([
-        w.db.prepare(`SELECT vote, signals FROM feed_feedback WHERE user_id = ? AND card_id = ?`).bind(userId, cardId).first<{ vote: number; signals: string }>(),
+        w.db.prepare(`SELECT vote FROM feed_feedback WHERE user_id = ? AND card_id = ?`).bind(userId, cardId).first<{ vote: number }>(),
         w.db
           .prepare(`SELECT labels, kind FROM feed_card_ai WHERE card_id = ? ORDER BY updated_at DESC LIMIT 1`)
           .bind(cardId)
@@ -725,17 +623,15 @@ export const FEED_TOOLS: Tool[] = [
       ]);
 
       const prevVote: -1 | 0 | 1 = prevRow?.vote === 1 ? 1 : prevRow?.vote === -1 ? -1 : 0;
-      const signals = parseStringArray(prevRow?.signals);
-      const signalName = nextVote === 1 ? 'vote_up' : nextVote === -1 ? 'vote_down' : 'vote_clear';
-      if (!signals.includes(signalName)) signals.push(signalName);
 
+      // Column-scoped upsert: voting never touches implicit engagement `signals`.
       await w.db
         .prepare(
           `INSERT INTO feed_feedback (user_id, card_id, vote, signals, updated_at)
-           VALUES (?, ?, ?, ?, ?)
-           ON CONFLICT(user_id, card_id) DO UPDATE SET vote = excluded.vote, signals = excluded.signals, updated_at = excluded.updated_at`,
+           VALUES (?, ?, ?, '[]', ?)
+           ON CONFLICT(user_id, card_id) DO UPDATE SET vote = excluded.vote, updated_at = excluded.updated_at`,
         )
-        .bind(userId, cardId, nextVote, JSON.stringify(signals.slice(-20)), at)
+        .bind(userId, cardId, nextVote, at)
         .run();
 
       const weightOf = (v: -1 | 0 | 1) => (v === 1 ? VOTE_WEIGHT[1] : v === -1 ? VOTE_WEIGHT['-1'] : VOTE_WEIGHT[0]);
@@ -743,7 +639,10 @@ export const FEED_TOOLS: Tool[] = [
       if (Math.abs(delta) >= 0.001) {
         const ai = aiRow ? { labels: parseStringArray(aiRow.labels), kind: isFeedContentKind(aiRow.kind) ? aiRow.kind : ('news' as const) } : null;
         const nextProfile = applyTasteDelta(profile, ai, card.feed.author || card.feed.source, delta, at, { skipDecay: nextVote === 0 });
-        await saveTasteProfile(w.db, userId, nextProfile, at);
+        await persistTasteProfile(w.db, userId, nextProfile, at, {
+          mode: 'learned',
+          expectedUpdatedAt: profile.updatedAt,
+        });
       }
 
       const verb = nextVote === 1 ? 'Upvoted' : nextVote === -1 ? 'Downvoted' : 'Cleared vote on';
@@ -903,8 +802,18 @@ export const FEED_TOOLS: Tool[] = [
 
       if (!changes.length) throw new ToolError('Give at least one preference to update.');
       next.updatedAt = at;
-      await saveTasteProfile(w.db, userId, next, at);
-      if (changes.some((c) => c === 'interest prompt' || c === 'topic weights' || c === 'author weights' || c === 'content kind weights' || c === 'language')) {
+      await persistTasteProfile(w.db, userId, next, at, { mode: 'explicit' });
+      if (
+        changes.some(
+          (c) =>
+            c === 'interest prompt' ||
+            c === 'topic weights' ||
+            c === 'author weights' ||
+            c === 'content kind weights' ||
+            c === 'language' ||
+            c.startsWith('serendipity'),
+        )
+      ) {
         await w.db.prepare(`DELETE FROM feed_briefings WHERE user_id = ?`).bind(userId).run();
       }
       return `Updated AI Newsroom taste profile (${changes.join(', ')}).`;

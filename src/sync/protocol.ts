@@ -678,6 +678,7 @@ export interface SyncSpaceFeedResponse {
 export interface ClearSpaceFeedsResponse {
   cleared: number;
   keptPinned: number;
+  hasMore?: boolean;
 }
 
 export interface FeedAiUsage {

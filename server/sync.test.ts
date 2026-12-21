@@ -180,4 +180,14 @@ describe('separation between accounts', () => {
     // A card he can read comes back with the refusal, for his device to take instead.
     expect(result).toMatchObject({ server: { id: 'ann-secret', payload: 'private' } });
   });
+  it('refuses malformed JSON object payloads on unencrypted vaults', async () => {
+    const { signIn, push } = setup();
+    const { cookie, vault } = await signIn('ann');
+    const [bad, good] = await push(cookie, [
+      rec(vault, 'bad-json', { payload: '{broken-json' }),
+      rec(vault, 'good-json', { payload: '{"type":"note","title":"OK"}' }),
+    ]);
+    expect(bad).toEqual({ id: 'bad-json', status: 'forbidden' });
+    expect(good).toMatchObject({ id: 'good-json', status: 'ok' });
+  });
 });

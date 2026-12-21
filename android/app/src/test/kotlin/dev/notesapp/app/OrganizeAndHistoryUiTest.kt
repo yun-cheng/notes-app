@@ -110,6 +110,7 @@ class OrganizeAndHistoryUiTest {
 
         // Open the newly created space settings from VaultsPage's Spaces tab and rename it.
         composeRule.onNodeWithText("Field notes").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("General").performScrollTo().performClick()
         composeRule.onNodeWithText("Rename").performScrollTo().performClick()
         composeRule.onAllNodes(hasSetTextAction())[0].performTextReplacement("Studio notes")
         composeRule.onNodeWithText("Save").performScrollTo().performClick()

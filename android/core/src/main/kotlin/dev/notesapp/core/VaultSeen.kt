@@ -137,8 +137,11 @@ object VaultSeen {
         for (item in items) {
             val card = item.card
             if (SpaceEvents.isEventLine(card.id) || card.isService) continue
-            val author = card.author ?: continue
-            if (SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
+            val isFeed = card.feed != null
+            if (!isFeed) {
+                val author = card.author ?: continue
+                if (SpacePresence.isOwnAuthor(author.id, accountId, vault)) continue
+            }
             if (card.createdAt > prevSeen) {
                 if (beforeId == null) beforeId = card.id
                 count++

@@ -77,6 +77,7 @@ class VaultEncryptionUiTest {
         }
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("Privacy & AI").performScrollTo().performClick()
         composeRule.onNodeWithText("Make private").performScrollTo().performClick()
         composeRule.onNodeWithText("End-to-End Encrypted").performScrollTo().performClick()
         composeRule.onNodeWithText("PIN").performScrollTo()

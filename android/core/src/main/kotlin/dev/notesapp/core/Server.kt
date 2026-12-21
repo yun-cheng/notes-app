@@ -1224,6 +1224,7 @@ class ServerApi(
         platform: String? = null,
         title: String? = null,
         intervalMinutes: Int = 30,
+        syncNow: Boolean? = null,
     ): CreateSpaceFeedResponse {
         val fields = mutableMapOf<String, JsonElement>(
             "kind" to j("rss"),
@@ -1232,6 +1233,7 @@ class ServerApi(
         )
         platform?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["platform"] = j(it) }
         title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
+        syncNow?.let { fields["syncNow"] = j(it) }
         return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))
     }
 
@@ -1248,8 +1250,49 @@ class ServerApi(
         return json(CreateSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds", "POST", JsonObject(fields))
     }
 
+    suspend fun updateSpaceFeed(
+        vaultId: String,
+        feedId: String,
+        title: String? = null,
+        platform: String? = null,
+        paused: Boolean? = null,
+        intervalMinutes: Int? = null,
+        rotateToken: Boolean? = null,
+        minPush: Int? = null,
+        skipAnnouncements: Boolean? = null,
+        titleTags: List<String>? = null,
+        keywords: List<String>? = null,
+        authors: List<String>? = null,
+    ): UpdateSpaceFeedResponse {
+        val fields = mutableMapOf<String, JsonElement>()
+        title?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["title"] = j(it) }
+        platform?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["platform"] = j(it) }
+        paused?.let { fields["paused"] = j(it) }
+        intervalMinutes?.let { fields["intervalMinutes"] = j(it) }
+        if (rotateToken == true) fields["rotateToken"] = j(true)
+        minPush?.let { fields["minPush"] = j(it) }
+        skipAnnouncements?.let { fields["skipAnnouncements"] = j(it) }
+        titleTags?.let { fields["titleTags"] = JsonArray(it.map { s -> j(s) }) }
+        keywords?.let { fields["keywords"] = JsonArray(it.map { s -> j(s) }) }
+        authors?.let { fields["authors"] = JsonArray(it.map { s -> j(s) }) }
+        return json(
+            UpdateSpaceFeedResponse.serializer(),
+            vault(vaultId) + "/feeds/" + part(feedId),
+            "PATCH",
+            JsonObject(fields),
+        )
+    }
+
     suspend fun syncSpaceFeedNow(vaultId: String, feedId: String): SyncSpaceFeedResponse =
         json(SyncSpaceFeedResponse.serializer(), vault(vaultId) + "/feeds/" + part(feedId) + "/sync", "POST", jobj())
+
+    suspend fun clearSpaceFeeds(vaultId: String, keepPinned: Boolean = true): ClearSpaceFeedsResponse =
+        json(
+            ClearSpaceFeedsResponse.serializer(),
+            vault(vaultId) + "/feeds/clear",
+            "POST",
+            jobj("keepPinned" to j(keepPinned)),
+        )
 
     suspend fun deleteSpaceFeed(vaultId: String, feedId: String) {
         ok(send(vault(vaultId) + "/feeds/" + part(feedId), "DELETE"))
@@ -1263,11 +1306,41 @@ class ServerApi(
         return json(PttCommentsResponse.serializer(), "/feeds/ptt/comments" + query(params))
     }
 
-    suspend fun summarizePttComments(cardId: String, lang: String? = null, refresh: Boolean = false): PttCommentsSummaryResponse {
+    suspend fun summarizePttComments(
+        cardId: String,
+        lang: String? = null,
+        refresh: Boolean = false,
+        force: Boolean = false,
+    ): PttCommentsSummaryResponse {
         val fields = mutableMapOf<String, JsonElement>("cardId" to j(cardId))
         lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
         if (refresh) fields["refresh"] = j(true)
+        if (force) fields["force"] = j(true)
         return json(PttCommentsSummaryResponse.serializer(), "/feeds/ptt/comments/summarize", "POST", JsonObject(fields))
+    }
+
+    suspend fun summarizeDcardComments(
+        cardId: String,
+        lang: String? = null,
+        force: Boolean = false,
+    ): PttCommentsSummaryResponse {
+        val fields = mutableMapOf<String, JsonElement>("cardId" to j(cardId))
+        lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
+        if (force) fields["force"] = j(true)
+        return json(PttCommentsSummaryResponse.serializer(), "/feeds/dcard/comments/summarize", "POST", JsonObject(fields))
+    }
+
+    suspend fun resolveShortMedia(
+        url: String,
+        password: String? = null,
+        candidatePasswords: List<String>? = null,
+    ): ShortMediaResolveResponse {
+        val fields = mutableMapOf<String, JsonElement>("url" to j(url))
+        password?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["password"] = j(it) }
+        candidatePasswords?.takeIf { it.isNotEmpty() }?.let { list ->
+            fields["candidatePasswords"] = JsonArray(list.take(4).map { j(it) })
+        }
+        return json(ShortMediaResolveResponse.serializer(), "/feeds/resolve-short-media", "POST", JsonObject(fields))
     }
 
     suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =

@@ -67,6 +67,18 @@ object Settings {
 
     fun lastSpaceAs(accountId: String, id: String) { if (lastSpace(accountId) != id) save("lastSpace:$accountId", id) }
 
+    /** Per-account set of feed post card IDs opened/read on this device. */
+    fun readFeedIds(accountId: String): Set<String> {
+        if (accountId.isBlank()) return emptySet()
+        return prefs?.getStringSet("readFeedIds:$accountId", null)?.toSet() ?: emptySet()
+    }
+
+    fun saveReadFeedIds(accountId: String, ids: Set<String>) {
+        if (accountId.isBlank()) return
+        val capped = if (ids.size > 2000) ids.toList().takeLast(2000).toSet() else ids
+        prefs?.edit()?.putStringSet("readFeedIds:$accountId", capped)?.apply()
+    }
+
     /** Active bottom tab in the sidebar (`vaults`, `views`, `account`, or empty for default). */
     var sidebarTab by mutableStateOf("")
         private set

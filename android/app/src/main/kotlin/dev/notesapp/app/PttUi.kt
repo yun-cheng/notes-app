@@ -366,7 +366,7 @@ fun PttSeriesSection(card: Card) {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(7.dp))
                             .background(if (isCurrent) Theme.accentSoft else Color.Transparent)
-                            .clickable(enabled = !isCurrent) { model.openEntry = sib.id }
+                            .clickable(enabled = !isCurrent) { model.openFeedPost(sib) }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -392,16 +392,29 @@ fun PttSeriesSection(card: Card) {
     }
 }
 
-/** Live Taiwan PTT推文 viewer with 推/噓/原PO filters, search, inline images, Refresh, and Gemma 4 AI summary. */
+/**
+ * Live Taiwan PTT推文 viewer with:
+ * - Split same-author comment merging (`FeedDisplay.mergePttComments`)
+ * - 推/噓/原PO filters, floor-range search (`#50` / `50F`), relative timestamps
+ * - In-place author highlight, focus filter (`Only comments by X`), and block/unblock tombstones (`vault.chat.feed.mutedAuthors`)
+ * - Inline images (`http://` -> `/api/fetch-image` fallback), YouTube chips, `lurl.cc`/`myppt.cc` short-media cards, Refresh, and AI summary.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PttCommentsSection(card: Card, compact: Boolean = false) {
+fun PttCommentsSection(
+    card: Card,
+    compact: Boolean = false,
+    allowShortMediaPreview: Boolean = false,
+    onOpenImage: ((String) -> Unit)? = null,
+) {
     val feed = card.feed ?: return
     if (!feed.isPttArticle || card.deleted || card.seq <= 0L) return
     val model = LocalModel.current
     val scope = rememberCoroutineScope()
+    val uriHandler = LocalUriHandler.current
     val vault = model.vault(card.vaultId)
-    val cloudAiAllowed = vault == null || vault.allowsCloudTranslate
+    val cloudAiAllowed = !model.viewOnly && vault != null && !vault.isEncrypted && vault.allowsCloudTranslate
+    val canBlockAuthors = vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted
 
     var data by remember(card.id) { mutableStateOf<PttCommentsResponse?>(null) }
     var loading by remember(card.id) { mutableStateOf(true) }
@@ -409,7 +422,9 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
     var error by remember(card.id) { mutableStateOf<String?>(null) }
     var filter by remember(card.id) { mutableStateOf(PttCommentFilter.ALL) }
     var searchQuery by remember(card.id) { mutableStateOf("") }
+    var highlightedUser by remember(card.id) { mutableStateOf<String?>(null) }
     var focusUser by remember(card.id) { mutableStateOf<String?>(null) }
+    var peekedBlocked by remember(card.id) { mutableStateOf<Set<Int>>(emptySet()) }
     var showImages by remember(card.id) { mutableStateOf(true) }
     var showAll by remember(card.id) { mutableStateOf(false) }
     var summary by remember(card.id) { mutableStateOf<PttCommentsSummaryResponse?>(null) }
@@ -417,6 +432,32 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
     var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
     var reqSeq by remember(card.id) { mutableIntStateOf(0) }
     var summarySeq by remember(card.id) { mutableIntStateOf(0) }
+
+    val mutedAuthors = remember(vault?.chat?.feed?.mutedAuthors) {
+        vault?.chat?.feed?.mutedAuthors.orEmpty().map { it.trim().trimStart('@').lowercase() }.toSet()
+    }
+
+    fun toggleBlockUser(userId: String, block: Boolean) {
+        val targetVaultId = vault?.id ?: return
+        val clean = userId.trim().trimStart('@')
+        if (clean.isEmpty()) return
+        scope.launch {
+            val fresh = model.vault(targetVaultId) ?: return@launch
+            val curChat = fresh.chat ?: dev.notesapp.core.VaultChatSettings()
+            val curFeed = curChat.feed ?: dev.notesapp.core.SpaceFeedSettings(enabled = true)
+            val curList = curFeed.mutedAuthors.orEmpty()
+            val nextList = if (block) {
+                dev.notesapp.core.SpaceFeedSettings.normalizeMuteList(curList + clean, stripLeadingAt = true)
+            } else {
+                curList.filterNot { it.trim().trimStart('@').equals(clean, ignoreCase = true) }.ifEmpty { null }
+            }
+            val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, mutedAuthors = nextList)).normalized()
+            runCatching {
+                VaultEncryption(model).save(fresh, dev.notesapp.core.VaultChanges(chat = nextChat))
+                model.say(if (block) "Blocked $clean" else "Unblocked $clean")
+            }.onFailure { model.say("Couldn't update blocked authors.") }
+        }
+    }
 
     suspend fun fetchComments(targetCardId: String, refresh: Boolean) {
         val seq = ++reqSeq
@@ -435,6 +476,7 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
             val res = model.api.pttComments(targetCardId, refresh)
             if (seq != reqSeq) return
             data = res
+            model.recordLiveFeedCommentCount(targetCardId, res.comments.size)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -448,6 +490,25 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
         }
     }
 
+    fun runSummary(force: Boolean) {
+        val seq = ++summarySeq
+        val targetId = card.id
+        summarizing = true
+        summaryError = null
+        scope.launch {
+            try {
+                val res = model.api.summarizePttComments(targetId, force = force)
+                if (seq == summarySeq) summary = res
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (seq == summarySeq) summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
+            } finally {
+                if (seq == summarySeq) summarizing = false
+            }
+        }
+    }
+
     LaunchedEffect(card.id) {
         summarySeq++
         data = null
@@ -456,29 +517,31 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
         summaryError = null
         filter = PttCommentFilter.ALL
         searchQuery = ""
+        highlightedUser = null
         focusUser = null
+        peekedBlocked = emptySet()
         showAll = false
         fetchComments(card.id, refresh = false)
     }
 
     val current = data
     val authorId = (current?.authorId?.takeIf { it.isNotBlank() } ?: PttFeeds.extractAuthorId(feed.author)).lowercase()
-    val indexed = remember(current) {
-        current?.comments.orEmpty().mapIndexed { idx, c -> (idx + 1) to c }
+    val merged = remember(current, card.createdAt) {
+        dev.notesapp.core.FeedDisplay.mergePttComments(current?.comments.orEmpty(), postCreatedAt = card.createdAt)
     }
-    val opCount = remember(indexed, authorId) {
-        if (authorId.isEmpty()) 0 else indexed.count { it.second.userId.lowercase() == authorId }
+    val opCount = remember(merged, authorId) {
+        if (authorId.isEmpty()) 0 else merged.count { it.userId.lowercase() == authorId }
     }
-    val filtered = remember(indexed, filter, authorId, focusUser, searchQuery) {
+    val filtered = remember(merged, filter, authorId, focusUser, searchQuery, mutedAuthors) {
         var list = when (filter) {
-            PttCommentFilter.ALL -> indexed
-            PttCommentFilter.PUSH -> indexed.filter { it.second.tag == "推" }
-            PttCommentFilter.BOO -> indexed.filter { it.second.tag == "噓" }
-            PttCommentFilter.OP -> if (authorId.isEmpty()) emptyList() else indexed.filter { it.second.userId.lowercase() == authorId }
+            PttCommentFilter.ALL -> merged
+            PttCommentFilter.PUSH -> merged.filter { it.tag == "推" }
+            PttCommentFilter.BOO -> merged.filter { it.tag == "噓" }
+            PttCommentFilter.OP -> if (authorId.isEmpty()) emptyList() else merged.filter { it.userId.lowercase() == authorId }
         }
         val targetUser = focusUser?.lowercase()
         if (!targetUser.isNullOrEmpty()) {
-            list = list.filter { it.second.userId.lowercase() == targetUser }
+            list = list.filter { it.userId.lowercase() == targetUser }
         }
         val q = searchQuery.trim()
         if (q.isNotEmpty()) {
@@ -486,15 +549,22 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
             list = when {
                 explicitFloor != null -> {
                     val targetFloor = (explicitFloor.groupValues[1].ifEmpty { explicitFloor.groupValues[2] }).toIntOrNull()
-                    list.filter { it.first == targetFloor }
+                    list.filter { targetFloor != null && targetFloor in it.floor..it.endFloor }
                 }
                 BARE_DIGITS_RE.matches(q) -> {
                     val targetFloor = q.toIntOrNull()
-                    list.filter { it.first == targetFloor || it.second.content.contains(q) || it.second.userId.contains(q) }
+                    list.filter { c ->
+                        val isBlocked = c.userId.lowercase() in mutedAuthors && c.userId.lowercase() != authorId
+                        (targetFloor != null && targetFloor in c.floor..c.endFloor) ||
+                            (!isBlocked && (c.content.contains(q) || c.userId.contains(q)))
+                    }
                 }
                 else -> {
                     val low = q.lowercase()
-                    list.filter { it.second.content.lowercase().contains(low) || it.second.userId.lowercase().contains(low) }
+                    list.filter { c ->
+                        val isBlocked = c.userId.lowercase() in mutedAuthors && c.userId.lowercase() != authorId
+                        !isBlocked && (c.content.lowercase().contains(low) || c.userId.lowercase().contains(low))
+                    }
                 }
             }
         }
@@ -550,24 +620,7 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
                         .clip(RoundedCornerShape(7.dp))
                         .background(Theme.surface)
                         .border(1.dp, Theme.line, RoundedCornerShape(7.dp))
-                        .clickable(enabled = canSummarize) {
-                            val seq = ++summarySeq
-                            val targetId = card.id
-                            summarizing = true
-                            summaryError = null
-                            scope.launch {
-                                try {
-                                    val res = model.api.summarizePttComments(targetId)
-                                    if (seq == summarySeq) summary = res
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    if (seq == summarySeq) summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
-                                } finally {
-                                    if (seq == summarySeq) summarizing = false
-                                }
-                            }
-                        }
+                        .clickable(enabled = canSummarize) { runSummary(force = false) }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 )
             }
@@ -589,32 +642,14 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
             )
         }
 
-        summaryError?.let {
-            Text(it, color = Theme.alert, fontSize = 12.sp)
-        }
+        summaryError?.let { Text(it, color = Theme.alert, fontSize = 12.sp) }
 
         summary?.let { s ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Theme.surface)
-                    .border(1.dp, Theme.accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("AI 推文摘要", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Theme.text)
-                    Text("${s.commentCount} 則 · AI ${s.usage.used}/${s.usage.limit}", fontSize = 11.sp, color = Theme.muted)
-                }
-                Text(s.summary, fontSize = 13.sp, lineHeight = 19.sp, color = Theme.text)
-                for (h in s.highlights) {
-                    Text("• $h", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.text)
-                }
-                if (s.contrarian.isNotBlank()) {
-                    Text("反面意見：${s.contrarian}", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.muted)
-                }
-            }
+            FeedCommentSummaryBox(
+                summary = s,
+                summarizing = summarizing,
+                onRefresh = { runSummary(force = true) },
+            )
         }
 
         when {
@@ -676,16 +711,36 @@ fun PttCommentsSection(card: Card, compact: Boolean = false) {
                 if (filtered.isEmpty()) {
                     Text("此篩選條件下沒有推文。", fontSize = 12.5.sp, color = Theme.muted)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for ((floor, comment) in visible) {
-                            key("$floor-${comment.userId}-${comment.time}") {
-                                PttCommentRow(
-                                    floor = floor,
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        for (comment in visible) {
+                            key("${comment.floor}-${comment.endFloor}-${comment.userId}") {
+                                val isOp = authorId.isNotEmpty() && comment.userId.lowercase() == authorId
+                                val isBlocked = !isOp && comment.userId.lowercase() in mutedAuthors
+                                val isPeeked = comment.floor in peekedBlocked
+                                val isHighlighted = highlightedUser != null && comment.userId.equals(highlightedUser, ignoreCase = true)
+                                MergedPttCommentRow(
+                                    card = card,
                                     comment = comment,
-                                    isOp = authorId.isNotEmpty() && comment.userId.lowercase() == authorId,
+                                    isOp = isOp,
+                                    isHighlighted = isHighlighted,
+                                    isBlocked = isBlocked,
+                                    isPeeked = isPeeked,
+                                    canBlock = canBlockAuthors && !isOp,
                                     showImages = showImages,
-                                    onSelectUser = { uid ->
+                                    allowShortMediaPreview = allowShortMediaPreview,
+                                    onToggleHighlight = { uid ->
+                                        highlightedUser = if (highlightedUser.equals(uid, ignoreCase = true)) null else uid
+                                    },
+                                    onFocusUser = { uid ->
                                         focusUser = if (focusUser.equals(uid, ignoreCase = true)) null else uid
+                                    },
+                                    onToggleBlock = { uid, blk -> toggleBlockUser(uid, blk) },
+                                    onTogglePeek = { fl ->
+                                        peekedBlocked = if (fl in peekedBlocked) peekedBlocked - fl else peekedBlocked + fl
+                                    },
+                                    onOpenImage = { url ->
+                                        if (onOpenImage != null) onOpenImage(url)
+                                        else runCatching { uriHandler.openUri(url) }
                                     },
                                 )
                             }
@@ -723,64 +778,82 @@ private fun PttFilterChip(label: String, active: Boolean, onClick: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PttCommentRow(
-    floor: Int,
-    comment: PttComment,
+private fun MergedPttCommentRow(
+    card: Card,
+    comment: dev.notesapp.core.MergedPttComment,
     isOp: Boolean,
+    isHighlighted: Boolean,
+    isBlocked: Boolean,
+    isPeeked: Boolean,
+    canBlock: Boolean,
     showImages: Boolean,
-    onSelectUser: (String) -> Unit,
+    allowShortMediaPreview: Boolean,
+    onToggleHighlight: (String) -> Unit,
+    onFocusUser: (String) -> Unit,
+    onToggleBlock: (String, Boolean) -> Unit,
+    onTogglePeek: (Int) -> Unit,
+    onOpenImage: (String) -> Unit,
 ) {
-    val uriHandler = LocalUriHandler.current
+    val floorLabel = if (comment.endFloor > comment.floor) "${comment.floor}-${comment.endFloor}F" else "${comment.floor}F"
+    if (isBlocked && !isPeeked) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp))
+                .background(Theme.surface.copy(alpha = 0.7f))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(floorLabel, fontSize = 11.sp, color = Theme.muted)
+            Text("This comment is blocked", Modifier.weight(1f), fontSize = 12.sp, color = Theme.muted)
+            Text("Show", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.accent, modifier = Modifier.clickable { onTogglePeek(comment.floor) })
+            if (canBlock) {
+                Text("Unblock", fontSize = 12.sp, color = Theme.muted, modifier = Modifier.clickable { onToggleBlock(comment.userId, false) })
+            }
+        }
+        return
+    }
+
     val tagColor = when (comment.tag) {
         "推" -> PttColors.warmFg
         "噓" -> PttColors.boomFg
         else -> PttColors.hotFg
     }
-    val accent = Theme.accent
-    val media = remember(comment.content) { PttFeeds.extractCommentMedia(comment.content) }
-    val linkedContent = remember(comment.content, accent, uriHandler) {
-        buildAnnotatedString {
-            for ((piece, href) in Doc.splitLinks(comment.content)) {
-                val safeHref = PttFeeds.safeHttpUrl(href)
-                if (safeHref != null) {
-                    withLink(
-                        LinkAnnotation.Url(
-                            url = safeHref,
-                            styles = TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)),
-                            linkInteractionListener = { runCatching { uriHandler.openUri(safeHref) } },
-                        ),
-                    ) {
-                        append(piece)
-                    }
-                } else {
-                    append(piece)
-                }
-            }
-        }
+    val relTime = remember(comment.time, card.createdAt) {
+        dev.notesapp.core.FeedDisplay.formatPttCommentTime(comment.time, postCreatedAt = card.createdAt)
     }
+    var menuOpen by remember(comment.floor) { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
-            .background(if (isOp) Theme.accentSoft else Theme.surface.copy(alpha = 0.65f))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .background(
+                when {
+                    isHighlighted -> Theme.accentSoft
+                    isOp -> Theme.accentSoft.copy(alpha = 0.65f)
+                    else -> Theme.surface.copy(alpha = 0.75f)
+                },
+            )
+            .then(if (isHighlighted) Modifier.border(1.dp, Theme.accent, RoundedCornerShape(6.dp)) else Modifier)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("${floor}F", fontSize = 11.sp, color = Theme.muted)
+            Text(floorLabel, fontSize = 11.sp, color = Theme.muted)
             Text(comment.tag, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = tagColor)
             Text(
                 text = comment.userId,
                 fontSize = 12.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = PttColors.userFg,
-                modifier = Modifier.clickable { onSelectUser(comment.userId) },
+                modifier = Modifier.clickable { onToggleHighlight(comment.userId) },
             )
             if (isOp) {
                 Text(
@@ -795,416 +868,48 @@ private fun PttCommentRow(
                 )
             }
             Spacer(Modifier.weight(1f))
-            if (comment.time.isNotBlank()) {
-                Text(comment.time, fontSize = 11.sp, color = Theme.muted)
+            if (relTime.label.isNotEmpty()) {
+                Text(relTime.label, fontSize = 11.sp, color = Theme.muted)
             }
-        }
-        Text(linkedContent, fontSize = 13.sp, lineHeight = 18.sp, color = Theme.text)
-        if ((showImages && media.images.isNotEmpty()) || media.youtubeUrls.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (showImages) {
-                    for (imgUrl in media.images) {
-                        key(imgUrl) {
-                            val bmp by produceState<ImageBitmap?>(initialValue = commentThumbCache.get(imgUrl), key1 = imgUrl) {
-                                value = commentThumbCache.get(imgUrl)
-                                if (value == null) value = fetchCommentThumbnail(imgUrl)
-                            }
-                            bmp?.let { bitmap ->
-                                Image(
-                                    bitmap = bitmap,
-                                    contentDescription = "PTT 推文圖片",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .widthIn(max = 160.dp)
-                                        .heightIn(max = 120.dp)
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .border(1.dp, Theme.line, RoundedCornerShape(6.dp))
-                                        .clickable { runCatching { uriHandler.openUri(imgUrl) } },
-                                )
-                            }
-                        }
+            if (isBlocked) {
+                Text("Hide", fontSize = 11.5.sp, color = Theme.accent, modifier = Modifier.clickable { onTogglePeek(comment.floor) })
+            }
+            androidx.compose.foundation.layout.Box {
+                Text(
+                    "⋯",
+                    fontSize = 14.sp,
+                    color = Theme.muted,
+                    modifier = Modifier.clickable { menuOpen = true }.padding(horizontal = 2.dp),
+                )
+                androidx.compose.material3.DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, containerColor = Theme.raised) {
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(if (isHighlighted) "Remove highlight" else "Highlight ${comment.userId}") },
+                        onClick = { menuOpen = false; onToggleHighlight(comment.userId) },
+                    )
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("Only comments by ${comment.userId}") },
+                        onClick = { menuOpen = false; onFocusUser(comment.userId) },
+                    )
+                    if (canBlock) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(if (isBlocked) "Unblock ${comment.userId}" else "Block ${comment.userId}", color = if (isBlocked) Theme.text else Theme.alert) },
+                            onClick = { menuOpen = false; onToggleBlock(comment.userId, !isBlocked) },
+                        )
                     }
                 }
-                for (ytUrl in media.youtubeUrls) {
-                    Text(
-                        text = "▶ YouTube",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Theme.alert,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Theme.alert.copy(alpha = 0.14f))
-                            .clickable { runCatching { uriHandler.openUri(ytUrl) } }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    )
-                }
             }
         }
-    }
-}
-
-private data class FeedSourceDraft(
-    val boardInput: String = "",
-    val minPush: Int = 0,
-    val skipAnnouncements: Boolean = true,
-    val selectedTags: List<String> = emptyList(),
-    val keywordsInput: String = "",
-)
-
-/** Space Settings section for managing connected feed sources (PTT boards). */
-@Composable
-fun PttFeedSourcesSection(vault: Vault) {
-    if (!vault.isAdmin || vault.isWithheld) return
-    val model = LocalModel.current
-    val scope = rememberCoroutineScope()
-    val currentVaultId by rememberUpdatedState(vault.id)
-
-    if (vault.isEncrypted) {
-        FormSection("Feed sources") {
-            FormText("Feed sources aren’t available in end-to-end encrypted spaces. Use a standard space to follow PTT boards.")
-        }
-        return
-    }
-
-    var feeds by remember(vault.id) { mutableStateOf<List<SpaceFeedItem>>(emptyList()) }
-    var loading by remember(vault.id) { mutableStateOf(true) }
-    var loadError by remember(vault.id) { mutableStateOf<String?>(null) }
-    var adding by remember(vault.id) { mutableStateOf(false) }
-    var draft by remember(vault.id) { mutableStateOf(FeedSourceDraft()) }
-    var submitting by remember(vault.id) { mutableStateOf(false) }
-    var busyById by remember(vault.id) { mutableStateOf<Map<String, FeedBusyAction>>(emptyMap()) }
-    var confirmRemove by remember(vault.id) { mutableStateOf<SpaceFeedItem?>(null) }
-    var error by remember(vault.id) { mutableStateOf<String?>(null) }
-
-    suspend fun loadFeeds(targetVaultId: String) {
-        loading = true
-        loadError = null
-        try {
-            val loaded = model.api.listSpaceFeeds(targetVaultId)
-            if (targetVaultId != currentVaultId) return
-            feeds = loaded
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (targetVaultId != currentVaultId) return
-            loadError = PttFeeds.friendlyError(e, "Could not load feeds.")
-        } finally {
-            if (targetVaultId == currentVaultId) {
-                loading = false
-            }
-        }
-    }
-
-    LaunchedEffect(vault.id) { loadFeeds(vault.id) }
-
-    fun submitBoard() {
-        if (submitting) return
-        val board = PttFeeds.normalizeBoardName(draft.boardInput)
-        if (board == null) {
-            error = "Enter a valid PTT board name (e.g. Gossiping, Stock, Soft_Job)."
-            return
-        }
-        submitting = true
-        error = null
-        val targetVaultId = vault.id
-        val chosenMinPush = draft.minPush
-        val chosenSkipAnn = draft.skipAnnouncements
-        val chosenTags = draft.selectedTags
-        val chosenKeywords = draft.keywordsInput.split(',', '，', '\n').map { it.trim() }.filter { it.isNotEmpty() }.take(8)
-        scope.launch {
-            try {
-                val res = model.api.createPttBoardFeed(
-                    vaultId = targetVaultId,
-                    pttBoard = board,
-                    minPush = chosenMinPush,
-                    skipAnnouncements = chosenSkipAnn,
-                    titleTags = chosenTags,
-                    keywords = chosenKeywords,
-                )
-                if (targetVaultId != currentVaultId) return@launch
-                feeds = listOf(res.feed) + feeds
-                loadError = null
-                loading = false
-                draft = draft.copy(boardInput = "", selectedTags = emptyList(), keywordsInput = "")
-                adding = false
-                val count = res.imported ?: 0
-                if (count > 0) model.sync?.sync()
-                model.say(
-                    res.feed.lastError?.takeIf { it.isNotBlank() }?.let { "PTT board added, first sync failed: $it" }
-                        ?: if (count > 0) "Added ${res.feed.title} · imported $count posts" else "Added ${res.feed.title}",
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (targetVaultId != currentVaultId) return@launch
-                error = PttFeeds.friendlyError(e, "Could not add PTT board.")
-            } finally {
-                if (targetVaultId == currentVaultId) {
-                    submitting = false
-                }
-            }
-        }
-    }
-
-    confirmRemove?.let { target ->
-        AlertDialog(
-            onDismissRequest = { confirmRemove = null },
-            title = { Text("Remove ${target.title}?") },
-            text = { Text("New posts will stop syncing. Entries already imported into this space will stay.") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmRemove = null
-                        if (target.id in busyById) return@TextButton
-                        busyById = busyById + (target.id to FeedBusyAction.REMOVE)
-                        val targetVaultId = vault.id
-                        scope.launch {
-                            try {
-                                model.api.deleteSpaceFeed(targetVaultId, target.id)
-                                if (targetVaultId != currentVaultId) return@launch
-                                feeds = feeds.filterNot { it.id == target.id }
-                                model.say("Feed removed")
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                if (targetVaultId != currentVaultId) return@launch
-                                model.say(PttFeeds.friendlyError(e, "Could not remove feed."))
-                            } finally {
-                                if (targetVaultId == currentVaultId) {
-                                    busyById = busyById - target.id
-                                }
-                            }
-                        }
-                    },
-                ) {
-                    Text("Remove", color = Theme.alert)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmRemove = null }) { Text("Cancel") }
-            },
+        CommentBodyWithMedia(
+            content = comment.content,
+            postCreatedAt = card.createdAt,
+            allowShortMediaPreview = allowShortMediaPreview,
+            allowImageProxy = allowShortMediaPreview,
+            showImages = showImages,
+            onOpenImage = onOpenImage,
         )
     }
-
-    FormSection(
-        title = "Feed sources",
-        footer = if (adding) "Follow a public PTT board to sync new posts, images, and comments into this space automatically." else null,
-    ) {
-        if (loading) {
-            FormText("Loading feed sources…")
-        } else if (loadError != null) {
-            Text(loadError!!, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = Theme.alert, fontSize = 13.sp)
-            FormButton("Retry") {
-                val targetVaultId = vault.id
-                scope.launch { loadFeeds(targetVaultId) }
-            }
-        } else if (feeds.isEmpty() && !adding) {
-            FormRow("None connected", "Follow PTT boards in this space.") {
-                TextButton(onClick = { adding = true; error = null }) {
-                    Text("Add feed source")
-                }
-            }
-        } else {
-            feeds.forEachIndexed { idx, feed ->
-                if (idx > 0) FormDivider()
-                val busyAction = busyById[feed.id]
-                val isBusy = busyAction != null
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            PttFeeds.platformLabel(feed.platform),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (feed.platform.equals("ptt", ignoreCase = true)) PttColors.badgeFg else Theme.text,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (feed.platform.equals("ptt", ignoreCase = true)) PttColors.badgeBg else Theme.sunken)
-                                .padding(horizontal = 7.dp, vertical = 1.dp),
-                        )
-                        Text(feed.title, Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text("${feed.lastItemCount} imported · every ${feed.intervalMinutes}m", fontSize = 12.sp, color = Theme.muted)
-                    feed.lastError?.takeIf { it.isNotBlank() }?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        if (feed.kind == "rss" && !feed.paused) {
-                            Text(
-                                text = if (busyAction == FeedBusyAction.SYNC) "Syncing…" else "Sync now",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isBusy) Theme.muted else Theme.accent,
-                                modifier = Modifier.clickable(enabled = !isBusy) {
-                                    busyById = busyById + (feed.id to FeedBusyAction.SYNC)
-                                    val targetVaultId = vault.id
-                                    scope.launch {
-                                        try {
-                                            val res = model.api.syncSpaceFeedNow(targetVaultId, feed.id)
-                                            if (targetVaultId != currentVaultId) return@launch
-                                            feeds = feeds.map { if (it.id == feed.id) res.feed else it }
-                                            if (res.imported > 0) model.sync?.sync()
-                                            model.say(if (res.imported > 0) "Imported ${res.imported} new posts" else "Already up to date")
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: Exception) {
-                                            if (targetVaultId != currentVaultId) return@launch
-                                            model.say(PttFeeds.friendlyError(e, "Could not sync feed."))
-                                        } finally {
-                                            if (targetVaultId == currentVaultId) {
-                                                busyById = busyById - feed.id
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        Text(
-                            text = if (busyAction == FeedBusyAction.REMOVE) "Removing…" else "Remove",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isBusy) Theme.muted else Theme.alert,
-                            modifier = Modifier.clickable(enabled = !isBusy) {
-                                confirmRemove = feed
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        if (!loading && !adding && (loadError != null || feeds.isNotEmpty())) {
-            FormDivider()
-            FormButton("Add feed source") { adding = true; error = null }
-        }
-
-        if (adding) {
-            if (feeds.isNotEmpty() || loadError != null) FormDivider()
-            AddFeedSourceForm(
-                draft = draft,
-                submitting = submitting,
-                error = error,
-                onDraftChange = { next ->
-                    if (next.boardInput != draft.boardInput) error = null
-                    draft = next
-                },
-                onCancel = {
-                    if (!submitting) {
-                        adding = false
-                        error = null
-                        // Cancel abandons the board being set up, as Web and Apple do, so reopening starts clean.
-                        draft = FeedSourceDraft()
-                    }
-                },
-                onSubmit = ::submitBoard,
-            )
-        }
-    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Backwards-compatible alias delegating to the full multi-platform `FeedSourcesSection`. */
 @Composable
-private fun ColumnScope.AddFeedSourceForm(
-    draft: FeedSourceDraft,
-    submitting: Boolean,
-    error: String?,
-    onDraftChange: (FeedSourceDraft) -> Unit,
-    onCancel: () -> Unit,
-    onSubmit: () -> Unit,
-) {
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        for (preset in PttFeeds.BOARD_PRESETS) {
-            val active = draft.boardInput.trim().equals(preset.board, ignoreCase = true)
-            Text(
-                text = "${preset.board} ${preset.label}",
-                fontSize = 12.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) Theme.text else Theme.muted,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (active) Theme.accentSoft else Theme.sunken)
-                    .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(999.dp))
-                    .clickable(enabled = !submitting) { onDraftChange(draft.copy(boardInput = preset.board)) }
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-            )
-        }
-    }
-
-    FormField(
-        value = draft.boardInput,
-        set = { if (!submitting) onDraftChange(draft.copy(boardInput = it.take(120))) },
-        placeholder = "PTT board name or URL (e.g. Gossiping, Stock, Soft_Job)",
-        onDone = onSubmit,
-    )
-
-    val minPushLabel = PttFeeds.MIN_PUSH_OPTIONS.firstOrNull { it.first == draft.minPush }?.second ?: "All posts"
-    ChoiceRow("Minimum push count", minPushLabel) { close ->
-        for ((value, label) in PttFeeds.MIN_PUSH_OPTIONS) {
-            MenuCheck(label, draft.minPush == value) {
-                if (!submitting) onDraftChange(draft.copy(minPush = value))
-                close()
-            }
-        }
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(
-                value = draft.skipAnnouncements,
-                enabled = !submitting,
-                role = Role.Checkbox,
-                onValueChange = { onDraftChange(draft.copy(skipAnnouncements = it)) },
-            )
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = draft.skipAnnouncements, onCheckedChange = null, enabled = !submitting)
-        Text("Skip pinned announcements", fontSize = 14.sp, color = Theme.text)
-    }
-
-    FlowRow(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        for (tag in PttFeeds.COMMON_TAGS) {
-            val active = tag in draft.selectedTags
-            PttFilterChip("[$tag]", active) {
-                if (!submitting) {
-                    val nextTags = if (active) draft.selectedTags - tag else draft.selectedTags + tag
-                    onDraftChange(draft.copy(selectedTags = nextTags))
-                }
-            }
-        }
-    }
-
-    FormField(
-        value = draft.keywordsInput,
-        set = { if (!submitting) onDraftChange(draft.copy(keywordsInput = it.take(160))) },
-        placeholder = "Title keywords (optional, comma-separated)",
-        onDone = onSubmit,
-    )
-
-    error?.let {
-        Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = Theme.alert, fontSize = 13.sp)
-    }
-
-    FormActions(
-        confirm = if (submitting) "Adding…" else "Add & sync",
-        onCancel = onCancel,
-        onConfirm = onSubmit,
-        enabled = !submitting,
-    )
-}
+fun PttFeedSourcesSection(vault: Vault) = FeedSourcesSection(vault)

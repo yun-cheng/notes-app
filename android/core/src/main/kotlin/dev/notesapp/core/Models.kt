@@ -34,21 +34,62 @@ data class WhatsAppSpaceLink(
     val personal: Boolean? = null,
 )
 
-/** Reader settings for a Feed-Linked Space (`calmMode`, retention, soft-mute mufflers). */
+/** Reader settings for a Feed-Linked Space (`enabled`, `defaultMode`, retention, soft-mute mufflers, `calmMode`, Dcard sync prefs). */
 @Serializable
 data class SpaceFeedSettings(
+    val enabled: Boolean? = null,
+    val defaultMode: String? = null, // "for-you" | "latest"
     val retentionDays: Int? = null,
     val mutedKeywords: List<String>? = null,
     val mutedAuthors: List<String>? = null,
     val calmMode: Boolean? = null,
+    val dcardBoards: List<String>? = null,
+    val dcardPostsPerBoard: Int? = null,
+    val dcardAutoSyncMinutes: Int? = null,
+    val dcardHotPrefetchLimit: Int? = null,
 ) {
     fun normalized(): SpaceFeedSettings? {
-        val ret = retentionDays?.takeIf { it > 0 }
-        val kw = mutedKeywords?.takeIf { it.isNotEmpty() }
-        val au = mutedAuthors?.takeIf { it.isNotEmpty() }
+        val en = enabled?.takeIf { it }
+        val mode = defaultMode?.takeIf { it == "latest" }
+        val ret = retentionDays?.takeIf { it in 1..365 }
+        val kw = mutedKeywords?.let { normalizeMuteList(it, stripLeadingAt = false) }?.takeIf { it.isNotEmpty() }
+        val au = mutedAuthors?.let { normalizeMuteList(it, stripLeadingAt = true) }?.takeIf { it.isNotEmpty() }
         val calm = calmMode?.takeIf { it }
-        return if (ret == null && kw == null && au == null && calm == null) null
-        else SpaceFeedSettings(ret, kw, au, calm)
+        val boards = dcardBoards?.mapNotNull { it.trim().take(64).takeIf(String::isNotEmpty) }?.distinct()?.take(8)?.takeIf { it.isNotEmpty() }
+        val perBoard = dcardPostsPerBoard?.takeIf { it in 5..40 && it != 20 }
+        val autoSync = dcardAutoSyncMinutes?.takeIf { it == 30 || it == 60 || it == 180 }
+        val hotPrefetch = dcardHotPrefetchLimit?.takeIf { it == 0 || it == 30 }
+        return if (en == null && mode == null && ret == null && kw == null && au == null && calm == null && boards == null && perBoard == null && autoSync == null && hotPrefetch == null) null
+        else SpaceFeedSettings(en, mode, ret, kw, au, calm, boards, perBoard, autoSync, hotPrefetch)
+    }
+
+    companion object {
+        const val MAX_MUTES = 50
+        const val MAX_MUTE_LEN = 64
+
+        val RETENTION_OPTIONS: List<Pair<Int, String>> = listOf(
+            0 to "Keep forever",
+            7 to "7 days",
+            14 to "14 days",
+            30 to "30 days",
+            90 to "90 days",
+        )
+
+        fun normalizeMuteList(rawList: List<String>, stripLeadingAt: Boolean = false): List<String> {
+            val seen = LinkedHashSet<String>()
+            val out = mutableListOf<String>()
+            for (item in rawList) {
+                var trimmed = item.trim()
+                if (stripLeadingAt) trimmed = trimmed.trimStart('@').trim()
+                trimmed = trimmed.take(MAX_MUTE_LEN)
+                val key = trimmed.lowercase()
+                if (trimmed.isNotEmpty() && seen.add(key)) {
+                    out.add(trimmed)
+                    if (out.size >= MAX_MUTES) break
+                }
+            }
+            return out
+        }
     }
 }
 
@@ -340,6 +381,9 @@ data class Vault(
     fun isBuiltIn(userId: String) =
         id == "vault-$userId" || id == "notes-$userId" || id == "diary-$userId" || id == "reports-$userId"
 
+    /** Whether this space is a Feed-Linked Space (`chat.feed` present and not Telegram/WhatsApp), matching Web `isFeedSpace`. */
+    val isFeedSpace get() = chat?.feed != null && chat.telegram == null && chat.whatsapp == null
+
     /** Whether this space is a Telegram Saved Messages feed (down one side, not two). */
     val isSavedMessages get() = chat?.telegram?.let { it.saved == true || it.me == "user${it.chat}" } == true
 
@@ -402,29 +446,50 @@ data class ChatFolder(val id: String, val name: String, val vaultIds: List<Strin
 }
 
 /**
- * A tab above the list of spaces: All, Shared, Personal, or one of the account's own folders, as the web's
- * `folderScope.ts`. The one picked narrows the list, and the views across spaces (Today, the calendar, Photos).
+ * A tab above the list of spaces: All, Feeds (when any Feed Space exists), Shared, Personal, or one of the account's
+ * own folders, as the web's `folderScope.ts` / `chatFolders.ts`. The one picked narrows the list, and the views across
+ * spaces (Today, the calendar, Photos).
  */
 data class FolderTab(val id: String, val label: String) {
     companion object {
         const val ALL = "all"
+        const val FEEDS = "feeds"
         const val SHARED = "shared"
         const val PERSONAL = "personal"
+        private val BUILTIN_IDS = setOf(ALL, FEEDS, SHARED, PERSONAL)
 
-        /** The tabs there are: Shared and Personal only when some space is shared. */
+        /** The tabs there are: Feeds when any Feed Space exists; Shared and Personal when some space is shared. */
         fun tabs(shown: List<Vault>, folders: List<ChatFolder>): List<FolderTab> {
+            val hasFeeds = shown.any { it.isFeedSpace }
             val hasShared = shown.any { (it.members ?: 1) > 1 }
-            return listOf(FolderTab(ALL, "All")) +
-                (if (hasShared) listOf(FolderTab(SHARED, "Shared"), FolderTab(PERSONAL, "Personal")) else emptyList()) +
-                folders.map { FolderTab(it.id, it.name) }
+            val custom = folders.map { f ->
+                val safeId = if (f.id in BUILTIN_IDS) "${f.id}-custom" else f.id
+                FolderTab(safeId, f.name)
+            }
+            return buildList {
+                add(FolderTab(ALL, "All"))
+                if (hasFeeds) add(FolderTab(FEEDS, "Feeds"))
+                if (hasShared) {
+                    add(FolderTab(SHARED, "Shared"))
+                    add(FolderTab(PERSONAL, "Personal"))
+                }
+                addAll(custom)
+            }
         }
 
-        /** The spaces in a folder, in the order given. */
+        /** The spaces in a folder, in the order given. Personal excludes Feed Spaces while All includes everything. */
         fun spaces(id: String, shown: List<Vault>, folders: List<ChatFolder>): List<Vault> = when (id) {
+            FEEDS -> shown.filter { it.isFeedSpace }
             SHARED -> shown.filter { (it.members ?: 1) > 1 }
-            PERSONAL -> shown.filter { (it.members ?: 1) <= 1 }
+            PERSONAL -> shown.filter { (it.members ?: 1) <= 1 && !it.isFeedSpace }
             ALL -> shown
-            else -> folders.firstOrNull { it.id == id }?.vaultIds?.toSet()?.let { ids -> shown.filter { it.id in ids } } ?: shown
+            else -> {
+                val match = folders.firstOrNull { f ->
+                    val safeId = if (f.id in BUILTIN_IDS) "${f.id}-custom" else f.id
+                    safeId == id
+                }
+                match?.vaultIds?.toSet()?.let { ids -> shown.filter { it.id in ids } } ?: shown
+            }
         }
     }
 }

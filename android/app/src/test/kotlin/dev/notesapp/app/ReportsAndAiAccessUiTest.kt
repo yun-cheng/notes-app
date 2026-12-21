@@ -59,6 +59,7 @@ class ReportsAndAiAccessUiTest {
             }
         }
 
+        composeRule.onNodeWithText("Privacy & AI").performScrollTo().performClick()
         composeRule.onNodeWithText("AI access").performScrollTo().assertIsDisplayed().performClick()
         // The menu's "Read", not the temporary session's level of the same name below it.
         composeRule.onNode(hasText("Read") and SemanticsMatcher.keyNotDefined(SemanticsProperties.Role)).performClick()

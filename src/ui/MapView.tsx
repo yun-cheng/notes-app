@@ -313,11 +313,8 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       const applyThumb = (el: HTMLElement, thumbId: string) => {
         resolveThumb(thumbId, (url) => {
           if (!el.isConnected) return;
-          if (url) cover(el, url);
-          else {
-            el.style.backgroundImage = '';
-            el.classList.remove('has-photo');
-          }
+          if (url) applyPinImage(el, thumbId, url);
+          else clearPinImage(el);
         });
       };
       for (const f of features) {
@@ -337,8 +334,8 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
           el.innerHTML = `<span class="map-pin__count">${count >= 1000 ? `${Math.round(count / 100) / 10}k` : count}</span>`;
           el.style.setProperty('--size', `${Math.min(64, 34 + Math.log2(count) * 4)}px`);
           if (props.photos) {
-            // Apply `.has-photo` only once a real thumbnail URL resolves on a still-mounted cluster marker,
-            // so posterless videos or slow/interrupted loads stay a clean count circle instead of a blank square.
+            // Apply `.has-photo` only once a real thumbnail image decodes on a still-mounted cluster marker,
+            // so posterless videos or slow/failed loads stay a clean count circle instead of a blank square.
             void source.getClusterLeaves(props.cluster_id!, Math.min(count, 200), 0).then((leaves) => {
               if (gen !== dataGen.current || !el.isConnected) return;
               const newestThumb = newestPhotoThumb(leaves);
@@ -360,6 +357,9 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
           el.dataset.point = props.id;
           if (point) el.dataset.card = point.card.id;
           el.setAttribute('aria-label', point?.video ? 'Video: open' : props.kind === 'photo' ? 'Photo: open' : 'Entry: open');
+          if (props.kind === 'photo') {
+            el.innerHTML = `<span class="map-pin__fallback" aria-hidden="true">${FALLBACK_PIN_ICON}</span>`;
+          }
           el.addEventListener('click', (e) => {
             e.stopPropagation();
             const now = byId.current.get(props.id!) ?? point;
@@ -592,37 +592,31 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       }
       const { el } = entry;
       const showPhoto = !!thumbId && !visibleRingedIds.has(id);
-      el.classList.toggle('has-photo', showPhoto);
       if (showPhoto) {
         if (el.dataset.thumb !== thumbId) {
           el.dataset.thumb = thumbId;
+          clearPinImage(el);
           const cached = thumbCache.get(thumbId);
-          el.style.backgroundImage = cached ? `url("${cached}")` : '';
+          if (cached) applyPinImage(el, thumbId, cached);
           void latest.current.thumb(thumbId).then(
             (url) => {
               if (!url) {
                 thumbCache.delete(thumbId);
-                if (el.dataset.thumb === thumbId) {
-                  el.style.backgroundImage = '';
-                  el.classList.remove('has-photo');
-                }
+                if (el.dataset.thumb === thumbId) clearPinImage(el);
                 return;
               }
               cacheThumb(thumbId, url);
-              if (el.dataset.thumb === thumbId && url !== cached) el.style.backgroundImage = `url("${url}")`;
+              if (el.dataset.thumb === thumbId && (url !== cached || !el.classList.contains('has-photo'))) applyPinImage(el, thumbId, url);
             },
             () => {
               thumbCache.delete(thumbId);
-              if (el.dataset.thumb === thumbId) {
-                el.style.backgroundImage = '';
-                el.classList.remove('has-photo');
-              }
+              if (el.dataset.thumb === thumbId) clearPinImage(el);
             },
           );
         }
       } else {
         delete el.dataset.thumb;
-        el.style.backgroundImage = '';
+        clearPinImage(el);
       }
     }
   };
@@ -637,6 +631,9 @@ interface ClusterLeafProps {
   thumb?: string;
 }
 
+const FALLBACK_PIN_ICON =
+  '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10Z"/><circle cx="12" cy="11" r="2.2"/></svg>';
+
 function newestPhotoThumb(leaves: ReadonlyArray<{ properties?: unknown }>): string {
   let newestThumb = '';
   let newestAt = -Infinity;
@@ -650,7 +647,44 @@ function newestPhotoThumb(leaves: ReadonlyArray<{ properties?: unknown }>): stri
   return newestThumb;
 }
 
-function cover(el: HTMLElement, url: string) {
-  el.style.backgroundImage = `url("${url}")`;
-  el.classList.add('has-photo');
+function clearPinImage(el: HTMLElement) {
+  delete el.dataset.thumbUrl;
+  el.classList.remove('has-photo');
+  const img = el.querySelector<HTMLImageElement>(':scope > .map-pin__img');
+  if (img) {
+    img.onload = null;
+    img.onerror = null;
+    img.remove();
+  }
+}
+
+function applyPinImage(el: HTMLElement, thumbId: string, url: string) {
+  if (el.dataset.thumbUrl === url && el.classList.contains('has-photo')) return;
+  el.dataset.thumbUrl = url;
+  let img = el.querySelector<HTMLImageElement>(':scope > .map-pin__img');
+  if (!img) {
+    img = document.createElement('img');
+    img.className = 'map-pin__img';
+    img.alt = '';
+    img.decoding = 'async';
+    el.prepend(img);
+  }
+  const activeImg = img;
+  const onLoad = () => {
+    if (!el.isConnected || !activeImg.isConnected || el.dataset.thumbUrl !== url) return;
+    if (activeImg.naturalWidth > 0) el.classList.add('has-photo');
+    else onError();
+  };
+  const onError = () => {
+    if (!el.isConnected || !activeImg.isConnected || el.dataset.thumbUrl !== url) return;
+    if (thumbCache.get(thumbId) === url) thumbCache.delete(thumbId);
+    clearPinImage(el);
+  };
+  activeImg.onload = onLoad;
+  activeImg.onerror = onError;
+  if (activeImg.getAttribute('src') !== url) {
+    el.classList.remove('has-photo');
+    activeImg.src = url;
+  }
+  if (activeImg.complete && activeImg.naturalWidth > 0) onLoad();
 }

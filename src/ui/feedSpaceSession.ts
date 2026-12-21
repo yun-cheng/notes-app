@@ -17,11 +17,32 @@ export interface RememberedFeedPost {
   anchorTop?: number;
 }
 
+const MAX_REMEMBERED_POSTS = 64;
+const MAX_REMEMBERED_SCROLLS = 128;
+
 const rememberedPosts = new Map<string, RememberedFeedPost>();
 const rememberedScrolls = new Map<string, SavedFeedScroll>();
 const pendingRestores = new Map<string, number>();
 const restoreListeners = new Set<() => void>();
 let restoreSeq = 0;
+let activeRestoreStop: (() => void) | null = null;
+
+function setLru<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= limit) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function getLru<V>(map: Map<string, V>, key: string): V | undefined {
+  const hit = map.get(key);
+  if (hit === undefined) return undefined;
+  map.delete(key);
+  map.set(key, hit);
+  return hit;
+}
 
 function postKey(accountId: string, vaultId: string): string {
   return `${accountId}::${vaultId}`;
@@ -33,12 +54,12 @@ function scrollKey(accountId: string, viewPath: string): string {
 
 export function rememberFeedPost(accountId: string, vaultId: string, entry: RememberedFeedPost): void {
   if (!accountId || !vaultId || !entry.cardId) return;
-  rememberedPosts.set(postKey(accountId, vaultId), { ...entry });
+  setLru(rememberedPosts, postKey(accountId, vaultId), { ...entry }, MAX_REMEMBERED_POSTS);
 }
 
 export function getRememberedFeedPost(accountId: string, vaultId: string): RememberedFeedPost | undefined {
   if (!accountId || !vaultId) return undefined;
-  return rememberedPosts.get(postKey(accountId, vaultId));
+  return getLru(rememberedPosts, postKey(accountId, vaultId));
 }
 
 export function updateRememberedFeedPostScroll(
@@ -51,7 +72,7 @@ export function updateRememberedFeedPostScroll(
   const k = postKey(accountId, vaultId);
   const prev = rememberedPosts.get(k);
   if (!prev || prev.cardId !== cardId) return;
-  rememberedPosts.set(k, { ...prev, postScrollTop: Math.max(0, Math.round(postScrollTop)) });
+  setLru(rememberedPosts, k, { ...prev, postScrollTop: Math.max(0, Math.round(postScrollTop)) }, MAX_REMEMBERED_POSTS);
 }
 
 export function clearRememberedFeedPost(accountId: string, vaultId: string): void {
@@ -65,12 +86,12 @@ export function rememberFeedScroll(accountId: string, viewPath: string, scroll: 
     rememberedScrolls.delete(scrollKey(accountId, viewPath));
     return;
   }
-  rememberedScrolls.set(scrollKey(accountId, viewPath), { ...scroll });
+  setLru(rememberedScrolls, scrollKey(accountId, viewPath), { ...scroll }, MAX_REMEMBERED_SCROLLS);
 }
 
 export function getRememberedFeedScroll(accountId: string, viewPath: string): SavedFeedScroll | undefined {
   if (!accountId || !viewPath) return undefined;
-  return rememberedScrolls.get(scrollKey(accountId, viewPath));
+  return getLru(rememberedScrolls, scrollKey(accountId, viewPath));
 }
 
 export function clearRememberedFeedScroll(accountId: string, viewPath: string): void {
@@ -81,7 +102,7 @@ export function clearRememberedFeedScroll(accountId: string, viewPath: string): 
 /** Signals the mounted feed view at `viewPath` to re-apply its saved scroll position immediately (e.g. when closing a restored post). */
 export function requestFeedScrollRestore(accountId: string, viewPath: string): void {
   if (!accountId || !viewPath) return;
-  pendingRestores.set(scrollKey(accountId, viewPath), ++restoreSeq);
+  setLru(pendingRestores, scrollKey(accountId, viewPath), ++restoreSeq, MAX_REMEMBERED_SCROLLS);
   for (const fn of restoreListeners) fn();
 }
 
@@ -98,6 +119,10 @@ export function consumePendingFeedScrollRestore(accountId: string, viewPath: str
 }
 
 export function resetFeedSpaceSession(accountId?: string): void {
+  if (activeRestoreStop) {
+    activeRestoreStop();
+    activeRestoreStop = null;
+  }
   if (!accountId) {
     rememberedPosts.clear();
     rememberedScrolls.clear();
@@ -169,7 +194,6 @@ export function captureFeedListScroll(root?: HTMLElement | null): SavedFeedScrol
     if (rect.bottom <= 0) continue;
     const id = el.getAttribute('data-feed-anchor-id') || el.getAttribute('data-entry-id');
     if (id) return { scrollY, anchorCardId: id, anchorTop: Math.round(rect.top) };
-    break;
   }
   return { scrollY };
 }
@@ -182,6 +206,10 @@ const RESTORE_CANCEL_EVENTS = ['wheel', 'touchstart', 'keydown', 'pointerdown'] 
  * falling back to raw `scrollY`, and holds it briefly against async image/digest layout shifts until user input.
  */
 export function restoreFeedListScroll(scroll: SavedFeedScroll, root?: HTMLElement | null): () => void {
+  if (activeRestoreStop) {
+    activeRestoreStop();
+    activeRestoreStop = null;
+  }
   if (typeof window === 'undefined') return () => {};
   const align = (): boolean => {
     const container = root && root.isConnected ? root : document.querySelector<HTMLElement>('main.main');
@@ -224,10 +252,12 @@ export function restoreFeedListScroll(scroll: SavedFeedScroll, root?: HTMLElemen
   function stop() {
     if (stopped) return;
     stopped = true;
+    if (activeRestoreStop === stop) activeRestoreStop = null;
     watch.disconnect();
     window.clearTimeout(timer);
     for (const ev of RESTORE_CANCEL_EVENTS) window.removeEventListener(ev, stop);
   }
+  activeRestoreStop = stop;
   watch.observe(document.body);
   if (root && root.isConnected) watch.observe(root);
   for (const ev of RESTORE_CANCEL_EVENTS) window.addEventListener(ev, stop, { passive: true });

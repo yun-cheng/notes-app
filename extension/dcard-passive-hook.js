@@ -9,8 +9,9 @@
 // - Only observes same-origin GET responses to public Dcard post/board/comment/topic JSON endpoints.
 // - Emits `kind: 'rate_limit'` immediately on HTTP 429 so background sync halts for 45 minutes.
 (() => {
-  if (globalThis.__notesDcardPassiveHooked) return;
-  globalThis.__notesDcardPassiveHooked = true;
+  const HOOK_GUARD = Symbol.for('notes.dcard.passive.hooked');
+  if (globalThis[HOOK_GUARD]) return;
+  Object.defineProperty(globalThis, HOOK_GUARD, { value: true, enumerable: false, configurable: false });
 
   const CHANNEL = 'notes-dcard-passive';
   const READY_CHANNEL = 'notes-dcard-passive-ready';
@@ -61,6 +62,7 @@
         kind: 'comments',
         postId: commentsMatch[1],
         popular: u.searchParams.get('popular') === 'true',
+        paginated: u.searchParams.has('after') || u.searchParams.has('ids'),
         parentId: (u.searchParams.get('parentId') || '').trim(),
       };
     }
@@ -88,21 +90,33 @@
     // 4. Forum board list: /service/api/v2/forums/:forum/posts
     const forumMatch = p.match(/^\/service\/api\/v2\/forums\/([a-z0-9_]{1,40})\/posts\/?$/i);
     if (forumMatch) {
+      const limitParam = Number(u.searchParams.get('limit') || 0);
+      const isNonHead =
+        u.searchParams.has('before') ||
+        u.searchParams.get('pinned') === 'true' ||
+        u.searchParams.has('ids') ||
+        (limitParam > 0 && limitParam < 10);
       return {
         kind: 'board',
         forum: forumMatch[1].toLowerCase(),
         popular: u.searchParams.get('popular') !== 'false',
-        paginated: u.searchParams.has('before'),
+        paginated: isNonHead,
       };
     }
 
     // 5. All/trending board list: /service/api/v2/posts
     if (p === '/service/api/v2/posts' || p === '/service/api/v2/posts/') {
+      const limitParam = Number(u.searchParams.get('limit') || 0);
+      const isNonHead =
+        u.searchParams.has('before') ||
+        u.searchParams.get('pinned') === 'true' ||
+        u.searchParams.has('ids') ||
+        (limitParam > 0 && limitParam < 10);
       return {
         kind: 'board',
         forum: 'trending',
         popular: u.searchParams.get('popular') !== 'false',
-        paginated: u.searchParams.has('before'),
+        paginated: isNonHead,
       };
     }
 
@@ -133,8 +147,16 @@
   function postPassive(payload) {
     const envelope = { channel: CHANNEL, ...payload };
     if (!contentReady) {
-      if (preReadyQueue.length >= MAX_PRE_READY_QUEUE) preReadyQueue.shift();
-      preReadyQueue.push(envelope);
+      const dupRateLimit =
+        payload?.kind === 'rate_limit' && preReadyQueue.some((item) => item?.kind === 'rate_limit');
+      if (!dupRateLimit) {
+        if (preReadyQueue.length >= MAX_PRE_READY_QUEUE) {
+          // Evict the oldest non-rate_limit entry first so a startup 429 is never dropped.
+          const dropIdx = preReadyQueue.findIndex((item) => item?.kind !== 'rate_limit');
+          preReadyQueue.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+        }
+        preReadyQueue.push(envelope);
+      }
     }
     try {
       window.postMessage(envelope, location.origin);
@@ -239,8 +261,12 @@
             const ct = String(this.getResponseHeader('content-type') || '').toLowerCase();
             if (!ct.includes('json')) return;
             const cl = Number(this.getResponseHeader('content-length') || 0);
-            if (cl > MAX_JSON_BYTES) return;
+            if (Number.isFinite(cl) && cl > MAX_JSON_BYTES) return;
             if (this.responseType === 'json' && this.response && typeof this.response === 'object') {
+              // Always enforce decoded size caps for responseType='json' (covers chunked, compressed, or malformed Content-Length).
+              if (Array.isArray(this.response) && this.response.length > 200) return;
+              const serialized = JSON.stringify(this.response);
+              if (!serialized || serialized.length > MAX_JSON_BYTES) return;
               postPassive({ ...meta, data: this.response });
             } else if ((!this.responseType || this.responseType === 'text') && typeof this.responseText === 'string' && this.responseText.length <= MAX_JSON_BYTES) {
               const data = JSON.parse(this.responseText);

@@ -2618,7 +2618,12 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
 }
 
 /** Session-authenticated Space feed management routes (owners and admins only) + live PTT comments. */
+const SHORT_MEDIA_RATE_WINDOW_MS = 60_000;
+const SHORT_MEDIA_RATE_MAX_PER_WINDOW = 60;
+const SHORT_MEDIA_RATE_MAX_USERS = 256;
+
 export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, now: () => number) {
+  const shortMediaRateByUser = new Map<string, number[]>();
   const pttCommentsCache = new Map<
     string,
     { data: PttCommentsResponse; styledContentDoc?: NoteCard['content']; expiresAt: number }
@@ -3555,8 +3560,29 @@ export function spaceFeedSessionRoutes(app: Hono<AppEnv>, webFetch: WebFetch, no
     });
   });
 
-  // Click-triggered, SSRF-safe short-media resolver (`lurl.cc` / `myppt.cc`) with optional date/user password unlock.
+  // SSRF-safe short-media resolver (`lurl.cc` / `myppt.cc`) with optional date/user password unlock and per-user rate limit.
   app.post('/feeds/resolve-short-media', async (c) => {
+    const userId = c.get('user').id;
+    const at = now();
+    const cutoff = at - SHORT_MEDIA_RATE_WINDOW_MS;
+    const prevHits = shortMediaRateByUser.get(userId);
+    const recentHits = prevHits ? prevHits.filter((t) => t > cutoff) : [];
+    if (recentHits.length >= SHORT_MEDIA_RATE_MAX_PER_WINDOW) {
+      // Refresh LRU position on 429 too so throttled users cannot evict their own window.
+      shortMediaRateByUser.delete(userId);
+      shortMediaRateByUser.set(userId, recentHits);
+      const retryAfterSec = Math.max(1, Math.ceil((recentHits[0] + SHORT_MEDIA_RATE_WINDOW_MS - at) / 1000));
+      c.header('Retry-After', String(retryAfterSec));
+      return c.json({ error: 'Too many link preview requests. Please wait a moment and try again.' }, 429);
+    }
+    recentHits.push(at);
+    if (shortMediaRateByUser.has(userId)) shortMediaRateByUser.delete(userId);
+    else if (shortMediaRateByUser.size >= SHORT_MEDIA_RATE_MAX_USERS) {
+      const oldestUser = shortMediaRateByUser.keys().next().value;
+      if (oldestUser !== undefined) shortMediaRateByUser.delete(oldestUser);
+    }
+    shortMediaRateByUser.set(userId, recentHits);
+
     const body = await c.req
       .json<{ url?: unknown; password?: unknown; candidatePasswords?: unknown }>()
       .catch(() => null);

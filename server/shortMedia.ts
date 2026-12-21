@@ -19,7 +19,7 @@ import { isPublicWebUrl, type WebFetch } from './unfurl';
  * - Never bypasses Cloudflare / Turnstile / CAPTCHA challenges — aborts immediately with `status: 'external_only'`.
  * - Uses strictly linear (`O(N)`) tag scanners to eliminate polynomial ReDoS on untrusted HTML.
  * - Single-request in-memory cookie jar scoped strictly to the same allowlisted HTTPS host family (never persisted).
- * - Only tries up to 3 bounded date-password hints (or 1 explicit user-typed password) when a public HTML
+ * - Only tries up to 4 bounded date-password hints (or 1 explicit user-typed password) when a public HTML
  *   password form is present.
  */
 
@@ -445,29 +445,10 @@ function isEditablePasswordCandidate(attrs: Map<string, string>): boolean {
   return PASSWORD_HINT_NAME_RE.test(hay);
 }
 
-/** Linear-time (`O(N)`) HTML comment stripper, safe against unclosed `<!--` tokens (avoids quadratic regex backtracking). */
-function stripHtmlComments(html: string): string {
-  let out = '';
-  let cursor = 0;
-  while (cursor < html.length) {
-    const open = html.indexOf('<!--', cursor);
-    if (open < 0) {
-      out += html.slice(cursor);
-      break;
-    }
-    out += html.slice(cursor, open);
-    const close = html.indexOf('-->', open + 4);
-    if (close < 0) break;
-    out += ' ';
-    cursor = close + 3;
-  }
-  return out;
-}
-
 /** Detects a password unlock `<form>` (or standalone editable password `<input>`) on a short-media page. */
 export function parsePasswordForm(html: string, pageUrl: string, hostFamily: ShortMediaHost): ParsedPasswordForm | null {
-  // Strip comments and inert/script blocks first in O(N) so `<form><input type="password">` inside scripts/comments never triggers a false gate.
-  const cleaned = stripPairedTagBlocks(stripHtmlComments(html), ['script', 'style', 'noscript', 'template']);
+  // Strip comments and inert/script blocks in a single O(N) pass so `<form><input type="password">` inside scripts/comments never triggers a false gate.
+  const cleaned = stripNonVisibleHtml(html);
   const forms = extractPairedTagBlocks(cleaned, 'form');
   for (const fm of forms) {
     const formAttrs = parseTagAttrs(fm.openAttrs);
@@ -539,10 +520,122 @@ export function parsePasswordForm(html: string, pageUrl: string, hostFamily: Sho
   return null;
 }
 
+const CONTROL_AND_BIDI_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const NON_VISIBLE_TAGS = ['script', 'style', 'noscript', 'template'] as const;
+
+/** Scrubs ASCII/C1 control characters and Unicode BiDi controls from untrusted page metadata. */
+function sanitizeMetaText(raw: string): string {
+  return raw.replace(CONTROL_AND_BIDI_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Single-pass linear-time (`O(N)`) scanner that removes HTML comments (`<!-- ... -->`) and non-rendered
+ * paired blocks (`<script>`, `<style>`, `<noscript>`, `<template>`) in document order, so literal `"<!--"`
+ * inside inline JavaScript never truncates subsequent HTML and `<script>` inside comments never swallows markup.
+ */
+function stripNonVisibleHtml(html: string): string {
+  const lower = asciiLower(html);
+  const len = html.length;
+  let out = '';
+  let cursor = 0;
+
+  while (cursor < len) {
+    const lt = lower.indexOf('<', cursor);
+    if (lt < 0) {
+      out += html.slice(cursor);
+      break;
+    }
+    if (lower.startsWith('<!--', lt)) {
+      out += html.slice(cursor, lt) + ' ';
+      const close = lower.indexOf('-->', lt + 4);
+      if (close < 0) break;
+      cursor = close + 3;
+      continue;
+    }
+    let matchedTag: string | null = null;
+    for (const tag of NON_VISIBLE_TAGS) {
+      if (lower.startsWith(tag, lt + 1)) {
+        const after = lower.charCodeAt(lt + 1 + tag.length);
+        if (after === 62 || after === 47 || after === 32 || after === 9 || after === 10 || after === 13) {
+          matchedTag = tag;
+          break;
+        }
+      }
+    }
+    if (!matchedTag) {
+      out += html.slice(cursor, lt + 1);
+      cursor = lt + 1;
+      continue;
+    }
+    out += html.slice(cursor, lt);
+    const openEnd = lower.indexOf('>', lt + 1 + matchedTag.length);
+    if (openEnd < 0) break;
+    if (lower.charCodeAt(openEnd - 1) === 47) {
+      cursor = openEnd + 1;
+      continue;
+    }
+    const closeToken = `</${matchedTag}`;
+    const closeStart = lower.indexOf(closeToken, openEnd + 1);
+    if (closeStart < 0) break;
+    const closeEnd = lower.indexOf('>', closeStart + closeToken.length);
+    if (closeEnd < 0) break;
+    out += ' ';
+    cursor = closeEnd + 1;
+  }
+  return out;
+}
+
+/**
+ * Single-pass linear-time (`O(N)`) extractor of `<script>` inner bodies that ignores HTML comments outside
+ * scripts while preserving literal `"<!--"` strings inside `<script>` code.
+ */
+function extractScriptBlocks(html: string): string[] {
+  const lower = asciiLower(html);
+  const len = html.length;
+  const blocks: string[] = [];
+  let cursor = 0;
+
+  while (cursor < len && blocks.length < 32) {
+    const lt = lower.indexOf('<', cursor);
+    if (lt < 0) break;
+    if (lower.startsWith('<!--', lt)) {
+      const close = lower.indexOf('-->', lt + 4);
+      if (close < 0) break;
+      cursor = close + 3;
+      continue;
+    }
+    if (lower.startsWith('<script', lt)) {
+      const after = lower.charCodeAt(lt + 7);
+      if (after === 62 || after === 47 || after === 32 || after === 9 || after === 10 || after === 13) {
+        const openEnd = lower.indexOf('>', lt + 7);
+        if (openEnd < 0) break;
+        if (lower.charCodeAt(openEnd - 1) === 47) {
+          cursor = openEnd + 1;
+          continue;
+        }
+        const closeStart = lower.indexOf('</script', openEnd + 1);
+        if (closeStart < 0) break;
+        const closeEnd = lower.indexOf('>', closeStart + 8);
+        if (closeEnd < 0) break;
+        blocks.push(html.slice(openEnd + 1, closeStart));
+        cursor = closeEnd + 1;
+        continue;
+      }
+    }
+    cursor = lt + 1;
+  }
+  return blocks;
+}
+
+/** Extracts visible plain text (excluding comments, scripts, styles, and tags) for heuristic matching. */
+function extractVisibleText(html: string): string {
+  const cleanHtml = stripNonVisibleHtml(html);
+  return decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+}
+
 /** Extracts a visible 4-digit `MMDD` upload-date hint (e.g. `2026-12-21` -> `1221`) from the page text, if present. */
 export function extractUploadDateMmdd(html: string): string | null {
-  const cleanHtml = stripPairedTagBlocks(html, ['script', 'style', 'noscript', 'template']);
-  const text = decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
+  const text = extractVisibleText(html);
 
   const validate = (mRaw: string, dRaw: string): string | null => {
     const m = Number(mRaw);
@@ -570,10 +663,14 @@ export function extractUploadDateMmdd(html: string): string | null {
   return null;
 }
 
-function extractRawTitle(html: string): string | undefined {
-  const titles = extractPairedTagBlocks(html, 'title');
+function extractRawTitleFromClean(cleanHtml: string): string | undefined {
+  const titles = extractPairedTagBlocks(cleanHtml, 'title');
   if (!titles.length) return undefined;
-  return decodeEntities(titles[0].inner).replace(/\s+/g, ' ').trim() || undefined;
+  return sanitizeMetaText(decodeEntities(titles[0].inner)) || undefined;
+}
+
+function extractRawTitle(html: string): string | undefined {
+  return extractRawTitleFromClean(stripNonVisibleHtml(html));
 }
 
 const GENERIC_SITE_TITLE_RE =
@@ -582,8 +679,8 @@ const GENERIC_SITE_TITLE_RE =
 const GENERIC_SITE_DESC_RE =
   /(?:免費縮網址|短網址產生器|縮短網址|lurl\.cc|myppt\.cc|free url shortener|shorten your url)/i;
 
-function cleanPageTitle(html: string): string | undefined {
-  const raw = extractRawTitle(html);
+function cleanPageTitle(cleanHtml: string): string | undefined {
+  const raw = extractRawTitleFromClean(cleanHtml);
   if (!raw) return undefined;
   const stripped = raw.replace(/\s*[-–—|｜]\s*(?:LURL|MyPPT|短網址|縮網址).*$/i, '').trim();
   const candidate = (stripped || raw).slice(0, 120).trim();
@@ -601,13 +698,14 @@ export interface ShortMediaPageMeta {
 
 /** Extracts useful non-boilerplate page metadata (title, description, upload date, file size, expiry) so users see context without opening the link. */
 export function extractShortMediaPageMeta(html: string): ShortMediaPageMeta {
-  const title = cleanPageTitle(html);
+  const cleanHtml = stripNonVisibleHtml(html);
+  const title = cleanPageTitle(cleanHtml);
   let description: string | undefined;
-  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const m of cleanHtml.matchAll(/<meta\b[^>]*>/gi)) {
     const attrs = parseTagAttrs(m[0]);
     const key = (attrs.get('property') ?? attrs.get('name') ?? '').toLowerCase();
     if (key === 'description' || key === 'og:description' || key === 'twitter:description') {
-      const val = (attrs.get('content') ?? '').replace(/\s+/g, ' ').trim();
+      const val = sanitizeMetaText(attrs.get('content') ?? '');
       if (val && val.length >= 4 && !GENERIC_SITE_DESC_RE.test(val)) {
         description = val.slice(0, 200);
         break;
@@ -615,7 +713,6 @@ export function extractShortMediaPageMeta(html: string): ShortMediaPageMeta {
     }
   }
 
-  const cleanHtml = stripPairedTagBlocks(stripHtmlComments(html), ['script', 'style', 'noscript', 'template']);
   const text = decodeEntities(cleanHtml.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ');
 
   let uploadDate: string | undefined;
@@ -654,18 +751,33 @@ export function extractShortMediaPageMeta(html: string): ShortMediaPageMeta {
   };
 }
 
-function normalizeCandidateVideoUrl(raw: string | undefined, pageUrl: string): string | null {
+function hasDirectVideoPathname(rawHref: string, pageUrl: string): boolean {
+  try {
+    const u = new URL(rawHref, pageUrl);
+    return DIRECT_VIDEO_URL_RE.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeCandidateVideoUrl(
+  raw: string | undefined,
+  pageUrl: string,
+  requireVideoPathExt = false,
+): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return null;
-  let resolved: string;
+  let parsed: URL;
   try {
-    resolved = new URL(trimmed, pageUrl).href;
+    parsed = new URL(trimmed, pageUrl);
   } catch {
     return null;
   }
-  if (!resolved.startsWith('https://')) return null;
+  const resolved = parsed.href;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
   if (!isPublicWebUrl(resolved)) return null;
+  if (requireVideoPathExt && !DIRECT_VIDEO_URL_RE.test(parsed.pathname)) return null;
   if (NON_CONTENT_IMG_URL_RE.test(resolved)) return null;
   return resolved;
 }
@@ -754,7 +866,7 @@ function stripNonImageAnchorBlocks(html: string, pageUrl: string): string {
       href.startsWith('#') ||
       /^javascript:/i.test(href) ||
       DIRECT_RASTER_HREF_RE.test(href) ||
-      DIRECT_VIDEO_URL_RE.test(href) ||
+      hasDirectVideoPathname(href, pageUrl) ||
       wrapsUploadedPhoto;
     if (keepAnchor) {
       out += html.slice(cursor, closeEnd + 1);
@@ -787,8 +899,7 @@ export function extractShortMediaFromHtml(
   fileSize?: string;
   expiresText?: string;
 } {
-  const withoutComments = stripHtmlComments(html);
-  const withoutScripts = stripPairedTagBlocks(withoutComments, ['script', 'style', 'noscript', 'template']);
+  const withoutScripts = stripNonVisibleHtml(html);
   // Strip page-chrome landmarks (`<header>`, `<nav>`, `<footer>`, `<aside>`) and non-image link wrappers (ads/nav/social).
   const mainHtml = stripPairedTagBlocks(withoutScripts, ['header', 'nav', 'footer', 'aside']);
   const bodyContent = stripNonImageAnchorBlocks(mainHtml, pageUrl);
@@ -835,9 +946,9 @@ export function extractShortMediaFromHtml(
   // Extract direct video URLs (`<video src>`, `<source src>`, direct video download `<a href="...mp4|webm">`) and optional poster.
   const videos: string[] = [];
   const seenVideos = new Set<string>();
-  const addVideo = (raw: string | undefined) => {
+  const addVideo = (raw: string | undefined, requireVideoPathExt = false) => {
     if (videos.length >= MAX_VIDEOS) return;
-    const norm = normalizeCandidateVideoUrl(raw, pageUrl);
+    const norm = normalizeCandidateVideoUrl(raw, pageUrl, requireVideoPathExt);
     if (!norm || seenVideos.has(norm)) return;
     seenVideos.add(norm);
     videos.push(norm);
@@ -849,7 +960,7 @@ export function extractShortMediaFromHtml(
     if (attrs.get('data-src')) addVideo(attrs.get('data-src'));
     if (!poster && attrs.get('poster')) {
       const p = normalizeCandidateImageUrl(attrs.get('poster'), pageUrl);
-      if (p) poster = p;
+      if (p && p.startsWith('https://')) poster = p;
     }
   }
   for (const m of mainHtml.matchAll(/<source\b[^>]*>/gi)) {
@@ -857,24 +968,26 @@ export function extractShortMediaFromHtml(
     const type = (attrs.get('type') ?? '').toLowerCase();
     const src = attrs.get('src') || attrs.get('data-src');
     if (src && (type.startsWith('video/') || DIRECT_VIDEO_URL_RE.test(src))) {
-      addVideo(src);
+      addVideo(src, !type.startsWith('video/'));
     }
   }
-  if (videos.length === 0) {
-    for (const m of bodyContent.matchAll(/<a\b[^>]*>/gi)) {
-      const attrs = parseTagAttrs(m[0]);
-      const href = attrs.get('href');
-      if (href && DIRECT_VIDEO_URL_RE.test(href)) addVideo(href);
+  let hasVideoAnchorLink = false;
+  for (const m of bodyContent.matchAll(/<a\b[^>]*>/gi)) {
+    const attrs = parseTagAttrs(m[0]);
+    const href = attrs.get('href');
+    if (href && hasDirectVideoPathname(href, pageUrl)) {
+      hasVideoAnchorLink = true;
+      if (videos.length === 0) addVideo(href, true);
     }
   }
   // If `<video>` exists in main HTML without inline src (JS-populated player), look for bounded direct HTTPS video URLs in `<script>` blocks only.
-  // Excludes quotes, parens, commas, semicolons, and whitespace so minified/single-quoted JS literals are never corrupted.
+  // Excludes `?`, `#`, `@`, quotes, parens, commas, semicolons, and whitespace before the extension so query-string `.mp4` traps never match.
   if (videos.length === 0 && /<video\b/i.test(mainHtml)) {
     const scriptVideoRe =
-      /https:\/\/[A-Za-z0-9._~:/?#@!$&*+%=_-]{6,300}\.(?:mp4|webm|m3u8)(?:[?#][A-Za-z0-9._~:/?#@!$&*+%=_-]{0,512})?/gi;
-    for (const block of extractPairedTagBlocks(withoutComments, 'script')) {
-      for (const m of block.inner.matchAll(scriptVideoRe)) {
-        addVideo(m[0]);
+      /https:\/\/[A-Za-z0-9._~:/!$*+%=_-]{6,300}\.(?:mp4|webm|m3u8)(?:[?#][A-Za-z0-9._~:/?#@!$&*+%=_-]{0,512})?/gi;
+    for (const scriptBody of extractScriptBlocks(html)) {
+      for (const m of scriptBody.matchAll(scriptVideoRe)) {
+        addVideo(m[0], true);
         if (videos.length >= MAX_VIDEOS) break;
       }
       if (videos.length >= MAX_VIDEOS) break;
@@ -887,9 +1000,9 @@ export function extractShortMediaFromHtml(
 
   const hasVideo =
     videos.length > 0 ||
+    hasVideoAnchorLink ||
     /<video\b/i.test(mainHtml) ||
-    /<source\b[^>]*type=["']video\//i.test(mainHtml) ||
-    DIRECT_VIDEO_URL_RE.test(bodyContent);
+    /<source\b[^>]*type=["']video\//i.test(mainHtml);
 
   const meta = extractShortMediaPageMeta(html);
   return {
@@ -918,8 +1031,8 @@ export function sanitizeShortMediaPassword(raw: unknown): string | null {
 }
 
 /**
- * Resolves a single allowlisted `lurl.cc` or `myppt.cc` link on explicit user click.
- * Tries visible upload-date + supplied date `MMDD` candidates (max 3) or a single explicit password.
+ * Resolves a single allowlisted `lurl.cc` or `myppt.cc` link on explicit user click or unencrypted entry open.
+ * Tries visible upload-date + supplied date `MMDD` candidates (max 4) or a single explicit password.
  */
 export async function resolveShortMediaLink(
   rawUrl: string,
@@ -1058,7 +1171,7 @@ export async function resolveShortMediaLink(
         message: 'This link contains a video — open it directly to watch.',
       };
     }
-    if (EXPIRED_TEXT_RE.test(initial.html)) {
+    if (EXPIRED_TEXT_RE.test(extractVisibleText(initial.html))) {
       return {
         status: 'external_only',
         url: parsed.canonicalUrl,
@@ -1079,7 +1192,7 @@ export async function resolveShortMediaLink(
   }
 
   // Build bounded password candidates: either the 1 explicit password typed by the user,
-  // or up to 3 deduplicated date-based `MMDD` hints (page upload date -> client dates -> Taipei today).
+  // or up to 4 deduplicated date-based `MMDD` hints (page upload date -> client dates -> Taipei today).
   const explicitPassword = sanitizeShortMediaPassword(opts.password);
   const candidates: string[] = [];
   if (explicitPassword) {
@@ -1200,7 +1313,8 @@ export async function resolveShortMediaLink(
       };
     }
     const stillLocked = parsePasswordForm(step.html, step.url, parsed.host) !== null;
-    if (WRONG_PASSWORD_RE.test(step.html)) sawWrongPassword = true;
+    const stepVisibleText = extractVisibleText(step.html);
+    if (WRONG_PASSWORD_RE.test(stepVisibleText)) sawWrongPassword = true;
     const media = extractShortMediaFromHtml(step.html, step.url);
     if (!stillLocked && (media.images.length > 0 || media.videos.length > 0)) {
       return buildOkResult(media, { passwordProtected: true, unlockedWith: candidate });
@@ -1219,7 +1333,7 @@ export async function resolveShortMediaLink(
         message: 'Unlocked a video — open it directly to watch.',
       };
     }
-    if (!stillLocked && EXPIRED_TEXT_RE.test(step.html)) {
+    if (!stillLocked && EXPIRED_TEXT_RE.test(stepVisibleText)) {
       return {
         status: 'external_only',
         url: parsed.canonicalUrl,

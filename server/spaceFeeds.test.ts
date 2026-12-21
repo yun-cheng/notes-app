@@ -1748,6 +1748,42 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       uploadDate: '2026-12-21',
       unlockedWith: '1221',
     });
+
+    // Per-user sliding-window rate limit (60 req / 60s): advance past earlier requests for a clean window, then burst 60 -> 61st returns 429 with Retry-After.
+    advance(61_000);
+    for (let i = 0; i < 60; i++) {
+      const r = await call(
+        '/api/feeds/resolve-short-media',
+        { method: 'POST', body: JSON.stringify({ url: 'https://evil.example/rate' }) },
+        ann.cookie,
+      );
+      expect(r.status).toBe(400);
+    }
+    const limitedRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://lurl.cc/Demo01' }) },
+      ann.cookie,
+    );
+    expect(limitedRes.status).toBe(429);
+    expect(Number(limitedRes.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+
+    // Independent user is unaffected by ann's rate limit.
+    const bob = await signIn('bob-rl@example.com');
+    const bobRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://lurl.cc/Demo01', candidatePasswords: ['1221'] }) },
+      bob.cookie,
+    );
+    expect(bobRes.status).toBe(200);
+
+    // Sliding window recovers cleanly once 60s elapse.
+    advance(61_000);
+    const recoveredRes = await call(
+      '/api/feeds/resolve-short-media',
+      { method: 'POST', body: JSON.stringify({ url: 'https://lurl.cc/Demo01', candidatePasswords: ['1221'] }) },
+      ann.cookie,
+    );
+    expect(recoveredRes.status).toBe(200);
   });
 
   it('hardens E2EE ptt_comments_snapshots TOCTOU, token-gated RSS isolation, and feeds/clear cleanup', async () => {

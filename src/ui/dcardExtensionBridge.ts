@@ -367,10 +367,32 @@ export function reportDcardVerificationNeeded(
   const key = vaultId?.trim() || '*';
   const prev = verificationAlerts.get(key);
   const nextKind = opts?.kind ?? 'verify';
+  // Never downgrade or shadow an active unexpired 429 rate_limit banner (vault-scoped OR wildcard `*`) with a verify alert.
+  const activeRateLimit = prev ?? (key !== '*' ? verificationAlerts.get('*') : undefined);
+  if (
+    nextKind === 'verify' &&
+    activeRateLimit?.kind === 'rate_limit' &&
+    typeof activeRateLimit.until === 'number' &&
+    activeRateLimit.until > Date.now()
+  ) {
+    return;
+  }
+  const nextUntil =
+    nextKind === 'rate_limit'
+      ? typeof opts?.until === 'number'
+        ? opts.until
+        : prev?.kind === 'rate_limit'
+          ? prev.until
+          : undefined
+      : undefined;
   const nextUrl = opts?.url ? sanitizeDcardVerifyUrl(opts.url) : prev?.url ?? DEFAULT_DCARD_VERIFY_URL;
   const nextMessage =
     opts?.message?.trim() ||
-    (nextKind === 'rate_limit' ? formatRateLimitMessage(opts?.until) : prev?.message || DEFAULT_DCARD_VERIFY_MSG);
+    (nextKind === 'rate_limit'
+      ? formatRateLimitMessage(nextUntil)
+      : prev?.kind === nextKind && prev?.message
+        ? prev.message
+        : DEFAULT_DCARD_VERIFY_MSG);
   const nextSince = typeof opts?.since === 'number' && opts.since > 0 ? opts.since : Date.now();
   // Only preserve a dismissed state when updating the same alert kind (never suppress a new rate_limit after a dismissed verify).
   const nextDismissed = opts?.keepDismissed && prev?.kind === nextKind ? (prev?.dismissed ?? false) : false;
@@ -379,7 +401,7 @@ export function reportDcardVerificationNeeded(
     prev.message === nextMessage &&
     prev.url === nextUrl &&
     prev.kind === nextKind &&
-    prev.until === opts?.until &&
+    prev.until === nextUntil &&
     prev.dismissed === nextDismissed &&
     Math.abs(prev.since - nextSince) < 1000
   ) {
@@ -392,7 +414,7 @@ export function reportDcardVerificationNeeded(
     since: nextSince,
     dismissed: nextDismissed,
     kind: nextKind,
-    ...(typeof opts?.until === 'number' ? { until: opts.until } : {}),
+    ...(typeof nextUntil === 'number' ? { until: nextUntil } : {}),
   });
   emitVerificationChange();
 }
@@ -673,14 +695,14 @@ export async function syncDcardPostViaExtension(opts: {
       message: formatRateLimitMessage(res.rateLimitedUntil),
       url: opts.url,
     });
-  } else if (res.ok) {
-    clearDcardVerificationNeeded(opts.vaultId);
   } else if (res.needsVerification) {
     reportDcardVerificationNeeded(opts.vaultId, {
       kind: 'verify',
       message: 'Dcard needs browser verification before syncing posts and comments.',
       url: opts.url,
     });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts.vaultId);
   }
   return res;
 }
@@ -748,16 +770,6 @@ export async function fetchDcardSubcommentsViaExtension(opts: {
     35_000,
   );
   if (!res) return { ok: false, error: 'Chrome extension timed out while loading replies from Dcard.' };
-  if (res.ok) {
-    clearDcardVerificationNeeded(opts.vaultId);
-    const sanitized = sanitizeDcardSubComments(res.subComments, { remaining: 30 }, 30);
-    return {
-      ok: true,
-      floor: typeof res.floor === 'number' ? res.floor : floor,
-      ...(typeof res.commentId === 'string' && res.commentId ? { commentId: res.commentId } : {}),
-      subComments: sanitized,
-    };
-  }
   if (res.rateLimited) {
     reportDcardVerificationNeeded(opts.vaultId, {
       kind: 'rate_limit',
@@ -771,6 +783,19 @@ export async function fetchDcardSubcommentsViaExtension(opts: {
       message: 'Dcard needs browser verification before loading replies.',
       url: opts.url,
     });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts.vaultId);
+  }
+  if (res.ok) {
+    const sanitized = sanitizeDcardSubComments(res.subComments, { remaining: 30 }, 30);
+    return {
+      ok: true,
+      floor: typeof res.floor === 'number' ? res.floor : floor,
+      ...(typeof res.commentId === 'string' && res.commentId ? { commentId: res.commentId } : {}),
+      ...(res.rateLimited ? { rateLimited: true, ...(res.rateLimitedUntil ? { rateLimitedUntil: res.rateLimitedUntil } : {}) } : {}),
+      ...(res.needsVerification ? { needsVerification: true } : {}),
+      subComments: sanitized,
+    };
   }
   return res;
 }
@@ -806,7 +831,7 @@ export async function syncDcardPostsBatchViaExtension(
   return res;
 }
 
-/** True when a card hasn't been auto-synced in the last 5 minutes (prevents redundant fetches on rapid re-opens). */
+/** True when a card hasn't been auto-synced in the last 30 minutes (prevents redundant fetches on rapid re-opens). */
 export function shouldAutoSyncDcardPost(key: string, now = Date.now()): boolean {
   const last = postAutoSyncTimestamps.get(key);
   return last === undefined || now - last >= AUTO_SYNC_COOLDOWN_MS;

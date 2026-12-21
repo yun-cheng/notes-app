@@ -84,4 +84,102 @@ describe('shortMediaStore', () => {
     // Stale response from previous account must NEVER populate the new session's cache
     expect(getCachedShortMedia('https://lurl.cc/Secret01')).toBeNull();
   });
+
+  it('prevents a slower auto-load from overwriting a newer manual unlock in the cache', async () => {
+    let resolveAuto!: (v: ShortMediaResolveResponse) => void;
+    let resolveManual!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(
+        () =>
+          new Promise<ShortMediaResolveResponse>((r) => {
+            resolveAuto = r;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ShortMediaResolveResponse>((r) => {
+            resolveManual = r;
+          }),
+      );
+
+    const url = 'https://lurl.cc/Race01';
+    const autoP = resolveShortMediaWithCache({ url, candidatePasswords: ['1221'] });
+    const manualP = resolveShortMediaWithCache({ url, password: 'secret' });
+
+    const unlocked: ShortMediaResolveResponse = {
+      status: 'ok',
+      url,
+      host: 'lurl.cc',
+      images: ['https://img.lurl.cc/uploads/unlocked.jpg'],
+      unlockedWith: 'secret',
+    };
+    resolveManual(unlocked);
+    expect(await manualP).toEqual(unlocked);
+    expect(getCachedShortMedia(url)).toEqual(unlocked);
+
+    // Slower auto-load resolves afterwards with password_required — must NOT overwrite unlocked cache entry!
+    resolveAuto({
+      status: 'password_required',
+      url,
+      host: 'lurl.cc',
+      passwordProtected: true,
+    });
+    await autoP;
+    expect(getCachedShortMedia(url)).toEqual(unlocked);
+
+    // Direct non-forced downgrade is also refused, whereas forced refresh is allowed.
+    setCachedShortMedia(url, { status: 'password_required', url, host: 'lurl.cc', passwordProtected: true });
+    expect(getCachedShortMedia(url)).toEqual(unlocked);
+    setCachedShortMedia(
+      url,
+      { status: 'password_required', url, host: 'lurl.cc', passwordProtected: true },
+      Date.now(),
+      { allowDowngrade: true },
+    );
+    expect(getCachedShortMedia(url)?.status).toBe('password_required');
+  });
+
+  it('clears stale inFlightAuto on manual unlock and lets a slower ok unlock upgrade a faster locked result', async () => {
+    let resolveAuto!: (v: ShortMediaResolveResponse) => void;
+    let resolveGood!: (v: ShortMediaResolveResponse) => void;
+    let resolveWrong!: (v: ShortMediaResolveResponse) => void;
+    let resolveFreshAuto!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveAuto = r; }))
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveGood = r; }))
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveFreshAuto = r; }))
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveWrong = r; }));
+
+    const url = 'https://lurl.cc/Upgrade01';
+    const autoP = resolveShortMediaWithCache({ url, candidatePasswords: ['1221'] });
+    // Starting manual unlock clears stale inFlightAuto.
+    const goodP = resolveShortMediaWithCache({ url, password: 'good' });
+    // Mounting another auto-load card must NOT reuse the superseded autoP.
+    const freshAutoP = resolveShortMediaWithCache({ url, candidatePasswords: ['1221'] });
+    // A second concurrent wrong password starts latest and finishes FIRST with password_required.
+    const wrongP = resolveShortMediaWithCache({ url, password: 'wrong' });
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(4);
+
+    resolveWrong({ status: 'password_required', url, host: 'lurl.cc', passwordProtected: true, wrongPassword: true });
+    await wrongP;
+    expect(getCachedShortMedia(url)?.status).toBe('password_required');
+
+    // Slower `good` unlock still upgrades the `password_required` cache entry to `ok`!
+    const unlocked: ShortMediaResolveResponse = {
+      status: 'ok',
+      url,
+      host: 'lurl.cc',
+      images: ['https://img.lurl.cc/uploads/good.jpg'],
+      unlockedWith: 'good',
+    };
+    resolveGood(unlocked);
+    await goodP;
+    expect(getCachedShortMedia(url)).toEqual(unlocked);
+
+    // Resolving both auto-loads afterwards must never downgrade the unlocked entry.
+    resolveAuto({ status: 'password_required', url, host: 'lurl.cc', passwordProtected: true });
+    resolveFreshAuto({ status: 'password_required', url, host: 'lurl.cc', passwordProtected: true });
+    await Promise.all([autoP, freshAutoP]);
+    expect(getCachedShortMedia(url)).toEqual(unlocked);
+  });
 });

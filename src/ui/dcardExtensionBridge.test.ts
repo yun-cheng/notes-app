@@ -16,6 +16,7 @@ import {
   resetDcardExtensionBridgeState,
   shouldAutoSyncDcardPost,
   syncDcardBoardsViaExtension,
+  syncDcardPostViaExtension,
 } from './dcardExtensionBridge';
 
 function installFakeTopWindow(origin: string, onPost: (data: Record<string, unknown>, transfer?: unknown[]) => void) {
@@ -795,5 +796,151 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
     expect(posted.length).toBe(4);
     expect(posted[2]).toMatchObject({ kind: 'board', forum: 'tech_job' });
     expect(posted[3]).toMatchObject({ kind: 'rate_limit', status: 429 });
+
+    // 4. Hardening: pinned/ids/small-limit board responses mark paginated=true, oversized chunked json XHR is dropped,
+    //    and hook guard is non-enumerable (no globalThis.__notesDcardPassiveHooked fingerprint).
+    expect(Object.keys(fakeWindow)).not.toContain('__notesDcardPassiveHooked');
+    posted.length = 0;
+    xhr.open('GET', '/service/api/v2/forums/tech_job/posts?popular=true&pinned=true');
+    xhr.send();
+    xhr.triggerLoad(200, [{ id: 1, title: 'Pinned' }]);
+    xhr.open('GET', '/service/api/v2/forums/tech_job/posts?popular=true&limit=3');
+    xhr.send();
+    xhr.triggerLoad(200, [{ id: 2, title: 'Mini widget' }]);
+    xhr.open('GET', '/service/api/v2/forums/tech_job/posts?ids=1,2');
+    xhr.send();
+    xhr.triggerLoad(200, [{ id: 3, title: 'By IDs' }]);
+    expect(posted).toHaveLength(3);
+    for (const item of posted) {
+      expect(item).toMatchObject({ kind: 'board', paginated: true });
+    }
+
+    posted.length = 0;
+    xhr.responseType = 'json';
+    xhr.response = Array.from({ length: 201 }, (_, i) => ({ id: i }));
+    xhr.open('GET', '/service/api/v2/forums/tech_job/posts?popular=true');
+    xhr.send();
+    xhr.triggerLoad(200, []);
+    expect(posted).toHaveLength(0);
+  });
+
+  it('v0.10.0 hardening: never downgrades active rate_limit to verify, preserves partial post needsVerification, and blocks manual SYNC_DCARD_BOARDS during 429', async () => {
+    resetDcardExtensionBridgeState();
+    const future = Date.now() + 30 * 60_000;
+    reportDcardVerificationNeeded('v-keep', { kind: 'rate_limit', until: future });
+    // Incoming Cloudflare verify ping must NOT downgrade or clobber an active rate_limit banner (vault-scoped OR wildcard `*`).
+    reportDcardVerificationNeeded('v-keep', { kind: 'verify' });
+    expect(getDcardVerificationAlert('v-keep')).toMatchObject({ kind: 'rate_limit', until: future });
+    reportDcardVerificationNeeded(undefined, { kind: 'rate_limit', until: future });
+    reportDcardVerificationNeeded('v-wild', { kind: 'verify' });
+    expect(getDcardVerificationAlert('v-wild')).toMatchObject({ kind: 'rate_limit', until: future });
+    clearDcardVerificationNeeded(undefined, { clearRateLimit: true });
+
+    // Partial post sync (`ok: true` + `needsVerification: true`) must raise verification alert instead of clearing it.
+    const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+    const { fakeWin, emit } = installFakeTopWindow('https://notes.test', (data) => {
+      if (data.direction !== 'web-to-ext') return;
+      emit({
+        channel: 'notes-feed-bridge',
+        direction: 'ext-to-web',
+        requestId: data.requestId,
+        ok: true,
+        throttled: true,
+        needsVerification: true,
+      });
+    });
+    (globalThis as unknown as { window: unknown }).window = fakeWin;
+    try {
+      const postRes = await syncDcardPostViaExtension({
+        vaultId: 'v-partial',
+        url: 'https://www.dcard.tw/f/tech_job/p/256789101',
+      });
+      expect(postRes.ok).toBe(true);
+      expect(getDcardVerificationAlert('v-partial')?.kind).toBe('verify');
+    } finally {
+      if (prevWindow === undefined) delete (globalThis as unknown as { window?: unknown }).window;
+      else (globalThis as unknown as { window: unknown }).window = prevWindow;
+    }
+
+    // Background SYNC_DCARD_BOARDS must unconditionally respect active 429 rateLimitedUntil even with manual: true,
+    // and tryInjectDcardContentScript must inject MAIN-world dcard-passive-hook.js alongside extractors.js/content.js.
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const injectedScripts: Array<{ files: string[]; world?: string }> = [];
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+      },
+      stats: { dcard: { rateLimitedUntil: Date.now() + 20 * 60_000 } },
+    };
+    let sendCalls = 0;
+    const runtimeMock: Record<string, unknown> = {
+      id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      getManifest: () => ({ version: '0.10.0' }),
+      lastError: undefined,
+    };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: runtimeMock,
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+      scripting: {
+        executeScript: async (spec: { files: string[]; world?: string }) => {
+          injectedScripts.push(spec);
+          return [];
+        },
+      },
+      tabs: {
+        get: async (tabId: number) => ({ id: tabId, url: 'https://www.dcard.tw/f/tech_job' }),
+        query: async () => [
+          { id: 22, url: 'https://www.dcard.tw/f/tech_job', status: 'complete', discarded: false, active: false, title: '科技業 - Dcard' },
+        ],
+        sendMessage: (_tabId: number, _msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          sendCalls++;
+          if (sendCalls === 1) {
+            runtimeMock.lastError = { message: 'Could not establish connection. Receiving end does not exist.' };
+            cb(undefined);
+            runtimeMock.lastError = undefined;
+            return;
+          }
+          cb({ ok: true, floor: 1, subComments: [] });
+        },
+      },
+    };
+    try {
+      const bg = await importBackgroundModule();
+      const prodSender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/journal' };
+      const blockedBoard = await bg.handleWebBridgeMessage(
+        { action: 'SYNC_DCARD_BOARDS', payload: { vaultId: 'vault-A', boards: ['tech_job'], manual: true } },
+        prodSender,
+      );
+      expect(blockedBoard.ok).toBe(false);
+      expect(blockedBoard.rateLimited).toBe(true);
+      expect(sendCalls).toBe(0);
+
+      // Clear rate limit and trigger content-script injection recovery -> verify MAIN-world passive hook is injected first.
+      store.stats = {};
+      const subRes = await bg.handleWebBridgeMessage(
+        { action: 'FETCH_DCARD_SUBCOMMENTS', payload: { vaultId: 'vault-A', postId: '256789101', floor: 1 } },
+        prodSender,
+      );
+      expect(subRes.ok).toBe(true);
+      expect(injectedScripts).toEqual([
+        expect.objectContaining({ files: ['dcard-passive-hook.js'], world: 'MAIN' }),
+        expect.objectContaining({ files: ['extractors.js', 'content.js'] }),
+      ]);
+    } finally {
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
   });
 });

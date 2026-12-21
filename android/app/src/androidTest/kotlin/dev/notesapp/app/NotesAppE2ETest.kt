@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -709,6 +710,386 @@ class NotesAppE2ETest {
         composeRule.onNodeWithContentDescription("Back").assertIsDisplayed()
         composeRule.onNodeWithText("Quick notes").assertDoesNotExist()
         composeRule.onNodeWithText("Written in dark landscape").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun multiSpaceSwitchingAndPinLockRelockPrivacyBoundary() {
+        val personalVaultId = "vault-${server.account.id}"
+        val diaryVaultId = "v-e2e-diary"
+        server.vaults.add(
+            Vault(
+                id = diaryVaultId,
+                name = "Diary",
+                owner_id = server.account.id,
+                lock = "pin",
+                pin = VaultPin.hash("1234"),
+                created_at = 2_000L,
+            ),
+        )
+        server.seq++
+        server.records["e2e-personal-pub"] = CardRecord(
+            id = "e2e-personal-pub",
+            vault_id = personalVaultId,
+            updated_at = 2_100L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"note","title":"Public workspace note","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Visible in Personal"}]}]},"tags":[],"createdAt":2100}""",
+        )
+        server.seq++
+        server.records["e2e-diary-secret"] = CardRecord(
+            id = "e2e-diary-secret",
+            vault_id = diaryVaultId,
+            updated_at = 2_200L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"note","title":"Private vault secret","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Hidden behind PIN 1234"}]}]},"tags":[],"createdAt":2200}""",
+        )
+
+        val model = startSignedInModel()
+        model.page = Page.Journal(StreamFilter())
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(412.dp, 915.dp))) {
+                NotesTheme {
+                    CompositionLocalProvider(LocalModel provides model) {
+                        Root()
+                    }
+                }
+            }
+        }
+
+        // 1. While Diary is locked, global Search must not leak its title or body.
+        composeRule.runOnUiThread { model.page = Page.Search }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("Private vault")
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("No results for", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Check non-editable result nodes (the search field itself holds EditableText "Private vault").
+        assertTrue(
+            composeRule.onAllNodes(hasText("Private vault secret") and !hasSetTextAction()).fetchSemanticsNodes().isEmpty(),
+        )
+        assertTrue(
+            composeRule.onAllNodesWithText("Hidden behind PIN 1234").fetchSemanticsNodes().isEmpty(),
+        )
+        composeRule.runOnUiThread { clearIme?.invoke() }
+
+        // 2. Switch across unlocked Personal and PIN-locked Diary from Spaces home.
+        composeRule.runOnUiThread { model.page = Page.Journal(StreamFilter()) }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Personal").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Diary").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Personal").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Public workspace note").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Private vault secret").assertDoesNotExist()
+
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Diary").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Diary").performClick()
+
+        // 3. Locked boundary blocks wrong PIN and unlocks on 1234.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("PIN").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Private vault secret").assertDoesNotExist()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("0000")
+        composeRule.onNodeWithContentDescription("Unlock").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.pinFailures == 1 }
+        composeRule.onNodeWithText("Private vault secret").assertDoesNotExist()
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("1234")
+        composeRule.onNodeWithContentDescription("Unlock").performClick()
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            diaryVaultId !in model.lockedVaults &&
+                composeRule.onAllNodesWithText("Private vault secret").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Private vault secret").assertIsDisplayed()
+
+        // 4. Re-locking the space immediately restores the PIN gate and hides the secret.
+        composeRule.onNodeWithContentDescription("Lock space").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            diaryVaultId in model.lockedVaults &&
+                composeRule.onAllNodesWithText("PIN").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Private vault secret").assertDoesNotExist()
+    }
+
+    @Test
+    fun todoCompletionAndBoardViewSwitchEndToEnd() {
+        val personalVaultId = "vault-${server.account.id}"
+        server.seq++
+        server.records["e2e-board-todo-1"] = CardRecord(
+            id = "e2e-board-todo-1",
+            vault_id = personalVaultId,
+            updated_at = 3_100L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"todo","title":"Ship native board E2E","status":"open","due":null,"completedAt":null,"content":{"type":"doc","content":[]},"tags":[],"createdAt":3100}""",
+        )
+        server.seq++
+        server.records["e2e-board-todo-2"] = CardRecord(
+            id = "e2e-board-todo-2",
+            vault_id = personalVaultId,
+            updated_at = 3_200L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"todo","title":"Verify waiting column","status":"open","due":null,"completedAt":null,"content":{"type":"doc","content":[]},"tags":[],"createdAt":3200}""",
+        )
+
+        val model = startSignedInModel()
+        model.page = Page.Journal(StreamFilter(vaultId = personalVaultId))
+
+        composeRule.setContent {
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+
+        // 1. Complete the first todo directly in the List stream.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Ship native board E2E").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithContentDescription("Not done").fetchSemanticsNodes().size >= 2
+        }
+        composeRule.onAllNodesWithContentDescription("Not done")[0].performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.card("e2e-board-todo-1")?.isDone == true || model.card("e2e-board-todo-2")?.isDone == true
+        }
+
+        // 2. Switch layout from List to Board and verify Open / Waiting / Done columns render.
+        composeRule.onNodeWithContentDescription("Show as: List").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Board").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Board").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithContentDescription("Show as: Board").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Open").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("board-column-open").assertExists()
+        composeRule.onNodeWithTag("board-column-waiting").assertExists()
+        composeRule.onNodeWithTag("board-column-done").assertExists()
+
+        // 3. Move the remaining open todo to Waiting via the Board card grip menu and verify sync.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithContentDescription("Drag to move, or tap for a menu").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onAllNodesWithContentDescription("Drag to move, or tap for a menu")[0].performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Move to Waiting").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Move to Waiting").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.index.todos.any { it.waiting }
+        }
+
+        runBlocking { model.sync?.sync() }
+        assertTrue(server.records.values.any { "\"status\":\"done\"" in it.payload })
+        assertTrue(server.records.values.any { "\"waiting\":true" in it.payload })
+
+        // 4. Switch back to List view.
+        composeRule.onNodeWithContentDescription("Show as: Board").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("List").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("List").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithContentDescription("Show as: List").fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun searchCategoryFilterChipsAndArchivedToggleEndToEnd() {
+        val personalVaultId = "vault-${server.account.id}"
+        server.seq++
+        server.records["e2e-sf-note"] = CardRecord(
+            id = "e2e-sf-note",
+            vault_id = personalVaultId,
+            updated_at = 4_100L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"note","title":"Orbit architecture spec","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Live note about orbit"}]}]},"tags":[],"createdAt":4100}""",
+        )
+        server.seq++
+        server.records["e2e-sf-todo"] = CardRecord(
+            id = "e2e-sf-todo",
+            vault_id = personalVaultId,
+            updated_at = 4_200L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"todo","title":"Orbit launch checklist","status":"open","due":null,"completedAt":null,"content":{"type":"doc","content":[]},"tags":[],"createdAt":4200}""",
+        )
+        server.seq++
+        server.records["e2e-sf-archived"] = CardRecord(
+            id = "e2e-sf-archived",
+            vault_id = personalVaultId,
+            updated_at = 4_300L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"note","title":"Orbit archived retro","archived":true,"content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Archived orbit retro"}]}]},"tags":[],"createdAt":4300}""",
+        )
+
+        val model = startSignedInModel()
+        model.page = Page.Search
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(412.dp, 915.dp))) {
+                NotesTheme {
+                    CompositionLocalProvider(LocalModel provides model) {
+                        Root()
+                    }
+                }
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("orbit")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+
+        // Default shows live note + todo and excludes archived.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Orbit architecture spec").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Orbit launch checklist").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Orbit archived retro").assertDoesNotExist()
+
+        // Filter to Todos only.
+        composeRule.onNodeWithText("Todos 1").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Orbit architecture spec").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText("Orbit launch checklist").assertIsDisplayed()
+
+        // Filter to Notes only.
+        composeRule.onNodeWithText("Notes 1").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Orbit launch checklist").fetchSemanticsNodes().isEmpty() &&
+                composeRule.onAllNodesWithText("Orbit architecture spec").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Orbit architecture spec").assertIsDisplayed()
+
+        // Include Archived notes.
+        composeRule.onNodeWithText("Archived").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Orbit archived retro").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Orbit archived retro").assertIsDisplayed()
+    }
+
+    @Test
+    fun entryEditUndoToastAndTrashRestoreEndToEnd() {
+        val personalVaultId = "vault-${server.account.id}"
+        server.seq++
+        server.records["e2e-undo-note"] = CardRecord(
+            id = "e2e-undo-note",
+            vault_id = personalVaultId,
+            updated_at = 5_100L,
+            deleted = false,
+            seq = server.seq,
+            payload = """{"type":"note","title":"Quarterly plan","content":{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Initial body"}]}]},"tags":[],"createdAt":5100}""",
+        )
+
+        val model = startSignedInModel()
+        model.page = Page.Journal(StreamFilter(vaultId = personalVaultId))
+
+        var clearIme: (() -> Unit)? = null
+        composeRule.setContent {
+            val focus = LocalFocusManager.current
+            val kb = LocalSoftwareKeyboardController.current
+            clearIme = {
+                focus.clearFocus(force = true)
+                kb?.hide()
+            }
+            NotesTheme {
+                CompositionLocalProvider(LocalModel provides model) {
+                    Root()
+                }
+            }
+        }
+
+        // 1. Open EntrySheet, edit title, and save via Done.
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Quarterly plan").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Quarterly plan").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-undo-note" }
+        composeRule.onNode(hasSetTextAction() and hasText("Quarterly plan")).performTextReplacement("Quarterly plan v2")
+        composeRule.runOnUiThread { clearIme?.invoke() }
+        composeRule.onNodeWithText("Done").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.openEntry == null &&
+                model.card("e2e-undo-note")?.title == "Quarterly plan v2" &&
+                composeRule.onAllNodesWithText("Quarterly plan v2").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 2. Move to Trash and immediately Undo via the toast button.
+        composeRule.onNodeWithText("Quarterly plan v2").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-undo-note" }
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Move to Trash").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Move to Trash").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.card("e2e-undo-note")?.deleted == true &&
+                composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Undo").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            model.card("e2e-undo-note")?.deleted == false &&
+                composeRule.onAllNodesWithText("Quarterly plan v2").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 3. Move to Trash again and restore from Page.Trash.
+        composeRule.onNodeWithText("Quarterly plan v2").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-undo-note" }
+        composeRule.onNodeWithContentDescription("More options").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Move to Trash").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Move to Trash").performScrollTo().performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.card("e2e-undo-note")?.deleted == true }
+
+        composeRule.runOnUiThread { model.page = Page.Trash() }
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Quarterly plan v2").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Quarterly plan v2").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) {
+            composeRule.onAllNodesWithText("Restore").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Restore").performClick()
+        composeRule.waitUntil(timeoutMillis = 10_000L) { model.card("e2e-undo-note")?.deleted == false }
+
+        runBlocking { model.sync?.sync() }
+        val restored = server.records["e2e-undo-note"]
+        assertTrue(restored != null && !restored.deleted && "Quarterly plan v2" in restored.payload)
     }
 
     private fun startSignedInModel(preserveDisk: Boolean = false): AppModel {

@@ -1,0 +1,1078 @@
+{
+  "$schemaVersion": 1,
+  "$description": "Cross-platform Feeds golden test vectors shared by Web (TypeScript/Vitest), Android (Kotlin), and Apple (Swift/NotesKit). Every optional field is serialized explicitly as null (or boolean false) so strict decoders (kotlinx.serialization, Swift Codable) can decode every section directly without untyped maps.",
+  "pttParser": {
+    "normalizeBoardName": [
+      { "name": "bare board name", "input": "Stock", "expected": "Stock" },
+      { "name": "bare hyphenated board", "input": "home-sale", "expected": "home-sale" },
+      { "name": "board index URL", "input": "https://www.ptt.cc/bbs/Soft_Job/index.html", "expected": "Soft_Job" },
+      { "name": "article permalink URL", "input": "https://ptt.cc/bbs/Gossiping/M.1700000000.A.123.html", "expected": "Gossiping" },
+      { "name": "atom feed URL", "input": "https://www.ptt.cc/atom/C_Chat.xml", "expected": "C_Chat" },
+      { "name": "non-PTT host rejected", "input": "https://evil-ptt.cc/bbs/Stock/index.html", "expected": null },
+      { "name": "blank rejected", "input": "   ", "expected": null }
+    ],
+    "parseBoardUrl": [
+      {
+        "name": "plain board URL defaults",
+        "input": "http://ptt.cc/bbs/Stock/index1234.html",
+        "expected": {
+          "board": "Stock",
+          "fetchUrl": "https://www.ptt.cc/bbs/Stock/index.html",
+          "canonicalUrl": "https://www.ptt.cc/bbs/Stock/index.html",
+          "minPush": 0,
+          "skipAnnouncements": true,
+          "titleTags": [],
+          "keywords": [],
+          "authors": []
+        }
+      },
+      {
+        "name": "full hash filter options with dedup and clamping",
+        "input": "https://www.ptt.cc/bbs/Soft_Job/index.html#minPush=150&skipAnn=0&tags=%5B%E6%83%85%E5%A0%B1%5D,%E6%96%B0%E8%81%9E,%E6%83%85%E5%A0%B1&q=AI,TSMC,ai&authors=@Alice,bob%20(Bob),alice",
+        "expected": {
+          "board": "Soft_Job",
+          "fetchUrl": "https://www.ptt.cc/bbs/Soft_Job/index.html",
+          "canonicalUrl": "https://www.ptt.cc/bbs/Soft_Job/index.html#minPush=100&skipAnn=0&tags=%E6%83%85%E5%A0%B1%2C%E6%96%B0%E8%81%9E&q=AI%2CTSMC&authors=Alice%2Cbob",
+          "minPush": 100,
+          "skipAnnouncements": false,
+          "titleTags": ["情報", "新聞"],
+          "keywords": ["AI", "TSMC"],
+          "authors": ["Alice", "bob"]
+        }
+      },
+      {
+        "name": "article URL rejected as board URL",
+        "input": "https://www.ptt.cc/bbs/Stock/M.1700000000.A.ABC.html",
+        "expected": null
+      },
+      {
+        "name": "javascript scheme rejected",
+        "input": "javascript:alert(1)",
+        "expected": null
+      }
+    ],
+    "parseArticleUrl": [
+      {
+        "name": "standard M article with unix timestamp",
+        "input": "http://ptt.cc/bbs/Stock/M.1734700000.A.1A2.html",
+        "expected": {
+          "board": "Stock",
+          "articleId": "M.1734700000.A.1A2",
+          "publishedAtMs": 1734700000000,
+          "canonicalUrl": "https://www.ptt.cc/bbs/Stock/M.1734700000.A.1A2.html"
+        }
+      },
+      {
+        "name": "G article variant",
+        "input": "https://www.ptt.cc/bbs/home-sale/G.1700000123.A.FF.html",
+        "expected": {
+          "board": "home-sale",
+          "articleId": "G.1700000123.A.FF",
+          "publishedAtMs": 1700000123000,
+          "canonicalUrl": "https://www.ptt.cc/bbs/home-sale/G.1700000123.A.FF.html"
+        }
+      },
+      {
+        "name": "board index URL rejected as article",
+        "input": "https://www.ptt.cc/bbs/Stock/index.html",
+        "expected": null
+      },
+      {
+        "name": "foreign host rejected",
+        "input": "https://www.ptt.cc.evil.com/bbs/Stock/M.1734700000.A.1A2.html",
+        "expected": null
+      }
+    ],
+    "parsePushCount": [
+      { "input": "", "expected": { "label": "", "score": 0 } },
+      { "input": "  ", "expected": { "label": "", "score": 0 } },
+      { "input": "1", "expected": { "label": "1", "score": 1 } },
+      { "input": "43", "expected": { "label": "43", "score": 43 } },
+      { "input": "99", "expected": { "label": "99", "score": 99 } },
+      { "input": "100", "expected": { "label": "爆", "score": 100 } },
+      { "input": "爆", "expected": { "label": "爆", "score": 100 } },
+      { "input": "X1", "expected": { "label": "X1", "score": -10 } },
+      { "input": "x5", "expected": { "label": "X5", "score": -50 } },
+      { "input": "X9", "expected": { "label": "X9", "score": -90 } },
+      { "input": "XX", "expected": { "label": "XX", "score": -100 } }
+    ],
+    "formatPushLabel": [
+      { "netScore": 150, "expected": "爆" },
+      { "netScore": 100, "expected": "爆" },
+      { "netScore": 42, "expected": "42" },
+      { "netScore": 1, "expected": "1" },
+      { "netScore": 0, "expected": "" },
+      { "netScore": -9, "expected": "" },
+      { "netScore": -10, "expected": "X1" },
+      { "netScore": -29, "expected": "X2" },
+      { "netScore": -99, "expected": "X9" },
+      { "netScore": -100, "expected": "XX" },
+      { "netScore": -250, "expected": "XX" }
+    ],
+    "cleanCommentTime": [
+      { "input": "114.32.12.5 12/18 14:20", "expected": "12/18 14:20" },
+      { "input": "2001:b011:3800::1 12/18 14:20", "expected": "12/18 14:20" },
+      { "input": "::ffff:114.32.12.5 12/18 14:20", "expected": "12/18 14:20" },
+      { "input": "114.32.12.5", "expected": "" },
+      { "input": "12/18 14:20", "expected": "12/18 14:20" },
+      { "input": "14:20:35", "expected": "14:20:35" }
+    ],
+    "titleTagAndSeries": [
+      {
+        "name": "reply to tagged post",
+        "board": "Stock",
+        "title": "Re: [標的] 2330 台積電 長期看多",
+        "expectedTag": "標的",
+        "expectedSeries": {
+          "key": "stock::[標的] 2330 台積電 長期看多",
+          "baseTitle": "[標的] 2330 台積電 長期看多",
+          "isReply": true,
+          "isForward": false
+        }
+      },
+      {
+        "name": "forwarded reply",
+        "board": "Soft_Job",
+        "title": "Fw: Re: [請益] 系統設計面試準備",
+        "expectedTag": "請益",
+        "expectedSeries": {
+          "key": "soft_job::[請益] 系統設計面試準備",
+          "baseTitle": "[請益] 系統設計面試準備",
+          "isReply": true,
+          "isForward": true
+        }
+      },
+      {
+        "name": "untagged original title",
+        "board": "Gossiping",
+        "title": "純標題討論串",
+        "expectedTag": null,
+        "expectedSeries": {
+          "key": "gossiping::純標題討論串",
+          "baseTitle": "純標題討論串",
+          "isReply": false,
+          "isForward": false
+        }
+      }
+    ],
+    "matchesBoardFilters": [
+      {
+        "name": "skips announcement by default",
+        "entry": { "title": "[公告] 板規更新", "author": "mod", "pushScore": 100, "isAnnouncement": true },
+        "filter": { "minPush": 0, "skipAnnouncements": true, "titleTags": [], "keywords": [], "authors": [] },
+        "expected": false
+      },
+      {
+        "name": "matches combined minPush + tag + keyword + author",
+        "entry": { "title": "Re: [情報] 2330 台積電 Q4 營收", "author": "alice (Alice)", "pushScore": 50, "isAnnouncement": false },
+        "filter": { "minPush": 30, "skipAnnouncements": true, "titleTags": ["情報"], "keywords": ["台積電"], "authors": ["alice"] },
+        "expected": true
+      },
+      {
+        "name": "rejects when pushScore below minPush",
+        "entry": { "title": "[情報] 2330 台積電 Q4 營收", "author": "alice", "pushScore": 12, "isAnnouncement": false },
+        "filter": { "minPush": 30, "skipAnnouncements": true, "titleTags": ["情報"], "keywords": [], "authors": [] },
+        "expected": false
+      }
+    ],
+    "parseBoardIndex": {
+      "name": "parses normal rows, skips deleted rows, marks sticky rows after r-list-sep, and extracts prevPageUrl",
+      "board": "Stock",
+      "nowIso": "2026-12-21T00:00:00Z",
+      "html": "<a href=\"/bbs/Stock/index8800.html\">‹ 上頁</a><div class=\"r-ent\"><div class=\"nrec\"><span class=\"hl f1\">爆</span></div><div class=\"title\"><a href=\"/bbs/Stock/M.1734700000.A.1A2.html\">[情報] 台積電法說</a></div><div class=\"meta\"><div class=\"author\">alice</div><div class=\"date\">12/20</div><div class=\"mark\">M</div></div></div><div class=\"r-ent\"><div class=\"nrec\"></div><div class=\"title\">(本文已被刪除) [spammer]</div></div><div class=\"r-list-sep\"></div><div class=\"r-ent\"><div class=\"nrec\"></div><div class=\"title\"><a href=\"/bbs/Stock/M.1734600000.A.001.html\">[公告] 置底板規</a></div><div class=\"meta\"><div class=\"author\">mod</div><div class=\"date\">12/01</div><div class=\"mark\">!</div></div></div>",
+      "expectedPrevPageUrl": "https://www.ptt.cc/bbs/Stock/index8800.html",
+      "expectedEntries": [
+        {
+          "articleId": "M.1734700000.A.1A2",
+          "externalId": "ptt:Stock:M.1734700000.A.1A2",
+          "title": "[情報] 台積電法說",
+          "author": "alice",
+          "pushLabel": "爆",
+          "pushScore": 100,
+          "isSticky": false,
+          "isAnnouncement": false
+        },
+        {
+          "articleId": "M.1734600000.A.001",
+          "externalId": "ptt:Stock:M.1734600000.A.001",
+          "title": "[公告] 置底板規",
+          "author": "mod",
+          "pushLabel": "",
+          "pushScore": 0,
+          "isSticky": true,
+          "isAnnouncement": true
+        }
+      ]
+    },
+    "parseArticleHtml": {
+      "name": "parses header metalines, strips richcontent and origin signature, preserves ANSI style & quote, and tallies pushes",
+      "articleUrl": "https://www.ptt.cc/bbs/Stock/M.1734700000.A.1A2.html",
+      "nowIso": "2026-12-21T00:00:00Z",
+      "html": "<div id=\"main-content\"><div class=\"article-metaline\"><span class=\"article-meta-tag\">作者</span><span class=\"article-meta-value\">alice (Alice)</span></div><div class=\"article-metaline-right\"><span class=\"article-meta-tag\">看板</span><span class=\"article-meta-value\">Stock</span></div><div class=\"article-metaline\"><span class=\"article-meta-tag\">標題</span><span class=\"article-meta-value\">[心得] 測試文章</span></div><div class=\"article-metaline\"><span class=\"article-meta-tag\">時間</span><span class=\"article-meta-value\">Sun Dec 20 14:00:00 2026</span></div>: 前文引言\n<span class=\"f3 hl\">重點內容</span>\n<div class=\"richcontent\"><img src=\"https://i.imgur.com/ignored.jpg\"/></div>--\n※ 發信站: 批踢踢實業坊(ptt.cc), 來自: 114.32.1.1\n<div class=\"push\"><span class=\"push-tag\">推 </span><span class=\"push-userid\">bob</span><span class=\"push-content\">: 好文推</span><span class=\"push-ipdatetime\">114.32.1.2 12/20 14:05</span></div><div class=\"push\"><span class=\"push-tag\">噓 </span><span class=\"push-userid\">eve</span><span class=\"push-content\">: 太慢了</span><span class=\"push-ipdatetime\">12/20 14:06</span></div><div class=\"push\"><span class=\"push-tag\">→ </span><span class=\"push-userid\">bob</span><span class=\"push-content\">: 補充一點</span><span class=\"push-ipdatetime\">12/20 14:07</span></div></div>",
+      "expected": {
+        "board": "Stock",
+        "authorId": "alice",
+        "title": "[心得] 測試文章",
+        "markdown": "> 前文引言\n重點內容",
+        "hasStyles": true,
+        "pushCount": 1,
+        "booCount": 1,
+        "arrowCount": 1,
+        "netScore": 0,
+        "pushLabel": "",
+        "commentCount": 3
+      }
+    },
+    "mergeComments": [
+      {
+        "name": "same author mid-sentence wrap merges seamlessly while short sentence end keeps newline",
+        "postCreatedAtIso": "2026-12-20T04:00:00Z",
+        "nowIso": "2026-12-20T08:00:00Z",
+        "comments": [
+          {
+            "tag": "推",
+            "userId": "alice",
+            "content": "這一段是超過四十六欄寬度的長中文句子剛好在這裡被系統切",
+            "time": "114.32.1.1 12/20 14:10"
+          },
+          {
+            "tag": "→",
+            "userId": "alice",
+            "content": "斷所以應該無縫接在一起。",
+            "time": "114.32.1.1 12/20 14:10"
+          },
+          {
+            "tag": "→",
+            "userId": "alice",
+            "content": "第二段獨立補述",
+            "time": "114.32.1.1 12/20 14:11"
+          }
+        ],
+        "expected": [
+          {
+            "tag": "推",
+            "userId": "alice",
+            "content": "這一段是超過四十六欄寬度的長中文句子剛好在這裡被系統切斷所以應該無縫接在一起。\n第二段獨立補述",
+            "time": "114.32.1.1 12/20 14:10",
+            "floor": 1,
+            "endFloor": 3,
+            "lineCount": 3
+          }
+        ]
+      },
+      {
+        "name": "opposite vote tags and >60s gaps never merge",
+        "postCreatedAtIso": "2026-12-20T04:00:00Z",
+        "nowIso": "2026-12-20T08:00:00Z",
+        "comments": [
+          { "tag": "推", "userId": "bob", "content": "先推", "time": "12/20 14:10" },
+          { "tag": "噓", "userId": "bob", "content": "改噓", "time": "12/20 14:10" },
+          { "tag": "→", "userId": "bob", "content": "三分鐘後再補", "time": "12/20 14:13" }
+        ],
+        "expected": [
+          { "tag": "推", "userId": "bob", "content": "先推", "time": "12/20 14:10", "floor": 1, "endFloor": 1, "lineCount": 1 },
+          { "tag": "噓", "userId": "bob", "content": "改噓", "time": "12/20 14:10", "floor": 2, "endFloor": 2, "lineCount": 1 },
+          { "tag": "→", "userId": "bob", "content": "三分鐘後再補", "time": "12/20 14:13", "floor": 3, "endFloor": 3, "lineCount": 1 }
+        ]
+      },
+      {
+        "name": "ASCII word wrap inserts space and cross-year midnight merges cleanly",
+        "postCreatedAtIso": "2026-12-31T15:50:00Z",
+        "nowIso": "2027-01-01T01:00:00Z",
+        "comments": [
+          {
+            "tag": "推",
+            "userId": "devuser",
+            "content": "This long english explanation wraps right at column limit",
+            "time": "12/31 23:59"
+          },
+          {
+            "tag": "→",
+            "userId": "devuser",
+            "content": "continuing smoothly across midnight",
+            "time": "01/01 00:00"
+          }
+        ],
+        "expected": [
+          {
+            "tag": "推",
+            "userId": "devuser",
+            "content": "This long english explanation wraps right at column limit continuing smoothly across midnight",
+            "time": "12/31 23:59",
+            "floor": 1,
+            "endFloor": 2,
+            "lineCount": 2
+          }
+        ]
+      }
+    ]
+  },
+  "pttReflow": {
+    "displayWidth": [
+      { "input": "", "expected": 0 },
+      { "input": "ABC123", "expected": 6 },
+      { "input": "台積電", "expected": 6 },
+      { "input": "TSMC台積電2026", "expected": 14 }
+    ],
+    "plainLines": [
+      {
+        "name": "hard-wrapped 66-col CJK prose unwraps without inserting space",
+        "inQuote": false,
+        "lines": [
+          "今天法說會上管理層針對先進製程與海外廠區進度給出了非常明確的說",
+          "明，市場反應也相當正向。"
+        ],
+        "expected": [
+          "今天法說會上管理層針對先進製程與海外廠區進度給出了非常明確的說明，市場反應也相當正向。"
+        ]
+      },
+      {
+        "name": "hard-wrapped ASCII prose unwraps with single space separator",
+        "inQuote": false,
+        "lines": [
+          "Modern cloud SQLite engines require explicit composite indexes for",
+          "every hot query path to avoid full table scans."
+        ],
+        "expected": [
+          "Modern cloud SQLite engines require explicit composite indexes for every hot query path to avoid full table scans."
+        ]
+      },
+      {
+        "name": "short intentional sentence-end lines stay separate",
+        "inQuote": false,
+        "lines": [
+          "先說結論。",
+          "我覺得這波不會跌破季線。"
+        ],
+        "expected": [
+          "先說結論。",
+          "我覺得這波不會跌破季線。"
+        ]
+      },
+      {
+        "name": "continuation comma at >=32 cols unwraps safely",
+        "inQuote": false,
+        "lines": [
+          "如果明天開盤量能放大到四千億以上，",
+          "就可以考慮分批進場。"
+        ],
+        "expected": [
+          "如果明天開盤量能放大到四千億以上，就可以考慮分批進場。"
+        ]
+      },
+      {
+        "name": "preserves URLs, numbered lists, indented paragraphs, and section brackets",
+        "inQuote": false,
+        "lines": [
+          "參考完整新聞來源請直接點選下方連結 https://example.com/news/12345",
+          "接下來是幾點整理：",
+          "1. 第一項重點說明內容",
+          "2. 第二項重點說明內容",
+          "　　全形縮排的新段落開頭不應該被合併到上一行。",
+          "【結論】",
+          "維持觀望。"
+        ],
+        "expected": [
+          "參考完整新聞來源請直接點選下方連結 https://example.com/news/12345",
+          "接下來是幾點整理：",
+          "1. 第一項重點說明內容",
+          "2. 第二項重點說明內容",
+          "　　全形縮排的新段落開頭不應該被合併到上一行。",
+          "【結論】",
+          "維持觀望。"
+        ]
+      },
+      {
+        "name": "preserves ASCII box-drawing art verbatim",
+        "inQuote": false,
+        "lines": [
+          "╭────────────────────────────────────╮",
+          "│ 重要公告：這段是純 ASCII 框線排版 │",
+          "╰────────────────────────────────────╯"
+        ],
+        "expected": [
+          "╭────────────────────────────────────╮",
+          "│ 重要公告：這段是純 ASCII 框線排版 │",
+          "╰────────────────────────────────────╯"
+        ]
+      },
+      {
+        "name": "preserves pipe tables verbatim",
+        "inQuote": false,
+        "lines": [
+          "| 項目 | 2025 Q4 | 2026 Q1 | 成長率 | 備註說明欄位超長也不該被併行 |",
+          "| 營收 | 100億   | 125億   | +25%   | 持續創新高                   |"
+        ],
+        "expected": [
+          "| 項目 | 2025 Q4 | 2026 Q1 | 成長率 | 備註說明欄位超長也不該被併行 |",
+          "| 營收 | 100億   | 125億   | +25%   | 持續創新高                   |"
+        ]
+      },
+      {
+        "name": "quote mode uses lower 48-col wrap threshold",
+        "inQuote": true,
+        "lines": [
+          "引言內容通常前面會少兩個欄寬所以四十八欄左右就會自動換",
+          "行需要正確接回。"
+        ],
+        "expected": [
+          "引言內容通常前面會少兩個欄寬所以四十八欄左右就會自動換行需要正確接回。"
+        ]
+      }
+    ]
+  },
+  "pttStyle": {
+    "spanClasses": [
+      {
+        "name": "yellow on blue highlight",
+        "input": "f3 b4 hl",
+        "expectedAttrs": { "fg": "f3", "bg": "b4", "hl": true },
+        "expectedClassName": "ptt-s ptt-f3 ptt-b4 ptt-hl",
+        "expectedDataToken": "f3 b4 hl"
+      },
+      {
+        "name": "plain default white f7 drops to null",
+        "input": "f7",
+        "expectedAttrs": null,
+        "expectedClassName": "",
+        "expectedDataToken": ""
+      },
+      {
+        "name": "f7 on dark blue background preserved",
+        "input": "f7 b4",
+        "expectedAttrs": { "fg": "f7", "bg": "b4", "hl": false },
+        "expectedClassName": "ptt-s ptt-f7 ptt-b4",
+        "expectedDataToken": "f7 b4"
+      },
+      {
+        "name": "f7 on white background b7 drops redundant f7",
+        "input": "f7 b7",
+        "expectedAttrs": { "fg": null, "bg": "b7", "hl": false },
+        "expectedClassName": "ptt-s ptt-b7",
+        "expectedDataToken": "b7"
+      },
+      {
+        "name": "ptt-prefixed classes accepted and invalid tokens ignored",
+        "input": "ptt-f1 ptt-hl f9 b8 onclick=alert(1)",
+        "expectedAttrs": { "fg": "f1", "bg": null, "hl": true },
+        "expectedClassName": "ptt-s ptt-f1 ptt-hl",
+        "expectedDataToken": "f1 hl"
+      }
+    ],
+    "mergeStyles": [
+      {
+        "name": "child f7 resets parent fg on default bg",
+        "parent": { "fg": "f3", "bg": null, "hl": false },
+        "child": { "fg": "f7", "bg": null, "hl": false },
+        "expected": null
+      },
+      {
+        "name": "child f7 switches to white on inherited dark bg",
+        "parent": { "fg": "f3", "bg": "b4", "hl": false },
+        "child": { "fg": "f7", "bg": null, "hl": false },
+        "expected": { "fg": "f7", "bg": "b4", "hl": false }
+      },
+      {
+        "name": "child fg inherits parent highlight",
+        "parent": { "fg": null, "bg": null, "hl": true },
+        "child": { "fg": "f2", "bg": null, "hl": false },
+        "expected": { "fg": "f2", "bg": null, "hl": true }
+      }
+    ],
+    "parseAnsiText": [
+      {
+        "name": "standard SGR color + highlight + reset",
+        "input": "\u001b[1;33m黃色重點\u001b[m 一般文字",
+        "expectedMarkdown": "黃色重點 一般文字",
+        "expectedHasStyles": true,
+        "expectedBlocks": ["paragraph"],
+        "expectedRuns": [
+          { "text": "黃色重點", "style": { "fg": "f3", "bg": null, "hl": true } },
+          { "text": " 一般文字", "style": null }
+        ]
+      },
+      {
+        "name": "bright codes, independent resets, and skipped 256/RGB extended sequences",
+        "input": "\u001b[91;104m亮紅藍底\u001b[22;39m只留藍底\u001b[49;38;5;196;32m綠色\u001b[m",
+        "expectedMarkdown": "亮紅藍底只留藍底綠色",
+        "expectedHasStyles": true,
+        "expectedBlocks": ["paragraph"],
+        "expectedRuns": [
+          { "text": "亮紅藍底", "style": { "fg": "f1", "bg": "b4", "hl": true } },
+          { "text": "只留藍底", "style": { "fg": null, "bg": "b4", "hl": false } },
+          { "text": "綠色", "style": { "fg": "f2", "bg": null, "hl": false } }
+        ]
+      },
+      {
+        "name": "non-SGR cursor CSI and truncated ESC tail stripped cleanly with blockquote preserved",
+        "input": "\u001b[2J\u001b[1;1H: 引言文字\n正常段落\u001b[1;3",
+        "expectedMarkdown": "> 引言文字\n正常段落",
+        "expectedHasStyles": false,
+        "expectedBlocks": ["blockquote", "paragraph"],
+        "expectedRuns": [
+          { "text": "引言文字", "style": null },
+          { "text": "正常段落", "style": null }
+        ]
+      }
+    ]
+  },
+  "dcardParser": {
+    "parsePostUrl": [
+      {
+        "name": "forum-qualified post URL",
+        "input": "https://www.dcard.tw/f/Tech_Job/p/256789012?utm_source=share",
+        "expected": {
+          "forum": "tech_job",
+          "postId": "256789012",
+          "canonicalUrl": "https://www.dcard.tw/f/tech_job/p/256789012",
+          "externalId": "dcard:256789012"
+        }
+      },
+      {
+        "name": "bare /p/<id> mobile URL shares identical canonical externalId",
+        "input": "https://m.dcard.tw/p/256789012/",
+        "expected": {
+          "forum": null,
+          "postId": "256789012",
+          "canonicalUrl": "https://www.dcard.tw/p/256789012",
+          "externalId": "dcard:256789012"
+        }
+      },
+      {
+        "name": "rejects URL with embedded credentials",
+        "input": "https://user:pass@www.dcard.tw/f/stock/p/256789012",
+        "expected": null
+      },
+      {
+        "name": "rejects non-Dcard lookalike host",
+        "input": "https://evil-dcard.tw/f/stock/p/256789012",
+        "expected": null
+      },
+      {
+        "name": "rejects too-short post id",
+        "input": "https://www.dcard.tw/p/12345",
+        "expected": null
+      }
+    ],
+    "normalizeForumAlias": [
+      { "input": "Tech_Job", "expectedAlias": "tech_job", "expectedDisplayName": "科技業" },
+      { "input": "科技業", "expectedAlias": "tech_job", "expectedDisplayName": "科技業" },
+      { "input": "/f/stock/p/256789012", "expectedAlias": "stock", "expectedDisplayName": "股票" },
+      { "input": "https://www.dcard.tw/f/softwareengineer/p/256789012", "expectedAlias": "softwareengineer", "expectedDisplayName": "軟體工程師" },
+      { "input": "https://www.dcard.tw/f", "expectedAlias": "trending", "expectedDisplayName": "熱門" },
+      { "input": "https://example.com/f/stock", "expectedAlias": null, "expectedDisplayName": "" }
+    ],
+    "parseRssHubForum": [
+      { "name": "RSSHub forum URL", "url": "https://rsshub.app/dcard/forum/tech_job/popular", "title": null, "expected": "tech_job" },
+      { "name": "RSSHub generic section falls back to Chinese title", "url": "https://rsshub.app/dcard/section/popular", "title": "Dcard 股票", "expected": "stock" },
+      { "name": "non-forum title word ignored", "url": null, "title": "Dcard Popular", "expected": null }
+    ],
+    "sanitizeAvatarUrl": [
+      { "name": "valid public HTTPS raster avatar", "input": "https://megapx-assets.dcard.tw/images/abc/full.jpeg", "expected": "https://megapx-assets.dcard.tw/images/abc/full.jpeg" },
+      { "name": "rejects plaintext HTTP", "input": "http://megapx-assets.dcard.tw/images/abc.jpg", "expected": null },
+      { "name": "rejects SVG image", "input": "https://cdn.example.com/avatar.svg?v=1", "expected": null },
+      { "name": "rejects private IP", "input": "https://127.0.0.1/avatar.png", "expected": null },
+      { "name": "rejects non-443 port", "input": "https://cdn.example.com:8443/avatar.png", "expected": null }
+    ],
+    "truncatePreservingUrls": [
+      { "name": "keeps surrogate pair intact at cut boundary", "input": "ab😀cd", "maxChars": 3, "expected": "ab" },
+      { "name": "drops partially cut CJK-adjacent URL rather than emitting broken link", "input": "看這個https://example.com/very/long/path", "maxChars": 15, "expected": "看這個" },
+      { "name": "leaves short string unchanged", "input": "簡短留言", "maxChars": 40, "expected": "簡短留言" }
+    ],
+    "impressions": [
+      {
+        "name": "20萬+次曝光 is non-viral",
+        "count": null,
+        "rawLabel": "20萬+次曝光",
+        "expectedParsedLabel": 200000,
+        "expectedParsedCount": null,
+        "expectedDisplay": { "compact": "20萬+", "full": "20萬+次曝光", "isViral": false }
+      },
+      {
+        "name": "100萬+次曝光 triggers purple viral (紫爆)",
+        "count": null,
+        "rawLabel": "100萬+次曝光",
+        "expectedParsedLabel": 1000000,
+        "expectedParsedCount": null,
+        "expectedDisplay": { "compact": "100萬+", "full": "100萬+次曝光", "isViral": true }
+      },
+      {
+        "name": "numeric count outgrowing stale label upgrades display and sets viral",
+        "count": 1200000,
+        "rawLabel": "20萬+次曝光",
+        "expectedParsedLabel": 200000,
+        "expectedParsedCount": 1200000,
+        "expectedDisplay": { "compact": "120萬", "full": "120萬次曝光", "isViral": true }
+      },
+      {
+        "name": "999999 just below 100萬 is not viral",
+        "count": 999999,
+        "rawLabel": null,
+        "expectedParsedLabel": null,
+        "expectedParsedCount": 999999,
+        "expectedDisplay": { "compact": "100萬", "full": "100萬次曝光", "isViral": false }
+      },
+      {
+        "name": "compact English 1.5M views parsed cleanly",
+        "count": null,
+        "rawLabel": "1.5M views",
+        "expectedParsedLabel": 1500000,
+        "expectedParsedCount": null,
+        "expectedDisplay": { "compact": "1.5M", "full": "1.5Mviews", "isViral": true }
+      },
+      {
+        "name": "zero and invalid label returns null",
+        "count": 0,
+        "rawLabel": "not a count",
+        "expectedParsedLabel": null,
+        "expectedParsedCount": null,
+        "expectedDisplay": null
+      }
+    ],
+    "countAndTone": [
+      { "count": 0, "expectedLabel": "", "expectedTone": "neutral" },
+      { "count": 42, "expectedLabel": "42", "expectedTone": "warm" },
+      { "count": 100, "expectedLabel": "100", "expectedTone": "hot" },
+      { "count": 499, "expectedLabel": "499", "expectedTone": "hot" },
+      { "count": 500, "expectedLabel": "500", "expectedTone": "boom" },
+      { "count": 1200, "expectedLabel": "1.2k", "expectedTone": "boom" },
+      { "count": 10000, "expectedLabel": "1萬", "expectedTone": "boom" },
+      { "count": 15400, "expectedLabel": "1.5萬", "expectedTone": "boom" }
+    ],
+    "sanitizeQuotedPosts": {
+      "name": "dedupes by postId, canonicalizes URLs, drops invalid items, and caps at 3",
+      "inputs": [
+        { "postId": "256789012", "url": "https://m.dcard.tw/f/Tech_Job/p/256789012", "forum": null, "title": "First quoted", "excerpt": null },
+        { "postId": "256789012", "url": "https://www.dcard.tw/p/256789012", "forum": "stock", "title": "Duplicate postId", "excerpt": null },
+        { "postId": null, "url": "https://www.dcard.tw/p/256789013", "forum": null, "title": "Second quoted", "excerpt": "Summary line" },
+        { "postId": "256789014", "url": null, "forum": "stock", "title": "Third quoted", "excerpt": null },
+        { "postId": "256789015", "url": null, "forum": "stock", "title": "Fourth dropped by cap", "excerpt": null }
+      ],
+      "expected": [
+        { "postId": "256789012", "url": "https://www.dcard.tw/f/tech_job/p/256789012", "title": "First quoted", "forum": "tech_job" },
+        { "postId": "256789013", "url": "https://www.dcard.tw/p/256789013", "title": "Second quoted", "forum": null },
+        { "postId": "256789014", "url": "https://www.dcard.tw/f/stock/p/256789014", "title": "Third quoted", "forum": "stock" }
+      ]
+    },
+    "sanitizeComments": {
+      "name": "normalizes authors/line breaks/host keys, dedupes floors & subcomments, and preserves pinned/popular comments past B50 sorted ascending",
+      "normalizationInputs": [
+        {
+          "floor": 1,
+          "author": "[object Object]",
+          "content": "  第一行   文字  \r\n\r\n\r\n  第二行  ",
+          "isHost": true,
+          "isPinned": false,
+          "isPopular": false,
+          "gender": "f",
+          "likeCount": 12,
+          "subComments": [
+            { "subFloor": 1, "author": "台大", "content": "回覆 B1", "isHost": false, "likeCount": 3 },
+            { "subFloor": 1, "author": "重複", "content": "重複 subFloor 忽略", "isHost": false, "likeCount": 0 }
+          ]
+        },
+        {
+          "floor": 1,
+          "author": "重複樓層",
+          "content": "應被去重忽略",
+          "isHost": false,
+          "isPinned": false,
+          "isPopular": false,
+          "gender": null,
+          "likeCount": 0,
+          "subComments": []
+        }
+      ],
+      "normalizationExpected": [
+        {
+          "floor": 1,
+          "author": "匿名",
+          "content": "第一行 文字\n\n第二行",
+          "isHost": true,
+          "authorKey": "op",
+          "gender": "F",
+          "likeCount": 12,
+          "subCommentCount": 1,
+          "subCommentFloors": [1]
+        }
+      ],
+      "priorityCapRule": {
+        "maxComments": 50,
+        "extraTailComments": [
+          { "floor": 54, "author": "OP", "content": "Pinned update at B54", "isHost": true, "isPinned": true, "isPopular": false, "gender": null, "likeCount": 5, "subComments": [] },
+          { "floor": 55, "author": "Hot", "content": "Popular reply at B55", "isHost": false, "isPinned": false, "isPopular": true, "gender": null, "likeCount": 250, "subComments": [] }
+        ],
+        "baseFloorsCount": 53,
+        "expectedCount": 50,
+        "expectedFirstFloors": [1, 2, 3],
+        "expectedLastFloors": [48, 54, 55]
+      }
+    }
+  },
+  "shortMediaLink": {
+    "parseLink": [
+      {
+        "name": "standard lurl.cc share link",
+        "input": "https://lurl.cc/AbC123",
+        "expected": { "host": "lurl.cc", "label": "lurl.cc", "code": "AbC123", "canonicalUrl": "https://lurl.cc/AbC123" }
+      },
+      {
+        "name": "http www.myppt.cc with trailing CJK punctuation canonicalized to https",
+        "input": "http://www.myppt.cc/xYz_99。",
+        "expected": { "host": "myppt.cc", "label": "myppt.cc", "code": "xYz_99", "canonicalUrl": "https://myppt.cc/xYz_99" }
+      },
+      { "name": "rejects direct raster image path", "input": "https://lurl.cc/photo123.jpg", "expected": null },
+      { "name": "rejects reserved route /login", "input": "https://lurl.cc/login", "expected": null },
+      { "name": "rejects reserved route /video", "input": "https://myppt.cc/video", "expected": null },
+      { "name": "rejects nested multi-segment path", "input": "https://lurl.cc/img/abc123", "expected": null },
+      { "name": "rejects non-standard port", "input": "https://lurl.cc:8443/AbC123", "expected": null },
+      { "name": "rejects embedded credentials", "input": "https://u:p@lurl.cc/AbC123", "expected": null },
+      { "name": "rejects too-short code", "input": "https://lurl.cc/ab", "expected": null },
+      { "name": "rejects lookalike host", "input": "https://evil-lurl.cc/AbC123", "expected": null }
+    ],
+    "isHostedUrl": [
+      { "input": "https://myppt.cc/images/link-card.png", "expected": true },
+      { "input": "https://cdn.lurl.cc/thumb.webp", "expected": true },
+      { "input": "https://i.imgur.com/abc123.jpg", "expected": false },
+      { "input": "javascript:alert(1)", "expected": false }
+    ],
+    "datePasswordCandidates": [
+      {
+        "name": "UTC midnight boundary rolls forward to Taiwan UTC+8 date",
+        "postCreatedAtIso": "2026-12-20T16:30:00Z",
+        "nowIso": "2026-12-20T17:00:00Z",
+        "expectedPostMmdd": "1221",
+        "expectedCandidates": ["1221", "1220"]
+      },
+      {
+        "name": "older post yields 3 deduplicated candidates (post day, today, yesterday)",
+        "postCreatedAtIso": "2026-12-15T04:00:00Z",
+        "nowIso": "2026-12-21T04:00:00Z",
+        "expectedPostMmdd": "1215",
+        "expectedCandidates": ["1215", "1221", "1220"]
+      }
+    ],
+    "extractFromDocs": {
+      "name": "extracts from paragraph, link mark, image src, and extraTexts while skipping codeBlock and deduplicating",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "看這裡 https://lurl.cc/First01 以及 " },
+              {
+                "type": "text",
+                "text": "連結",
+                "marks": [{ "type": "link", "attrs": { "href": "http://www.myppt.cc/Second2" } }]
+              }
+            ]
+          },
+          {
+            "type": "codeBlock",
+            "content": [{ "type": "text", "text": "https://lurl.cc/IgnoreCode" }]
+          },
+          {
+            "type": "image",
+            "attrs": { "src": "https://lurl.cc/Third03" }
+          }
+        ]
+      },
+      "extraTexts": ["標題內含 https://www.lurl.cc/First01 和 https://myppt.cc/Title04"],
+      "expectedCanonicalUrls": [
+        "https://lurl.cc/First01",
+        "https://myppt.cc/Title04",
+        "https://myppt.cc/Second2",
+        "https://lurl.cc/Third03"
+      ]
+    }
+  },
+  "feedRankingAndVelocity": {
+    "feedSourceKey": [
+      {
+        "input": { "platform": "ptt", "url": "https://www.ptt.cc/bbs/Soft_Job/M.1.A.1.html", "source": null, "author": null, "pttBoard": "Soft_Job", "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": "ptt:soft_job"
+      },
+      {
+        "input": { "platform": "dcard", "url": "https://www.dcard.tw/f/tech_job/p/256789012", "source": null, "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": "Tech_Job", "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": "dcard:tech_job"
+      },
+      {
+        "input": { "platform": "reddit", "url": "https://www.reddit.com/r/rust/comments/1/a", "source": "r/Rust", "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": "reddit:rust"
+      },
+      {
+        "input": { "platform": "rss", "url": "https://www.stratechery.com/2026/post/", "source": null, "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": "rss:stratechery.com"
+      },
+      {
+        "input": { "platform": "instagram", "url": null, "source": "@natgeo", "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": "instagram"
+      }
+    ],
+    "rawEngagement": [
+      {
+        "name": "Dcard likes + comments + collections weighted formula",
+        "input": { "platform": "dcard", "url": null, "source": null, "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": "tech_job", "dcardLikeCount": 100, "dcardCommentCount": 20, "dcardCollectionCount": 10 },
+        "expected": 89
+      },
+      {
+        "name": "PTT pushScore + commentCount blend",
+        "input": { "platform": "ptt", "url": null, "source": null, "author": null, "pttBoard": "Soft_Job", "pttPushScore": 40, "pttPushLabel": null, "pttCommentCount": 100, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": 75
+      },
+      {
+        "name": "PTT heavily booed post stays negative",
+        "input": { "platform": "ptt", "url": null, "source": null, "author": null, "pttBoard": "Gossiping", "pttPushScore": -30, "pttPushLabel": null, "pttCommentCount": 120, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": -30
+      },
+      {
+        "name": "PTT label fallback for 爆",
+        "input": { "platform": "ptt", "url": null, "source": null, "author": null, "pttBoard": "Stock", "pttPushScore": null, "pttPushLabel": "爆", "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": 120
+      },
+      {
+        "name": "RSS post without engagement returns null",
+        "input": { "platform": "rss", "url": "https://example.com/post", "source": null, "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expected": null
+      }
+    ],
+    "postVelocity": [
+      { "name": "zero age (0h) denominator is 2^1.45", "engagement": 50, "ageHours": 0, "expected": 18.667093 },
+      { "name": "fresh 2h post", "engagement": 50, "ageHours": 2, "expected": 6.832556 },
+      { "name": "old 48h post decays strongly", "engagement": 50, "ageHours": 48, "expected": 0.175414 },
+      { "name": "negative engagement stays negative", "engagement": -40, "ageHours": 1, "expected": -8.132689 }
+    ],
+    "velocityBoost": [
+      {
+        "name": "fast-rising PTT Soft_Job post gets positive boost and board reason",
+        "nowIso": "2026-12-21T12:00:00Z",
+        "ageHours": 1,
+        "feed": { "platform": "ptt", "url": null, "source": null, "author": null, "pttBoard": "Soft_Job", "pttPushScore": 60, "pttPushLabel": null, "pttCommentCount": 90, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expectedDelta": 20,
+        "expectedReason": "Fast rising in Soft_Job"
+      },
+      {
+        "name": "heavily downvoted PTT post gets negative penalty",
+        "nowIso": "2026-12-21T12:00:00Z",
+        "ageHours": 1,
+        "feed": { "platform": "ptt", "url": null, "source": null, "author": null, "pttBoard": "Gossiping", "pttPushScore": -50, "pttPushLabel": null, "pttCommentCount": 100, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null },
+        "expectedDelta": -5,
+        "expectedReason": "Heavily downvoted on source"
+      }
+    ],
+    "sourceBandit": {
+      "nowIso": "2026-12-21T12:00:00Z",
+      "decayCases": [
+        { "name": "30-day exact half-life decays halfway toward (2, 2)", "a": 10, "b": 4, "elapsedDays": 30, "expectedA": 6, "expectedB": 3 },
+        { "name": "0-day elapsed keeps stat intact", "a": 10, "b": 4, "elapsedDays": 0, "expectedA": 10, "expectedB": 4 }
+      ],
+      "scoreCases": [
+        {
+          "name": "positive learned affinity lifts board",
+          "sourceKey": "ptt:soft_job",
+          "stat": { "a": 14, "b": 2, "elapsedDays": 0 },
+          "explicitWeight": 0,
+          "expectedDelta": 11,
+          "expectedReason": "You often read PTT Soft_Job"
+        },
+        {
+          "name": "explicit negative weight dials down board and disables UCB",
+          "sourceKey": "ptt:gossiping",
+          "stat": { "a": 2, "b": 2, "elapsedDays": 0 },
+          "explicitWeight": -2,
+          "expectedDelta": -24,
+          "expectedReason": "Dialed down PTT Gossiping"
+        }
+      ]
+    },
+    "interestPrompt": [
+      {
+        "name": "English positive and negative clauses",
+        "prompt": "More Rust systems engineering, less crypto hype; avoid celebrity gossip",
+        "expectedPositive": ["rust", "systems", "engineering"],
+        "expectedNegative": ["crypto", "hype", "celebrity", "gossip"]
+      },
+      {
+        "name": "CJK positive and negative clauses",
+        "prompt": "多看 台積電 半導體; 少看 八卦 業配",
+        "expectedPositive": ["台積電", "半導體"],
+        "expectedNegative": ["八卦", "業配"]
+      }
+    ],
+    "scoreFeedCard": {
+      "nowIso": "2026-12-21T12:00:00Z",
+      "cases": [
+        {
+          "name": "high-signal fresh post with matching label, prompt, and velocity",
+          "card": {
+            "id": "fc-1",
+            "title": "Deep dive into Rust async runtime internals",
+            "body": "Benchmarking work-stealing schedulers.",
+            "ageHours": 2,
+            "pinned": false,
+            "feed": {
+              "platform": "ptt",
+              "url": null,
+              "source": null,
+              "author": "alice",
+              "pttBoard": "Soft_Job",
+              "pttPushScore": 45,
+              "pttPushLabel": null,
+              "pttCommentCount": 70,
+              "dcardForum": null,
+              "dcardLikeCount": null,
+              "dcardCommentCount": null,
+              "dcardCollectionCount": null
+            }
+          },
+          "ai": {
+            "quality": 5,
+            "kind": "deep-dive",
+            "labels": ["Systems", "Rust"],
+            "summary": "Async scheduler benchmarks",
+            "entities": ["Rust"]
+          },
+          "profile": {
+            "interestPrompt": "More Rust, less crypto",
+            "labelWeights": { "rust": 2 },
+            "authorWeights": { "alice": 1 },
+            "kindWeights": {},
+            "sourceWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "sourceStats": {}
+          },
+          "vote": 0,
+          "expectedScore": 173,
+          "expectedTopReasons": ["High signal (5/5)", "Fresh", "#Rust", "Fast rising in Soft_Job"]
+        },
+        {
+          "name": "low-signal stale promo post with downvote and negative prompt",
+          "card": {
+            "id": "fc-2",
+            "title": "Buy this hot crypto token today",
+            "body": "Sponsored airdrop promo.",
+            "ageHours": 72,
+            "pinned": false,
+            "feed": {
+              "platform": "rss",
+              "url": "https://spam.example.com/ad",
+              "source": "spam.example.com",
+              "author": null,
+              "pttBoard": null,
+              "pttPushScore": null,
+              "pttPushLabel": null,
+              "pttCommentCount": null,
+              "dcardForum": null,
+              "dcardLikeCount": null,
+              "dcardCommentCount": null,
+              "dcardCollectionCount": null
+            }
+          },
+          "ai": {
+            "quality": 1,
+            "kind": "promo",
+            "labels": ["Crypto"],
+            "summary": "Token ad",
+            "entities": ["Crypto"]
+          },
+          "profile": {
+            "interestPrompt": "More Rust, less crypto",
+            "labelWeights": {},
+            "authorWeights": {},
+            "kindWeights": {},
+            "sourceWeights": {},
+            "learnedLabels": {},
+            "learnedAuthors": {},
+            "learnedKinds": {},
+            "learnedKeywords": {},
+            "sourceStats": {}
+          },
+          "vote": -1,
+          "expectedScore": -47,
+          "expectedTopReasons": ["Downvoted", "Low signal (1/5)", "Avoids \"crypto\"", "Promo"]
+        }
+      ]
+    },
+    "groupAndRank": {
+      "name": "clusters matching clusterKey within 7d, applies multi-source consensus, and suppresses negative topics in Explore mode",
+      "nowIso": "2026-12-21T12:00:00Z",
+      "cards": [
+        {
+          "id": "g-1",
+          "title": "Apple M5 launch overview",
+          "body": "Hardware details",
+          "ageHours": 3,
+          "pinned": false,
+          "clusterKey": "apple-m5",
+          "clusterTitle": "Apple M5 Launch",
+          "quality": 4,
+          "kind": "launch",
+          "labels": ["Hardware"],
+          "feed": { "platform": "rss", "url": "https://tech.example.com/m5", "source": "tech.example.com", "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null }
+        },
+        {
+          "id": "g-2",
+          "title": "[情報] M5 實測效能出爐",
+          "body": "Benchmarks",
+          "ageHours": 2,
+          "pinned": false,
+          "clusterKey": "apple-m5",
+          "clusterTitle": "Apple M5 Launch",
+          "quality": 4,
+          "kind": "news",
+          "labels": ["Hardware"],
+          "feed": { "platform": "ptt", "url": "https://www.ptt.cc/bbs/MobileComm/M.1734700000.A.1A2.html", "source": null, "author": null, "pttBoard": "MobileComm", "pttPushScore": 40, "pttPushLabel": null, "pttCommentCount": 50, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null }
+        },
+        {
+          "id": "g-3",
+          "title": "Crypto hype pump",
+          "body": "Speculation",
+          "ageHours": 1,
+          "pinned": false,
+          "clusterKey": "crypto-pump",
+          "clusterTitle": "Crypto Pump",
+          "quality": 4,
+          "kind": "opinion",
+          "labels": ["Crypto"],
+          "feed": { "platform": "rss", "url": "https://coin.example.com/pump", "source": "coin.example.com", "author": null, "pttBoard": null, "pttPushScore": null, "pttPushLabel": null, "pttCommentCount": null, "dcardForum": null, "dcardLikeCount": null, "dcardCommentCount": null, "dcardCollectionCount": null }
+        }
+      ],
+      "negativeLabel": "crypto",
+      "expectedNormalClusterKeys": ["apple-m5", ""],
+      "expectedNormalPrimaryIds": ["g-2", "g-3"],
+      "expectedMergedRelatedCount": 1,
+      "expectedExploreClusterKeys": ["apple-m5"]
+    },
+    "readingBudget": {
+      "rolloverCases": [
+        {
+          "name": "same-day increment preserves ema",
+          "budget": { "emaDailyReads": 12, "todayDay": "2026-12-21", "todayReads": 4 },
+          "localDay": "2026-12-21",
+          "expected": { "emaDailyReads": 12, "todayDay": "2026-12-21", "todayReads": 5 }
+        },
+        {
+          "name": "backward timezone shift does not double-fold ema",
+          "budget": { "emaDailyReads": 12, "todayDay": "2026-12-21", "todayReads": 4 },
+          "localDay": "2026-12-20",
+          "expected": { "emaDailyReads": 12, "todayDay": "2026-12-21", "todayReads": 5 }
+        },
+        {
+          "name": "next-day rollover folds previous day into 7-day EMA",
+          "budget": { "emaDailyReads": 12, "todayDay": "2026-12-20", "todayReads": 20 },
+          "localDay": "2026-12-21",
+          "expected": { "emaDailyReads": 14, "todayDay": "2026-12-21", "todayReads": 1 }
+        }
+      ],
+      "paceCases": [
+        { "budget": { "emaDailyReads": 6, "todayDay": "2026-12-21", "todayReads": 4 }, "expected": { "pace": "light", "dailyReads": 6, "recommendedSerendipity": 0.12 } },
+        { "budget": { "emaDailyReads": 20, "todayDay": "2026-12-21", "todayReads": 16 }, "expected": { "pace": "steady", "dailyReads": 20, "recommendedSerendipity": 0.16 } },
+        { "budget": { "emaDailyReads": 40, "todayDay": "2026-12-21", "todayReads": 48 }, "expected": { "pace": "avid", "dailyReads": 42, "recommendedSerendipity": 0.22 } }
+      ]
+    }
+  }
+}

@@ -39,6 +39,38 @@ final class FakeNotesHttpServer: Sendable {
         var seq: Int64 = 0
         var requests: [(method: String, path: String)] = []
         var callsById: [String: CallSession] = [:]
+        var feedsByVault: [String: [SpaceFeedItem]] = [:]
+        var shortMediaByUrl: [String: ShortMediaResolveResponse] = [:]
+        var shortMediaCalls: [(url: String, password: String?, candidates: [String]?)] = []
+        var fetchImageCalls: [String] = []
+        var feedTasteProfile = FeedTasteProfile(
+            lang: "",
+            interestPrompt: "",
+            labelWeights: [:],
+            authorWeights: [:],
+            kindWeights: [:],
+            sourceWeights: [:],
+            learnedLabels: [:],
+            learnedAuthors: [:],
+            learnedKinds: [:],
+            learnedKeywords: [:],
+            sourceStats: [:],
+            posVec: nil,
+            negVec: nil,
+            readingBudget: FeedReadingBudget(emaDailyReads: 12, todayDay: "2026-12-21", todayReads: 4),
+            serendipity: 0.15,
+            autoDigest: false,
+            autoDigestSources: nil,
+            autoSummarizeComments: false,
+            autoSummarizeSources: nil,
+            morningBriefingHour: nil,
+            tzOffsetMinutes: 480,
+            timeZone: "Asia/Taipei",
+            morningBriefingPush: false,
+            lastMorningBriefingDay: "",
+            checkinDismissedAt: 0,
+            updatedAt: 1
+        )
         var features: UserFeaturesState = FeatureFlags.defaultState()
         var forceStatusOnSync: Int? = nil
         var conflictOnNextPush = false
@@ -403,6 +435,102 @@ final class FakeNotesHttpServer: Sendable {
 
             if path.hasPrefix("/api/vaults/") {
                 let rest = String(path.dropFirst("/api/vaults/".count))
+                if rest.hasSuffix("/feeds") {
+                    let vid = String(rest.dropLast("/feeds".count))
+                    if method == "GET" {
+                        return encodeJSON(SpaceFeedListResponse(feeds: s.feedsByVault[vid] ?? []))
+                    }
+                    if method == "POST" {
+                        let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                        let kind = obj["kind"]?.stringValue ?? "rss"
+                        let platform = obj["platform"]?.stringValue ?? "rss"
+                        let title = obj["title"]?.stringValue ?? (obj["pttBoard"]?.stringValue.map { "PTT \($0)" } ?? "Feed")
+                        let url = obj["url"]?.stringValue ?? obj["pttBoard"]?.stringValue.map { "https://www.ptt.cc/bbs/\($0)/index.html" }
+                        let interval = obj["intervalMinutes"]?.intValue.map(Int.init) ?? 30
+                        let item = SpaceFeedItem(
+                            id: "feed-\(UUID().uuidString.prefix(8))",
+                            vaultId: vid,
+                            kind: kind,
+                            platform: platform,
+                            url: url,
+                            title: title,
+                            intervalMinutes: interval,
+                            nextPollAt: 1,
+                            lastPolledAt: 1,
+                            lastError: nil,
+                            lastItemCount: kind == "rss" ? 3 : 0,
+                            paused: false,
+                            createdAt: 1,
+                            updatedAt: 1
+                        )
+                        s.feedsByVault[vid, default: []].insert(item, at: 0)
+                        let res = CreateSpaceFeedResponse(
+                            feed: item,
+                            imported: kind == "rss" ? 3 : nil,
+                            skipped: kind == "rss" ? 0 : nil,
+                            token: kind == "push" ? "push_tok_initial" : nil,
+                            pushUrl: kind == "push" ? "\(self.baseURL.absoluteString)/api/feeds/push" : nil
+                        )
+                        return encodeJSON(res, status: 201)
+                    }
+                }
+                if rest.hasSuffix("/feeds/clear") && method == "POST" {
+                    let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                    let keepPinned = obj["keepPinned"]?.boolValue ?? true
+                    return encodeJSON(ClearSpaceFeedResponse(cleared: 5, keptPinned: keepPinned ? 2 : 0, hasMore: false))
+                }
+                if let range = rest.range(of: "/feeds/") {
+                    let vid = String(rest[..<range.lowerBound])
+                    let tail = String(rest[range.upperBound...])
+                    if tail.hasSuffix("/sync") && method == "POST" {
+                        let fid = String(tail.dropLast("/sync".count))
+                        if let list = s.feedsByVault[vid], let idx = list.firstIndex(where: { $0.id == fid }) {
+                            var cur = list[idx]
+                            cur = SpaceFeedItem(
+                                id: cur.id, vaultId: cur.vaultId, kind: cur.kind, platform: cur.platform, url: cur.url,
+                                title: cur.title, intervalMinutes: cur.intervalMinutes, nextPollAt: cur.nextPollAt,
+                                lastPolledAt: 2, lastError: nil, lastItemCount: cur.lastItemCount + 2, paused: cur.paused,
+                                createdAt: cur.createdAt, updatedAt: 2
+                            )
+                            s.feedsByVault[vid]?[idx] = cur
+                            return encodeJSON(SyncSpaceFeedResponse(feed: cur, imported: 2, skipped: 0))
+                        }
+                        return (404, "application/json", Data(#"{"error":"feed not found"}"#.utf8))
+                    }
+                    let fid = tail
+                    if method == "PATCH" {
+                        let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                        if let list = s.feedsByVault[vid], let idx = list.firstIndex(where: { $0.id == fid }) {
+                            let old = list[idx]
+                            let nextPaused = obj["paused"]?.boolValue ?? old.paused
+                            let nextTitle = obj["title"]?.stringValue ?? old.title
+                            let rotated = obj["rotateToken"]?.boolValue == true
+                            var nextUrl = old.url
+                            if let minPush = obj["minPush"]?.intValue {
+                                nextUrl = "https://www.ptt.cc/bbs/Stock/index.html#minPush=\(minPush)"
+                            }
+                            let updated = SpaceFeedItem(
+                                id: old.id, vaultId: old.vaultId, kind: old.kind, platform: old.platform, url: nextUrl,
+                                title: nextTitle, intervalMinutes: old.intervalMinutes, nextPollAt: old.nextPollAt,
+                                lastPolledAt: old.lastPolledAt, lastError: old.lastError, lastItemCount: old.lastItemCount,
+                                paused: nextPaused, createdAt: old.createdAt, updatedAt: old.updatedAt + 1
+                            )
+                            s.feedsByVault[vid]?[idx] = updated
+                            return encodeJSON(CreateSpaceFeedResponse(
+                                feed: updated,
+                                imported: nil,
+                                skipped: nil,
+                                token: rotated ? "push_tok_rotated" : nil,
+                                pushUrl: rotated ? "\(self.baseURL.absoluteString)/api/feeds/push" : nil
+                            ))
+                        }
+                        return (404, "application/json", Data(#"{"error":"feed not found"}"#.utf8))
+                    }
+                    if method == "DELETE" {
+                        s.feedsByVault[vid]?.removeAll { $0.id == fid }
+                        return (200, "application/json", Data(#"{"ok":true}"#.utf8))
+                    }
+                }
                 if rest.hasSuffix("/events") {
                     let vid = String(rest.dropLast("/events".count))
                     struct Res: Encodable { let events: [SpaceEvent] }
@@ -544,6 +672,14 @@ final class FakeNotesHttpServer: Sendable {
                     } else {
                         if let ct = obj["cloud_translate"]?.boolValue { cur.cloud_translate = ct } else if stoppedEncrypting { cur.cloud_translate = false }
                         if let po = obj["photo_ocr"]?.boolValue { cur.photo_ocr = po } else if stoppedEncrypting { cur.photo_ocr = false }
+                        if let chatVal = obj["chat"] {
+                            if chatVal.isNull {
+                                cur.chat = nil
+                            } else if let data = try? JSONEncoder().encode(chatVal),
+                                      let decodedChat = try? JSONDecoder().decode(Vault.ChatSettings.self, from: data) {
+                                cur.chat = decodedChat
+                            }
+                        }
                     }
                     if cur.isEncrypted || (!was.isPrivate && cur.isPrivate) {
                         cur.ai_temp_access = nil
@@ -554,6 +690,83 @@ final class FakeNotesHttpServer: Sendable {
                 }
             }
 
+            if path == "/api/fetch-image" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                if let url = obj["url"]?.stringValue { s.fetchImageCalls.append(url) }
+                // Minimal 1x1 PNG
+                let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+                return (200, "image/png", png)
+            }
+            if path == "/api/feeds/resolve-short-media" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let url = obj["url"]?.stringValue ?? ""
+                let pwd = obj["password"]?.stringValue
+                let cands = obj["candidatePasswords"]?.arrayValue?.compactMap(\.stringValue)
+                s.shortMediaCalls.append((url, pwd, cands))
+                if let preset = s.shortMediaByUrl[url] {
+                    return encodeJSON(preset)
+                }
+                if pwd == "1221" || (cands?.contains("1221") == true) {
+                    return encodeJSON(ShortMediaResolveResponse(
+                        status: "ok", url: url, host: "lurl.cc",
+                        images: ["https://cdn.example.com/unlocked.jpg"], videos: nil, poster: nil, mediaKind: "image",
+                        title: "Unlocked photo", description: nil, uploadDate: "2026-12-21", fileSize: "1.2 MB",
+                        expiresText: nil, passwordProtected: true, unlockedWith: "1221", triedPasswords: nil,
+                        wrongPassword: nil, reason: nil, message: nil
+                    ))
+                }
+                return encodeJSON(ShortMediaResolveResponse(
+                    status: "password_required", url: url, host: "lurl.cc",
+                    images: nil, videos: nil, poster: nil, mediaKind: nil,
+                    title: nil, description: nil, uploadDate: nil, fileSize: nil,
+                    expiresText: nil, passwordProtected: true, unlockedWith: nil, triedPasswords: cands,
+                    wrongPassword: pwd != nil, reason: nil, message: nil
+                ))
+            }
+            if path == "/api/feeds/dcard/comments/summarize" && method == "POST" {
+                return encodeJSON(PttCommentsSummaryResponse(
+                    summary: "多數卡友認同面試準備方向。",
+                    highlights: ["B2 建議補強系統設計"],
+                    contrarian: "部分人提醒注意團隊文化",
+                    commentCount: 12,
+                    cached: false,
+                    usage: FeedAiUsage(used: 1, limit: 100, remaining: 99, resetsAt: "2026-12-22T00:00:00Z")
+                ))
+            }
+            if path == "/api/feeds/digest" && method == "GET" {
+                return encodeJSON(FeedDigestStateResponse(
+                    enrichments: [],
+                    profile: s.feedTasteProfile,
+                    votes: [:],
+                    unenrichedCount: 0,
+                    usage: FeedAiUsage(used: 2, limit: 100, remaining: 98, resetsAt: "2026-12-22T00:00:00Z"),
+                    aiAvailable: true
+                ))
+            }
+            if path == "/api/feeds/taste" && method == "PUT" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                if let prompt = obj["interestPrompt"]?.stringValue { s.feedTasteProfile.interestPrompt = prompt }
+                if let ser = obj["serendipity"]?.doubleValue { s.feedTasteProfile.serendipity = ser }
+                if let ad = obj["autoDigest"]?.boolValue { s.feedTasteProfile.autoDigest = ad }
+                if let mh = obj["morningBriefingHour"] {
+                    s.feedTasteProfile.morningBriefingHour = mh.isNull ? nil : mh.intValue.map(Int.init)
+                }
+                if let sw = obj["sourceWeights"]?.objectValue {
+                    var dict: [String: Double] = [:]
+                    for (k, v) in sw {
+                        if let d = v.doubleValue { dict[k] = d }
+                        else if let i = v.intValue { dict[k] = Double(i) }
+                    }
+                    s.feedTasteProfile.sourceWeights = dict
+                }
+                return encodeJSON(SaveFeedTasteResponse(profile: s.feedTasteProfile))
+            }
+            if path == "/api/feeds/feedback" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let sig = obj["signal"]?.stringValue ?? ""
+                let vote = sig == "vote_up" ? 1 : (sig == "vote_down" ? -1 : 0)
+                return encodeJSON(FeedFeedbackResponse(profile: s.feedTasteProfile, vote: vote))
+            }
             if path == "/api/chat-folders" && method == "PUT" {
                 struct FoldersBody: Codable { let folders: [ChatFolder] }
                 if let req = try? JSONDecoder().decode(FoldersBody.self, from: body) {
@@ -814,9 +1027,9 @@ final class FakeNotesHttpServer: Sendable {
         }
     }
 
-    private func encodeJSON<T: Encodable>(_ value: T) -> (Int, String, Data) {
+    private func encodeJSON<T: Encodable>(_ value: T, status: Int = 200) -> (Int, String, Data) {
         let data = (try? JSONEncoder().encode(value)) ?? Data("{}".utf8)
-        return (200, "application/json", data)
+        return (status, "application/json", data)
     }
 
     private func queryParam(_ name: String, in query: String) -> String? {

@@ -36,11 +36,31 @@ struct MainView: View {
         // the end of a shorter list or short of the newest entries in a longer one.
         .id(model.accountId)
         #if os(macOS)
-        .overlay { if let id = window.openEntry { EntryOverlay(id: id).id(id) } }
+        .overlay {
+            if let id = window.openEntry {
+                if model.card(id)?.feed != nil {
+                    FeedDetailOverlay(cardId: id, scrollToComments: window.openEntryScrollToComments).id(id)
+                } else {
+                    EntryOverlay(id: id).id(id)
+                }
+            }
+        }
         .overlay { if let request = window.viewer { MediaViewer(request: request) { window.viewer = nil } } }
         #else
         .fullScreenCover(item: $window.viewer, onDismiss: { window.flushPendingOpenEntry() }) { request in MediaViewer(request: request) { window.viewer = nil }.presentationBackground(.black) }
-        .sheet(id: $window.openEntry) { id in EntrySheet(id: id).id(id) }
+        .sheet(id: $window.openEntry) { id in
+            if model.card(id)?.feed != nil {
+                FeedPostDetailView(
+                    cardId: id,
+                    scrollToComments: window.openEntryScrollToComments,
+                    onSelectTopic: { topic in window.pendingFeedTopic = topic }
+                )
+                .id(id)
+                .presentationDetents([.large])
+            } else {
+                EntrySheet(id: id).id(id)
+            }
+        }
         #endif
         .sheet(isPresented: $window.showPalette, onDismiss: { window.flushPendingOpenEntry() }) { CommandPalette() }
         .sheet(isPresented: $window.showShortcuts) { ShortcutsSheet() }
@@ -57,7 +77,11 @@ struct MainView: View {
                     done: { window.showNewSpace = false },
                     onCreatedVault: { vaultId in
                         window.showNewSpace = false
-                        window.page = .journal(StreamFilter(vaultId: vaultId))
+                        if let v = model.vault(vaultId) {
+                            window.page = Page.forSpace(v, locked: false)
+                        } else {
+                            window.page = .journal(StreamFilter(vaultId: vaultId))
+                        }
                     },
                     showCancelButton: true
                 )
@@ -467,6 +491,35 @@ struct PageView: View {
         }
     }
 }
+
+#if os(macOS)
+/// Full-page reader overlay for Feed posts on macOS (dismissed with Back or Escape).
+private struct FeedDetailOverlay: View {
+    @Environment(WindowState.self) private var window
+    let cardId: String
+    var scrollToComments: Bool = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        FeedPostDetailView(
+            cardId: cardId,
+            scrollToComments: scrollToComments,
+            onClose: { window.openEntry = nil },
+            onSelectTopic: { topic in window.pendingFeedTopic = topic }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.bg)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($focused)
+        .onKeyPress(.escape) {
+            window.openEntry = nil
+            return .handled
+        }
+        .onAppear { focused = true }
+    }
+}
+#endif
 
 /// A space's settings opened from its `⋯` menu: titled "<Space> · Settings", with back arrow and space `⋯` menu.
 struct SpaceSettingsPage: View {

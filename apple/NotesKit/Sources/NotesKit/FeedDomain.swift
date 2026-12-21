@@ -1,0 +1,2003 @@
+import Foundation
+
+// MARK: - PTT ANSI Text Styles (`src/domain/pttStyle.ts`)
+
+public struct PttStyleAttrs: Codable, Sendable, Hashable {
+    public var fg: String?
+    public var bg: String?
+    public var hl: Bool?
+
+    public init(fg: String? = nil, bg: String? = nil, hl: Bool? = nil) {
+        self.fg = fg
+        self.bg = bg
+        self.hl = hl
+    }
+
+    public static let validFg: Set<String> = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"]
+    public static let validBg: Set<String> = ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]
+
+    public static func sanitize(fg: String?, bg: String?, hl: Bool?) -> PttStyleAttrs? {
+        var cleanFg = fg.flatMap { validFg.contains($0) ? $0 : nil }
+        let cleanBg = bg.flatMap { validBg.contains($0) ? $0 : nil }
+        let cleanHl: Bool? = hl == true ? true : nil
+        // Drop default white foreground unless explicitly over a dark ANSI background (b0..b6).
+        if cleanFg == "f7", cleanBg == nil || cleanBg == "b7" {
+            cleanFg = nil
+        }
+        guard cleanFg != nil || cleanBg != nil || cleanHl != nil else { return nil }
+        return PttStyleAttrs(fg: cleanFg, bg: cleanBg, hl: cleanHl)
+    }
+
+    public init?(mark: JSONValue) {
+        guard let obj = mark.objectValue,
+              obj["type"]?.stringValue == "pttStyle",
+              let attrs = obj["attrs"]?.objectValue else {
+            return nil
+        }
+        guard let sanitized = Self.sanitize(
+            fg: attrs["fg"]?.stringValue,
+            bg: attrs["bg"]?.stringValue,
+            hl: attrs["hl"]?.boolValue
+        ) else {
+            return nil
+        }
+        self = sanitized
+    }
+
+    public var jsonMark: JSONValue {
+        var attrs: [String: JSONValue] = [:]
+        if let fg { attrs["fg"] = .string(fg) }
+        if let bg { attrs["bg"] = .string(bg) }
+        if hl == true { attrs["hl"] = .bool(true) }
+        return .object(["type": .string("pttStyle"), "attrs": .object(attrs)])
+    }
+
+    public var dataToken: String {
+        [fg, bg, hl == true ? "hl" : nil].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+public struct PttStyledRun: Sendable, Hashable {
+    public let text: String
+    public let style: PttStyleAttrs?
+
+    public init(text: String, style: PttStyleAttrs? = nil) {
+        self.text = text
+        self.style = style
+    }
+}
+
+public enum PttStyle {
+    public static func parseRawSpanClasses(_ raw: String) -> PttStyleAttrs {
+        var fg: String?
+        var bg: String?
+        var hl: Bool?
+        for token in raw.split(whereSeparator: { $0.isWhitespace }) {
+            var s = String(token).lowercased()
+            if s.hasPrefix("ptt-") { s = String(s.dropFirst(4)) }
+            if PttStyleAttrs.validFg.contains(s) {
+                fg = s
+            } else if PttStyleAttrs.validBg.contains(s) {
+                bg = s
+            } else if s == "hl" {
+                hl = true
+            }
+        }
+        return PttStyleAttrs(fg: fg, bg: bg, hl: hl)
+    }
+
+    public static func merge(parent: PttStyleAttrs?, child: PttStyleAttrs) -> PttStyleAttrs? {
+        let fg = child.fg ?? parent?.fg
+        let bg = child.bg ?? parent?.bg
+        let hl: Bool? = (child.hl == true || parent?.hl == true) ? true : nil
+        return PttStyleAttrs.sanitize(fg: fg, bg: bg, hl: hl)
+    }
+
+    /// Parses raw PTT BBS ANSI SGR text into lines of styled runs (`0, 1, 22, 30..39, 40..49, 90..97, 100..107`).
+    public static func parseAnsiText(_ raw: String) -> [[PttStyledRun]] {
+        let normalized = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        // Strip non-SGR CSI sequences and trailing incomplete ESC.
+        let stripped = stripNonSgrAnsi(normalized)
+        var lines: [[PttStyledRun]] = [[]]
+        var fg: String?
+        var bg: String?
+        var hl: Bool?
+
+        func appendText(_ chunk: String) {
+            guard !chunk.isEmpty else { return }
+            let style = PttStyleAttrs.sanitize(fg: fg, bg: bg, hl: hl)
+            let parts = chunk.split(separator: "\n", omittingEmptySubsequences: false)
+            for (idx, part) in parts.enumerated() {
+                if idx > 0 { lines.append([]) }
+                guard !part.isEmpty else { continue }
+                let str = String(part)
+                if let last = lines[lines.count - 1].last, last.style == style {
+                    lines[lines.count - 1][lines[lines.count - 1].count - 1] = PttStyledRun(text: last.text + str, style: style)
+                } else {
+                    lines[lines.count - 1].append(PttStyledRun(text: str, style: style))
+                }
+            }
+        }
+
+        let ns = stripped as NSString
+        var cursor = 0
+        let matches = sgrRe.matches(in: stripped, range: NSRange(location: 0, length: ns.length))
+        for m in matches {
+            let loc = m.range.location
+            if loc > cursor {
+                appendText(ns.substring(with: NSRange(location: cursor, length: loc - cursor)))
+            }
+            let paramStr = ns.substring(with: m.range(at: 1))
+            let codes: [Int] = paramStr.isEmpty
+                ? [0]
+                : paramStr.split(separator: ";", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+            var i = 0
+            while i < codes.count {
+                let code = codes[i]
+                switch code {
+                case 0:
+                    fg = nil; bg = nil; hl = nil
+                case 1:
+                    hl = true
+                case 22:
+                    hl = nil
+                case 30...37:
+                    fg = "f\(code - 30)"
+                case 38, 48:
+                    if i + 1 < codes.count {
+                        let mode = codes[i + 1]
+                        if mode == 5 { i += 2 }
+                        else if mode == 2 { i += 4 }
+                    }
+                case 39:
+                    fg = nil
+                case 40...47:
+                    bg = "b\(code - 40)"
+                case 49:
+                    bg = nil
+                case 90...97:
+                    fg = "f\(code - 90)"
+                    hl = true
+                case 100...107:
+                    bg = "b\(code - 100)"
+                default:
+                    break
+                }
+                i += 1
+            }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length {
+            appendText(ns.substring(from: cursor))
+        }
+        return lines
+    }
+
+    nonisolated(unsafe) private static let sgrRe = try! NSRegularExpression(pattern: "\\u001B\\[([0-9;]*)m")
+    nonisolated(unsafe) private static let nonSgrRe = try! NSRegularExpression(pattern: "\\u001B\\[[0-9;?]*[A-Za-ln-z]")
+    nonisolated(unsafe) private static let incompleteEscRe = try! NSRegularExpression(pattern: "\\u001B(?:\\[[0-9;?]*)?$")
+
+    private static func stripNonSgrAnsi(_ text: String) -> String {
+        let s1 = nonSgrRe.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        return incompleteEscRe.stringByReplacingMatches(in: s1, range: NSRange(s1.startIndex..., in: s1), withTemplate: "")
+    }
+}
+
+// MARK: - PTT 80-Col Reflow (`src/domain/pttReflow.ts`)
+
+public enum PttReflow {
+    nonisolated(unsafe) private static let trailingUrlRe = try! NSRegularExpression(pattern: "https?://\\S+$", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let leadingUrlRe = try! NSRegularExpression(pattern: "^https?://", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let metaDividerRe = try! NSRegularExpression(
+        pattern: "^(?:※\\s*|Sent from |(?:--|([-=─═*_~～])\\1{2,})\\s*$|(?:作者|看板|標題|時間)\\s*[:：])",
+        options: [.caseInsensitive]
+    )
+    nonisolated(unsafe) private static let indentRe = try! NSRegularExpression(pattern: "^(?:\\u3000|[ ]{2,}|\\t)")
+    nonisolated(unsafe) private static let nextListRe = try! NSRegularExpression(
+        pattern: "^(?:\\d{1,3}(?:\\.(?!\\d)\\s*|[、)）]\\s*)|[（(]\\d{1,3}[）)]\\s*|[①-⑳]\\s*|[一二三四五六七八九十]+[、.．]\\s*|[-*+]\\s+|[•・·●◆■□★☆◎▲▼▶※→⇒>]\\s*|:(?:\\s|$))"
+    )
+    nonisolated(unsafe) private static let nextLabelRe = try! NSRegularExpression(
+        pattern: "^(?:(?:Q|A)\\d*|PS|P\\.S\\.|備註|補充|更新|原文|來源|連結|心得|結論|總結|重點|附註|註|媒體來源|記者署名|完整新聞標題|完整新聞內文|完整新聞連結)\\s*[:：]",
+        options: [.caseInsensitive]
+    )
+    nonisolated(unsafe) private static let sectionBracketStartRe = try! NSRegularExpression(pattern: "^【[^】]{1,24}】")
+    nonisolated(unsafe) private static let sectionBracketFullRe = try! NSRegularExpression(pattern: "^【[^】]{1,24}】$")
+    nonisolated(unsafe) private static let shortKvRe = try! NSRegularExpression(pattern: "^(?:([^\\s:：]{1,10})：|([^\\s:：]{1,14}):(?:\\s|$))")
+    nonisolated(unsafe) private static let boxDrawingRe = try! NSRegularExpression(pattern: "[\\u2500-\\u259f◢◣◤◥]")
+    nonisolated(unsafe) private static let tabularRe = try! NSRegularExpression(pattern: "(?:\\S(?:[ ]{3,}|\\t|\\u3000{2,})\\S|\\|[^|\\n]+\\|)")
+    nonisolated(unsafe) private static let sentenceEndRe = try! NSRegularExpression(pattern: "[。！？!?…][」』）】》\"']?$")
+    nonisolated(unsafe) private static let contPunctRe = try! NSRegularExpression(pattern: "[，、；,]$")
+    nonisolated(unsafe) private static let asciiTokenRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_./+-]+")
+    nonisolated(unsafe) private static let prevAsciiJoinRe = try! NSRegularExpression(pattern: "[A-Za-z0-9,.;:)\\]]$")
+    nonisolated(unsafe) private static let nextAsciiJoinRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9(\\[]")
+    nonisolated(unsafe) private static let trailingWsRe = try! NSRegularExpression(pattern: "[ \\t]+$")
+    nonisolated(unsafe) private static let asciiEndRe = try! NSRegularExpression(pattern: "[A-Za-z0-9]$")
+    nonisolated(unsafe) private static let asciiStartRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9]")
+    nonisolated(unsafe) private static let nonAsciiEndRe = try! NSRegularExpression(pattern: "[^\\x00-\\x7f]$")
+    nonisolated(unsafe) private static let nonAsciiStartRe = try! NSRegularExpression(pattern: "^[^\\x00-\\x7f]")
+
+    private static func matches(_ re: NSRegularExpression, _ s: String) -> Bool {
+        re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
+
+    public static func displayWidth(_ text: String) -> Int {
+        var cols = 0
+        for scalar in text.unicodeScalars {
+            cols += scalar.value > 0x7F ? 2 : 1
+        }
+        return cols
+    }
+
+    public static func firstTokenDisplayWidth(_ raw: String) -> Int {
+        let s = trimLeadingSpaces(raw)
+        guard !s.isEmpty else { return 0 }
+        if let m = asciiTokenRe.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+           let r = Range(m.range, in: s) {
+            return min(36, s[r].count)
+        }
+        let chars = Array(s)
+        var w = displayWidth(String(chars[0]))
+        if chars.count > 1, "，。、！？；：）」』】》".contains(chars[1]) {
+            w += displayWidth(String(chars[1]))
+        }
+        return w
+    }
+
+    public static func isShortKeyValuePrefix(_ trimmed: String) -> Bool {
+        guard let m = shortKvRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) else {
+            return false
+        }
+        let key: String
+        if m.range(at: 1).location != NSNotFound, let r = Range(m.range(at: 1), in: trimmed) {
+            key = String(trimmed[r])
+        } else if m.range(at: 2).location != NSNotFound, let r = Range(m.range(at: 2), in: trimmed) {
+            key = String(trimmed[r])
+        } else {
+            return false
+        }
+        let lower = key.lowercased()
+        if lower == "http" || lower == "https" { return false }
+        return displayWidth(key) <= 18
+    }
+
+    public static func isStructuredBlock(_ plainLines: [String], multiBgLineCount: Int = 0) -> Bool {
+        guard plainLines.count >= 2 else { return false }
+        if multiBgLineCount >= 2 { return true }
+        if plainLines.contains(where: { matches(boxDrawingRe, $0) }) { return true }
+        let tabularCount = plainLines.filter { matches(tabularRe, $0) }.count
+        return tabularCount >= 2
+    }
+
+    public static func computeParagraphWrapCol(_ plainLines: [String]) -> Int {
+        guard plainLines.count >= 2 else { return 0 }
+        var maxCols = 0
+        for line in plainLines.dropLast() {
+            maxCols = max(maxCols, displayWidth(trimTrailingSpaces(line)))
+        }
+        return maxCols
+    }
+
+    public static func shouldJoinLines(prevRaw: String, nextRaw: String, paraWrapCol: Int, inQuote: Bool = false) -> Bool {
+        let prev = trimTrailingSpaces(prevRaw)
+        let next = trimLeadingSpaces(nextRaw)
+        guard !prev.isEmpty, !next.isEmpty else { return false }
+
+        if matches(trailingUrlRe, prev) || matches(leadingUrlRe, next) { return false }
+        let prevTrim = trimLeadingSpaces(prev)
+        if matches(metaDividerRe, prevTrim) || matches(metaDividerRe, next) { return false }
+        if matches(indentRe, nextRaw) { return false }
+
+        if matches(nextListRe, next) || matches(nextLabelRe, next) || isShortKeyValuePrefix(next) || matches(sectionBracketStartRe, next) {
+            return false
+        }
+        if prev.hasSuffix(":") || prev.hasSuffix("：") { return false }
+
+        let prevCols = displayWidth(prev)
+        if matches(sectionBracketFullRe, prevTrim) || (prevCols < 52 && isShortKeyValuePrefix(prevTrim)) {
+            return false
+        }
+
+        let baseMin = inQuote ? 48 : 52
+        let sentenceEndMin = inQuote ? 58 : 62
+        let wrapTarget = inQuote ? 64 : 68
+
+        if matches(sentenceEndRe, prev) {
+            return prevCols >= sentenceEndMin || (paraWrapCol >= sentenceEndMin && prevCols >= paraWrapCol - 6 && prevCols >= 52)
+        }
+        if matches(contPunctRe, prev) {
+            return prevCols >= 32
+        }
+        if prevCols >= baseMin { return true }
+        if prevCols >= 38 && prevCols + 1 + firstTokenDisplayWidth(next) >= wrapTarget { return true }
+        if paraWrapCol >= 54 && prevCols >= max(40, paraWrapCol - 10) { return true }
+        return false
+    }
+
+    public static func joinSeparator(prevRaw: String, nextRaw: String) -> String {
+        let prev = trimTrailingSpaces(prevRaw)
+        let next = trimLeadingSpaces(nextRaw)
+        if matches(prevAsciiJoinRe, prev) && matches(nextAsciiJoinRe, next) { return " " }
+        if matches(trailingWsRe, prevRaw) {
+            if (matches(asciiEndRe, prev) && matches(nonAsciiStartRe, next)) ||
+                (matches(nonAsciiEndRe, prev) && matches(asciiStartRe, next)) {
+                return " "
+            }
+        }
+        return ""
+    }
+
+    /// Unwraps legacy 80-column PTT BBS hard line breaks inside a TipTap JSON doc while preserving structured blocks,
+    /// `codeBlock`s, URLs, lists, and image lines.
+    public static func reflowDoc(_ doc: JSONValue, isImageUrl: (String) -> Bool = { FeedDisplay.resolveInlineImageUrl($0) != nil }) -> JSONValue {
+        reflowNode(doc, inQuote: false, isImageUrl: isImageUrl)
+    }
+
+    private static func reflowNode(_ node: JSONValue, inQuote: Bool, isImageUrl: (String) -> Bool) -> JSONValue {
+        guard var obj = node.objectValue, let type = obj["type"]?.stringValue else { return node }
+        if type == "codeBlock" { return node }
+        guard let children = obj["content"]?.arrayValue, !children.isEmpty else { return node }
+
+        if type == "paragraph" {
+            let lines = splitInlineIntoLines(children)
+            guard lines.count >= 2 else { return node }
+            let reflowed = reflowInlineLines(lines, inQuote: inQuote, isImageUrl: isImageUrl)
+            guard reflowed.count != lines.count else { return node }
+            var flat: [JSONValue] = []
+            for (idx, line) in reflowed.enumerated() {
+                if idx > 0 { flat.append(.object(["type": .string("hardBreak")])) }
+                flat.append(contentsOf: line)
+            }
+            obj["content"] = .array(flat)
+            return .object(obj)
+        }
+
+        let nextInQuote = inQuote || type == "blockquote"
+        var changed = false
+        let mapped = children.map { child -> JSONValue in
+            let next = reflowNode(child, inQuote: nextInQuote, isImageUrl: isImageUrl)
+            if next != child { changed = true }
+            return next
+        }
+        if !changed { return node }
+        obj["content"] = .array(mapped)
+        return .object(obj)
+    }
+
+    public static func splitInlineIntoLines(_ nodes: [JSONValue]) -> [[JSONValue]] {
+        var lines: [[JSONValue]] = [[]]
+        for node in nodes {
+            guard let obj = node.objectValue else { continue }
+            let type = obj["type"]?.stringValue
+            if type == "hardBreak" {
+                lines.append([])
+                continue
+            }
+            if type == "text", let text = obj["text"]?.stringValue, text.contains("\n") || text.contains("\r") {
+                let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                let parts = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+                for (i, part) in parts.enumerated() {
+                    if i > 0 { lines.append([]) }
+                    guard !part.isEmpty else { continue }
+                    var copy = obj
+                    copy["text"] = .string(String(part))
+                    lines[lines.count - 1].append(.object(copy))
+                }
+                continue
+            }
+            lines[lines.count - 1].append(node)
+        }
+        return lines
+    }
+
+    private static func linePlainText(_ line: [JSONValue]) -> String {
+        line.compactMap { $0.objectValue?["text"]?.stringValue }.joined()
+    }
+
+    private static func lineHasMultiBg(_ line: [JSONValue]) -> Bool {
+        var bgs = Set<String>()
+        for node in line {
+            guard let obj = node.objectValue,
+                  obj["type"]?.stringValue == "text",
+                  let marks = obj["marks"]?.arrayValue else { continue }
+            for m in marks {
+                if let style = PttStyleAttrs(mark: m), let bg = style.bg {
+                    let text = obj["text"]?.stringValue ?? ""
+                    if !text.isEmpty && text.trimmingCharacters(in: .whitespaces).isEmpty {
+                        return true
+                    }
+                    bgs.insert(bg)
+                    if bgs.count >= 2 { return true }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func lineContainsImage(_ line: [JSONValue], isImageUrl: (String) -> Bool) -> Bool {
+        for node in line {
+            guard let obj = node.objectValue else { continue }
+            let type = obj["type"]?.stringValue
+            if type == "image" || type == "photo" { return true }
+            if type == "text" {
+                if let marks = obj["marks"]?.arrayValue {
+                    for m in marks {
+                        if m.objectValue?["type"]?.stringValue == "link",
+                           let href = m.objectValue?["attrs"]?.objectValue?["href"]?.stringValue,
+                           isImageUrl(href) {
+                            return true
+                        }
+                    }
+                }
+                if let text = obj["text"]?.stringValue, text.contains("http") {
+                    for url in FeedDisplay.extractBareUrls(text) where isImageUrl(url) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private static func lineEdgeBg(_ line: [JSONValue], trailing: Bool) -> String? {
+        let node = trailing ? line.last : line.first
+        guard let marks = node?.objectValue?["marks"]?.arrayValue else { return nil }
+        for m in marks {
+            if let style = PttStyleAttrs(mark: m), let bg = style.bg {
+                return bg
+            }
+        }
+        return nil
+    }
+
+    private static func reflowInlineLines(_ lines: [[JSONValue]], inQuote: Bool, isImageUrl: (String) -> Bool) -> [[JSONValue]] {
+        let plainLines = lines.map(linePlainText)
+        let multiBgCount = lines.filter(lineHasMultiBg).count
+        if isStructuredBlock(plainLines, multiBgLineCount: multiBgCount) {
+            return lines
+        }
+        let wrapCol = computeParagraphWrapCol(plainLines)
+        var out: [[JSONValue]] = [lines[0]]
+        var prevPlain = plainLines[0]
+        var prevHasImage = lineContainsImage(lines[0], isImageUrl: isImageUrl)
+
+        for i in 1..<lines.count {
+            let curLine = lines[i]
+            let curPlain = plainLines[i]
+            let curHasImage = lineContainsImage(curLine, isImageUrl: isImageUrl)
+            if !prevHasImage && !curHasImage && shouldJoinLines(prevRaw: prevPlain, nextRaw: curPlain, paraWrapCol: wrapCol, inQuote: inQuote) {
+                let sep = joinSeparator(prevRaw: prevPlain, nextRaw: curPlain)
+                if !sep.isEmpty {
+                    let prevBg = lineEdgeBg(out[out.count - 1], trailing: true)
+                    let nextBg = lineEdgeBg(curLine, trailing: false)
+                    var spaceObj: [String: JSONValue] = ["type": .string("text"), "text": .string(sep)]
+                    if let bg = prevBg, bg == nextBg {
+                        spaceObj["marks"] = .array([PttStyleAttrs(bg: bg).jsonMark])
+                    }
+                    out[out.count - 1].append(.object(spaceObj))
+                }
+                out[out.count - 1].append(contentsOf: trimLineLeadingSpaces(curLine))
+                prevPlain = trimTrailingSpaces(prevPlain) + sep + trimLeadingSpaces(curPlain)
+            } else {
+                out.append(curLine)
+                prevPlain = curPlain
+                prevHasImage = curHasImage
+            }
+        }
+        return out
+    }
+
+    private static func trimLineLeadingSpaces(_ line: [JSONValue]) -> [JSONValue] {
+        guard var first = line.first?.objectValue,
+              first["type"]?.stringValue == "text",
+              let text = first["text"]?.stringValue else {
+            return line
+        }
+        let trimmed = trimLeadingSpaces(text)
+        if trimmed == text { return line }
+        var copy = line
+        if trimmed.isEmpty {
+            copy.removeFirst()
+        } else {
+            first["text"] = .string(trimmed)
+            copy[0] = .object(first)
+        }
+        return copy
+    }
+
+    private static func trimLeadingSpaces(_ s: String) -> String {
+        var idx = s.startIndex
+        while idx < s.endIndex && (s[idx] == " " || s[idx] == "\t") { idx = s.index(after: idx) }
+        return String(s[idx...])
+    }
+
+    private static func trimTrailingSpaces(_ s: String) -> String {
+        var end = s.endIndex
+        while end > s.startIndex {
+            let prev = s.index(before: end)
+            if s[prev] == " " || s[prev] == "\t" { end = prev } else { break }
+        }
+        return String(s[..<end])
+    }
+}
+
+// MARK: - Dcard Domain (`src/domain/dcardParser.ts`)
+
+public struct DcardForumPreset: Sendable, Hashable, Identifiable {
+    public let alias: String
+    public let name: String
+    public var id: String { alias }
+
+    public init(alias: String, name: String) {
+        self.alias = alias
+        self.name = name
+    }
+}
+
+public struct DcardImpressionsDisplay: Sendable, Equatable {
+    public let compact: String
+    public let full: String
+    public let isViral: Bool
+    public let count: Int
+}
+
+public enum DcardCommentSortMode: String, CaseIterable, Sendable {
+    case dcard
+    case oldest
+    case newest
+    case likes
+
+    public var label: String {
+        switch self {
+        case .dcard: "Dcard default"
+        case .oldest: "Oldest (B1…)"
+        case .newest: "Newest"
+        case .likes: "Most liked"
+        }
+    }
+}
+
+public enum DcardCommentFilterMode: String, CaseIterable, Sendable {
+    case all
+    case popular
+    case host
+
+    public var label: String {
+        switch self {
+        case .all: "All"
+        case .popular: "Popular"
+        case .host: "OP only"
+        }
+    }
+}
+
+public enum DcardCommentSectionKind: String, Sendable, Equatable {
+    case pinned
+    case popular
+    case all
+
+    public var label: String {
+        switch self {
+        case .pinned: "Pinned by OP"
+        case .popular: "Popular comments"
+        case .all: "All comments"
+        }
+    }
+}
+
+public struct OrderedDcardCommentSection: Sendable, Equatable {
+    public let kind: DcardCommentSectionKind
+    public let comments: [DcardComment]
+}
+
+public enum DcardFeeds {
+    public static let maxBoards = 8
+    public static let maxTopics = 8
+    public static let maxQuotedPosts = 3
+
+    public static let forumPresets: [DcardForumPreset] = [
+        DcardForumPreset(alias: "trending", name: "熱門"),
+        DcardForumPreset(alias: "tech_job", name: "科技業"),
+        DcardForumPreset(alias: "softwareengineer", name: "軟體工程師"),
+        DcardForumPreset(alias: "stock", name: "股票"),
+        DcardForumPreset(alias: "money", name: "理財"),
+        DcardForumPreset(alias: "job", name: "工作"),
+        DcardForumPreset(alias: "house", name: "購屋"),
+        DcardForumPreset(alias: "3c", name: "3C"),
+        DcardForumPreset(alias: "apple", name: "Apple"),
+        DcardForumPreset(alias: "relationship", name: "感情"),
+        DcardForumPreset(alias: "mood", name: "心情"),
+        DcardForumPreset(alias: "talk", name: "閒聊"),
+        DcardForumPreset(alias: "funny", name: "有趣"),
+        DcardForumPreset(alias: "food", name: "美食"),
+        DcardForumPreset(alias: "travel", name: "旅遊"),
+        DcardForumPreset(alias: "acg", name: "動漫"),
+    ]
+
+    private static let forumNameByAlias: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.alias, $0.name) })
+    private static let forumAliasByName: [String: String] = Dictionary(uniqueKeysWithValues: forumPresets.map { ($0.name.lowercased(), $0.alias) })
+    private static let dcardHosts: Set<String> = ["dcard.tw", "www.dcard.tw", "m.dcard.tw"]
+    nonisolated(unsafe) private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,47}$")
+    nonisolated(unsafe) private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
+    nonisolated(unsafe) private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
+
+    public static func forumDisplayName(alias: String?, explicitName: String? = nil) -> String {
+        if let explicit = explicitName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        guard let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !alias.isEmpty else {
+            return "Dcard"
+        }
+        return forumNameByAlias[alias] ?? alias
+    }
+
+    public static func forumURL(_ alias: String) -> String {
+        let norm = normalizeForumAlias(alias) ?? "trending"
+        return norm == "trending" ? "https://www.dcard.tw/f" : "https://www.dcard.tw/f/\(norm)"
+    }
+
+    public static func normalizeForumAlias(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let mapped = forumAliasByName[trimmed.lowercased()] { return mapped }
+
+        var bare = trimmed.lowercased()
+        if bare.hasPrefix("/f/") { bare = String(bare.dropFirst(3)) }
+        else if bare.hasPrefix("f/") { bare = String(bare.dropFirst(2)) }
+        if bare.hasSuffix("/") { bare = String(bare.dropLast()) }
+        if bare == "f" { return "trending" }
+        if forumAliasRe.firstMatch(in: bare, range: NSRange(bare.startIndex..., in: bare)) != nil {
+            return bare
+        }
+
+        let lower = trimmed.lowercased()
+        let withScheme = (lower.hasPrefix("http://") || lower.hasPrefix("https://")) ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: withScheme),
+              url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+              dcardHosts.contains(host) else {
+            return nil
+        }
+        let comps = url.path().split(separator: "/").map { String($0).lowercased() }
+        if comps.count == 1 && comps[0] == "f" { return "trending" }
+        if comps.count >= 2 && comps[0] == "f",
+           forumAliasRe.firstMatch(in: comps[1], range: NSRange(comps[1].startIndex..., in: comps[1])) != nil {
+            return comps[1]
+        }
+        return nil
+    }
+
+    public static func normalizeBoardList(_ raw: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for item in raw {
+            guard let alias = normalizeForumAlias(item), seen.insert(alias).inserted else { continue }
+            out.append(alias)
+            if out.count >= maxBoards { break }
+        }
+        return out
+    }
+
+    public static func isDirectDcardHost(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        let withScheme = (lower.hasPrefix("http://") || lower.hasPrefix("https://")) ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: withScheme),
+              let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) else {
+            return false
+        }
+        return dcardHosts.contains(host)
+    }
+
+    public static func parsePostURL(_ raw: String?) -> (forum: String?, postId: String, canonicalUrl: String)? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+              dcardHosts.contains(host) else {
+            return nil
+        }
+        let comps = url.path().split(separator: "/").map(String.init)
+        if comps.count >= 4, comps[0].lowercased() == "f", comps[2].lowercased() == "p",
+           isDcardPostId(comps[3]) {
+            let forum = comps[1].lowercased()
+            return (forum, comps[3], "https://www.dcard.tw/f/\(forum)/p/\(comps[3])")
+        }
+        if comps.count >= 2, comps[0].lowercased() == "p", isDcardPostId(comps[1]) {
+            return (nil, comps[1], "https://www.dcard.tw/p/\(comps[1])")
+        }
+        return nil
+    }
+
+    private static func isDcardPostId(_ s: String) -> Bool {
+        (6...15).contains(s.count) && s.unicodeScalars.allSatisfy { $0.value >= 0x30 && $0.value <= 0x39 }
+    }
+
+    public static func sanitizeAvatarURL(_ raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 1024,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              (url.port == nil || url.port == 443),
+              let host = url.host(),
+              FeedDisplay.isPublicHost(host),
+              !url.path().lowercased().hasSuffix(".svg") else {
+            return nil
+        }
+        return url
+    }
+
+    public static func formatCountLabel(_ count: Int?) -> String {
+        guard let count, count > 0 else { return "" }
+        if count >= 10_000 {
+            return "\(formatOneDecimalStripZero(Double(count) / 10_000.0))萬"
+        }
+        if count >= 1_000 {
+            return "\(formatOneDecimalStripZero(Double(count) / 1_000.0))k"
+        }
+        return "\(count)"
+    }
+
+    private static func formatOneDecimalStripZero(_ value: Double) -> String {
+        let s = String(format: "%.1f", value)
+        return s.hasSuffix(".0") ? String(s.dropLast(2)) : s
+    }
+
+    public static func likeTone(_ likes: Int?) -> PttPushTone {
+        guard let likes, likes > 0 else { return .neutral }
+        if likes >= 500 { return .boom }
+        if likes >= 100 { return .hot }
+        return .warm
+    }
+
+    public static func parseImpressions(_ raw: String?) -> Int? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let m = impressionsRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let numRange = Range(m.range(at: 1), in: trimmed) else {
+            return nil
+        }
+        let numStr = String(trimmed[numRange]).replacingOccurrences(of: ",", with: "")
+        guard let base = Double(numStr), base.isFinite, base > 0 else { return nil }
+        let unit: String
+        if m.range(at: 2).location != NSNotFound, let ur = Range(m.range(at: 2), in: trimmed) {
+            unit = String(trimmed[ur])
+        } else {
+            unit = ""
+        }
+        let mult: Double
+        switch unit.lowercased() {
+        case "萬": mult = 10_000
+        case "億": mult = 100_000_000
+        case "k": mult = 1_000
+        case "m": mult = 1_000_000
+        default: mult = 1
+        }
+        let val = Int(round(base * mult))
+        guard val > 0 else { return nil }
+        return min(val, 1_000_000_000)
+    }
+
+    public static func formatImpressionsDisplay(count: Int?, rawLabel: String?) -> DcardImpressionsDisplay? {
+        let numericCount = (count ?? 0) > 0 ? count : nil
+        let cleanLabel = rawLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let labelCount = parseImpressions(cleanLabel)
+        let effectiveCount: Int?
+        switch (numericCount, labelCount) {
+        case let (a?, b?): effectiveCount = max(a, b)
+        case let (a?, nil): effectiveCount = a
+        case let (nil, b?): effectiveCount = b
+        case (nil, nil): effectiveCount = nil
+        }
+        guard let effective = effectiveCount, effective > 0 else { return nil }
+        let isViral = effective >= 1_000_000
+
+        let canReuseLabel = cleanLabel != nil && (numericCount == nil || (labelCount != nil && labelCount! >= numericCount!))
+        if canReuseLabel, let lbl = cleanLabel {
+            let compact = impressionsSuffixRe
+                .stringByReplacingMatches(in: lbl, range: NSRange(lbl.startIndex..., in: lbl), withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeCompact = compact.isEmpty ? formatCountLabel(effective) : compact
+            let full = lbl.contains("次曝光") ? lbl : "\(safeCompact)次曝光"
+            return DcardImpressionsDisplay(compact: safeCompact, full: full, isViral: isViral, count: effective)
+        }
+        let compact = formatCountLabel(effective)
+        return DcardImpressionsDisplay(compact: compact, full: "\(compact)次曝光", isViral: isViral, count: effective)
+    }
+
+    /// Only returns a stable identity for OP or verified `@persona` accounts.
+    /// School/department/anonymous commenters return `nil` so distinct users are never conflated or blocked.
+    public static func uniqueCommentAuthorKey(isHost: Bool?, authorKey: String?, author: String) -> String? {
+        if isHost == true || authorKey == "op" { return "op" }
+        if let key = authorKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           key.hasPrefix("persona:"), key.count > 8 {
+            return key
+        }
+        let trimmed = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        if personaHandleRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
+            return "persona:\(trimmed.dropFirst().lowercased())"
+        }
+        return nil
+    }
+
+    /// Orders Dcard comments matching Web's exact deduplicated 3-section layout (OP-pinned -> Popular -> All B1..BN).
+    public static func orderComments(
+        _ comments: [DcardComment],
+        sort: DcardCommentSortMode = .dcard,
+        filter: DcardCommentFilterMode = .all
+    ) -> [OrderedDcardCommentSection] {
+        let filtered: [DcardComment]
+        switch filter {
+        case .all:
+            filtered = comments
+        case .popular:
+            filtered = comments.filter { $0.isPopular == true || ($0.likeCount ?? 0) >= 5 }
+        case .host:
+            filtered = comments.filter { $0.isHost == true || $0.subComments.contains(where: { $0.isHost == true }) }
+        }
+        guard !filtered.isEmpty else { return [] }
+
+        switch sort {
+        case .oldest:
+            return [OrderedDcardCommentSection(kind: .all, comments: filtered.sorted { $0.floor < $1.floor })]
+        case .newest:
+            return [OrderedDcardCommentSection(kind: .all, comments: filtered.sorted { $0.floor > $1.floor })]
+        case .likes:
+            let sorted = filtered.sorted {
+                let la = $0.likeCount ?? 0, lb = $1.likeCount ?? 0
+                return la != lb ? la > lb : $0.floor < $1.floor
+            }
+            return [OrderedDcardCommentSection(kind: .all, comments: sorted)]
+        case .dcard:
+            let pinned = filtered.filter { $0.isPinned == true }.sorted { $0.floor < $1.floor }
+            let pinnedFloors = Set(pinned.map(\.floor))
+            let nonPinned = filtered.filter { !pinnedFloors.contains($0.floor) }
+
+            let explicitPopular = nonPinned.filter { $0.isPopular == true }
+            let popularCandidates: [DcardComment]
+            let popularCap: Int
+            if !explicitPopular.isEmpty {
+                popularCandidates = explicitPopular
+                popularCap = 10
+            } else if nonPinned.count >= 4 {
+                popularCandidates = nonPinned.filter { ($0.likeCount ?? 0) >= 5 }
+                popularCap = 3
+            } else {
+                popularCandidates = []
+                popularCap = 0
+            }
+            let popular = Array(
+                popularCandidates.sorted {
+                    let la = $0.likeCount ?? 0, lb = $1.likeCount ?? 0
+                    return la != lb ? la > lb : $0.floor < $1.floor
+                }.prefix(popularCap)
+            )
+            let popularFloors = Set(popular.map(\.floor))
+            let remaining = nonPinned.filter { !popularFloors.contains($0.floor) }.sorted { $0.floor < $1.floor }
+
+            var sections: [OrderedDcardCommentSection] = []
+            if !pinned.isEmpty { sections.append(OrderedDcardCommentSection(kind: .pinned, comments: pinned)) }
+            if !popular.isEmpty { sections.append(OrderedDcardCommentSection(kind: .popular, comments: popular)) }
+            if !remaining.isEmpty { sections.append(OrderedDcardCommentSection(kind: .all, comments: remaining)) }
+            return sections
+        }
+    }
+}
+
+// MARK: - Short Media Links (`src/domain/shortMediaLink.ts`)
+
+public struct ParsedShortMediaLink: Sendable, Hashable {
+    public let host: String
+    public let code: String
+    public let canonicalUrl: String
+
+    public init(host: String, code: String, canonicalUrl: String) {
+        self.host = host
+        self.code = code
+        self.canonicalUrl = canonicalUrl
+    }
+}
+
+public enum ShortMediaLink {
+    nonisolated(unsafe) private static let trailingPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]）】」』》。，、；：！？]+$")
+    nonisolated(unsafe) private static let codeRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{3,40}$")
+    nonisolated(unsafe) private static let rasterExtRe = try! NSRegularExpression(pattern: "\\.(?:jpe?g|png|webp|gif|avif|bmp|heic|heif)$", options: [.caseInsensitive])
+    private static let reservedPaths: Set<String> = [
+        "about", "api", "contact", "dmca", "faq", "help", "img", "index", "index.php",
+        "login", "logout", "member", "policy", "privacy", "register", "report",
+        "robots.txt", "service", "signin", "signup", "terms", "tos", "upload", "video",
+    ]
+
+    public static func parse(_ raw: String?) -> ParsedShortMediaLink? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 512 else { return nil }
+        let cleaned = trailingPunctRe.stringByReplacingMatches(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed), withTemplate: "")
+        guard let url = URL(string: cleaned),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.user == nil, url.password == nil,
+              (url.port == nil || url.port == 80 || url.port == 443),
+              let rawHost = url.host()?.lowercased() else {
+            return nil
+        }
+        let canonicalHost: String
+        switch rawHost {
+        case "lurl.cc", "www.lurl.cc": canonicalHost = "lurl.cc"
+        case "myppt.cc", "www.myppt.cc": canonicalHost = "myppt.cc"
+        default: return nil
+        }
+        let segs = url.path().split(separator: "/").map(String.init)
+        guard segs.count == 1 else { return nil }
+        let code = segs[0]
+        guard codeRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) != nil,
+              rasterExtRe.firstMatch(in: code, range: NSRange(code.startIndex..., in: code)) == nil,
+              !reservedPaths.contains(code.lowercased()) else {
+            return nil
+        }
+        return ParsedShortMediaLink(host: canonicalHost, code: code, canonicalUrl: "https://\(canonicalHost)/\(code)")
+    }
+
+    public static func isHostedURL(_ raw: String?) -> Bool {
+        guard let raw, let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let host = url.host()?.lowercased() else {
+            return false
+        }
+        return host == "lurl.cc" || host.hasSuffix(".lurl.cc") || host == "myppt.cc" || host.hasSuffix(".myppt.cc")
+    }
+
+    /// Builds up to 4 deduplicated Taiwan UTC+8 `MMDD` date password candidates (`postCreatedAt`, today, yesterday).
+    public static func buildDatePasswordCandidates(postCreatedAt: Int64? = nil, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func add(_ ms: Int64?) {
+            guard let ms, ms > 0 else { return }
+            let code = formatTaipeiMmdd(ms: ms)
+            if seen.insert(code).inserted { out.append(code) }
+        }
+        add(postCreatedAt)
+        add(nowMs)
+        add(nowMs - 86_400_000)
+        return Array(out.prefix(4))
+    }
+
+    public static func formatTaipeiMmdd(ms: Int64) -> String {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let comps = cal.dateComponents([.month, .day], from: date)
+        return String(format: "%02d%02d", comps.month ?? 1, comps.day ?? 1)
+    }
+}
+
+// MARK: - Feed Display & Comments Helpers (`src/domain/feedDisplay.ts`)
+
+public struct FeedHeaderInfo: Sendable, Equatable {
+    public let primary: String
+    public let primaryTitle: String?
+    public let destination: String?
+    public let primaryIsSource: Bool
+    public let category: String?
+    public let sourceLabel: String
+}
+
+public struct ParsedFeedTitle: Sendable, Equatable {
+    public let category: String?
+    public let displayTitle: String
+}
+
+public struct MergedPttComment: Sendable, Hashable, Identifiable {
+    public let tag: String
+    public let userId: String
+    public let content: String
+    public let time: String
+    public let floor: Int
+    public let endFloor: Int
+    public let lineCount: Int
+    public let id: String
+}
+
+public struct YouTubeEmbedInfo: Sendable, Hashable {
+    public let videoId: String
+    public let startSeconds: Int?
+    public let isShort: Bool
+    public let canonicalUrl: String
+    public let thumbnailUrl: String
+    public let embedUrl: String
+}
+
+public struct PttFeedUrlFilters: Sendable, Equatable {
+    public var minPush: Int
+    public var skipAnnouncements: Bool
+    public var titleTags: [String]
+    public var keywords: [String]
+    public var authors: [String]
+
+    public init(minPush: Int = 0, skipAnnouncements: Bool = true, titleTags: [String] = [], keywords: [String] = [], authors: [String] = []) {
+        self.minPush = minPush
+        self.skipAnnouncements = skipAnnouncements
+        self.titleTags = titleTags
+        self.keywords = keywords
+        self.authors = authors
+    }
+}
+
+public enum FeedDisplay {
+    private static let anonymousNames: Set<String> = ["匿名", "匿名用戶", "anonymous", "dcard", "dcard卡友", "卡友"]
+    nonisolated(unsafe) private static let impressionNoiseRe = try! NSRegularExpression(pattern: "^\\d+(?:[.,]\\d+)?\\s*[kKmM萬億]?\\+?\\s*次(?:曝光|瀏覽|觀看|閱讀)$")
+    nonisolated(unsafe) private static let pttTitleCatRe = try! NSRegularExpression(pattern: "^((?:(?:Re|Fw)\\s*:\\s*)*)(?:\\[([^\\]\\r\\n]{1,12})\\]|［([^］\\r\\n]{1,12})］)\\s*(.*)$", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let numericCatRe = try! NSRegularExpression(pattern: "^[\\d,/\\-.:]+(?:st|nd|rd|th)?$", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let pttFilterSuffixRe = try! NSRegularExpression(pattern: "\\s*\\((?:爆|≥\\d+推)\\)\\s*$")
+    nonisolated(unsafe) private static let compositeSpaceRe = try! NSRegularExpression(pattern: "[&+/|,、]")
+    nonisolated(unsafe) private static let bareUrlRe = try! NSRegularExpression(pattern: "https?://[^\\s<>\"'\\u3000-\\u303f\\uff00-\\uffef\\u4e00-\\u9fff]+", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let trailingUrlPunctRe = try! NSRegularExpression(pattern: "[.,;:!?)\\]】」）。，、]+$")
+    nonisolated(unsafe) private static let dcardMegapxRe = try! NSRegularExpression(pattern: "^https?://(?:megapx-assets|megapx)\\.dcard\\.tw/(?:v1/)?images/([0-9a-f-]{16,64})(?:/([^/?#]+))?/?(?:[?#].*)?$", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let imgurIdRe = try! NSRegularExpression(pattern: "^https?://(?:i\\.imgur\\.com|imgur\\.com|m\\.imgur\\.com|imgur\\.dcard\\.tw)/([A-Za-z0-9]{5,12})(?:[sbtmlh])?(?:\\.(?:jpe?g|png|webp|gif))?(?:[?#].*)?$", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let ytThumbRe = try! NSRegularExpression(pattern: "^https?://i\\d?\\.ytimg\\.com/vi/([A-Za-z0-9_-]{11})/", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let pttMergeNewlinePrevRe = try! NSRegularExpression(pattern: "[。！？!?…」】》)~～]$")
+    nonisolated(unsafe) private static let pttMergeNewlineNextRe = try! NSRegularExpression(pattern: "^(?:\\d+[.、)]|[-•*#>@]|Re:)", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let pttMergeSpacePrevRe = try! NSRegularExpression(pattern: "[A-Za-z0-9,.;:]$")
+    nonisolated(unsafe) private static let pttMergeSpaceNextRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9]")
+    nonisolated(unsafe) private static let pttTimeRe = try! NSRegularExpression(pattern: "(?:(\\d{1,2})/(\\d{1,2})\\s+)?(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
+    nonisolated(unsafe) private static let ytIdRe = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{11}$")
+    nonisolated(unsafe) private static let ytTimeRe = try! NSRegularExpression(pattern: "^(?:(\\d+)h)?(?:(\\d+)m)?(?:(\\d+)s?)?$", options: [.caseInsensitive])
+    private static let ytHosts: Set<String> = ["youtu.be", "youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com"]
+
+    public static func isPublicHost(_ rawHost: String) -> Bool {
+        var host = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty, !host.contains("%"), (host.contains(".") || host.contains(":")) else { return false }
+        if host == "localhost" || host == "metadata.goog" || host.hasSuffix(".localhost") || host.hasSuffix(".local") ||
+            host.hasSuffix(".localdomain") || host.hasSuffix(".internal") || host.hasSuffix(".intranet") ||
+            host.hasSuffix(".corp") || host.hasSuffix(".lan") || host.hasSuffix(".home") ||
+            host.hasSuffix(".private") || host.hasSuffix(".arpa") {
+            return false
+        }
+        // Literal IPv4
+        let v4Parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        if v4Parts.count == 4, v4Parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }) {
+            let octets = v4Parts.compactMap { Int($0) }
+            guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
+            let (b0, b1, b2) = (octets[0], octets[1], octets[2])
+            if b0 == 0 || b0 == 10 || b0 == 127 { return false }
+            if b0 == 100 && (64...127).contains(b1) { return false }
+            if b0 == 169 && b1 == 254 { return false }
+            if b0 == 172 && (16...31).contains(b1) { return false }
+            if b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2) { return false }
+            if b0 == 192 && b1 == 88 && b2 == 99 { return false }
+            if b0 == 192 && b1 == 168 { return false }
+            if b0 == 198 && (b1 == 18 || b1 == 19) { return false }
+            if b0 == 198 && b1 == 51 && b2 == 100 { return false }
+            if b0 == 203 && b1 == 0 && b2 == 113 { return false }
+            if b0 >= 224 { return false }
+            return true
+        }
+        // Literal IPv6: require Global Unicast 2000::/3 and exclude leading "::", docs, teredo, 6to4
+        if host.contains(":") {
+            guard !host.hasPrefix(":"),
+                  let first = host.split(separator: ":", omittingEmptySubsequences: false).first,
+                  !first.isEmpty,
+                  let h0 = Int(first, radix: 16), (h0 & 0xE000) == 0x2000 else {
+                return false
+            }
+            if host.hasPrefix("2001:db8:") || host.hasPrefix("2001:0db8:") || host.hasPrefix("2001:0:") ||
+                host.hasPrefix("2001:0000:") || host.hasPrefix("2001::") ||
+                host.hasPrefix("2002:") || host.hasPrefix("3fff:0") || host.hasPrefix("3fff::") {
+                return false
+            }
+        }
+        return true
+    }
+
+    public static func cleanPublicHttpUrl(_ raw: String?) -> String? {
+        guard let url = PttFeeds.safeHttpURL(raw), let host = url.host(), isPublicHost(host) else {
+            return nil
+        }
+        return url.absoluteString
+    }
+
+    public static func isGenericAnonymousAuthor(_ raw: String?) -> Bool {
+        guard let raw else { return true }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("[object ") { return true }
+        if impressionNoiseRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil {
+            return true
+        }
+        let stripped = lower.hasPrefix("@") ? String(lower.dropFirst()) : lower
+        return anonymousNames.contains(stripped)
+    }
+
+    public static func avatarInitial(_ name: String?) -> String {
+        var s = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasPrefix("@") { s.removeFirst() }
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = s.unicodeScalars.first else { return "?" }
+        return String(first).uppercased()
+    }
+
+    /// Deterministic 0..<7 color bucket matching Web's `senderColor`.
+    public static func senderColorIndex(_ seed: String) -> Int {
+        var hash: UInt32 = 0
+        for unit in seed.lowercased().utf16 {
+            hash = hash &* 31 &+ UInt32(unit)
+        }
+        return Int(hash % 7)
+    }
+
+    public static func parseFeedTitle(feed: CardFeedSource?, rawTitle: String) -> ParsedFeedTitle {
+        let original = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard feed?.platform.lowercased() == "ptt", !original.isEmpty,
+              let m = pttTitleCatRe.firstMatch(in: original, range: NSRange(original.startIndex..., in: original)) else {
+            return ParsedFeedTitle(category: nil, displayTitle: original)
+        }
+        let catRange = m.range(at: 2).location != NSNotFound ? m.range(at: 2) : m.range(at: 3)
+        guard catRange.location != NSNotFound,
+              let cr = Range(catRange, in: original),
+              let rr = Range(m.range(at: 4), in: original) else {
+            return ParsedFeedTitle(category: nil, displayTitle: original)
+        }
+        let category = String(original[cr]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rest = String(original[rr]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !category.isEmpty, !rest.isEmpty,
+              numericCatRe.firstMatch(in: category, range: NSRange(category.startIndex..., in: category)) == nil else {
+            return ParsedFeedTitle(category: nil, displayTitle: original)
+        }
+        var prefix = ""
+        if m.range(at: 1).location != NSNotFound, let pr = Range(m.range(at: 1), in: original) {
+            let rawPrefix = String(original[pr]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !rawPrefix.isEmpty {
+                prefix = rawPrefix
+                    .replacingOccurrences(of: "\\s*:\\s*", with: ": ", options: .regularExpression)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let display = prefix.isEmpty ? rest : "\(prefix) \(rest)"
+        return ParsedFeedTitle(category: category, displayTitle: display)
+    }
+
+    public static func formatSourceLabel(_ feed: CardFeedSource) -> String {
+        let p = feed.platform.lowercased()
+        if p == "ptt" {
+            if let b = feed.pttBoard, !b.isEmpty { return "PTT \(b)" }
+            if let s = feed.source, !s.isEmpty {
+                return pttFilterSuffixRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return "PTT"
+        }
+        if p == "dcard" {
+            if let forum = feed.dcardForum ?? feed.dcardForumName {
+                return "Dcard \(DcardFeeds.forumDisplayName(alias: feed.dcardForum, explicitName: feed.dcardForumName ?? forum))"
+            }
+            return "Dcard"
+        }
+        if p == "reddit" {
+            if let s = feed.source, !s.isEmpty { return s }
+            return "Reddit"
+        }
+        if ["instagram", "threads", "x", "facebook"].contains(p) {
+            return feed.platformLabel
+        }
+        if let s = feed.source, !s.isEmpty { return s }
+        if let rawUrl = feed.url, let host = URL(string: rawUrl)?.host() {
+            return host.lowercased().hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        }
+        return feed.platformLabel
+    }
+
+    private static func normalizeSpaceKey(_ s: String) -> String {
+        let cleaned = pttFilterSuffixRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let noR = cleaned.hasPrefix("r/") ? String(cleaned.dropFirst(2)) : cleaned
+        return noR.replacingOccurrences(of: "[\\s_-]+", with: " ", options: .regularExpression)
+    }
+
+    public static func isSourceRedundant(_ feed: CardFeedSource, currentSpaceName: String?) -> Bool {
+        guard let space = currentSpaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !space.isEmpty else {
+            return false
+        }
+        let spaceKey = normalizeSpaceKey(space)
+        let isComposite = compositeSpaceRe.firstMatch(in: space, range: NSRange(space.startIndex..., in: space)) != nil
+        let sourceLabel = formatSourceLabel(feed)
+        let sourceKey = normalizeSpaceKey(sourceLabel)
+        if spaceKey == sourceKey { return true }
+
+        let p = feed.platform.lowercased()
+        if p == "ptt", let board = feed.pttBoard, !board.isEmpty {
+            let bKey = normalizeSpaceKey(board)
+            if spaceKey == bKey || spaceKey == "ptt \(bKey)" { return true }
+            return false
+        }
+        if p == "dcard" {
+            let alias = feed.dcardForum.map(normalizeSpaceKey)
+            let label = feed.dcardForumName.map(normalizeSpaceKey) ?? feed.dcardForum.map { normalizeSpaceKey(DcardFeeds.forumDisplayName(alias: $0)) }
+            if let a = alias, spaceKey == a || spaceKey == "dcard \(a)" { return true }
+            if let l = label, spaceKey == l || spaceKey == "dcard \(l)" { return true }
+            if alias == nil && label == nil && spaceKey == "dcard" { return true }
+            return false
+        }
+        if ["instagram", "threads", "x", "facebook", "youtube"].contains(p) {
+            let pKey = normalizeSpaceKey(feed.platformLabel)
+            if spaceKey == pKey || (!isComposite && spaceKey.hasPrefix("\(pKey) ")) { return true }
+        }
+        return false
+    }
+
+    public static func formatFeedHeader(
+        _ feed: CardFeedSource,
+        currentSpaceName: String? = nil,
+        alwaysShowSource: Bool = false,
+        title: String = ""
+    ) -> FeedHeaderInfo {
+        let sourceLabel = formatSourceLabel(feed)
+        let parsedTitle = parseFeedTitle(feed: feed, rawTitle: title)
+        let p = feed.platform.lowercased()
+
+        let authorLabel: String?
+        var primaryTitle: String? = nil
+        if let rawAuthor = feed.author?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAuthor.isEmpty {
+            if p == "ptt" {
+                let id = PttFeeds.extractAuthorId(rawAuthor)
+                authorLabel = id.isEmpty ? rawAuthor : id
+                if authorLabel != rawAuthor { primaryTitle = rawAuthor }
+            } else if p == "dcard", isGenericAnonymousAuthor(rawAuthor) {
+                authorLabel = "匿名"
+            } else {
+                authorLabel = rawAuthor
+            }
+        } else {
+            authorLabel = nil
+        }
+
+        let redundant = !alwaysShowSource && isSourceRedundant(feed, currentSpaceName: currentSpaceName)
+        var displayDest: String? = redundant ? nil : sourceLabel
+        if let dest = displayDest, let space = currentSpaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !space.isEmpty {
+            let isComposite = compositeSpaceRe.firstMatch(in: space, range: NSRange(space.startIndex..., in: space)) != nil
+            let sLower = space.lowercased()
+            if !isComposite {
+                if p == "ptt", (sLower == "ptt" || sLower.hasPrefix("ptt ")), dest.lowercased().hasPrefix("ptt ") {
+                    displayDest = String(dest.dropFirst(4))
+                } else if p == "dcard", (sLower == "dcard" || sLower.hasPrefix("dcard ")), dest.lowercased().hasPrefix("dcard ") {
+                    displayDest = String(dest.dropFirst(6))
+                }
+            }
+        }
+
+        let primary: String
+        let destination: String?
+        let primaryIsSource: Bool
+        if let authorLabel, !authorLabel.isEmpty {
+            primary = authorLabel
+            destination = (displayDest?.lowercased() == authorLabel.lowercased()) ? nil : displayDest
+            primaryIsSource = false
+        } else {
+            primary = displayDest ?? sourceLabel
+            destination = nil
+            primaryIsSource = !redundant
+        }
+
+        var category = parsedTitle.category
+        if let cat = category, cat.lowercased() == primary.lowercased() || cat.lowercased() == destination?.lowercased() {
+            category = nil
+        }
+        return FeedHeaderInfo(
+            primary: primary,
+            primaryTitle: primaryTitle,
+            destination: destination,
+            primaryIsSource: primaryIsSource,
+            category: category,
+            sourceLabel: sourceLabel
+        )
+    }
+
+    public static func effectiveCommentCount(_ feed: CardFeedSource, liveCount: Int? = nil) -> Int {
+        if let live = liveCount, live > 0 { return live }
+        let p = feed.platform.lowercased()
+        if p == "ptt" {
+            let count = max(0, feed.pttCommentCount ?? 0)
+            let score = abs(feed.pttPushScore ?? 0)
+            let boom = feed.pttPushLabel?.trimmingCharacters(in: .whitespacesAndNewlines) == "爆" ? 100 : 0
+            return max(count, score, boom)
+        }
+        if p == "dcard" {
+            return max(0, feed.dcardCommentCount ?? 0, feed.dcardComments.count)
+        }
+        return 0
+    }
+
+    public static func formatRelativeTime(ms: Int64, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String {
+        guard ms > 0 else { return "" }
+        let diff = max(0, nowMs - ms)
+        if diff < 60_000 { return "now" }
+        if diff < 3_600_000 { return "\(diff / 60_000)m" }
+        if diff < 86_400_000 { return "\(diff / 3_600_000)h" }
+        if diff < 7 * 86_400_000 { return "\(diff / 86_400_000)d" }
+        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        let now = Date(timeIntervalSince1970: Double(nowMs) / 1000.0)
+        let cal = Calendar.current
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: now)
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = sameYear ? "MMM d" : "MMM d, yyyy"
+        return df.string(from: date)
+    }
+
+    /// Evaluates Tapestry soft-mute mufflers (`mutedAuthors` then `mutedKeywords`).
+    public static func feedMuteReason(feed: CardFeedSource?, textHaystack: String, settings: Vault.FeedSettings?) -> String? {
+        guard let settings else { return nil }
+        if let mutedAuthors = settings.mutedAuthors, !mutedAuthors.isEmpty, let feed {
+            let rawAuthor = feed.author?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let authorAllowed = !isGenericAnonymousAuthor(rawAuthor)
+            let authorNorm = stripLeadingAt(rawAuthor).lowercased()
+            let authorBase = PttFeeds.extractAuthorId(rawAuthor).lowercased()
+            let sourceNorm = (feed.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            for muted in mutedAuthors {
+                let m = stripLeadingAt(muted).lowercased()
+                let mBase = PttFeeds.extractAuthorId(muted).lowercased()
+                guard !m.isEmpty else { continue }
+                if authorAllowed && (authorNorm == m || (!authorBase.isEmpty && (authorBase == m || authorBase == mBase))) {
+                    return "@\(stripLeadingAt(muted))"
+                }
+                if !sourceNorm.isEmpty && sourceNorm == m {
+                    return stripLeadingAt(muted)
+                }
+            }
+        }
+        if let mutedKeywords = settings.mutedKeywords, !mutedKeywords.isEmpty {
+            let hay = textHaystack.lowercased()
+            for kw in mutedKeywords where !kw.isEmpty {
+                if hay.contains(kw.lowercased()) { return kw }
+            }
+        }
+        return nil
+    }
+
+    private static func stripLeadingAt(_ s: String) -> String {
+        var out = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        while out.hasPrefix("@") { out.removeFirst() }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: PTT Comment Merging
+
+    public static func parsePttCommentEpoch(_ time: String, postCreatedAt: Int64?, nowMs: Int64) -> Int64? {
+        let trimmed = time.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let m = pttTimeRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let hrR = Range(m.range(at: 3), in: trimmed),
+              let minR = Range(m.range(at: 4), in: trimmed),
+              let hour = Int(trimmed[hrR]), let minute = Int(trimmed[minR]),
+              (0...23).contains(hour), (0...59).contains(minute) else {
+            return nil
+        }
+        let sec: Int
+        if m.range(at: 5).location != NSNotFound,
+           let sr = Range(m.range(at: 5), in: trimmed),
+           let parsedSec = Int(trimmed[sr]) {
+            sec = parsedSec
+        } else {
+            sec = 0
+        }
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        let refMs = (postCreatedAt ?? 0) > 0 ? postCreatedAt! : nowMs
+        let refDate = Date(timeIntervalSince1970: Double(refMs) / 1000.0)
+        var comps = cal.dateComponents([.year, .month, .day], from: refDate)
+        if m.range(at: 1).location != NSNotFound, m.range(at: 2).location != NSNotFound,
+           let moR = Range(m.range(at: 1), in: trimmed), let dyR = Range(m.range(at: 2), in: trimmed),
+           let mo = Int(trimmed[moR]), let dy = Int(trimmed[dyR]),
+           (1...12).contains(mo), (1...31).contains(dy) {
+            comps.month = mo
+            comps.day = dy
+        }
+        comps.hour = hour
+        comps.minute = minute
+        comps.second = sec
+        guard var candidate = cal.date(from: comps) else { return nil }
+        if let postMs = postCreatedAt, postMs > 0 {
+            let postDate = Date(timeIntervalSince1970: Double(postMs) / 1000.0)
+            // Year rollover (Dec post with Jan comment)
+            if candidate.timeIntervalSince(postDate) < -180 * 86400 {
+                comps.year = (comps.year ?? 2026) + 1
+                candidate = cal.date(from: comps) ?? candidate
+            }
+        }
+        return Int64(candidate.timeIntervalSince1970 * 1000)
+    }
+
+    public static func pttLineJoinSeparator(prevLine: String, nextLine: String, userId: String) -> String {
+        let prev = prevLine.trimmingCharacters(in: .whitespaces)
+        let next = nextLine.trimmingCharacters(in: .whitespaces)
+        if prev.isEmpty || next.isEmpty { return "\n" }
+        if bareUrlRe.firstMatch(in: prev, range: NSRange(prev.startIndex..., in: prev)) != nil,
+           prev.range(of: "https?://\\S+$", options: [.regularExpression, .caseInsensitive]) != nil {
+            return "\n"
+        }
+        if next.lowercased().hasPrefix("http://") || next.lowercased().hasPrefix("https://") { return "\n" }
+        if pttMergeNewlinePrevRe.firstMatch(in: prev, range: NSRange(prev.startIndex..., in: prev)) != nil { return "\n" }
+        if pttMergeNewlineNextRe.firstMatch(in: next, range: NSRange(next.startIndex..., in: next)) != nil { return "\n" }
+        let prevCols = PttReflow.displayWidth(prev)
+        if prevCols < 34 && PttReflow.displayWidth(userId) + prevCols < 46 { return "\n" }
+        if pttMergeSpacePrevRe.firstMatch(in: prev, range: NSRange(prev.startIndex..., in: prev)) != nil &&
+            pttMergeSpaceNextRe.firstMatch(in: next, range: NSRange(next.startIndex..., in: next)) != nil {
+            return " "
+        }
+        return ""
+    }
+
+    public static func joinSplitPttCommentLines(_ prevLine: String, _ nextLine: String, userId: String) -> String {
+        let prev = prevLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = nextLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if prev.isEmpty { return next }
+        if next.isEmpty { return prev }
+        let sep = pttLineJoinSeparator(prevLine: prev, nextLine: next, userId: userId)
+        return prev + sep + next
+    }
+
+    public static func mergePttComments(
+        _ comments: [PttComment],
+        postCreatedAt: Int64? = nil,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> [MergedPttComment] {
+        struct Acc {
+            var tag: String
+            var userId: String
+            var userKey: String
+            var content: String
+            var lastLine: String
+            var time: String
+            var lastTime: String
+            var firstEpoch: Int64?
+            var lastEpoch: Int64?
+            var floor: Int
+            var endFloor: Int
+            var lineCount: Int
+        }
+        var accs: [Acc] = []
+        for (idx, c) in comments.enumerated() {
+            let floor = idx + 1
+            let userKey = c.userId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let cleanedTime = c.time.trimmingCharacters(in: .whitespacesAndNewlines)
+            let epoch = parsePttCommentEpoch(cleanedTime, postCreatedAt: postCreatedAt, nowMs: nowMs)
+            let trimmedContent = c.content.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            var canMerge = false
+            if let last = accs.last,
+               !userKey.isEmpty,
+               last.userKey == userKey,
+               last.lineCount < 12,
+               c.tag == "→" {
+                if let ep = epoch, let prevLast = last.lastEpoch, let prevFirst = last.firstEpoch {
+                    let step = ep - prevLast
+                    let span = ep - prevFirst
+                    canMerge = step >= 0 && step <= 60_000 && span >= 0 && span <= 120_000
+                } else {
+                    canMerge = !cleanedTime.isEmpty && cleanedTime == last.lastTime
+                }
+            }
+
+            if canMerge {
+                var last = accs.removeLast()
+                if trimmedContent.isEmpty {
+                    last.lastLine = ""
+                } else if last.lastLine.isEmpty {
+                    last.content = last.content.isEmpty ? trimmedContent : "\(last.content)\n\(trimmedContent)"
+                    last.lastLine = trimmedContent
+                } else {
+                    let sep = pttLineJoinSeparator(prevLine: last.lastLine, nextLine: trimmedContent, userId: last.userId)
+                    last.content = last.content + sep + trimmedContent
+                    last.lastLine = trimmedContent
+                }
+                last.endFloor = floor
+                last.lineCount += 1
+                last.lastTime = cleanedTime
+                if let epoch { last.lastEpoch = epoch }
+                accs.append(last)
+            } else {
+                accs.append(Acc(
+                    tag: c.tag,
+                    userId: c.userId,
+                    userKey: userKey,
+                    content: trimmedContent,
+                    lastLine: trimmedContent,
+                    time: cleanedTime,
+                    lastTime: cleanedTime,
+                    firstEpoch: epoch,
+                    lastEpoch: epoch,
+                    floor: floor,
+                    endFloor: floor,
+                    lineCount: 1
+                ))
+            }
+        }
+        return accs.map {
+            MergedPttComment(
+                tag: $0.tag,
+                userId: $0.userId,
+                content: $0.content,
+                time: $0.time,
+                floor: $0.floor,
+                endFloor: $0.endFloor,
+                lineCount: $0.lineCount,
+                id: "\($0.floor)-\($0.userId)-\($0.time)"
+            )
+        }
+    }
+
+    // MARK: Inline Images, YouTube, Excerpt & URL Filters
+
+    public static func extractBareUrls(_ text: String) -> [String] {
+        let matches = bareUrlRe.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        return matches.compactMap { m -> String? in
+            guard let r = Range(m.range, in: text) else { return nil }
+            let raw = String(text[r])
+            return trailingUrlPunctRe.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "")
+        }
+    }
+
+    public static func resolveInlineImageUrl(_ raw: String, feedImageSet: Set<String> = []) -> String? {
+        let trimmed = trailingUrlPunctRe.stringByReplacingMatches(
+            in: raw.trimmingCharacters(in: .whitespacesAndNewlines),
+            range: NSRange(raw.trimmingCharacters(in: .whitespacesAndNewlines).startIndex..., in: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+            withTemplate: ""
+        )
+        guard !trimmed.isEmpty else { return nil }
+        if ShortMediaLink.parse(trimmed) != nil || ShortMediaLink.isHostedURL(trimmed) { return nil }
+
+        // Dcard bare-UUID megapx URL resolution
+        if let m = dcardMegapxRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let uuidR = Range(m.range(at: 1), in: trimmed) {
+            let uuid = String(trimmed[uuidR]).lowercased()
+            let hasVariant = m.range(at: 2).location != NSNotFound
+            if !hasVariant {
+                let best = feedImageSet
+                    .filter { $0.lowercased().contains("/images/\(uuid)/") }
+                    .max { dcardVariantRank($0) < dcardVariantRank($1) }
+                return best ?? "https://megapx-assets.dcard.tw/images/\(uuid)/full.jpeg"
+            }
+        }
+
+        if let pttImg = PttFeeds.normalizeImageURL(trimmed), let host = pttImg.host(), isPublicHost(host) {
+            return pttImg.absoluteString
+        }
+        guard let clean = cleanPublicHttpUrl(trimmed) else { return nil }
+        if feedImageSet.contains(clean) || feedImageSet.contains(trimmed) { return clean }
+        if let url = URL(string: clean), let host = url.host()?.lowercased() {
+            if ["megapx-assets.dcard.tw", "megapx.dcard.tw", "imgur.dcard.tw", "sticker-assets.dcard.tw"].contains(host) {
+                return clean
+            }
+            if host == "pbs.twimg.com" && url.path().hasPrefix("/media/") {
+                return clean
+            }
+        }
+        return nil
+    }
+
+    private static func dcardVariantRank(_ url: String) -> Int {
+        let lower = url.lowercased()
+        if lower.contains("/orig.") { return 4 }
+        if lower.contains("/full.") { return 3 }
+        if lower.contains("/1280.") { return 2 }
+        return 1
+    }
+
+    public static func dcardMegapxFallbackUrls(_ raw: String) -> [String] {
+        guard let m = dcardMegapxRe.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+              let uuidR = Range(m.range(at: 1), in: raw) else {
+            return []
+        }
+        let uuid = String(raw[uuidR]).lowercased()
+        let candidates = [
+            "https://megapx-assets.dcard.tw/images/\(uuid)/full.jpeg",
+            "https://megapx-assets.dcard.tw/images/\(uuid)/orig.jpeg",
+            "https://megapx-assets.dcard.tw/images/\(uuid)/1280.webp",
+            "https://megapx-assets.dcard.tw/images/\(uuid)/640.jpeg",
+        ]
+        return candidates.filter { $0.lowercased() != raw.lowercased() }
+    }
+
+    public static func feedImageDedupeKey(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let m = dcardMegapxRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(m.range(at: 1), in: trimmed) {
+            return "dcard-megapx:\(trimmed[r].lowercased())"
+        }
+        if let m = imgurIdRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(m.range(at: 1), in: trimmed) {
+            return "imgur:\(trimmed[r])"
+        }
+        if let m = ytThumbRe.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+           let r = Range(m.range(at: 1), in: trimmed) {
+            return "ytimg:\(trimmed[r])"
+        }
+        return trimmed
+    }
+
+    public static func parseYouTubeEmbed(_ raw: String?) -> YouTubeEmbedInfo? {
+        guard let raw else { return nil }
+        let cleaned = trailingUrlPunctRe.stringByReplacingMatches(
+            in: raw.trimmingCharacters(in: .whitespacesAndNewlines),
+            range: NSRange(raw.trimmingCharacters(in: .whitespacesAndNewlines).startIndex..., in: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+            withTemplate: ""
+        )
+        guard let url = PttFeeds.safeHttpURL(cleaned),
+              let rawHost = url.host()?.lowercased() else {
+            return nil
+        }
+        let host = rawHost.hasPrefix("www.") ? String(rawHost.dropFirst(4)) : rawHost
+        guard ytHosts.contains(host) else { return nil }
+        let comps = url.path().split(separator: "/").map(String.init)
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        var videoId: String?
+        var isShort = false
+        if host == "youtu.be" {
+            videoId = comps.first
+        } else if comps.first == "watch" {
+            videoId = query.first(where: { $0.name == "v" })?.value
+        } else if comps.count >= 2, ["shorts", "embed", "live", "v"].contains(comps[0]) {
+            videoId = comps[1]
+            isShort = comps[0] == "shorts"
+        }
+        guard let id = videoId,
+              ytIdRe.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil else {
+            return nil
+        }
+        let startSeconds = parseYouTubeStart(query.first(where: { $0.name == "t" || $0.name == "start" })?.value)
+        let canonical = startSeconds.map { "https://www.youtube.com/watch?v=\(id)&t=\($0)s" } ?? "https://www.youtube.com/watch?v=\(id)"
+        let embed = startSeconds.map { "https://www.youtube-nocookie.com/embed/\(id)?autoplay=1&rel=0&start=\($0)" } ?? "https://www.youtube-nocookie.com/embed/\(id)?autoplay=1&rel=0"
+        return YouTubeEmbedInfo(
+            videoId: id,
+            startSeconds: startSeconds,
+            isShort: isShort,
+            canonicalUrl: canonical,
+            thumbnailUrl: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg",
+            embedUrl: embed
+        )
+    }
+
+    private static func parseYouTubeStart(_ raw: String?) -> Int? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if let secs = Int(raw), (1...86_400).contains(secs) { return secs }
+        guard let m = ytTimeRe.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) else { return nil }
+        let h = m.range(at: 1).location != NSNotFound ? (Range(m.range(at: 1), in: raw).flatMap { Int(raw[$0]) } ?? 0) : 0
+        let min = m.range(at: 2).location != NSNotFound ? (Range(m.range(at: 2), in: raw).flatMap { Int(raw[$0]) } ?? 0) : 0
+        let s = m.range(at: 3).location != NSNotFound ? (Range(m.range(at: 3), in: raw).flatMap { Int(raw[$0]) } ?? 0) : 0
+        let total = h * 3600 + min * 60 + s
+        return (1...86_400).contains(total) ? total : nil
+    }
+
+    public static func feedPreviewExcerpt(
+        content: JSONValue,
+        feedImages: [String] = [],
+        maxChars: Int = 360,
+        platform: String? = nil
+    ) -> String {
+        let imageSet = Set(feedImages)
+        let effectiveDoc = platform?.lowercased() == "ptt"
+            ? PttReflow.reflowDoc(content) { resolveInlineImageUrl($0, feedImageSet: imageSet) != nil }
+            : content
+        var parts: [String] = []
+        func walk(_ node: JSONValue) {
+            guard let obj = node.objectValue, let type = obj["type"]?.stringValue else { return }
+            if type == "image" || type == "photo" { return }
+            if type == "file" {
+                if let t = obj["attrs"]?.objectValue?["transcript"]?.stringValue, !t.isEmpty {
+                    parts.append(t)
+                }
+                return
+            }
+            if type == "hardBreak" { parts.append("\n"); return }
+            if type == "cardLink" {
+                if let lbl = obj["attrs"]?.objectValue?["label"]?.stringValue { parts.append(lbl) }
+                return
+            }
+            if type == "text", let text = obj["text"]?.stringValue {
+                if let marks = obj["marks"]?.arrayValue,
+                   let link = marks.first(where: { $0.objectValue?["type"]?.stringValue == "link" }),
+                   let href = link.objectValue?["attrs"]?.objectValue?["href"]?.stringValue,
+                   resolveInlineImageUrl(href, feedImageSet: imageSet) != nil,
+                   text.trimmingCharacters(in: .whitespacesAndNewlines) == href.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    return
+                }
+                parts.append(text)
+                return
+            }
+            if let children = obj["content"]?.arrayValue {
+                for child in children { walk(child) }
+            }
+            if ["paragraph", "heading", "codeBlock", "blockquote", "listItem", "taskItem"].contains(type) {
+                parts.append("\n")
+            }
+        }
+        walk(effectiveDoc)
+        let raw = parts.joined()
+        // Strip bare inline image URLs while preserving newlines.
+        let ns = raw as NSString
+        var stripped = ""
+        var cursor = 0
+        for m in bareUrlRe.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
+            let candidate = ns.substring(with: m.range)
+            if resolveInlineImageUrl(candidate, feedImageSet: imageSet) != nil {
+                if m.range.location > cursor {
+                    stripped += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                }
+                cursor = m.range.location + m.range.length
+            }
+        }
+        if cursor < ns.length { stripped += ns.substring(from: cursor) }
+        let cleaned = stripped
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { $0.replacingOccurrences(of: "[ \\t]+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces) }
+            .joined(separator: "\n")
+            .replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count > maxChars else { return cleaned }
+        return String(cleaned.prefix(max(1, maxChars - 1))).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+    }
+
+    /// Parses PTT board filter hash params encoded on `SpaceFeedItem.url` (`#minPush=...&skipAnn=0&tags=...&q=...&authors=...`).
+    public static func parsePttFeedUrlFilters(_ urlString: String?) -> PttFeedUrlFilters {
+        var out = PttFeedUrlFilters()
+        guard let urlString, let hashIdx = urlString.firstIndex(of: "#") else { return out }
+        let fragment = String(urlString[urlString.index(after: hashIdx)...])
+        for pair in fragment.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
+            guard kv.count == 2 else { continue }
+            let k = kv[0]
+            let v = kv[1].removingPercentEncoding ?? kv[1]
+            switch k {
+            case "minPush": out.minPush = max(0, min(100, Int(v) ?? 0))
+            case "skipAnn": out.skipAnnouncements = (v != "0" && v.lowercased() != "false")
+            case "tags": out.titleTags = v.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            case "q": out.keywords = v.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            case "authors": out.authors = v.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+            default: break
+            }
+        }
+        return out
+    }
+
+    public static func pttFilterSummary(_ urlString: String?) -> String? {
+        let f = parsePttFeedUrlFilters(urlString)
+        var parts: [String] = []
+        if f.minPush >= 100 { parts.append("爆 (100+)") }
+        else if f.minPush > 0 { parts.append("≥\(f.minPush) 推") }
+        if !f.skipAnnouncements { parts.append("Includes [公告]") }
+        if !f.titleTags.isEmpty { parts.append(f.titleTags.map { "[\($0)]" }.joined(separator: " ")) }
+        if !f.keywords.isEmpty { parts.append("Keywords: \(f.keywords.joined(separator: ", "))") }
+        if !f.authors.isEmpty { parts.append("Authors: \(f.authors.joined(separator: ", "))") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - OPML Parse & Export (`src/domain/opml.ts`)
+
+public struct OpmlFeedEntry: Sendable, Hashable, Identifiable {
+    public let url: String
+    public let title: String
+    public let folder: String?
+    public let platform: String
+    public var id: String { url }
+
+    public init(url: String, title: String, folder: String? = nil, platform: String = "rss") {
+        self.url = url
+        self.title = title
+        self.folder = folder
+        self.platform = platform
+    }
+}
+
+public enum FeedOpml {
+    public static let maxOpmlBytes = 2_000_000
+    nonisolated(unsafe) private static let commentRe = try! NSRegularExpression(pattern: "<!--[\\s\\S]*?-->")
+    nonisolated(unsafe) private static let attrRe = try! NSRegularExpression(pattern: "([A-Za-z_:][A-Za-z0-9_.:-]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
+    nonisolated(unsafe) private static let illegalXmlRe = try! NSRegularExpression(pattern: "[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]")
+    nonisolated(unsafe) private static let xmlEntityRe = try! NSRegularExpression(pattern: "&(?:#x([0-9a-fA-F]+)|#(\\d+)|(amp|lt|gt|quot|apos));")
+
+    public static func parse(_ rawXml: String, maxItems: Int = 200) -> [OpmlFeedEntry] {
+        let truncated = rawXml.utf8.count > maxOpmlBytes ? String(rawXml.prefix(maxOpmlBytes)) : rawXml
+        let xml = commentRe.stringByReplacingMatches(in: truncated, range: NSRange(truncated.startIndex..., in: truncated), withTemplate: "")
+
+        var out: [OpmlFeedEntry] = []
+        var seen = Set<String>()
+        var folderStack: [String] = []
+
+        var i = xml.startIndex
+        while i < xml.endIndex && out.count < maxItems {
+            guard let lt = xml[i...].firstIndex(of: "<") else { break }
+            // Scan quote-aware until matching `>`
+            var j = xml.index(after: lt)
+            var quote: Character? = nil
+            while j < xml.endIndex {
+                let ch = xml[j]
+                if let q = quote {
+                    if ch == q { quote = nil }
+                } else if ch == "\"" || ch == "'" {
+                    quote = ch
+                } else if ch == ">" {
+                    break
+                }
+                j = xml.index(after: j)
+            }
+            guard j < xml.endIndex else { break }
+            let tag = String(xml[xml.index(after: lt)..<j]).trimmingCharacters(in: .whitespacesAndNewlines)
+            i = xml.index(after: j)
+
+            let lower = tag.lowercased()
+            if lower.hasPrefix("/outline") {
+                if !folderStack.isEmpty { folderStack.removeLast() }
+                continue
+            }
+            guard lower.hasPrefix("outline") else { continue }
+            // Ensure tag name is exactly `outline` (followed by whitespace, `/`, or end)
+            if lower.count > 7 {
+                let c7 = lower[lower.index(lower.startIndex, offsetBy: 7)]
+                if !c7.isWhitespace && c7 != "/" { continue }
+            }
+            let selfClosing = tag.hasSuffix("/")
+            let attrs = parseXmlAttributes(tag)
+            if let rawUrl = attrs["xmlurl"]?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty {
+                let decodedUrl = decodeXmlEntities(rawUrl)
+                if let cleanUrl = FeedDisplay.cleanPublicHttpUrl(decodedUrl), seen.insert(cleanUrl).inserted {
+                    let rawTitle = (attrs["title"] ?? attrs["text"]).map(decodeXmlEntities)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let fallback = URL(string: cleanUrl)?.host() ?? cleanUrl
+                    let title = String((rawTitle.isEmpty ? fallback : rawTitle).prefix(120))
+                    let folder = folderStack.last?.nilIfEmpty
+                    let platform = detectFeedPlatform(url: cleanUrl, title: title)
+                    out.append(OpmlFeedEntry(url: cleanUrl, title: title, folder: folder, platform: platform))
+                }
+            } else if !selfClosing {
+                let label = (attrs["title"] ?? attrs["text"]).map(decodeXmlEntities)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let pushed = label.isEmpty ? (folderStack.last ?? "") : String(label.prefix(80))
+                folderStack.append(pushed)
+            }
+        }
+        return out
+    }
+
+    public static func build(title: String, feeds: [SpaceFeedItem]) -> String {
+        let valid = feeds.filter { f in
+            guard let u = f.url?.lowercased() else { return false }
+            return u.hasPrefix("http://") || u.hasPrefix("https://")
+        }
+        let safeTitle = escapeXml(title.isEmpty ? "Notes Feeds" : title)
+        var lines = [
+            #"<?xml version="1.0" encoding="UTF-8"?>"#,
+            #"<opml version="2.0">"#,
+            "  <head>",
+            "    <title>\(safeTitle)</title>",
+            "  </head>",
+            "  <body>",
+            #"    <outline text="\#(safeTitle)" title="\#(safeTitle)">"#,
+        ]
+        for f in valid {
+            guard let url = f.url else { continue }
+            let t = escapeXml(f.title.isEmpty ? url : f.title)
+            let u = escapeXml(url)
+            lines.append(#"      <outline type="rss" text="\#(t)" title="\#(t)" xmlUrl="\#(u)" />"#)
+        }
+        lines.append("    </outline>")
+        lines.append("  </body>")
+        lines.append("</opml>")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    public static func detectFeedPlatform(url: String, title: String = "") -> String {
+        let lower = url.lowercased()
+        if lower.contains("ptt.cc/") { return "ptt" }
+        if lower.contains("dcard.tw/") || lower.contains("/dcard/") { return "dcard" }
+        if lower.contains("youtube.com/") || lower.contains("youtu.be/") { return "youtube" }
+        if lower.contains("reddit.com/") { return "reddit" }
+        if lower.contains("bsky.app/") { return "bluesky" }
+        if lower.contains("instagram.com/") { return "instagram" }
+        if lower.contains("threads.net/") || lower.contains("threads.com/") { return "threads" }
+        if lower.contains("twitter.com/") || lower.contains("x.com/") { return "x" }
+        if lower.contains("facebook.com/") { return "facebook" }
+        if title.lowercased().hasPrefix("ptt ") { return "ptt" }
+        return "rss"
+    }
+
+    private static func parseXmlAttributes(_ tag: String) -> [String: String] {
+        var out: [String: String] = [:]
+        let matches = attrRe.matches(in: tag, range: NSRange(tag.startIndex..., in: tag))
+        for m in matches {
+            guard let kr = Range(m.range(at: 1), in: tag) else { continue }
+            let valRange = m.range(at: 2).location != NSNotFound ? m.range(at: 2) : m.range(at: 3)
+            guard valRange.location != NSNotFound, let vr = Range(valRange, in: tag) else { continue }
+            out[String(tag[kr]).lowercased()] = String(tag[vr])
+        }
+        return out
+    }
+
+    private static func decodeXmlEntities(_ raw: String) -> String {
+        let ns = raw as NSString
+        var out = ""
+        var cursor = 0
+        for m in xmlEntityRe.matches(in: raw, range: NSRange(location: 0, length: ns.length)) {
+            if m.range.location > cursor {
+                out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            }
+            if m.range(at: 1).location != NSNotFound,
+               let code = UInt32(ns.substring(with: m.range(at: 1)), radix: 16),
+               let sc = UnicodeScalar(code) {
+                out.append(Character(sc))
+            } else if m.range(at: 2).location != NSNotFound,
+                      let code = UInt32(ns.substring(with: m.range(at: 2)), radix: 10),
+                      let sc = UnicodeScalar(code) {
+                out.append(Character(sc))
+            } else if m.range(at: 3).location != NSNotFound {
+                switch ns.substring(with: m.range(at: 3)) {
+                case "amp": out.append("&")
+                case "lt": out.append("<")
+                case "gt": out.append(">")
+                case "quot": out.append("\"")
+                case "apos": out.append("'")
+                default: break
+                }
+            }
+            cursor = m.range.location + m.range.length
+        }
+        if cursor < ns.length { out += ns.substring(from: cursor) }
+        return out
+    }
+
+    private static func escapeXml(_ raw: String) -> String {
+        let clean = illegalXmlRe.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "")
+        return clean
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "'", with: "&apos;")
+    }
+}
+
+// MARK: - Per-Account Bounded Feed Read State (`src/ui/feedReadState.ts`)
+
+public struct FeedReadTracker: Sendable, Equatable {
+    public static let maxEntries = 2000
+    public private(set) var times: [String: Int64]
+
+    public init(times: [String: Int64] = [:]) {
+        self.times = times
+    }
+
+    public func isRead(_ cardId: String) -> Bool {
+        times[cardId] != nil
+    }
+
+    public func readAt(_ cardId: String) -> Int64? {
+        times[cardId]
+    }
+
+    @discardableResult
+    public mutating func markRead(_ cardId: String, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> Int64 {
+        let maxExisting = times.values.max() ?? 0
+        let ts = max(nowMs, maxExisting + 1)
+        times[cardId] = ts
+        if times.count > Self.maxEntries {
+            let sorted = times.sorted { $0.value < $1.value }
+            let dropCount = sorted.count - Self.maxEntries
+            for i in 0..<dropCount {
+                times.removeValue(forKey: sorted[i].key)
+            }
+        }
+        return ts
+    }
+
+    public mutating func markUnread(_ cardId: String) {
+        times.removeValue(forKey: cardId)
+    }
+}

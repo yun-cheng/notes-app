@@ -29,6 +29,23 @@ struct JournalView: View {
     private enum RoomInfoAction { case notify, settings }
     @State private var pinnedIndex = 0
     @State private var showAllPinned = false
+    @State private var feedReadFilter: FeedReadFilterMode = .all
+    @State private var feedSortMode: FeedStreamSortMode = .newest
+    @State private var feedSourceFilter: String?
+    @State private var feedCategoryFilter: String?
+    @State private var feedTopicFilter: String?
+
+    private enum FeedReadFilterMode: String, CaseIterable {
+        case all = "All"
+        case unread = "Unread"
+        case read = "Read"
+    }
+
+    private enum FeedStreamSortMode: String, CaseIterable {
+        case newest = "Newest"
+        case hot = "Hot"
+        case oldest = "Oldest"
+    }
     @FocusState private var streamFocused: Bool
     /// Where each entry is, for picking with a box and for the keys' "the entry in the middle" (`BoxPick`).
     @State private var places = StreamPlaces()
@@ -104,6 +121,104 @@ struct JournalView: View {
 
     init(filter: StreamFilter) {
         _filter = State(initialValue: filter)
+    }
+
+    @ViewBuilder
+    private var feedFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(FeedReadFilterMode.allCases, id: \.self) { mode in
+                    let active = feedReadFilter == mode
+                    Button(mode.rawValue) { feedReadFilter = mode }
+                        .font(.caption.weight(active ? .semibold : .regular))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                        .foregroundStyle(active ? Theme.accent : Theme.muted)
+                        .buttonStyle(.plain)
+                }
+                Menu {
+                    ForEach(FeedStreamSortMode.allCases, id: \.self) { mode in
+                        Button {
+                            feedSortMode = mode
+                        } label: {
+                            if feedSortMode == mode {
+                                Label(mode.rawValue, systemImage: "checkmark")
+                            } else {
+                                Text(mode.rawValue)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(feedSortMode.rawValue, systemImage: "arrow.up.arrow.down")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Theme.sunken, in: Capsule())
+                        .foregroundStyle(Theme.text)
+                }
+                .menuStyle(.borderlessButton)
+
+                if let src = feedSourceFilter {
+                    Button { feedSourceFilter = nil } label: {
+                        Label(src, systemImage: "xmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Theme.accentSoft, in: Capsule())
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let cat = feedCategoryFilter {
+                    Button { feedCategoryFilter = nil } label: {
+                        Label("[\(cat)]", systemImage: "xmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Theme.accentSoft, in: Capsule())
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if let topic = feedTopicFilter {
+                    Button { feedTopicFilter = nil } label: {
+                        Label("#\(topic)", systemImage: "xmark.circle.fill")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Theme.accentSoft, in: Capsule())
+                            .foregroundStyle(Theme.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if feedSourceFilter != nil || feedCategoryFilter != nil || feedTopicFilter != nil || feedReadFilter != .all {
+                    Button("Clear") {
+                        feedReadFilter = .all
+                        feedSourceFilter = nil
+                        feedCategoryFilter = nil
+                        feedTopicFilter = nil
+                    }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(Theme.muted)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+        }
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) { Divider() }
+        .onChange(of: filter.vaultId) { _, _ in
+            feedSourceFilter = nil
+            feedCategoryFilter = nil
+            feedTopicFilter = nil
+        }
+        .onChange(of: window.pendingFeedTopic) { _, topic in
+            guard let topic, !topic.isEmpty else { return }
+            feedTopicFilter = topic
+            window.pendingFeedTopic = nil
+        }
     }
 
     private var title: String {
@@ -199,7 +314,55 @@ struct JournalView: View {
            !events.isEmpty {
             items = SpaceEvents.withEvents(items, events: events, me: model.accountId)
         }
+        if isFeedSpaceStream {
+            items = applyFeedStreamFilters(items)
+        }
         return items
+    }
+
+    private func applyFeedStreamFilters(_ input: [StreamItem]) -> [StreamItem] {
+        var list = input
+        switch feedReadFilter {
+        case .all: break
+        case .unread: list = list.filter { !model.isFeedCardRead($0.card.id) }
+        case .read: list = list.filter { model.isFeedCardRead($0.card.id) }
+        }
+        if let src = feedSourceFilter?.lowercased(), !src.isEmpty {
+            list = list.filter { item in
+                guard let f = item.card.feed else { return false }
+                return FeedDisplay.formatSourceLabel(f).lowercased() == src
+            }
+        }
+        if let cat = feedCategoryFilter?.lowercased(), !cat.isEmpty {
+            list = list.filter { item in
+                FeedDisplay.parseFeedTitle(feed: item.card.feed, rawTitle: item.card.title).category?.lowercased() == cat
+            }
+        }
+        if let topic = feedTopicFilter?.lowercased(), !topic.isEmpty {
+            list = list.filter { item in
+                item.card.feed?.dcardTopics.contains(where: { $0.lowercased() == topic }) == true
+            }
+        }
+        switch feedSortMode {
+        case .newest:
+            list.sort { $0.card.createdAt != $1.card.createdAt ? $0.card.createdAt > $1.card.createdAt : $0.card.id > $1.card.id }
+        case .oldest:
+            list.sort { $0.card.createdAt != $1.card.createdAt ? $0.card.createdAt < $1.card.createdAt : $0.card.id < $1.card.id }
+        case .hot:
+            list.sort { a, b in
+                let sa = feedEngagementScore(a.card.feed)
+                let sb = feedEngagementScore(b.card.feed)
+                return sa != sb ? sa > sb : a.card.createdAt > b.card.createdAt
+            }
+        }
+        return list
+    }
+
+    private func feedEngagementScore(_ feed: CardFeedSource?) -> Double {
+        guard let feed else { return 0 }
+        let ptt = Double(max(0, feed.pttPushScore ?? 0)) + Double(feed.pttCommentCount ?? 0) * 0.5
+        let dcard = Double(feed.dcardLikeCount ?? 0) * 0.6 + Double(feed.dcardCommentCount ?? 0) * 0.9
+        return max(ptt, dcard)
     }
 
     /// The view it shows, for the place kept when it's left (`KeptPlaces`).
@@ -236,8 +399,13 @@ struct JournalView: View {
     }
     #endif
 
+    /// Whether this journal is displaying a dedicated Feed Space (top-to-bottom newest-first, Threads cards, no composer).
+    private var isFeedSpaceStream: Bool {
+        openReadableVault?.isFeedSpace == true && !filter.archived && !filter.template && !filter.reminder && filter.board == nil
+    }
+
     /// Whether the stream reads like a chat, newest at the bottom.
-    private var chat: Bool { filter.sort == .written || filter.sort == .edited }
+    private var chat: Bool { !isFeedSpaceStream && (filter.sort == .written || filter.sort == .edited) }
 
     /// Whether viewing a chat space (shared or Telegram, not Saved Messages) in chronological order, where own messages align right.
     private var chatRoom: Bool {
@@ -267,10 +435,10 @@ struct JournalView: View {
         return vault
     }
 
-    /// Whether opening this space tracks read watermarks automatically (shared spaces and Telegram chats, excluding Saved Messages).
+    /// Whether opening this space tracks read watermarks automatically (shared spaces, Telegram chats, and Feed Spaces).
     private var tracksReadState: Bool {
         guard let vault = openReadableVault else { return false }
-        return (vault.members ?? 1) > 1 || (vault.isChatSpace && !vault.isSavedMessages)
+        return (vault.members ?? 1) > 1 || (vault.isChatSpace && !vault.isSavedMessages) || vault.isFeedSpace
     }
 
     /// Scope key for showing an unread divider when entering an unfiltered written-order chat space.
@@ -422,12 +590,16 @@ struct JournalView: View {
         let spaceBackVaultId: String? = (picked.isEmpty && locked == nil && filter.archived && !filter.across) ? filter.vaultId : nil
         VStack(spacing: 0) {
             if locked == nil {
-                FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
-                    HStack(spacing: 2) {
-                        SortOrColumnsMenu(filter: $filter)
-                        LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template || filter.reminder)
+                if isFeedSpaceStream {
+                    feedFilterBar
+                } else {
+                    FilterRow(filter: $filter, pickDates: $pickDates, mode: filter.archived ? .archive : .journal, space: filter.vaultId == nil || filter.across) {
+                        HStack(spacing: 2) {
+                            SortOrColumnsMenu(filter: $filter)
+                            LayoutMenu(current: filter.board != nil ? .board : .list, filter: filter, onlyLists: filter.archived || filter.template || filter.reminder)
+                        }
+                        .padding(.trailing, 8)
                     }
-                    .padding(.trailing, 8)
                 }
             }
             if let desc = liveSharedVault?.chat?.description, !filter.archived, !filter.template, !filter.reminder {
@@ -758,7 +930,7 @@ struct JournalView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(Theme.surface)
-                } else if !filter.archived {
+                } else if !filter.archived && !isFeedSpaceStream {
                     JournalBox(filter: filter, onSent: {
                         if let visit = unreadSnapshot?.visit { unreadDismissedVisit = visit }
                     })
@@ -1125,7 +1297,21 @@ struct JournalView: View {
         let onPickRange: () -> Void = { clickPick(card.id, range: pickableVisibleIds) }
         let stopPicking: () -> Void = { picked = [] }
 
-        if MediaEntry.isPureMedia(card) {
+        if isFeedSpaceStream && card.feed != nil && !isPicking {
+            let muteReason = FeedDisplay.feedMuteReason(
+                feed: card.feed,
+                textHaystack: "\(card.title) \(Doc.plainText(card.content))",
+                settings: openReadableVault?.chat?.feed
+            )
+            FeedStreamCardView(
+                card: card,
+                currentSpaceName: openReadableVault?.name,
+                muteReason: muteReason,
+                onFilterSource: { src in feedSourceFilter = feedSourceFilter == src ? nil : src },
+                onFilterCategory: { cat in feedCategoryFilter = feedCategoryFilter == cat ? nil : cat },
+                onFilterTopic: { topic in feedTopicFilter = feedTopicFilter == topic ? nil : topic }
+            )
+        } else if MediaEntry.isPureMedia(card) {
             MediaBubbleView(
                 card: card, mine: mine, grouped: grouped, hideSender: hideSender, chatRoom: chatRoom,
                 highlighted: highlighted, picked: isPicked, onPick: onPick, onPickRange: onPickRange,

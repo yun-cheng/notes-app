@@ -159,12 +159,6 @@ private enum FeedBusyAction: Equatable {
     case sync, remove
 }
 
-private struct IndexedPttComment: Identifiable {
-    let floor: Int
-    let comment: PttComment
-    var id: String { "\(floor)-\(comment.userId)-\(comment.time)" }
-}
-
 /// 同標題串 (`Re:` / `Fw:` series) navigator for PTT posts in the same space & board.
 struct PttSeriesView: View {
     @Environment(AppModel.self) private var model
@@ -256,11 +250,13 @@ struct PttSeriesView: View {
     }
 }
 
-/// Live Taiwan PTT推文 viewer with 推/噓/原PO filters, search, inline images, Refresh, and Gemma 4 AI summary.
+/// Live Taiwan PTT推文 viewer with merged same-author lines, 推/噓/原PO filters, search, in-place highlight/block, inline media, and Gemma 4 AI summary.
 struct PttCommentsView: View {
     @Environment(AppModel.self) private var model
     let card: Card
     var compact = false
+    var allowServerPreview = true
+    var shortMediaGroup: ShortMediaGroupCoordinator? = nil
 
     private static let initialVisibleCount = 80
 
@@ -271,6 +267,8 @@ struct PttCommentsView: View {
     @State private var filter: PttCommentFilter = .all
     @State private var searchQuery = ""
     @State private var focusUser: String?
+    @State private var highlightedUser: String?
+    @State private var peekedBlockedFloors: Set<Int> = []
     @State private var showImages = true
     @State private var showAll = false
     @State private var summary: PttCommentsSummaryResponse?
@@ -278,10 +276,21 @@ struct PttCommentsView: View {
     @State private var summaryError: String?
     @State private var requestSeq = 0
     @State private var summarySeq = 0
+    @State private var lightbox: FeedLightboxItem?
+
+    private var vault: Vault? { model.vault(card.vaultId) }
+
+    private var mutedAuthorsLower: Set<String> {
+        Set((vault?.chat?.feed?.mutedAuthors ?? []).map { $0.lowercased() })
+    }
 
     private var cloudAiAllowed: Bool {
-        guard let vault = model.vault(card.vaultId) else { return true }
-        return vault.allowsCloudTranslate
+        guard let vault else { return false }
+        return !vault.isEncrypted && !vault.isWithheld && vault.allowsCloudTranslate
+    }
+
+    private var effectiveAllowServerPreview: Bool {
+        allowServerPreview && !model.viewOnly && vault?.isEncrypted == false && vault?.isWithheld == false
     }
 
     private var canSummarize: Bool {
@@ -294,14 +303,14 @@ struct PttCommentsView: View {
         return PttFeeds.extractAuthorId(card.feed?.author).lowercased()
     }
 
-    private var indexedComments: [IndexedPttComment] {
-        (data?.comments ?? []).enumerated().map { IndexedPttComment(floor: $0.offset + 1, comment: $0.element) }
+    private var mergedComments: [MergedPttComment] {
+        FeedDisplay.mergePttComments(data?.comments ?? [], postCreatedAt: card.createdAt)
     }
 
     private var opCount: Int {
         let op = authorIdLower
         guard !op.isEmpty else { return 0 }
-        return indexedComments.filter { $0.comment.userId.lowercased() == op }.count
+        return mergedComments.filter { $0.userId.lowercased() == op }.count
     }
 
     private static func isAllAsciiDigits(_ s: String) -> Bool {
@@ -323,34 +332,34 @@ struct PttCommentsView: View {
         return nil
     }
 
-    private var filteredComments: [IndexedPttComment] {
-        var list: [IndexedPttComment]
+    private var filteredComments: [MergedPttComment] {
+        var list: [MergedPttComment]
         switch filter {
         case .all:
-            list = indexedComments
+            list = mergedComments
         case .push:
-            list = indexedComments.filter { $0.comment.tag == "推" }
+            list = mergedComments.filter { $0.tag == "推" }
         case .boo:
-            list = indexedComments.filter { $0.comment.tag == "噓" }
+            list = mergedComments.filter { $0.tag == "噓" }
         case .op:
             let op = authorIdLower
-            list = op.isEmpty ? [] : indexedComments.filter { $0.comment.userId.lowercased() == op }
+            list = op.isEmpty ? [] : mergedComments.filter { $0.userId.lowercased() == op }
         }
         if let targetUser = focusUser?.lowercased(), !targetUser.isEmpty {
-            list = list.filter { $0.comment.userId.lowercased() == targetUser }
+            list = list.filter { $0.userId.lowercased() == targetUser }
         }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty {
             if let floorNum = Self.parseExplicitFloorJump(q) {
-                list = list.filter { $0.floor == floorNum }
+                list = list.filter { ($0.floor...$0.endFloor).contains(floorNum) }
             } else if q.count <= 5, Self.isAllAsciiDigits(q), let floorNum = Int(q), floorNum > 0 {
                 list = list.filter {
-                    $0.floor == floorNum || $0.comment.content.contains(q) || $0.comment.userId.contains(q)
+                    ($0.floor...$0.endFloor).contains(floorNum) || $0.content.contains(q) || $0.userId.contains(q)
                 }
             } else {
                 let low = q.lowercased()
                 list = list.filter {
-                    $0.comment.content.lowercased().contains(low) || $0.comment.userId.lowercased().contains(low)
+                    $0.content.lowercased().contains(low) || $0.userId.lowercased().contains(low)
                 }
             }
         }
@@ -363,6 +372,9 @@ struct PttCommentsView: View {
             .background(Theme.sunken, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
             .modifier(CompactTapAbsorber(active: compact))
+            .sheet(item: $lightbox) { item in
+                FeedImageLightboxSheet(item: item)
+            }
             .task(id: card.id) {
                 summarySeq += 1
                 data = nil
@@ -375,6 +387,8 @@ struct PttCommentsView: View {
                 filter = .all
                 searchQuery = ""
                 focusUser = nil
+                highlightedUser = nil
+                peekedBlockedFloors = []
                 showAll = false
                 await loadComments(refresh: false)
             }
@@ -495,21 +509,64 @@ struct PttCommentsView: View {
                 let visible = showAll ? items : Array(items.prefix(Self.initialVisibleCount))
                 let hiddenCount = max(0, items.count - visible.count)
                 let op = authorIdLower
+                let mutedSet = mutedAuthorsLower
+                let isAdmin = vault?.isAdmin == true
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(visible) { item in
-                        PttCommentRowView(
-                            floor: item.floor,
-                            comment: item.comment,
-                            isOp: !op.isEmpty && item.comment.userId.lowercased() == op,
-                            showImages: showImages,
-                            onSelectUser: { uid in
-                                if focusUser?.lowercased() == uid.lowercased() {
-                                    focusUser = nil
-                                } else {
-                                    focusUser = uid
+                        let uidLower = item.userId.lowercased()
+                        let isBlocked = !uidLower.isEmpty && mutedSet.contains(uidLower)
+                        let isPeeking = peekedBlockedFloors.contains(item.floor)
+                        let isHighlighted = highlightedUser?.lowercased() == uidLower
+                        if isBlocked && !isPeeking {
+                            HStack(spacing: 8) {
+                                Text("\(item.floor)F · This comment is blocked")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                                Spacer()
+                                Button("Show") { peekedBlockedFloors.insert(item.floor) }
+                                    .font(.caption)
+                                    .buttonStyle(.borderless)
+                                if isAdmin {
+                                    Button("Unblock") { toggleBlockPttAuthor(item.userId, currentlyBlocked: true) }
+                                        .font(.caption)
+                                        .buttonStyle(.borderless)
                                 }
                             }
-                        )
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Theme.surface.opacity(0.5), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        } else {
+                            PttCommentRowView(
+                                item: item,
+                                isOp: !op.isEmpty && uidLower == op,
+                                isHighlighted: isHighlighted,
+                                isBlocked: isBlocked,
+                                canBlock: isAdmin && !uidLower.isEmpty,
+                                showImages: showImages,
+                                allowServerPreview: effectiveAllowServerPreview,
+                                postCreatedAt: card.createdAt,
+                                shortMediaGroup: shortMediaGroup,
+                                onToggleHighlight: { uid in
+                                    if highlightedUser?.lowercased() == uid.lowercased() {
+                                        highlightedUser = nil
+                                    } else {
+                                        highlightedUser = uid
+                                    }
+                                },
+                                onFocusUser: { uid in
+                                    if focusUser?.lowercased() == uid.lowercased() {
+                                        focusUser = nil
+                                    } else {
+                                        focusUser = uid
+                                    }
+                                },
+                                onToggleBlock: { uid, blocked in
+                                    toggleBlockPttAuthor(uid, currentlyBlocked: blocked)
+                                },
+                                onHidePeek: isBlocked ? { peekedBlockedFloors.remove(item.floor) } : nil,
+                                onTapImage: { lightbox = $0 }
+                            )
+                        }
                     }
                 }
                 if hiddenCount > 0 {
@@ -615,6 +672,31 @@ struct PttCommentsView: View {
     }
 
     @MainActor
+    private func toggleBlockPttAuthor(_ userId: String, currentlyBlocked: Bool) {
+        guard let vault else { return }
+        let clean = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        Task {
+            var chat = vault.chat ?? Vault.ChatSettings()
+            var fs = chat.feed ?? Vault.FeedSettings(enabled: vault.isFeedSpace ? true : nil)
+            var list = fs.mutedAuthors ?? []
+            if currentlyBlocked {
+                list.removeAll { $0.lowercased() == clean.lowercased() }
+            } else if !list.contains(where: { $0.lowercased() == clean.lowercased() }) {
+                list.append(clean)
+            }
+            fs.mutedAuthors = list.isEmpty ? nil : list
+            chat.feed = fs.normalized ?? (vault.isFeedSpace ? Vault.FeedSettings(enabled: true) : nil)
+            do {
+                try await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
+                model.say(currentlyBlocked ? "Unblocked \(clean)" : "Blocked \(clean)")
+            } catch {
+                model.say(PttFeeds.friendlyError(error, fallback: "Could not update blocked authors."))
+            }
+        }
+    }
+
+    @MainActor
     private func runSummary() async {
         guard canSummarize else { return }
         let targetCardId = card.id
@@ -683,52 +765,47 @@ private struct PttCommentSummaryCard: View {
 }
 
 private struct PttCommentRowView: View {
-    let floor: Int
-    let comment: PttComment
+    let item: MergedPttComment
     let isOp: Bool
+    let isHighlighted: Bool
+    let isBlocked: Bool
+    let canBlock: Bool
     let showImages: Bool
-    let onSelectUser: (String) -> Void
+    let allowServerPreview: Bool
+    let postCreatedAt: Int64
+    let shortMediaGroup: ShortMediaGroupCoordinator?
+    let onToggleHighlight: (String) -> Void
+    let onFocusUser: (String) -> Void
+    let onToggleBlock: (String, Bool) -> Void
+    let onHidePeek: (() -> Void)?
+    let onTapImage: (FeedLightboxItem) -> Void
 
     private var tagColor: Color {
-        switch comment.tag {
+        switch item.tag {
         case "推": PttPalette.warmFg
         case "噓": PttPalette.boomFg
         default: PttPalette.hotFg
         }
     }
 
-    private var media: PttCommentMedia {
-        PttFeeds.extractCommentMedia(comment.content)
-    }
-
-    private var attributedContent: AttributedString {
-        var result = AttributedString()
-        for part in Doc.splitLinks(comment.content) {
-            var piece = AttributedString(part.text)
-            if let href = part.href, let url = PttFeeds.safeHttpURL(href) {
-                piece.link = url
-                piece.foregroundColor = Theme.accent
-                piece.underlineStyle = .single
-            }
-            result.append(piece)
-        }
-        return result
+    private var floorLabel: String {
+        item.endFloor > item.floor ? "\(item.floor)–\(item.endFloor)F" : "\(item.floor)F"
     }
 
     var body: some View {
-        let parsedMedia = media
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Text("\(floor)F")
+                FeedAvatarView(name: item.userId, size: 22, allowProxy: false)
+                Text(floorLabel)
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(Theme.muted)
-                Text(comment.tag)
+                Text(item.tag)
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(tagColor)
                 Button {
-                    onSelectUser(comment.userId)
+                    onToggleHighlight(item.userId)
                 } label: {
-                    Text(comment.userId)
+                    Text(item.userId)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(PttPalette.userFg)
                 }
@@ -741,68 +818,62 @@ private struct PttCommentRowView: View {
                         .padding(.vertical, 1)
                         .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
-                Spacer()
-                if !comment.time.isEmpty {
-                    Text(comment.time)
+                Spacer(minLength: 4)
+                if !item.time.isEmpty {
+                    Text(item.time)
                         .font(.system(size: 11).monospacedDigit())
                         .foregroundStyle(Theme.muted)
                 }
-            }
-            Text(attributedContent)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if (showImages && !parsedMedia.images.isEmpty) || !parsedMedia.youtubeURLs.isEmpty {
-                FlowLayout(spacing: 6, fits: true) {
-                    if showImages {
-                        ForEach(parsedMedia.images, id: \.absoluteString) { imgUrl in
-                            PttCommentThumbView(url: imgUrl)
-                        }
-                    }
-                    ForEach(parsedMedia.youtubeURLs, id: \.absoluteString) { ytUrl in
-                        Link(destination: ytUrl) {
-                            Text("▶ YouTube")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(PttPalette.boomFg)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(PttPalette.boomBg, in: Capsule())
-                        }
-                    }
+                if let onHidePeek {
+                    Button("Hide", action: onHidePeek)
+                        .font(.caption2)
+                        .buttonStyle(.borderless)
                 }
+                Menu {
+                    Button(isHighlighted ? "Clear highlight" : "Highlight comments by \(item.userId)") {
+                        onToggleHighlight(item.userId)
+                    }
+                    Button("Only comments by \(item.userId)") {
+                        onFocusUser(item.userId)
+                    }
+                    if canBlock {
+                        Divider()
+                        Button(isBlocked ? "Unblock \(item.userId)" : "Block \(item.userId)", role: isBlocked ? nil : .destructive) {
+                            onToggleBlock(item.userId, isBlocked)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 20, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+            }
+
+            if showImages {
+                CommentMediaTextView(
+                    text: item.content,
+                    allowServerPreview: allowServerPreview,
+                    postCreatedAt: postCreatedAt,
+                    shortMediaGroup: shortMediaGroup,
+                    onTapImage: onTapImage
+                )
+            } else {
+                Text(item.content)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(isOp ? Theme.accentSoft : Theme.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-    }
-}
-
-private struct PttCommentThumbView: View {
-    let url: URL
-    @State private var loadedImage: Image?
-
-    var body: some View {
-        Group {
-            if let loadedImage {
-                Link(destination: url) {
-                    loadedImage
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 140, height: 100)
-                        .clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
-                }
-            }
-        }
-        .task(id: url) {
-            loadedImage = nil
-            if let cgImage = await PttCommentThumbLoader.shared.load(url: url) {
-                loadedImage = Image(decorative: cgImage, scale: 1.0)
-            }
-        }
+        .padding(.vertical, 6)
+        .background(
+            isHighlighted ? Theme.accentSoft : (isOp ? Theme.accentSoft.opacity(0.55) : Theme.surface.opacity(0.65)),
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
     }
 }
 
@@ -1011,14 +1082,23 @@ actor PttCommentThumbLoader {
     private var cache: [URL: CacheEntry] = [:]
     private var cacheOrder: [URL] = []
     private var cacheBytes = 0
+    private var generation: UInt64 = 0
 
     private var activeCount = 0
     private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
 
-    func load(url: URL) async -> CGImage? {
+    func clearCache() {
+        generation &+= 1
+        cache.removeAll()
+        cacheOrder.removeAll()
+        cacheBytes = 0
+    }
+
+    func load(url: URL, proxyAPI: ServerAPI? = nil) async -> CGImage? {
         if let cached = cachedImage(for: url) {
             return cached
         }
+        let gen = generation
         do {
             try await acquireSlot()
         } catch {
@@ -1026,13 +1106,30 @@ actor PttCommentThumbLoader {
         }
         defer { releaseSlot() }
 
+        if gen != generation { return nil }
         if let cached = cachedImage(for: url) {
             return cached
         }
 
-        guard let cgImage = await Self.fetchThumbnail(url: url) else { return nil }
-        storeCached(cgImage, for: url)
-        return cgImage
+        if let cgImage = await Self.fetchThumbnail(url: url) {
+            if gen == generation { storeCached(cgImage, for: url) }
+            return cgImage
+        }
+        // Optional authenticated SSRF-safe `/api/fetch-image` fallback for hotlink-protected or legacy http:// images
+        // (never called when proxyAPI is nil, e.g. encrypted spaces or view-only mode).
+        if let proxyAPI, !Task.isCancelled, gen == generation,
+           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+           url.user() == nil, url.password() == nil,
+           (url.port == nil || url.port == 80 || url.port == 443),
+           let host = url.host(), Self.isPublicHostName(host),
+           (Self.isPublicIPString(host) ?? true),
+           let data = try? await proxyAPI.fetchWebPicture(url: url.absoluteString),
+           data.count <= 10 * 1024 * 1024,
+           let cgImage = Self.decodeThumbnail(from: data) {
+            if gen == generation { storeCached(cgImage, for: url) }
+            return cgImage
+        }
+        return nil
     }
 
     private func cachedImage(for url: URL) -> CGImage? {

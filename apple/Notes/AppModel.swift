@@ -18,7 +18,14 @@ final class AppModel {
         didSet {
             cachedAPI = nil
             loadVaultSeen()
+            loadFeedReadState()
             loadFeaturesCache()
+            if oldValue?.id != account?.id {
+                Task {
+                    await PttCommentThumbLoader.shared.clearCache()
+                    await ShortMediaCache.shared.clear()
+                }
+            }
             stickers.load(accountId: account?.id ?? "")
             people.load(accountId: account?.id ?? "")
             telegram.load(accountId: account?.id ?? "", model: self)
@@ -96,6 +103,74 @@ final class AppModel {
     private func forgetVaultSeen(accountId: String) {
         UserDefaults.standard.removeObject(forKey: Self.vaultSeenKey(for: accountId))
         if account?.id == accountId { vaultSeen = [:] }
+    }
+
+    // MARK: - Per-Account Feed Read State
+
+    private(set) var feedReadTracker = FeedReadTracker()
+
+    private static func feedReadStateKey(for accountId: String) -> String { "feedReadTimes:\(accountId)" }
+
+    private func loadFeedReadState() {
+        guard let id = account?.id else { feedReadTracker = FeedReadTracker(); return }
+        let key = Self.feedReadStateKey(for: id)
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
+            feedReadTracker = FeedReadTracker(times: decoded)
+        } else {
+            feedReadTracker = FeedReadTracker()
+        }
+    }
+
+    private func persistFeedReadState() {
+        guard let id = account?.id else { return }
+        if let data = try? JSONEncoder().encode(feedReadTracker.times) {
+            UserDefaults.standard.set(data, forKey: Self.feedReadStateKey(for: id))
+        }
+    }
+
+    func isFeedCardRead(_ cardId: String) -> Bool {
+        feedReadTracker.isRead(cardId)
+    }
+
+    func feedCardReadAt(_ cardId: String) -> Int64? {
+        feedReadTracker.readAt(cardId)
+    }
+
+    func markFeedCardRead(_ cardId: String) {
+        guard account != nil else { return }
+        feedReadTracker.markRead(cardId, nowMs: Repository.milliseconds())
+        persistFeedReadState()
+    }
+
+    func markFeedCardUnread(_ cardId: String) {
+        guard account != nil else { return }
+        feedReadTracker.markUnread(cardId)
+        persistFeedReadState()
+    }
+
+    private func forgetFeedReadState(accountId: String) {
+        UserDefaults.standard.removeObject(forKey: Self.feedReadStateKey(for: accountId))
+        if account?.id == accountId { feedReadTracker = FeedReadTracker() }
+    }
+
+    /// Saves a copy of a feed post into another writable non-feed space.
+    func saveFeedCardToSpace(_ card: Card, targetVaultId: String) async {
+        guard let target = vault(targetVaultId), !target.isWithheld, target.canPost else {
+            say("Cannot save to that space.")
+            return
+        }
+        let tagNames = card.tags.compactMap { index.byId[$0]?.title.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let entry = Entry(kind: card.type == .todo ? .todo : .note, title: card.title, content: card.content, tags: tagNames)
+        let res = await save([entry], SaveOptions(vaultId: targetVaultId))
+        switch res {
+        case .saved:
+            say("Saved to \(target.name)")
+        case .unlock:
+            say("Unlock \(target.name) first.")
+        default:
+            say("Could not save to \(target.name)")
+        }
     }
 
     // MARK: - Feature Flags
@@ -1406,6 +1481,7 @@ final class AppModel {
             } else {
                 Drafts.shared.forget(accountId: leaving.id)
                 self?.forgetVaultSeen(accountId: leaving.id)
+                self?.forgetFeedReadState(accountId: leaving.id)
                 self?.forgetFeaturesCache(accountId: leaving.id)
                 self?.stickers.forget(accountId: leaving.id)
                 try? await old.clear()
@@ -2913,8 +2989,10 @@ enum Page: Codable, Hashable, Sendable {
     ]
 
     /// The page to open when picking a space: its configured `defaultLayout` when unlocked, else its List journal.
+    /// Dedicated Feed Spaces default to top-to-bottom newest-first ordering.
     static func forSpace(_ vault: Vault, locked: Bool) -> Page {
         if locked { return .journal(StreamFilter(vaultId: vault.id)) }
+        if vault.isFeedSpace { return .journal(StreamFilter(vaultId: vault.id, sort: .newest)) }
         switch vault.chat?.defaultLayout {
         case "board": return .journal(StreamFilter(vaultId: vault.id, board: Board.state))
         case "calendar": return .calendar(StreamFilter(type: .todo, vaultId: vault.id, across: false))

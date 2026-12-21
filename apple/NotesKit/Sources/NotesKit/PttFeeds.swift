@@ -501,18 +501,288 @@ public enum PttFeeds {
     }
 }
 
-/// Origin metadata stored on entries imported from a connected RSS / PTT / social feed.
+public enum DcardGender: String, Codable, Sendable, Hashable {
+    case M, F, D
+}
+
+public struct DcardSubComment: Codable, Sendable, Hashable {
+    public let subFloor: Int
+    public let author: String
+    public let content: String
+    public let likeCount: Int?
+    public let isHost: Bool?
+    public let gender: DcardGender?
+    public let avatar: String?
+    public let authorKey: String?
+    public let createdAt: Int64?
+
+    public init(
+        subFloor: Int,
+        author: String,
+        content: String,
+        likeCount: Int? = nil,
+        isHost: Bool? = nil,
+        gender: DcardGender? = nil,
+        avatar: String? = nil,
+        authorKey: String? = nil,
+        createdAt: Int64? = nil
+    ) {
+        self.subFloor = subFloor
+        self.author = author
+        self.content = content
+        self.likeCount = likeCount
+        self.isHost = isHost
+        self.gender = gender
+        self.avatar = avatar
+        self.authorKey = authorKey
+        self.createdAt = createdAt
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = [
+            "subFloor": .int(Int64(subFloor)),
+            "author": .string(author),
+            "content": .string(content),
+        ]
+        if let likeCount { obj["likeCount"] = .int(Int64(likeCount)) }
+        if isHost == true { obj["isHost"] = .bool(true) }
+        if let gender { obj["gender"] = .string(gender.rawValue) }
+        if let avatar, !avatar.isEmpty { obj["avatar"] = .string(avatar) }
+        if let authorKey, !authorKey.isEmpty { obj["authorKey"] = .string(authorKey) }
+        if let createdAt { obj["createdAt"] = .int(createdAt) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let subFloor = obj["subFloor"]?.intValue.map(Int.init),
+              subFloor > 0,
+              let content = obj["content"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !content.isEmpty else {
+            return nil
+        }
+        let author = obj["author"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "匿名"
+        self.init(
+            subFloor: subFloor,
+            author: author,
+            content: content,
+            likeCount: obj["likeCount"]?.intValue.map(Int.init),
+            isHost: obj["isHost"]?.boolValue == true ? true : nil,
+            gender: obj["gender"]?.stringValue.flatMap(DcardGender.init(rawValue:)),
+            avatar: obj["avatar"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            authorKey: obj["authorKey"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            createdAt: obj["createdAt"]?.intValue
+        )
+    }
+}
+
+public struct DcardQuotedPost: Codable, Sendable, Hashable, Identifiable {
+    public let postId: String
+    public let url: String
+    public let title: String
+    public let excerpt: String?
+    public let forum: String?
+    public let forumName: String?
+    public let author: String?
+    public let gender: DcardGender?
+    public let avatar: String?
+    public let likeCount: Int?
+    public let commentCount: Int?
+
+    public var id: String { postId }
+
+    public init(
+        postId: String,
+        url: String,
+        title: String,
+        excerpt: String? = nil,
+        forum: String? = nil,
+        forumName: String? = nil,
+        author: String? = nil,
+        gender: DcardGender? = nil,
+        avatar: String? = nil,
+        likeCount: Int? = nil,
+        commentCount: Int? = nil
+    ) {
+        self.postId = postId
+        self.url = url
+        self.title = title
+        self.excerpt = excerpt
+        self.forum = forum
+        self.forumName = forumName
+        self.author = author
+        self.gender = gender
+        self.avatar = avatar
+        self.likeCount = likeCount
+        self.commentCount = commentCount
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = [
+            "postId": .string(postId),
+            "url": .string(url),
+            "title": .string(title),
+        ]
+        if let excerpt, !excerpt.isEmpty { obj["excerpt"] = .string(excerpt) }
+        if let forum, !forum.isEmpty { obj["forum"] = .string(forum) }
+        if let forumName, !forumName.isEmpty { obj["forumName"] = .string(forumName) }
+        if let author, !author.isEmpty { obj["author"] = .string(author) }
+        if let gender { obj["gender"] = .string(gender.rawValue) }
+        if let avatar, !avatar.isEmpty { obj["avatar"] = .string(avatar) }
+        if let likeCount { obj["likeCount"] = .int(Int64(likeCount)) }
+        if let commentCount { obj["commentCount"] = .int(Int64(commentCount)) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let postId = obj["postId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !postId.isEmpty,
+              let url = obj["url"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let title = obj["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !url.isEmpty, !title.isEmpty else {
+            return nil
+        }
+        self.init(
+            postId: postId,
+            url: url,
+            title: title,
+            excerpt: obj["excerpt"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            forum: obj["forum"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            forumName: obj["forumName"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            author: obj["author"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            gender: obj["gender"]?.stringValue.flatMap(DcardGender.init(rawValue:)),
+            avatar: obj["avatar"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            likeCount: obj["likeCount"]?.intValue.map(Int.init),
+            commentCount: obj["commentCount"]?.intValue.map(Int.init)
+        )
+    }
+}
+
+public struct DcardComment: Codable, Sendable, Hashable, Identifiable {
+    public let floor: Int
+    public let commentId: String?
+    public let author: String
+    public let content: String
+    public let likeCount: Int?
+    public let isHost: Bool?
+    public let isPinned: Bool?
+    public let isPopular: Bool?
+    public let gender: DcardGender?
+    public let avatar: String?
+    public let authorKey: String?
+    public let createdAt: Int64?
+    public let subCommentCount: Int?
+    public let subComments: [DcardSubComment]
+
+    public var id: String { commentId ?? "B\(floor)" }
+
+    public init(
+        floor: Int,
+        commentId: String? = nil,
+        author: String,
+        content: String,
+        likeCount: Int? = nil,
+        isHost: Bool? = nil,
+        isPinned: Bool? = nil,
+        isPopular: Bool? = nil,
+        gender: DcardGender? = nil,
+        avatar: String? = nil,
+        authorKey: String? = nil,
+        createdAt: Int64? = nil,
+        subCommentCount: Int? = nil,
+        subComments: [DcardSubComment] = []
+    ) {
+        self.floor = floor
+        self.commentId = commentId
+        self.author = author
+        self.content = content
+        self.likeCount = likeCount
+        self.isHost = isHost
+        self.isPinned = isPinned
+        self.isPopular = isPopular
+        self.gender = gender
+        self.avatar = avatar
+        self.authorKey = authorKey
+        self.createdAt = createdAt
+        self.subCommentCount = subCommentCount
+        self.subComments = subComments
+    }
+
+    public var json: JSONValue {
+        var obj: [String: JSONValue] = [
+            "floor": .int(Int64(floor)),
+            "author": .string(author),
+            "content": .string(content),
+        ]
+        if let commentId, !commentId.isEmpty { obj["commentId"] = .string(commentId) }
+        if let likeCount { obj["likeCount"] = .int(Int64(likeCount)) }
+        if isHost == true { obj["isHost"] = .bool(true) }
+        if isPinned == true { obj["isPinned"] = .bool(true) }
+        if isPopular == true { obj["isPopular"] = .bool(true) }
+        if let gender { obj["gender"] = .string(gender.rawValue) }
+        if let avatar, !avatar.isEmpty { obj["avatar"] = .string(avatar) }
+        if let authorKey, !authorKey.isEmpty { obj["authorKey"] = .string(authorKey) }
+        if let createdAt { obj["createdAt"] = .int(createdAt) }
+        if let subCommentCount { obj["subCommentCount"] = .int(Int64(subCommentCount)) }
+        if !subComments.isEmpty { obj["subComments"] = .array(subComments.map(\.json)) }
+        return .object(obj)
+    }
+
+    public init?(_ json: JSONValue?) {
+        guard let obj = json?.objectValue,
+              let floor = obj["floor"]?.intValue.map(Int.init),
+              floor > 0,
+              let content = obj["content"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !content.isEmpty else {
+            return nil
+        }
+        let author = obj["author"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "匿名"
+        let subs = obj["subComments"]?.arrayValue?.compactMap(DcardSubComment.init) ?? []
+        self.init(
+            floor: floor,
+            commentId: obj["commentId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            author: author,
+            content: content,
+            likeCount: obj["likeCount"]?.intValue.map(Int.init),
+            isHost: obj["isHost"]?.boolValue == true ? true : nil,
+            isPinned: obj["isPinned"]?.boolValue == true ? true : nil,
+            isPopular: obj["isPopular"]?.boolValue == true ? true : nil,
+            gender: obj["gender"]?.stringValue.flatMap(DcardGender.init(rawValue:)),
+            avatar: obj["avatar"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            authorKey: obj["authorKey"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            createdAt: obj["createdAt"]?.intValue,
+            subCommentCount: obj["subCommentCount"]?.intValue.map(Int.init),
+            subComments: subs
+        )
+    }
+}
+
+/// Origin metadata stored on entries imported from a connected RSS / PTT / Dcard / social feed.
 public struct CardFeedSource: Sendable, Hashable {
     public let platform: String
     public let source: String?
     public let author: String?
     public let url: String?
     public let images: [String]
+    public let archivedImages: [String]
     public let externalId: String?
     public let pttBoard: String?
     public let pttPushLabel: String?
     public let pttPushScore: Int?
     public let pttCommentCount: Int?
+    public let dcardForum: String?
+    public let dcardForumName: String?
+    public let dcardLikeCount: Int?
+    public let dcardCommentCount: Int?
+    public let dcardCollectionCount: Int?
+    public let dcardImpressions: Int?
+    public let dcardImpressionLabel: String?
+    public let dcardAuthorGender: DcardGender?
+    public let dcardAuthorAvatar: String?
+    public let dcardTopics: [String]
+    public let dcardQuotedPosts: [DcardQuotedPost]
+    public let dcardComments: [DcardComment]
 
     public init(
         platform: String,
@@ -520,25 +790,52 @@ public struct CardFeedSource: Sendable, Hashable {
         author: String? = nil,
         url: String? = nil,
         images: [String] = [],
+        archivedImages: [String] = [],
         externalId: String? = nil,
         pttBoard: String? = nil,
         pttPushLabel: String? = nil,
         pttPushScore: Int? = nil,
-        pttCommentCount: Int? = nil
+        pttCommentCount: Int? = nil,
+        dcardForum: String? = nil,
+        dcardForumName: String? = nil,
+        dcardLikeCount: Int? = nil,
+        dcardCommentCount: Int? = nil,
+        dcardCollectionCount: Int? = nil,
+        dcardImpressions: Int? = nil,
+        dcardImpressionLabel: String? = nil,
+        dcardAuthorGender: DcardGender? = nil,
+        dcardAuthorAvatar: String? = nil,
+        dcardTopics: [String] = [],
+        dcardQuotedPosts: [DcardQuotedPost] = [],
+        dcardComments: [DcardComment] = []
     ) {
         self.platform = platform
         self.source = source
         self.author = author
         self.url = url
         self.images = images
+        self.archivedImages = archivedImages
         self.externalId = externalId
         self.pttBoard = pttBoard
         self.pttPushLabel = pttPushLabel
         self.pttPushScore = pttPushScore
         self.pttCommentCount = pttCommentCount
+        self.dcardForum = dcardForum
+        self.dcardForumName = dcardForumName
+        self.dcardLikeCount = dcardLikeCount
+        self.dcardCommentCount = dcardCommentCount
+        self.dcardCollectionCount = dcardCollectionCount
+        self.dcardImpressions = dcardImpressions
+        self.dcardImpressionLabel = dcardImpressionLabel
+        self.dcardAuthorGender = dcardAuthorGender
+        self.dcardAuthorAvatar = dcardAuthorAvatar
+        self.dcardTopics = dcardTopics
+        self.dcardQuotedPosts = dcardQuotedPosts
+        self.dcardComments = dcardComments
     }
 
     public var isPttArticle: Bool { PttFeeds.isValidArticleURL(url) }
+    public var isDcardPost: Bool { platform.lowercased() == "dcard" }
     public var platformLabel: String { PttFeeds.platformLabel(platform) }
 
     public var json: JSONValue {
@@ -547,11 +844,24 @@ public struct CardFeedSource: Sendable, Hashable {
         if let author, !author.isEmpty { obj["author"] = .string(author) }
         if let url, !url.isEmpty { obj["url"] = .string(url) }
         if !images.isEmpty { obj["images"] = .array(images.map(JSONValue.string)) }
+        if !archivedImages.isEmpty { obj["archivedImages"] = .array(archivedImages.map(JSONValue.string)) }
         if let externalId, !externalId.isEmpty { obj["externalId"] = .string(externalId) }
         if let pttBoard, !pttBoard.isEmpty { obj["pttBoard"] = .string(pttBoard) }
         if let pttPushLabel, !pttPushLabel.isEmpty { obj["pttPushLabel"] = .string(pttPushLabel) }
         if let pttPushScore { obj["pttPushScore"] = .int(Int64(pttPushScore)) }
         if let pttCommentCount { obj["pttCommentCount"] = .int(Int64(pttCommentCount)) }
+        if let dcardForum, !dcardForum.isEmpty { obj["dcardForum"] = .string(dcardForum) }
+        if let dcardForumName, !dcardForumName.isEmpty { obj["dcardForumName"] = .string(dcardForumName) }
+        if let dcardLikeCount { obj["dcardLikeCount"] = .int(Int64(dcardLikeCount)) }
+        if let dcardCommentCount { obj["dcardCommentCount"] = .int(Int64(dcardCommentCount)) }
+        if let dcardCollectionCount { obj["dcardCollectionCount"] = .int(Int64(dcardCollectionCount)) }
+        if let dcardImpressions { obj["dcardImpressions"] = .int(Int64(dcardImpressions)) }
+        if let dcardImpressionLabel, !dcardImpressionLabel.isEmpty { obj["dcardImpressionLabel"] = .string(dcardImpressionLabel) }
+        if let dcardAuthorGender { obj["dcardAuthorGender"] = .string(dcardAuthorGender.rawValue) }
+        if let dcardAuthorAvatar, !dcardAuthorAvatar.isEmpty { obj["dcardAuthorAvatar"] = .string(dcardAuthorAvatar) }
+        if !dcardTopics.isEmpty { obj["dcardTopics"] = .array(dcardTopics.map(JSONValue.string)) }
+        if !dcardQuotedPosts.isEmpty { obj["dcardQuotedPosts"] = .array(dcardQuotedPosts.map(\.json)) }
+        if !dcardComments.isEmpty { obj["dcardComments"] = .array(dcardComments.map(\.json)) }
         return .object(obj)
     }
 
@@ -563,18 +873,38 @@ public struct CardFeedSource: Sendable, Hashable {
         }
         let images = obj["images"]?.arrayValue?
             .compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.hasPrefix("https://") } ?? []
+            .filter { $0.hasPrefix("https://") || $0.hasPrefix("http://") } ?? []
+        let archivedImages = obj["archivedImages"]?.arrayValue?
+            .compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.hasPrefix("https://") || $0.hasPrefix("http://") } ?? []
+        let topics = obj["dcardTopics"]?.arrayValue?
+            .compactMap { $0.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty } ?? []
+        let quotedPosts = obj["dcardQuotedPosts"]?.arrayValue?.compactMap(DcardQuotedPost.init) ?? []
+        let comments = obj["dcardComments"]?.arrayValue?.compactMap(DcardComment.init) ?? []
         self.init(
             platform: platform,
             source: obj["source"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             author: obj["author"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             url: obj["url"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             images: images,
+            archivedImages: archivedImages,
             externalId: obj["externalId"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             pttBoard: obj["pttBoard"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             pttPushLabel: obj["pttPushLabel"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             pttPushScore: obj["pttPushScore"]?.intValue.map(Int.init),
-            pttCommentCount: obj["pttCommentCount"]?.intValue.map(Int.init)
+            pttCommentCount: obj["pttCommentCount"]?.intValue.map(Int.init),
+            dcardForum: obj["dcardForum"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            dcardForumName: obj["dcardForumName"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            dcardLikeCount: obj["dcardLikeCount"]?.intValue.map(Int.init),
+            dcardCommentCount: obj["dcardCommentCount"]?.intValue.map(Int.init),
+            dcardCollectionCount: obj["dcardCollectionCount"]?.intValue.map(Int.init),
+            dcardImpressions: obj["dcardImpressions"]?.intValue.map(Int.init),
+            dcardImpressionLabel: obj["dcardImpressionLabel"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            dcardAuthorGender: obj["dcardAuthorGender"]?.stringValue.flatMap(DcardGender.init(rawValue:)),
+            dcardAuthorAvatar: obj["dcardAuthorAvatar"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            dcardTopics: topics,
+            dcardQuotedPosts: quotedPosts,
+            dcardComments: comments
         )
     }
 }
@@ -594,6 +924,38 @@ public struct SpaceFeedItem: Codable, Sendable, Equatable, Identifiable {
     public let paused: Bool
     public let createdAt: Int64
     public let updatedAt: Int64
+
+    public init(
+        id: String,
+        vaultId: String,
+        kind: String,
+        platform: String,
+        url: String? = nil,
+        title: String,
+        intervalMinutes: Int = 30,
+        nextPollAt: Int64 = 0,
+        lastPolledAt: Int64? = nil,
+        lastError: String? = nil,
+        lastItemCount: Int = 0,
+        paused: Bool = false,
+        createdAt: Int64 = 0,
+        updatedAt: Int64 = 0
+    ) {
+        self.id = id
+        self.vaultId = vaultId
+        self.kind = kind
+        self.platform = platform
+        self.url = url
+        self.title = title
+        self.intervalMinutes = intervalMinutes
+        self.nextPollAt = nextPollAt
+        self.lastPolledAt = lastPolledAt
+        self.lastError = lastError
+        self.lastItemCount = lastItemCount
+        self.paused = paused
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
 }
 
 public struct SpaceFeedListResponse: Codable, Sendable, Equatable {
@@ -612,6 +974,70 @@ public struct SyncSpaceFeedResponse: Codable, Sendable, Equatable {
     public let feed: SpaceFeedItem
     public let imported: Int
     public let skipped: Int
+}
+
+public struct ClearSpaceFeedResponse: Codable, Sendable, Equatable {
+    public let cleared: Int
+    public let keptPinned: Int
+    public let hasMore: Bool?
+}
+
+public struct SpaceFeedPatch: Encodable, Sendable {
+    public var title: String?
+    public var platform: String?
+    public var paused: Bool?
+    public var intervalMinutes: Int?
+    public var rotateToken: Bool?
+    public var minPush: Int?
+    public var skipAnnouncements: Bool?
+    public var titleTags: [String]?
+    public var keywords: [String]?
+    public var authors: [String]?
+
+    public init(
+        title: String? = nil,
+        platform: String? = nil,
+        paused: Bool? = nil,
+        intervalMinutes: Int? = nil,
+        rotateToken: Bool? = nil,
+        minPush: Int? = nil,
+        skipAnnouncements: Bool? = nil,
+        titleTags: [String]? = nil,
+        keywords: [String]? = nil,
+        authors: [String]? = nil
+    ) {
+        self.title = title
+        self.platform = platform
+        self.paused = paused
+        self.intervalMinutes = intervalMinutes
+        self.rotateToken = rotateToken
+        self.minPush = minPush
+        self.skipAnnouncements = skipAnnouncements
+        self.titleTags = titleTags
+        self.keywords = keywords
+        self.authors = authors
+    }
+}
+
+public struct ShortMediaResolveResponse: Codable, Sendable, Equatable {
+    public let status: String
+    public let url: String
+    public let host: String
+    public let images: [String]?
+    public let videos: [String]?
+    public let poster: String?
+    public let mediaKind: String?
+    public let title: String?
+    public let description: String?
+    public let uploadDate: String?
+    public let fileSize: String?
+    public let expiresText: String?
+    public let passwordProtected: Bool?
+    public let unlockedWith: String?
+    public let triedPasswords: [String]?
+    public let wrongPassword: Bool?
+    public let reason: String?
+    public let message: String?
 }
 
 public struct PttComment: Codable, Sendable, Equatable, Hashable {
@@ -659,7 +1085,173 @@ public struct PttCommentsSummaryResponse: Codable, Sendable, Equatable {
     public let highlights: [String]
     public let contrarian: String
     public let commentCount: Int
+    public let cached: Bool?
     public let usage: FeedAiUsage
+}
+
+public struct FeedSourceStat: Codable, Sendable, Equatable {
+    public var a: Double
+    public var b: Double
+    public var seenAt: Int64
+}
+
+public struct FeedReadingBudget: Codable, Sendable, Equatable {
+    public var emaDailyReads: Double
+    public var todayDay: String
+    public var todayReads: Int
+}
+
+public struct FeedTasteProfile: Codable, Sendable, Equatable {
+    public var lang: String
+    public var interestPrompt: String
+    public var labelWeights: [String: Double]
+    public var authorWeights: [String: Double]
+    public var kindWeights: [String: Double]
+    public var sourceWeights: [String: Double]?
+    public var learnedLabels: [String: Double]
+    public var learnedAuthors: [String: Double]
+    public var learnedKinds: [String: Double]
+    public var learnedKeywords: [String: Double]?
+    public var sourceStats: [String: FeedSourceStat]?
+    public var posVec: String?
+    public var negVec: String?
+    public var readingBudget: FeedReadingBudget?
+    public var serendipity: Double
+    public var autoDigest: Bool
+    public var autoDigestSources: [String]?
+    public var autoSummarizeComments: Bool?
+    public var autoSummarizeSources: [String]?
+    public var morningBriefingHour: Int?
+    public var tzOffsetMinutes: Int
+    public var timeZone: String
+    public var morningBriefingPush: Bool
+    public var lastMorningBriefingDay: String
+    public var checkinDismissedAt: Int64
+    public var updatedAt: Int64
+}
+
+public struct FeedTasteProfilePatch: Encodable, Sendable {
+    public var lang: String?
+    public var interestPrompt: String?
+    public var labelWeights: [String: Double]?
+    public var authorWeights: [String: Double]?
+    public var kindWeights: [String: Double]?
+    public var sourceWeights: [String: Double]?
+    public var serendipity: Double?
+    public var autoDigest: Bool?
+    public var autoDigestSources: [String]?
+    public var autoSummarizeComments: Bool?
+    public var autoSummarizeSources: [String]?
+    /// Double-optional so `.some(nil)` explicitly encodes `null` (disabling Morning Briefing), while `nil` omits the field.
+    public var morningBriefingHour: Int??
+    public var tzOffsetMinutes: Int?
+    public var timeZone: String?
+    public var morningBriefingPush: Bool?
+    public var resetLearned: Bool?
+    public var dismissCheckIn: Bool?
+
+    public init(
+        lang: String? = nil,
+        interestPrompt: String? = nil,
+        labelWeights: [String: Double]? = nil,
+        authorWeights: [String: Double]? = nil,
+        kindWeights: [String: Double]? = nil,
+        sourceWeights: [String: Double]? = nil,
+        serendipity: Double? = nil,
+        autoDigest: Bool? = nil,
+        autoDigestSources: [String]? = nil,
+        autoSummarizeComments: Bool? = nil,
+        autoSummarizeSources: [String]? = nil,
+        morningBriefingHour: Int?? = nil,
+        tzOffsetMinutes: Int? = nil,
+        timeZone: String? = nil,
+        morningBriefingPush: Bool? = nil,
+        resetLearned: Bool? = nil,
+        dismissCheckIn: Bool? = nil
+    ) {
+        self.lang = lang
+        self.interestPrompt = interestPrompt
+        self.labelWeights = labelWeights
+        self.authorWeights = authorWeights
+        self.kindWeights = kindWeights
+        self.sourceWeights = sourceWeights
+        self.serendipity = serendipity
+        self.autoDigest = autoDigest
+        self.autoDigestSources = autoDigestSources
+        self.autoSummarizeComments = autoSummarizeComments
+        self.autoSummarizeSources = autoSummarizeSources
+        self.morningBriefingHour = morningBriefingHour
+        self.tzOffsetMinutes = tzOffsetMinutes
+        self.timeZone = timeZone
+        self.morningBriefingPush = morningBriefingPush
+        self.resetLearned = resetLearned
+        self.dismissCheckIn = dismissCheckIn
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case lang, interestPrompt, labelWeights, authorWeights, kindWeights, sourceWeights
+        case serendipity, autoDigest, autoDigestSources, autoSummarizeComments, autoSummarizeSources
+        case morningBriefingHour, tzOffsetMinutes, timeZone, morningBriefingPush, resetLearned, dismissCheckIn
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(lang, forKey: .lang)
+        try c.encodeIfPresent(interestPrompt, forKey: .interestPrompt)
+        try c.encodeIfPresent(labelWeights, forKey: .labelWeights)
+        try c.encodeIfPresent(authorWeights, forKey: .authorWeights)
+        try c.encodeIfPresent(kindWeights, forKey: .kindWeights)
+        try c.encodeIfPresent(sourceWeights, forKey: .sourceWeights)
+        try c.encodeIfPresent(serendipity, forKey: .serendipity)
+        try c.encodeIfPresent(autoDigest, forKey: .autoDigest)
+        try c.encodeIfPresent(autoDigestSources, forKey: .autoDigestSources)
+        try c.encodeIfPresent(autoSummarizeComments, forKey: .autoSummarizeComments)
+        try c.encodeIfPresent(autoSummarizeSources, forKey: .autoSummarizeSources)
+        if let hourOpt = morningBriefingHour {
+            if let hour = hourOpt {
+                try c.encode(hour, forKey: .morningBriefingHour)
+            } else {
+                try c.encodeNil(forKey: .morningBriefingHour)
+            }
+        }
+        try c.encodeIfPresent(tzOffsetMinutes, forKey: .tzOffsetMinutes)
+        try c.encodeIfPresent(timeZone, forKey: .timeZone)
+        try c.encodeIfPresent(morningBriefingPush, forKey: .morningBriefingPush)
+        try c.encodeIfPresent(resetLearned, forKey: .resetLearned)
+        try c.encodeIfPresent(dismissCheckIn, forKey: .dismissCheckIn)
+    }
+}
+
+public struct FeedCardAi: Codable, Sendable, Equatable {
+    public let cardId: String
+    public let vaultId: String
+    public let lang: String
+    public let labels: [String]
+    public let summary: String
+    public let clusterKey: String
+    public let clusterTitle: String
+    public let kind: String
+    public let quality: Int
+    public let entities: [String]
+    public let updatedAt: Int64
+}
+
+public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
+    public let enrichments: [FeedCardAi]
+    public let profile: FeedTasteProfile
+    public let votes: [String: Int]
+    public let unenrichedCount: Int
+    public let usage: FeedAiUsage
+    public let aiAvailable: Bool
+}
+
+public struct SaveFeedTasteResponse: Codable, Sendable, Equatable {
+    public let profile: FeedTasteProfile
+}
+
+public struct FeedFeedbackResponse: Codable, Sendable, Equatable {
+    public let profile: FeedTasteProfile
+    public let vote: Int
 }
 
 // MARK: - ServerAPI
@@ -698,7 +1290,7 @@ public extension ServerAPI {
         keywords: [String] = [],
         authors: [String] = []
     ) async throws -> CreateSpaceFeedResponse {
-        struct Body: Encodable {
+        struct Body: Encodable, Sendable {
             let kind: String
             let platform: String
             let pttBoard: String
@@ -735,7 +1327,8 @@ public extension ServerAPI {
         url: String,
         platform: String? = nil,
         title: String? = nil,
-        intervalMinutes: Int = 30
+        intervalMinutes: Int = 30,
+        syncNow: Bool? = nil
     ) async throws -> CreateSpaceFeedResponse {
         struct Body: Encodable, Sendable {
             let kind: String
@@ -743,6 +1336,7 @@ public extension ServerAPI {
             let platform: String?
             let title: String?
             let intervalMinutes: Int
+            let syncNow: Bool?
         }
         return try await feedJson(
             CreateSpaceFeedResponse.self,
@@ -753,7 +1347,8 @@ public extension ServerAPI {
                 url: url,
                 platform: platform?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 title: title?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-                intervalMinutes: intervalMinutes
+                intervalMinutes: intervalMinutes,
+                syncNow: syncNow
             )
         )
     }
@@ -780,6 +1375,15 @@ public extension ServerAPI {
         )
     }
 
+    func updateSpaceFeed(vaultId: String, feedId: String, patch: SpaceFeedPatch) async throws -> CreateSpaceFeedResponse {
+        try await feedJson(
+            CreateSpaceFeedResponse.self,
+            "/vaults/\(Self.part(vaultId))/feeds/\(Self.part(feedId))",
+            method: "PATCH",
+            body: patch
+        )
+    }
+
     func syncSpaceFeedNow(vaultId: String, feedId: String) async throws -> SyncSpaceFeedResponse {
         struct Empty: Encodable, Sendable {}
         return try await feedJson(
@@ -790,9 +1394,52 @@ public extension ServerAPI {
         )
     }
 
+    func clearSpaceFeedEntries(vaultId: String, keepPinned: Bool = true) async throws -> ClearSpaceFeedResponse {
+        struct Body: Encodable, Sendable { let keepPinned: Bool }
+        var totalCleared = 0
+        var totalKeptPinned = 0
+        var lastHasMore = false
+        for _ in 0..<25 {
+            let res = try await feedJson(
+                ClearSpaceFeedResponse.self,
+                "/vaults/\(Self.part(vaultId))/feeds/clear",
+                method: "POST",
+                body: Body(keepPinned: keepPinned)
+            )
+            totalCleared += res.cleared
+            totalKeptPinned = max(totalKeptPinned, res.keptPinned)
+            lastHasMore = res.hasMore == true
+            if !lastHasMore || res.cleared == 0 { break }
+        }
+        return ClearSpaceFeedResponse(cleared: totalCleared, keptPinned: totalKeptPinned, hasMore: lastHasMore)
+    }
+
     func deleteSpaceFeed(vaultId: String, feedId: String) async throws {
         let (data, status) = try await send("/vaults/\(Self.part(vaultId))/feeds/\(Self.part(feedId))", method: "DELETE")
         guard (200..<300).contains(status) else { throw Self.feedError(data: data, status: status) }
+    }
+
+    func fetchWebPicture(url: String) async throws -> Data {
+        struct Body: Encodable, Sendable { let url: String }
+        let (data, status) = try await send("/fetch-image", method: "POST", body: Body(url: url))
+        guard (200..<300).contains(status) else { throw Self.feedError(data: data, status: status) }
+        return data
+    }
+
+    func resolveShortMedia(url: String, password: String? = nil, candidatePasswords: [String]? = nil) async throws -> ShortMediaResolveResponse {
+        struct Body: Encodable, Sendable {
+            let url: String
+            let password: String?
+            let candidatePasswords: [String]?
+        }
+        let cleanPwd = password?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanCands = candidatePasswords?.isEmpty == false ? Array(candidatePasswords!.prefix(4)) : nil
+        return try await feedJson(
+            ShortMediaResolveResponse.self,
+            "/feeds/resolve-short-media",
+            method: "POST",
+            body: Body(url: url, password: cleanPwd, candidatePasswords: cleanPwd == nil ? cleanCands : nil)
+        )
     }
 
     func pttComments(cardId: String, refresh: Bool = false) async throws -> PttCommentsResponse {
@@ -803,17 +1450,67 @@ public extension ServerAPI {
         )
     }
 
-    func summarizePttComments(cardId: String, lang: String? = nil, refresh: Bool = false) async throws -> PttCommentsSummaryResponse {
+    func summarizePttComments(cardId: String, lang: String? = nil, refresh: Bool = false, force: Bool = false) async throws -> PttCommentsSummaryResponse {
         struct Body: Encodable, Sendable {
             let cardId: String
             let lang: String?
             let refresh: Bool?
+            let force: Bool?
         }
         return try await feedJson(
             PttCommentsSummaryResponse.self,
             "/feeds/ptt/comments/summarize",
             method: "POST",
-            body: Body(cardId: cardId, lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty, refresh: refresh ? true : nil)
+            body: Body(
+                cardId: cardId,
+                lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                refresh: refresh ? true : nil,
+                force: force ? true : nil
+            )
+        )
+    }
+
+    func summarizeDcardComments(cardId: String, lang: String? = nil, force: Bool = false) async throws -> PttCommentsSummaryResponse {
+        struct Body: Encodable, Sendable {
+            let cardId: String
+            let lang: String?
+            let force: Bool?
+        }
+        return try await feedJson(
+            PttCommentsSummaryResponse.self,
+            "/feeds/dcard/comments/summarize",
+            method: "POST",
+            body: Body(
+                cardId: cardId,
+                lang: lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                force: force ? true : nil
+            )
+        )
+    }
+
+    func fetchFeedDigest(vaultId: String? = nil, limit: Int? = nil, lang: String? = nil) async throws -> FeedDigestStateResponse {
+        var params: [String] = []
+        if let vaultId, !vaultId.isEmpty { params.append("vaultId=\(Self.feedQueryPart(vaultId))") }
+        if let limit { params.append("limit=\(max(1, min(400, limit)))") }
+        if let lang, !lang.isEmpty { params.append("lang=\(Self.feedQueryPart(lang))") }
+        let q = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
+        return try await feedJson(FeedDigestStateResponse.self, "/feeds/digest\(q)")
+    }
+
+    func saveFeedTasteProfile(_ patch: FeedTasteProfilePatch) async throws -> FeedTasteProfile {
+        try await feedJson(SaveFeedTasteResponse.self, "/feeds/taste", method: "PUT", body: patch).profile
+    }
+
+    func sendFeedFeedback(cardId: String, signal: String) async throws -> FeedFeedbackResponse {
+        struct Body: Encodable, Sendable {
+            let cardId: String
+            let signal: String
+        }
+        return try await feedJson(
+            FeedFeedbackResponse.self,
+            "/feeds/feedback",
+            method: "POST",
+            body: Body(cardId: cardId, signal: signal)
         )
     }
 }

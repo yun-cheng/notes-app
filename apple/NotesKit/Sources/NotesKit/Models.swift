@@ -67,20 +67,106 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     }
 
     public struct FeedSettings: Codable, Sendable, Hashable {
+        /// Explicit marker for a dedicated read-only Feed Space (true only, omitted when false).
+        public var enabled: Bool?
+        /// Default view when opening this Feed Space (`"latest"` when persisted; `"for-you"` / nil omitted).
+        public var defaultMode: String?
+        /// Auto-prune old feed posts after N days (`1...365`; nil/0 = keep forever).
         public var retentionDays: Int?
         public var mutedKeywords: [String]?
         public var mutedAuthors: [String]?
         public var calmMode: Bool?
+        /// Followed Dcard forum aliases (max 8).
+        public var dcardBoards: [String]?
+        /// Posts per Dcard board during background sync (`5...40`; default 20 omitted).
+        public var dcardPostsPerBoard: Int?
+        /// Dcard background auto-sync interval in minutes (`30`, `60`, `180`; 0/nil omitted).
+        public var dcardAutoSyncMinutes: Int?
+        /// Dcard hot-post background prefetch limit (`0` or `30`; default 10 omitted).
+        public var dcardHotPrefetchLimit: Int?
 
-        public init(retentionDays: Int? = nil, mutedKeywords: [String]? = nil, mutedAuthors: [String]? = nil, calmMode: Bool? = nil) {
-            self.retentionDays = (retentionDays ?? 0) > 0 ? retentionDays : nil
-            self.mutedKeywords = mutedKeywords?.isEmpty == false ? mutedKeywords : nil
-            self.mutedAuthors = mutedAuthors?.isEmpty == false ? mutedAuthors : nil
+        public static let allowedDcardAutoSyncMinutes: Set<Int> = [0, 30, 60, 180]
+        public static let allowedDcardHotPrefetchLimits: Set<Int> = [0, 10, 30]
+
+        public init(
+            enabled: Bool? = nil,
+            defaultMode: String? = nil,
+            retentionDays: Int? = nil,
+            mutedKeywords: [String]? = nil,
+            mutedAuthors: [String]? = nil,
+            calmMode: Bool? = nil,
+            dcardBoards: [String]? = nil,
+            dcardPostsPerBoard: Int? = nil,
+            dcardAutoSyncMinutes: Int? = nil,
+            dcardHotPrefetchLimit: Int? = nil
+        ) {
+            self.enabled = enabled == true ? true : nil
+            let cleanMode = defaultMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            self.defaultMode = cleanMode == "latest" ? "latest" : nil
+            if let r = retentionDays, (1...365).contains(r) {
+                self.retentionDays = r
+            } else {
+                self.retentionDays = nil
+            }
+            self.mutedKeywords = Self.normalizeMutedList(mutedKeywords, stripAt: false)
+            self.mutedAuthors = Self.normalizeMutedList(mutedAuthors, stripAt: true)
             self.calmMode = calmMode == true ? true : nil
+            if let boards = dcardBoards {
+                let normalized = DcardFeeds.normalizeBoardList(boards)
+                self.dcardBoards = normalized.isEmpty ? nil : normalized
+            } else {
+                self.dcardBoards = nil
+            }
+            if let per = dcardPostsPerBoard, (5...40).contains(per), per != 20 {
+                self.dcardPostsPerBoard = per
+            } else {
+                self.dcardPostsPerBoard = nil
+            }
+            if let syncMin = dcardAutoSyncMinutes, syncMin > 0, Self.allowedDcardAutoSyncMinutes.contains(syncMin) {
+                self.dcardAutoSyncMinutes = syncMin
+            } else {
+                self.dcardAutoSyncMinutes = nil
+            }
+            if let hot = dcardHotPrefetchLimit, Self.allowedDcardHotPrefetchLimits.contains(hot), hot != 10 {
+                self.dcardHotPrefetchLimit = hot
+            } else {
+                self.dcardHotPrefetchLimit = nil
+            }
+        }
+
+        private static func normalizeMutedList(_ raw: [String]?, stripAt: Bool) -> [String]? {
+            guard let raw else { return nil }
+            var seen = Set<String>()
+            var out: [String] = []
+            for item in raw {
+                var clean = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                if stripAt {
+                    while clean.hasPrefix("@") { clean.removeFirst() }
+                    clean = clean.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                guard !clean.isEmpty, clean.count <= 64 else { continue }
+                let key = clean.lowercased()
+                if seen.insert(key).inserted {
+                    out.append(clean)
+                    if out.count >= 50 { break }
+                }
+            }
+            return out.isEmpty ? nil : out
         }
 
         public var normalized: FeedSettings? {
-            let f = FeedSettings(retentionDays: retentionDays, mutedKeywords: mutedKeywords, mutedAuthors: mutedAuthors, calmMode: calmMode)
+            let f = FeedSettings(
+                enabled: enabled,
+                defaultMode: defaultMode,
+                retentionDays: retentionDays,
+                mutedKeywords: mutedKeywords,
+                mutedAuthors: mutedAuthors,
+                calmMode: calmMode,
+                dcardBoards: dcardBoards,
+                dcardPostsPerBoard: dcardPostsPerBoard,
+                dcardAutoSyncMinutes: dcardAutoSyncMinutes,
+                dcardHotPrefetchLimit: dcardHotPrefetchLimit
+            )
             return f == FeedSettings() ? nil : f
         }
     }
@@ -452,6 +538,10 @@ public struct Vault: Codable, Sendable, Hashable, Identifiable {
     public var isChatSpace: Bool {
         (members ?? 1) > 1 || chat?.telegram != nil || chat?.whatsapp != nil
     }
+    /// True when this space is a dedicated Feed Space (has `chat.feed` and is not a Telegram/WhatsApp chat).
+    public var isFeedSpace: Bool {
+        chat?.feed != nil && chat?.telegram == nil && chat?.whatsapp == nil
+    }
     /// True for a 1-on-1 chat, where sender names are omitted on entries, pins, and chat-list previews.
     /// `others` (how many other people have written here) is only worked out when the other rules leave it open.
     public func isOneOnOne(others: @autoclosure () -> Int) -> Bool {
@@ -537,29 +627,34 @@ public struct ChatFolder: Codable, Sendable, Hashable, Identifiable {
     }
 }
 
-/// A tab above the list of spaces: All, Shared, Personal, or one of the account's own folders, as the web's
+/// A tab above the list of spaces: All, Feeds, Shared, Personal, or one of the account's own folders, as the web's
 /// `folderScope.ts`. The one picked narrows the list, and the views across spaces (Today, the calendar, Photos).
 public struct FolderTab: Sendable, Hashable, Identifiable {
     public let id: String
     public let label: String
 
     public static let all = "all"
+    public static let feeds = "feeds"
     public static let shared = "shared"
     public static let personal = "personal"
+    public static let reservedIds: Set<String> = [all, feeds, shared, personal]
 
-    /// The tabs there are: Shared and Personal only when some space is shared.
+    /// The tabs there are: Feeds when any Feed Space exists; Shared and Personal when some space is shared.
     public static func tabs(_ shown: [Vault], _ folders: [ChatFolder]) -> [FolderTab] {
+        let hasFeeds = shown.contains { $0.isFeedSpace }
         let hasShared = shown.contains { ($0.members ?? 1) > 1 }
         return [FolderTab(id: all, label: "All")]
+            + (hasFeeds ? [FolderTab(id: feeds, label: "Feeds")] : [])
             + (hasShared ? [FolderTab(id: shared, label: "Shared"), FolderTab(id: personal, label: "Personal")] : [])
-            + folders.map { FolderTab(id: $0.id, label: $0.name) }
+            + folders.filter { !reservedIds.contains($0.id) }.map { FolderTab(id: $0.id, label: $0.name) }
     }
 
     /// The spaces in a folder, in the order given.
     public static func spaces(in id: String, _ shown: [Vault], _ folders: [ChatFolder]) -> [Vault] {
         switch id {
+        case feeds: return shown.filter { $0.isFeedSpace }
         case shared: return shown.filter { ($0.members ?? 1) > 1 }
-        case personal: return shown.filter { ($0.members ?? 1) <= 1 }
+        case personal: return shown.filter { ($0.members ?? 1) <= 1 && !$0.isFeedSpace }
         case all: return shown
         default:
             guard let folder = folders.first(where: { $0.id == id }) else { return shown }

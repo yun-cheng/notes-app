@@ -95,6 +95,25 @@ export function isShortMediaLinkUrl(raw: string | null | undefined): boolean {
   return parseShortMediaLink(raw) !== null;
 }
 
+/**
+ * True when `raw` is hosted on `lurl.cc` / `myppt.cc` (including subdomains and site/OG preview images
+ * such as `https://myppt.cc/images/link-card.png`). Used to suppress generic link-card thumbnails in
+ * feed cards and inline readers while keeping user-triggered `ShortMediaLinkCard` previews untouched.
+ */
+export function isShortMediaHostedUrl(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase();
+    return h === 'lurl.cc' || h.endsWith('.lurl.cc') || h === 'myppt.cc' || h.endsWith('.myppt.cc');
+  } catch {
+    return false;
+  }
+}
+
 /** Formats an epoch timestamp (ms) into Taiwan (`Asia/Taipei`, UTC+8) 4-digit `MMDD` (e.g. `1221`). */
 export function formatTaipeiMmdd(epochMs: number): string | null {
   if (!Number.isFinite(epochMs) || epochMs <= 0) return null;

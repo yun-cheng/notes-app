@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { dcardMegapxFallbackUrls, normalizeDcardMegapxImageUrl } from '../domain/feedDisplay';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchWebPicture } from '../sync/http';
 import { useViewOnly } from './viewOnly';
@@ -144,20 +145,22 @@ function loadProxiedHttpImage(httpUrl: string): Promise<string> {
   return req;
 }
 
-/** Returns the initial `<img src>` to try for an external feed URL (preferring cached proxy blob or HTTPS upgrade for `http://`). */
+/** Returns the initial `<img src>` to try for an external feed URL (preferring cached proxy blob, Dcard megapx variant normalization, or HTTPS upgrade for `http://`). */
 export function initialFeedImageSrc(rawUrl: string | undefined): string | undefined {
   if (!isPublicFeedImageUrl(rawUrl)) return undefined;
-  const cached = readProxyCache(rawUrl);
+  const normalized = normalizeDcardMegapxImageUrl(rawUrl) ?? rawUrl;
+  const cached = readProxyCache(normalized) ?? readProxyCache(rawUrl);
   if (cached) return cached;
-  if (/^http:\/\//i.test(rawUrl)) {
-    return rawUrl.replace(/^http:\/\//i, 'https://');
+  if (/^http:\/\//i.test(normalized)) {
+    return normalized.replace(/^http:\/\//i, 'https://');
   }
-  return rawUrl;
+  return normalized;
 }
 
 interface FeedImgState {
   forUrl: string | undefined;
   src: string | undefined;
+  fallbackQueue: string[];
   triedProxy: boolean;
   retriedEvicted: boolean;
   broken: boolean;
@@ -165,18 +168,20 @@ interface FeedImgState {
 
 function initStateFor(rawUrl: string | undefined): FeedImgState {
   if (!rawUrl) {
-    return { forUrl: rawUrl, src: undefined, triedProxy: false, retriedEvicted: false, broken: false };
+    return { forUrl: rawUrl, src: undefined, fallbackQueue: [], triedProxy: false, retriedEvicted: false, broken: false };
   }
   if (!isPublicFeedImageUrl(rawUrl)) {
-    return { forUrl: rawUrl, src: undefined, triedProxy: true, retriedEvicted: true, broken: true };
+    return { forUrl: rawUrl, src: undefined, fallbackQueue: [], triedProxy: true, retriedEvicted: true, broken: true };
   }
-  const isHttp = /^http:\/\//i.test(rawUrl);
+  const normalized = normalizeDcardMegapxImageUrl(rawUrl) ?? rawUrl;
+  const isHttp = /^http:\/\//i.test(normalized);
   // Always check `proxyCache` regardless of scheme so Referer-protected `https://` short-media images
   // reuse their cached proxy blob immediately across Hide/Show toggles and inside PhotoViewer.
-  const cached = readProxyCache(rawUrl);
+  const cached = readProxyCache(normalized) ?? readProxyCache(rawUrl);
   return {
     forUrl: rawUrl,
-    src: cached ?? (isHttp ? rawUrl.replace(/^http:\/\//i, 'https://') : rawUrl),
+    src: cached ?? (isHttp ? normalized.replace(/^http:\/\//i, 'https://') : normalized),
+    fallbackQueue: cached ? [] : dcardMegapxFallbackUrls(normalized),
     triedProxy: !!cached,
     retriedEvicted: false,
     broken: false,
@@ -193,8 +198,9 @@ export function useFeedImageSrc(
 } {
   const viewOnly = useViewOnly();
   const safe = isPublicFeedImageUrl(rawUrl);
-  const isHttp = safe && /^http:\/\//i.test(rawUrl);
-  const proxyAllowed = safe && (isHttp || Boolean(opts.proxyOnError && /^https:\/\//i.test(rawUrl)));
+  const normalized = safe ? (normalizeDcardMegapxImageUrl(rawUrl) ?? rawUrl) : undefined;
+  const isHttp = !!normalized && /^http:\/\//i.test(normalized);
+  const proxyAllowed = !!normalized && (isHttp || Boolean(opts.proxyOnError && /^https:\/\//i.test(normalized)));
 
   const [state, setState] = useState<FeedImgState>(() => initStateFor(rawUrl));
 
@@ -206,12 +212,20 @@ export function useFeedImageSrc(
   }, [rawUrl]);
 
   const onError = useCallback(() => {
-    if (!rawUrl) return;
-    const evictedBlob = Boolean(current.src?.startsWith('blob:') && !proxyCache.has(rawUrl));
+    if (!rawUrl || !normalized) return;
+    if (current.fallbackQueue.length > 0) {
+      const [nextSrc, ...rest] = current.fallbackQueue;
+      setState((prev) => {
+        const base = prev.forUrl === rawUrl ? prev : initStateFor(rawUrl);
+        return { ...base, src: nextSrc, fallbackQueue: rest, broken: false };
+      });
+      return;
+    }
+    const evictedBlob = Boolean(current.src?.startsWith('blob:') && !proxyCache.has(normalized));
     const canTryProxy =
       proxyAllowed &&
       !viewOnly &&
-      !failedProxy.has(rawUrl) &&
+      !failedProxy.has(normalized) &&
       (!current.triedProxy || (evictedBlob && !current.retriedEvicted));
 
     if (canTryProxy) {
@@ -220,7 +234,7 @@ export function useFeedImageSrc(
         const base = prev.forUrl === rawUrl ? prev : initStateFor(rawUrl);
         return { ...base, triedProxy: true, retriedEvicted: base.retriedEvicted || isEvictionRetry };
       });
-      void loadProxiedHttpImage(rawUrl)
+      void loadProxiedHttpImage(normalized)
         .then((blobUrl) => {
           setState((prev) =>
             prev.forUrl === rawUrl ? { ...prev, src: blobUrl, triedProxy: true, broken: false } : prev,
@@ -238,7 +252,7 @@ export function useFeedImageSrc(
       const base = prev.forUrl === rawUrl ? prev : initStateFor(rawUrl);
       return { ...base, triedProxy: true, broken: true };
     });
-  }, [rawUrl, proxyAllowed, viewOnly, current.src, current.triedProxy, current.retriedEvicted]);
+  }, [rawUrl, normalized, proxyAllowed, viewOnly, current.src, current.fallbackQueue, current.triedProxy, current.retriedEvicted]);
 
   return {
     displaySrc: current.src,

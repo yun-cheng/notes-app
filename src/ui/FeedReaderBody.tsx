@@ -13,7 +13,7 @@ import { cleanHttpUrl, safeHttpHref } from '../domain/feedParser';
 import { normalizePttImageUrl } from '../domain/pttParser';
 import { reflowPttDoc } from '../domain/pttReflow';
 import { pttStyleClassName, pttStyleDataToken } from '../domain/pttStyle';
-import { parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
+import { isShortMediaHostedUrl, parseShortMediaLink, type ParsedShortMediaLink } from '../domain/shortMediaLink';
 import type { DcardQuotedPost, JSONNode, NoteCard, TodoCard } from '../domain/types';
 import { useCardsSelect } from '../state/CardsContext';
 import { AttachedPhotos } from './Attachments';
@@ -244,7 +244,10 @@ function renderInlineChildren(
         !labelTrim ||
         labelTrim === rawHref ||
         labelTrim === imgSrc ||
-        resolveInlineImageUrl(labelTrim, ctx.feedImageSet) === imgSrc;
+        resolveInlineImageUrl(labelTrim, ctx.feedImageSet) === imgSrc ||
+        (!!imgSrc &&
+          /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\//i.test(rawHref) &&
+          /^(?:https?:\/\/)?(?:megapx-assets|megapx)\.dcard\.tw\b/i.test(labelTrim));
       if (imgSrc) {
         pushImage(imgSrc, rawHref);
         if (labelIsRawUrl) return;
@@ -543,6 +546,7 @@ function renderBlock(node: JSONNode, idx: number, ctx: RenderContext): ReactNode
         ctx.seenShortMediaUrls.add(sm.canonicalUrl);
         return <ShortMediaLinkCard key={key} link={sm} postCreatedAt={ctx.postCreatedAt} />;
       }
+      if (isShortMediaHostedUrl(rawSrc)) return null;
       const imgSrc = resolveInlineImageUrl(rawSrc, ctx.feedImageSet) ?? cleanHttpUrl(rawSrc);
       const dedupeKey = imgSrc ? feedImageDedupeKey(imgSrc) : '';
       if (!imgSrc || ctx.seenImages.has(imgSrc) || (dedupeKey && ctx.seenImageKeys.has(dedupeKey))) return null;

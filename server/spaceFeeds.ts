@@ -56,7 +56,7 @@ import {
   type PttCommentTag,
 } from '../src/domain/pttParser';
 import { docHasPttStyle, docHasUserEdits, hasPttAnsiCodes, parsePttAnsiText } from '../src/domain/pttStyle';
-import { isShortMediaLinkUrl, parseShortMediaLink } from '../src/domain/shortMediaLink';
+import { isShortMediaHostedUrl, parseShortMediaLink } from '../src/domain/shortMediaLink';
 import type { CardFeedSource, CardRecord, DcardComment, DcardGender, DcardQuotedPost, DcardSubComment, FeedPlatform, NoteCard } from '../src/domain/types';
 import { resolveShortMediaLink, sanitizeShortMediaPassword } from './shortMedia';
 import {
@@ -1214,6 +1214,7 @@ async function refreshExistingDcardCardMetrics(
         if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;
         if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return 2;
         if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return 1;
+        if (/^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/[a-z0-9_-]{8,80}\/?$/i.test(url)) return 0;
         return 2;
       };
       const byKey = new Map<string, string>();
@@ -2222,7 +2223,7 @@ function normalizePushedItem(
       const dedupeKey = feedImageDedupeKey(normalizedImg) || normalizedImg;
       if (
         (normalizedImg.startsWith('https://') || normalizedImg.startsWith('http://')) &&
-        !isShortMediaLinkUrl(normalizedImg) &&
+        !isShortMediaHostedUrl(normalizedImg) &&
         !seenKeys.has(dedupeKey)
       ) {
         seenKeys.add(dedupeKey);

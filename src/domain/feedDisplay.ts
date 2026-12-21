@@ -3,7 +3,7 @@ import { dcardForumDisplayName, parseDcardPostUrl } from './dcardParser';
 import { cleanHttpUrl, feedPlatformLabel, isFeedPlatform, safeHttpHref } from './feedParser';
 import { cleanPttCommentTime, extractPttAuthorId, normalizePttImageUrl, type PttComment, type PttCommentTag } from './pttParser';
 import { pttDisplayWidth, reflowPttDoc } from './pttReflow';
-import { isShortMediaLinkUrl } from './shortMediaLink';
+import { isShortMediaHostedUrl, isShortMediaLinkUrl } from './shortMediaLink';
 import type { CardFeedSource, JSONNode, NoteCard, TodoCard } from './types';
 
 export { pttDisplayWidth };
@@ -252,12 +252,75 @@ export function formatFeedHeader(
 }
 
 const EXTRA_IMAGE_HOST_RE = /^https?:\/\/(?:(?:megapx-assets|megapx|imgur|sticker-assets)\.dcard\.tw|pbs\.twimg\.com\/media)\//i;
+const DCARD_MEGAPX_BARE_RE = /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/?$/i;
+const DCARD_MEGAPX_VARIANT_RE = /^https?:\/\/(?:megapx-assets|megapx)\.dcard\.tw\/(?:v1\/)?images\/([a-z0-9_-]{8,80})\/([^/?#]+)$/i;
 const BARE_URL_RE = /https?:\/\/[^\s<>"'\]）」。，、]+/gi;
 
-/** Resolves a raw link/URL into a safe public HTTP(S) image URL if it points to a direct image, Imgur/meee page, or known feed image. */
+function rankDcardMegapxVariant(url: string): number {
+  if (/\/orig\.[a-z]+(?:[?#]|$)/i.test(url)) return 4;
+  if (/\/full\.[a-z]+(?:[?#]|$)/i.test(url)) return 3;
+  if (/\/1280\.[a-z]+(?:[?#]|$)/i.test(url)) return 2;
+  if (/\/(?:640|320|160)\.[a-z]+(?:[?#]|$)/i.test(url)) return 1;
+  if (DCARD_MEGAPX_BARE_RE.test(url)) return 0;
+  return 2;
+}
+
+/**
+ * Normalizes a bare-UUID Dcard CDN URL (`https://megapx-assets.dcard.tw/images/<uuid>` or
+ * `https://megapx.dcard.tw/v1/images/<uuid>`) into a directly renderable HTTPS image URL,
+ * preferring any concrete variant already present in `feedImageSet` (e.g. `/orig.jpeg`, `/orig.png`, `/1280.webp`)
+ * and otherwise falling back to `/full.jpeg`.
+ */
+export function normalizeDcardMegapxImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
+  const safe = cleanHttpUrl(raw);
+  if (!safe) return null;
+  const bareMatch = safe.match(DCARD_MEGAPX_BARE_RE);
+  if (!bareMatch) return null;
+  const uuid = bareMatch[1];
+  const targetKey = `dcard-megapx:${uuid.toLowerCase()}`;
+  if (feedImageSet?.size) {
+    let best: string | null = null;
+    let bestRank = 0;
+    for (const candidate of feedImageSet) {
+      if (feedImageDedupeKey(candidate) !== targetKey) continue;
+      if (DCARD_MEGAPX_BARE_RE.test(candidate)) continue;
+      const r = rankDcardMegapxVariant(candidate);
+      if (r > bestRank) {
+        bestRank = r;
+        best = candidate;
+      }
+    }
+    if (best) return best;
+  }
+  return `https://megapx-assets.dcard.tw/images/${uuid}/full.jpeg`;
+}
+
+/**
+ * Returns ordered fallback variant URLs for a Dcard `megapx-assets.dcard.tw/images/<uuid>` image
+ * so if `/full.jpeg` fails `<img>` load (e.g. PNG/WebP-only asset), `useFeedImageSrc` cascades cleanly
+ * before ever falling back to a raw link.
+ */
+export function dcardMegapxFallbackUrls(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const bareMatch = raw.match(DCARD_MEGAPX_BARE_RE);
+  const variantMatch = !bareMatch ? raw.match(DCARD_MEGAPX_VARIANT_RE) : null;
+  const uuid = bareMatch?.[1] ?? variantMatch?.[1];
+  if (!uuid) return [];
+  const candidates = [
+    `https://megapx-assets.dcard.tw/images/${uuid}/full.jpeg`,
+    `https://megapx-assets.dcard.tw/images/${uuid}/orig.jpeg`,
+    `https://megapx-assets.dcard.tw/images/${uuid}/1280.webp`,
+    `https://megapx-assets.dcard.tw/images/${uuid}/640.jpeg`,
+  ];
+  return candidates.filter((u) => u.toLowerCase() !== raw.toLowerCase());
+}
+
+/** Resolves a raw link/URL into a safe public HTTP(S) image URL if it points to a direct image, Imgur/meee page, Dcard megapx asset, or known feed image. */
 export function resolveInlineImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
   const trimmed = raw.trim().replace(/[.,;:!?)】」）。，、]+$/, '');
-  if (!trimmed || isShortMediaLinkUrl(trimmed)) return null;
+  if (!trimmed || isShortMediaLinkUrl(trimmed) || isShortMediaHostedUrl(trimmed)) return null;
+  const dcardBare = normalizeDcardMegapxImageUrl(trimmed, feedImageSet);
+  if (dcardBare) return dcardBare;
   const pttImg = normalizePttImageUrl(trimmed);
   if (pttImg) return pttImg;
   const safe = cleanHttpUrl(trimmed);
@@ -728,7 +791,7 @@ export function parseYouTubeEmbed(raw: string | undefined | null): YouTubeEmbedI
 
 /** Normalizes any feed image or inline URL to its canonical public HTTP(S) image URL (or null if unsafe/private). */
 export function canonicalFeedImageUrl(raw: string, feedImageSet?: ReadonlySet<string>): string | null {
-  if (typeof raw !== 'string' || isShortMediaLinkUrl(raw)) return null;
+  if (typeof raw !== 'string' || isShortMediaLinkUrl(raw) || isShortMediaHostedUrl(raw)) return null;
   const resolved = resolveInlineImageUrl(raw, feedImageSet);
   if (resolved) return resolved;
   return cleanHttpUrl(raw) ?? null;

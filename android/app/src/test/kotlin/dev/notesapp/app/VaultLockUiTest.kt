@@ -113,11 +113,12 @@ class VaultLockUiTest {
         NotesUiTestEnv.waitUntilUi(composeRule) { model.pinFailures == 1 }
         assertTrue(lockedVault.id in model.lockedVaults)
 
-        // Right PIN unlocks the vault, resets failure counter, and reveals space settings.
+        // Right PIN unlocks the vault, resets failure counter, and reveals space settings hub.
         composeRule.onNode(hasSetTextAction()).performTextInput("2468")
         composeRule.onNodeWithContentDescription("Unlock").performClick()
         NotesUiTestEnv.waitUntilUi(composeRule) { lockedVault.id !in model.lockedVaults && model.pinFailures == 0 }
         assertEquals(0, model.pinFailures)
+        composeRule.onNodeWithText("General").assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Rename").assertIsDisplayed()
     }
 

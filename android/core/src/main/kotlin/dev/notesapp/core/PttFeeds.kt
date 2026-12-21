@@ -47,6 +47,7 @@ object PttFeeds {
 
     val FEED_SOURCE_CATALOG: List<FeedSourcePreset> = listOf(
         FeedSourcePreset("ptt", "ptt", "ptt", "PTT 批踢踢", "Taiwan BBS boards with live 推文", "Zero-login", "PTT"),
+        FeedSourcePreset("dcard", "push", "dcard", "Dcard", "Taiwan boards & hot posts via push bridge / extension", "Push bridge", "Dcard"),
         FeedSourcePreset("rss", "rss", "rss", "RSS / Website", "Blogs, Substacks, news, or RSSHub", "Auto-discover", "News"),
         FeedSourcePreset("youtube", "rss", "youtube", "YouTube", "Channel page or Atom feed", "Zero-login", "YouTube"),
         FeedSourcePreset("reddit", "reddit", "reddit", "Reddit", "Public subreddit RSS feed", "Zero-login", "Reddit"),
@@ -339,6 +340,20 @@ data class SyncSpaceFeedResponse(
 )
 
 @Serializable
+data class UpdateSpaceFeedResponse(
+    val feed: SpaceFeedItem,
+    val token: String? = null,
+    val pushUrl: String? = null,
+)
+
+@Serializable
+data class ClearSpaceFeedsResponse(
+    val cleared: Int = 0,
+    val keptPinned: Int = 0,
+    val hasMore: Boolean = false,
+)
+
+@Serializable
 data class PttComment(
     val tag: String,
     val userId: String,
@@ -380,5 +395,6 @@ data class PttCommentsSummaryResponse(
     val highlights: List<String> = emptyList(),
     val contrarian: String = "",
     val commentCount: Int = 0,
+    val cached: Boolean = false,
     val usage: FeedAiUsage = FeedAiUsage(),
 )

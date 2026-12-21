@@ -347,10 +347,33 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
     }
     val openReadableId = openReadableVault?.id
+    val isFeedSpace = openReadableVault?.isFeedSpace == true
+    val feedCalmMode = openReadableVault?.chat?.feed?.calmMode == true
     val tgPresence = if (isTgOpen) openReadableId?.let { TelegramLiveService.presenceByVault[it] } else null
-    val trackRead = openReadableVault != null && ((openReadableVault.members ?: 1) > 1 || (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages))
+    val trackRead = openReadableVault != null && (
+        (openReadableVault.members ?: 1) > 1 ||
+            (openReadableVault.isChatSpace && !openReadableVault.isSavedMessages) ||
+            (isFeedSpace && !feedCalmMode)
+        )
+    // Feed Space quick filter (clickable breadcrumbs & Dcard #topic chips) + soft-mute peek set.
+    var activeFeedQuickFilter by remember(openReadableId) { mutableStateOf<FeedQuickFilter?>(null) }
+    var peekedMuffled by remember(openReadableId) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(model.feedQuickFilter, openReadableId) {
+        val pending = model.feedQuickFilter
+        if (pending != null && isFeedSpace && openReadableId != null && pending.vaultId == openReadableId) {
+            activeFeedQuickFilter = pending
+            model.feedQuickFilter = null
+        }
+    }
+    val unfilteredAll = all
+    if (isFeedSpace && activeFeedQuickFilter != null) {
+        val qf = activeFeedQuickFilter!!
+        all = remember(unfilteredAll, qf, openReadableVault?.name) {
+            unfilteredAll.filter { qf.matches(it.card, openReadableVault?.name) }
+        }
+    }
     // Snapshot unread boundary once upon entering an unfiltered written-order chat space, before `markVaultSeen` advances it.
-    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
+    val unreadScopeKey = if (trackRead && openReadableId != null && !filter.isNarrowed && activeFeedQuickFilter == null && filter.sort == StreamFilter.Sort.Written && filter.board == null && !searching && !filter.archived && !filter.template) {
         "${model.accountId}:$openReadableId"
     } else null
     var unreadSnapKey by remember { mutableStateOf<String?>(null) }
@@ -362,22 +385,22 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
             unreadSnapKey = null
             unreadSnapVisit++
             unreadSnapDivider = null
-        } else if (all.isNotEmpty() && openReadableVault != null) {
+        } else if (unfilteredAll.isNotEmpty() && openReadableVault != null) {
             val prevSeen = model.getVaultSeen(openReadableVault.id)
             val isShared = (openReadableVault.members ?: 1) > 1
             unreadSnapKey = unreadScopeKey
             unreadSnapVisit++
-            unreadSnapDivider = VaultSeen.unreadDivider(all, prevSeen, isShared, model.accountId, openReadableVault)
+            unreadSnapDivider = VaultSeen.unreadDivider(unfilteredAll, prevSeen, isShared, model.accountId, openReadableVault)
         }
     }
     val activeUnreadDivider = if (unreadScopeKey != null && unreadSnapKey == unreadScopeKey && unreadDismissed != unreadSnapVisit) {
         unreadSnapDivider
     } else null
-    // Mark a shared/Telegram chat space (or any space manually marked unread) read on open, and advance as new messages arrive
+    // Mark a shared/Telegram/Feed space (or any space manually marked unread) read on open, and advance as new messages arrive
     // without wiping a manual "Mark as unread" flag set while the space is already open.
     val seenSpaceRef = remember { arrayOf<Any?>("", 0L) }
     val reportedReadRef = remember { arrayOf<Any?>("", 0L) }
-    LaunchedEffect(openReadableVault?.id, isSharedOpen, isTgOpen, trackRead, all.size, all.lastOrNull()?.card?.createdAt) {
+    LaunchedEffect(openReadableVault?.id, isSharedOpen, isTgOpen, trackRead, unfilteredAll.size, unfilteredAll.firstOrNull()?.card?.createdAt, unfilteredAll.lastOrNull()?.card?.createdAt) {
         val vid = openReadableVault?.id
         if (vid == null) {
             seenSpaceRef[0] = ""
@@ -386,7 +409,7 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         }
         // For E2EE vaults, locked cards only expose `updatedAt`, so advance `seen` to `max(createdAt, updatedAt)` while open.
         val isEncryptedOpen = openVault?.isEncrypted == true
-        val latestAt = all.maxOfOrNull { item -> if (isEncryptedOpen) maxOf(item.card.createdAt, item.card.updatedAt) else item.card.createdAt } ?: 0L
+        val latestAt = unfilteredAll.maxOfOrNull { item -> if (isEncryptedOpen) maxOf(item.card.createdAt, item.card.updatedAt) else item.card.createdAt } ?: 0L
         val justOpened = seenSpaceRef[0] != vid
         val grew = latestAt > (seenSpaceRef[1] as Long)
         seenSpaceRef[0] = vid
@@ -567,6 +590,35 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         val roomDesc = liveSharedVault?.chat?.description
         if (roomDesc != null && !filter.archived && !filter.template && !filter.reminder) {
             Text(roomDesc, Modifier.padding(horizontal = 16.dp, vertical = 2.dp), fontSize = 12.sp, color = Theme.muted)
+        }
+        val shownQuickFilter = if (isFeedSpace) activeFeedQuickFilter else null
+        if (shownQuickFilter != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Theme.accentSoft)
+                        .border(1.dp, Theme.accent, RoundedCornerShape(999.dp))
+                        .clickable { activeFeedQuickFilter = null }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    val prefix = when (shownQuickFilter.kind) {
+                        FeedQuickFilter.Kind.SOURCE -> "Source:"
+                        FeedQuickFilter.Kind.CATEGORY -> "Category:"
+                        FeedQuickFilter.Kind.TOPIC -> "Topic:"
+                    }
+                    Text("$prefix ${shownQuickFilter.label}", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Theme.accent)
+                    Icon(Icons.Outlined.Close, "Clear filter", Modifier.size(14.dp), tint = Theme.accent)
+                }
+            }
         }
         if (openReadableVault != null && !filter.archived && !filter.template && !filter.reminder) {
             val allCards = remember(all) { all.map { it.card } }
@@ -954,6 +1006,29 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                                                         if (!SpaceEvents.isEventLine(item.card.id)) {
                                                             picked = if (item.card.id in picked) picked - item.card.id else picked + item.card.id
                                                         }
+                                                    }
+                                                } else if (isFeedSpace && item.card.feed != null && picked.isEmpty()) {
+                                                    val muteReason = dev.notesapp.core.FeedDisplay.feedMuteReason(item.card, openReadableVault?.chat?.feed)
+                                                    if (muteReason != null && item.card.id !in peekedMuffled) {
+                                                        FeedMuffledRow(muteReason) { peekedMuffled = peekedMuffled + item.card.id }
+                                                    } else {
+                                                        FeedPostCard(
+                                                            card = item.card,
+                                                            vault = openReadableVault,
+                                                            isRead = item.card.id in model.readFeedIds,
+                                                            calmMode = feedCalmMode,
+                                                            liveCommentCount = model.liveFeedCommentCounts[item.card.id],
+                                                            onOpen = { model.openFeedPost(item.card) },
+                                                            onFilterSource = { src ->
+                                                                openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.SOURCE, src, src) }
+                                                            },
+                                                            onFilterCategory = { cat ->
+                                                                openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.CATEGORY, cat, cat) }
+                                                            },
+                                                            onFilterTopic = { topic ->
+                                                                openReadableId?.let { vid -> activeFeedQuickFilter = FeedQuickFilter(vid, FeedQuickFilter.Kind.TOPIC, topic, "#$topic") }
+                                                            },
+                                                        )
                                                     }
                                                 } else if (MediaEntry.isPureMedia(item.card)) {
                                                     MediaBubbleView(

@@ -105,6 +105,7 @@ sealed class Page {
     data class Links(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class Files(val filter: StreamFilter = StreamFilter(across = true)) : Page()
     data class SpaceSettings(val vaultId: String) : Page()
+    data class FeedPost(val cardId: String, val vaultId: String? = null) : Page()
     data object Tags : Page()
     data object Reminders : Page()
     data object Vaults : Page()
@@ -124,6 +125,7 @@ sealed class Page {
             is Links -> filter.vaultId.takeIf { !filter.across }
             is Files -> filter.vaultId.takeIf { !filter.across }
             is SpaceSettings -> vaultId
+            is FeedPost -> vaultId
             else -> null
         }
 
@@ -140,13 +142,15 @@ sealed class Page {
             is Links -> filter.vaultId
             is Files -> filter.vaultId
             is SpaceSettings -> vaultId
+            is FeedPost -> vaultId
             else -> null
         }
 
     companion object {
-        /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List. */
+        /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List (newest-first for Feed Spaces). */
         fun forSpace(vault: Vault, locked: Boolean): Page {
             if (locked) return Journal(StreamFilter(vaultId = vault.id))
+            val defaultSort = if (vault.isFeedSpace) StreamFilter.Sort.Newest else StreamFilter.Sort.Written
             return when (vault.chat?.defaultLayout) {
                 "board" -> Journal(StreamFilter(vaultId = vault.id, board = "state"))
                 "calendar" -> Calendar(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
@@ -155,7 +159,7 @@ sealed class Page {
                 "photos" -> Photos(StreamFilter(vaultId = vault.id, across = false))
                 "links" -> Links(StreamFilter(vaultId = vault.id, across = false))
                 "files" -> Files(StreamFilter(vaultId = vault.id, across = false))
-                else -> Journal(StreamFilter(vaultId = vault.id))
+                else -> Journal(StreamFilter(vaultId = vault.id, sort = defaultSort))
             }
         }
     }
@@ -188,6 +192,7 @@ val Page.place: String
         is Page.Trash -> if (filter.vaultId != null && !filter.across) "space-trash:${filter.vaultId}" else "trash"
         is Page.History -> if (filter.vaultId != null && !filter.across) "space-history:${filter.vaultId}" else "history"
         is Page.SpaceSettings -> "space-settings:$vaultId"
+        is Page.FeedPost -> "feed-post:$cardId"
         else -> this::class.simpleName ?: "page"
     }
 
@@ -305,6 +310,7 @@ class AppModel(private val context: Context, val site: String) {
             is Page.Links -> "/links"
             is Page.Files -> "/files"
             is Page.SpaceSettings -> "/vault/:id"
+            is Page.FeedPost -> "/vault/:id/post"
             Page.Tags -> "/tags"
             Page.Reminders -> "/reminders"
             Page.Vaults -> "/vaults"
@@ -919,6 +925,49 @@ class AppModel(private val context: Context, val site: String) {
     /** Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`. */
     var openStacks by mutableStateOf<Set<String>>(emptySet())
 
+    /** Per-card read tracking for Feed Spaces (persisted per account in `Settings`). */
+    private var readFeedIdsAccount by mutableStateOf("")
+    private var readFeedIdsCache by mutableStateOf<Set<String>>(emptySet())
+    val readFeedIds: Set<String>
+        get() {
+            val acc = accountId
+            if (acc != readFeedIdsAccount) {
+                readFeedIdsAccount = acc
+                readFeedIdsCache = Settings.readFeedIds(acc)
+            }
+            return readFeedIdsCache
+        }
+
+    fun markFeedCardRead(cardId: String) {
+        val acc = accountId
+        if (acc.isBlank() || cardId.isBlank()) return
+        val cur = readFeedIds
+        if (cardId in cur) return
+        val next = cur + cardId
+        readFeedIdsCache = next
+        Settings.saveReadFeedIds(acc, next)
+    }
+
+    /** Live-refreshed comment counts for feed posts (populated when opening a PTT post). */
+    var liveFeedCommentCounts by mutableStateOf<Map<String, Int>>(emptyMap())
+
+    fun recordLiveFeedCommentCount(cardId: String, count: Int) {
+        if (count < 0) return
+        val prev = liveFeedCommentCounts[cardId]
+        if (prev == null || count > prev) {
+            liveFeedCommentCounts = liveFeedCommentCounts + (cardId to count)
+        }
+    }
+
+    /** Pending quick filter cue (`source`, `category`, or `topic`) set when tapping a breadcrumb/#topic from a Feed Post Detail page. */
+    var feedQuickFilter by mutableStateOf<FeedQuickFilter?>(null)
+
+    fun openFeedPost(card: Card) {
+        markFeedCardRead(card.id)
+        openEntry = null
+        page = Page.FeedPost(card.id, card.vaultId)
+    }
+
     fun toggleStack(id: String) {
         openStacks = if (id in openStacks) openStacks - id else openStacks + id
     }
@@ -1407,6 +1456,11 @@ class AppModel(private val context: Context, val site: String) {
         Attachments.clearOpenCacheAsync(scope)
         Attachments.evictBitmaps()
         clearStickerCache()
+        FeedRemoteImages.clearCache()
+        liveFeedCommentCounts = emptyMap()
+        feedQuickFilter = null
+        readFeedIdsAccount = ""
+        readFeedIdsCache = emptySet()
         PhotoShapes.clear()
         AttachmentKeeper.trash.value = emptyList()
         spaceEventsCache.clear()
@@ -1942,6 +1996,7 @@ class AppModel(private val context: Context, val site: String) {
         forgetPhotoText()
         Attachments.clearOpenCacheAsync(scope)
         Attachments.evictBitmaps()
+        FeedRemoteImages.clearCache()
         PhotoPeopleStore.evictAvatars()
         scope.launch(Dispatchers.IO) { WebmStickerRenderer.clearCache(context) }
         if (VoicePlayback.item?.vaultId in lockedIds) VoicePlayback.stop()

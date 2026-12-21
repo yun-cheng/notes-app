@@ -193,6 +193,7 @@ private fun plainPage(page: Page, hiddenVaultIds: Set<String> = emptySet()): Str
         is Page.Links -> "Links"
         is Page.Files -> "Files"
         is Page.SpaceSettings -> if (page.vaultId in hiddenVaultIds) "Spaces and folders" else "Space settings"
+        is Page.FeedPost -> if (page.vaultId != null && page.vaultId in hiddenVaultIds) "Spaces" else "Feed post"
         Page.Tags -> "Tags"
         Page.Reminders -> "Reminders"
         Page.Vaults -> "Spaces and folders"

@@ -968,7 +968,12 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
         model.scope.launch {
             var createdVaultId: String? = null
             try {
-                val created = model.api.createVault(VaultChanges(name = finalName))
+                val created = model.api.createVault(
+                    VaultChanges(
+                        name = finalName,
+                        chat = VaultChatSettings(feed = dev.notesapp.core.SpaceFeedSettings(enabled = true)),
+                    ),
+                )
                 createdVaultId = created.id
                 val feedRes = when (chosenPreset.mode) {
                     "ptt" -> model.api.createPttBoardFeed(
@@ -1438,14 +1443,55 @@ private fun FolderPage(id: String?, back: () -> Unit) {
     }
 }
 
+/** Grouped sub-pages inside a space's Settings hub, matching Web's `vaults.tsx`. */
+enum class SpaceSettingsSection(val title: String) {
+    Feeds("Sources & sync"),
+    Reader("Reader"),
+    Algorithm("Feed algorithm"),
+    General("General"),
+    People("People & sharing"),
+    Privacy("Privacy & AI"),
+    Preferences("Just for you"),
+}
+
+@Composable
+private fun SpaceSettingsHubRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = Theme.text)
+            Text(subtitle, fontSize = 12.5.sp, color = Theme.muted, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = Theme.muted)
+    }
+}
+
 /**
- * A vault's settings, as the web app's VaultSettings and VaultPeopleSection: its name, the lock (a PIN, encryption,
- * members' own PINs, hidden), AI access, and who's in it.
+ * A vault's grouped Settings hub (matching Web's `vaults.tsx`):
+ * - **Feeds** (when Feed Space or has feed cards): Sources & sync, Reader, Feed algorithm
+ * - **Space**: General, People & sharing
+ * - **Privacy & device**: Privacy & AI, Just for you
  */
 @Composable
-fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
+fun VaultDetail(
+    id: String,
+    fromSpace: Boolean = false,
+    initialSection: SpaceSettingsSection? = null,
+    back: () -> Unit,
+) {
     val model = LocalModel.current
     val vault = model.vault(id)
+    var section by remember(id, initialSection) { mutableStateOf(initialSection) }
     var name by remember(id) { mutableStateOf(vault?.name ?: "") }
     var roomDesc by remember(id, vault?.chat?.description) { mutableStateOf(vault?.chat?.description ?: "") }
     var pin by remember(id) { mutableStateOf("") }
@@ -1469,16 +1515,21 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
     LaunchedEffect(isLocked, vault?.hidden) {
         if (isLocked && vault?.hidden == true) back()
     }
+    BackHandler(section != null) { section = null }
+    val handleBack: () -> Unit = {
+        if (section != null) section = null else back()
+    }
     Column(Modifier.fillMaxSize().background(Theme.bg)) {
-        // One way back, to the list or space it was opened from. Hide SpaceMenu when locked (no non-working options).
+        val activeSection = section
         val barTitle = when {
             vault == null -> "Not found"
             isLocked -> vault.resolveLockedDisplay(true).name
+            activeSection != null -> "${vault.name} · ${activeSection.title}"
             fromSpace -> "${vault.name} · Settings"
             else -> vault.name
         }
-        TopBar(barTitle, null, filters = false, eye = false, back = back) {
-            if (fromSpace && !isLocked) SpaceMenuButton(id, here = SpacePlace.Settings)
+        TopBar(barTitle, null, filters = false, eye = false, back = handleBack) {
+            if (fromSpace && !isLocked && activeSection == null) SpaceMenuButton(id, here = SpacePlace.Settings)
         }
         vault ?: return@Column
         if (isLocked) {
@@ -1488,6 +1539,10 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
         val owner = vault.isOwner
         val admin = vault.isAdmin
         val isDefault = owner && (vault.isDefault(model.accountId) || vault.isReports(model.accountId))
+        val hasLegacyFeedCards = remember(vault.id, model.cardsVersion) {
+            model.index.live.any { it.vaultId == vault.id && it.feed != null }
+        }
+        val showFeedGroup = !vault.isWithheld && (vault.isFeedSpace || hasLegacyFeedCards)
         fun step(label: String, onSuccess: () -> Unit = {}, work: suspend () -> Unit) {
             busy = label
             model.scope.launch {
@@ -1509,7 +1564,7 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
             val crypt = VaultEncryption(model)
             when {
                 vault.isEncrypted -> step("Changing the PIN…", onSuccess = onSuccess) { crypt.rewrap(vault, next); model.say("PIN changed") }
-                !vault.isPrivate && owner && newLockTier == PrivacyTier.Encrypted -> step("Encrypting…", onSuccess = onSuccess) { recoveryKey = crypt.encrypt(vault, next) }
+                !vault.isPrivate && owner && newLockTier == PrivacyTier.Encrypted && !vault.isFeedSpace -> step("Encrypting…", onSuccess = onSuccess) { recoveryKey = crypt.encrypt(vault, next) }
                 else -> step("Saving…", onSuccess = onSuccess) {
                     crypt.save(vault, VaultChanges(pin = hashPin(next)))
                     model.openVault(vault.id)
@@ -1526,368 +1581,482 @@ fun VaultDetail(id: String, fromSpace: Boolean = false, back: () -> Unit) {
                 model.say("Location access is turned off. Allow it in Android's settings.")
             }
         }
-        FormScrollColumn {
-            if (!vault.isWithheld) {
-                val chat = vault.chat ?: VaultChatSettings()
-                val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings
-                val archiveDays = chat.archiveDoneDays ?: 0
-                fun saveChat(next: VaultChatSettings, done: String, onSuccess: () -> Unit = {}) {
-                    val norm = next.normalized()
-                    change(VaultChanges(chat = norm, clearChat = norm == null), done, onSuccess)
-                }
-                val nonAdminRules = listOfNotNull(
-                    if (chat.onlyAdminsPost == true) "Only admins can post" else null,
-                    if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
-                    chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
-                    chat.autoDeleteSeconds?.takeIf { it > 0 }?.let { "Auto-delete: ${VaultChatSettings.formatDuration(it)}" },
-                )
-                if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0 || chat.defaultLayout != null) {
-                    FormSection("This space") {
+        val chat = vault.chat ?: VaultChatSettings()
+        fun saveChat(next: VaultChatSettings, done: String, onSuccess: () -> Unit = {}) {
+            val norm = next.normalized()
+            change(VaultChanges(chat = norm, clearChat = norm == null), done, onSuccess)
+        }
+
+        if (activeSection == null) {
+            // Grouped Space Settings Hub
+            FormScrollColumn {
+                if (showFeedGroup) {
+                    val feedCfg = chat.feed
+                    val dcardBoards = feedCfg?.dcardBoards.orEmpty()
+                    val sourcesSubtitle = if (dcardBoards.isNotEmpty()) {
+                        val shownBoards = dcardBoards.take(3).joinToString(", ")
+                        val extra = if (dcardBoards.size > 3) " +${dcardBoards.size - 3}" else ""
+                        "Dcard: $shownBoards$extra · sources, refetch & clear"
+                    } else {
+                        "Connected RSS, PTT, Dcard & push bridges, refetch & clear"
+                    }
+                    val readerParts = buildList {
+                        add(if (feedCfg?.defaultMode == "latest") "Latest view" else "For You view")
+                        feedCfg?.retentionDays?.takeIf { it > 0 }?.let { add("Auto-prune ${it}d") }
+                        if (feedCfg?.calmMode == true) add("Calm mode")
+                        val mutedCount = (feedCfg?.mutedKeywords?.size ?: 0) + (feedCfg?.mutedAuthors?.size ?: 0)
+                        if (mutedCount > 0) add("$mutedCount muted")
+                    }
+                    FormSection("Feeds") {
+                        var first = true
                         if (admin) {
-                            if (editingName) {
-                                fun submitRename() {
-                                    val t = name.trim()
-                                    if (t.isNotEmpty() && t != vault.name && busy == null) {
-                                        change(VaultChanges(name = t), "Renamed") { editingName = false }
-                                    }
-                                }
-                                FormField(name, { name = it }, "Space name", onDone = ::submitRename)
-                                FormActions("Save", enabled = name.isNotBlank() && name.trim() != vault.name && busy == null, onCancel = { name = vault.name; editingName = false }, onConfirm = ::submitRename)
-                            } else {
-                                FormRow("Name", vault.name) {
-                                    TextButton(onClick = { name = vault.name; editingName = true }) { Text("Rename") }
-                                }
-                            }
-                            SpaceIconPicker(chat.icon) { nextIcon ->
-                                saveChat(chat.copy(icon = nextIcon), if (nextIcon != null) "Space icon updated" else "Space icon cleared")
-                            }
-                            val layoutId = chat.defaultLayout ?: "list"
-                            val allowedLayouts = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.filter { (lid, _) ->
-                                lid == layoutId || when (lid) {
-                                    "board" -> model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.BOARDS)
-                                    "calendar", "timeline" -> model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
-                                    else -> true
-                                }
-                            }
-                            if (allowedLayouts.size > 1) {
-                                val layoutLabel = allowedLayouts.firstOrNull { it.first == layoutId }?.second ?: "List"
-                                ChoiceRow("Default layout", layoutLabel) { close ->
-                                    for ((lid, label) in allowedLayouts) {
-                                        MenuCheck(label, layoutId == lid) {
-                                            close()
-                                            saveChat(chat.copy(defaultLayout = lid.takeIf { it != "list" }), "Default layout: $label")
-                                        }
-                                    }
-                                }
-                            }
+                            SpaceSettingsHubRow("Sources & sync", sourcesSubtitle) { section = SpaceSettingsSection.Feeds }
+                            first = false
+                        }
+                        if (admin && !vault.isEncrypted) {
+                            if (!first) FormDivider()
+                            SpaceSettingsHubRow("Reader", readerParts.joinToString(" · ")) { section = SpaceSettingsSection.Reader }
+                            first = false
+                        }
+                        if (!first) FormDivider()
+                        SpaceSettingsHubRow(
+                            "Feed algorithm",
+                            "Interest prompt, AI digest automation, morning briefing, source weights",
+                        ) { section = SpaceSettingsSection.Algorithm }
+                    }
+                }
+
+                FormSection("Space") {
+                    if (!vault.isWithheld) {
+                        val generalSubtitle = when {
+                            vault.isFeedSpace -> "Name, icon, delete space"
+                            chat.telegram != null -> "Name, icon, layout, Telegram link, delete space"
+                            else -> "Name, icon, layout, room rules, auto-archive, delete space"
+                        }
+                        SpaceSettingsHubRow("General", generalSubtitle) { section = SpaceSettingsSection.General }
+                        FormDivider()
+                    }
+                    val memberCount = vault.members ?: 1
+                    val waitingCount = vault.waiting ?: 0
+                    val peopleSubtitle = buildString {
+                        append(if (memberCount <= 1) "Just you" else "$memberCount members")
+                        if (waitingCount > 0) append(" · $waitingCount waiting")
+                    }
+                    SpaceSettingsHubRow("People & sharing", peopleSubtitle) { section = SpaceSettingsSection.People }
+                }
+
+                if (!vault.isWithheld) {
+                    val privacyParts = buildList {
+                        add(
+                            when {
+                                vault.isEncrypted -> "Encrypted"
+                                vault.isPrivate -> "Locked with PIN"
+                                else -> "Open"
+                            },
+                        )
+                        if (vault.hidden) add("Hidden")
+                        if (owner && !vault.isEncrypted && vault.ai_access != "off") {
+                            add("AI: ${vault.ai_access}")
+                        }
+                    }
+                    FormSection("Privacy & device") {
+                        SpaceSettingsHubRow("Privacy & AI", privacyParts.joinToString(" · ")) { section = SpaceSettingsSection.Privacy }
+                        FormDivider()
+                        SpaceSettingsHubRow(
+                            "Just for you",
+                            "Notifications for this space, location on this device",
+                        ) { section = SpaceSettingsSection.Preferences }
+                    }
+                }
+            }
+        } else {
+            FormScrollColumn {
+                when (activeSection) {
+                    SpaceSettingsSection.Feeds -> {
+                        FeedSourcesSection(vault)
+                    }
+                    SpaceSettingsSection.Reader -> {
+                        if (admin && !vault.isEncrypted) {
+                            FeedReaderPrefsSection(vault) { nextChat, done -> saveChat(nextChat, done) }
                         } else {
-                            val defaultLayout = chat.defaultLayout
-                            if (defaultLayout != null) {
-                                val layoutLabel = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == defaultLayout }?.second ?: defaultLayout
-                                FormText("Default layout: $layoutLabel", muted = false)
+                            FormSection("Reader") {
+                                FormText("Reader settings can be configured by space admins in non-encrypted spaces.")
                             }
                         }
-                        if (isRoom) {
-                            if (admin) {
-                                FormDivider()
-                                if (editingDesc) {
-                                    fun submitDesc() {
-                                        if (roomDesc.trim() != (chat.description ?: "") && busy == null) {
-                                            saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated") { editingDesc = false }
+                    }
+                    SpaceSettingsSection.Algorithm -> {
+                        FeedAlgorithmSection(vault) { section = SpaceSettingsSection.Reader }
+                    }
+                    SpaceSettingsSection.General -> {
+                        if (!vault.isWithheld) {
+                            val isRoom = (vault.members ?: 1) > 1 || chat.hasRoomSettings
+                            val archiveDays = chat.archiveDoneDays ?: 0
+                            val nonAdminRules = listOfNotNull(
+                                if (chat.onlyAdminsPost == true) "Only admins can post" else null,
+                                if (chat.onlyAdminsPin == true) "Only admins can pin" else null,
+                                chat.slowModeSeconds?.takeIf { it > 0 }?.let { "Slow mode: ${it}s" },
+                                chat.autoDeleteSeconds?.takeIf { it > 0 }?.let { "Auto-delete: ${VaultChatSettings.formatDuration(it)}" },
+                            )
+                            if (admin || (isRoom && (chat.description != null || nonAdminRules.isNotEmpty())) || archiveDays > 0 || chat.defaultLayout != null) {
+                                FormSection("This space") {
+                                    if (admin) {
+                                        if (editingName) {
+                                            fun submitRename() {
+                                                val t = name.trim()
+                                                if (t.isNotEmpty() && t != vault.name && busy == null) {
+                                                    change(VaultChanges(name = t), "Renamed") { editingName = false }
+                                                }
+                                            }
+                                            FormField(name, { name = it }, "Space name", onDone = ::submitRename)
+                                            FormActions("Save", enabled = name.isNotBlank() && name.trim() != vault.name && busy == null, onCancel = { name = vault.name; editingName = false }, onConfirm = ::submitRename)
+                                        } else {
+                                            FormRow("Name", vault.name) {
+                                                TextButton(onClick = { name = vault.name; editingName = true }) { Text("Rename") }
+                                            }
+                                        }
+                                        SpaceIconPicker(chat.icon) { nextIcon ->
+                                            saveChat(chat.copy(icon = nextIcon), if (nextIcon != null) "Space icon updated" else "Space icon cleared")
+                                        }
+                                        if (!vault.isFeedSpace) {
+                                            val layoutId = chat.defaultLayout ?: "list"
+                                            val allowedLayouts = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.filter { (lid, _) ->
+                                                lid == layoutId || when (lid) {
+                                                    "board" -> model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.BOARDS)
+                                                    "calendar", "timeline" -> model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PLANNING)
+                                                    else -> true
+                                                }
+                                            }
+                                            if (allowedLayouts.size > 1) {
+                                                val layoutLabel = allowedLayouts.firstOrNull { it.first == layoutId }?.second ?: "List"
+                                                ChoiceRow("Default layout", layoutLabel) { close ->
+                                                    for ((lid, label) in allowedLayouts) {
+                                                        MenuCheck(label, layoutId == lid) {
+                                                            close()
+                                                            saveChat(chat.copy(defaultLayout = lid.takeIf { it != "list" }), "Default layout: $label")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val defaultLayout = chat.defaultLayout
+                                        if (defaultLayout != null) {
+                                            val layoutLabel = VaultChatSettings.DEFAULT_LAYOUT_OPTIONS.firstOrNull { it.first == defaultLayout }?.second ?: defaultLayout
+                                            FormText("Default layout: $layoutLabel", muted = false)
                                         }
                                     }
-                                    FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…", onDone = ::submitDesc)
-                                    FormActions("Save", enabled = roomDesc.trim() != (chat.description ?: "") && busy == null, onCancel = { roomDesc = chat.description ?: ""; editingDesc = false }, onConfirm = ::submitDesc)
+                                    if (isRoom) {
+                                        if (admin) {
+                                            FormDivider()
+                                            if (editingDesc) {
+                                                fun submitDesc() {
+                                                    if (roomDesc.trim() != (chat.description ?: "") && busy == null) {
+                                                        saveChat(chat.copy(description = roomDesc.trim().ifEmpty { null }), "Room description updated") { editingDesc = false }
+                                                    }
+                                                }
+                                                FormField(roomDesc, { roomDesc = it.take(280) }, "Room description or topic…", onDone = ::submitDesc)
+                                                FormActions("Save", enabled = roomDesc.trim() != (chat.description ?: "") && busy == null, onCancel = { roomDesc = chat.description ?: ""; editingDesc = false }, onConfirm = ::submitDesc)
+                                            } else {
+                                                FormRow("Description", chat.description ?: "Not set") {
+                                                    TextButton(onClick = { roomDesc = chat.description ?: ""; editingDesc = true }) { Text(if (chat.description != null) "Edit" else "Add") }
+                                                }
+                                            }
+                                            SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
+                                                saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
+                                            }
+                                            SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
+                                                saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
+                                            }
+                                            SwitchRow("Share photo locations", chat.sharePlaces == true) { on ->
+                                                saveChat(chat.copy(sharePlaces = if (on) true else null), if (on) "Photo locations shared with members" else "Photo locations private to uploader")
+                                            }
+                                            val slowSec = chat.slowModeSeconds ?: 0
+                                            val slowLabel = VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
+                                            ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
+                                                for ((sec, label) in VaultChatSettings.SLOW_MODE_OPTIONS) {
+                                                    MenuCheck(label, slowSec == sec) {
+                                                        close()
+                                                        saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                                                    }
+                                                }
+                                            }
+                                            val autoDelSec = chat.autoDeleteSeconds ?: 0
+                                            val autoDelLabel = VaultChatSettings.AUTO_DELETE_OPTIONS.firstOrNull { it.first == autoDelSec }?.second
+                                                ?: if (autoDelSec > 0) VaultChatSettings.formatDuration(autoDelSec) else "Off"
+                                            ChoiceRow("Auto-delete messages", autoDelLabel) { close ->
+                                                for ((sec, label) in VaultChatSettings.AUTO_DELETE_OPTIONS) {
+                                                    MenuCheck(label, autoDelSec == sec) {
+                                                        close()
+                                                        saveChat(
+                                                            chat.copy(autoDeleteSeconds = sec.takeIf { it > 0 }),
+                                                            if (sec > 0) "Auto-delete messages after $label" else "Auto-delete turned off",
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            chat.description?.let { FormText(it, muted = false) }
+                                            if (nonAdminRules.isNotEmpty()) FormText(nonAdminRules.joinToString(" · "))
+                                        }
+                                    }
+                                    if (!vault.isFeedSpace) {
+                                        if (admin) {
+                                            FormDivider()
+                                            val archiveLabel = VaultChatSettings.archiveDoneLabel(archiveDays)
+                                            ChoiceRow("Archive done todos", archiveLabel) { close ->
+                                                for ((days, label) in VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
+                                                    MenuCheck(label, archiveDays == days) {
+                                                        close()
+                                                        saveChat(
+                                                            chat.copy(archiveDoneDays = days.takeIf { it > 0 }),
+                                                            if (days > 0) "Done todos archived ${label.lowercase()}" else "Done todos stay where they are",
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
+                                        } else if (archiveDays > 0) {
+                                            FormText("Done todos left unchanged move to the Archive ${VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
+                                        }
+                                    }
+                                }
+                            }
+                            TelegramSpaceSection(vault)
+                            DeleteSpaceSection(vault) {
+                                if (fromSpace) {
+                                    model.page = Page.Vaults
                                 } else {
-                                    FormRow("Description", chat.description ?: "Not set") {
-                                        TextButton(onClick = { roomDesc = chat.description ?: ""; editingDesc = true }) { Text(if (chat.description != null) "Edit" else "Add") }
+                                    back()
+                                    val current = model.page
+                                    if ((current is Page.Journal && current.filter.vaultId == id) || (current is Page.SpaceSettings && current.vaultId == id)) {
+                                        model.page = Page.Vaults
                                     }
                                 }
-                                SwitchRow("Only admins can post (broadcast mode)", chat.onlyAdminsPost == true) { on ->
-                                    saveChat(chat.copy(onlyAdminsPost = if (on) true else null), if (on) "Only admins can post" else "Editors can post again")
-                                }
-                                SwitchRow("Only admins can pin messages", chat.onlyAdminsPin == true) { on ->
-                                    saveChat(chat.copy(onlyAdminsPin = if (on) true else null), if (on) "Only admins can pin" else "Editors can pin")
-                                }
-                                SwitchRow("Share photo locations", chat.sharePlaces == true) { on ->
-                                    saveChat(chat.copy(sharePlaces = if (on) true else null), if (on) "Photo locations shared with members" else "Photo locations private to uploader")
-                                }
-                                val slowSec = chat.slowModeSeconds ?: 0
-                                val slowLabel = VaultChatSettings.SLOW_MODE_OPTIONS.firstOrNull { it.first == slowSec }?.second ?: "Off"
-                                ChoiceRow("Slow mode (non-admins)", slowLabel) { close ->
-                                    for ((sec, label) in VaultChatSettings.SLOW_MODE_OPTIONS) {
-                                        MenuCheck(label, slowSec == sec) {
-                                            close()
-                                            saveChat(chat.copy(slowModeSeconds = sec.takeIf { it > 0 }), if (sec > 0) "Slow mode: $label" else "Slow mode off")
+                            }
+                        }
+                    }
+                    SpaceSettingsSection.People -> {
+                        VaultPeopleSection(vault)
+                    }
+                    SpaceSettingsSection.Privacy -> {
+                        val showLockControls = vault.isPrivate || vault.isEncrypted ||
+                            (!isDefault && (vault.isWithheld || model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)))
+                        val showCloudToggles = owner && !vault.isEncrypted
+                        val showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.AI_MCP)
+                        if (showLockControls || showCloudToggles || showAiAccess) FormSection("Privacy & AI") {
+                            if (showLockControls) {
+                                if (vault.isEncrypted) FormText(
+                                    if (vault.isMemberCopy) "End-to-end encrypted. Your PIN holds your copy of its key."
+                                    else "End-to-end encrypted. Only devices where the PIN is entered${if ((vault.members ?: 1) > 1) ", yours or that of someone you let in," else ""} can read this space.",
+                                )
+                                if (vault.isMemberCopy && vault.encryption["member"].isNull) {
+                                    PinField(pin, { pin = it }, "Your PIN")
+                                    FormButton("Set PIN and ask for its key", enabled = pin.length >= VaultPin.MIN_LENGTH) {
+                                        val p = pin; pin = ""
+                                        step("Asking…") { VaultEncryption(model).askForKey(vault, p); model.say("Asked for its key") }
+                                    }
+                                } else if (!isDefault) {
+                                    val pub = vault.encryption["member"]["public"].str
+                                    if (pub != null && vault.isWithheld) FormText("Asked for its key. Compare this code with the owner's: ${VaultKeys.keyCode(pub)}", muted = false)
+                                    if (editingPin) {
+                                        fun submitPinForm() {
+                                            if (pin.length >= VaultPin.MIN_LENGTH && busy == null) setPin { editingPin = false }
                                         }
-                                    }
-                                }
-                                val autoDelSec = chat.autoDeleteSeconds ?: 0
-                                val autoDelLabel = VaultChatSettings.AUTO_DELETE_OPTIONS.firstOrNull { it.first == autoDelSec }?.second
-                                    ?: if (autoDelSec > 0) VaultChatSettings.formatDuration(autoDelSec) else "Off"
-                                ChoiceRow("Auto-delete messages", autoDelLabel) { close ->
-                                    for ((sec, label) in VaultChatSettings.AUTO_DELETE_OPTIONS) {
-                                        MenuCheck(label, autoDelSec == sec) {
-                                            close()
-                                            saveChat(
-                                                chat.copy(autoDeleteSeconds = sec.takeIf { it > 0 }),
-                                                if (sec > 0) "Auto-delete messages after $label" else "Auto-delete turned off",
+                                        if (!vault.isPrivate && owner) {
+                                            val tiers = if (vault.isFeedSpace) listOf(PrivacyTier.Locked) else listOf(PrivacyTier.Locked, PrivacyTier.Encrypted)
+                                            if (vault.isFeedSpace && newLockTier == PrivacyTier.Encrypted) newLockTier = PrivacyTier.Locked
+                                            PrivacyTierPicker(
+                                                selected = newLockTier,
+                                                onSelect = { newLockTier = it },
+                                                tiers = tiers,
                                             )
                                         }
-                                    }
-                                }
-                            } else {
-                                chat.description?.let { FormText(it, muted = false) }
-                                if (nonAdminRules.isNotEmpty()) FormText(nonAdminRules.joinToString(" · "))
-                            }
-                        }
-                        if (admin) {
-                            FormDivider()
-                            val archiveLabel = VaultChatSettings.archiveDoneLabel(archiveDays)
-                            ChoiceRow("Archive done todos", archiveLabel) { close ->
-                                for ((days, label) in VaultChatSettings.ARCHIVE_DONE_OPTIONS) {
-                                    MenuCheck(label, archiveDays == days) {
-                                        close()
-                                        saveChat(
-                                            chat.copy(archiveDoneDays = days.takeIf { it > 0 }),
-                                            if (days > 0) "Done todos archived ${label.lowercase()}" else "Done todos stay where they are",
+                                        PinField(pin, { pin = it }, if (vault.isPrivate) "New PIN" else "PIN", onDone = ::submitPinForm)
+                                        FormActions(
+                                            confirm = when {
+                                                vault.isPrivate -> "Save PIN"
+                                                owner && newLockTier == PrivacyTier.Encrypted && !vault.isFeedSpace -> "Encrypt space"
+                                                owner -> "Lock space"
+                                                else -> "Lock with my PIN"
+                                            },
+                                            enabled = pin.length >= VaultPin.MIN_LENGTH && busy == null,
+                                            onCancel = { pin = ""; editingPin = false },
+                                            onConfirm = ::submitPinForm,
                                         )
+                                    } else {
+                                        FormRow("Privacy level", vault.privacyTier.label) {
+                                            TextButton(enabled = busy == null, onClick = { editingPin = true }) {
+                                                Text(
+                                                    when {
+                                                        vault.isPrivate -> "Change PIN"
+                                                        owner -> "Make private"
+                                                        else -> "Lock with PIN"
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (owner && !isDefault && vault.isPrivate && !vault.isEncrypted && !vault.isFeedSpace) {
+                                    FormDivider()
+                                    if (encryptingNow) {
+                                        fun submitEncrypt() {
+                                            if (currentPin.isEmpty() || busy != null) return
+                                            val entered = currentPin; currentPin = ""
+                                            step("Encrypting…") {
+                                                if (!pinMatches(entered, vault.pin)) {
+                                                    model.say("That PIN isn't right.")
+                                                } else {
+                                                    recoveryKey = VaultEncryption(model).encrypt(vault, entered)
+                                                    encryptingNow = false
+                                                }
+                                            }
+                                        }
+                                        val shared = (vault.members ?: 1) > 1
+                                        LossList(
+                                            "What you'll lose by encrypting",
+                                            PrivacyTier.Encrypted.loses.filter { shared || it != ENCRYPTED_SHARED_LOSS },
+                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                        )
+                                        PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with", onDone = ::submitEncrypt)
+                                        FormActions("Encrypt", enabled = currentPin.isNotEmpty() && busy == null, onCancel = { currentPin = ""; encryptingNow = false }, onConfirm = ::submitEncrypt)
+                                    } else {
+                                        FormButton("Upgrade to End-to-End Encrypted…", enabled = busy == null) { encryptingNow = true }
+                                    }
+                                }
+                                if (owner && vault.isEncrypted) FormButton("Stop encrypting…", enabled = busy == null) { confirmStop = true }
+                                if (owner && vault.isPrivate && !vault.isEncrypted) SwitchRow("Everyone in it needs a PIN of their own to see it", vault.needsMemberPins) { on ->
+                                    change(VaultChanges(members_need_pin = on), if (on) "Members need a PIN" else "Members need no PIN")
+                                }
+                                if (vault.isPrivate) {
+                                    SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
+                                    LossList(
+                                        "What you'll lose by hiding",
+                                        HIDDEN_SPACE_LOSES,
+                                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                        bullet = "•",
+                                        titleColor = Theme.muted,
+                                    )
+                                    if (!vault.hidden) {
+                                        val style = vault.locked_display?.style ?: "discreet"
+                                        val styleOptions = listOf(
+                                            "discreet" to "Discreet (normal look)",
+                                            "disguise" to "Disguised (custom cover)",
+                                            "locked" to "Show as locked (padlock)",
+                                        )
+                                        fun disguiseChanges() = VaultChanges(
+                                            locked_display = dev.notesapp.core.LockedDisplay(
+                                                style = "disguise",
+                                                name = disguiseName.trim().ifEmpty { null },
+                                                icon = disguiseIcon.trim().ifEmpty { null },
+                                                preview = disguisePreview.trim().ifEmpty { null },
+                                            ),
+                                        )
+                                        ChoiceRow("When locked", styleOptions.firstOrNull { it.first == style }?.second ?: "Discreet (normal look)") { close ->
+                                            for ((k, l) in styleOptions) MenuCheck(l, style == k) {
+                                                close()
+                                                when (k) {
+                                                    "discreet" -> change(VaultChanges(clearLockedDisplay = true), "Locked appearance set to discreet")
+                                                    "locked" -> change(VaultChanges(locked_display = dev.notesapp.core.LockedDisplay(style = "locked")), "Locked appearance set to show as locked")
+                                                    "disguise" -> change(disguiseChanges(), "Locked appearance set to disguised")
+                                                }
+                                            }
+                                        }
+                                        if (style == "disguise") {
+                                            FormField(disguiseName, { disguiseName = it.take(60) }, "Disguised name (e.g. Groceries)")
+                                            FormField(disguiseIcon, { disguiseIcon = it.take(16) }, "Disguised icon / emoji (e.g. 🛒)")
+                                            FormField(disguisePreview, { disguisePreview = it.take(80) }, "Disguised preview (optional)")
+                                            FormButton("Save disguise", enabled = busy == null) {
+                                                change(disguiseChanges(), "Disguise saved")
+                                            }
+                                        }
+                                    }
+                                    if (DeviceUnlock.available(context)) {
+                                        SwitchRow("Unlock with fingerprint on this device", deviceOn) { on ->
+                                            if (!on) { DeviceUnlock.turnOff(context, model.accountId, vault.id); deviceOn = false; return@SwitchRow }
+                                            val activity = context.fragmentActivity() ?: return@SwitchRow
+                                            model.scope.launch {
+                                                deviceOn = try { DeviceUnlock.turnOn(activity, vault, model.accountId, model.repo.keyring.key(vault.id)) } catch (e: Exception) { model.say(e.message ?: "Fingerprint couldn't be set up on this device."); false }
+                                            }
+                                        }
+                                        FormText("Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled.")
+                                    }
+                                    if (vault.id !in model.lockedVaults) FormButton("Lock now") { model.lockNow(vault.id) }
+                                    when {
+                                        vault.isMemberCopy -> FormText("Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.")
+                                        !owner && vault.needsMemberPins -> FormText("Its owner asks everyone in it to keep a PIN on it, so yours can be changed but not removed.")
+                                        else -> FormButton("Remove PIN…", enabled = busy == null, color = Theme.alert) { confirmRemove = true }
                                     }
                                 }
                             }
-                            FormText("A todo left done and unchanged that long moves to the Archive, for everyone in this space: still found by search, and brought back from its menu.")
-                        } else if (archiveDays > 0) {
-                            FormText("Done todos left unchanged move to the Archive ${VaultChatSettings.archiveDoneLabel(archiveDays).lowercase()}.")
-                        }
-                    }
-                }
-            }
-            VaultPeopleSection(vault)
-            val showLockControls = vault.isPrivate || vault.isEncrypted ||
-                (!isDefault && (vault.isWithheld || model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.PRIVATE_SPACES)))
-            val showCloudToggles = owner && !vault.isEncrypted
-            val showAiAccess = owner && !vault.isEncrypted && model.isFeatureEnabled(dev.notesapp.core.FeatureFlags.AI_MCP)
-            if (showLockControls || showCloudToggles || showAiAccess) FormSection("Privacy") {
-                if (showLockControls) {
-                if (vault.isEncrypted) FormText(
-                    if (vault.isMemberCopy) "End-to-end encrypted. Your PIN holds your copy of its key."
-                    else "End-to-end encrypted. Only devices where the PIN is entered${if ((vault.members ?: 1) > 1) ", yours or that of someone you let in," else ""} can read this space.",
-                )
-                if (vault.isMemberCopy && vault.encryption["member"].isNull) {
-                    // A member who hasn't asked for its key yet.
-                    PinField(pin, { pin = it }, "Your PIN")
-                    FormButton("Set PIN and ask for its key", enabled = pin.length >= VaultPin.MIN_LENGTH) {
-                        val p = pin; pin = ""
-                        step("Asking…") { VaultEncryption(model).askForKey(vault, p); model.say("Asked for its key") }
-                    }
-                } else if (!isDefault) {
-                    val pub = vault.encryption["member"]["public"].str
-                    if (pub != null && vault.isWithheld) FormText("Asked for its key. Compare this code with the owner's: ${VaultKeys.keyCode(pub)}", muted = false)
-                    if (editingPin) {
-                        fun submitPinForm() {
-                            if (pin.length >= VaultPin.MIN_LENGTH && busy == null) setPin { editingPin = false }
-                        }
-                        if (!vault.isPrivate && owner) {
-                            PrivacyTierPicker(
-                                selected = newLockTier,
-                                onSelect = { newLockTier = it },
-                                tiers = listOf(PrivacyTier.Locked, PrivacyTier.Encrypted),
-                            )
-                        }
-                        PinField(pin, { pin = it }, if (vault.isPrivate) "New PIN" else "PIN", onDone = ::submitPinForm)
-                        FormActions(
-                            confirm = when {
-                                vault.isPrivate -> "Save PIN"
-                                owner && newLockTier == PrivacyTier.Encrypted -> "Encrypt space"
-                                owner -> "Lock space"
-                                else -> "Lock with my PIN"
-                            },
-                            enabled = pin.length >= VaultPin.MIN_LENGTH && busy == null,
-                            onCancel = { pin = ""; editingPin = false },
-                            onConfirm = ::submitPinForm,
-                        )
-                    } else {
-                        FormRow("Privacy level", vault.privacyTier.label) {
-                            TextButton(enabled = busy == null, onClick = { editingPin = true }) {
-                                Text(
-                                    when {
-                                        vault.isPrivate -> "Change PIN"
-                                        owner -> "Make private"
-                                        else -> "Lock with PIN"
-                                    },
-                                )
+                            if (showCloudToggles) {
+                                if (showLockControls) FormDivider()
+                                if (vault.isPrivate) PrivacyTiersNote()
+                                SwitchRow("Cloud translation", vault.allowsCloudTranslate) { on ->
+                                    change(
+                                        VaultChanges(cloud_translate = on),
+                                        if (on) "Cloud translation turned on" else "Cloud translation turned off",
+                                    )
+                                }
+                                FormText("Uses the server's translator for higher quality; when off, only on-device translation is used and cached server translations for this space are deleted.")
+                                SwitchRow("Photo search & OCR", vault.allowsPhotoOcr) { on ->
+                                    change(
+                                        VaultChanges(photo_ocr = on),
+                                        if (on) "Photo search & OCR turned on" else "Photo search & OCR turned off",
+                                    )
+                                }
+                                FormText("Recognizes text and scenes in photos for search; turning off deletes existing scan results for this space.")
                             }
-                        }
-                    }
-                }
-                if (owner && !isDefault && vault.isPrivate && !vault.isEncrypted) {
-                    FormDivider()
-                    if (encryptingNow) {
-                        fun submitEncrypt() {
-                            if (currentPin.isEmpty() || busy != null) return
-                            val entered = currentPin; currentPin = ""
-                            step("Encrypting…") {
-                                if (!pinMatches(entered, vault.pin)) {
-                                    model.say("That PIN isn't right.")
+                            if (showAiAccess) {
+                                if (showLockControls || showCloudToggles) FormDivider()
+                                if (vault.isPrivate) {
+                                    val shown = if (vault.ai_access == "off") "Off (default)" else (AI_ACCESS_LABELS[vault.ai_access] ?: "Off (default)")
+                                    ChoiceRow("AI access", shown) { close ->
+                                        MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
+                                        for ((access, accessLabel) in AI_ACCESS_LABELS) if (access != "off") MenuCheck(accessLabel, vault.ai_access == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
+                                    }
+                                    FormText("Screen-Locked spaces default to off and don't follow your account default.")
                                 } else {
-                                    recoveryKey = VaultEncryption(model).encrypt(vault, entered)
-                                    encryptingNow = false
+                                    val current = vault.aiAccessSetting
+                                    val defaultLabel = if (vault.ai_access_override == null) "Default (${AI_ACCESS_LABELS[vault.ai_access] ?: "Off"})" else "Default"
+                                    val shown = if (current == "default") defaultLabel else (AI_ACCESS_LABELS[current] ?: "Off")
+                                    ChoiceRow("AI access", shown) { close ->
+                                        MenuCheck(defaultLabel, current == "default") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
+                                        for ((access, accessLabel) in AI_ACCESS_LABELS) MenuCheck(accessLabel, current == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
+                                    }
+                                }
+                                AiTemporarySessionControls(vault)
+                            }
+                        }
+                    }
+                    SpaceSettingsSection.Preferences -> {
+                        if (!vault.isWithheld) FormSection("Just for you") {
+                            if ((vault.members ?: 1) > 1) {
+                                VaultNotifyControls(vault)
+                                FormDivider()
+                            }
+                            val defaultWord = if (Settings.addPlace == "on") "On" else "Off"
+                            val own = Settings.placeChoices[vault.id]
+                            val selected = own ?: "default"
+                            val placeOptions = listOf("default" to "Default ($defaultWord)", "on" to "On", "off" to "Off")
+                            ChoiceRow("Add location to new entries", placeOptions.first { it.first == selected }.second) { close ->
+                                for ((k, l) in placeOptions) MenuCheck(l, selected == k) {
+                                    close()
+                                    if (k == "on" && !hasLocationPermission(context)) {
+                                        askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                                    } else {
+                                        Settings.setPlaceChoice(vault.id, if (k == "default") null else k)
+                                    }
                                 }
                             }
-                        }
-                        val shared = (vault.members ?: 1) > 1
-                        LossList(
-                            "What you'll lose by encrypting",
-                            PrivacyTier.Encrypted.loses.filter { shared || it != ENCRYPTED_SHARED_LOSS },
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
-                        PinField(currentPin, { currentPin = it }, "Current PIN, to encrypt with", onDone = ::submitEncrypt)
-                        FormActions("Encrypt", enabled = currentPin.isNotEmpty() && busy == null, onCancel = { currentPin = ""; encryptingNow = false }, onConfirm = ::submitEncrypt)
-                    } else {
-                        FormButton("Upgrade to End-to-End Encrypted…", enabled = busy == null) { encryptingNow = true }
-                    }
-                }
-                if (owner && vault.isEncrypted) FormButton("Stop encrypting…", enabled = busy == null) { confirmStop = true }
-                if (owner && vault.isPrivate && !vault.isEncrypted) SwitchRow("Everyone in it needs a PIN of their own to see it", vault.needsMemberPins) { on ->
-                    change(VaultChanges(members_need_pin = on), if (on) "Members need a PIN" else "Members need no PIN")
-                }
-                if (vault.isPrivate) {
-                    SwitchRow("Hide this space until it is unlocked", vault.hidden) { on -> change(VaultChanges(hidden = on), if (on) "Hidden" else "No longer hidden") }
-                    LossList(
-                        "What you'll lose by hiding",
-                        HIDDEN_SPACE_LOSES,
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                        bullet = "•",
-                        titleColor = Theme.muted,
-                    )
-                    if (!vault.hidden) {
-                        val style = vault.locked_display?.style ?: "discreet"
-                        val styleOptions = listOf(
-                            "discreet" to "Discreet (normal look)",
-                            "disguise" to "Disguised (custom cover)",
-                            "locked" to "Show as locked (padlock)",
-                        )
-                        fun disguiseChanges() = VaultChanges(
-                            locked_display = dev.notesapp.core.LockedDisplay(
-                                style = "disguise",
-                                name = disguiseName.trim().ifEmpty { null },
-                                icon = disguiseIcon.trim().ifEmpty { null },
-                                preview = disguisePreview.trim().ifEmpty { null },
-                            ),
-                        )
-                        ChoiceRow("When locked", styleOptions.firstOrNull { it.first == style }?.second ?: "Discreet (normal look)") { close ->
-                            for ((k, l) in styleOptions) MenuCheck(l, style == k) {
-                                close()
-                                when (k) {
-                                    "discreet" -> change(VaultChanges(clearLockedDisplay = true), "Locked appearance set to discreet")
-                                    "locked" -> change(VaultChanges(locked_display = dev.notesapp.core.LockedDisplay(style = "locked")), "Locked appearance set to show as locked")
-                                    "disguise" -> change(disguiseChanges(), "Locked appearance set to disguised")
-                                }
-                            }
-                        }
-                        if (style == "disguise") {
-                            FormField(disguiseName, { disguiseName = it.take(60) }, "Disguised name (e.g. Groceries)")
-                            FormField(disguiseIcon, { disguiseIcon = it.take(16) }, "Disguised icon / emoji (e.g. 🛒)")
-                            FormField(disguisePreview, { disguisePreview = it.take(80) }, "Disguised preview (optional)")
-                            FormButton("Save disguise", enabled = busy == null) {
-                                change(disguiseChanges(), "Disguise saved")
-                            }
-                        }
-                    }
-                    if (DeviceUnlock.available(context)) {
-                        SwitchRow("Unlock with fingerprint on this device", deviceOn) { on ->
-                            if (!on) { DeviceUnlock.turnOff(context, model.accountId, vault.id); deviceOn = false; return@SwitchRow }
-                            val activity = context.fragmentActivity() ?: return@SwitchRow
-                            model.scope.launch {
-                                deviceOn = try { DeviceUnlock.turnOn(activity, vault, model.accountId, model.repo.keyring.key(vault.id)) } catch (e: Exception) { model.say(e.message ?: "Fingerprint couldn't be set up on this device."); false }
-                            }
-                        }
-                        FormText("Anyone with a fingerprint enrolled on it can then open this space, and family members often have theirs enrolled.")
-                    }
-                    if (vault.id !in model.lockedVaults) FormButton("Lock now") { model.lockNow(vault.id) }
-                    when {
-                        vault.isMemberCopy -> FormText("Your PIN holds your copy of its key, so it can be changed but not removed. To give the space up, leave it.")
-                        !owner && vault.needsMemberPins -> FormText("Its owner asks everyone in it to keep a PIN on it, so yours can be changed but not removed.")
-                        else -> FormButton("Remove PIN…", enabled = busy == null, color = Theme.alert) { confirmRemove = true }
-                    }
-                }
-                }
-                if (showCloudToggles) {
-                    if (showLockControls) FormDivider()
-                    if (vault.isPrivate) PrivacyTiersNote()
-                    SwitchRow("Cloud translation", vault.allowsCloudTranslate) { on ->
-                        change(
-                            VaultChanges(cloud_translate = on),
-                            if (on) "Cloud translation turned on" else "Cloud translation turned off",
-                        )
-                    }
-                    FormText("Uses the server's translator for higher quality; when off, only on-device translation is used and cached server translations for this space are deleted.")
-                    SwitchRow("Photo search & OCR", vault.allowsPhotoOcr) { on ->
-                        change(
-                            VaultChanges(photo_ocr = on),
-                            if (on) "Photo search & OCR turned on" else "Photo search & OCR turned off",
-                        )
-                    }
-                    FormText("Recognizes text and scenes in photos for search; turning off deletes existing scan results for this space.")
-                }
-                if (showAiAccess) {
-                    if (showLockControls || showCloudToggles) FormDivider()
-                    if (vault.isPrivate) {
-                        val shown = if (vault.ai_access == "off") "Off (default)" else (AI_ACCESS_LABELS[vault.ai_access] ?: "Off (default)")
-                        ChoiceRow("AI access", shown) { close ->
-                            MenuCheck("Off (default)", vault.ai_access == "off") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for ((access, accessLabel) in AI_ACCESS_LABELS) if (access != "off") MenuCheck(accessLabel, vault.ai_access == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
-                        }
-                        FormText("Screen-Locked spaces default to off and don't follow your account default.")
-                    } else {
-                        val current = vault.aiAccessSetting
-                        val defaultLabel = if (vault.ai_access_override == null) "Default (${AI_ACCESS_LABELS[vault.ai_access] ?: "Off"})" else "Default"
-                        val shown = if (current == "default") defaultLabel else (AI_ACCESS_LABELS[current] ?: "Off")
-                        ChoiceRow("AI access", shown) { close ->
-                            MenuCheck(defaultLabel, current == "default") { close(); change(VaultChanges(ai_access = "default"), "AI access changed") }
-                            for ((access, accessLabel) in AI_ACCESS_LABELS) MenuCheck(accessLabel, current == access) { close(); change(VaultChanges(ai_access = access), "AI access changed") }
-                        }
-                    }
-                    AiTemporarySessionControls(vault)
-                }
-            }
-            if (!vault.isWithheld) FormSection("Just for you") {
-                if ((vault.members ?: 1) > 1) {
-                    VaultNotifyControls(vault)
-                    FormDivider()
-                }
-                val defaultWord = if (Settings.addPlace == "on") "On" else "Off"
-                val own = Settings.placeChoices[vault.id]
-                val selected = own ?: "default"
-                val placeOptions = listOf("default" to "Default ($defaultWord)", "on" to "On", "off" to "Off")
-                ChoiceRow("Add location to new entries", placeOptions.first { it.first == selected }.second) { close ->
-                    for ((k, l) in placeOptions) MenuCheck(l, selected == k) {
-                        close()
-                        if (k == "on" && !hasLocationPermission(context)) {
-                            askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                        } else {
-                            Settings.setPlaceChoice(vault.id, if (k == "default") null else k)
+                            FormText("Whether entries you write in this space on this device get where they were written.")
                         }
                     }
                 }
-                FormText("Whether entries you write in this space on this device get where they were written.")
-            }
-            busy?.let { b ->
-                Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text(b, color = Theme.text)
-                }
-            }
-            PttFeedSourcesSection(vault)
-            TelegramSpaceSection(vault)
-            DeleteSpaceSection(vault) {
-                if (fromSpace) {
-                    model.page = Page.Vaults
-                } else {
-                    back()
-                    val current = model.page
-                    if ((current is Page.Journal && current.filter.vaultId == id) || (current is Page.SpaceSettings && current.vaultId == id)) {
-                        model.page = Page.Vaults
+                busy?.let { b ->
+                    Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(b, color = Theme.text)
                     }
                 }
             }

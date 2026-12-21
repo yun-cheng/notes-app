@@ -154,20 +154,212 @@ data class TelegramComing(
     }
 }
 
-/** Origin metadata stored on entries imported from a connected RSS / PTT / social feed. */
+/** A nested reply (`B1-1`) under a Dcard comment. */
+data class DcardSubComment(
+    val subFloor: Int,
+    val author: String,
+    val content: String,
+    val likeCount: Int? = null,
+    val isHost: Boolean = false,
+    val gender: String? = null,
+    val avatar: String? = null,
+    val authorKey: String? = null,
+    val createdAt: Long? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>(
+                "subFloor" to j(subFloor),
+                "author" to j(author),
+                "content" to j(content),
+            )
+            likeCount?.takeIf { it > 0 }?.let { fields["likeCount"] = j(it) }
+            if (isHost) fields["isHost"] = j(true)
+            gender?.takeIf { it == "M" || it == "F" || it == "D" }?.let { fields["gender"] = j(it) }
+            avatar?.takeIf { it.isNotEmpty() }?.let { fields["avatar"] = j(it) }
+            authorKey?.takeIf { it.isNotEmpty() }?.let { fields["authorKey"] = j(it) }
+            createdAt?.takeIf { it > 0L }?.let { fields["createdAt"] = j(it) }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): DcardSubComment? {
+            val o = e as? JsonObject ?: return null
+            val subFloor = o["subFloor"].long?.toInt()?.takeIf { it > 0 } ?: return null
+            val content = o["content"].str?.trim()?.take(420)?.takeIf { it.isNotEmpty() } ?: return null
+            val author = o["author"].str?.trim()?.take(80)?.ifEmpty { "匿名" } ?: "匿名"
+            val gender = o["gender"].str?.trim()?.uppercase()?.takeIf { it == "M" || it == "F" || it == "D" }
+            val avatar = DcardParser.sanitizeAvatarUrl(o["avatar"].str)
+            val authorKey = o["authorKey"].str?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+            val likeCount = o["likeCount"].long?.toInt()?.takeIf { it >= 0 }
+            val createdAt = o["createdAt"].long?.takeIf { it > 0L }
+            return DcardSubComment(
+                subFloor = subFloor,
+                author = author,
+                content = content,
+                likeCount = likeCount,
+                isHost = o["isHost"].bool == true,
+                gender = gender,
+                avatar = avatar,
+                authorKey = authorKey,
+                createdAt = createdAt,
+            )
+        }
+    }
+}
+
+/** A top-level Dcard comment (`B1`, `B2`, ...), optionally with nested subcomments (`B1-1`). */
+data class DcardComment(
+    val floor: Int,
+    val commentId: String? = null,
+    val author: String,
+    val content: String,
+    val likeCount: Int? = null,
+    val isHost: Boolean = false,
+    val isPinned: Boolean = false,
+    val isPopular: Boolean = false,
+    val gender: String? = null,
+    val avatar: String? = null,
+    val authorKey: String? = null,
+    val createdAt: Long? = null,
+    val subCommentCount: Int? = null,
+    val subComments: List<DcardSubComment> = emptyList(),
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>(
+                "floor" to j(floor),
+                "author" to j(author),
+                "content" to j(content),
+            )
+            commentId?.takeIf { it.isNotEmpty() }?.let { fields["commentId"] = j(it) }
+            likeCount?.takeIf { it > 0 }?.let { fields["likeCount"] = j(it) }
+            if (isHost) fields["isHost"] = j(true)
+            if (isPinned) fields["isPinned"] = j(true)
+            if (isPopular) fields["isPopular"] = j(true)
+            gender?.takeIf { it == "M" || it == "F" || it == "D" }?.let { fields["gender"] = j(it) }
+            avatar?.takeIf { it.isNotEmpty() }?.let { fields["avatar"] = j(it) }
+            authorKey?.takeIf { it.isNotEmpty() }?.let { fields["authorKey"] = j(it) }
+            createdAt?.takeIf { it > 0L }?.let { fields["createdAt"] = j(it) }
+            subCommentCount?.takeIf { it > 0 }?.let { fields["subCommentCount"] = j(it) }
+            if (subComments.isNotEmpty()) fields["subComments"] = jarr(subComments.map { it.json })
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): DcardComment? {
+            val o = e as? JsonObject ?: return null
+            val floor = o["floor"].long?.toInt()?.takeIf { it > 0 } ?: return null
+            val content = o["content"].str?.trim()?.take(420)?.takeIf { it.isNotEmpty() } ?: return null
+            val author = o["author"].str?.trim()?.take(80)?.ifEmpty { "匿名" } ?: "匿名"
+            val gender = o["gender"].str?.trim()?.uppercase()?.takeIf { it == "M" || it == "F" || it == "D" }
+            val avatar = DcardParser.sanitizeAvatarUrl(o["avatar"].str)
+            val authorKey = o["authorKey"].str?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+            val subs = o["subComments"].arr?.mapNotNull(DcardSubComment::from)?.take(15) ?: emptyList()
+            val subCount = o["subCommentCount"].long?.toInt()?.takeIf { it >= 0 }
+            return DcardComment(
+                floor = floor,
+                commentId = o["commentId"].str?.trim()?.take(64)?.takeIf { it.isNotEmpty() },
+                author = author,
+                content = content,
+                likeCount = o["likeCount"].long?.toInt()?.takeIf { it >= 0 },
+                isHost = o["isHost"].bool == true,
+                isPinned = o["isPinned"].bool == true,
+                isPopular = o["isPopular"].bool == true,
+                gender = gender,
+                avatar = avatar,
+                authorKey = authorKey,
+                createdAt = o["createdAt"].long?.takeIf { it > 0L },
+                subCommentCount = subCount,
+                subComments = subs,
+            )
+        }
+    }
+}
+
+/** A quoted Dcard post embedded or linked inside a Dcard post. */
+data class DcardQuotedPost(
+    val postId: String,
+    val url: String,
+    val title: String,
+    val excerpt: String? = null,
+    val forum: String? = null,
+    val forumName: String? = null,
+    val author: String? = null,
+    val gender: String? = null,
+    val avatar: String? = null,
+    val likeCount: Int? = null,
+    val commentCount: Int? = null,
+) {
+    val json: JsonObject
+        get() {
+            val fields = mutableMapOf<String, JsonElement>(
+                "postId" to j(postId),
+                "url" to j(url),
+                "title" to j(title),
+            )
+            excerpt?.takeIf { it.isNotEmpty() }?.let { fields["excerpt"] = j(it) }
+            forum?.takeIf { it.isNotEmpty() }?.let { fields["forum"] = j(it) }
+            forumName?.takeIf { it.isNotEmpty() }?.let { fields["forumName"] = j(it) }
+            author?.takeIf { it.isNotEmpty() }?.let { fields["author"] = j(it) }
+            gender?.takeIf { it == "M" || it == "F" || it == "D" }?.let { fields["gender"] = j(it) }
+            avatar?.takeIf { it.isNotEmpty() }?.let { fields["avatar"] = j(it) }
+            likeCount?.takeIf { it >= 0 }?.let { fields["likeCount"] = j(it) }
+            commentCount?.takeIf { it >= 0 }?.let { fields["commentCount"] = j(it) }
+            return JsonObject(fields)
+        }
+
+    companion object {
+        fun from(e: JsonElement?): DcardQuotedPost? {
+            val o = e as? JsonObject ?: return null
+            val postId = o["postId"].str?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val url = PttFeeds.safeHttpUrl(o["url"].str) ?: return null
+            val title = o["title"].str?.trim()?.take(200)?.takeIf { it.isNotEmpty() } ?: return null
+            return DcardQuotedPost(
+                postId = postId,
+                url = url,
+                title = title,
+                excerpt = o["excerpt"].str?.trim()?.take(240)?.takeIf { it.isNotEmpty() },
+                forum = o["forum"].str?.trim()?.take(64)?.takeIf { it.isNotEmpty() },
+                forumName = o["forumName"].str?.trim()?.take(64)?.takeIf { it.isNotEmpty() },
+                author = o["author"].str?.trim()?.take(80)?.takeIf { it.isNotEmpty() },
+                gender = o["gender"].str?.trim()?.uppercase()?.takeIf { it == "M" || it == "F" || it == "D" },
+                avatar = DcardParser.sanitizeAvatarUrl(o["avatar"].str),
+                likeCount = o["likeCount"].long?.toInt()?.takeIf { it >= 0 },
+                commentCount = o["commentCount"].long?.toInt()?.takeIf { it >= 0 },
+            )
+        }
+    }
+}
+
+/** Origin metadata stored on entries imported from a connected RSS / PTT / Dcard / social feed. */
 data class CardFeedSource(
     val platform: String,
     val source: String? = null,
     val author: String? = null,
     val url: String? = null,
     val images: List<String> = emptyList(),
+    val archivedImages: List<String> = emptyList(),
     val externalId: String? = null,
     val pttBoard: String? = null,
     val pttPushLabel: String? = null,
     val pttPushScore: Int? = null,
     val pttCommentCount: Int? = null,
+    val dcardForum: String? = null,
+    val dcardForumName: String? = null,
+    val dcardLikeCount: Int? = null,
+    val dcardCommentCount: Int? = null,
+    val dcardCollectionCount: Int? = null,
+    val dcardImpressions: Long? = null,
+    val dcardImpressionLabel: String? = null,
+    val dcardAuthorGender: String? = null,
+    val dcardAuthorAvatar: String? = null,
+    val dcardTopics: List<String> = emptyList(),
+    val dcardQuotedPosts: List<DcardQuotedPost> = emptyList(),
+    val dcardComments: List<DcardComment> = emptyList(),
 ) {
     val isPttArticle: Boolean get() = PttFeeds.isValidArticleUrl(url)
+    val isDcardArticle: Boolean get() = platform.equals("dcard", ignoreCase = true) || DcardParser.parsePostUrl(url) != null
     val platformLabel: String get() = PttFeeds.platformLabel(platform)
 
     val json: JsonObject
@@ -177,11 +369,24 @@ data class CardFeedSource(
             author?.takeIf { it.isNotEmpty() }?.let { fields["author"] = j(it) }
             url?.takeIf { it.isNotEmpty() }?.let { fields["url"] = j(it) }
             if (images.isNotEmpty()) fields["images"] = jstrings(images)
+            if (archivedImages.isNotEmpty()) fields["archivedImages"] = jstrings(archivedImages)
             externalId?.takeIf { it.isNotEmpty() }?.let { fields["externalId"] = j(it) }
             pttBoard?.takeIf { it.isNotEmpty() }?.let { fields["pttBoard"] = j(it) }
             pttPushLabel?.takeIf { it.isNotEmpty() }?.let { fields["pttPushLabel"] = j(it) }
             pttPushScore?.let { fields["pttPushScore"] = j(it) }
             pttCommentCount?.let { fields["pttCommentCount"] = j(it) }
+            dcardForum?.takeIf { it.isNotEmpty() }?.let { fields["dcardForum"] = j(it) }
+            dcardForumName?.takeIf { it.isNotEmpty() }?.let { fields["dcardForumName"] = j(it) }
+            dcardLikeCount?.let { fields["dcardLikeCount"] = j(it) }
+            dcardCommentCount?.let { fields["dcardCommentCount"] = j(it) }
+            dcardCollectionCount?.let { fields["dcardCollectionCount"] = j(it) }
+            dcardImpressions?.let { fields["dcardImpressions"] = j(it) }
+            dcardImpressionLabel?.takeIf { it.isNotEmpty() }?.let { fields["dcardImpressionLabel"] = j(it) }
+            dcardAuthorGender?.takeIf { it == "M" || it == "F" || it == "D" }?.let { fields["dcardAuthorGender"] = j(it) }
+            dcardAuthorAvatar?.takeIf { it.isNotEmpty() }?.let { fields["dcardAuthorAvatar"] = j(it) }
+            if (dcardTopics.isNotEmpty()) fields["dcardTopics"] = jstrings(dcardTopics)
+            if (dcardQuotedPosts.isNotEmpty()) fields["dcardQuotedPosts"] = jarr(dcardQuotedPosts.map { it.json })
+            if (dcardComments.isNotEmpty()) fields["dcardComments"] = jarr(dcardComments.map { it.json })
             return JsonObject(fields)
         }
 
@@ -189,18 +394,47 @@ data class CardFeedSource(
         fun from(e: JsonElement?): CardFeedSource? {
             val o = e as? JsonObject ?: return null
             val platform = o["platform"].str?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-            val imgs = o["images"].arr?.mapNotNull { it.str?.trim()?.takeIf { s -> s.startsWith("https://") } } ?: emptyList()
+            val imgs = o["images"].arr?.mapNotNull { PttFeeds.safeHttpUrl(it.str) }?.take(12) ?: emptyList()
+            val archived = o["archivedImages"].arr?.mapNotNull { PttFeeds.safeHttpUrl(it.str) }?.take(12) ?: emptyList()
+            val topics = o["dcardTopics"].arr?.mapNotNull { it.str?.trim()?.take(30)?.takeIf { s -> s.isNotEmpty() } }?.distinct()?.take(8) ?: emptyList()
+            val quoted = o["dcardQuotedPosts"].arr?.mapNotNull(DcardQuotedPost::from)?.take(3) ?: emptyList()
+            val rawComments = o["dcardComments"].arr?.mapNotNull(DcardComment::from)?.take(50) ?: emptyList()
+            // Cap total nested subcomments across the post to 120 matching Web.
+            var remainingSubs = 120
+            val comments = rawComments.map { c ->
+                if (c.subComments.isEmpty()) c
+                else if (remainingSubs <= 0) c.copy(subComments = emptyList())
+                else {
+                    val kept = c.subComments.take(remainingSubs)
+                    remainingSubs -= kept.size
+                    if (kept.size == c.subComments.size) c else c.copy(subComments = kept)
+                }
+            }
+            val gender = o["dcardAuthorGender"].str?.trim()?.uppercase()?.takeIf { it == "M" || it == "F" || it == "D" }
             return CardFeedSource(
                 platform = platform,
                 source = o["source"].str?.trim()?.takeIf { it.isNotEmpty() },
                 author = o["author"].str?.trim()?.takeIf { it.isNotEmpty() },
                 url = o["url"].str?.trim()?.takeIf { it.isNotEmpty() },
                 images = imgs,
+                archivedImages = archived,
                 externalId = o["externalId"].str?.trim()?.takeIf { it.isNotEmpty() },
                 pttBoard = o["pttBoard"].str?.trim()?.takeIf { it.isNotEmpty() },
                 pttPushLabel = o["pttPushLabel"].str?.trim()?.takeIf { it.isNotEmpty() },
                 pttPushScore = o["pttPushScore"].long?.toInt(),
                 pttCommentCount = o["pttCommentCount"].long?.toInt(),
+                dcardForum = o["dcardForum"].str?.trim()?.takeIf { it.isNotEmpty() },
+                dcardForumName = o["dcardForumName"].str?.trim()?.takeIf { it.isNotEmpty() },
+                dcardLikeCount = o["dcardLikeCount"].long?.toInt()?.takeIf { it >= 0 },
+                dcardCommentCount = o["dcardCommentCount"].long?.toInt()?.takeIf { it >= 0 },
+                dcardCollectionCount = o["dcardCollectionCount"].long?.toInt()?.takeIf { it >= 0 },
+                dcardImpressions = o["dcardImpressions"].long?.takeIf { it >= 0L },
+                dcardImpressionLabel = o["dcardImpressionLabel"].str?.trim()?.take(60)?.takeIf { it.isNotEmpty() },
+                dcardAuthorGender = gender,
+                dcardAuthorAvatar = DcardParser.sanitizeAvatarUrl(o["dcardAuthorAvatar"].str),
+                dcardTopics = topics,
+                dcardQuotedPosts = quoted,
+                dcardComments = comments,
             )
         }
     }

@@ -49,6 +49,7 @@ private val LocalPalette = staticCompositionLocalOf { LightPalette }
 
 object Theme {
     val p: Palette @Composable get() = LocalPalette.current
+    val dark: Boolean @Composable get() = p === DarkPalette
     val bg @Composable get() = p.bg
     val surface @Composable get() = p.surface
     val sunken @Composable get() = p.sunken

@@ -262,7 +262,12 @@ private fun PhoneFrame() {
                 back = { model.openNewSpace = false },
                 onCreatedVault = { vaultId ->
                     model.openNewSpace = false
-                    model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+                    val created = model.vault(vaultId)
+                    model.page = if (created != null) {
+                        Page.forSpace(created, vaultId in model.lockedVaults)
+                    } else {
+                        Page.Journal(StreamFilter(vaultId = vaultId))
+                    }
                 },
             )
         }
@@ -352,7 +357,12 @@ private fun WideFrame() {
                 back = { model.openNewSpace = false },
                 onCreatedVault = { vaultId ->
                     model.openNewSpace = false
-                    model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+                    val created = model.vault(vaultId)
+                    model.page = if (created != null) {
+                        Page.forSpace(created, vaultId in model.lockedVaults)
+                    } else {
+                        Page.Journal(StreamFilter(vaultId = vaultId))
+                    }
                 },
             )
         }
@@ -413,6 +423,9 @@ private fun PageView(page: Page, openDrawer: (() -> Unit)?) {
         is Page.Files -> key(page.filter) { FilesPage(openDrawer, page.filter) }
         is Page.SpaceSettings -> key(page.vaultId) {
             VaultDetail(page.vaultId, back = spaceBackAction(model, page.vaultId), fromSpace = true)
+        }
+        is Page.FeedPost -> key(page.cardId) {
+            FeedPostDetailPage(page.cardId, back = { model.back() })
         }
         Page.Tags -> TagsPage(openDrawer)
         Page.Reminders -> RemindersPage(openDrawer)

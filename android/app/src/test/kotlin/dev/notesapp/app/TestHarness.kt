@@ -151,6 +151,9 @@ class FakeNotesHttpServer : AutoCloseable {
     val failedVersionIds: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     val chatFolders = mutableListOf<ChatFolder>()
     val reports = mutableListOf<Report>()
+    val feedsByVault = java.util.concurrent.ConcurrentHashMap<String, MutableList<dev.notesapp.core.SpaceFeedItem>>()
+    val pttCommentsByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.PttCommentsResponse>()
+    var shortMediaHandler: ((String, String?, List<String>) -> dev.notesapp.core.ShortMediaResolveResponse)? = null
     var features = dev.notesapp.core.FeatureFlags.defaultState()
     var seq = 0L
     @Volatile var forceStatusOnSync: Int? = null
@@ -305,6 +308,9 @@ class FakeNotesHttpServer : AutoCloseable {
                 }
                 purePath == "/api/vaults" && method == "POST" -> {
                     val o = parseJson(body).obj
+                    val parsedChat = o?.get("chat")?.takeUnless { it.isNull }?.let {
+                        runCatching { json.decodeFromJsonElement(dev.notesapp.core.VaultChatSettings.serializer(), it) }.getOrNull()
+                    }
                     val v = Vault(
                         id = o?.get("id").str ?: "v-${System.currentTimeMillis()}",
                         name = o?.get("name").str ?: "Untitled space",
@@ -313,6 +319,7 @@ class FakeNotesHttpServer : AutoCloseable {
                         lock = o?.get("lock").str ?: "none",
                         hidden = o?.get("hidden").bool ?: false,
                         pin = o?.get("pin"),
+                        chat = parsedChat,
                     )
                     vaults.removeAll { it.id == v.id }
                     vaults.add(v)
@@ -408,6 +415,32 @@ class FakeNotesHttpServer : AutoCloseable {
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
                     }
                 }
+                purePath.startsWith("/api/vaults/") && purePath.contains("/feeds/") && method == "PATCH" -> {
+                    val rest = purePath.removePrefix("/api/vaults/")
+                    val vid = rest.substringBefore("/feeds/")
+                    val fid = rest.substringAfter("/feeds/")
+                    val list = feedsByVault[vid]
+                    val idx = list?.indexOfFirst { it.id == fid } ?: -1
+                    if (list == null || idx < 0) Triple(404, "application/json", """{"error":"not found"}""")
+                    else {
+                        val o = parseJson(body).obj
+                        val cur = list[idx]
+                        val rotate = o?.get("rotateToken").bool == true
+                        val updated = cur.copy(
+                            title = o?.get("title").str ?: cur.title,
+                            paused = o?.get("paused").bool ?: cur.paused,
+                            intervalMinutes = o?.get("intervalMinutes").long?.toInt() ?: cur.intervalMinutes,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        list[idx] = updated
+                        val resp = dev.notesapp.core.UpdateSpaceFeedResponse(
+                            feed = updated,
+                            token = if (rotate && cur.kind == "push") "tok-rotated-secret-${updated.id}" else null,
+                            pushUrl = if (rotate && cur.kind == "push") "$baseUrl/api/feeds/push" else null,
+                        )
+                        Triple(200, "application/json", json.encodeToString(dev.notesapp.core.UpdateSpaceFeedResponse.serializer(), resp))
+                    }
+                }
                 purePath.startsWith("/api/vaults/") && method == "PATCH" -> {
                     val vid = purePath.removePrefix("/api/vaults/")
                     val o = parseJson(body).obj
@@ -434,12 +467,21 @@ class FakeNotesHttpServer : AutoCloseable {
                             else -> o?.get(key).bool ?: if (stoppedEncrypting) false else current
                         }
                         val aiAccessReq = o?.get("ai_access").str
+                        val nextChat = when {
+                            o?.containsKey("chat") == true -> {
+                                val rawChat = o["chat"]
+                                if (rawChat == null || rawChat.isNull) null
+                                else runCatching { json.decodeFromJsonElement(dev.notesapp.core.VaultChatSettings.serializer(), rawChat) }.getOrNull()
+                            }
+                            else -> cur.chat
+                        }
                         val updated = cur.copy(
                             name = o?.get("name").str ?: cur.name,
                             lock = nextLock,
                             pin = if (clearPin) null else (o?.get("pin") ?: cur.pin),
                             encryption = nextEncryption,
                             hidden = o?.get("hidden").bool ?: cur.hidden,
+                            chat = nextChat,
                             ai_access = when (aiAccessReq) {
                                 null -> cur.ai_access
                                 "default" -> "off"
@@ -459,7 +501,148 @@ class FakeNotesHttpServer : AutoCloseable {
                         Triple(200, "application/json", json.encodeToString(Vault.serializer(), updated))
                     }
                 }
-                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds") && method == "GET" -> Triple(200, "application/json", """{"feeds":[]}""")
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds") && method == "GET" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds")
+                    val list = feedsByVault[vid].orEmpty()
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.SpaceFeedListResponse.serializer(), dev.notesapp.core.SpaceFeedListResponse(list)))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds") && method == "POST" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds")
+                    val o = parseJson(body).obj
+                    val list = feedsByVault.getOrPut(vid) { mutableListOf() }
+                    val kind = o?.get("kind").str ?: "rss"
+                    val plat = o?.get("platform").str ?: if (o?.get("pttBoard").str != null) "ptt" else "rss"
+                    val board = o?.get("pttBoard").str
+                    val url = o?.get("url").str ?: board?.let { "https://www.ptt.cc/bbs/$it/index.html" }
+                    val title = o?.get("title").str ?: board?.let { "PTT $it" } ?: (url ?: "Feed")
+                    val interval = o?.get("intervalMinutes").long?.toInt() ?: 30
+                    val now = System.currentTimeMillis()
+                    val item = dev.notesapp.core.SpaceFeedItem(
+                        id = "feed-${list.size + 1}-${now % 10000}",
+                        vaultId = vid,
+                        kind = kind,
+                        platform = plat,
+                        url = url,
+                        title = title,
+                        intervalMinutes = interval,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                    list.add(0, item)
+                    val resp = dev.notesapp.core.CreateSpaceFeedResponse(
+                        feed = item,
+                        imported = if (kind == "rss") 2 else null,
+                        skipped = 0,
+                        token = if (kind == "push") "tok-initial-secret-${item.id}" else null,
+                        pushUrl = if (kind == "push") "$baseUrl/api/feeds/push" else null,
+                    )
+                    Triple(201, "application/json", json.encodeToString(dev.notesapp.core.CreateSpaceFeedResponse.serializer(), resp))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.endsWith("/feeds/clear") && method == "POST" -> {
+                    val vid = purePath.removePrefix("/api/vaults/").removeSuffix("/feeds/clear")
+                    val keepPinned = parseJson(body).obj?.get("keepPinned").bool ?: true
+                    var cleared = 0
+                    var kept = 0
+                    synchronized(records) {
+                        val iter = records.entries.iterator()
+                        while (iter.hasNext()) {
+                            val e = iter.next()
+                            if (e.value.vault_id != vid) continue
+                            val p = parseJson(e.value.payload).obj
+                            if (p?.get("feed") == null) continue
+                            if (keepPinned && p["pinnedAt"].long != null) {
+                                kept++
+                            } else {
+                                iter.remove()
+                                cleared++
+                            }
+                        }
+                    }
+                    val resp = dev.notesapp.core.ClearSpaceFeedsResponse(cleared = cleared, keptPinned = kept, hasMore = false)
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.ClearSpaceFeedsResponse.serializer(), resp))
+                }
+                purePath.startsWith("/api/vaults/") && purePath.contains("/feeds/") && purePath.endsWith("/sync") && method == "POST" -> {
+                    val rest = purePath.removePrefix("/api/vaults/").removeSuffix("/sync")
+                    val vid = rest.substringBefore("/feeds/")
+                    val fid = rest.substringAfter("/feeds/")
+                    val list = feedsByVault[vid].orEmpty()
+                    val found = list.firstOrNull { it.id == fid }
+                    if (found == null) Triple(404, "application/json", """{"error":"not found"}""")
+                    else {
+                        val updated = found.copy(lastPolledAt = System.currentTimeMillis(), lastItemCount = found.lastItemCount + 1)
+                        val idx = list.indexOfFirst { it.id == fid }
+                        if (idx >= 0) feedsByVault[vid]?.set(idx, updated)
+                        Triple(200, "application/json", json.encodeToString(dev.notesapp.core.SyncSpaceFeedResponse.serializer(), dev.notesapp.core.SyncSpaceFeedResponse(updated, imported = 1, skipped = 0)))
+                    }
+                }
+                purePath.startsWith("/api/vaults/") && purePath.contains("/feeds/") && method == "PATCH" -> {
+                    val rest = purePath.removePrefix("/api/vaults/")
+                    val vid = rest.substringBefore("/feeds/")
+                    val fid = rest.substringAfter("/feeds/")
+                    val list = feedsByVault[vid]
+                    val idx = list?.indexOfFirst { it.id == fid } ?: -1
+                    if (list == null || idx < 0) Triple(404, "application/json", """{"error":"not found"}""")
+                    else {
+                        val o = parseJson(body).obj
+                        val cur = list[idx]
+                        val rotate = o?.get("rotateToken").bool == true
+                        val updated = cur.copy(
+                            title = o?.get("title").str ?: cur.title,
+                            paused = o?.get("paused").bool ?: cur.paused,
+                            intervalMinutes = o?.get("intervalMinutes").long?.toInt() ?: cur.intervalMinutes,
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        list[idx] = updated
+                        val resp = dev.notesapp.core.UpdateSpaceFeedResponse(
+                            feed = updated,
+                            token = if (rotate && cur.kind == "push") "tok-rotated-secret-${updated.id}" else null,
+                            pushUrl = if (rotate && cur.kind == "push") "$baseUrl/api/feeds/push" else null,
+                        )
+                        Triple(200, "application/json", json.encodeToString(dev.notesapp.core.UpdateSpaceFeedResponse.serializer(), resp))
+                    }
+                }
+                purePath.startsWith("/api/vaults/") && purePath.contains("/feeds/") && method == "DELETE" -> {
+                    val rest = purePath.removePrefix("/api/vaults/")
+                    val vid = rest.substringBefore("/feeds/")
+                    val fid = rest.substringAfter("/feeds/")
+                    feedsByVault[vid]?.removeAll { it.id == fid }
+                    Triple(200, "application/json", """{"ok":true}""")
+                }
+                purePath == "/api/feeds/ptt/comments" && method == "GET" -> {
+                    val cid = query.substringAfter("cardId=", "").substringBefore('&')
+                    val res = pttCommentsByCard[cid] ?: dev.notesapp.core.PttCommentsResponse(
+                        board = "Soft_Job",
+                        articleId = "M.1700000000.A.001",
+                        url = "https://www.ptt.cc/bbs/Soft_Job/M.1700000000.A.001.html",
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.PttCommentsResponse.serializer(), res))
+                }
+                (purePath == "/api/feeds/ptt/comments/summarize" || purePath == "/api/feeds/dcard/comments/summarize") && method == "POST" -> {
+                    val resp = dev.notesapp.core.PttCommentsSummaryResponse(
+                        summary = "Most commenters agree on the core takeaway.",
+                        highlights = listOf("Point A gained high likes", "Point B added practical context"),
+                        contrarian = "Some cautioned about edge cases.",
+                        commentCount = 12,
+                        cached = false,
+                        usage = dev.notesapp.core.FeedAiUsage(used = 3, limit = 100, remaining = 97),
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.PttCommentsSummaryResponse.serializer(), resp))
+                }
+                purePath == "/api/feeds/resolve-short-media" && method == "POST" -> {
+                    val o = parseJson(body).obj
+                    val reqUrl = o?.get("url").str.orEmpty()
+                    val pwd = o?.get("password").str
+                    val cands = o?.get("candidatePasswords")?.arr?.mapNotNull { it.str } ?: emptyList()
+                    val resp = shortMediaHandler?.invoke(reqUrl, pwd, cands) ?: dev.notesapp.core.ShortMediaResolveResponse(
+                        status = "ok",
+                        url = reqUrl,
+                        host = if (reqUrl.contains("myppt.cc")) "myppt.cc" else "lurl.cc",
+                        title = "Demo short media",
+                        images = listOf("https://i.imgur.com/demo123.jpg"),
+                        unlockedWith = pwd ?: cands.firstOrNull(),
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.ShortMediaResolveResponse.serializer(), resp))
+                }
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")
                 purePath == "/api/translations" && method == "GET" -> Triple(200, "application/json", """{"translations":[],"next":0,"more":false}""")

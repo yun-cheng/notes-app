@@ -33,22 +33,32 @@ function writePendingViewOnce(accountId: string, ids: string[]) {
 }
 
 export async function flushPendingViewOnce(accountId: string): Promise<void> {
-  if (!accountId || accountId === 'local') return;
+  if (!accountId || accountId === 'local' || viewOnceAccount !== accountId) return;
   const pending = readPendingViewOnce(accountId);
   if (!pending.length) return;
   const remaining: string[] = [];
   for (const cardId of pending) {
+    if (viewOnceAccount !== accountId) return;
     try {
-      await markCardViewedOnce(cardId);
+      await markCardViewedOnce(cardId, accountId);
     } catch {
       remaining.push(cardId);
     }
   }
+  if (viewOnceAccount !== accountId) return;
   writePendingViewOnce(accountId, remaining);
 }
 
 function emitViewOnce() {
   viewOnceListeners.forEach((l) => l());
+}
+
+/** Clears in-memory view-once cache synchronously on sign-out or account switch. */
+export function resetViewOnceState(): void {
+  if (!viewOnceAccount && Object.keys(viewOnceMap).length === 0) return;
+  viewOnceAccount = '';
+  viewOnceMap = {};
+  emitViewOnce();
 }
 
 function readLocalViewOnce(accountId: string): Record<string, ViewOnceRecord> {
@@ -79,9 +89,9 @@ export function initViewOnceAccount(accountId: string) {
 }
 
 export async function refreshViewOnceFromServer(accountId: string): Promise<void> {
-  if (!accountId || accountId === 'local') return;
+  if (!accountId || accountId === 'local' || viewOnceAccount !== accountId) return;
   try {
-    const { viewed } = await fetchViewOnceState();
+    const { viewed } = await fetchViewOnceState(accountId);
     if (viewOnceAccount !== accountId) return;
     const merged: Record<string, ViewOnceRecord> = { ...viewOnceMap };
     for (const [id, rec] of Object.entries(viewed)) {
@@ -113,9 +123,10 @@ export async function consumeViewOnce(cardId: string, accountId: string): Promis
     const prevPending = readPendingViewOnce(accountId);
     if (!prevPending.includes(cardId)) writePendingViewOnce(accountId, [...prevPending, cardId]);
     try {
-      const res = await markCardViewedOnce(cardId);
+      const res = await markCardViewedOnce(cardId, accountId);
+      if (viewOnceAccount !== accountId) return viewedAt;
       writePendingViewOnce(accountId, readPendingViewOnce(accountId).filter((id) => id !== cardId));
-      if (viewOnceAccount === accountId && res.viewedAt) {
+      if (res.viewedAt) {
         viewOnceMap = {
           ...viewOnceMap,
           [cardId]: { viewedAt: res.viewedAt, viewedByOther: viewOnceMap[cardId]?.viewedByOther ?? false },

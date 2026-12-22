@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { VaultSealed } from '../crypto/keyring';
 import { CardRepository } from './repository';
 import { MemoryStore } from './memoryStore';
 import type { Journal, JournalOp } from './journal';
@@ -352,5 +353,61 @@ describe('rewrite', () => {
     expect(after).toMatchObject({ title: 'Lake day', content: doc('new photo') });
     expect(JSON.stringify(await store.listChanges())).not.toContain('new photo');
     expect(await repo.rewrite(card.id, () => null)).toMatchObject({ content: doc('new photo') });
+  });
+
+  it('skips crash-journaled edits targeting sealed E2EE cards without bricking boot', async () => {
+    const card = await repo.createNote({ title: 'Secret' });
+    let savedOps: unknown[] = [{ kind: 'update', id: card.id, at: card.updatedAt + 100, patch: { title: 'Stale edit' } }];
+    const journal = {
+      load: () => savedOps as never,
+      save: (ops: readonly unknown[]) => {
+        savedOps = [...ops];
+      },
+    };
+    // 1. Sealed on decode (returns null -> sealedCard).
+    const sealedDecodeCodec = {
+      encode: () => {
+        throw new VaultSealed(card.vaultId);
+      },
+      decode: async () => null,
+    };
+    const booted1 = new CardRepository(store, sealedDecodeCodec, () => clock++, () => `id${++n}`, journal);
+    await expect(booted1.init()).resolves.toBeDefined();
+    expect(savedOps).toEqual([]);
+
+    // 2. Plaintext record decoded, but encode throws VaultSealed (e.g. vault was just encrypted/locked).
+    savedOps = [{ kind: 'update', id: card.id, at: card.updatedAt + 200, patch: { title: 'Stale edit 2' } }];
+    const sealedEncodeCodec = {
+      encode: () => {
+        throw new VaultSealed(card.vaultId);
+      },
+      decode: jsonCodec.decode,
+    };
+    const booted2 = new CardRepository(store, sealedEncodeCodec, () => clock++, () => `id${++n}`, journal);
+    await expect(booted2.init()).resolves.toBeDefined();
+    expect(savedOps).toEqual([]);
+  });
+
+  it('rethrows transient storage errors during journal replay without wiping uncommitted edits', async () => {
+    const card = await repo.createNote({ title: 'Unsaved' });
+    const initialOps = [{ kind: 'update', id: card.id, at: card.updatedAt + 100, patch: { title: 'Must survive' } }];
+    let savedOps: unknown[] = [...initialOps];
+    const journal = {
+      load: () => savedOps as never,
+      save: (ops: readonly unknown[]) => {
+        savedOps = [...ops];
+      },
+    };
+    const origPut = store.putCards.bind(store);
+    store.putCards = async () => {
+      throw new Error('DatabaseClosedError');
+    };
+    try {
+      const booted = new CardRepository(store, jsonCodec, () => clock++, () => `id${++n}`, journal);
+      await expect(booted.init()).rejects.toThrow('DatabaseClosedError');
+      expect(savedOps).toEqual(initialOps);
+    } finally {
+      store.putCards = origPut;
+    }
   });
 });

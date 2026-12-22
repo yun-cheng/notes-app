@@ -73,8 +73,8 @@ test('Connect & Import hub: WhatsApp ZIP (with dedup), Google Keep, Notion ZIP +
     await waDialog2.getByRole('button', { name: /Import 3 messages/i }).click();
     await expect(waDialog2.getByText(/Imported 0 messages, 3 already here/)).toBeVisible({ timeout: 15_000 });
     await waDialog2.getByRole('button', { name: `Open ${waSpaceName}` }).click();
-    await expect(page.getByText('Trailhead looks sunny')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByText('Morning! Ready for the hike?')).toBeVisible();
+    await expect(page.locator('.bubble__lines', { hasText: 'Trailhead looks sunny' })).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.bubble__lines', { hasText: 'Morning! Ready for the hike?' })).toBeVisible();
 
     // 3. Google Keep Takeout ZIP import (checklist, label, color, pin).
     await page.goto('/settings/data');

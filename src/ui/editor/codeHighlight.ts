@@ -129,8 +129,8 @@ export const CodeHighlight = Extension.create({
         view: (view) => {
           const color = () => {
             if (highlighter() || !hasCode(view.state.doc)) return;
-            void loadHighlighter().then(() => {
-              if (!view.isDestroyed) view.dispatch(view.state.tr.setMeta(key, true));
+            void loadHighlighter().then((hl) => {
+              if (hl && !view.isDestroyed) view.dispatch(view.state.tr.setMeta(key, true));
             });
           };
           color();

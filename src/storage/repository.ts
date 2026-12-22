@@ -183,11 +183,22 @@ export class CardRepository {
   }
 
   private async replayJournal(): Promise<void> {
-    // Only edits are journaled. A diary write from before the diary was a vault is let go.
+    // Only edits are journaled. A diary write from before the diary was a vault, or an edit targeting a card
+    // that is now sealed in a locked E2EE vault, is skipped cleanly so a stale journal never bricks boot.
+    // Transient storage/IDB errors (e.g. StrictMode close mid-init) propagate without wiping uncommitted ops.
     for (const op of this.journal.load()) {
       if (op.kind !== 'update') continue;
       const card = await this.read(op.id);
-      if (card && card.updatedAt < op.at) await this.applyUpdate(card, op.patch, newAction());
+      if (!card || isSealed(card) || card.updatedAt >= op.at) continue;
+      try {
+        await this.applyUpdate(card, op.patch, newAction());
+      } catch (err) {
+        if (err instanceof VaultSealed) {
+          console.warn('Skipping crash-journal entry for sealed card', op.id);
+          continue;
+        }
+        throw err;
+      }
     }
     this.journal.save(this.uncommitted);
   }

@@ -190,25 +190,35 @@ export class PhotoVisionStore {
 
   /** Shows and keeps what was read, with what else is read in the next few seconds. */
   private soon() {
+    if (!this.active) return;
     this.batch ??= setTimeout(() => void this.settle(), BATCH_MS);
   }
 
   /** Shows and keeps now what `soon` was waiting to. */
   private async settle() {
-    if (this.batch === null) return;
-    clearTimeout(this.batch);
-    this.batch = null;
+    if (this.batch !== null) {
+      clearTimeout(this.batch);
+      this.batch = null;
+    } else {
+      return;
+    }
+    if (!this.active) return;
     this.publish();
     await this.persist();
   }
 
   /** Hydrates cached vision entries from IndexedDB immediately so offline search works before the first network sync. */
   async loadCached(): Promise<void> {
-    if (this.hydrated) return;
-    this.hydrated = true;
+    if (!this.active || this.hydrated) return;
     const cached = (await this.meta.get(CACHE).catch(() => null)) as VisionRow[] | null;
-    if (!cached) return;
+    if (!this.active) return;
+    if (!cached) {
+      this.hydrated = true;
+      return;
+    }
     this.version = ((await this.meta.get(VERSION).catch(() => null)) as string | null) ?? '';
+    if (!this.active) return;
+    this.hydrated = true;
     if (!cached.length) return;
     // One read since the app opened is newer than what was kept.
     for (const r of cached) if (!this.rows.has(r.photo_id)) this.rows.set(r.photo_id, r);
@@ -217,15 +227,18 @@ export class PhotoVisionStore {
 
   /** Refreshes the vision index from the server (at most once per minute unless `force`). */
   load(force = false): Promise<void> {
+    if (!this.active) return Promise.resolve();
     if (this.loading) return this.loading;
     this.loading = (async () => {
       await this.loadCached();
+      if (!this.active) return;
       if (!force && this.now() - this.last < EVERY_MS) return;
-      this.last = this.now();
       try {
         // Only what's new, unless that doesn't add up to what the server has: one deleted, or a space joined or left.
         const since = [...this.rows.values()].reduce((most, r) => Math.max(most, r.updated_at), 0);
         const got = await this.api.list(since, this.version);
+        if (!this.active) return;
+        this.last = this.now();
         if (!got.items) return;
         const merged = new Map(since ? this.rows : []);
         const fresh = got.items.filter((r) => merged.get(r.photo_id)?.updated_at !== r.updated_at);
@@ -234,6 +247,7 @@ export class PhotoVisionStore {
         let changed = fresh.length > 0;
         if (since && merged.size !== got.count) {
           const all = await this.api.list();
+          if (!this.active) return;
           this.rows = new Map((all.items ?? []).map((r) => [r.photo_id, r]));
           version = all.version ?? '';
           changed = true;
@@ -242,7 +256,9 @@ export class PhotoVisionStore {
         this.version = version;
         if (changed) this.publish();
         // The rows first: a version kept without them would never ask for them.
-        if (!changed || (await this.persist())) await this.meta.set(VERSION, version);
+        if (!changed || (await this.persist())) {
+          if (this.active) await this.meta.set(VERSION, version);
+        }
       } catch {
         // Offline: cached index continues to power search.
       }
@@ -271,10 +287,13 @@ export class PhotoVisionStore {
 
   /** Indexes one photo on demand (used by Details "Scan photo" / "Rescan" and the background queue). */
   async analyze(photoId: string, vaultId: string, blob: Blob, { force = false, batch = false }: { force?: boolean; batch?: boolean } = {}): Promise<VisionAnalyzeResult> {
+    if (!this.active) return { ok: false, reason: 'error' };
     if (this.isEncrypted(vaultId)) return { ok: false, reason: 'encrypted', message: 'Photos in a private space aren’t scanned.' };
     if (!force && this.rows.has(photoId)) return { ok: true, row: this.rows.get(photoId)! };
     const small = await this.prepare(blob);
+    if (!this.active) return { ok: false, reason: 'error' };
     const res = await this.api.analyze(photoId, vaultId, small, force);
+    if (!this.active) return { ok: false, reason: 'error' };
     if (res.ok) {
       this.rows.set(res.row.photo_id, res.row);
       this.soon();
@@ -283,9 +302,25 @@ export class PhotoVisionStore {
     return res;
   }
 
+  private active = true;
+
+  /** Enables background indexing on mount / StrictMode remount and stops in-flight drains & timers on unmount. */
+  start(): () => void {
+    this.active = true;
+    return () => {
+      this.active = false;
+      this.stopRequested = true;
+      this.queue = [];
+      if (this.batch !== null) {
+        clearTimeout(this.batch);
+        this.batch = null;
+      }
+    };
+  }
+
   /** Queues a freshly uploaded non-encrypted photo for automatic background indexing when photo search is enabled. */
   enqueue(photoId: string, vaultId: string, blob: Blob) {
-    if (!this.isEnabled() || this.isEncrypted(vaultId) || this.rows.has(photoId)) return;
+    if (!this.active || !this.isEnabled() || this.isEncrypted(vaultId) || this.rows.has(photoId)) return;
     if (this.queue.some((q) => q.photoId === photoId)) return;
     this.queue.push({ photoId, vaultId, blob });
     void this.drain();
@@ -296,13 +331,14 @@ export class PhotoVisionStore {
     this.draining = true;
     try {
       while (this.queue.length) {
-        if (!this.isEnabled()) {
+        if (!this.active || !this.isEnabled()) {
           this.queue = [];
           break;
         }
         const next = this.queue.shift()!;
         if (this.isEncrypted(next.vaultId) || this.rows.has(next.photoId)) continue;
         const res = await this.analyze(next.photoId, next.vaultId, next.blob, { batch: true }).catch((): VisionAnalyzeResult => ({ ok: false, reason: 'error' }));
+        if (!this.active) break;
         if (!res.ok && (res.reason === 'limited' || res.reason === 'unavailable')) {
           this.queue = [];
           break;
@@ -310,7 +346,7 @@ export class PhotoVisionStore {
       }
     } finally {
       this.draining = false;
-      await this.settle();
+      if (this.active) await this.settle();
     }
   }
 
@@ -322,7 +358,7 @@ export class PhotoVisionStore {
     items: readonly { id: string; displayId: string; vaultId: string }[],
     fetchBlob: (displayId: string) => Promise<Blob | null>,
   ): Promise<VisionProgress> {
-    if (this.progress.running) return this.progress;
+    if (!this.active || this.progress.running) return this.progress;
     const todo = items.filter((item) => !this.isEncrypted(item.vaultId) && !this.rows.has(item.id));
     if (!todo.length) {
       this.setProgress(EMPTY_PROGRESS);
@@ -335,10 +371,12 @@ export class PhotoVisionStore {
     this.setProgress({ running: true, done: 0, total: todo.length, limited: false, unavailable: false });
     try {
       for (const item of todo) {
-        if (this.stopRequested) break;
+        if (this.stopRequested || !this.active) break;
         const blob = await fetchBlob(item.displayId).catch(() => null);
+        if (this.stopRequested || !this.active) break;
         if (blob) {
           const res = await this.analyze(item.id, item.vaultId, blob, { batch: true }).catch((): VisionAnalyzeResult => ({ ok: false, reason: 'error' }));
+          if (!this.active) break;
           if (!res.ok) {
             if (res.reason === 'limited') {
               limited = true;
@@ -354,7 +392,7 @@ export class PhotoVisionStore {
         this.setProgress({ running: true, done, total: todo.length, limited, unavailable });
       }
     } finally {
-      await this.settle();
+      if (this.active) await this.settle();
       this.setProgress({ running: false, done, total: todo.length, limited, unavailable });
     }
     return this.progress;

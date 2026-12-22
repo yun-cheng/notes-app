@@ -30,9 +30,10 @@ export function setRequestAccount(id: string | null) {
 }
 
 /** Calls the API: `SyncOffline` when the server can't be reached, `SyncAuthExpired` when signed out, else the response. */
-async function rawRequest(path: string, init?: RequestInit): Promise<Response> {
+async function rawRequest(path: string, init?: RequestInit, boundAccount?: string | null): Promise<Response> {
   const headers = new Headers(init?.headers);
-  if (requestAccount) headers.set('X-Account', requestAccount);
+  const acct = boundAccount !== undefined ? boundAccount : requestAccount;
+  if (acct) headers.set('X-Account', acct);
   try {
     const res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init, headers });
     if (!res.ok) note('request', `${init?.method ?? 'GET'} ${plainRequest(path)} answered ${res.status}`);
@@ -47,8 +48,8 @@ async function rawRequest(path: string, init?: RequestInit): Promise<Response> {
 }
 
 /** A JSON request to the API. Other failures than `rawRequest`'s throw a `SyncHttpError`. */
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await rawRequest(path, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } });
+async function request<T>(path: string, init?: RequestInit, boundAccount?: string | null): Promise<T> {
+  const res = await rawRequest(path, { ...init, headers: { 'content-type': 'application/json', ...init?.headers } }, boundAccount);
   if (!res.ok) throw new SyncHttpError(res.status, `Request to ${path} failed with status ${res.status}`);
   return (await res.json()) as T;
 }
@@ -60,16 +61,17 @@ const deviceHeaders = (deviceId: string) => ({
   'X-Device-Name': deviceName(navigator.userAgent, navigator.maxTouchPoints),
 });
 
-export const httpTransport = (deviceId: () => Promise<string>): SyncTransport => ({
+export const httpTransport = (deviceId: () => Promise<string>, accountId?: string | null): SyncTransport => ({
   push: async (records: CardRecord[]) =>
-    (await request<PushResponse>('/sync/push', { method: 'POST', headers: deviceHeaders(await deviceId()), body: JSON.stringify({ records }) })).results,
-  pull: (since) => request<PullResponse>(`/sync/pull?since=${since}`),
-  vaults: async () => (await request<SessionInfo>('/me')).vaults,
-  shared: () => request<SharedResponse>('/shared'),
-  createVault: (input) => createVault(input),
-  updateVault: (id, changes) => updateVault(id, changes),
-  updateAiDefaultAccess: (access) => updateAiDefaultAccess(access),
-  saveChatFolders: (folders) => saveChatFolders(folders),
+    (await request<PushResponse>('/sync/push', { method: 'POST', headers: deviceHeaders(await deviceId()), body: JSON.stringify({ records }) }, accountId)).results,
+  pull: (since) => request<PullResponse>(`/sync/pull?since=${since}`, undefined, accountId),
+  vaults: async () => (await request<SessionInfo>('/me', undefined, accountId)).vaults,
+  shared: () => request<SharedResponse>('/shared', undefined, accountId),
+  createVault: (input) => request<Vault>('/vaults', { method: 'POST', body: JSON.stringify(input) }, accountId),
+  updateVault: (id, changes) => request<Vault>(`/vaults/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(changes) }, accountId),
+  updateAiDefaultAccess: (default_access) =>
+    request<{ default_access: AiAccess; vaults: Vault[] }>('/ai/settings', { method: 'PATCH', body: JSON.stringify({ default_access }) }, accountId),
+  saveChatFolders: (folders) => request<{ folders: ChatFolder[] }>('/chat-folders', { method: 'PUT', body: JSON.stringify({ folders }) }, accountId),
 });
 
 export const fetchConfig = () => request<ConfigResponse>('/config');
@@ -309,18 +311,27 @@ async function refused(res: Response): Promise<UploadResult> {
  * A big file, in pieces: the server says where to start (0, or as far as Drive got before), then takes each piece
  * and says where the next starts, until it has it all. An upload Drive has dropped (a week old) starts again.
  */
-async function uploadInPieces(photo: PhotoRecord, query: URLSearchParams, sent?: (done: number) => void): Promise<UploadResult> {
+async function uploadInPieces(
+  photo: PhotoRecord,
+  query: URLSearchParams,
+  sent?: (done: number) => void,
+  accountId?: string | null,
+): Promise<UploadResult> {
   const id = encodeURIComponent(photo.id);
   const size = photo.blob.size;
   query.set('size', String(size));
   for (let tries = 0; tries < 2; tries++) {
-    let res = await rawRequest(`/attachments/${id}/upload?${query}`, { method: 'POST', headers: { 'content-type': photo.mime } });
+    let res = await rawRequest(`/attachments/${id}/upload?${query}`, { method: 'POST', headers: { 'content-type': photo.mime } }, accountId);
     if (!res.ok) return refused(res);
     let at = ((await res.json()) as { next?: number; id?: string }).next;
     while (typeof at === 'number') {
       sent?.(at / size);
       const end = Math.min(size, at + PIECE_BYTES);
-      res = await rawRequest(`/attachments/${id}/upload`, { method: 'PUT', body: photo.blob.slice(at, end), headers: { 'content-range': `bytes ${at}-${end - 1}/${size}` } });
+      res = await rawRequest(
+        `/attachments/${id}/upload`,
+        { method: 'PUT', body: photo.blob.slice(at, end), headers: { 'content-range': `bytes ${at}-${end - 1}/${size}` } },
+        accountId,
+      );
       const body = (await res.clone().json().catch(() => ({}))) as { next?: number; id?: string; error?: string };
       if (res.status === 409 && body.error === 'upload_expired') break;
       if (!res.ok) return refused(res);
@@ -332,7 +343,7 @@ async function uploadInPieces(photo: PhotoRecord, query: URLSearchParams, sent?:
   throw new Error('The upload kept being dropped');
 }
 
-export const photoTransport: PhotoTransport = {
+export const photoTransportFor = (accountId?: string | null): PhotoTransport => ({
   async upload(photo, sent) {
     const query = new URLSearchParams({ vault: photo.vaultId });
     // A sealed one says nothing of what it is: its name, type and shape are sealed in it.
@@ -346,45 +357,54 @@ export const photoTransport: PhotoTransport = {
       if (photo.height) query.set('h', String(photo.height));
       if (photo.duration) query.set('d', String(photo.duration));
     }
-    if ((photo.file || photo.sealed) && photo.blob.size > WHOLE_BYTES) return uploadInPieces(photo, query, sent);
-    const res = await rawRequest(`/attachments/${encodeURIComponent(photo.id)}?${query}`, { method: 'PUT', body: photo.blob, headers: { 'content-type': photo.mime } });
+    if ((photo.file || photo.sealed) && photo.blob.size > WHOLE_BYTES) return uploadInPieces(photo, query, sent, accountId);
+    const res = await rawRequest(`/attachments/${encodeURIComponent(photo.id)}?${query}`, { method: 'PUT', body: photo.blob, headers: { 'content-type': photo.mime } }, accountId);
     return res.ok ? 'ok' : refused(res);
   },
   async download(id) {
-    const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`);
+    const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`, undefined, accountId);
     if (res.ok) return res.blob();
     if (res.status === 404 || res.status === 409 || res.status === 503) return null;
     throw new Error(`Photo download failed with ${res.status}`);
   },
   async start(id, bytes) {
-    const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`, { headers: { range: `bytes=0-${bytes - 1}` } });
+    const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`, { headers: { range: `bytes=0-${bytes - 1}` } }, accountId);
     if (res.ok) return new Uint8Array(await res.arrayBuffer()).slice(0, bytes);
     if (res.status === 404 || res.status === 409 || res.status === 503) return null;
     throw new Error(`Photo download failed with ${res.status}`);
   },
   address(id) {
     // A player can't send the account's header, so it goes in the address.
-    return `/api/attachments/${encodeURIComponent(id)}${requestAccount ? `?account=${encodeURIComponent(requestAccount)}` : ''}`;
+    const acct = accountId !== undefined ? accountId : requestAccount;
+    return `/api/attachments/${encodeURIComponent(id)}${acct ? `?account=${encodeURIComponent(acct)}` : ''}`;
   },
-};
+});
+
+export const photoTransport: PhotoTransport = photoTransportFor();
 
 /** Where photos were taken, kept apart from the entries (`PhotoPlaces`): this account's, and those others share. */
-export const placesApi: PlacesApi = {
-  list: (version) => request(`/photo-places${version ? `?version=${version}` : ''}`),
-  put: async (photoId, vault, data) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'PUT', body: JSON.stringify({ vault, data }) })),
-  remove: async (photoId) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
-};
+export const placesApiFor = (accountId?: string | null): PlacesApi => ({
+  list: (version) => request(`/photo-places${version ? `?version=${version}` : ''}`, undefined, accountId),
+  put: async (photoId, vault, data) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'PUT', body: JSON.stringify({ vault, data }) }, accountId)),
+  remove: async (photoId) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'DELETE' }, accountId)),
+});
+
+export const placesApi: PlacesApi = placesApiFor();
 
 /** What Workers AI recognized inside non-encrypted photos (`PhotoVisionStore`): descriptions, labels and OCR text. */
-export const visionApi: VisionApi = {
-  list: (since = 0, version = '') => request(`/photo-vision?since=${since}${version ? `&version=${version}` : ''}`),
+export const visionApiFor = (accountId?: string | null): VisionApi => ({
+  list: (since = 0, version = '') => request(`/photo-vision?since=${since}${version ? `&version=${version}` : ''}`, undefined, accountId),
   analyze: async (photoId, vaultId, blob, force = false): Promise<VisionAnalyzeResult> => {
     const query = `vault=${encodeURIComponent(vaultId)}${force ? '&force=1' : ''}`;
-    const res = await rawRequest(`/photo-vision/${encodeURIComponent(photoId)}?${query}`, {
-      method: 'POST',
-      headers: { 'Content-Type': blob.type || 'image/jpeg' },
-      body: blob,
-    });
+    const res = await rawRequest(
+      `/photo-vision/${encodeURIComponent(photoId)}?${query}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': blob.type || 'image/jpeg' },
+        body: blob,
+      },
+      accountId,
+    );
     if (res.ok) return { ok: true, row: (await res.json()) as VisionRow };
     const message = ((await res.json().catch(() => ({}))) as { error?: string }).error;
     if (res.status === 429) return { ok: false, reason: 'limited', message };
@@ -393,31 +413,40 @@ export const visionApi: VisionApi = {
     return { ok: false, reason: 'error', message };
   },
   embed: async (text) => {
-    const res = await rawRequest('/photo-vision/embed', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    });
+    const res = await rawRequest(
+      '/photo-vision/embed',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      },
+      accountId,
+    );
     if (!res.ok) return null;
     const data = (await res.json().catch(() => null)) as { embedding?: unknown } | null;
     return typeof data?.embedding === 'string' ? data.embedding : null;
   },
-  remove: async (photoId) => void (await request<unknown>(`/photo-vision/${encodeURIComponent(photoId)}`, { method: 'DELETE' })),
-};
+  remove: async (photoId) => void (await request<unknown>(`/photo-vision/${encodeURIComponent(photoId)}`, { method: 'DELETE' }, accountId)),
+});
+
+export const visionApi: VisionApi = visionApiFor();
 
 /** Every photo and file in this account's vaults, as the server keeps them, the Trash's too. */
-export const listAttachments = async () => (await request<{ attachments: StoredAttachment[] }>('/attachments')).attachments;
+export const listAttachments = async (accountId?: string | null) =>
+  (await request<{ attachments: StoredAttachment[] }>('/attachments', undefined, accountId)).attachments;
 
 /** Sends photos and files no entry holds to the Trash, and brings back those held again or put back. */
-export const markAttachments = (change: { trash: { id: string; from: string | null; name: string | null }[]; keep: string[] }) =>
-  request<unknown>('/attachments/state', { method: 'POST', body: JSON.stringify(change) });
+export const markAttachments = (
+  change: { trash: { id: string; from: string | null; name: string | null }[]; keep: string[] },
+  accountId?: string | null,
+) => request<unknown>('/attachments/state', { method: 'POST', body: JSON.stringify(change) }, accountId);
 
 /** How deleting one for good went: done, gone already, held by an entry again, or Drive not connected. */
 export type DeleteResult = 'ok' | 'gone' | 'in_use' | 'needs_drive' | 'error';
 
 /** Deletes a photo or file in the Trash for good, from Google Drive too. */
-export async function deleteAttachment(id: string): Promise<DeleteResult> {
-  const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export async function deleteAttachment(id: string, accountId?: string | null): Promise<DeleteResult> {
+  const res = await rawRequest(`/attachments/${encodeURIComponent(id)}`, { method: 'DELETE' }, accountId);
   if (res.ok) return 'ok';
   if (res.status === 404) return 'gone';
   const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
@@ -610,9 +639,11 @@ export interface CardComment {
 }
 
 /** The account's drafts changed on the server after `since` (all of them from 0). */
-export const fetchDrafts = (since: number) => request<DraftsResponse>(`/drafts?since=${since}`);
+export const fetchDrafts = (since: number, accountId?: string | null) =>
+  request<DraftsResponse>(`/drafts?since=${since}`, undefined, accountId);
 /** Sends drafts as they're typed, or null for one sent or emptied. */
-export const sendDrafts = async (drafts: DraftChange[]) => void (await request<unknown>('/drafts', { method: 'PUT', body: JSON.stringify({ drafts }) }));
+export const sendDrafts = async (drafts: DraftChange[], accountId?: string | null) =>
+  void (await request<unknown>('/drafts', { method: 'PUT', body: JSON.stringify({ drafts }) }, accountId));
 
 export const fetchComments = async (cardId: string) => (await request<{ comments: CardComment[] }>(`${cardPath(cardId)}/comments`)).comments;
 export const addComment = async (cardId: string, body: string) =>
@@ -1176,11 +1207,15 @@ export async function sendTelemetryEvents(payload: {
 }
 
 /** JSON API request helper that surfaces server `{ error }` copy verbatim. */
-async function jsonApiRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await rawRequest(path, {
-    ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
-  });
+async function jsonApiRequest<T>(path: string, init?: RequestInit, boundAccount?: string | null): Promise<T> {
+  const res = await rawRequest(
+    path,
+    {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    },
+    boundAccount,
+  );
   if (res.ok) return (await res.json()) as T;
   const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
   throw new SyncHttpError(res.status, error ?? 'Something went wrong. Try again.');
@@ -1252,10 +1287,11 @@ export async function fetchGifBlob(url: string): Promise<{ blob: Blob; mime: str
   return { blob: await res.blob(), mime };
 }
 
-export const fetchViewOnceState = () => jsonApiRequest<import('./protocol').ViewOnceResponse>('/view-once');
+export const fetchViewOnceState = (accountId?: string | null) =>
+  jsonApiRequest<import('./protocol').ViewOnceResponse>('/view-once', undefined, accountId);
 
-export const markCardViewedOnce = (cardId: string) =>
-  jsonApiRequest<{ ok: true; viewedAt: number }>(`/cards/${encodeURIComponent(cardId)}/view-once`, { method: 'POST', body: '{}' });
+export const markCardViewedOnce = (cardId: string, accountId?: string | null) =>
+  jsonApiRequest<{ ok: true; viewedAt: number }>(`/cards/${encodeURIComponent(cardId)}/view-once`, { method: 'POST', body: '{}' }, accountId);
 
 export const fetchFolderInviteLinks = () =>
   jsonApiRequest<{ links: import('./protocol').FolderInviteLink[] }>('/folder-invites').then((r) => r.links);

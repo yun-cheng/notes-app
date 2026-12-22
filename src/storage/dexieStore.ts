@@ -165,12 +165,12 @@ export class DexieStore implements CardStore, PhotoStore, TranslationStore {
     return changes + photos;
   }
 
-  close() {
+  close(opts?: { permanent?: boolean }) {
     this.channel?.close();
     this.channel = null;
     this.db.close();
-    // Fresh lazy handle: opens nothing if this store is discarded, and reopens cleanly on StrictMode remount.
-    this.db = new NotesDb(this.dbName);
+    // Fresh lazy handle for StrictMode remounts; permanent close (account sign-out/delete) leaves it closed.
+    if (!opts?.permanent) this.db = new NotesDb(this.dbName);
   }
   getCard(id: string) {
     if (this.mirror && !this.during) {

@@ -51,6 +51,8 @@ export class VaultLocks {
   private blockedUntil = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private lockOnBlur = false;
+  /** Per-unlock-operation abort tracker so `lockExcept(V)` never aborts an in-flight unlock of `V` itself. */
+  private inFlight = new Set<{ ids: ReadonlySet<string>; aborted: Set<string> }>();
 
   constructor(
     private now: () => number = Date.now,
@@ -85,11 +87,38 @@ export class VaultLocks {
     this.markOpen(id);
   }
 
+  private isHidden(): boolean {
+    return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+  }
+
+  private trackUnlock(ids: readonly string[]) {
+    const op = { ids: new Set(ids), aborted: new Set<string>() };
+    this.inFlight.add(op);
+    return op;
+  }
+
+  private abortInFlight(predicate: (id: string) => boolean) {
+    for (const op of this.inFlight) {
+      for (const id of op.ids) {
+        if (predicate(id)) op.aborted.add(id);
+      }
+    }
+  }
+
   /** Opens a vault after another check, such as a fingerprint. An encrypted vault also needs its key kept on this device. */
   async unlockWithDevice(vault: Vault): Promise<boolean> {
-    if (vault.encryption && !(await this.keys.unlockStored(vault))) return false;
-    this.unlockVerified(vault.id);
-    return true;
+    const op = this.trackUnlock([vault.id]);
+    try {
+      if (vault.encryption && !(await this.keys.unlockStored(vault))) return false;
+      if (op.aborted.has(vault.id) || this.isHidden()) {
+        if (vault.encryption && !this.open.has(vault.id)) this.keys.forget(vault.id);
+        return false;
+      }
+      this.unlockVerified(vault.id);
+      return true;
+    } finally {
+      this.inFlight.delete(op);
+    }
   }
 
   /** The PIN opens an encrypted vault only if it unwraps the vault key, which checks it too. */
@@ -100,21 +129,48 @@ export class VaultLocks {
 
   async tryUnlock(vault: Vault, pin: string): Promise<UnlockResult> {
     if (this.isThrottled()) return 'throttled';
-    if (await this.matches(vault, pin)) {
-      this.unlockVerified(vault.id);
-      return 'ok';
+    const op = this.trackUnlock([vault.id]);
+    try {
+      if (await this.matches(vault, pin)) {
+        if (op.aborted.has(vault.id) || this.isHidden()) {
+          if (vault.encryption && !this.open.has(vault.id)) this.keys.forget(vault.id);
+          return 'wrong';
+        }
+        this.unlockVerified(vault.id);
+        return 'ok';
+      }
+      if (op.aborted.has(vault.id) || this.isHidden()) return 'wrong';
+      return this.recordFailure();
+    } finally {
+      this.inFlight.delete(op);
     }
-    return this.recordFailure();
   }
 
   /** Tries a PIN against several vaults at once, for finding a hidden vault without naming it. */
   async tryUnlockAny(vaults: Vault[], pin: string): Promise<UnlockResult> {
     if (this.isThrottled()) return 'throttled';
-    const matches = await Promise.all(vaults.map((v) => this.matches(v, pin)));
-    const found = vaults.filter((_, i) => matches[i]);
-    if (!found.length) return this.recordFailure();
-    found.forEach((v) => this.unlockVerified(v.id));
-    return 'ok';
+    const op = this.trackUnlock(vaults.map((v) => v.id));
+    try {
+      const matches = await Promise.all(vaults.map((v) => this.matches(v, pin).catch(() => false)));
+      const found = vaults.filter((_, i) => matches[i]);
+      const hidden = this.isHidden();
+      const kept: Vault[] = [];
+      for (const v of found) {
+        if (hidden || op.aborted.has(v.id)) {
+          if (v.encryption && !this.open.has(v.id)) this.keys.forget(v.id);
+        } else {
+          kept.push(v);
+        }
+      }
+      if (!kept.length) {
+        if (hidden || found.length > 0 || op.aborted.size > 0) return 'wrong';
+        return this.recordFailure();
+      }
+      kept.forEach((v) => this.unlockVerified(v.id));
+      return 'ok';
+    } finally {
+      this.inFlight.delete(op);
+    }
   }
 
   private recordFailure(): UnlockResult {
@@ -126,6 +182,7 @@ export class VaultLocks {
   }
 
   lock(id: string) {
+    this.abortInFlight((vid) => vid === id);
     if (this.open.has(id)) notifyBeforeLock();
     this.keys.forget(id);
     if (this.open.has(id)) {
@@ -136,11 +193,12 @@ export class VaultLocks {
 
   /** Locks every open vault other than `keepId` (or all of them when `keepId` is null). */
   lockExcept(keepId: string | null) {
-    if (!this.open.size) return;
     if (keepId === null) {
       this.lockAll();
       return;
     }
+    this.abortInFlight((vid) => vid !== keepId);
+    if (!this.open.size) return;
     const locking = [...this.open].filter((id) => id !== keepId);
     if (!locking.length) return;
     notifyBeforeLock();
@@ -151,6 +209,7 @@ export class VaultLocks {
   }
 
   lockAll() {
+    this.abortInFlight(() => true);
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     if (this.open.size) notifyBeforeLock();
@@ -202,7 +261,7 @@ export class VaultLocks {
       clearPickerTimer();
     };
     const onBlur = () => {
-      if (!this.lockOnBlur || !this.open.size) return;
+      if (!this.lockOnBlur || (!this.open.size && !this.inFlight.size)) return;
       // Clicking into an embedded iframe within the same page keeps document focus.
       if (typeof document.hasFocus === 'function' && document.hasFocus()) return;
       if (blurSuppressedCount > 0) return;

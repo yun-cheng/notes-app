@@ -9,16 +9,23 @@ type Lowlight = ReturnType<typeof createLowlight>;
  * is shown, so the app opens without them; until then code shows plain.
  */
 let loaded: Lowlight | null = null;
-let loading: Promise<Lowlight> | null = null;
+let loading: Promise<Lowlight | null> | null = null;
 const waiting = new Set<() => void>();
 
-export function loadHighlighter(): Promise<Lowlight> {
-  loading ??= import('lowlight').then(({ common, createLowlight }) => {
-    loaded = createLowlight(common);
-    waiting.forEach((done) => done());
-    waiting.clear();
-    return loaded;
-  });
+export function loadHighlighter(): Promise<Lowlight | null> {
+  if (loaded) return Promise.resolve(loaded);
+  loading ??= import('lowlight')
+    .then(({ common, createLowlight }) => {
+      loaded = createLowlight(common);
+      waiting.forEach((done) => done());
+      waiting.clear();
+      return loaded;
+    })
+    .catch(() => {
+      // Offline or transient chunk failure: fall back to plain code and allow retry on reconnect.
+      loading = null;
+      return null;
+    });
   return loading;
 }
 

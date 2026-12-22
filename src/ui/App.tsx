@@ -320,8 +320,22 @@ function SignedInApp() {
     <AuthGate>
       <CallProvider>
         <Routes location={background ?? location}>
-          <Route path="oauth/authorize" element={<ConnectPage />} />
-          <Route path="pair" element={<PairPage />} />
+          <Route
+            path="oauth/authorize"
+            element={
+              <Suspense fallback={null}>
+                <ConnectPage />
+              </Suspense>
+            }
+          />
+          <Route
+            path="pair"
+            element={
+              <Suspense fallback={null}>
+                <PairPage />
+              </Suspense>
+            }
+          />
           <Route element={<Layout />}>
             <Route index element={<Navigate to="/journal" replace />} />
             <Route path="today" element={<Navigate to={journalPath({ status: 'today' })} replace />} />
@@ -367,9 +381,11 @@ function SignedInApp() {
           </Route>
         </Routes>
         {background && (
-          <Routes>
-            <Route path="journal/:id" element={<EntrySheet />} />
-          </Routes>
+          <Suspense fallback={null}>
+            <Routes>
+              <Route path="journal/:id" element={<EntrySheet />} />
+            </Routes>
+          </Suspense>
         )}
         <SpaceFocusLock />
         <CallOverlayHost />

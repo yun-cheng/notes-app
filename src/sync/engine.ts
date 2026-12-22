@@ -44,8 +44,11 @@ export class SyncEngine {
   private status: SyncStatus = { state: 'idle', pending: 0, lastSyncedAt: null };
   private listeners = new Set<() => void>();
   private running: Promise<void> | null = null;
+  private runningGen = 0;
   private again = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = false;
+  private runGen = 0;
   /** Told the account's default for its shared spaces' notifications, with each sync that brings it. */
   onNotifyDefault?: (mode: NotifyMode) => void;
 
@@ -70,6 +73,7 @@ export class SyncEngine {
 
   /** Syncs shortly after the latest local change. */
   schedule() {
+    if (this.stopped) return;
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -82,46 +86,79 @@ export class SyncEngine {
     return this.running ?? Promise.resolve();
   }
 
-  /** Runs a sync. If one is already running, another follows it. */
+  /** Runs a sync. If one is already running in this lifecycle generation, another follows it. */
   sync(): Promise<void> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.status.state === 'expired') return Promise.resolve();
-    if (this.running) {
+    if (this.stopped || this.status.state === 'expired') return Promise.resolve();
+    if (this.running && this.runningGen === this.runGen) {
       this.again = true;
       return this.running;
     }
-    this.running = this.runUntilSettled().finally(() => (this.running = null));
-    return this.running;
+    const gen = this.runGen;
+    const run = this.runUntilSettled(gen);
+    this.running = run;
+    this.runningGen = gen;
+    return run;
   }
 
-  private async runUntilSettled() {
-    do {
-      this.again = false;
-      await this.runOnce();
-    } while (this.again && this.status.state !== 'expired');
+  /** Stops timers/in-flight work immediately (safe to call even before `start()` finishes). */
+  stop() {
+    this.stopped = true;
+    this.runGen++;
+    this.again = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
   }
 
-  private async runOnce() {
+  private isStale(gen: number): boolean {
+    return this.stopped || this.runGen !== gen;
+  }
+
+  private async runUntilSettled(gen: number) {
+    try {
+      do {
+        this.again = false;
+        await this.runOnce(gen);
+      } while (this.again && !this.isStale(gen) && this.status.state !== 'expired');
+    } finally {
+      if (this.runningGen === gen) this.running = null;
+    }
+  }
+
+  private async runOnce(gen: number) {
+    if (this.isStale(gen)) return;
     this.publish({ state: 'syncing' });
     let state: SyncState = 'idle';
     try {
       // Flush offline vault creates/updates first so cards written into a new vault push cleanly right after.
-      const refusedOps = await this.flushVaultOps();
-      const failed = (await this.push()) + refusedOps;
+      const refusedOps = await this.flushVaultOps(gen);
+      if (this.isStale(gen)) return;
+      const failed = (await this.push(gen)) + refusedOps;
+      if (this.isStale(gen)) return;
       // Vaults first, so a card in a newly private vault is never shown before its lock is known.
       const [vaults, shared] = await Promise.all([this.transport.vaults(), this.transport.shared()]);
+      if (this.isStale(gen)) return;
       // Newly shared cards can be older than the cursor, so pull everything again when access grows.
-      if (await this.repo.applyAccess(vaults, shared.cards, shared.vaults ?? [])) await this.repo.setCursor(0);
+      const accessGrew = await this.repo.applyAccess(vaults, shared.cards, shared.vaults ?? []);
+      if (this.isStale(gen)) return;
+      if (accessGrew) await this.repo.setCursor(0);
+      if (this.isStale(gen)) return;
       await this.repo.putCommentCounts(shared.comments ?? []);
+      if (this.isStale(gen)) return;
       if (shared.folders) await this.repo.putChatFolders(shared.folders);
+      if (this.isStale(gen)) return;
       if (shared.notify_default !== undefined) this.onNotifyDefault?.(shared.notify_default ?? 'all');
-      await this.pull();
+      await this.pull(gen);
+      if (this.isStale(gen)) return;
       if (failed) state = 'error';
       else this.publish({ lastSyncedAt: this.now() });
     } catch (err) {
+      if (this.isStale(gen)) return;
       if (err instanceof SyncOffline) state = 'offline';
       else if (err instanceof SyncAuthExpired) state = 'expired';
       else {
@@ -129,46 +166,67 @@ export class SyncEngine {
         state = 'error';
       }
     }
-    const [pushable, vaultOps] = await Promise.all([this.repo.pushable(), this.repo.pendingVaultOps()]);
-    this.publish({ state, pending: pushable.length + vaultOps.length });
+    if (this.isStale(gen)) return;
+    try {
+      const [pushable, vaultOps] = await Promise.all([this.repo.pushable(), this.repo.pendingVaultOps()]);
+      if (this.isStale(gen)) return;
+      this.publish({ state, pending: pushable.length + vaultOps.length });
+    } catch {
+      if (!this.isStale(gen)) this.publish({ state: state === 'idle' ? 'error' : state });
+    }
   }
 
   /**
    * Replays queued offline vault creates, updates, and AI default changes before pushing cards. Returns how many the
    * server refused, so the sync shows it failed rather than looking done.
    */
-  private async flushVaultOps(): Promise<number> {
+  private async flushVaultOps(gen: number): Promise<number> {
     const ops = await this.repo.pendingVaultOps();
     let refused = 0;
     for (const op of ops) {
+      if (this.isStale(gen)) return refused;
       try {
         if (op.op === 'create') {
           if (!this.transport.createVault) continue;
           const saved = await this.transport.createVault({ ...op.changes, id: op.id });
+          if (this.isStale(gen)) return refused;
           await this.repo.finishVaultOp(op);
-          if (!(await this.repo.pendingVaultOps()).some((o) => (o.op === 'create' || o.op === 'update') && o.id === op.id)) {
+          if (this.isStale(gen)) return refused;
+          const left = await this.repo.pendingVaultOps();
+          if (this.isStale(gen)) return refused;
+          if (!left.some((o) => (o.op === 'create' || o.op === 'update') && o.id === op.id)) {
             await this.repo.putVaults([saved]);
           }
         } else if (op.op === 'update') {
           if (!this.transport.updateVault) continue;
           const saved = await this.transport.updateVault(op.id, op.changes);
+          if (this.isStale(gen)) return refused;
           await this.repo.finishVaultOp(op);
-          if (!(await this.repo.pendingVaultOps()).some((o) => (o.op === 'create' || o.op === 'update') && o.id === op.id)) {
+          if (this.isStale(gen)) return refused;
+          const left = await this.repo.pendingVaultOps();
+          if (this.isStale(gen)) return refused;
+          if (!left.some((o) => (o.op === 'create' || o.op === 'update') && o.id === op.id)) {
             await this.repo.putVaults([saved]);
           }
         } else if (op.op === 'ai_default') {
           if (!this.transport.updateAiDefaultAccess) continue;
           const res = await this.transport.updateAiDefaultAccess(op.ai_access);
+          if (this.isStale(gen)) return refused;
           await this.repo.finishVaultOp(op);
-          if (!(await this.repo.pendingVaultOps()).length) {
+          if (this.isStale(gen)) return refused;
+          const left = await this.repo.pendingVaultOps();
+          if (this.isStale(gen)) return refused;
+          if (!left.length) {
             await this.repo.putVaults(res.vaults);
           }
         } else if (op.op === 'folders') {
           if (!this.transport.saveChatFolders) continue;
           await this.transport.saveChatFolders(op.folders);
+          if (this.isStale(gen)) return refused;
           await this.repo.finishVaultOp(op);
         }
       } catch (err) {
+        if (this.isStale(gen)) return refused;
         if (err instanceof SyncOffline || err instanceof SyncAuthExpired) throw err;
         if (err instanceof SyncHttpError && err.status >= 400 && err.status < 500) {
           refused++;
@@ -187,14 +245,17 @@ export class SyncEngine {
   }
 
   /** Pushes until nothing is left that can be pushed. Returns how many records the server refused. */
-  private async push(): Promise<number> {
+  private async push(gen: number): Promise<number> {
     const refused = new Set<string>();
     for (;;) {
+      if (this.isStale(gen)) return refused.size;
       const batch = await this.repo.pushable(PUSH_LIMIT, refused);
-      if (!batch.length) return refused.size;
+      if (this.isStale(gen) || !batch.length) return refused.size;
       const results = await this.transport.push(batch);
+      if (this.isStale(gen)) return refused.size;
       const byId = new Map(batch.map((r) => [r.id, r]));
       for (const result of results) {
+        if (this.isStale(gen)) return refused.size;
         const local = byId.get(result.id);
         if (local) await this.settle(local, result, refused);
       }
@@ -233,14 +294,16 @@ export class SyncEngine {
    * (`PULL_BATCH` cards): each time cards are put away everything on screen is drawn again, so a first sync of
    * thousands, page by page, would draw it dozens of times over.
    */
-  private async pull() {
+  private async pull(gen: number) {
     let since = await this.repo.getCursor();
     for (;;) {
+      if (this.isStale(gen)) return;
       const records = new Map<string, CardRecord>();
       const gone = new Set<string>();
       let more: boolean;
       do {
         const page = await this.transport.pull(since);
+        if (this.isStale(gen)) return;
         // A later page has the newer copy, and a card back after leaving this account's vaults stays.
         for (const r of page.records) {
           records.delete(r.id);
@@ -252,7 +315,9 @@ export class SyncEngine {
         more = page.more;
       } while (more && records.size < PULL_BATCH);
       await this.repo.applyRemote([...records.values()]);
+      if (this.isStale(gen)) return;
       if (gone.size) await this.repo.dropCards([...gone]);
+      if (this.isStale(gen)) return;
       await this.repo.setCursor(since);
       if (!more) return;
     }
@@ -260,6 +325,8 @@ export class SyncEngine {
 
   /** Begins syncing now, on reconnect, on return to the app, and once a minute while visible. */
   start(): () => void {
+    this.stopped = false;
+    this.runGen++;
     const run = () => void this.sync();
     const onVisibility = () => {
       if (document.visibilityState === 'visible' || this.timer) run();
@@ -274,11 +341,11 @@ export class SyncEngine {
     }, PERIODIC_MS);
     run();
     return () => {
+      this.stop();
       window.removeEventListener('online', run);
       window.removeEventListener('offline', onOffline);
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(interval);
-      if (this.timer) clearTimeout(this.timer);
     };
   }
 }

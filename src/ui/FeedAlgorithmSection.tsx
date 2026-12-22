@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { isVaultAdmin } from '../domain/chatSettings';
+import { vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import {
   computeAdaptiveReadingPace,
   decayedSourceStat,
@@ -14,12 +16,13 @@ import {
   feedAuthorKey,
   feedLabelKey,
   sanitizeSourceKeyList,
+  spaceFeedSourceKey,
   type FeedCardAi,
   type FeedContentKind,
   type FeedTasteProfile,
 } from '../domain/feedDigest';
 import { useCardsSelect, useServices } from '../state/CardsContext';
-import { fetchFeedDigestState, saveFeedTasteProfile } from '../sync/http';
+import { fetchFeedDigestState, listSpaceFeeds, saveFeedTasteProfile, type SpaceFeedItem } from '../sync/http';
 import type { FeedAiUsage } from '../sync/protocol';
 import { Section } from './components';
 import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
@@ -162,6 +165,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const toast = useToast();
   const { accountId } = useServices();
   const liveCards = useCardsSelect((v) => v.index.live);
+  const vaults = useCardsSelect((v) => v.vaults);
+  const currentVault = useMemo(() => (vaultId ? vaults.find((v) => v.id === vaultId) : undefined), [vaults, vaultId]);
+  const [spaceFeeds, setSpaceFeeds] = useState<SpaceFeedItem[]>([]);
 
   const mountedRef = useRef(true);
   const loadReqRef = useRef(0);
@@ -188,6 +194,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
   const [serendipityDraft, setSerendipityDraft] = useState(0.15);
   const [autoDigestDraft, setAutoDigestDraft] = useState(false);
   const [autoDigestSourcesDraft, setAutoDigestSourcesDraft] = useState<string[]>([]);
+  const [autoSummarizePostsDraft, setAutoSummarizePostsDraft] = useState(false);
+  const [autoSummarizePostSourcesDraft, setAutoSummarizePostSourcesDraft] = useState<string[]>([]);
   const [autoSummarizeDraft, setAutoSummarizeDraft] = useState(false);
   const [autoSummarizeSourcesDraft, setAutoSummarizeSourcesDraft] = useState<string[]>([]);
   const [morningHourDraft, setMorningHourDraft] = useState('');
@@ -204,6 +212,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       setSerendipityDraft(p.serendipity);
       setAutoDigestDraft(Boolean(p.autoDigest));
       setAutoDigestSourcesDraft(sanitizeSourceKeyList(p.autoDigestSources));
+      setAutoSummarizePostsDraft(Boolean(p.autoSummarizePosts));
+      setAutoSummarizePostSourcesDraft(sanitizeSourceKeyList(p.autoSummarizePostSources));
       setAutoSummarizeDraft(Boolean(p.autoSummarizeComments));
       setAutoSummarizeSourcesDraft(sanitizeSourceKeyList(p.autoSummarizeSources));
       setMorningHourDraft(p.morningBriefingHour != null ? String(p.morningBriefingHour) : '');
@@ -247,7 +257,37 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
     void load();
   }, [load, viewOnly]);
 
+  // Also load configured RSS/PTT feeds for this space so newly subscribed boards appear even before syncing cards.
+  useEffect(() => {
+    if (viewOnly || !vaultId || !currentVault || currentVault.encryption || !isVaultAdmin(currentVault.role)) {
+      setSpaceFeeds([]);
+      return;
+    }
+    let cancelled = false;
+    void listSpaceFeeds(vaultId)
+      .then((list) => {
+        if (!cancelled && mountedRef.current) setSpaceFeeds(list);
+      })
+      .catch(() => {
+        if (!cancelled && mountedRef.current) setSpaceFeeds([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewOnly, vaultId, currentVault?.id, currentVault?.encryption, currentVault?.role]);
+
   const canMutate = !viewOnly && profileLoaded && !loadError && !loading;
+
+  const allowedVaultIds = useMemo(() => {
+    const ids = new Set<string>();
+    const relevant = vaultId ? (currentVault ? [currentVault] : []) : vaults;
+    for (const v of relevant) {
+      if (v.encryption || !vaultAllowsCloudTranslate(v)) continue;
+      if (v.id !== vaultId && (v.hidden || v.lock === 'pin')) continue;
+      ids.add(v.id);
+    }
+    return ids;
+  }, [vaults, vaultId, currentVault]);
 
   const feedCards = useMemo(
     () =>
@@ -258,9 +298,9 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           !c.archived &&
           !c.template &&
           !!c.feed &&
-          (!vaultId || c.vaultId === vaultId),
+          allowedVaultIds.has(c.vaultId),
       ),
-    [liveCards, vaultId],
+    [liveCards, allowedVaultIds],
   );
 
   const knownLabels = useMemo(() => {
@@ -288,10 +328,26 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
       ...Object.keys(profile.sourceWeights ?? {}),
       ...Object.keys(profile.sourceStats ?? {}),
       ...(profile.autoDigestSources ?? []),
+      ...(profile.autoSummarizePostSources ?? []),
       ...(profile.autoSummarizeSources ?? []),
       ...autoDigestSourcesDraft,
+      ...autoSummarizePostSourcesDraft,
       ...autoSummarizeSourcesDraft,
     ]);
+    for (const sf of spaceFeeds) {
+      // Dcard push bridges expand into individual configured `dcard:<board>` keys below.
+      if (sf.kind === 'push' && sf.platform === 'dcard') continue;
+      const k = spaceFeedSourceKey(sf);
+      if (k) keys.add(k);
+    }
+    const relevantVaults = vaultId ? (currentVault ? [currentVault] : []) : vaults;
+    for (const v of relevantVaults) {
+      if (!allowedVaultIds.has(v.id)) continue;
+      for (const alias of v.chat?.feed?.dcardBoards ?? []) {
+        const norm = normalizeSourceKey(`dcard:${alias}`);
+        if (norm) keys.add(norm);
+      }
+    }
     for (const c of feedCards) {
       if (c.type === 'tag') continue;
       const k = feedSourceKey(c.feed);
@@ -305,15 +361,22 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
         if (Math.abs(s) >= 0.08) scores[k] = s;
       }
     }
-    const items = [...keys].slice(0, 24).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
+    const items = [...keys].slice(0, 32).map((key) => ({ key, label: formatFeedSourceKeyLabel(key) || key }));
     return { knownSources: items, learnedSourceScores: scores };
   }, [
     profile.sourceWeights,
     profile.sourceStats,
     profile.autoDigestSources,
+    profile.autoSummarizePostSources,
     profile.autoSummarizeSources,
     autoDigestSourcesDraft,
+    autoSummarizePostSourcesDraft,
     autoSummarizeSourcesDraft,
+    spaceFeeds,
+    vaultId,
+    currentVault,
+    vaults,
+    allowedVaultIds,
     feedCards,
   ]);
 
@@ -355,6 +418,8 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
           ? {
               autoDigest: autoDigestDraft,
               autoDigestSources: autoDigestSourcesDraft,
+              autoSummarizePosts: autoSummarizePostsDraft,
+              autoSummarizePostSources: autoSummarizePostSourcesDraft,
               autoSummarizeComments: autoSummarizeDraft,
               autoSummarizeSources: autoSummarizeSourcesDraft,
               morningBriefingHour: parsedHour,
@@ -543,6 +608,30 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
                   selected={autoDigestSourcesDraft}
                   disabled={!canMutate || saving}
                   onChange={setAutoDigestSourcesDraft}
+                />
+              )}
+
+              <label className="newsroom-toggle-row">
+                <input
+                  type="checkbox"
+                  aria-label="Auto-summarize post on open"
+                  disabled={!canMutate || saving}
+                  checked={autoSummarizePostsDraft}
+                  onChange={(e) => setAutoSummarizePostsDraft(e.target.checked)}
+                />
+                <span>
+                  Auto-summarize post when opening a post{' '}
+                  <small className="prose-note">(120+ chars · reuses shared cache for 0 quota when available)</small>
+                </span>
+              </label>
+
+              {autoSummarizePostsDraft && (
+                <BoardScopeChips
+                  groupLabel="Auto-summarize post boards"
+                  items={knownSources}
+                  selected={autoSummarizePostSourcesDraft}
+                  disabled={!canMutate || saving}
+                  onChange={setAutoSummarizePostSourcesDraft}
                 />
               )}
 

@@ -41,6 +41,7 @@ import { DcardQuotedPostCard } from './DcardQuotedPostCard';
 import { normalizeFeedTopic } from './feedQuickFilter';
 import { FeedAvatar } from './FeedAvatar';
 import { collectInlineDcardQuotedPostIds, FeedReaderBody } from './FeedReaderBody';
+import { FeedPostAiSummary } from './FeedPostAiSummary';
 import { isPttArticleCard, PttComments, PttSeriesNav } from './PttComments';
 import { DcardComments, isDcardArticleCard } from './DcardComments';
 import { useTakeOut } from './useStacking';
@@ -405,6 +406,8 @@ function EntryDetail({
 
   // Ephemeral toggle for PTT posts so users can inspect raw 80-col BBS line breaks (e.g. ASCII art/poems) if needed.
   const [preserveLineBreaks, setPreserveLineBreaks] = useState(false);
+  const [postSummaryTrigger, setPostSummaryTrigger] = useState<{ cardId: string; seq: number } | null>(null);
+  const [postSummaryStatus, setPostSummaryStatus] = useState({ hasSummary: false, summarizing: false });
   useEffect(() => {
     setPreserveLineBreaks(false);
   }, [card.id]);
@@ -412,6 +415,7 @@ function EntryDetail({
   // On-demand click-to-sync for Dcard posts via the installed Chrome extension.
   const [dcardExtReady, setDcardExtReady] = useState(false);
   const [dcardSyncing, setDcardSyncing] = useState(false);
+  const [dcardCheckingSync, setDcardCheckingSync] = useState(false);
   const [dcardSyncNotice, setDcardSyncNotice] = useState<string | null>(null);
   const [dcardSyncNeedsVerify, setDcardSyncNeedsVerify] = useState(false);
   const dcardMountedRef = useRef(true);
@@ -500,42 +504,51 @@ function EntryDetail({
     setDcardSyncNotice(null);
     setDcardSyncNeedsVerify(false);
     setDcardExtReady(false);
-    if (!canSyncDcardPost) return;
+    if (!canSyncDcardPost) {
+      setDcardCheckingSync(false);
+      return;
+    }
+    const hasSyncedDetail =
+      typeof card.feed?.dcardDetailSyncedAt === 'number' && card.feed.dcardDetailSyncedAt > 0;
+    const bodyLen = plainText(card.content).trim().length;
+    const needsSync =
+      !hasSyncedDetail &&
+      ((card.feed?.dcardComments?.length ?? 0) === 0 ||
+        bodyLen <= 420 ||
+        isGenericAnonymousAuthor(card.feed?.author) ||
+        card.feed?.dcardCollectionCount === undefined);
+    // Hold post auto-summarize until we know whether the extension will upgrade a truncated snippet.
+    setDcardCheckingSync(needsSync);
     let cancelled = false;
     const targetCard = card;
     void pingDcardExtension().then((status) => {
       if (cancelled || !dcardMountedRef.current || dcardCardIdRef.current !== targetCard.id) return;
       const ready = isDcardExtensionLinkedToVault(status, targetCard.vaultId);
       setDcardExtReady(ready);
-      if (!ready) return;
+      if (!ready) {
+        setDcardCheckingSync(false);
+        return;
+      }
       if (status?.rateLimitedUntil && status.rateLimitedUntil > Date.now()) {
         setDcardSyncNeedsVerify(true);
         setDcardSyncNotice(
           'Dcard rate-limited requests (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
         );
+        setDcardCheckingSync(false);
         return;
       }
       if (status?.needsVerification) {
         setDcardSyncNeedsVerify(true);
         setDcardSyncNotice('Dcard needs browser verification before syncing posts and comments.');
+        setDcardCheckingSync(false);
         return;
       }
       const cooldownKey = `${targetCard.vaultId}:${targetCard.id}`;
-      if (!ready || !shouldAutoSyncDcardPost(cooldownKey)) return;
-      // Once a post's full detail was already captured passively or via SPA/API sync, never re-sync automatically
-      // just because the post happens to be short (<=420 chars), have 0 comments, or have an anonymous author.
-      const hasSyncedDetail =
-        typeof targetCard.feed?.dcardDetailSyncedAt === 'number' && targetCard.feed.dcardDetailSyncedAt > 0;
-      const bodyLen = plainText(targetCard.content).trim().length;
-      const needsSync =
-        !hasSyncedDetail &&
-        ((targetCard.feed?.dcardComments?.length ?? 0) === 0 ||
-          bodyLen <= 420 ||
-          isGenericAnonymousAuthor(targetCard.feed?.author) ||
-          targetCard.feed?.dcardCollectionCount === undefined);
-      if (needsSync) {
+      if (needsSync && shouldAutoSyncDcardPost(cooldownKey)) {
+        // `runDcardPostSync` sets `dcardSyncing = true` synchronously before its first await, handing off cleanly.
         void runDcardPostSync(targetCard, false);
       }
+      setDcardCheckingSync(false);
     });
     return () => {
       cancelled = true;
@@ -703,6 +716,23 @@ function EntryDetail({
     ? []
     : extractShortMediaLinksFromDocs([card.content, ...stored], 12, [card.title]);
 
+  const feedPostAiAllowed =
+    isFeedReader &&
+    !onLaterPage &&
+    !viewOnly &&
+    !!homeVault &&
+    !homeVault.encryption &&
+    !homeVault.withheld &&
+    !keyring.isEncrypted(card.vaultId) &&
+    vaultAllowsCloudTranslate(homeVault) &&
+    !card.deleted &&
+    !card.archived &&
+    !card.template &&
+    card.seq > 0;
+  useEffect(() => {
+    if (!feedPostAiAllowed) setPostSummaryStatus({ hasSummary: false, summarizing: false });
+  }, [feedPostAiAllowed]);
+
   if (isFeedReader) {
     const hasCommentsSection =
       !onLaterPage && !card.deleted && card.seq > 0 && (isPttArticleCard(card) || isDcardArticleCard(card));
@@ -762,6 +792,15 @@ function EntryDetail({
                   {parseFeedTitle(card.feed, card.title).displayTitle}
                 </h1>
               ) : null}
+              {feedPostAiAllowed && (
+                <FeedPostAiSummary
+                  card={card}
+                  cloudAiAllowed={feedPostAiAllowed}
+                  waitingForSync={isDcardArticleCard(card) && (dcardSyncing || dcardCheckingSync)}
+                  manualTrigger={postSummaryTrigger}
+                  onStatusChange={setPostSummaryStatus}
+                />
+              )}
               {showPostDcardVerify && (() => {
                 const isPostRateLimit = spaceDcardVerify?.kind === 'rate_limit';
                 return (
@@ -896,6 +935,19 @@ function EntryDetail({
                     <button type="button" className="btn btn--quiet" onClick={() => setSavingToSpace(true)}>
                       <Icon name="forward" size={14} />
                       <span>Save to Space…</span>
+                    </button>
+                  )}
+                  {feedPostAiAllowed && !postSummaryStatus.hasSummary && (
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      disabled={postSummaryStatus.summarizing}
+                      onClick={() =>
+                        setPostSummaryTrigger((cur) => ({ cardId: card.id, seq: (cur?.seq ?? 0) + 1 }))
+                      }
+                    >
+                      <Icon name="sparkle" size={14} />
+                      <span>{postSummaryStatus.summarizing ? 'Summarizing…' : 'Summarize post'}</span>
                     </button>
                   )}
                   {!viewOnly && !card.archived && (

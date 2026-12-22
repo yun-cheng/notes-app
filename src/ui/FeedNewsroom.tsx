@@ -51,7 +51,11 @@ import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
 import { useEntryMenu, type MenuExtras } from './EntryMenu';
-import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import {
+  putCachedFeedCardAiBatch,
+  subscribeFeedCardAiUpdates,
+  updateFeedAutoSummarizePrefs,
+} from './feedAutoSummarizePrefs';
 import { useLiveFeedCommentCounts } from './feedCommentCounts';
 import {
   formatFeedCategoryFilterLabel,
@@ -521,6 +525,7 @@ export default function FeedNewsroom({
       const voteMap = new Map<string, -1 | 0 | 1>();
       for (const [k, v] of Object.entries(res.votes)) voteMap.set(k, v);
       setEnrichments(aiMap);
+      putCachedFeedCardAiBatch(accountId, res.enrichments);
       setRawEmbeddings(res.embeddings ?? {});
       setDiscoveries(res.discoveries ?? []);
       if (profSeq === profileSeqRef.current) {
@@ -545,7 +550,7 @@ export default function FeedNewsroom({
     } finally {
       if (mountedRef.current && reqId === stateReqRef.current) setLoading(false);
     }
-  }, [vaultId]);
+  }, [vaultId, accountId]);
 
   useEffect(() => {
     setEnriching(false);
@@ -570,6 +575,17 @@ export default function FeedNewsroom({
     setProfile(merged);
   });
 
+  useEffect(() => {
+    return subscribeFeedCardAiUpdates((updatedAccountId, items) => {
+      if (!mountedRef.current || updatedAccountId !== accountId) return;
+      setEnrichments((cur) => {
+        const next = new Map(cur);
+        for (const item of items) next.set(item.cardId, item);
+        return next;
+      });
+    });
+  }, [accountId]);
+
   const handleEnrich = useCallback(async () => {
     if (viewOnly || !cloudAiAllowed || enriching) return;
     // Send up to 40 visible unenriched cards so shared public-URL cache hits hydrate at 0 quota while capping fresh LLM work to 10.
@@ -590,6 +606,7 @@ export default function FeedNewsroom({
           for (const e of res.enriched) next.set(e.cardId, e);
           return next;
         });
+        putCachedFeedCardAiBatch(accountId, res.enriched);
         setNowTick(Date.now());
       }
       if (res.embeddings && Object.keys(res.embeddings).length > 0) {
@@ -615,7 +632,7 @@ export default function FeedNewsroom({
     } finally {
       if (mountedRef.current && vaultIdRef.current === targetVaultId) setEnriching(false);
     }
-  }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast]);
+  }, [viewOnly, cloudAiAllowed, enriching, visibleUnenrichedIds, vaultId, effectiveLang, toast, accountId]);
 
   const loadBriefing = useCallback(
     async (opts: { windowKey?: FeedBriefingWindow; label?: string; force?: boolean } = {}) => {

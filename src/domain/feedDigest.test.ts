@@ -9,6 +9,7 @@ import {
   DEFAULT_FEED_TASTE_PROFILE,
   groupAndRankFeedCards,
   hasVisualFeedMedia,
+  isSourceAutoSummarizeEnabled,
   localDateAndHour,
   matchesAutoSourceFilter,
   normalizeClusterKey,
@@ -18,7 +19,10 @@ import {
   sanitizeTimeZone,
   scoreFeedCard,
   shouldAutoSummarizeComments,
+  shouldAutoSummarizePost,
+  spaceFeedSourceKey,
   TASTE_CHECKIN_COOLDOWN_MS,
+  togglePerBoardAutoSummarize,
   tzOffsetMinutesForZone,
   VOTE_WEIGHT,
   type FeedCardAi,
@@ -356,5 +360,85 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
     expect(shouldAutoSummarizeComments(autoProfile, gossipFeed, 50)).toBe(false);
     expect(shouldAutoSummarizeComments({ autoSummarizeComments: true, autoSummarizeSources: [] }, gossipFeed, 10)).toBe(true);
     expect(shouldAutoSummarizeComments({ autoSummarizeComments: false, autoSummarizeSources: [] }, stockFeed, 50)).toBe(false);
+
+    // Per-board auto-summarize post on open (min 120 chars + board scoping)
+    const postAutoProfile = {
+      autoSummarizePosts: true,
+      autoSummarizePostSources: ['ptt:stock'],
+    };
+    expect(shouldAutoSummarizePost(postAutoProfile, stockFeed, 120)).toBe(true);
+    expect(shouldAutoSummarizePost(postAutoProfile, stockFeed, 119)).toBe(false);
+    expect(shouldAutoSummarizePost(postAutoProfile, gossipFeed, 400)).toBe(false);
+    expect(shouldAutoSummarizePost({ autoSummarizePosts: true, autoSummarizePostSources: [] }, gossipFeed, 150)).toBe(true);
+    expect(shouldAutoSummarizePost({ autoSummarizePosts: false, autoSummarizePostSources: [] }, stockFeed, 500)).toBe(false);
+    expect(shouldAutoSummarizePost(postAutoProfile, stockFeed, Number.NaN)).toBe(false);
+    expect(shouldAutoSummarizePost(postAutoProfile, stockFeed, -10)).toBe(false);
+    expect(shouldAutoSummarizePost(null, stockFeed, 500)).toBe(false);
+
+    // Bare platform keys (`ptt`, `dcard`) match any board on that platform (matching SQL filtering).
+    expect(matchesAutoSourceFilter(stockFeed, ['ptt'])).toBe(true);
+    expect(isSourceAutoSummarizeEnabled(true, ['ptt'], 'ptt:stock')).toBe(true);
+    expect(isSourceAutoSummarizeEnabled(true, ['dcard'], 'dcard:tech_job')).toBe(true);
+    expect(isSourceAutoSummarizeEnabled(true, ['dcard'], 'ptt:stock')).toBe(false);
+
+    // Pure per-board toggle helper (`isSourceAutoSummarizeEnabled` + `togglePerBoardAutoSummarize`)
+    const known = ['ptt:stock', 'ptt:gossiping', 'dcard:tech_job'];
+    expect(isSourceAutoSummarizeEnabled(false, [], 'ptt:stock')).toBe(false);
+    expect(isSourceAutoSummarizeEnabled(true, [], 'ptt:stock')).toBe(true);
+    expect(isSourceAutoSummarizeEnabled(true, ['ptt:stock'], 'ptt:stock')).toBe(true);
+    expect(isSourceAutoSummarizeEnabled(true, ['ptt:stock'], 'ptt:gossiping')).toBe(false);
+
+    // OFF -> ON single board
+    expect(togglePerBoardAutoSummarize(false, [], known, 'PTT:Stock', true)).toEqual({
+      enabled: true,
+      sources: ['ptt:stock'],
+    });
+    // ON specific -> add second board
+    expect(togglePerBoardAutoSummarize(true, ['ptt:stock'], known, 'dcard:tech_job', true)).toEqual({
+      enabled: true,
+      sources: ['ptt:stock', 'dcard:tech_job'],
+    });
+    // ON specific -> remove last board -> OFF
+    expect(togglePerBoardAutoSummarize(true, ['ptt:stock'], known, 'ptt:stock', false)).toEqual({
+      enabled: false,
+      sources: [],
+    });
+    // ON all (`[]`) -> disable one board -> expands to remaining known boards
+    expect(togglePerBoardAutoSummarize(true, [], known, 'ptt:gossiping', false)).toEqual({
+      enabled: true,
+      sources: ['ptt:stock', 'dcard:tech_job'],
+    });
+    // ON all (`[]`) with only 1 known board -> disable it -> OFF
+    expect(togglePerBoardAutoSummarize(true, [], ['ptt:stock'], 'ptt:stock', false)).toEqual({
+      enabled: false,
+      sources: [],
+    });
+
+    // `spaceFeedSourceKey` maps PTT RSS, Dcard RSSHub, generic RSS, and push bridges cleanly
+    expect(
+      spaceFeedSourceKey({
+        kind: 'rss',
+        platform: 'ptt',
+        title: 'PTT Soft_Job',
+        url: 'https://www.ptt.cc/bbs/Soft_Job/index.html',
+      }),
+    ).toBe('ptt:soft_job');
+    expect(
+      spaceFeedSourceKey({
+        kind: 'rss',
+        platform: 'dcard',
+        title: 'Dcard 科技業',
+        url: 'https://rsshub.example/dcard/tech_job',
+      }),
+    ).toBe('dcard:tech_job');
+    expect(
+      spaceFeedSourceKey({
+        kind: 'rss',
+        platform: 'rss',
+        title: 'Stratechery',
+        url: 'https://stratechery.com/feed/',
+      }),
+    ).toBe('rss:stratechery.com');
+    expect(spaceFeedSourceKey({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge', url: null })).toBe('dcard');
   });
 });

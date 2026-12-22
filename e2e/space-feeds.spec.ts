@@ -610,7 +610,14 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     // Ensure automation flags start disabled even if a prior run aborted before cleanup.
     await context.request
       .put('/api/feeds/taste', {
-        data: { autoDigest: false, autoDigestSources: [], autoSummarizeComments: false, autoSummarizeSources: [] },
+        data: {
+          autoDigest: false,
+          autoDigestSources: [],
+          autoSummarizePosts: false,
+          autoSummarizePostSources: [],
+          autoSummarizeComments: false,
+          autoSummarizeSources: [],
+        },
       })
       .catch(() => undefined);
 
@@ -729,7 +736,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
                 platform: 'ptt',
                 author: 'replydev (回文工程師)',
                 title: `Re: ${title}`,
-                text: '補充一下同一間外商二面的系統設計題目。',
+                text:
+                  '補充一下同一間外商二面的系統設計題目與面試細節：面試官先請我設計一個高併發的分散式通知排程系統，接著深入追問資料庫分片策略、訊息佇列重試機制、冪等性處理與監控告警指標，整場討論節奏非常紮實，建議準備時多練習估計 QPS、儲存空間與權衡一致性跟延遲。',
                 url: 'https://www.ptt.cc/bbs/Soft_Job/M.1765872060.A.778.html',
                 publishedAt: Date.now() - 60_000,
                 pttBoard: 'Soft_Job',
@@ -801,6 +809,45 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
           contrarian: 'bob 質疑薪資水準偏低。',
           commentCount: 7,
           cached: summarizeCallCount > 1 && !lastSummarizeForce,
+          usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+        }),
+      });
+    });
+
+    let postSummaryCallCount = 0;
+    let lastPostSummaryForce = false;
+    let lastPostSummaryLang: string | undefined;
+    await page.route('**/api/feeds/digest/enrich', async (route) => {
+      const body = (route.request().postDataJSON() ?? {}) as { cardIds?: string[]; vaultId?: string; force?: boolean; lang?: string };
+      const cardId = body.cardIds?.[0] ?? '';
+      postSummaryCallCount++;
+      lastPostSummaryForce = body.force === true;
+      lastPostSummaryLang = body.lang;
+      const isCachedHit = postSummaryCallCount > 1 && !lastPostSummaryForce;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          enriched: [
+            {
+              cardId,
+              vaultId: body.vaultId || vaultId,
+              lang: body.lang || 'en',
+              labels: ['面試心得', '系統設計'],
+              summary: lastPostSummaryForce
+                ? '更新摘要：詳細整理台北外商二面系統設計與高併發架構考點。'
+                : '摘要：分享台北外商與新創軟體工程師面試流程、薪資與系統設計準備重點。',
+              clusterKey: '',
+              clusterTitle: '',
+              kind: 'discussion',
+              quality: 4,
+              entities: ['PTT Soft_Job'],
+              updatedAt: Date.now(),
+            },
+          ],
+          cacheHits: isCachedHit ? 1 : 0,
+          freshCount: isCachedHit ? 0 : 1,
+          remainingUnenriched: 0,
           usage: { used: 1, limit: 100, remaining: 99, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
         }),
       });
@@ -979,6 +1026,15 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await expect(commentsBox).toContainText('剛刷新看到的最新推文！');
     await expect(commentsBox.locator('.feed-comment')).toHaveCount(7);
 
+    // Manual "Summarize post" action on the post page renders AI post summary on demand, sends canonical lang (never raw en-US),
+    // and hides the manual "Summarize post" button once the summary is rendered.
+    await postPage.getByRole('button', { name: 'Summarize post' }).click();
+    const manualPostSummary = postPage.getByRole('region', { name: 'AI post summary' });
+    await expect(manualPostSummary).toBeVisible({ timeout: 10_000 });
+    await expect(manualPostSummary).toContainText('分享台北外商與新創軟體工程師面試流程');
+    expect(lastPostSummaryLang).not.toBe('en-US');
+    await expect(postPage.getByRole('button', { name: 'Summarize post' })).toHaveCount(0);
+
     // Summarize -> shows AI comment summary and sends real cardId.
     await commentsBox.getByRole('button', { name: 'Summarize' }).click();
     const aiSummary = commentsBox.getByRole('region', { name: 'AI comment summary' });
@@ -1026,41 +1082,100 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     await updatedCommentsBtn.click();
     await expect(postPage).toBeVisible({ timeout: 10_000 });
     await expect(postPage.getByRole('region', { name: 'Comments' })).toBeVisible();
+    // Reopening a post whose AI summary is already in the per-account cache must show it immediately and NOT render a duplicate Summarize post button.
+    await expect(postPage.getByRole('region', { name: 'AI post summary' })).toBeVisible();
+    await expect(postPage.getByRole('button', { name: 'Summarize post' })).toHaveCount(0);
 
-    // 5. Configure per-board Auto-Digest & Auto-Summarize Comments in Feed algorithm settings -> verify persistence across reload
-    //    and automatic on-open comment summary (showing `Cached` + `Refresh comment summary` sending `force: true`).
+    // 5. Configure per-board Auto-Summarize Post & Comments directly on the board row in Sources & sync (`/vault/:id/feeds`),
+    //    verify persistence across reload AND automatic sync with Feed algorithm (`/vault/:id/algorithm`), then confirm
+    //    opening a post auto-summarizes BOTH the post and comments (showing `Cached` + `Refresh` sending `force: true`).
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
+    const boardAutoGroup = page.getByRole('group', { name: /Auto-summarize on open for PTT Soft_Job/i });
+    await expect(boardAutoGroup).toBeVisible({ timeout: 15_000 });
+    const boardPostToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i });
+    const boardCommentsToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i });
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      boardPostToggle.click(),
+    ]);
+    await expect(boardPostToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await Promise.all([
+      page.waitForResponse((r) => r.url().includes('/api/feeds/taste') && r.request().method() === 'PUT' && r.ok()),
+      boardCommentsToggle.click(),
+    ]);
+    await expect(boardCommentsToggle).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await assertLayoutInvariants(page, 'Feed Sources Per-Board Auto-Summarize Desktop');
+
+    // Verify 390px Dark mobile layout invariants on Sources & sync per-board pills.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Sources Per-Board Auto-Summarize Mobile Dark');
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    await page.reload();
+    await expect(
+      page.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i }),
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+    await expect(
+      page.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i }),
+    ).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/algorithm`);
     await expect(page.getByRole('heading', { name: 'Feed algorithm', exact: true })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: 'Save algorithm preferences' })).toBeEnabled({ timeout: 15_000 });
+    // Both toggles & PTT Soft_Job board chips are already synced from Sources & sync!
+    await expect(page.getByLabel('Auto-summarize post on open')).toBeChecked();
+    await expect(page.getByRole('group', { name: 'Auto-summarize post boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByLabel('Auto-summarize comments on open')).toBeChecked();
+    await expect(page.getByRole('group', { name: 'Auto-summarize comment boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
     await page.getByLabel('Background AI auto-digest').check();
     const digestBoards = page.getByRole('group', { name: 'Auto-digest boards' });
     await expect(digestBoards).toBeVisible();
     await digestBoards.getByRole('button', { name: 'PTT Soft_Job' }).click();
-    await page.getByLabel('Auto-summarize comments on open').check();
-    const summarizeBoards = page.getByRole('group', { name: 'Auto-summarize comment boards' });
-    await expect(summarizeBoards).toBeVisible();
-    await summarizeBoards.getByRole('button', { name: 'PTT Soft_Job' }).click();
     await page.getByRole('button', { name: 'Save algorithm preferences' }).click();
     await expect(page.getByText(/Algorithm preferences saved/)).toBeVisible();
 
     await page.reload();
+    await expect(page.getByLabel('Auto-summarize post on open')).toBeChecked({ timeout: 15_000 });
     await expect(page.getByLabel('Auto-summarize comments on open')).toBeChecked({ timeout: 15_000 });
     await expect(page.getByRole('group', { name: 'Auto-digest boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('group', { name: 'Auto-summarize post boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('group', { name: 'Auto-summarize comment boards' }).getByRole('button', { name: 'PTT Soft_Job' })).toHaveAttribute('aria-pressed', 'true');
     await assertLayoutInvariants(page, 'Feed Algorithm Per-Board Automation Desktop');
 
-    // Return to PTT space and open the unread `Re:` post -> comments auto-summarize on open without clicking Summarize, showing Cached + Refresh!
+    // Return to PTT space and open the unread `Re:` post -> BOTH post summary AND comments summary auto-trigger on open, showing Cached + Refresh!
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
     const replyCard = page.locator('.bubble--feed', { hasText: `Re: ${postCleanTitle}` });
     await expect(replyCard).toBeVisible({ timeout: 15_000 });
     await replyCard.click();
     await expect(postPage).toBeVisible({ timeout: 10_000 });
+
+    const autoPostSummary = postPage.getByRole('region', { name: 'AI post summary' });
+    await expect(autoPostSummary).toBeVisible({ timeout: 10_000 });
+    await expect(autoPostSummary).toContainText('Cached');
+    await expect(postPage.getByRole('button', { name: 'Summarize post' })).toHaveCount(0);
+    await autoPostSummary.getByRole('button', { name: 'Refresh post summary' }).click();
+    await expect.poll(() => lastPostSummaryForce).toBe(true);
+    await expect(autoPostSummary).toContainText('更新摘要：詳細整理台北外商二面系統設計');
+    await expect(autoPostSummary).not.toContainText('Cached');
+
     const autoSummary = postPage.getByRole('region', { name: 'AI comment summary' });
     await expect(autoSummary).toBeVisible({ timeout: 10_000 });
     await expect(autoSummary).toContainText('Cached');
     await autoSummary.getByRole('button', { name: 'Refresh comment summary' }).click();
     await expect.poll(() => lastSummarizeForce).toBe(true);
     await expect(autoSummary).not.toContainText('Cached');
+    await assertLayoutInvariants(page, 'Feed Post Page Auto-Summarize Post & Comments Desktop');
+
+    // Verify 768px compact seam + 390px Dark mobile invariants on the opened post page with both AI summaries visible.
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await assertLayoutInvariants(page, 'Feed Post Page Auto-Summarize Compact 768px');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+    await assertLayoutInvariants(page, 'Feed Post Page Auto-Summarize Mobile 390px Dark');
+    await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    await page.setViewportSize({ width: 1280, height: 800 });
 
     guard.assertClean();
   } finally {
@@ -1070,6 +1185,8 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
         data: {
           autoDigest: false,
           autoDigestSources: [],
+          autoSummarizePosts: false,
+          autoSummarizePostSources: [],
           autoSummarizeComments: false,
           autoSummarizeSources: [],
         },

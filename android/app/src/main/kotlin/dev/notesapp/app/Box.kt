@@ -157,10 +157,11 @@ fun JournalBox(
     // Single resolved destination vault for drafts, encryption, cloud translation, auto-delete, attachments, live location, and send.
     val effectiveVaultId = filter.vaultId ?: activeReply?.card?.vaultId
     val targetVault = effectiveVaultId ?: model.quickNotesVault?.id ?: ""
+    val currentTargetVault by androidx.compose.runtime.rememberUpdatedState(targetVault)
     val targetVaultObj = model.vault(targetVault)
-    // A draft bound for a private or encrypted vault stays on this device, in memory only.
-    val encrypted = targetVaultObj?.let { it.isEncrypted || it.isPrivate } == true
-    val allowCloudTranslate = targetVaultObj?.allowsCloudTranslate != false
+    // A draft bound for a private, encrypted, or unresolved vault stays on this device (fail-closed).
+    val encrypted = targetVaultObj == null || targetVaultObj.isEncrypted || targetVaultObj.isPrivate
+    val allowCloudTranslate = targetVaultObj?.allowsCloudTranslate == true && targetVault !in model.lockedVaults
     val trRev = Translations.revision
     val spaceTrCfg = remember(targetVault, trRev) { Translations.configFor(targetVault) }
     var sendPreview by remember(targetVault) { mutableStateOf<Pair<String, dev.notesapp.core.TranslationEngine?>?>(null) }
@@ -288,10 +289,14 @@ fun JournalBox(
             return@rememberLauncherForActivityResult
         }
         val boxTextAtStage = text
+        val expectedAccount = model.accountId
+        val expectedVault = targetVault
+        val hadStaged = stagedMedia.isNotEmpty()
         model.scope.launch {
             val raw = uris.mapIndexedNotNull { i, uri ->
-                readVisualUri(context, uri, if (stagedMedia.isEmpty() && i == 0) (cap ?: "") else "")
+                readVisualUri(context, uri, if (!hadStaged && i == 0) (cap ?: "") else "")
             }
+            if (model.accountId != expectedAccount || currentTargetVault != expectedVault) return@launch
             val added = pairStagedDrafts(raw)
             if (added.isNotEmpty()) {
                 if (stagedMedia.isEmpty() && !cap.isNullOrEmpty()) stagedConsumedDraft = boxTextAtStage
@@ -355,6 +360,8 @@ fun JournalBox(
         replyTarget: ReplyTarget?,
         sentAttachmentIds: Set<String> = emptySet(),
         clearText: Boolean = true,
+        sentDisappearSeconds: Int? = null,
+        sentViewOnce: Boolean? = null,
     ) {
         if (clearText && (expectedText == null || textState.text.toString() == expectedText)) {
             previousText = start
@@ -368,8 +375,8 @@ fun JournalBox(
         if (sentAttachmentIds.isNotEmpty()) {
             attached.removeAll { it["attrs"]["id"].str in sentAttachmentIds }
         }
-        disappearSeconds = 0
-        viewOnce = false
+        if (sentDisappearSeconds == null || disappearSeconds == sentDisappearSeconds) disappearSeconds = 0
+        if (sentViewOnce == null || viewOnce == sentViewOnce) viewOnce = false
         stopTyping()
         onSent()
     }
@@ -380,6 +387,8 @@ fun JournalBox(
         sendProgress = 0 to drafts.size
         val (target, reply) = currentReply()
         val loc = location
+        val sentDisappear = disappearSeconds
+        val sentVo = viewOnce
         val consumedDraft = stagedConsumedDraft
         val destVaultId = effectiveVaultId
         val mediaTargetVault = destVaultId ?: targetVault
@@ -411,6 +420,8 @@ fun JournalBox(
                             sentLocation = loc,
                             replyTarget = target,
                             clearText = consumedDraft != null,
+                            sentDisappearSeconds = sentDisappear,
+                            sentViewOnce = sentVo,
                         )
                         stagedConsumedDraft = null
                         stagedMedia = emptyList()
@@ -440,6 +451,9 @@ fun JournalBox(
     }
 
     fun addImageUrl(url: String, fallback: String? = null, expectedAfterStrip: String? = null) {
+        val expectedAccount = model.accountId
+        val expectedVault = targetVault
+        val apiClient = model.api
         model.scope.launch {
             try {
                 val inline = Doc.decodeDataImage(url)
@@ -447,11 +461,16 @@ fun JournalBox(
                     if (fallback != null || expectedAfterStrip != null) restoreImageUrl(url, fallback, expectedAfterStrip)
                     return@launch
                 }
-                val data = inline ?: withContext(Dispatchers.IO) { model.api.fetchPicture(url) }
-                val node = Attachments.addPhoto(data, targetVault, model)
+                val data = inline ?: withContext(Dispatchers.IO) { apiClient.fetchPicture(url) }
+                if (model.accountId != expectedAccount || currentTargetVault != expectedVault) return@launch
+                val node = Attachments.addPhoto(data, expectedVault, model)
+                if (model.accountId != expectedAccount || currentTargetVault != expectedVault) return@launch
                 attached.add(node)
-                Attachments.tellKept(listOf(node), targetVault, model)
+                Attachments.tellKept(listOf(node), expectedVault, model)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (model.accountId != expectedAccount || currentTargetVault != expectedVault) return@launch
                 model.say(e.message ?: "That picture couldn't be brought in.")
                 if (fallback != null || expectedAfterStrip != null) restoreImageUrl(url, fallback, expectedAfterStrip)
             }
@@ -616,7 +635,8 @@ fun JournalBox(
         if (TodoLines.isBlank(typed) && added.isEmpty() && loc == null) return
         val nowMs = System.currentTimeMillis()
         val vaultAutoDel = targetVaultObj?.chat?.autoDeleteSeconds?.takeIf { it > 0 }?.let { nowMs + it * 1000L }
-        val perEntryExp = disappearSeconds.takeIf { it > 0 }?.let { nowMs + it * 1000L }
+        val sentDisappear = disappearSeconds
+        val perEntryExp = sentDisappear.takeIf { it > 0 }?.let { nowMs + it * 1000L }
         val effectiveExp = listOfNotNull(vaultAutoDel, perEntryExp).minOrNull()
         val isViewOnce = viewOnce
         val wordsTrim = typed.trim()
@@ -643,7 +663,14 @@ fun JournalBox(
                             viewOnce = isViewOnce,
                         )
                         if (ids.isNotEmpty()) {
-                            clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
+                            clearDraftAfterSend(
+                                typed,
+                                loc,
+                                target,
+                                added.mapNotNull { it["attrs"]["id"].str }.toSet(),
+                                sentDisappearSeconds = sentDisappear,
+                                sentViewOnce = isViewOnce,
+                            )
                             if (afterSavedReminder != null) {
                                 model.caughtUp()
                                 attachReminderAfterSave(ids.last(), afterSavedReminder)
@@ -718,7 +745,14 @@ fun JournalBox(
                 when (val r = model.save(finalEntries, opts)) {
                     is SaveResult.Saved -> {
                         sendPreview = null
-                        clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
+                        clearDraftAfterSend(
+                            typed,
+                            loc,
+                            target,
+                            added.mapNotNull { it["attrs"]["id"].str }.toSet(),
+                            sentDisappearSeconds = sentDisappear,
+                            sentViewOnce = isViewOnce,
+                        )
                         model.caughtUp()
                         val lastId = r.ids.lastOrNull()
                         model.lastSaved = lastId
@@ -952,12 +986,17 @@ fun JournalBox(
                     onPickTarget = { next -> Translations.updateSpaceConfig(targetVault) { it.copy(sendTo = next) } },
                     onPreview = {
                         val trimmed = text.trim()
+                        val expectedAccount = model.accountId
+                        val expectedVault = targetVault
                         if (trimmed.isNotEmpty() && !previewingSend) {
                             previewingSend = true
                             val toLang = effectiveSendTarget.code
                             model.scope.launch {
                                 try {
                                     val tr = Translations.translateDraftText(listOf("", trimmed), toLang, allowCloudTranslate, model)
+                                    if (model.accountId != expectedAccount || currentTargetVault != expectedVault || textState.text.toString().trim() != trimmed) {
+                                        return@launch
+                                    }
                                     when (tr.kind) {
                                         "done" -> sendPreview = tr.pieces.filter { it.isNotBlank() }.joinToString("\n") to tr.via
                                         "same" -> model.say("Already in ${dev.notesapp.core.TranslationCore.languageName(toLang)}.")
@@ -1313,7 +1352,14 @@ fun JournalBox(
                                     )
                                 }
                             }
-                            clearDraftAfterSend(typed, loc, target, added.mapNotNull { it["attrs"]["id"].str }.toSet())
+                            clearDraftAfterSend(
+                                typed,
+                                loc,
+                                target,
+                                added.mapNotNull { it["attrs"]["id"].str }.toSet(),
+                                sentDisappearSeconds = disappearSeconds,
+                                sentViewOnce = viewOnce,
+                            )
                             sendDialogMode = null
                             model.say("Scheduled · ${dev.notesapp.core.EntryReminders.formatReminderTime(pick.at)}")
                         }

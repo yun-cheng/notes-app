@@ -108,6 +108,7 @@ class MainActivity : FragmentActivity() {
 
     /** Set while an internal picker or chooser the app opened is in front, NOT an external browser tab. */
     private var ownScreen = false
+    private var pickerLockJob: kotlinx.coroutines.Job? = null
 
     private fun isInternalPickerIntent(intent: Intent?): Boolean {
         intent ?: return false
@@ -175,16 +176,41 @@ class MainActivity : FragmentActivity() {
 
     override fun onStop() {
         super.onStop()
+        val wasOwnScreen = ownScreen
         ownScreen = false
         model.setLiveActive(false)
         model.flushTelemetry()
-        // The screen going off locks them too.
-        if (!(getSystemService(POWER_SERVICE) as PowerManager).isInteractive) model.lockAll()
+        val interactive = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+        // Lock on every background stop (covering notification-shade switches and incoming calls where
+        // onUserLeaveHint() never fires), except during configuration changes, biometric prompts, or active
+        // internal pickers (which still arm a bounded fallback timer so vaults never stay unlocked indefinitely).
+        if (!isChangingConfigurations && !VaultGuard.biometricPromptActive) {
+            if (!wasOwnScreen || !interactive) {
+                pickerLockJob?.cancel()
+                pickerLockJob = null
+                model.lockAll()
+            } else {
+                pickerLockJob?.cancel()
+                val graceMs = VaultGuard.idleMs ?: 120_000L
+                pickerLockJob = model.scope.launch {
+                    kotlinx.coroutines.delay(graceMs)
+                    model.lockAll()
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        pickerLockJob?.cancel()
+        pickerLockJob = null
     }
 
     override fun onResume() {
         super.onResume()
         ownScreen = false
+        pickerLockJob?.cancel()
+        pickerLockJob = null
         model.newDay()
         model.setLiveActive(true)
         model.scope.launch { Updates.look(applicationContext) }
@@ -205,15 +231,24 @@ class MainActivity : FragmentActivity() {
             intent.removeExtra(CallForegroundService.EXTRA_RETURN_TO_CALL)
         }
         intent.getStringExtra("cardId")?.let { cid ->
-            val lockedVid = model.index.lockedCards[cid]
-            if (lockedVid == null || model.vault(lockedVid)?.hidden != true) {
-                model.openEntry = cid
+            if (model.loaded) {
+                val lockedVid = model.index.lockedCards[cid]
+                if (lockedVid == null || model.vault(lockedVid)?.hidden != true) {
+                    model.openEntry = cid
+                }
+            } else {
+                model.pendingOpenEntry = cid
             }
         }
         intent.getStringExtra("vaultId")?.let { vid ->
-            val v = model.vault(vid)
-            if (v == null || !v.hidden || vid in model.openVaults) {
-                model.page = Page.Journal(dev.notesapp.core.StreamFilter(vaultId = vid))
+            if (model.loaded) {
+                val v = model.vault(vid)
+                if (v == null || !v.hidden || vid in model.openVaults) {
+                    model.page = v?.let { Page.forSpace(it, vid in model.lockedVaults) }
+                        ?: Page.Journal(dev.notesapp.core.StreamFilter(vaultId = vid))
+                }
+            } else {
+                model.pendingOpenVault = vid
             }
         }
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
@@ -259,12 +294,23 @@ class MainActivity : FragmentActivity() {
                     else -> dev.notesapp.core.Calls.parseCallToken(data.toString())
                 }
                 if (callToken != null) {
-                    model.calls.openGuestCall(callToken)
+                    if (model.phase == AppModel.Phase.loading) {
+                        model.pendingGuestCallToken = callToken
+                    } else {
+                        model.calls.openGuestCall(callToken)
+                    }
                     intent.data = null
                 } else if (data.scheme == BuildConfig.APP_SCHEME && data.host == "journal") {
                     val entryId = path.trimStart('/').takeIf { it.isNotEmpty() }
                     if (entryId != null) {
-                        model.openEntry = entryId
+                        if (model.loaded) {
+                            val lockedVid = model.index.lockedCards[entryId]
+                            if (lockedVid == null || model.vault(lockedVid)?.hidden != true) {
+                                model.openEntry = entryId
+                            }
+                        } else {
+                            model.pendingOpenEntry = entryId
+                        }
                         intent.data = null
                     }
                 } else if (data.scheme == BuildConfig.APP_SCHEME && data.host == "capture") {

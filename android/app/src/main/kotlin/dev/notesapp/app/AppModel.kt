@@ -149,8 +149,8 @@ sealed class Page {
     companion object {
         /** The page to open when picking a space: its configured `defaultLayout` when unlocked, else List (newest-first for Feed Spaces). */
         fun forSpace(vault: Vault, locked: Boolean): Page {
-            if (locked) return Journal(StreamFilter(vaultId = vault.id))
             val defaultSort = if (vault.isFeedSpace) StreamFilter.Sort.Newest else StreamFilter.Sort.Written
+            if (locked) return Journal(StreamFilter(vaultId = vault.id, sort = defaultSort))
             return when (vault.chat?.defaultLayout) {
                 "board" -> Journal(StreamFilter(vaultId = vault.id, board = "state"))
                 "calendar" -> Calendar(StreamFilter(type = StreamFilter.EntryType.todo, vaultId = vault.id, across = false))
@@ -534,8 +534,17 @@ class AppModel(private val context: Context, val site: String) {
     val spaceEventsCache = androidx.compose.runtime.mutableStateMapOf<String, List<dev.notesapp.core.SpaceEvent>>()
 
     fun loadSpaceEvents(vaultId: String) {
+        val expectedAccount = account?.id ?: return
+        val apiClient = api
         scope.launch {
-            runCatching { api.spaceEvents(vaultId) }.onSuccess { got ->
+            val got = try {
+                apiClient.spaceEvents(vaultId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
+            }
+            if (account?.id == expectedAccount) {
                 spaceEventsCache[vaultId] = got
             }
         }
@@ -925,25 +934,24 @@ class AppModel(private val context: Context, val site: String) {
     /** Stacks opened in the journal stream, kept while the app stays open, as the web's `openStacks`. */
     var openStacks by mutableStateOf<Set<String>>(emptySet())
 
-    /** Per-card read tracking for Feed Spaces (persisted per account in `Settings`). */
+    /** Per-card read tracking for Feed Spaces (persisted per account in `Settings`, hydrated on account open). */
     private var readFeedIdsAccount by mutableStateOf("")
     private var readFeedIdsCache by mutableStateOf<Set<String>>(emptySet())
     val readFeedIds: Set<String>
-        get() {
-            val acc = accountId
-            if (acc != readFeedIdsAccount) {
-                readFeedIdsAccount = acc
-                readFeedIdsCache = Settings.readFeedIds(acc)
-            }
-            return readFeedIdsCache
-        }
+        get() = readFeedIdsCache
+
+    private fun hydrateReadFeedIds(acc: String) {
+        readFeedIdsAccount = acc
+        readFeedIdsCache = if (acc.isBlank()) emptySet() else Settings.readFeedIds(acc)
+    }
 
     fun markFeedCardRead(cardId: String) {
         val acc = accountId
         if (acc.isBlank() || cardId.isBlank()) return
-        val cur = readFeedIds
+        if (acc != readFeedIdsAccount) hydrateReadFeedIds(acc)
+        val cur = readFeedIdsCache
         if (cardId in cur) return
-        val next = cur + cardId
+        val next = LinkedHashSet<String>(cur.size + 1).apply { addAll(cur); add(cardId) }
         readFeedIdsCache = next
         Settings.saveReadFeedIds(acc, next)
     }
@@ -1005,6 +1013,10 @@ class AppModel(private val context: Context, val site: String) {
     /** Text shared into the app from another, for the journal box. */
     var sharedText by mutableStateOf<String?>(null)
     var pendingCaptureVault by mutableStateOf<String?>(null)
+    /** Cold-start deep-link / notification navigation targets consumed once `loaded` (never wiped by `resetSessionState`). */
+    var pendingOpenEntry by mutableStateOf<String?>(null)
+    var pendingOpenVault by mutableStateOf<String?>(null)
+    var pendingGuestCallToken by mutableStateOf<String?>(null)
 
     /** Matches a visible, unlocked, writable space for external capture deep links (never probes hidden spaces). */
     fun findCaptureVault(query: String): Vault? =
@@ -1453,10 +1465,14 @@ class AppModel(private val context: Context, val site: String) {
         photoPlacesGen++
         photoPlaceOpGen.clear()
         pendingPutPhotoPlaces.clear()
+        Attachments.cancelUploads()
         Attachments.clearOpenCacheAsync(scope)
         Attachments.evictBitmaps()
+        WebImages.clear()
+        LinkPreviews.clear()
         clearStickerCache()
         FeedRemoteImages.clearCache()
+        PhotoPeopleStore.detach()
         liveFeedCommentCounts = emptyMap()
         feedQuickFilter = null
         readFeedIdsAccount = ""
@@ -1469,6 +1485,17 @@ class AppModel(private val context: Context, val site: String) {
         loaded = false
         preview = null
         indexed = null
+        vaults = emptyList()
+        chatFolders = emptyList()
+        shared = emptyList()
+        sharedInto = emptyMap()
+        commentCounts = emptyMap()
+        unsynced = emptySet()
+        uploads = UploadState()
+        notifyDefault = "all"
+        toast = null
+        idleLock?.cancel()
+        idleLock = null
         cards = emptyList()
         index = CardIndex()
         openEntry = null
@@ -1479,6 +1506,9 @@ class AppModel(private val context: Context, val site: String) {
             sharedText = null
             sharedUris = emptyList()
             pendingCaptureVault = null
+            pendingOpenEntry = null
+            pendingOpenVault = null
+            pendingGuestCallToken = null
         }
         copyOffer = null
         commandPaletteOpen = false
@@ -1486,6 +1516,7 @@ class AppModel(private val context: Context, val site: String) {
         openNewSpace = false
         trail = emptyList()
         Drafts.onRemoteChange = null
+        Drafts.detach()
         Translations.detachAccount()
         ViewOnceState.clear()
         LiveLocationManager.stopAll(this)
@@ -1530,12 +1561,13 @@ class AppModel(private val context: Context, val site: String) {
     ) {
         val oldSync = sync
         sync = null
-        // Cold-launch ACTION_SEND / capture intents arrive in onCreate before open() finishes.
+        // Wipe previous account's decrypted AES keys synchronously before suspending on network/sync teardown.
+        repo.keyring.forgetAll()
+        // Cold-launch ACTION_SEND / capture / notification intents arrive in onCreate before open() finishes.
         val isColdStart = this.account == null
         resetSessionState(preservePendingShare = isColdStart)
         oldSync?.stop()
         repo.onChange = null
-        repo.keyring.forgetAll()
         repo = openRepo(account.id)
         if (initialVaults != null) repo.applyAccess(initialVaults, emptyList())
         repo.onChange = { scope.launch { changed(); TelegramLiveService.notifyCardsChanged() } }
@@ -1559,6 +1591,9 @@ class AppModel(private val context: Context, val site: String) {
 
     private suspend fun begin(account: Account, token: String, clearAddingAccount: Boolean = false) {
         this.account = account
+        Settings.bindAccount(account.id)
+        LinkPreviews.switchAccount(account.id)
+        hydrateReadFeedIds(account.id)
         PhotoPeopleStore.switchAccount(account.id)
         ViewOnceState.switchAccount(account.id)
         TelegramLiveService.bindAccount(this)
@@ -1566,7 +1601,13 @@ class AppModel(private val context: Context, val site: String) {
         autoArchiving = false
         Drafts.start(this, account.id)
         loadVaultSeen(account.id)
-        Translations.bindAccount(store, account.id)
+        val persistedVaults = runCatching { repo.vaults() }.getOrDefault(emptyList())
+        val persistedVaultById = persistedVaults.associateBy { it.id }
+        val persistedCardVaults = runCatching { repo.allCards() }.getOrDefault(emptyList()).associate { it.id to it.vaultId }
+        Translations.bindAccount(store, account.id) { cardId ->
+            val v = persistedCardVaults[cardId]?.let { persistedVaultById[it] }
+            v == null || !v.allowsCloudTranslate || v.isPrivate || v.isEncrypted
+        }
         scope.launch { loadStickerMeta() }
         repo.setMainVault("vault-${account.id}")
         device = repo.deviceId() to deviceName
@@ -1695,10 +1736,15 @@ class AppModel(private val context: Context, val site: String) {
         LiveLocationManager.stopAll(this)
         ViewOnceState.clear()
         val token = tokens.token(leaving.id)
+        // Capture any active member call before clearing the token/account so we can leave the call cleanly
+        // BEFORE revoking the server session token.
+        val pendingMemberCallLeave = calls.cleanup(sendRemoteLeave = false, leavingToken = token)
         tokens.clear(leaving.id)
         tokenVersion++
         saveAccounts(accounts.filter { it.id != leaving.id })
         val old = repo
+        // Wipe decrypted AES keys synchronously before any async teardown/network stop can suspend.
+        old.keyring.forgetAll()
         // A refresh still reading the old one would show its cards again.
         repo = Repository(MemoryStore())
         refreshes++
@@ -1709,13 +1755,21 @@ class AppModel(private val context: Context, val site: String) {
         account = null
         vaults = emptyList()
         resetSessionState()
-        calls.cleanup()
+        Settings.bindAccount("")
         entryReminders.reset()
         Reminders.cancelAll(context)
         DeviceUnlock.clearAccount(context, leaving.id)
         scope.launch(Dispatchers.IO) { WebmStickerRenderer.clearCache(context) }
-        // Best-effort remote session revoke outside the serialized local teardown so network latency cannot delay wipe.
-        if (token != null) scope.launch(Dispatchers.IO) { runCatching { ServerApi(site, token).signOut() } }
+        // Best-effort remote call leave + session revoke outside serialized local teardown so network latency cannot delay wipe.
+        if (token != null) {
+            scope.launch(Dispatchers.IO) {
+                val leavingApi = ServerApi(site, token)
+                if (pendingMemberCallLeave != null) {
+                    runCatching { leavingApi.leaveCall(pendingMemberCallLeave.first, pendingMemberCallLeave.second) }
+                }
+                runCatching { leavingApi.signOut() }
+            }
+        }
         launchAccountTransition {
             // Keep local teardown non-cancellable so signing out/deleting an account always wipes local state before
             // a subsequent sign-in or switch can run.
@@ -1734,7 +1788,9 @@ class AppModel(private val context: Context, val site: String) {
                             }
                         }.toSet()
                     }
-                    Drafts.forget()
+                    Drafts.forgetAccount(leaving.id)
+                    ViewOnceState.forgetAccount(leaving.id)
+                    LinkPreviews.clear(forgetAccountId = leaving.id)
                     runCatching { old.clear() }
                     Attachments.forgetMemory()
                     PhotoPeopleStore.forgetAccount(leaving.id)
@@ -1742,8 +1798,9 @@ class AppModel(private val context: Context, val site: String) {
                     withContext(Dispatchers.IO) {
                         Attachments.forgetDisk(leaving.id, held)
                         TelegramLiveService.clearStickerDiskCache(leaving.id)
+                        runCatching { context.deleteSharedPreferences("vault_seen_${leaving.id}") }
                     }
-                    Settings.clearFeaturesCache(leaving.id)
+                    Settings.clearAccount(leaving.id)
                 }
                 store?.close()
                 store = null
@@ -1823,7 +1880,9 @@ class AppModel(private val context: Context, val site: String) {
         if (run != refreshes) return
         today = DateKey.today()
         vaults = vs.sortedWith(compareBy({ it.created_at }, { it.id }))
-        Translations.purgeDisallowedVaults(vaults) { id -> index.byId[id]?.vaultId ?: index.lockedCards[id] }
+        for (v in vaults) {
+            if (v.isEncrypted) PhotoPeopleStore.purgeVault(v.id)
+        }
         chatFolders = folders
         notifyDefault = notifyDef
         ensureQuickNotes()
@@ -1853,6 +1912,7 @@ class AppModel(private val context: Context, val site: String) {
         cards = all
         cardsVersion++
         index = next
+        Translations.purgeDisallowedVaults(vaults) { id -> next.byId[id]?.vaultId ?: next.lockedCards[id] }
         if (!sameLock || next.tags != prevIndex.tags) {
             runCatching { repo.keepTagIds(next.live.filter { it.type == dev.notesapp.core.CardType.tag }.map { it.id }) }
         }
@@ -1971,6 +2031,7 @@ class AppModel(private val context: Context, val site: String) {
     suspend fun openVault(vaultId: String) {
         openVaults = openVaults + vaultId
         touchVaults()
+        runCatching { repo.drainPendingConflicts(vaultId) }
         sync?.schedule(scope, 200)
         refresh()
         decodePhotoPlaces()
@@ -1996,8 +2057,17 @@ class AppModel(private val context: Context, val site: String) {
         forgetPhotoText()
         Attachments.clearOpenCacheAsync(scope)
         Attachments.evictBitmaps()
+        WebImages.clear()
+        LinkPreviews.clear()
         FeedRemoteImages.clearCache()
         PhotoPeopleStore.evictAvatars()
+        if (feedQuickFilter?.vaultId in lockedIds) feedQuickFilter = null
+        if (liveFeedCommentCounts.isNotEmpty()) {
+            liveFeedCommentCounts = liveFeedCommentCounts.filterKeys { cid ->
+                val vid = index.byId[cid]?.vaultId ?: index.lockedCards[cid]
+                vid == null || vid !in lockedIds
+            }
+        }
         scope.launch(Dispatchers.IO) { WebmStickerRenderer.clearCache(context) }
         if (VoicePlayback.item?.vaultId in lockedIds) VoicePlayback.stop()
         if (replyingTo?.card?.vaultId in lockedIds) replyingTo = null
@@ -2455,69 +2525,84 @@ class AppModel(private val context: Context, val site: String) {
 
     fun trash(ids: List<String>, keepInTelegram: Boolean = false) {
         if (ids.isEmpty()) return
+        val job = scope.launch { trashNow(ids, keepInTelegram) }
+        pendingMutations.add(job)
+        job.invokeOnCompletion { pendingMutations.remove(job) }
+    }
+
+    /** Moves `ids` to Trash and suspends until local state is refreshed and the Undo toast is posted. */
+    suspend fun trashAndAwait(ids: List<String>, keepInTelegram: Boolean = false) {
+        if (ids.isEmpty()) return
+        val job = scope.launch { trashNow(ids, keepInTelegram) }
+        pendingMutations.add(job)
+        job.invokeOnCompletion { pendingMutations.remove(job) }
+        job.join()
+    }
+
+    private suspend fun trashNow(ids: List<String>, keepInTelegram: Boolean = false) {
+        if (ids.isEmpty()) return
         val targets = ids.mapNotNull { card(it) }
         val ephemeralIds = targets.filter { it.viewOnce || it.effectiveExpiresAt(vault(it.vaultId)?.chat) != null }.map { it.id }.toSet()
         val allEphemeral = ephemeralIds.size == ids.size
         for (id in ids) LiveLocationManager.stop(id, this)
         val group = repo.action()
         val base = if (ids.size == 1) "Moved to Trash" else "Moved ${ids.size} entries to Trash"
-        scope.launch {
-            try {
-                for (id in ids) {
-                    if (id in ephemeralIds) {
-                        repo.update(id, auto = true, undoable = false) { c ->
-                            c.withTitle("")
-                                .withContent(Doc.empty)
-                                .with("pages", null)
-                                .with("location", null)
-                                .with("liveLocation", null)
-                                .with("preview", null)
-                                .with("media", null)
-                                .with("replyTo", null)
-                                .with("sentTranslation", null)
-                                .with("back", null)
-                                .with("stack", null)
-                                .copy(deleted = true)
-                        }
-                    } else {
-                        repo.setDeleted(id, true, group)
+        try {
+            for (id in ids) {
+                if (id in ephemeralIds) {
+                    repo.update(id, auto = true, undoable = false) { c ->
+                        c.withTitle("")
+                            .withContent(Doc.empty)
+                            .with("pages", null)
+                            .with("location", null)
+                            .with("liveLocation", null)
+                            .with("preview", null)
+                            .with("media", null)
+                            .with("replyTo", null)
+                            .with("sentTranslation", null)
+                            .with("back", null)
+                            .with("stack", null)
+                            .copy(deleted = true)
                     }
-                }
-                if (ephemeralIds.isNotEmpty()) repo.purgeChanges(ephemeralIds)
-                if (allEphemeral) {
-                    say("Deleted")
-                    return@launch
-                }
-                val tgItems = if (!keepInTelegram && TelegramLiveService.currentUser != null) {
-                    targets.mapNotNull { c ->
-                        val tg = c.telegram ?: return@mapNotNull null
-                        if (TelegramMediaOut.canDeleteInTelegram(c, vault(c.vaultId), accountId)) c.id to tg.chat else null
-                    }
-                } else emptyList()
-                val tgQueued = if (tgItems.isNotEmpty()) TelegramLiveService.askToDeleteInTelegram(this@AppModel, tgItems) else emptyList()
-                if (tgQueued.isNotEmpty()) {
-                    toast = Toast(
-                        message = "$base · Deleting in Telegram…",
-                        undo = true,
-                        action = "Keep in Telegram" to {
-                            scope.launch {
-                                TelegramLiveService.cancelDeleteInTelegram(this@AppModel, tgQueued)
-                                say("Kept in Telegram")
-                            }
-                        },
-                        onUndo = {
-                            scope.launch { TelegramLiveService.cancelDeleteInTelegram(this@AppModel, tgQueued) }
-                            undo()
-                        },
-                    )
                 } else {
-                    say(base, undoable = true)
+                    repo.setDeleted(id, true, group)
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                say("Couldn't move to Trash.")
             }
+            if (ephemeralIds.isNotEmpty()) repo.purgeChanges(ephemeralIds)
+            refresh()
+            if (allEphemeral) {
+                say("Deleted")
+                return
+            }
+            val tgItems = if (!keepInTelegram && TelegramLiveService.currentUser != null) {
+                targets.mapNotNull { c ->
+                    val tg = c.telegram ?: return@mapNotNull null
+                    if (TelegramMediaOut.canDeleteInTelegram(c, vault(c.vaultId), accountId)) c.id to tg.chat else null
+                }
+            } else emptyList()
+            val tgQueued = if (tgItems.isNotEmpty()) TelegramLiveService.askToDeleteInTelegram(this@AppModel, tgItems) else emptyList()
+            if (tgQueued.isNotEmpty()) {
+                toast = Toast(
+                    message = "$base · Deleting in Telegram…",
+                    undo = true,
+                    action = "Keep in Telegram" to {
+                        scope.launch {
+                            TelegramLiveService.cancelDeleteInTelegram(this@AppModel, tgQueued)
+                            say("Kept in Telegram")
+                        }
+                    },
+                    onUndo = {
+                        scope.launch { TelegramLiveService.cancelDeleteInTelegram(this@AppModel, tgQueued) }
+                        undo()
+                    },
+                )
+            } else {
+                say(base, undoable = true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            say("Couldn't move to Trash.")
         }
     }
 
@@ -2526,7 +2611,7 @@ class AppModel(private val context: Context, val site: String) {
      * attachments under fresh IDs (sealed/stripped to match `dest`), with Open + Undo toast actions.
      */
     fun forwardEntries(cards: List<Card>, dest: Vault) {
-        val targets = cards.filter { !it.deleted && !it.isService }.sortedBy { it.createdAt }
+        val targets = cards.filter { !it.deleted && !it.isService && !it.viewOnce }.sortedBy { it.createdAt }
         if (targets.isEmpty()) return
         scope.launch {
             try {
@@ -2607,16 +2692,24 @@ class AppModel(private val context: Context, val site: String) {
                 }
                 val author = authorFor(dest.id)
                 val group = repo.action()
+                val forwardExcluded = setOf(
+                    "type", "title", "content", "pages", "back", "tags", "createdAt", "editedAt",
+                    "status", "due", "dueTime", "start", "repeat", "waiting", "completedAt",
+                    "pinnedAt", "reactions", "replyTo", "telegram", "viewOnce", "expiresAt",
+                    "liveLocation", "silent", "archived", "template", "viewOnly", "position", "stack",
+                    "batch", "media", "author", "forwardedFrom",
+                )
                 for (card in targets) {
                     val content = ForwardEntry.prepareDoc(card.content, renamed, stripTg)
                     val pages = card.morePages.map { ForwardEntry.prepareDoc(it, renamed, stripTg) }
                     val forwardedFrom = ForwardEntry.attribution(card, vaultNames[card.vaultId])
                     val extra = buildMap<String, kotlinx.serialization.json.JsonElement> {
+                        // Preserve sentTranslation, feed (PTT/Dcard/RSS), call, color, preview, location, and unknown future fields.
+                        for ((k, v) in card.payload) {
+                            if (k !in forwardExcluded) put(k, v)
+                        }
                         author?.let { put("author", it.json) }
                         forwardedFrom?.let { put("forwardedFrom", j(it)) }
-                        card.color?.let { put("color", j(it.name)) }
-                        card.payload["preview"]?.let { put("preview", it) }
-                        card.location?.let { put("location", it.json) }
                         if (card.type == CardType.note) {
                             card.media?.let { put("media", j(it)) }
                             batchFor(card.batch)?.let { put("batch", j(it)) }

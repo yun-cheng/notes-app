@@ -229,9 +229,11 @@ class CallForegroundService : Service() {
         ) {
             stopRequested = false
             val neededTypes = computeServiceTypes(context, useCameraFgs, isScreen)
-            // When the FGS is already running and no new FGS type is needed, update the notification directly
-            // so background mute/timer updates never invoke startForegroundService() unnecessarily.
-            if (running && (neededTypes and activeTypes.inv()) == 0) {
+            // When the FGS is already running with the exact same FGS types, update the notification directly
+            // so mute/timer updates never invoke startForegroundService() unnecessarily; whenever types are
+            // added OR removed (e.g. turning camera or screen share off), re-issue startForeground() so Android
+            // releases unused CAMERA / MEDIA_PROJECTION foreground service types.
+            if (running && neededTypes == activeTypes) {
                 ensureChannels(context)
                 val notif = buildOngoingNotification(context, title, isVideo, isMuted, startedAt, isPrivate)
                 runCatching { NotificationManagerCompat.from(context).notify(ONGOING_NOTIFICATION_ID, notif) }

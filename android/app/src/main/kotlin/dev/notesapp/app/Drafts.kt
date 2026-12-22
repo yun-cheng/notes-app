@@ -188,6 +188,19 @@ object Drafts {
         for ((kind, key, value) in changed) onRemoteChange?.invoke(kind, key, value)
     }
 
+    /** Detaches from the active session (stopping timers and clearing in-memory private drafts) without deleting persisted drafts. */
+    fun detach() {
+        timer?.cancel()
+        timer = null
+        storing?.cancel()
+        storing = null
+        memory.clear()
+        arrived.clear()
+        cached = null
+        model = null
+        accountId = ""
+    }
+
     fun forget() {
         timer?.cancel()
         timer = null
@@ -196,8 +209,15 @@ object Drafts {
         memory.clear()
         arrived.clear()
         cached = null
-        prefs?.edit()?.remove(storeKey)?.apply()
+        if (accountId.isNotEmpty()) prefs?.edit()?.remove(storeKey)?.apply()
+        model = null
         accountId = ""
+    }
+
+    fun forgetAccount(id: String) {
+        if (id.isEmpty()) return
+        if (accountId == id) detach()
+        prefs?.edit()?.remove("drafts:$id")?.apply()
     }
 
     /** A journal draft as the web keeps it, a document, from what's typed in the box. */

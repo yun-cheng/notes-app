@@ -695,8 +695,10 @@ data class Card(
             return "Untitled"
         }
 
-    /** A note or todo the user opened but never wrote anything in. A photo, file, or location counts as something. */
-    val isBlank: Boolean get() = type != CardType.tag && !isStack && location == null && title.isBlank() && tags.isEmpty() && Doc.isBlank(content)
+    /** A note or todo the user opened but never wrote anything in. A photo, file, location, service event, or call counts as something. */
+    val isBlank: Boolean get() =
+        type != CardType.tag && !isStack && !isService && call == null && telegram?.coming == null &&
+            location == null && title.isBlank() && tags.isEmpty() && Doc.isBlank(content)
 }
 
 /**

@@ -93,6 +93,8 @@ object PhotoPeopleStore {
     var error by mutableStateOf<String?>(null); private set
 
     private val avatarCache = android.util.LruCache<String, ImageBitmap>(256)
+    private val fileLock = Any()
+    @Volatile private var purgeGen = 0L
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -110,24 +112,73 @@ object PhotoPeopleStore {
         avatarCache.evictAll()
         activeAccount = accountId
         val f = storeFile(accountId)
-        data = if (f != null && f.exists()) {
-            runCatching { json.decodeFromString(PeopleData.serializer(), f.readText()) }.getOrDefault(PhotoPeople.EMPTY)
-        } else PhotoPeople.EMPTY
+        data = synchronized(fileLock) {
+            if (f != null && f.exists()) {
+                runCatching { json.decodeFromString(PeopleData.serializer(), f.readText()) }.getOrDefault(PhotoPeople.EMPTY)
+            } else PhotoPeople.EMPTY
+        }
         error = null
     }
 
-    fun forgetAccount(accountId: String) {
+    /** Stops scanning and clears in-memory face clusters/avatars without touching disk (for sign-out with `keep`). */
+    fun detach() {
+        stopScan()
+        activeAccount = ""
+        data = PhotoPeople.EMPTY
+        avatarCache.evictAll()
+        error = null
+    }
+
+    /** Stops and joins any active scan before removing an account's face-cluster file so it cannot resurrect on disk. */
+    suspend fun forgetAccount(accountId: String) {
+        val job = scanJob
         if (activeAccount == accountId) {
-            stopScan()
+            activeAccount = ""
             data = PhotoPeople.EMPTY
             avatarCache.evictAll()
+            error = null
         }
-        storeFile(accountId)?.delete()
+        stopScan()
+        runCatching { job?.cancel(); job?.join() }
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                storeFile(accountId)?.delete()
+            }
+        }
+    }
+
+    /** Removes all plaintext face crops belonging to `vaultId` (e.g. when a space is upgraded to E2EE). */
+    fun purgeVault(vaultId: String) {
+        if (vaultId.isBlank()) return
+        purgeGen++
+        val cur = data
+        val removedFaces = cur.faces.filter { it.vaultId == vaultId }
+        if (removedFaces.isEmpty()) return
+        stopScan()
+        val removedPhotoIds = removedFaces.mapTo(HashSet()) { it.photoId }
+        val keptFaces = cur.faces.filterNot { it.vaultId == vaultId }
+        val keptByPerson = keptFaces.groupBy { it.personId }
+        val keptPeople = cur.people.mapNotNull { person ->
+            val faces = keptByPerson[person.id] ?: return@mapNotNull null
+            val cover = if (faces.any { it.id == person.coverFaceId }) person.coverFaceId else faces.first().id
+            person.copy(coverFaceId = cover)
+        }
+        val next = PeopleData(
+            scanned = cur.scanned.filterNot { it in removedPhotoIds },
+            faces = keptFaces,
+            people = keptPeople,
+        )
+        avatarCache.evictAll()
+        persist(next)
     }
 
     private fun writeFile(accountId: String, next: PeopleData) {
+        if (accountId.isBlank()) return
         val f = storeFile(accountId) ?: return
-        runCatching { f.writeTextAtomic(json.encodeToString(PeopleData.serializer(), next)) }
+        synchronized(fileLock) {
+            if (activeAccount != accountId) return
+            runCatching { f.writeTextAtomic(json.encodeToString(PeopleData.serializer(), next)) }
+        }
     }
 
     private fun persist(next: PeopleData) {
@@ -182,17 +233,20 @@ object PhotoPeopleStore {
             try {
                 for ((idx, item) in todo.withIndex()) {
                     if (activeAccount != accountAtStart) break
+                    // Re-check encryption status before each photo so an E2EE upgrade mid-scan never writes face crops.
+                    if (model.vault(item.vaultId)?.isEncrypted == true) continue
+                    val startPurgeGen = purgeGen
                     val bmp = Attachments.bitmap(item.displayId, model, 800)
                     if (bmp != null) {
                         val detected = withContext(Dispatchers.Default) {
                             detectAndDescribe(detector, bmp, item)
                         }
-                        if (detected != null && activeAccount == accountAtStart) {
+                        if (detected != null && activeAccount == accountAtStart && purgeGen == startPurgeGen && model.vault(item.vaultId)?.isEncrypted != true) {
                             val current = data
                             val next = withContext(Dispatchers.Default) {
                                 PhotoPeople.assignFacesToPeople(current, detected, listOf(item.photoId))
                             }
-                            if (activeAccount == accountAtStart) {
+                            if (activeAccount == accountAtStart && purgeGen == startPurgeGen && model.vault(item.vaultId)?.isEncrypted != true) {
                                 data = next
                                 dirtyCount++
                                 if (dirtyCount >= 10) {

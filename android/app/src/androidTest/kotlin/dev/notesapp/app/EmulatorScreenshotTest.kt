@@ -35,7 +35,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performMouseInput
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.rightClick
@@ -553,13 +552,41 @@ class EmulatorScreenshotTest {
         dismissKeyboard()
     }
 
-    private fun clickMenuText(label: String) {
-        val node = composeRule.onNodeWithText(label, useUnmergedTree = true)
-        runCatching {
-            node.performScrollTo()
-            pumpFrames(150L)
+    /**
+     * Scrolls a Compose menu item into view without calling `performScrollTo()`, which spins forever in
+     * Compose 1.9's `do { ... } while (scrolled)` loop when `composeRule.mainClock.autoAdvance == false`
+     * because `ScrollBy` animates via `withFrameNanos`.
+     */
+    private fun scrollNodeIntoViewBounded(node: SemanticsNode) {
+        var parent = node.parent
+        while (parent != null && !parent.config.contains(SemanticsActions.ScrollBy)) {
+            parent = parent.parent
         }
-        node.performClick()
+        val scroller = parent ?: return
+        val viewport = scroller.boundsInRoot
+        if (viewport.height <= 0f) return
+        val itemBounds = node.boundsInRoot
+        val deltaY = when {
+            itemBounds.bottom > viewport.bottom - 8f -> itemBounds.bottom - viewport.bottom + 24f
+            itemBounds.top < viewport.top + 8f -> itemBounds.top - viewport.top - 24f
+            else -> return
+        }
+        composeRule.runOnUiThread {
+            scroller.config[SemanticsActions.ScrollBy].action?.invoke(0f, deltaY)
+        }
+        pumpFrames(250L)
+    }
+
+    private fun clickMenuText(label: String) {
+        repeat(3) {
+            val found = composeRule.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes()
+            val target = found.firstOrNull() ?: return@repeat
+            val before = target.boundsInRoot
+            scrollNodeIntoViewBounded(target)
+            val after = composeRule.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+            if (after == null || kotlin.math.abs(after.top - before.top) < 2f) return@repeat
+        }
+        composeRule.onNodeWithText(label, useUnmergedTree = true).performClick()
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -567,23 +594,18 @@ class EmulatorScreenshotTest {
         // On short landscape tablets (pixel_tablet, 800dp), the bottom pure-media bubbles can push the nearest
         // `journal-bubble` to the extreme top edge (< 48px visible) or above the LazyColumn viewport; swipe up into
         // the stream so a real text bubble is comfortably visible before right-clicking its center.
+        // Never call `performScrollTo()` here because `mainClock.autoAdvance == false` causes Compose's internal
+        // `do { scrollToNode } while (scrolled)` loop to hang indefinitely on animated `ScrollBy`.
         var bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
         var attempts = 0
-        while (bubbles.none { it.boundsInRoot.height >= 48f } && attempts < 3) {
-            if (bubbles.isNotEmpty() && attempts == 0) {
-                val candidate = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+        while (bubbles.none { it.boundsInRoot.height >= 48f } && attempts < 4) {
+            val lists = composeRule.onAllNodes(hasScrollToIndexAction(), useUnmergedTree = true).fetchSemanticsNodes()
+            if (lists.isNotEmpty()) {
+                // Prefer the widest scrollable list (the main journal stream, not the 280dp tablet sidebar).
+                val streamIdx = lists.indices.maxByOrNull { lists[it].boundsInRoot.width } ?: 0
                 runCatching {
-                    composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[candidate].performScrollTo()
-                }
-            } else {
-                val lists = composeRule.onAllNodes(hasScrollToIndexAction(), useUnmergedTree = true).fetchSemanticsNodes()
-                if (lists.isNotEmpty()) {
-                    // Prefer the widest scrollable list (the main journal stream, not the 280dp tablet sidebar).
-                    val streamIdx = lists.indices.maxByOrNull { lists[it].boundsInRoot.width } ?: 0
-                    runCatching {
-                        composeRule.onAllNodes(hasScrollToIndexAction(), useUnmergedTree = true)[streamIdx]
-                            .performTouchInput { swipeDown(startY = top + height * 0.25f, endY = top + height * 0.75f) }
-                    }
+                    composeRule.onAllNodes(hasScrollToIndexAction(), useUnmergedTree = true)[streamIdx]
+                        .performTouchInput { swipeDown(startY = top + height * 0.25f, endY = top + height * 0.75f) }
                 }
             }
             pumpFrames(250L)
@@ -985,7 +1007,7 @@ class EmulatorScreenshotTest {
             resetToJournal()
             rightClickMiddleBubble()
             pumpFrames(350L)
-            composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).performClick()
+            clickMenuText("Forward to…")
             pumpFrames(450L)
             saveShot("feature-forward-picker")
             count++

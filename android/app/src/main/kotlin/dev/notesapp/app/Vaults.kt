@@ -430,7 +430,12 @@ fun VaultsPage(openDrawer: (() -> Unit)?) {
                 back = close,
                 onCreatedVault = { vaultId ->
                     close()
-                    model.page = Page.Journal(StreamFilter(vaultId = vaultId))
+                    val created = model.vault(vaultId)
+                    model.page = if (created != null) {
+                        Page.forSpace(created, vaultId in model.lockedVaults)
+                    } else {
+                        Page.Journal(StreamFilter(vaultId = vaultId))
+                    }
                 },
             )
             is VaultsRoute.Folder -> FolderPage(r.id, close)
@@ -965,10 +970,12 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
         val chosenPreset = preset
 
         working = true
+        val targetAccountId = model.accountId
+        val targetApi = model.api
         model.scope.launch {
             var createdVaultId: String? = null
             try {
-                val created = model.api.createVault(
+                val created = targetApi.createVault(
                     VaultChanges(
                         name = finalName,
                         chat = VaultChatSettings(feed = dev.notesapp.core.SpaceFeedSettings(enabled = true)),
@@ -976,7 +983,7 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                 )
                 createdVaultId = created.id
                 val feedRes = when (chosenPreset.mode) {
-                    "ptt" -> model.api.createPttBoardFeed(
+                    "ptt" -> targetApi.createPttBoardFeed(
                         vaultId = created.id,
                         pttBoard = resolvedBoard!!,
                         minPush = chosenMinPush,
@@ -984,18 +991,18 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                         titleTags = chosenTags,
                         keywords = chosenKeywords,
                     )
-                    "reddit" -> model.api.createRssFeed(
+                    "reddit" -> targetApi.createRssFeed(
                         vaultId = created.id,
                         url = resolvedUrl!!,
                         platform = "reddit",
                         title = "r/$resolvedSub",
                     )
-                    "rss" -> model.api.createRssFeed(
+                    "rss" -> targetApi.createRssFeed(
                         vaultId = created.id,
                         url = resolvedUrl!!,
                         platform = if (chosenPreset.id == "youtube") "youtube" else null,
                     )
-                    else -> model.api.createPushBridge(
+                    else -> targetApi.createPushBridge(
                         vaultId = created.id,
                         platform = chosenPreset.platform,
                         title = if (chosenPreset.id == "ptt-live") "PyPtt Real-Time Bridge" else "${chosenPreset.name} Push Bridge",
@@ -1003,9 +1010,11 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
                 }
                 // Feed is attached — never delete the vault if local persist or sync blips transiently.
                 createdVaultId = null
+                if (model.accountId != targetAccountId) return@launch
                 model.trackEvent("space_created")
                 runCatching { model.repo.putVaults(listOf(created)) }
                 runCatching { model.sync?.sync() }
+                if (model.accountId != targetAccountId) return@launch
                 model.refresh()
 
                 val bridgeToken = feedRes.token
@@ -1030,8 +1039,10 @@ fun NewSpacePage(back: () -> Unit, onCreatedVault: ((String) -> Unit)? = null) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                createdVaultId?.let { vid -> runCatching { model.api.deleteVault(vid, false) } }
-                message = PttFeeds.friendlyError(e, "That feed space couldn't be created.")
+                createdVaultId?.let { vid -> runCatching { targetApi.deleteVault(vid, false) } }
+                if (model.accountId == targetAccountId) {
+                    message = PttFeeds.friendlyError(e, "That feed space couldn't be created.")
+                }
             } finally {
                 working = false
             }
@@ -1583,7 +1594,14 @@ fun VaultDetail(
         }
         val chat = vault.chat ?: VaultChatSettings()
         fun saveChat(next: VaultChatSettings, done: String, onSuccess: () -> Unit = {}) {
-            val norm = next.normalized()
+            // Preserve `feed.enabled = true` on Feed Spaces so editing unrelated chat settings (icon, retention, etc.)
+            // never normalizes a default `SpaceFeedSettings` down to null and demotes the Feed Space.
+            val preserved = if (vault.isFeedSpace && next.feed?.enabled != false) {
+                next.copy(feed = (next.feed ?: dev.notesapp.core.SpaceFeedSettings()).copy(enabled = true))
+            } else {
+                next
+            }
+            val norm = preserved.normalized()
             change(VaultChanges(chat = norm, clearChat = norm == null), done, onSuccess)
         }
 

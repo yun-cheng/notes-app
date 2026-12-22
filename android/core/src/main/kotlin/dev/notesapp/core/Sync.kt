@@ -164,8 +164,7 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                     "ai_default" -> {
                         val access = op.ai_access ?: continue
                         val vaults = api.syncSetAiDefaultAccess(access) ?: continue
-                        repo.finishVaultOp(op)
-                        if (repo.pendingVaultOps().isEmpty()) repo.putVaults(vaults)
+                        repo.finishVaultOp(op, allVaults = vaults)
                     }
                     "folders" -> {
                         val folders = op.folders ?: continue
@@ -179,6 +178,13 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                 throw e
             } catch (e: ApiError.Status) {
                 if (e.code !in 400..499) throw e
+                if (op.op == "create" && e.code == 409 && op.id != null) {
+                    val existing = runCatching { api.vaults().firstOrNull { it.id == op.id } }.getOrNull()
+                    if (existing != null) {
+                        repo.finishVaultOp(op, existing)
+                        continue
+                    }
+                }
                 refused++
                 // A refused create stays queued: dropping it would take the space off this device, and every card
                 // written in it with it. Any other change refused for good is dropped, and the next sync puts the
@@ -197,21 +203,40 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
             if (batch.isEmpty()) return refused.size
             val results = api.push(batch)
             val byId = batch.associateBy { it.id }
+            var progressed = 0
+            val seenIds = HashSet<String>(results.size)
             for (result in results) {
                 val local = byId[result.id] ?: continue
+                seenIds.add(local.id)
                 when (result) {
-                    is PushResult.Ok -> repo.markSynced(local.id, local.updated_at, result.seq)
+                    is PushResult.Ok -> {
+                        repo.markSynced(local.id, local.updated_at, result.seq)
+                        progressed++
+                    }
                     is PushResult.ClientWon -> {
                         repo.markSynced(local.id, local.updated_at, result.seq)
                         repo.saveConflictCopy(result.loser, local)
+                        progressed++
                     }
                     // An edit made while the push was on its way is newer than what lost: it stays, and the next push settles it.
-                    is PushResult.ServerWon -> if (repo.forceRemote(result.server, local.updated_at)) repo.saveConflictCopy(local, result.server)
+                    is PushResult.ServerWon -> {
+                        if (repo.forceRemote(result.server, local.updated_at)) {
+                            repo.saveConflictCopy(local, result.server)
+                        }
+                        progressed++
+                    }
                     is PushResult.Retry -> {}
-                    is PushResult.Refused -> refused.add(local.id)
+                    is PushResult.Refused -> {
+                        if (refused.add(local.id)) progressed++
+                    }
                 }
             }
             if (results.all { it is PushResult.Retry }) return refused.size
+            // Guard against malformed/partial server responses omitting batch IDs so push never spins infinitely.
+            if (progressed == 0 || seenIds.size < batch.size) {
+                for (rec in batch) if (rec.id !in seenIds) refused.add(rec.id)
+                if (progressed == 0) return refused.size
+            }
         }
     }
 
@@ -221,7 +246,7 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
      * of thousands, page by page, would do so dozens of times over.
      */
     private suspend fun pull() {
-        var since = repo.cursor()
+        var (since, gen) = repo.cursorWithGen()
         while (true) {
             val records = LinkedHashMap<String, CardRecord>()
             val gone = LinkedHashSet<String>()
@@ -234,12 +259,22 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                     gone.remove(r.id)
                 }
                 page.gone?.let { gone.addAll(it) }
+                val advanced = page.next > since
                 since = page.next
                 more = page.more
+                if (more && !advanced) {
+                    throw IllegalStateException("Sync pull cursor did not advance (since=$since)")
+                }
             } while (more && records.size < PULL_BATCH)
             repo.applyRemote(records.values.toList())
             if (gone.isNotEmpty()) repo.dropCards(gone.toList())
-            repo.setCursor(since)
+            if (!repo.advanceCursor(gen, since)) {
+                // Another operation (e.g. joining a new space) reset the cursor to 0 while this page was in flight.
+                val next = repo.cursorWithGen()
+                since = next.first
+                gen = next.second
+                continue
+            }
             if (!more) return
         }
     }

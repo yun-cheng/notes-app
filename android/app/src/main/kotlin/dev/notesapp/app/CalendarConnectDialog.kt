@@ -347,10 +347,15 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                     }
                 }
 
-                if (links.isNotEmpty()) {
+                val visibleLinks = links.filter { link ->
+                    val v = model.vault(link.vaultId)
+                    v == null || !(v.hidden && v.id in model.lockedVaults)
+                }
+                if (visibleLinks.isNotEmpty()) {
                     Text("Synced calendars across your devices", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                    for (link in links) {
-                        val spaceName = model.vault(link.vaultId)?.name ?: "Space"
+                    for (link in visibleLinks) {
+                        val v = model.vault(link.vaultId)
+                        val spaceName = v?.resolveLockedDisplay(v.id in model.lockedVaults)?.name ?: "Space"
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Theme.sunken).padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,

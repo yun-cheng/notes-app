@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -40,6 +41,7 @@ fun rememberLocationRequester(named: Boolean = true, onLocation: (CardLocation) 
     val model = LocalModel.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val latestOnLocation by rememberUpdatedState(onLocation)
     var locating by remember { mutableStateOf(false) }
 
     fun fetch() {
@@ -48,7 +50,7 @@ fun rememberLocationRequester(named: Boolean = true, onLocation: (CardLocation) 
         scope.launch {
             try {
                 val loc = readCurrentLocation(context, named)
-                if (loc != null) onLocation(loc)
+                if (loc != null) latestOnLocation(loc)
                 else model.say("Could not determine your current location.")
             } catch (_: SecurityException) {
                 model.say("Location access is turned off. Allow it in Android's settings.")

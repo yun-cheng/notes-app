@@ -264,9 +264,14 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
         discarded = true
         // Keeps isDirty false for the frames before the sheet goes away.
         title = opened
-        val cur = model.card(id)
-        if (cur != null && (cur.payload != original || cur.vaultId != originalVaultId)) {
-            model.update(id) { c -> c.copy(vaultId = originalVaultId, payload = original) }
+        // Unconditionally enqueue the revert through Repository's serialized mutex so any in-flight debounced
+        // saveTitle/savePage that hasn't refreshed model.index yet is strictly overwritten back to `original`.
+        model.update(id) { c ->
+            if (c.payload != original || c.vaultId != originalVaultId) {
+                c.copy(vaultId = originalVaultId, payload = original)
+            } else {
+                c
+            }
         }
         model.say("Discarded changes")
         dismiss()
@@ -371,8 +376,10 @@ fun EntrySheet(id: String, dismiss: () -> Unit) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), itemVerticalAlignment = Alignment.CenterVertically) { Reactions(card, large = true) }
                     if (card.isStack && page == 0) StackList(card)
                     if (card.feed?.isPttArticle == true && page == 0) {
+                        val cardVault = model.vault(card.vaultId)
+                        val allowPreview = !model.viewOnly && cardVault != null && !cardVault.isEncrypted && !cardVault.isWithheld
                         PttSeriesSection(card)
-                        PttCommentsSection(card)
+                        PttCommentsSection(card, allowShortMediaPreview = allowPreview)
                     }
                     CommentsSection(card)
                     Backlinks(card)
@@ -643,7 +650,7 @@ private fun EntryOverflowMenu(
                 model.scope.launch {
                     onFlush()
                     model.flushOpenEditorsAndAwait()
-                    model.trash(listOf(card.id))
+                    model.trashAndAwait(listOf(card.id))
                     onClose()
                 }
             }

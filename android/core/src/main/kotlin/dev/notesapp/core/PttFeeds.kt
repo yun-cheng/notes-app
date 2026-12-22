@@ -216,7 +216,10 @@ object PttFeeds {
             else -> return null
         }
         val safe = safeHttpUrl(candidate) ?: return null
-        return if (safe.startsWith("https://", ignoreCase = true)) safe else null
+        if (!safe.startsWith("https://", ignoreCase = true)) return null
+        val host = runCatching { URI(safe).host }.getOrNull() ?: return null
+        if (!DcardParser.isPublicHostname(host)) return null
+        return safe
     }
 
     fun extractYouTubeId(raw: String?): String? {

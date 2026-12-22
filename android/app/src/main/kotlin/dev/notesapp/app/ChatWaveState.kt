@@ -156,6 +156,16 @@ object ViewOnceState {
         revision++
     }
 
+    fun forgetAccount(leavingAccountId: String) {
+        if (leavingAccountId.isEmpty()) return
+        if (accountId == leavingAccountId) clear()
+        val ctx = appContext ?: return
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove("viewed:$leavingAccountId")
+            .remove("pending:$leavingAccountId")
+            .apply()
+    }
+
     fun recordOf(cardId: String): ViewOnceRecord? = records[cardId]
 
     fun isViewedByMe(cardId: String): Boolean = records[cardId]?.viewedAt != null

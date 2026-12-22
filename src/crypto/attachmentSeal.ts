@@ -109,6 +109,8 @@ function nonce(index: number, last: boolean): Bytes {
   return n;
 }
 
+const MAX_PIECE_BYTES = 16 * 1024 * 1024;
+
 /** Reads a sealed file's header from its first bytes (at least `HEADER_BYTES`, or all of it). */
 export function readHeader(start: Uint8Array): SealedHeader | null {
   if (start.length < 14 || MAGIC.some((b, i) => start[i] !== b)) return null;
@@ -116,7 +118,7 @@ export function readHeader(start: Uint8Array): SealedHeader | null {
   const pieceBytes = view.getUint32(4);
   const idLength = view.getUint16(8);
   const factsAt = 10 + idLength;
-  if (pieceBytes < 1 || start.length < factsAt + 4) return null;
+  if (pieceBytes < 1 || pieceBytes > MAX_PIECE_BYTES || start.length < factsAt + 4) return null;
   const vaultId = new TextDecoder().decode(start.slice(10, factsAt));
   const factsLength = view.getUint32(factsAt);
   const bodyAt = factsAt + 4 + factsLength;

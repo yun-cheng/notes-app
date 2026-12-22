@@ -62,6 +62,13 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   const mountedRef = useRef(true);
   const searchGenRef = useRef(0);
   const busyRef = useRef(false);
+  const vaultStateRef = useRef({ vaults, locked, keyring, accountId });
+  vaultStateRef.current = { vaults, locked, keyring, accountId };
+  const isVaultOpen = (vaultId: string) => {
+    const cur = vaultStateRef.current;
+    const v = cur.vaults.find((x) => x.id === vaultId);
+    return !!v && !v.withheld && !cur.locked.has(vaultId) && (!v.encryption || !!cur.keyring.key(vaultId));
+  };
 
   const writableVaults = useMemo(
     () =>
@@ -116,7 +123,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     const gen = ++searchGenRef.current;
     setSearching(true);
     try {
-      const results = await searchNotion(q);
+      const results = await searchNotion(q, accountId);
       if (mountedRef.current && searchGenRef.current === gen) setItems(results);
     } catch (err) {
       handleRevokedIf409(err);
@@ -129,21 +136,21 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     mountedRef.current = true;
     let alive = true;
-    void loadSyncedNotionLinks(repo)
+    void loadSyncedNotionLinks(repo, { accountId, isCancelled: () => !alive })
       .then((list) => {
         if (alive) setLinks(list);
       })
       .catch(() => {
         if (alive) setLinks([]);
       });
-    fetchNotionStatus()
+    fetchNotionStatus(accountId)
       .then((s) => {
         if (!alive) return;
         setStatus(s);
         if (!s.connected) return;
         const gen = ++searchGenRef.current;
         setSearching(true);
-        void searchNotion('')
+        void searchNotion('', accountId)
           .then((results) => {
             if (alive && searchGenRef.current === gen) setItems(results);
           })
@@ -166,13 +173,13 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
       alive = false;
       mountedRef.current = false;
     };
-  }, [repo, toast]);
+  }, [repo, accountId, toast]);
 
   const connectWithToken = async () => {
     if (!token.trim()) return;
     setConnecting(true);
     try {
-      const res = await connectNotionToken(token.trim());
+      const res = await connectNotionToken(token.trim(), accountId);
       trackEvent('notion_connected');
       if (!mountedRef.current) return;
       setToken('');
@@ -189,7 +196,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   const connectWithOAuth = async () => {
     setConnecting(true);
     try {
-      const { url } = await startNotionOAuth();
+      const { url } = await startNotionOAuth(accountId);
       trackEvent('notion_connected');
       window.location.href = url;
     } catch (err) {
@@ -205,7 +212,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     busyRef.current = true;
     setSyncingId('disconnect');
     try {
-      await disconnectNotion();
+      await disconnectNotion(accountId);
       if (!mountedRef.current) return;
       setStatus((prev) => ({ connected: false, workspaceName: null, oauthEnabled: prev?.oauthEnabled ?? false }));
       setItems([]);
@@ -253,7 +260,17 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     setSyncingId(item.id);
     try {
       const outcome = await syncNotionSource(
-        { index, repo, photos, sync: () => void engine.sync(), accountId, author, sharedInto },
+        {
+          index,
+          repo,
+          photos,
+          sync: () => void engine.sync(),
+          accountId,
+          author,
+          sharedInto,
+          isCancelled: () => !mountedRef.current || vaultStateRef.current.accountId !== accountId,
+          isVaultOpen,
+        },
         item,
         targetVault,
         linked,
@@ -292,7 +309,7 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
     busyRef.current = true;
     setSyncingId(`unlink:${id}`);
     try {
-      const next = await removeSyncedNotionLink(repo, id);
+      const next = await removeSyncedNotionLink(repo, id, { accountId });
       if (mountedRef.current) setLinks(next);
       toast('Unlinked Notion source across devices (imported notes stay in your space)');
     } catch (err) {

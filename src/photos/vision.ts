@@ -101,7 +101,10 @@ export class PhotoVisionStore {
   private read = new WeakMap<VisionRow, { vision: PhotoVision; vector: Int8Array | null }>();
   private batch: ReturnType<typeof setTimeout> | null = null;
   private loading: Promise<void> | null = null;
+  private hydrating: Promise<void> | null = null;
   private hydrated = false;
+  private versionCleared = false;
+  private localWrites = new Map<string, VisionRow>();
   private queue: { photoId: string; vaultId: string; blob: Blob }[] = [];
   private draining = false;
   private stopRequested = false;
@@ -124,7 +127,11 @@ export class PhotoVisionStore {
     const opened = [...this.hidden].some((id) => !vaultIds.includes(id));
     this.hidden = new Set(vaultIds);
     // One no longer private here: what was left out of it is asked for again.
-    if (opened) this.version = '';
+    if (opened) {
+      this.version = '';
+      this.versionCleared = true;
+      void this.meta.set(VERSION, '').catch(() => undefined);
+    }
     this.purge((r) => this.hidden.has(r.vault_id));
   }
 
@@ -208,21 +215,36 @@ export class PhotoVisionStore {
   }
 
   /** Hydrates cached vision entries from IndexedDB immediately so offline search works before the first network sync. */
-  async loadCached(): Promise<void> {
-    if (!this.active || this.hydrated) return;
-    const cached = (await this.meta.get(CACHE).catch(() => null)) as VisionRow[] | null;
-    if (!this.active) return;
-    if (!cached) {
+  loadCached(): Promise<void> {
+    if (!this.active || this.hydrated) return Promise.resolve();
+    if (this.hydrating) return this.hydrating;
+    this.hydrating = (async () => {
+      const cached = (await this.meta.get(CACHE).catch(() => null)) as VisionRow[] | null;
+      if (!this.active) return;
+      if (!cached) {
+        this.hydrated = true;
+        return;
+      }
+      const savedVersion = ((await this.meta.get(VERSION).catch(() => null)) as string | null) ?? '';
+      if (!this.active) return;
+      if (!this.versionCleared) this.version = savedVersion;
       this.hydrated = true;
-      return;
-    }
-    this.version = ((await this.meta.get(VERSION).catch(() => null)) as string | null) ?? '';
-    if (!this.active) return;
-    this.hydrated = true;
-    if (!cached.length) return;
-    // One read since the app opened is newer than what was kept.
-    for (const r of cached) if (!this.rows.has(r.photo_id)) this.rows.set(r.photo_id, r);
-    this.publish();
+      if (!cached.length) return;
+      let droppedPrivate = false;
+      // One read since the app opened is newer than what was kept; never hydrate rows from private/encrypted spaces.
+      for (const r of cached) {
+        if (this.isEncrypted(r.vault_id)) {
+          droppedPrivate = true;
+          continue;
+        }
+        if (!this.rows.has(r.photo_id)) this.rows.set(r.photo_id, r);
+      }
+      this.publish();
+      if (droppedPrivate) void this.persist();
+    })().finally(() => {
+      this.hydrating = null;
+    });
+    return this.hydrating;
   }
 
   /** Refreshes the vision index from the server (at most once per minute unless `force`). */
@@ -233,6 +255,8 @@ export class PhotoVisionStore {
       await this.loadCached();
       if (!this.active) return;
       if (!force && this.now() - this.last < EVERY_MS) return;
+      const writesAtStart = new Map(this.localWrites);
+      const versionClearedAtStart = this.versionCleared;
       try {
         // Only what's new, unless that doesn't add up to what the server has: one deleted, or a space joined or left.
         const since = [...this.rows.values()].reduce((most, r) => Math.max(most, r.updated_at), 0);
@@ -252,12 +276,31 @@ export class PhotoVisionStore {
           version = all.version ?? '';
           changed = true;
         } else this.rows = merged;
-        for (const [id, r] of this.rows) if (this.isEncrypted(r.vault_id)) this.rows.delete(id);
-        this.version = version;
+        // Preserve any freshly analyzed rows that completed while `api.list()` was in flight, and prune older entries.
+        for (const [id, r] of this.localWrites) {
+          if (writesAtStart.get(id) !== r && !this.isEncrypted(r.vault_id)) {
+            this.rows.set(id, r);
+            changed = true;
+          }
+        }
+        for (const [id, r] of writesAtStart) {
+          if (this.localWrites.get(id) === r) this.localWrites.delete(id);
+        }
+        for (const [id, r] of this.rows) {
+          if (this.isEncrypted(r.vault_id)) {
+            this.rows.delete(id);
+            changed = true;
+          }
+        }
+        const clearedDuringLoad = this.versionCleared && !versionClearedAtStart;
+        if (!clearedDuringLoad) {
+          this.version = version;
+          this.versionCleared = false;
+        }
         if (changed) this.publish();
         // The rows first: a version kept without them would never ask for them.
         if (!changed || (await this.persist())) {
-          if (this.active) await this.meta.set(VERSION, version);
+          if (this.active && !clearedDuringLoad) await this.meta.set(VERSION, version);
         }
       } catch {
         // Offline: cached index continues to power search.
@@ -276,6 +319,7 @@ export class PhotoVisionStore {
     for (const [id, r] of this.rows) {
       if (gone(r)) {
         this.rows.delete(id);
+        this.localWrites.delete(id);
         changed = true;
       }
     }
@@ -292,10 +336,15 @@ export class PhotoVisionStore {
     if (!force && this.rows.has(photoId)) return { ok: true, row: this.rows.get(photoId)! };
     const small = await this.prepare(blob);
     if (!this.active) return { ok: false, reason: 'error' };
+    // Re-check privacy right before network upload in case the space turned private/encrypted during resize.
+    if (this.isEncrypted(vaultId)) return { ok: false, reason: 'encrypted', message: 'Photos in a private space aren’t scanned.' };
     const res = await this.api.analyze(photoId, vaultId, small, force);
     if (!this.active) return { ok: false, reason: 'error' };
+    // Re-check privacy before caching in case the space turned private/encrypted while Workers AI ran.
+    if (this.isEncrypted(vaultId)) return { ok: false, reason: 'encrypted', message: 'Photos in a private space aren’t scanned.' };
     if (res.ok) {
       this.rows.set(res.row.photo_id, res.row);
+      this.localWrites.set(res.row.photo_id, res.row);
       this.soon();
       if (!batch) await this.settle();
     }
@@ -371,9 +420,9 @@ export class PhotoVisionStore {
     this.setProgress({ running: true, done: 0, total: todo.length, limited: false, unavailable: false });
     try {
       for (const item of todo) {
-        if (this.stopRequested || !this.active) break;
+        if (this.stopRequested || !this.active || !this.isEnabled()) break;
         const blob = await fetchBlob(item.displayId).catch(() => null);
-        if (this.stopRequested || !this.active) break;
+        if (this.stopRequested || !this.active || !this.isEnabled()) break;
         if (blob) {
           const res = await this.analyze(item.id, item.vaultId, blob, { batch: true }).catch((): VisionAnalyzeResult => ({ ok: false, reason: 'error' }));
           if (!this.active) break;

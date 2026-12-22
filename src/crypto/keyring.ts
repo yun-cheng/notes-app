@@ -37,7 +37,11 @@ export class Keyring implements PayloadCodec {
   }
 
   setVaults(vaults: Vault[]) {
-    this.encrypted = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
+    const next = new Set(vaults.filter((v) => v.encryption).map((v) => v.id));
+    const same = next.size === this.encrypted.size && [...next].every((id) => this.encrypted.has(id));
+    if (same) return;
+    this.encrypted = next;
+    this.changed();
   }
 
   isEncrypted = (vaultId: string) => this.encrypted.has(vaultId);

@@ -176,4 +176,19 @@ describe('AttachmentKeeper', () => {
     expect(t.server.removed).toEqual([]);
     expect(t.forgotten).toEqual([]);
   });
+
+  it('chunks api.mark calls to <= 500 items so large vaults never hit server 400 limits', async () => {
+    const t = setup([]);
+    t.rows.length = 0;
+    for (let i = 0; i < 620; i++) t.rows.push(row(`att-${i}`));
+    const batchSizes: number[] = [];
+    const origMark = t.server.api.mark;
+    t.server.api.mark = async (change) => {
+      batchSizes.push(change.trash.length + change.keep.length);
+      return origMark(change);
+    };
+    t.clock.now += DAY;
+    await t.keeper.sweep(true);
+    expect(batchSizes).toEqual([500, 120]);
+  });
 });

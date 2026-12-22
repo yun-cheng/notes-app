@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { b64url } from '../crypto/webPush';
+import { b64url, encryptPayload, MAX_PUSH_PLAINTEXT_BYTES } from '../crypto/webPush';
 import type { Card, Vault } from '../domain/types';
 import { PENDING_VAULT_OPS_KEY } from '../storage/vaultOps';
 import { planDigest, planReminders, sealPlan, sealReminders, type ReminderBrowser } from './sealed';
@@ -72,6 +72,51 @@ describe('reminders sealed on the device', () => {
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it('redacts encrypted, hidden, and disguised vault titles/URLs, excludes disappearing/view-once todos, and skips corrupt browsers', async () => {
+    const key = (await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])) as CryptoKeyPair;
+    const rawPub = new Uint8Array((await crypto.subtle.exportKey('raw', key.publicKey)) as ArrayBuffer);
+    const auth = crypto.getRandomValues(new Uint8Array(16));
+    const goodBrowser = browser('b-good', { p256dh: b64url.encode(rawPub), auth: b64url.encode(auth) });
+    const badBrowser = browser('b-bad', { p256dh: 'bm90LWEta2V5', auth: 'YmFk' });
+    const now = Date.UTC(2026, 10, 20, 14, 0, 0);
+
+    const encVault = { id: 'diary', encryption: { version: 1 }, hidden: false } as unknown as Vault;
+    const hiddenVault = { id: 'diary', encryption: { version: 1 }, hidden: true } as unknown as Vault;
+    const disguisedVault = {
+      id: 'diary',
+      encryption: { version: 1 },
+      hidden: false,
+      locked_display: { style: 'disguise', name: 'Groceries', preview: 'List updated' },
+    } as unknown as Vault;
+
+    const todos = [
+      todo('t-ok', { title: 'Secret Medical Appointment' }),
+      todo('t-vo', { title: 'Secret ViewOnce', viewOnce: true }),
+      todo('t-exp', { title: 'Burn before fire', expiresAt: Date.UTC(2026, 10, 20, 14, 30, 0) }),
+    ];
+
+    const encPlan = planReminders(todos, [goodBrowser, badBrowser], now, encVault);
+    expect(encPlan.map((p) => p.card_id)).toEqual(['t-ok', 't-ok']);
+    expect(encPlan[0].message).toEqual({ title: 'Private reminder', body: 'Open Notes to view.', url: '/journal', tag: 'due:private' });
+
+    const hiddenPlan = planReminders([todos[0]], [goodBrowser], now, hiddenVault);
+    expect(hiddenPlan[0].message).toEqual({ title: 'Notes', body: 'Reminder', url: '/vaults/hidden', tag: 'due:private' });
+
+    const disguisedPlan = planReminders([todos[0]], [goodBrowser], now, disguisedVault);
+    expect(disguisedPlan[0].message).toEqual({ title: 'Groceries', body: 'List updated', url: '/journal', tag: 'due:private' });
+
+    const sealed = await sealPlan(encPlan, [goodBrowser, badBrowser]);
+    expect(sealed).toHaveLength(1);
+    expect(sealed[0].subscription_id).toBe('b-good');
+    const decrypted = JSON.parse(await openPush(b64url.decode(sealed[0].body), key, auth));
+    expect(decrypted.title).toBe('Private reminder');
+    expect(decrypted.url).toBe('/journal');
+
+    await expect(
+      encryptPayload(new Uint8Array(MAX_PUSH_PLAINTEXT_BYTES + 1), goodBrowser.p256dh, goodBrowser.auth),
+    ).rejects.toThrow(/exceeds/i);
   });
 });
 

@@ -363,6 +363,7 @@ function scanEmbeddedJpeg(b: Uint8Array): RawPreview | null {
             break;
           }
         }
+        if (eoi === -1) break;
         if (eoi > start + 128) {
           const slice = b.subarray(start, eoi);
           if (!best || slice.length > best.length) best = slice;

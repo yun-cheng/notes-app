@@ -60,7 +60,7 @@ import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
  */
 export function PhotosPage() {
   const { repo, photos } = useServices();
-  const { index } = useCards();
+  const { index, vaults } = useCards();
   const vision = usePhotoVision();
   const placePoints = usePlacePoints();
   const may = usePermissions();
@@ -277,8 +277,16 @@ export function PhotosPage() {
   useEffect(() => {
     if (!stacksOn || !burstCandidates.length) return;
     let cancelled = false;
-    const keys = new Set(burstCandidates.map((item) => displayPhotoId(item.id, item.facts)));
-    const missing = [...keys].filter((key) => cachedPhotoSignature(key) === undefined);
+    const vaultById = new Map(vaults.map((v) => [v.id, v]));
+    const persistByKey = new Map<string, boolean>();
+    for (const item of burstCandidates) {
+      const key = displayPhotoId(item.id, item.facts);
+      const v = vaultById.get(item.card.vaultId);
+      const canPersist = !!v && !v.encryption && !v.pin && !v.hidden;
+      const prev = persistByKey.get(key);
+      persistByKey.set(key, prev === undefined ? canPersist : prev && canPersist);
+    }
+    const missing = [...persistByKey.keys()].filter((key) => cachedPhotoSignature(key) === undefined);
     // The ones looked at before, by a look that was cut short, too.
     const take = () => {
       const now = cachedPhotoSignatures();
@@ -291,7 +299,7 @@ export function PhotosPage() {
         if (cancelled) return;
         try {
           const blob = await photos.blob(key);
-          if (blob) await computePhotoSignature(key, blob);
+          if (blob) await computePhotoSignature(key, blob, persistByKey.get(key) ?? false);
         } catch {
           // Offline or unavailable; leave unstacked rather than guessing on time alone.
         }
@@ -301,7 +309,7 @@ export function PhotosPage() {
     return () => {
       cancelled = true;
     };
-  }, [stacksOn, burstCandidates, photos]);
+  }, [stacksOn, burstCandidates, photos, vaults]);
   // The rail going to a photo not drawn: scroll near it, which draws it, and the rail finds it the frame after.
   const reveal = (index: number) => {
     const el = canvas.current;

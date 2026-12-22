@@ -39,7 +39,7 @@ async function ensureModels(): Promise<FaceApiModule> {
 /** Crops a generously padded square 96x96 JPEG avatar centered on a detected face box. */
 function cropFaceAvatar(source: HTMLCanvasElement, box: { x: number; y: number; width: number; height: number }): string {
   const pad = Math.max(box.width, box.height) * 0.35;
-  const side = Math.min(Math.max(source.width, source.height), Math.max(box.width, box.height) + pad * 2);
+  const side = Math.min(Math.min(source.width, source.height), Math.max(box.width, box.height) + pad * 2);
   const cx = box.x + box.width / 2;
   const cy = box.y + box.height / 2;
   const sx = Math.max(0, Math.min(source.width - side, cx - side / 2));
@@ -63,7 +63,13 @@ function cropFaceAvatar(source: HTMLCanvasElement, box: { x: number; y: number; 
 export async function detectFacesInBlob(blob: Blob): Promise<RawDetectedFace[]> {
   if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') return [];
   const faceapi = await ensureModels();
-  const bmp = await createImageBitmap(blob);
+  let bmp: ImageBitmap;
+  try {
+    bmp = await createImageBitmap(blob);
+  } catch {
+    // Per-image decode error (corrupted/unsupported blob): skip this photo instead of aborting the whole scan.
+    return [];
+  }
   try {
     const long = Math.max(bmp.width, bmp.height);
     const scale = long > MAX_DETECT_EDGE ? MAX_DETECT_EDGE / long : 1;

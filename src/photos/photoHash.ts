@@ -95,7 +95,8 @@ export function isVisuallySimilar(a: PhotoSignature, b: PhotoSignature): boolean
   return (grad <= STACK_MAX_GRAD_BITS && color <= STACK_MAX_COLOR_DIFF) || grad <= STACK_TIGHT_GRAD_BITS;
 }
 
-const STORAGE_KEY = 'notes-app:photo-sigs';
+const LEGACY_STORAGE_KEY = 'notes-app:photo-sigs';
+const storageKeyFor = (accountId: string) => `${LEGACY_STORAGE_KEY}:${accountId}`;
 const MAX_STORED = 8000;
 
 function encodeSig(s: PhotoSignature): string {
@@ -118,32 +119,75 @@ function decodeSig(raw: string): PhotoSignature | null {
   }
 }
 
-const sigCache: Map<string, PhotoSignature | null> = (() => {
-  const map = new Map<string, PhotoSignature | null>();
-  if (typeof window === 'undefined') return map;
+let activeAccountId: string | null = null;
+const sigCache = new Map<string, PhotoSignature | null>();
+/** Keys allowed to persist to account-scoped localStorage (never encrypted/PIN/hidden keys). */
+const persistableKeys = new Set<string>();
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function cancelSaveTimer() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+}
+
+function loadAccountCache(accountId: string | null) {
+  cancelSaveTimer();
+  sigCache.clear();
+  persistableKeys.clear();
+  if (!accountId || typeof window === 'undefined') return;
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') as Record<string, string>;
+    const raw = JSON.parse(localStorage.getItem(storageKeyFor(accountId)) ?? '{}') as Record<string, string>;
     for (const [k, v] of Object.entries(raw)) {
       if (typeof v === 'string') {
         const parsed = decodeSig(v);
-        if (parsed) map.set(k, parsed);
+        if (parsed) {
+          sigCache.set(k, parsed);
+          persistableKeys.add(k);
+        }
       }
     }
   } catch {
     // Storage unavailable; keep in-memory cache only.
   }
-  return map;
-})();
+}
 
-let saveTimer: ReturnType<typeof setTimeout> | null = null;
+/** Switches the active account for photo signature caching so accounts never share signatures across switches. */
+export function setPhotoHashAccount(accountId: string | null): void {
+  if (activeAccountId === accountId) return;
+  activeAccountId = accountId;
+  loadAccountCache(accountId);
+}
+
+/** Wipes in-memory and persisted photo signatures for `accountId` on sign-out or account deletion. */
+export function forgetPhotoSignatures(accountId: string): void {
+  if (activeAccountId === accountId) {
+    cancelSaveTimer();
+    sigCache.clear();
+    persistableKeys.clear();
+    activeAccountId = null;
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(storageKeyFor(accountId));
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage refusals.
+  }
+}
+
 function persistCache() {
-  if (typeof window === 'undefined' || saveTimer) return;
+  const accountId = activeAccountId;
+  if (!accountId || typeof window === 'undefined' || saveTimer) return;
   saveTimer = setTimeout(() => {
     saveTimer = null;
+    if (activeAccountId !== accountId) return;
     try {
       const entries: [string, string][] = [];
-      for (const [k, v] of sigCache) if (v) entries.push([k, encodeSig(v)]);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(entries.slice(-MAX_STORED))));
+      for (const [k, v] of sigCache) if (v && persistableKeys.has(k)) entries.push([k, encodeSig(v)]);
+      localStorage.setItem(storageKeyFor(accountId), JSON.stringify(Object.fromEntries(entries.slice(-MAX_STORED))));
     } catch {
       // Storage full or disabled.
     }
@@ -156,9 +200,10 @@ export const cachedPhotoSignatures = (): ReadonlyMap<string, PhotoSignature | nu
 /** Returns the cached signature for `cacheKey`, or `undefined` if not yet computed. */
 export const cachedPhotoSignature = (cacheKey: string): PhotoSignature | null | undefined => sigCache.get(cacheKey);
 
-/** Decodes a photo Blob into a 9x9 canvas and computes its `PhotoSignature` (cached in memory & localStorage). */
-export async function computePhotoSignature(cacheKey: string, blob: Blob): Promise<PhotoSignature | null> {
+/** Decodes a photo Blob into a 9x9 canvas and computes its `PhotoSignature` (persisted per-account only when `persist` is true). */
+export async function computePhotoSignature(cacheKey: string, blob: Blob, persist = false): Promise<PhotoSignature | null> {
   if (sigCache.has(cacheKey)) return sigCache.get(cacheKey) ?? null;
+  const accountAtStart = activeAccountId;
   let result: PhotoSignature | null = null;
   try {
     const url = URL.createObjectURL(blob);
@@ -183,7 +228,11 @@ export async function computePhotoSignature(cacheKey: string, blob: Blob): Promi
   } catch {
     result = null;
   }
+  if (activeAccountId !== accountAtStart) return result;
   sigCache.set(cacheKey, result);
-  if (result) persistCache();
+  if (result && persist) {
+    persistableKeys.add(cacheKey);
+    persistCache();
+  }
   return result;
 }

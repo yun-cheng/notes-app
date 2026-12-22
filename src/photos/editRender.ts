@@ -62,36 +62,32 @@ export async function renderEditedPhoto(img: HTMLImageElement, edit: PhotoEdit, 
   const crop = normalizeCrop(edit.crop) ?? FULL_CROP;
   const out = editedDimensions(srcW, srcH, edit, maxEdge);
 
-  // Step 1: orient (rotate + flip) into a working canvas sized at most to preserve full crop resolution.
-  const scale = Math.min(1, out.width / Math.max(1, oriented.width * crop.w));
-  const workW = Math.max(1, Math.round(oriented.width * scale));
-  const workH = Math.max(1, Math.round(oriented.height * scale));
-  const work = document.createElement('canvas');
-  work.width = workW;
-  work.height = workH;
-  const wctx = work.getContext('2d');
-  if (!wctx) throw new Error('Canvas unavailable');
-
-  wctx.save();
-  wctx.translate(workW / 2, workH / 2);
-  if (edit.flipH) wctx.scale(-1, 1);
-  if (edit.rotate) wctx.rotate((edit.rotate * Math.PI) / 180);
-  const drawW = edit.rotate === 90 || edit.rotate === 270 ? workH : workW;
-  const drawH = edit.rotate === 90 || edit.rotate === 270 ? workW : workH;
-  wctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
-  wctx.restore();
-
-  // Step 2: crop and apply color adjustments onto the final output canvas.
+  // Draw directly onto the bounded output canvas (`<= maxEdge`) so small crops of 48+ MP photos never allocate
+  // an intermediate full-resolution working canvas (which exceeds iOS Safari's 16.7 MP canvas limit).
   const canvas = document.createElement('canvas');
   canvas.width = out.width;
   canvas.height = out.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas unavailable');
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
 
-  drawAdjusted(ctx, edit, () => ctx.drawImage(work, crop.x * workW, crop.y * workH, crop.w * workW, crop.h * workH, 0, 0, out.width, out.height));
+    drawAdjusted(ctx, edit, () => {
+      ctx.save();
+      ctx.scale(out.width / Math.max(1, oriented.width * crop.w), out.height / Math.max(1, oriented.height * crop.h));
+      ctx.translate(-crop.x * oriented.width, -crop.y * oriented.height);
+      ctx.translate(oriented.width / 2, oriented.height / 2);
+      if (edit.flipH) ctx.scale(-1, 1);
+      if (edit.rotate) ctx.rotate((edit.rotate * Math.PI) / 180);
+      ctx.drawImage(img, -srcW / 2, -srcH / 2, srcW, srcH);
+      ctx.restore();
+    });
 
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Couldn't encode edited photo."))), 'image/jpeg', 0.9),
-  );
-  return { blob, width: out.width, height: out.height };
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Couldn't encode edited photo."))), 'image/jpeg', 0.9),
+    );
+    return { blob, width: out.width, height: out.height };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }

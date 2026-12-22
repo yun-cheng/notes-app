@@ -33,14 +33,17 @@ export function useVaultEncryption() {
     const { key, encryption, recoveryKey } = await createVaultKey(pin);
     // Noted first, so the cards are still stored again if this stops partway (see `finishEncrypting`).
     await repo.setMeta(encryptingName(vault.id), true);
+    // Register the vault key BEFORE `save()` updates `keyring.setVaults()`, so subscribers (e.g. PhotoPeopleStore)
+    // see the newly encrypted vault as open and seal its in-memory data instead of evicting it as locked.
+    keyring.set(vault.id, key);
     try {
       // E2EE vaults unlock via Argon2id key unwrap and never upload a weaker PBKDF2 PIN hash alongside it.
       await save(vault, { encryption }, { sync: false });
     } catch (err) {
+      keyring.forget(vault.id);
       await repo.setMeta(encryptingName(vault.id), null);
       throw err;
     }
-    keyring.set(vault.id, key);
     locks.unlockVerified(vault.id);
     // The recovery key is shown whatever happens next; what's left is done when the vault is next opened.
     await finishEncrypting(repo, engine, keyring, vault.id).catch(() => false);

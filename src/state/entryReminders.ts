@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router';
 import { displayTitle } from '../domain/content';
+import { effectiveExpiresAt } from '../domain/chatSettings';
 import {
   cancelScheduledCard,
   createEntryReminder,
@@ -336,11 +337,26 @@ export function useEntryRemindersWatcher() {
 
   // Exact-minute timer for the earliest upcoming reminder or scheduled card (clock-skew & backoff safe).
   useEffect(() => {
+    const isSuppressed = (
+      r: EntryReminderItem,
+      idx: typeof index,
+      byVault: ReadonlyMap<string, (typeof vaults)[number]>,
+      nowSrv: number,
+    ): boolean => {
+      const card = idx.byId.get(r.cardId);
+      if (!card) return false;
+      if (card.deleted || (card.type !== 'tag' && card.viewOnce)) return true;
+      const exp = effectiveExpiresAt(card, byVault.get(r.vaultId)?.chat);
+      return exp !== null && exp <= nowSrv;
+    };
+
     const hiddenLockedVaults = new Set(vaults.filter((v) => v.hidden && locked.has(v.id)).map((v) => v.id));
+    const vaultByIdInit = new Map(vaults.map((v) => [v.id, v]));
     const localNow = Date.now();
+    const nowServerInit = localNow + clockOffsetMs;
     const wakeTimes: number[] = [];
     for (const r of snap.reminders) {
-      if (firedIds.has(r.id) || hiddenLockedVaults.has(r.vaultId)) continue;
+      if (firedIds.has(r.id) || hiddenLockedVaults.has(r.vaultId) || isSuppressed(r, index, vaultByIdInit, nowServerInit)) continue;
       // Convert server target timestamp into local clock target, respecting any retry backoff.
       const targetLocal = r.remindAt - clockOffsetMs;
       const waitUntil = retryAfter.get(r.id) ?? 0;
@@ -362,11 +378,16 @@ export function useEntryRemindersWatcher() {
       const { index: curIndex, locked: curLocked, vaults: curVaults, toast: showToast, navigate: go, engine: syncEngine, accountId: curAcc } = latestRef.current;
       const curHiddenLocked = new Set(curVaults.filter((v) => v.hidden && curLocked.has(v.id)).map((v) => v.id));
 
+      const vaultById = new Map(curVaults.map((v) => [v.id, v]));
       const dueReminders = state.reminders.filter((r) => {
         if (firedIds.has(r.id) || curHiddenLocked.has(r.vaultId)) return false;
-        if (curIndex.byId.get(r.cardId)?.deleted) return false;
         const waitUntil = retryAfter.get(r.id) ?? 0;
-        return r.remindAt <= nowServer && nowLocal >= waitUntil;
+        if (r.remindAt > nowServer || nowLocal < waitUntil) return false;
+        if (isSuppressed(r, curIndex, vaultById, nowServer)) {
+          firedIds.add(r.id);
+          return false;
+        }
+        return true;
       });
       const dueScheduled = state.scheduled.filter((s) => {
         const waitUntil = retryAfter.get(s.id) ?? 0;
@@ -487,5 +508,5 @@ export function useEntryRemindersWatcher() {
     }, delay);
 
     return () => window.clearTimeout(timer);
-  }, [snap.reminders, snap.scheduled, vaults, locked, tick]);
+  }, [snap.reminders, snap.scheduled, vaults, locked, index, tick]);
 }

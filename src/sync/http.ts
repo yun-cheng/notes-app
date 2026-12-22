@@ -385,7 +385,17 @@ export const photoTransport: PhotoTransport = photoTransportFor();
 /** Where photos were taken, kept apart from the entries (`PhotoPlaces`): this account's, and those others share. */
 export const placesApiFor = (accountId?: string | null): PlacesApi => ({
   list: (version) => request(`/photo-places${version ? `?version=${version}` : ''}`, undefined, accountId),
-  put: async (photoId, vault, data) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'PUT', body: JSON.stringify({ vault, data }) }, accountId)),
+  put: async (photoId, vault, data) => {
+    const res = await rawRequest(
+      `/photo-places/${encodeURIComponent(photoId)}`,
+      { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vault, data }) },
+      accountId,
+    );
+    if (!res.ok) {
+      const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
+      throw new SyncHttpError(res.status, error ?? `Request to /photo-places/${photoId} failed with status ${res.status}`);
+    }
+  },
   remove: async (photoId) => void (await request<unknown>(`/photo-places/${encodeURIComponent(photoId)}`, { method: 'DELETE' }, accountId)),
 });
 
@@ -701,20 +711,34 @@ export interface PushSettings {
   remindAt: string;
 }
 
-export const savePushSubscription = (subscription: PushSubscriptionJSON, settings: PushSettings) =>
-  request<{ ok: true }>('/push/subscription', {
-    method: 'PUT',
-    body: JSON.stringify({ ...subscription, ...settings, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: navigator.language }),
-  });
+export const savePushSubscription = (subscription: PushSubscriptionJSON, settings: PushSettings, accountId?: string | null) =>
+  request<{ ok: true }>(
+    '/push/subscription',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ ...subscription, ...settings, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: navigator.language }),
+    },
+    accountId,
+  );
 
-export const removePushSubscription = (endpoint: string) => request<{ ok: true }>('/push/subscription', { method: 'DELETE', body: JSON.stringify({ endpoint }) });
+export const removePushSubscription = (endpoint: string, accountId?: string | null) =>
+  request<{ ok: true }>('/push/subscription', { method: 'DELETE', body: JSON.stringify({ endpoint }) }, accountId);
 
 /** This account's browsers with reminders on, to seal an encrypted vault's reminders to (src/reminders/sealed.ts). */
-export const fetchReminderBrowsers = async () => (await request<{ subscriptions: ReminderBrowser[] }>('/push/subscriptions')).subscriptions;
+export const fetchReminderBrowsers = async (accountId?: string | null) =>
+  (await request<{ subscriptions: ReminderBrowser[] }>('/push/subscriptions', undefined, accountId)).subscriptions;
 
 /** Replaces the reminders sealed for an encrypted vault's todos. Gives how many the server kept. */
-export const putSealedReminders = (vaultId: string, reminders: { card_id: string; subscription_id: string; fire_at: number; body: string }[]) =>
-  request<{ kept: number }>(`/vaults/${encodeURIComponent(vaultId)}/sealed-reminders`, { method: 'PUT', body: JSON.stringify({ reminders }) });
+export const putSealedReminders = (
+  vaultId: string,
+  reminders: { card_id: string; subscription_id: string; fire_at: number; body: string }[],
+  accountId?: string | null,
+) =>
+  request<{ kept: number }>(
+    `/vaults/${encodeURIComponent(vaultId)}/sealed-reminders`,
+    { method: 'PUT', body: JSON.stringify({ reminders }) },
+    accountId,
+  );
 
 export const sendTestPush = () => request<{ sent: number; browsers: number }>('/push/test', { method: 'POST' });
 
@@ -763,42 +787,65 @@ export interface PulledNotionResponse {
   nextCursor: string | null;
 }
 
-async function integrationRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const res = await rawRequest(`/integrations${path}`, {
-    method,
-    ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
-  });
+async function integrationRequest<T>(path: string, method = 'GET', body?: unknown, accountId?: string | null): Promise<T> {
+  const res = await rawRequest(
+    `/integrations${path}`,
+    {
+      method,
+      ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    },
+    accountId,
+  );
   if (res.ok) return (await res.json()) as T;
   const error = ((await res.json().catch(() => ({}))) as { error?: string }).error;
   throw new SyncHttpError(res.status, error ?? 'That request failed.');
 }
 
-export const fetchNotionStatus = () => integrationRequest<NotionStatus>('/notion/status');
-export const connectNotionToken = (token: string) =>
-  integrationRequest<{ connected: boolean; workspaceName: string }>('/notion/connect', 'POST', { token });
-export const startNotionOAuth = () => integrationRequest<{ url: string }>('/notion/oauth/start', 'POST', {});
-export const disconnectNotion = () => integrationRequest<{ ok: true }>('/notion', 'DELETE');
-export const searchNotion = async (query = '') =>
-  (await integrationRequest<{ items: NotionSearchResult[] }>(`/notion/search${query ? `?q=${encodeURIComponent(query)}` : ''}`)).items;
+export const fetchNotionStatus = (accountId?: string | null) => integrationRequest<NotionStatus>('/notion/status', 'GET', undefined, accountId);
+export const connectNotionToken = (token: string, accountId?: string | null) =>
+  integrationRequest<{ connected: boolean; workspaceName: string }>('/notion/connect', 'POST', { token }, accountId);
+export const startNotionOAuth = (accountId?: string | null) => integrationRequest<{ url: string }>('/notion/oauth/start', 'POST', {}, accountId);
+export const disconnectNotion = (accountId?: string | null) => integrationRequest<{ ok: true }>('/notion', 'DELETE', undefined, accountId);
+export const searchNotion = async (query = '', accountId?: string | null) =>
+  (await integrationRequest<{ items: NotionSearchResult[] }>(`/notion/search${query ? `?q=${encodeURIComponent(query)}` : ''}`, 'GET', undefined, accountId)).items;
 export const pullNotionTarget = (
   targetId: string,
   targetType: 'page' | 'database',
   since?: number,
   startCursor?: string,
+  accountId?: string | null,
 ) =>
-  integrationRequest<PulledNotionResponse>('/notion/pull', 'POST', {
-    targetId,
-    targetType,
-    ...(since ? { since } : {}),
-    ...(startCursor ? { startCursor } : {}),
-  });
-export async function fetchNotionMediaBlob(url: string): Promise<Blob | null> {
-  const res = await rawRequest('/integrations/notion/media', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ url }),
-  }).catch(() => null);
-  return res?.ok ? res.blob() : null;
+  integrationRequest<PulledNotionResponse>(
+    '/notion/pull',
+    'POST',
+    {
+      targetId,
+      targetType,
+      ...(since ? { since } : {}),
+      ...(startCursor ? { startCursor } : {}),
+    },
+    accountId,
+  );
+export async function fetchNotionMedia(
+  url: string,
+  accountId?: string | null,
+): Promise<{ blob: Blob } | { permanent: boolean }> {
+  const res = await rawRequest(
+    '/integrations/notion/media',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    },
+    accountId,
+  ).catch(() => null);
+  if (!res) return { permanent: false };
+  if (res.ok) return { blob: await res.blob() };
+  return { permanent: res.status === 400 || res.status === 403 || res.status === 404 || res.status === 410 };
+}
+export async function fetchNotionMediaBlob(url: string, accountId?: string | null): Promise<Blob | null> {
+  const res = await fetchNotionMedia(url, accountId);
+  return 'blob' in res ? res.blob : null;
 }
 
 export interface GooglePhotosStatus {
@@ -940,24 +987,33 @@ export async function claimIntegrationSyncLease(
   provider: string,
   deviceId: string,
   platform: TelegramDevicePlatform,
+  accountId?: string | null,
 ): Promise<TelegramLeaseStatus | null> {
-  const res = await rawRequest(`/integrations/${encodeURIComponent(provider)}/lease`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ deviceId, platform }),
-  }).catch(() => null);
+  const res = await rawRequest(
+    `/integrations/${encodeURIComponent(provider)}/lease`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, platform }),
+    },
+    accountId,
+  ).catch(() => null);
   return res?.ok ? ((await res.json()) as TelegramLeaseStatus) : null;
 }
 
-export async function releaseIntegrationSyncLease(provider: string, deviceId: string): Promise<void> {
-  await rawRequest(`/integrations/${encodeURIComponent(provider)}/lease?deviceId=${encodeURIComponent(deviceId)}`, {
-    method: 'DELETE',
-    keepalive: true,
-  }).catch(() => undefined);
+export async function releaseIntegrationSyncLease(provider: string, deviceId: string, accountId?: string | null): Promise<void> {
+  await rawRequest(
+    `/integrations/${encodeURIComponent(provider)}/lease?deviceId=${encodeURIComponent(deviceId)}`,
+    {
+      method: 'DELETE',
+      keepalive: true,
+    },
+    accountId,
+  ).catch(() => undefined);
 }
 
-export async function fetchIntegrationSyncedLinks(provider: string): Promise<SyncedIntegrationLink[] | null> {
-  const res = await rawRequest(`/integrations/${encodeURIComponent(provider)}/links`).catch(() => null);
+export async function fetchIntegrationSyncedLinks(provider: string, accountId?: string | null): Promise<SyncedIntegrationLink[] | null> {
+  const res = await rawRequest(`/integrations/${encodeURIComponent(provider)}/links`, undefined, accountId).catch(() => null);
   if (!res?.ok) return null;
   const data = (await res.json().catch(() => null)) as { links?: SyncedIntegrationLink[] } | null;
   return Array.isArray(data?.links) ? data.links : null;
@@ -967,18 +1023,27 @@ export async function upsertIntegrationSyncedLink(
   provider: string,
   sourceId: string,
   link: { sourceType: string; title: string; vaultId: string; lastSyncedAt: number; meta?: Record<string, unknown> },
+  accountId?: string | null,
 ): Promise<void> {
-  await rawRequest(`/integrations/${encodeURIComponent(provider)}/links/${encodeURIComponent(sourceId)}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(link),
-  }).catch(() => undefined);
+  await rawRequest(
+    `/integrations/${encodeURIComponent(provider)}/links/${encodeURIComponent(sourceId)}`,
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(link),
+    },
+    accountId,
+  ).catch(() => undefined);
 }
 
-export async function deleteIntegrationSyncedLink(provider: string, sourceId: string): Promise<void> {
-  await rawRequest(`/integrations/${encodeURIComponent(provider)}/links/${encodeURIComponent(sourceId)}`, {
-    method: 'DELETE',
-  }).catch(() => undefined);
+export async function deleteIntegrationSyncedLink(provider: string, sourceId: string, accountId?: string | null): Promise<void> {
+  await rawRequest(
+    `/integrations/${encodeURIComponent(provider)}/links/${encodeURIComponent(sourceId)}`,
+    {
+      method: 'DELETE',
+    },
+    accountId,
+  ).catch(() => undefined);
 }
 
 // ------------------------------------------------------------------
@@ -1001,26 +1066,26 @@ export interface GoogleCalendarInfo {
   accessRole: string;
 }
 
-export async function fetchGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
-  const res = await rawRequest('/integrations/google-calendar/status');
+export async function fetchGoogleCalendarStatus(accountId?: string | null): Promise<GoogleCalendarStatus> {
+  const res = await rawRequest('/integrations/google-calendar/status', undefined, accountId);
   if (!res.ok) throw new SyncHttpError(res.status, `HTTP ${res.status}`);
   return (await res.json()) as GoogleCalendarStatus;
 }
 
-export async function startGoogleCalendarConnect(): Promise<string> {
-  const res = await rawRequest('/integrations/google-calendar/connect', { method: 'POST' });
+export async function startGoogleCalendarConnect(accountId?: string | null): Promise<string> {
+  const res = await rawRequest('/integrations/google-calendar/connect', { method: 'POST' }, accountId);
   const body = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
   if (!res.ok || !body.url) throw new SyncHttpError(res.status, body.error ?? 'Could not connect Google Calendar.');
   return body.url;
 }
 
-export async function disconnectGoogleCalendar(): Promise<void> {
-  const res = await rawRequest('/integrations/google-calendar', { method: 'DELETE' });
+export async function disconnectGoogleCalendar(accountId?: string | null): Promise<void> {
+  const res = await rawRequest('/integrations/google-calendar', { method: 'DELETE' }, accountId);
   if (!res.ok) throw new SyncHttpError(res.status, `HTTP ${res.status}`);
 }
 
-export async function listGoogleCalendars(): Promise<GoogleCalendarInfo[]> {
-  const res = await rawRequest('/integrations/google-calendar/calendars');
+export async function listGoogleCalendars(accountId?: string | null): Promise<GoogleCalendarInfo[]> {
+  const res = await rawRequest('/integrations/google-calendar/calendars', undefined, accountId);
   const body = (await res.json().catch(() => ({}))) as { calendars?: GoogleCalendarInfo[]; error?: string };
   if (!res.ok) throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
   return body.calendars ?? [];
@@ -1031,21 +1096,26 @@ export async function pullGoogleCalendarEvents(
   daysBack = 30,
   daysAhead = 180,
   timeZone?: string,
+  accountId?: string | null,
 ): Promise<CalendarEvent[]> {
   const all: CalendarEvent[] = [];
   let pageToken: string | undefined;
   for (let page = 0; page < 5; page++) {
-    const res = await rawRequest('/integrations/google-calendar/pull', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        calendarId,
-        daysBack,
-        daysAhead,
-        ...(timeZone ? { timeZone } : {}),
-        ...(pageToken ? { pageToken } : {}),
-      }),
-    });
+    const res = await rawRequest(
+      '/integrations/google-calendar/pull',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          calendarId,
+          daysBack,
+          daysAhead,
+          ...(timeZone ? { timeZone } : {}),
+          ...(pageToken ? { pageToken } : {}),
+        }),
+      },
+      accountId,
+    );
     const body = (await res.json().catch(() => ({}))) as {
       events?: CalendarEvent[];
       nextPageToken?: string | null;
@@ -1059,12 +1129,16 @@ export async function pullGoogleCalendarEvents(
   return all;
 }
 
-export async function fetchIcsFeed(url: string): Promise<string> {
-  const res = await rawRequest('/integrations/ics/fetch', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ url }),
-  });
+export async function fetchIcsFeed(url: string, accountId?: string | null): Promise<string> {
+  const res = await rawRequest(
+    '/integrations/ics/fetch',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url }),
+    },
+    accountId,
+  );
   const body = (await res.json().catch(() => ({}))) as { ics?: string; error?: string };
   if (!res.ok || typeof body.ics !== 'string') throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
   return body.ics;

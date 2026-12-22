@@ -1,9 +1,11 @@
 import type { SealedFacts } from '../crypto/attachmentSeal';
+import { VaultSealed } from '../crypto/keyring';
 import type { PlacePatch } from '../domain/exifPlace';
 import type { StoredAttachment } from '../domain/attachments';
 import { fileAttachments, isVideo, motionId, originalId, photoFacts, photoIds, posterId, storedPages, walk, type FileInfo, type PhotoMotion, type PhotoOriginal } from '../domain/content';
 import type { Card, JSONNode } from '../domain/types';
 import type { CardPatch } from '../storage/journal';
+import { VaultClosed } from './service';
 import type { PhotoRecord } from './types';
 
 /**
@@ -179,8 +181,18 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     const gone = parts.filter((_, i) => states[i] === null).map((p) => p.id);
     const copied = new Map<string, string>();
     const taken: Record<string, PlacePatch> = {};
+    let lockedMidCopy = false;
     for (const p of going) {
-      const got = await deps.copyAs(p.id, p.by, vaultId, seal, p.facts, p.clean);
+      let got: boolean | PlacePatch | null;
+      try {
+        got = await deps.copyAs(p.id, p.by, vaultId, seal, p.facts, p.clean);
+      } catch (err) {
+        if (err instanceof VaultClosed || err instanceof VaultSealed) {
+          lockedMidCopy = true;
+          break;
+        }
+        throw err;
+      }
       // An original that can't be freed of where it was taken isn't kept, as when one is added to the space.
       if (got === null && p.id !== id) {
         gone.push(p.id);
@@ -195,6 +207,7 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
       left.failed++;
       await deps.replaced([...copied.values()].map((made) => ({ id: made, by: null })));
       for (const made of copied.values()) await deps.forget(made);
+      if (lockedMidCopy) break;
       continue;
     }
     Object.assign(patches, taken);
@@ -209,9 +222,64 @@ async function resealOne(deps: ResealDeps, cards: Card[], held: Map<string, File
     return left;
   }
   // Copying can take minutes (a long video), so each card changes from what it holds then, with any edit made meanwhile.
-  for (const { id } of cards) await deps.rewrite(id, (card) => withCopiesIn(card, renamed));
-  await deps.replaced([...renamed].map(([id, by]) => ({ id, by })));
-  await deps.moved?.([...renamed].map(([id, by]) => ({ id, by })), vaultId, patches, seal);
-  for (const id of renamed.keys()) if ((await deps.local(id))?.uploaded === 0) await deps.forget(id);
+  // If the vault locks mid-rewrite (`VaultSealed`), commit only rewritten IDs that aren't still referenced by remaining
+  // un-rewritten cards, clean up unused copies, and never abort cleanup if `deps.moved` sees the vault locked.
+  const rewrittenIds = new Set<string>();
+  const rewrittenCards = new Set<string>();
+  let lockedMidRewrite = false;
+  for (const card of cards) {
+    const touchedInCard = new Set<string>();
+    try {
+      await deps.rewrite(card.id, (cur) => {
+        touchedInCard.clear();
+        const patch = withCopiesIn(cur, renamed);
+        if (!patch) return null;
+        const { held: cHeld, originals: cOrig, motions: cMot } = heldIn([cur]);
+        for (const id of cHeld.keys()) if (renamed.has(id)) touchedInCard.add(id);
+        for (const o of cOrig.values()) if (renamed.has(o.id)) touchedInCard.add(o.id);
+        for (const m of cMot.values()) if (renamed.has(m.id)) touchedInCard.add(m.id);
+        for (const f of cHeld.values()) if (f?.poster && renamed.has(f.poster)) touchedInCard.add(f.poster);
+        return patch;
+      });
+      for (const id of touchedInCard) rewrittenIds.add(id);
+      rewrittenCards.add(card.id);
+    } catch (err) {
+      if (err instanceof VaultSealed || err instanceof VaultClosed) {
+        lockedMidRewrite = true;
+        left.failed++;
+        break;
+      }
+      throw err;
+    }
+  }
+  const stillReferenced = new Set<string>();
+  if (lockedMidRewrite) {
+    const remaining = cards.filter((c) => !rewrittenCards.has(c.id));
+    if (remaining.length) {
+      const { held: rHeld, originals: rOrig, motions: rMot } = heldIn(remaining);
+      for (const id of rHeld.keys()) stillReferenced.add(id);
+      for (const o of rOrig.values()) stillReferenced.add(o.id);
+      for (const m of rMot.values()) stillReferenced.add(m.id);
+      for (const f of rHeld.values()) if (f?.poster) stillReferenced.add(f.poster);
+    }
+  }
+  const committed = lockedMidRewrite
+    ? new Map([...renamed].filter(([from]) => rewrittenIds.has(from) && !stillReferenced.has(from)))
+    : renamed;
+  if (lockedMidRewrite) {
+    const unused = [...renamed].filter(([from, to]) => !rewrittenIds.has(from) && !!to).map(([, to]) => to!);
+    if (unused.length) {
+      await deps.replaced(unused.map((made) => ({ id: made, by: null })));
+      for (const made of unused) await deps.forget(made);
+    }
+  }
+  if (!committed.size) return left;
+  await deps.replaced([...committed].map(([id, by]) => ({ id, by })));
+  try {
+    await deps.moved?.([...committed].map(([id, by]) => ({ id, by })), vaultId, patches, seal);
+  } catch (err) {
+    if (!lockedMidRewrite) throw err;
+  }
+  for (const id of committed.keys()) if ((await deps.local(id))?.uploaded === 0) await deps.forget(id);
   return left;
 }

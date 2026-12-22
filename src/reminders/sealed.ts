@@ -1,4 +1,5 @@
 import { b64url, encryptPayload } from '../crypto/webPush';
+import { effectiveExpiresAt } from '../domain/chatSettings';
 import { fireAt, LATE, notification, reminderOf, type ReminderSettings } from '../domain/reminders';
 import type { Card, Vault } from '../domain/types';
 import { PENDING_VAULT_OPS_KEY, type PendingVaultOp } from '../storage/vaultOps';
@@ -29,17 +30,50 @@ export interface PlannedReminder {
   message: ReturnType<typeof notification>;
 }
 
+/** Redacts push payload for encrypted, hidden, or disguised vaults so OS lockscreens never leak private todo titles or card IDs. */
+function redactedNotification(vault: Pick<Vault, 'hidden' | 'locked_display'>): ReturnType<typeof notification> {
+  if (vault.hidden) {
+    return { title: 'Notes', body: 'Reminder', url: '/vaults/hidden', tag: 'due:private' };
+  }
+  const ld = vault.locked_display;
+  if (ld?.style === 'disguise' && ld.name?.trim()) {
+    return { title: ld.name.trim(), body: ld.preview?.trim() || 'Reminder', url: '/journal', tag: 'due:private' };
+  }
+  return { title: 'Private reminder', body: 'Open Notes to view.', url: '/journal', tag: 'due:private' };
+}
+
 /** The reminders these cards are due to send each browser, from those not yet too late, nearest first. */
-export function planReminders(cards: Card[], browsers: ReminderBrowser[], now: number): PlannedReminder[] {
+export function planReminders(cards: Card[], browsers: ReminderBrowser[], now: number, vault?: Pick<Vault, 'hidden' | 'locked_display' | 'chat' | 'encryption'>): PlannedReminder[] {
   const plan: PlannedReminder[] = [];
+  const redact = !!vault && (!!vault.encryption || !!vault.hidden || vault.locked_display?.style === 'disguise');
+  const maskedMsg = redact && vault ? redactedNotification(vault) : null;
   for (const card of cards) {
-    if (card.deleted) continue;
+    if (card.deleted || card.viewOnce) continue;
     const reminder = reminderOf(card);
     if (!reminder) continue;
+    const exp = effectiveExpiresAt(card, vault?.chat);
+    if (exp !== null && exp <= now) continue;
     for (const browser of browsers) {
-      const at = fireAt(reminder, browser);
-      if (now - at > LATE) continue;
-      plan.push({ card_id: card.id, subscription_id: browser.id, fire_at: at, message: notification(card.id, reminder, browser) });
+      let at: number;
+      try {
+        at = fireAt(reminder, browser);
+      } catch {
+        // Invalid browser time zone: skip this browser without breaking remaining browsers.
+        continue;
+      }
+      if (!Number.isFinite(at) || now - at > LATE) continue;
+      if (exp !== null && at >= exp) continue;
+      let message: ReturnType<typeof notification>;
+      if (maskedMsg) {
+        message = maskedMsg;
+      } else {
+        try {
+          message = notification(card.id, { ...reminder, title: reminder.title.slice(0, 200) }, browser);
+        } catch {
+          continue;
+        }
+      }
+      plan.push({ card_id: card.id, subscription_id: browser.id, fire_at: at, message });
     }
   }
   return plan.sort((a, b) => a.fire_at - b.fire_at || a.card_id.localeCompare(b.card_id) || a.subscription_id.localeCompare(b.subscription_id)).slice(0, MAX_SEALED);
@@ -55,16 +89,22 @@ export async function planDigest(vaultId: string, plan: PlannedReminder[], brows
   return b64url.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))));
 }
 
-/** Each planned reminder sealed for its browser. */
+/** Each planned reminder sealed for its browser; skips individual corrupt subscription keys rather than failing the whole batch. */
 export async function sealPlan(plan: PlannedReminder[], browsers: ReminderBrowser[]) {
   const byId = new Map(browsers.map((b) => [b.id, b]));
-  return Promise.all(
+  const settled = await Promise.all(
     plan.map(async ({ card_id, subscription_id, fire_at, message }) => {
-      const browser = byId.get(subscription_id)!;
-      const body = await encryptPayload(new TextEncoder().encode(JSON.stringify(message)), browser.p256dh, browser.auth);
-      return { card_id, subscription_id, fire_at, body: b64url.encode(body) };
+      const browser = byId.get(subscription_id);
+      if (!browser) return null;
+      try {
+        const body = await encryptPayload(new TextEncoder().encode(JSON.stringify(message)), browser.p256dh, browser.auth);
+        return { card_id, subscription_id, fire_at, body: b64url.encode(body) };
+      } catch {
+        return null;
+      }
     }),
   );
+  return settled.filter((r): r is { card_id: string; subscription_id: string; fire_at: number; body: string } => r !== null);
 }
 
 interface Meta {
@@ -79,26 +119,42 @@ const digestKey = (vaultId: string) => `sealed-reminders:${vaultId}`;
  * date with their cards, sending a vault's set only when it has changed. A set the server took only part of (a card
  * not synced yet) is sent again next time.
  */
-export async function sealReminders(meta: Meta, vaults: Vault[], cards: Card[], now = Date.now()): Promise<void> {
-  if (!vaults.length) return;
+export async function sealReminders(
+  meta: Meta,
+  vaults: Vault[],
+  cards: Card[],
+  now = Date.now(),
+  opts?: { accountId?: string; isCancelled?: () => boolean },
+): Promise<void> {
+  if (!vaults.length || opts?.isCancelled?.()) return;
   const rawOps = await meta.getMeta(PENDING_VAULT_OPS_KEY);
+  if (opts?.isCancelled?.()) return;
   const pendingCreates = new Set(Array.isArray(rawOps) ? (rawOps as PendingVaultOp[]).filter((op) => op.op === 'create').map((op) => op.id) : []);
   const ready = vaults.filter((v) => !pendingCreates.has(v.id));
   if (!ready.length) return;
-  const browsers = await fetchReminderBrowsers();
+  const browsers = await fetchReminderBrowsers(opts?.accountId);
+  if (opts?.isCancelled?.()) return;
   for (const vault of ready) {
-    const plan = planReminders(
-      cards.filter((c) => c.vaultId === vault.id),
-      browsers,
-      now,
-    );
-    const digest = await planDigest(vault.id, plan, browsers);
-    const prevDigest = await meta.getMeta(digestKey(vault.id));
-    if (prevDigest === digest) continue;
-    // With no push subscriptions anywhere and no prior sealed set from this device, avoid redundant empty PUTs.
-    if (!plan.length && !browsers.length && prevDigest === undefined) continue;
-    const sealed = await sealPlan(plan, browsers);
-    const { kept } = await putSealedReminders(vault.id, sealed);
-    if (kept === sealed.length) await meta.setMeta(digestKey(vault.id), digest);
+    if (opts?.isCancelled?.()) return;
+    try {
+      const plan = planReminders(
+        cards.filter((c) => c.vaultId === vault.id),
+        browsers,
+        now,
+        vault,
+      );
+      const digest = await planDigest(vault.id, plan, browsers);
+      if (opts?.isCancelled?.()) return;
+      const prevDigest = await meta.getMeta(digestKey(vault.id));
+      if (opts?.isCancelled?.() || prevDigest === digest) continue;
+      // With no push subscriptions anywhere and no prior sealed set from this device, avoid redundant empty PUTs.
+      if (!plan.length && !browsers.length && prevDigest === undefined) continue;
+      const sealed = await sealPlan(plan, browsers);
+      if (opts?.isCancelled?.()) return;
+      const { kept } = await putSealedReminders(vault.id, sealed, opts?.accountId);
+      if (!opts?.isCancelled?.() && kept === sealed.length) await meta.setMeta(digestKey(vault.id), digest);
+    } catch {
+      // One failing vault (e.g. role changed or decrypted remotely) must not starve remaining encrypted vaults.
+    }
   }
 }

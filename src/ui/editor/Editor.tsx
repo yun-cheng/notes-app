@@ -315,7 +315,8 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
               const writable = (v: (typeof snap.vaults)[number] | undefined) =>
                 !!v && canWriteIn(v, snap.locked) && (!v.encryption || !!keyring.key(v.id));
               const preferred = latest.current.vaultId ? snap.vaults.find((v) => v.id === latest.current.vaultId) : undefined;
-              const target = writable(preferred) ? preferred : mainVault(snap.vaults, accountId);
+              // Fall back to mainVault only when vaultId is unset or foreign (single-card share), never downgrading a locked private space.
+              const target = preferred ?? mainVault(snap.vaults, accountId);
               if (!writable(target)) {
                 toast('Unlock a writable space first to create a linked note.');
                 return;

@@ -306,13 +306,23 @@ function ToastAccountGuard() {
   const { account } = useAccount();
   const dismiss = useDismissToast();
   const prevId = useRef(account.id);
+  const mounted = useRef(true);
   useEffect(() => {
     if (prevId.current !== account.id) {
       prevId.current = account.id;
       dismiss();
     }
   }, [account.id, dismiss]);
-  useEffect(() => () => dismiss(), [dismiss]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // Defer across StrictMode's synchronous double-mount cleanup so mount-time OAuth/status toasts survive dev StrictMode.
+      queueMicrotask(() => {
+        if (!mounted.current) dismiss();
+      });
+    };
+  }, [dismiss]);
   return null;
 }
 

@@ -102,7 +102,7 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
       return engine.search(query, photos ? {} : { fields: ['title', 'text', 'tags', 'feed'] }).flatMap((r) => {
         const card = index.byId.get(String(r.id));
         if (!card || card.viewOnce) return [];
-        const exp = effectiveExpiresAt(card, vaultChats?.get(card.vaultId));
+        const exp = vaultChats ? effectiveExpiresAt(card, vaultChats.get(card.vaultId)) : (card.expiresAt ?? null);
         if (exp !== null && exp <= searchNow) return [];
         const body = texts.get(card.id) ?? '';
         const vis = visions.get(card.id) ?? '';

@@ -192,13 +192,13 @@ export function useEntryActions() {
     const skipped = cards.length - allowed.length;
     const destCanPin = canPinWithRole(dest.role, dest.chat);
     const action = repo.action();
-    await Promise.all(
-      moving.map(async (c) => {
-        await repo.moveToVault(c.id, vaultId);
-        // Clear pins when moving into a space where this member cannot pin (avoids E2EE onlyAdminsPin bypass and server push rejection).
-        if (c.type !== 'tag' && c.pinnedAt && !destCanPin) await repo.update(c.id, { pinnedAt: null });
-      }),
-    );
+    const writes: Promise<unknown>[] = [];
+    for (const c of moving) {
+      // Clear pins synchronously BEFORE moving so both writes share one undoable `action` and a sync push never sees a pin in `dest`.
+      if (c.type !== 'tag' && c.pinnedAt && !destCanPin) writes.push(repo.update(c.id, { pinnedAt: null }));
+      writes.push(repo.moveToVault(c.id, vaultId));
+    }
+    await Promise.all(writes);
     said(`Moved ${ids.length === 1 ? '' : `${entries(moving.length)} `}to ${dest.name}${skipped ? `; ${entries(skipped)} couldn't be moved` : ''}`, action);
   };
 

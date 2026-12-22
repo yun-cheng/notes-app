@@ -394,9 +394,12 @@ export function MapPage() {
         : false;
     if (!stillVisible) setRinged(null);
   }, [ringed, points]);
+  const prevLockedForPlace = useRef(locked.size);
   useEffect(() => {
-    if (pickedPlace && !places.some((p) => p.town.rank === pickedPlace.rank)) setPickedPlace(null);
-  }, [pickedPlace, places]);
+    const grew = locked.size > prevLockedForPlace.current;
+    prevLockedForPlace.current = locked.size;
+    if (grew && pickedPlace && !places.some((p) => p.town.rank === pickedPlace.rank)) setPickedPlace(null);
+  }, [locked, pickedPlace, places]);
 
   // Reconcile an open PhotoViewer against all live unlocked photos so locking a space closes it immediately without
   // dropping edge-of-viewport pins or stepping past index 0.

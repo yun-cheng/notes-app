@@ -1064,7 +1064,16 @@ export function StickerPicker({
     else if (mode === 'stickers' && searchOpen) closeSearch();
     else onClose();
   };
-  useBackToClose(stepBack);
+  useBackToClose(onClose);
+  useBackToClose(closeSearch, mode === 'stickers' && searchOpen);
+  useBackToClose(closeEmojiSearch, mode === 'emoji' && emojiSearchOpen);
+  useBackToClose(() => setRenamingCol(null), !!renamingCol);
+  useBackToClose(closeManage, !!editing);
+  useBackToClose(() => {
+    setNewColOpen(false);
+    setNewColName('');
+  }, newColOpen);
+  useBackToClose(() => setLabelEditing(false), labelEditing);
   useEscapeToClose(stepBack);
 
   // Close on outside click.

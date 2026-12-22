@@ -699,7 +699,8 @@ export function useNewNote() {
     const snap = latest();
     const chosenId = vaultId ?? here ?? quick;
     const chosenVault = chosenId ? snap.vaults.find((v) => v.id === chosenId) : undefined;
-    const space = writable(chosenVault, snap.locked) ? chosenId : mainVault(snap.vaults, accountId)?.id;
+    // Never silently downgrade an explicitly requested locked/private vaultId into the unencrypted main vault.
+    const space = vaultId ? vaultId : writable(chosenVault, snap.locked) ? chosenId : mainVault(snap.vaults, accountId)?.id;
     const finalVault = space ? snap.vaults.find((v) => v.id === space) : undefined;
     if (!writable(finalVault, snap.locked)) {
       toast('Unlock this space first to add a note.');

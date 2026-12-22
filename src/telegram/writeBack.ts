@@ -46,6 +46,8 @@ export interface WriteDeps {
   canWrite?: () => boolean;
   /** Returns true while an encrypted space is sealed (locked) so write-back never corrupts known/deleting state. */
   isVaultSealed?: (vaultId: string) => boolean;
+  /** Returns true when a space has disappearing auto-delete enabled (never mirror ephemeral spaces to Telegram). */
+  isAutoDeleteVault?: (vaultId: string) => boolean;
   /** Called on fatal runtime RPC errors (e.g. AUTH_KEY_UNREGISTERED / SESSION_REVOKED) so live sync can sign off cleanly. */
   onError?: (err: unknown) => void;
 }
@@ -59,7 +61,18 @@ export interface WriteLink {
 }
 
 /** What Telegram has of an entry, as far as this device knows: its words' key, this account's reactions, and any extra sent IDs. */
-type Known = Record<string, { t: string; r: string; extraIds?: { vault: string; chat: string; ids: number[] } }>;
+type Known = Record<
+  string,
+  {
+    t: string;
+    r: string;
+    extraIds?: { vault: string; chat: string; ids: number[] };
+    /** Explicit message ID of a companion/overflow text message (so edits target it instead of guessing). */
+    textMsgId?: number;
+    /** True when media already sent, while its companion/overflow text still needs to be sent (retried without duplicating media). */
+    pendingText?: true;
+  }
+>;
 
 export const KNOWN_KEY = 'telegram:known';
 /** Entries that won't be sent, with why: Telegram refused it, or held back from before media sending. Said once. */
@@ -145,8 +158,8 @@ const tryAgain = (err: unknown): boolean => {
   );
 };
 
-const isEphemeralOrExpired = (card: Entry, now: number): boolean =>
-  card.type === 'note' && (!!card.viewOnce || (typeof card.expiresAt === 'number' && card.expiresAt <= now));
+const isEphemeral = (card: Entry): boolean =>
+  !!card.viewOnce || (typeof card.expiresAt === 'number' && card.expiresAt > 0);
 
 const randomIdFor = (seed: string) => Long.fromString(randomIdHex(seed), false, 16);
 
@@ -165,6 +178,8 @@ export interface WriteBack {
   settled(): Promise<void>;
   /** Takes an entry as Telegram has it now, after it was brought in or changed from Telegram. */
   heard(card: Card | undefined): Promise<void>;
+  /** Batch version of `heard` for bulk import/catch-up (single serialized `KNOWN_KEY` write). */
+  heardMany(cards: readonly Card[]): Promise<void>;
 }
 
 export function startWriteBack(
@@ -203,6 +218,18 @@ export function startWriteBack(
   const readMeta = async <T extends object>(key: string): Promise<T> => {
     const kept = await deps.repo.getMeta(key);
     return (kept && typeof kept === 'object' ? { ...kept } : {}) as T;
+  };
+
+  /** Serializes every `KNOWN_KEY` read-modify-write across `pass()` and `heard()`/`heardMany()` so concurrent writes never clobber `extraIds`. */
+  let knownChain: Promise<void> = Promise.resolve();
+  const updateKnown = (mutate: (known: Known) => void): Promise<void> => {
+    const next = knownChain.then(async () => {
+      const latest = await readMeta<Known>(KNOWN_KEY);
+      mutate(latest);
+      await deps.repo.setMeta(KNOWN_KEY, latest);
+    });
+    knownChain = next.catch(() => undefined);
+    return next;
   };
 
   // Hydrate persisted secondary message IDs (overflow captions / multi-attachment cards) so reloads don't duplicate them.
@@ -269,7 +296,11 @@ export function startWriteBack(
     const vaultSealed = (vaultId: string) => !!deps.isVaultSealed?.(vaultId);
 
     const flushMeta = async () => {
-      if (Object.keys(learnt).length) await deps.repo.setMeta(KNOWN_KEY, { ...(await readMeta<Known>(KNOWN_KEY)), ...learnt });
+      if (Object.keys(learnt).length) {
+        await updateKnown((latest) => {
+          Object.assign(latest, learnt);
+        });
+      }
       if (clearedDeleting.size) {
         const latest = await readMeta<Record<string, number>>(DELETING_KEY);
         for (const [id, at] of clearedDeleting) if (latest[id] === at) delete latest[id];
@@ -300,14 +331,23 @@ export function startWriteBack(
       return target?.telegram?.chat === chatId ? target.telegram.id : undefined;
     };
 
-    const recordSent = async (card: Entry, chatId: string, primaryMsgId: number, allMsgIds: number[], words: TelegramText) => {
+    const recordSent = async (
+      card: Entry,
+      chatId: string,
+      primaryMsgId: number,
+      allMsgIds: number[],
+      words: TelegramText,
+      opts?: { textMsgId?: number; pendingText?: true },
+    ) => {
       for (const mid of allMsgIds) justSent.set(`${card.vaultId}:${chatId}:${mid}`, card.id);
       const extras = allMsgIds.filter((mid) => mid !== primaryMsgId);
       await deps.repo.rewrite(card.id, (c) => (c.telegram ? null : { telegram: { chat: chatId, id: primaryMsgId } }));
       learn(card.id, {
-        t: textKey(words),
+        t: opts?.pendingText ? '' : textKey(words),
         r: '',
         ...(extras.length ? { extraIds: { vault: card.vaultId, chat: chatId, ids: extras } } : {}),
+        ...(opts?.textMsgId !== undefined ? { textMsgId: opts.textMsgId } : {}),
+        ...(opts?.pendingText ? { pendingText: true } : {}),
       });
       // If another connected device raced an echo card (`telegramCardId`) for this message, remove the duplicate.
       const dupId = await telegramCardId(card.vaultId, chatId, primaryMsgId);
@@ -319,6 +359,40 @@ export function startWriteBack(
       if (myReactions(card.reactions, deps.accountId).length) soonest = Math.min(soonest, 0);
     };
 
+    const sendCompanionText = async (card: Entry, chatId: string, peer: number, primaryMsgId: number, words: TelegramText): Promise<void> => {
+      try {
+        const extra = await client.sendText(peer, words, {
+          replyTo: primaryMsgId,
+          randomId: randomIdFor(`${card.id}:text`),
+        });
+        justSent.set(`${card.vaultId}:${chatId}:${extra.id}`, card.id);
+        const cur = known[card.id];
+        const prevExtra = cur?.extraIds?.chat === chatId ? cur.extraIds.ids : [];
+        const mergedExtras = [...new Set([...prevExtra, extra.id])].filter((id) => id !== primaryMsgId);
+        learn(card.id, {
+          t: textKey(words),
+          r: cur?.r ?? '',
+          textMsgId: extra.id,
+          ...(mergedExtras.length ? { extraIds: { vault: card.vaultId, chat: chatId, ids: mergedExtras } } : {}),
+        });
+      } catch (overflowErr) {
+        if (handleFatalOrFlood(overflowErr)) return;
+        if (tryAgain(overflowErr)) {
+          retryAt.set(card.id, now + RETRY_MS);
+          soonest = Math.min(soonest, RETRY_MS);
+        } else {
+          const cur = known[card.id];
+          learn(card.id, {
+            t: textKey(words),
+            r: cur?.r ?? '',
+            ...(cur?.extraIds ? { extraIds: cur.extraIds } : {}),
+            ...(cur?.textMsgId !== undefined ? { textMsgId: cur.textMsgId } : {}),
+          });
+          deps.tell(`Not sent to Telegram. ${refusal(overflowErr)}`);
+        }
+      }
+    };
+
     // Group pure visual album batches (`card.batch` with >= 2 unsent entries) so they go out as one Telegram media group.
     type BatchEntry = { card: NoteCard; link: { chatId: string } & WriteLink; item: OutgoingMedia; words: TelegramText };
     const pendingBatches = new Map<string, BatchEntry[]>();
@@ -326,7 +400,7 @@ export function startWriteBack(
       const link = byVault.get(card.vaultId);
       if (!link || vaultSealed(card.vaultId) || isSealed(card)) continue;
       if (card.type !== 'note' || !card.batch || card.deleted || card.service || card.template || card.telegram) continue;
-      if (isEphemeralOrExpired(card, now)) continue;
+      if (isEphemeral(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
       if (card.author?.id !== deps.accountId || card.createdAt < link.since || unsent[card.id]) continue;
       const items = extractOutgoingMedia(card);
       if (items.length !== 1 || !isAlbumMedia(items[0])) continue;
@@ -376,40 +450,44 @@ export function startWriteBack(
 
       const link = group[0].link;
       const replyTo = replyIdFor(group[0].card, link.chatId);
+      const sentCardIds = new Set<string>();
       try {
         for (let offset = 0; offset < group.length; offset += MAX_ALBUM_ITEMS) {
+          if (stopped || passAborted) break;
           const slice = group.slice(offset, offset + MAX_ALBUM_ITEMS);
           const medias = built.slice(offset, offset + MAX_ALBUM_ITEMS) as InputMediaLike[];
           const sent = await client.sendMediaGroup(link.peer, medias, offset === 0 && replyTo ? { replyTo } : undefined);
+          // Stamp all sent media messages immediately so a later overflow-text or next-chunk error never resends them.
+          const sentPairs: { entry: BatchEntry; msgId: number; needsOverflow: boolean }[] = [];
           for (let i = 0; i < slice.length; i++) {
             const msg = sent[i];
             if (!msg) continue;
-            const ids = [msg.id];
-            // If a caption exceeded Telegram's 1,024-char limit, send the full text right after as a reply.
-            if (slice[i].words.text.length > MAX_TELEGRAM_CAPTION) {
-              const extra = await client.sendText(link.peer, slice[i].words, {
-                replyTo: msg.id,
-                randomId: randomIdFor(`${slice[i].card.id}:text`),
-              });
-              ids.push(extra.id);
-            }
-            await recordSent(slice[i].card, link.chatId, msg.id, ids, slice[i].words);
+            sentCardIds.add(slice[i].card.id);
+            const needsOverflow = slice[i].words.text.length > MAX_TELEGRAM_CAPTION;
+            sentPairs.push({ entry: slice[i], msgId: msg.id, needsOverflow });
+            await recordSent(slice[i].card, link.chatId, msg.id, [msg.id], slice[i].words, needsOverflow ? { pendingText: true } : undefined);
           }
+          for (const { entry, msgId, needsOverflow } of sentPairs) {
+            if (stopped || passAborted) break;
+            if (needsOverflow) await sendCompanionText(entry.card, link.chatId, link.peer, msgId, entry.words);
+          }
+          if (stopped || passAborted) break;
         }
       } catch (err) {
         if (handleFatalOrFlood(err)) break;
+        const remaining = group.filter((g) => !sentCardIds.has(g.card.id));
         if (tryAgain(err)) {
-          for (const g of group) retryAt.set(g.card.id, now + RETRY_MS);
-          soonest = Math.min(soonest, RETRY_MS);
-        } else {
-          for (const g of group) markUnsent(g.card.id, rpcText(err) || 'refused');
+          for (const g of remaining) retryAt.set(g.card.id, now + RETRY_MS);
+          if (remaining.length) soonest = Math.min(soonest, RETRY_MS);
+        } else if (remaining.length) {
+          for (const g of remaining) markUnsent(g.card.id, rpcText(err) || 'refused');
           deps.tell(`Not sent to Telegram. ${refusal(err)}`);
         }
       }
     }
 
     // Batch ready-to-delete Telegram messages per chat so multi-select Trash sends one RPC per chat.
-    const readyDeletes = new Map<string, { link: WriteLink & { chatId: string }; items: { cardId: string; msgId: number }[] }>();
+    const readyDeletes = new Map<string, { link: WriteLink & { chatId: string }; items: { cardId: string; msgId: number; allMsgIds: number[] }[] }>();
     if (!stopped && !passAborted) {
       for (const card of cards.values()) {
         if (stopped) break;
@@ -432,27 +510,37 @@ export function startWriteBack(
           soonest = Math.min(soonest, left);
           continue;
         }
+        const extra = known[card.id]?.extraIds;
+        const allMsgIds = [
+          card.telegram.id,
+          ...(extra && extra.chat === link.chatId ? extra.ids.filter((id) => id !== card.telegram!.id) : []),
+        ];
         const bucket = readyDeletes.get(link.chatId) ?? { link, items: [] };
-        bucket.items.push({ cardId: card.id, msgId: card.telegram.id });
+        bucket.items.push({ cardId: card.id, msgId: card.telegram.id, allMsgIds });
         readyDeletes.set(link.chatId, bucket);
       }
     }
-    const filterStillDeleting = async (items: { cardId: string; msgId: number }[]) => {
+    const filterStillDeleting = async (items: { cardId: string; msgId: number; allMsgIds: number[] }[]) => {
       const freshDeleting = await readMeta<Record<string, number>>(DELETING_KEY);
       const freshCards = deps.cards();
-      return items.filter((item) => {
-        if (freshDeleting[item.cardId] === undefined) return false;
-        const fresh = freshCards.get(item.cardId);
-        if (!fresh || isSealed(fresh) || vaultSealed(fresh.vaultId)) return false;
-        return !!fresh.deleted && fresh.telegram?.id === item.msgId;
-      });
+      const out: { cardId: string; msgId: number; allMsgIds: number[] }[] = [];
+      for (const item of items) {
+        if (freshDeleting[item.cardId] === undefined) continue;
+        // Read authoritative card state from Dexie/repo when available so React state lag can't cancel a valid delete.
+        const fresh =
+          (typeof deps.repo.getCard === 'function' ? await deps.repo.getCard(item.cardId).catch(() => undefined) : undefined) ??
+          freshCards.get(item.cardId);
+        if (!fresh || isSealed(fresh) || vaultSealed(fresh.vaultId)) continue;
+        if (fresh.deleted && fresh.telegram?.id === item.msgId) out.push(item);
+      }
+      return out;
     };
     for (const { link, items } of readyDeletes.values()) {
       if (stopped || passAborted) break;
       // Re-verify right before the irreversible Telegram RPC in case Undo / Keep-in-Telegram raced with the pass.
       const activeItems = await filterStillDeleting(items);
       if (!activeItems.length) continue;
-      const ids = activeItems.map((x) => x.msgId);
+      const ids = [...new Set(activeItems.flatMap((x) => x.allMsgIds))];
       try {
         await client.deleteMessagesById(link.peer, ids, { revoke: true });
         for (const item of activeItems) clearDeleting(item.cardId);
@@ -469,7 +557,7 @@ export function startWriteBack(
             const still = await filterStillDeleting([item]);
             if (!still.length) continue;
             try {
-              await client.deleteMessagesById(link.peer, [item.msgId], { revoke: true });
+              await client.deleteMessagesById(link.peer, item.allMsgIds, { revoke: true });
               clearDeleting(item.cardId);
             } catch (singleErr) {
               if (handleFatalOrFlood(singleErr)) break;
@@ -512,7 +600,7 @@ export function startWriteBack(
       // New: written here (or on another device) since the chat was linked, and not sent yet.
       if (!card.telegram) {
         if (!mine || card.createdAt < link.since || unsent[card.id]) continue;
-        if (isEphemeralOrExpired(card, now)) continue;
+        if (isEphemeral(card) || deps.isAutoDeleteVault?.(card.vaultId)) continue;
         const words = telegramText(card);
         const geoOnly = !words.text && !media.length && !!card.location;
         if (!words.text && !media.length && !geoOnly) continue;
@@ -559,12 +647,13 @@ export function startWriteBack(
               continue;
             }
             const sent = await client.sendMedia(link.peer, built, { ...(replyTo ? { replyTo } : {}), randomId: randomIdFor(card.id) });
-            const ids = [sent.id];
-            if (words.text && !canCaption) {
-              const extra = await client.sendText(link.peer, words, { replyTo: sent.id, randomId: randomIdFor(`${card.id}:text`) });
-              ids.push(extra.id);
+            const needsCompanion = !!words.text && !canCaption;
+            // Record primary message immediately so a companion-text failure never resends the media.
+            await recordSent(card, link.chatId, sent.id, [sent.id], words, needsCompanion ? { pendingText: true } : undefined);
+            if (needsCompanion) {
+              await sendCompanionText(card, link.chatId, link.peer, sent.id, words);
+              if (stopped || passAborted) break;
             }
-            await recordSent(card, link.chatId, sent.id, ids, words);
             continue;
           }
 
@@ -588,28 +677,42 @@ export function startWriteBack(
           }
           const ready = builtList as InputMediaLike[];
           const ids: number[] = [];
-          if (allAlbum) {
-            for (let offset = 0; offset < ready.length; offset += MAX_ALBUM_ITEMS) {
-              const sent = await client.sendMediaGroup(link.peer, ready.slice(offset, offset + MAX_ALBUM_ITEMS), offset === 0 && replyTo ? { replyTo } : undefined);
-              for (const m of sent) ids.push(m.id);
+          const needsCompanion = !!words.text && !captionUsed;
+          try {
+            if (allAlbum) {
+              for (let offset = 0; offset < ready.length; offset += MAX_ALBUM_ITEMS) {
+                const sent = await client.sendMediaGroup(link.peer, ready.slice(offset, offset + MAX_ALBUM_ITEMS), offset === 0 && replyTo ? { replyTo } : undefined);
+                for (const m of sent) {
+                  ids.push(m.id);
+                  justSent.set(`${card.vaultId}:${link.chatId}:${m.id}`, card.id);
+                }
+              }
+            } else {
+              for (let i = 0; i < ready.length; i++) {
+                const sent = await client.sendMedia(link.peer, ready[i], {
+                  ...(i === 0 && replyTo ? { replyTo } : {}),
+                  randomId: randomIdFor(`${card.id}:${i}`),
+                });
+                ids.push(sent.id);
+                justSent.set(`${card.vaultId}:${link.chatId}:${sent.id}`, card.id);
+              }
             }
-          } else {
-            for (let i = 0; i < ready.length; i++) {
-              const sent = await client.sendMedia(link.peer, ready[i], {
-                ...(i === 0 && replyTo ? { replyTo } : {}),
-                randomId: randomIdFor(`${card.id}:${i}`),
-              });
-              ids.push(sent.id);
+          } catch (multiErr) {
+            // Persist whatever chunks already went out so the next pass never duplicates them or creates echo cards.
+            if (ids.length) {
+              await recordSent(card, link.chatId, ids[0], ids, words, needsCompanion ? { pendingText: true } : undefined);
+              if (handleFatalOrFlood(multiErr)) break;
+              continue;
+            }
+            throw multiErr;
+          }
+          if (ids.length) {
+            await recordSent(card, link.chatId, ids[0], ids, words, needsCompanion ? { pendingText: true } : undefined);
+            if (needsCompanion) {
+              await sendCompanionText(card, link.chatId, link.peer, ids[0], words);
+              if (stopped || passAborted) break;
             }
           }
-          if (words.text && !captionUsed) {
-            const extra = await client.sendText(link.peer, words, {
-              ...(ids[0] ? { replyTo: ids[0] } : replyTo ? { replyTo } : {}),
-              randomId: randomIdFor(`${card.id}:text`),
-            });
-            ids.push(extra.id);
-          }
-          if (ids.length) await recordSent(card, link.chatId, ids[0], ids, words);
         } catch (err) {
           if (handleFatalOrFlood(err)) break;
           if (tryAgain(err)) {
@@ -641,11 +744,25 @@ export function startWriteBack(
         continue;
       }
       const message = card.telegram.id;
-      if (had.t !== is.t) {
+      if (had.pendingText && mine) {
+        if (words.text) {
+          await sendCompanionText(card, link.chatId, link.peer, message, words);
+          if (stopped || passAborted) break;
+        } else {
+          learn(card.id, {
+            t: is.t,
+            r: had.r,
+            ...(had.extraIds ? { extraIds: had.extraIds } : {}),
+            ...(had.textMsgId !== undefined ? { textMsgId: had.textMsgId } : {}),
+          });
+        }
+      } else if (had.t !== is.t) {
         // Only one's own words can be changed; a text-only message can't be left empty, while a media caption can.
         if (mine && (words.text || media.length > 0)) {
+          // If the card's text was sent as a separate companion/overflow message, edit that explicit message ID.
+          const targetMsgId = had.textMsgId ?? message;
           try {
-            await client.editMessage({ chatId: link.peer, message, text: words });
+            await client.editMessage({ chatId: link.peer, message: targetMsgId, text: words });
           } catch (err) {
             if (handleFatalOrFlood(err)) break;
             if (tryAgain(err)) {
@@ -684,16 +801,25 @@ export function startWriteBack(
     if (!stopped && soonest < Infinity) schedule(soonest);
   }
 
+  const heardMany = async (incoming: readonly Card[]) => {
+    const entries = incoming.filter((c): c is Entry => !!c && isEntry(c) && !isSealed(c));
+    if (!entries.length) return;
+    await updateKnown((latest) => {
+      for (const card of entries) {
+        const prev = latest[card.id];
+        latest[card.id] = {
+          ...(prev?.extraIds ? { extraIds: prev.extraIds } : {}),
+          ...(prev?.textMsgId !== undefined ? { textMsgId: prev.textMsgId } : {}),
+          t: textKey(telegramText(card)),
+          r: myReactions(card.reactions, deps.accountId).join(' '),
+        };
+      }
+    });
+  };
+
   const heard = async (card: Card | undefined) => {
-    if (!card || !isEntry(card) || isSealed(card)) return;
-    const known = await readMeta<Known>(KNOWN_KEY);
-    const prev = known[card.id];
-    known[card.id] = {
-      ...(prev?.extraIds ? { extraIds: prev.extraIds } : {}),
-      t: textKey(telegramText(card)),
-      r: myReactions(card.reactions, deps.accountId).join(' '),
-    };
-    await deps.repo.setMeta(KNOWN_KEY, known);
+    if (!card) return;
+    await heardMany([card]);
   };
 
   const claimUnsentCard = async (
@@ -709,6 +835,7 @@ export function startWriteBack(
     let mediaOnlyMatches = 0;
     for (const c of cards.values()) {
       if (c.vaultId !== vaultId || c.deleted || isSealed(c) || !isEntry(c) || c.service || c.template || c.telegram) continue;
+      if (isEphemeral(c) || deps.isAutoDeleteVault?.(vaultId)) continue;
       if (c.author?.id !== deps.accountId) continue;
       const diff = Math.abs(c.createdAt - msg.at);
       if (diff > 5 * 60_000) continue;
@@ -755,6 +882,7 @@ export function startWriteBack(
     claimUnsentCard,
     settled: () => hydrated.then(() => running),
     heard,
+    heardMany,
   };
 }
 

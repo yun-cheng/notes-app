@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import {
   CallEventStream,
   fetchPublicCall,
+  isFatalCallStatus,
   joinPublicCall,
   leavePublicCall,
   postPublicCallSignal,
@@ -18,7 +19,7 @@ import {
   type CallCaptionEntry,
   type CallCaptionsEngine,
 } from '../../calls/captions';
-import type { CallControlPayload, IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
+import type { CallControlPayload, CallSignalEvent, IceServerEntry, PublicCallParticipant, PublicCallSession } from '../../calls/protocol';
 import type { CallEngine, CallMediaSnapshot, InitMediaOptions } from '../../calls/webrtc';
 import { formatCallTimer } from '../../domain/calls';
 import { CALL_REACTION_EMOJIS, type CallReactionBurst } from '../../state/CallContext';
@@ -270,6 +271,15 @@ export function GuestCallPage() {
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const engineRef = useRef<CallEngine | null>(null);
   const captionsEngineRef = useRef<CallCaptionsEngine | null>(null);
+  const captionsEnabledRef = useRef(captionsEnabled);
+  captionsEnabledRef.current = captionsEnabled;
+  const captionSpokenLangRef = useRef(captionSpokenLang);
+  captionSpokenLangRef.current = captionSpokenLang;
+  const captionTranslateToRef = useRef(captionTranslateTo);
+  captionTranslateToRef.current = captionTranslateTo;
+  const mountedRef = useRef(true);
+  const joinGenRef = useRef(0);
+  const pendingSignalsRef = useRef<CallSignalEvent[]>([]);
   const callRef = useRef<PublicCallSession | null>(null);
   callRef.current = call;
   const raisedHandsRef = useRef<Record<string, number>>({});
@@ -291,7 +301,9 @@ export function GuestCallPage() {
   }, []);
 
   const teardown = useCallback(() => {
+    joinGenRef.current++;
     webrtcStartedRef.current = false;
+    pendingSignalsRef.current = [];
     if (noticeTimerRef.current) {
       clearTimeout(noticeTimerRef.current);
       noticeTimerRef.current = null;
@@ -322,15 +334,19 @@ export function GuestCallPage() {
     setShowReactions(false);
     setCallNotice(null);
     setMedia(EMPTY_MEDIA);
+    setJoining(false);
   }, []);
 
-  // Load lobby metadata.
+  // Load lobby metadata and preload WebRTC/captions chunks so joining/admission doesn't race incoming offers.
   useEffect(() => {
     let active = true;
     setPhase('loading');
+    void import('../../calls/webrtc').catch(() => undefined);
+    void import('../../calls/captions').catch(() => undefined);
     fetchPublicCall(token)
       .then((res) => {
         if (!active) return;
+        callRef.current = res.call;
         setCall(res.call);
         setIceServers(res.iceServers);
         setWantVideo(res.call.kind === 'video');
@@ -346,24 +362,28 @@ export function GuestCallPage() {
     };
   }, [token]);
 
-  // Leave cleanly on tab close / unmount.
+  // Leave cleanly on tab close / unmount (both pagehide for Safari/bfcache and beforeunload).
   useEffect(() => {
+    mountedRef.current = true;
     const onUnload = () => {
       if (inCallRef.current && token) {
         void leavePublicCall(token, peerIdRef.current, true);
       }
     };
     window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
     return () => {
+      mountedRef.current = false;
       window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
       if (inCallRef.current && token) void leavePublicCall(token, peerIdRef.current, true);
       teardown();
     };
   }, [teardown, token]);
 
   const startGuestWebRtc = useCallback(
-    async (session: PublicCallSession, myPeer: string, cleanName: string, prefs: GreenRoomPrefs) => {
-      if (webrtcStartedRef.current || !token) return;
+    async (session: PublicCallSession, myPeer: string, cleanName: string, prefs: GreenRoomPrefs, gen: number) => {
+      if (webrtcStartedRef.current || !token || !mountedRef.current || gen !== joinGenRef.current) return;
       webrtcStartedRef.current = true;
       setPhase('incall');
 
@@ -371,7 +391,7 @@ export function GuestCallPage() {
         import('../../calls/webrtc'),
         import('../../calls/captions'),
       ]);
-      if (!webrtcStartedRef.current) return;
+      if (!webrtcStartedRef.current || !mountedRef.current || gen !== joinGenRef.current) return;
 
       const webrtc = new CallEngine(
         myPeer,
@@ -379,13 +399,19 @@ export function GuestCallPage() {
         async (toPeer, kind, payload) => {
           await postPublicCallSignal(token, { fromPeer: myPeer, toPeer, kind, payload });
         },
-        (snap) => setMedia(snap),
+        (snap) => {
+          if (mountedRef.current && gen === joinGenRef.current) setMedia(snap);
+        },
         {
           refreshIceServers: () => fetchPublicCall(token).then((r) => r.iceServers),
           onNetworkHandoff: () => streamRef.current?.reconnectNow(),
+          onMediaStateChange: (state) => {
+            if (webrtcStartedRef.current && mountedRef.current && gen === joinGenRef.current) {
+              void updatePublicCallState(token, myPeer, state).catch(() => undefined);
+            }
+          },
         },
       );
-      engineRef.current = webrtc;
 
       const capEngine = new CallCaptionsEngine({
         myPeerId: myPeer,
@@ -399,14 +425,18 @@ export function GuestCallPage() {
         streamTranscribeUrl: (lang) => publicCallTranscribeStreamUrl(token, myPeer, lang),
         transcribeChunk: (wav, lang) => transcribePublicCallChunk(token, myPeer, wav, lang),
         translateText: (text, to, from) => translatePublicCallCaption(token, myPeer, { text, to, from }),
-        onChange: (entries) => setCaptions(entries),
+        onChange: (entries) => {
+          if (mountedRef.current && gen === joinGenRef.current) setCaptions(entries);
+        },
       });
-      captionsEngineRef.current = capEngine;
+      capEngine.setSpokenLang(captionSpokenLangRef.current);
+      capEngine.setTranslateTo(captionTranslateToRef.current);
       webrtc.setCaptionListener((fromPeer, payload) => {
         const speaker = callRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
         captionsEngineRef.current?.handleIncomingCaption(fromPeer, speaker, payload);
       });
       webrtc.setDataListener((fromPeer, payload) => {
+        if (!mountedRef.current || gen !== joinGenRef.current) return;
         const kind = payload.kind;
         if (kind === 'reaction') {
           const emoji = typeof payload.emoji === 'string' ? payload.emoji.trim().slice(0, 8) : '';
@@ -448,14 +478,37 @@ export function GuestCallPage() {
         audioOutputId: prefs.audioOutputId,
       };
       const actual = await webrtc.initMedia(prefs.video, initOpts);
-      if (!webrtcStartedRef.current) {
+      if (!webrtcStartedRef.current || !mountedRef.current || gen !== joinGenRef.current) {
         webrtc.destroy();
+        capEngine.destroy();
         return;
       }
       void updatePublicCallState(token, myPeer, { muted: actual.muted, video: actual.video, screen: false }).catch(() => undefined);
       webrtc.syncParticipants(callRef.current?.participants ?? session.participants);
+      engineRef.current = webrtc;
+      captionsEngineRef.current = capEngine;
+      if (captionsEnabledRef.current) capEngine.setEnabled(true);
+      // Flush any SSE offer/ICE/control/caption signals that arrived while WebRTC/media initialized (in exact order).
+      const queued = pendingSignalsRef.current.splice(0);
+      for (const sig of queued) {
+        if (!mountedRef.current || gen !== joinGenRef.current) break;
+        if (sig.kind === 'caption') {
+          const speaker = callRef.current?.participants.find((p) => p.peerId === sig.fromPeer)?.name ?? 'Participant';
+          capEngine.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
+        } else if (sig.kind === 'control') {
+          const ctrl = sig.payload as CallControlPayload | null;
+          if (ctrl?.action === 'mute') {
+            void webrtc.setMuted(true).then((muted) => {
+              void updatePublicCallState(token, myPeer, { muted }).catch(() => undefined);
+            });
+            flashNotice(ctrl.by ? `Muted by ${ctrl.by}` : 'Muted by host');
+          }
+        } else {
+          void webrtc.handleSignal(sig);
+        }
+      }
     },
-    [iceServers, token],
+    [flashNotice, iceServers, token],
   );
 
   const onJoin = async (prefs: GreenRoomPrefs) => {
@@ -468,11 +521,18 @@ export function GuestCallPage() {
     } catch {
       // Ignore storage failures.
     }
+    const gen = ++joinGenRef.current;
+    pendingSignalsRef.current = [];
     const myPeer = makePeerId();
     peerIdRef.current = myPeer;
     pendingPrefsRef.current = prefs;
     try {
       const session = await joinPublicCall(token, cleanName, myPeer, { video: prefs.video, muted: prefs.muted });
+      if (!mountedRef.current || gen !== joinGenRef.current) {
+        void leavePublicCall(token, myPeer, true);
+        return;
+      }
+      callRef.current = session;
       setCall(session);
       const selfRow = session.participants.find((p) => p.peerId === myPeer);
       const isWaiting = selfRow?.state === 'waiting';
@@ -481,6 +541,8 @@ export function GuestCallPage() {
         token,
         myPeer,
         (next) => {
+          if (!mountedRef.current || gen !== joinGenRef.current) return;
+          callRef.current = next;
           setCall(next);
           const me = next.participants.find((p) => p.peerId === myPeer);
           if (next.state === 'ended' || me?.state === 'left') {
@@ -494,7 +556,7 @@ export function GuestCallPage() {
             return;
           }
           if (me?.state === 'joined' && !webrtcStartedRef.current && pendingPrefsRef.current) {
-            void startGuestWebRtc(next, myPeer, cleanName, pendingPrefsRef.current);
+            void startGuestWebRtc(next, myPeer, cleanName, pendingPrefsRef.current, gen);
           }
           const activeSet = new Set(next.participants.filter((p) => p.state === 'joined').map((p) => p.peerId));
           setRaisedHands((prev) => {
@@ -511,11 +573,7 @@ export function GuestCallPage() {
           engineRef.current?.syncParticipants(next.participants);
         },
         (sig) => {
-          if (sig.kind === 'caption') {
-            const speaker = callRef.current?.participants.find((p) => p.peerId === sig.fromPeer)?.name ?? 'Participant';
-            captionsEngineRef.current?.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
-            return;
-          }
+          if (!mountedRef.current || gen !== joinGenRef.current) return;
           if (sig.kind === 'control') {
             const ctrl = sig.payload as CallControlPayload | null;
             if (ctrl?.action === 'denied') {
@@ -523,7 +581,11 @@ export function GuestCallPage() {
               setPhase('denied');
               return;
             }
-            if (ctrl?.action === 'mute' && engineRef.current) {
+            if (!engineRef.current) {
+              pendingSignalsRef.current.push(sig);
+              return;
+            }
+            if (ctrl?.action === 'mute') {
               void engineRef.current.setMuted(true).then((muted) => {
                 void updatePublicCallState(token, myPeer, { muted }).catch(() => undefined);
               });
@@ -531,27 +593,44 @@ export function GuestCallPage() {
             }
             return;
           }
-          void engineRef.current?.handleSignal(sig);
+          if (!engineRef.current) {
+            // Buffer offer/answer/ice/caption signals arriving before WebRTC finishes initializing so
+            // impolite hosts never deadlock in have-local-offer waiting on dropped initial offers.
+            if (pendingSignalsRef.current.length < 200) pendingSignalsRef.current.push(sig);
+            return;
+          }
+          if (sig.kind === 'caption') {
+            const speaker = callRef.current?.participants.find((p) => p.peerId === sig.fromPeer)?.name ?? 'Participant';
+            captionsEngineRef.current?.handleIncomingCaption(sig.fromPeer, speaker, sig.payload);
+            return;
+          }
+          void engineRef.current.handleSignal(sig);
         },
       );
       streamRef.current = stream;
       stream.start();
 
       heartbeatRef.current = setInterval(() => {
-        void updatePublicCallState(token, myPeer, {}).catch(() => undefined);
+        void updatePublicCallState(token, myPeer, {}).catch((err) => {
+          if (mountedRef.current && gen === joinGenRef.current && isFatalCallStatus(err)) {
+            teardown();
+            setPhase('ended');
+          }
+        });
       }, HEARTBEAT_MS);
 
       if (isWaiting) {
         setPhase('waiting');
       } else {
-        await startGuestWebRtc(session, myPeer, cleanName, prefs);
+        await startGuestWebRtc(session, myPeer, cleanName, prefs, gen);
       }
     } catch (err) {
+      if (!mountedRef.current || gen !== joinGenRef.current) return;
       teardown();
       setErrorMsg(err instanceof Error ? err.message : 'Could not join the call.');
       setPhase('lobby');
     } finally {
-      setJoining(false);
+      if (mountedRef.current && gen === joinGenRef.current) setJoining(false);
     }
   };
 

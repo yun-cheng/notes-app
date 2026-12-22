@@ -139,7 +139,9 @@ export function setTelegramTyping(
   });
 }
 
-/** Caches a Telegram group sender's profile photo URL (keyed by export sender ID such as `user12345`). */
+const MAX_SENDER_AVATARS = 200;
+
+/** Caches a Telegram group sender's profile photo URL (keyed by export sender ID such as `user12345`), capped LRU. */
 export function setTelegramSenderAvatar(accountId: string, senderId: string, url: string): void {
   let map = senderAvatars.get(accountId);
   if (!map) {
@@ -148,7 +150,13 @@ export function setTelegramSenderAvatar(accountId: string, senderId: string, url
   }
   if (map.get(senderId) === url) return;
   const copy = new Map(map);
+  copy.delete(senderId);
   copy.set(senderId, url);
+  while (copy.size > MAX_SENDER_AVATARS) {
+    const oldest = copy.keys().next().value;
+    if (oldest === undefined) break;
+    copy.delete(oldest);
+  }
   senderAvatars.set(accountId, copy);
   emit();
 }

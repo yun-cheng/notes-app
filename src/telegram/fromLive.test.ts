@@ -136,4 +136,66 @@ describe('exportMessage', () => {
     expect(read(exportMessage(message({ isService: true, action: { type: 'message_pinned' }, replyToMessage: { id: 3, origin: 'same_chat' } })).raw)).toMatchObject({ service: true, pins: 3 });
     expect(line({ type: 'no_such_thing' })).toBeUndefined();
   });
+
+  it('never downloads view-once (ttlSeconds) media, propagates message ttlPeriod, and rejects >25MB or 0-byte non-video files', () => {
+    const viewOncePhoto = exportMessage(message({ media: { type: 'photo', width: 800, height: 600, ttlSeconds: 10 }, text: 'peek' }));
+    expect(viewOncePhoto.file).toBeUndefined();
+    expect(read(viewOncePhoto.raw)).toMatchObject({ viewOnce: true, missing: 'Photo' });
+
+    const viewOnceRawDoc = exportMessage(
+      message({
+        media: { type: 'document', fileName: 'secret.bin', mimeType: 'application/octet-stream', raw: { size: 123 } },
+        raw: { media: { ttlSeconds: 5 } },
+      }),
+    );
+    expect(viewOnceRawDoc.file).toBeUndefined();
+    expect(read(viewOnceRawDoc.raw)).toMatchObject({ viewOnce: true, missing: 'Media' });
+
+    const expiring = exportMessage(message({ text: 'burn me', ttlPeriod: 60 }));
+    expect(read(expiring.raw)).toMatchObject({ expiresAt: 1_796_879_206_000 + 60_000 });
+
+    const over25MbDoc = exportMessage(message({ media: { type: 'document', fileName: 'deck.pdf', mimeType: 'application/pdf', raw: { size: 30 * 1024 * 1024 } } }));
+    expect(over25MbDoc.file).toBeUndefined();
+    expect(read(over25MbDoc.raw)).toMatchObject({ missing: 'deck.pdf', missingReason: 'over 25 MB, in Telegram' });
+
+    const zeroByteDoc = exportMessage(message({ media: { type: 'document', fileName: 'empty.txt', mimeType: 'text/plain', raw: { size: 0 } } }));
+    expect(zeroByteDoc.file).toBeUndefined();
+    expect(read(zeroByteDoc.raw)).toMatchObject({ missing: 'empty.txt', missingReason: 'empty file, in Telegram' });
+  });
+
+  it('falls back safely when mtcute sender, forward, or reaction peer getters throw on missing _peers entries', () => {
+    const broken = message({
+      text: 'still readable',
+      reactions: {
+        reactions: [{ emoji: '🔥', isPaid: false, count: 1 }],
+        recentReactions: [
+          {
+            emoji: '🔥',
+            get peer() {
+              throw new Error('Peer not in _peers');
+            },
+          },
+        ],
+      },
+    });
+    Object.defineProperty(broken, 'sender', {
+      get() {
+        throw new Error('Sender missing');
+      },
+    });
+    Object.defineProperty(broken, 'forward', {
+      get() {
+        return {
+          get sender() {
+            throw new Error('Forward sender missing');
+          },
+        };
+      },
+    });
+    const { raw } = exportMessage(broken);
+    const parsed = read(raw);
+    expect(parsed.author).toEqual({ id: 'telegram:unknown', name: 'Deleted Account' });
+    expect(parsed.content[0].content?.[0].text).toBe('still readable');
+    expect(parsed.reactions).toEqual({ '🔥': ['telegram:someone-0'] });
+  });
 });

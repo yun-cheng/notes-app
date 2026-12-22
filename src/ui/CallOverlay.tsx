@@ -502,9 +502,14 @@ export default function CallOverlay() {
     setShowHostControls(false);
   }, [currentCall?.id]);
 
+  const callVaultId = currentCall?.vaultId ?? incomingCall?.vaultId ?? (greenRoom?.mode === 'start' ? greenRoom.vaultId : greenRoom?.call.vaultId) ?? null;
+  const callVault = useCardsSelect((v) => (callVaultId ? v.vaults.find((x) => x.id === callVaultId) : undefined));
+  const callVaultLocked = useCardsSelect((v) => (callVaultId ? v.locked.has(callVaultId) : false));
+  const callLocked = !!callVault && callVaultLocked;
+
   // Escape closes Green Room modal or Host Controls popover cleanly.
   useEffect(() => {
-    if (!greenRoom && !showHostControls) return;
+    if ((!greenRoom && !showHostControls) || callLocked) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (showHostControls) {
@@ -517,7 +522,7 @@ export default function CallOverlay() {
     };
     window.addEventListener('keydown', onKey, { capture: true });
     return () => window.removeEventListener('keydown', onKey, { capture: true });
-  }, [closeGreenRoom, greenRoom, showHostControls]);
+  }, [callLocked, closeGreenRoom, greenRoom, showHostControls]);
 
   // Capture a custom Push-to-Talk keybinding when requested.
   useEffect(() => {
@@ -543,7 +548,7 @@ export default function CallOverlay() {
 
   // Keyboard shortcuts while full overlay is open: M mute, D deafen, V video, Escape minimizes to PiP.
   useEffect(() => {
-    if (!currentCall || minimized || capturingPtt) return;
+    if (!currentCall || minimized || callLocked || capturingPtt) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (pttEnabled && e.code === pttKey) return;
@@ -581,7 +586,7 @@ export default function CallOverlay() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [capturingPtt, currentCall, meetingsOn, minimized, pttEnabled, pttKey, setMinimized, showDevices, showReactions, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleRaiseHand, toggleVideo]);
+  }, [callLocked, capturingPtt, currentCall, meetingsOn, minimized, pttEnabled, pttKey, setMinimized, showDevices, showReactions, showSafety, showTranscript, toggleCaptions, toggleDeafen, toggleMute, toggleRaiseHand, toggleVideo]);
 
   const joinedPeers = useMemo(
     () => (currentCall ? currentCall.participants.filter((p) => p.state === 'joined') : []),
@@ -610,10 +615,6 @@ export default function CallOverlay() {
       })}
     </div>
   );
-
-  const callVaultId = currentCall?.vaultId ?? incomingCall?.vaultId ?? (greenRoom?.mode === 'start' ? greenRoom.vaultId : greenRoom?.call.vaultId) ?? null;
-  const callVault = useCardsSelect((v) => (callVaultId ? v.vaults.find((x) => x.id === callVaultId) : undefined));
-  const callVaultLocked = useCardsSelect((v) => (callVaultId ? v.locked.has(callVaultId) : false));
 
   // Pre-Call Green Room Lobby modal (member camera/mic/device check before starting or joining).
   if (greenRoom && !currentCall) {
@@ -794,11 +795,11 @@ export default function CallOverlay() {
     ? (activeDisplay?.name || activeVault.name)
     : currentCall.vaultName;
 
-  // Minimized floating PiP pill.
-  if (minimized) {
+  // Minimized floating PiP pill (also enforced whenever a private/PIN/hidden space locks mid-call so peer video/names/transcripts never leak).
+  if (minimized || activeLocked) {
     const primary = remotePeers[0];
     const primaryStream = primary ? media.remoteStreams.get(primary.peerId) ?? null : null;
-    const primaryHasVideo = !hideActivePeer && primary && (primary.video || primary.screen) && hasLiveVideo(primaryStream);
+    const primaryHasVideo = !activeLocked && !hideActivePeer && primary && (primary.video || primary.screen) && hasLiveVideo(primaryStream);
     return (
       <>
         {remoteAudioElements}
@@ -806,15 +807,18 @@ export default function CallOverlay() {
           <button
             type="button"
             className="call-pip__main"
-            aria-label="Return to call"
-            onClick={() => setMinimized(false)}
+            aria-label={activeLocked ? 'Space locked' : 'Return to call'}
+            disabled={activeLocked}
+            onClick={() => {
+              if (!activeLocked) setMinimized(false);
+            }}
           >
             {primaryHasVideo ? (
               <StreamVideo stream={primaryStream} muted fit={primary?.screen} className="call-pip__thumb" />
             ) : (
               <AvatarCircle
-                name={hideActivePeer ? activeVaultName : (primary?.name ?? activeVaultName)}
-                picture={hideActivePeer ? undefined : primary?.picture}
+                name={activeLocked || hideActivePeer ? activeVaultName : (primary?.name ?? activeVaultName)}
+                picture={activeLocked || hideActivePeer ? undefined : primary?.picture}
                 size={36}
               />
             )}
@@ -822,7 +826,7 @@ export default function CallOverlay() {
               <strong className="call-pip__title">
                 {currentCall.dropIn && !activeLocked ? `${currentCall.roomName ?? 'Voice Room'} · ${activeVaultName}` : activeVaultName}
               </strong>
-              <span className="call-pip__time">{statusText}</span>
+              <span className="call-pip__time">{activeLocked ? 'Locked · Unlock space to view' : statusText}</span>
             </span>
           </button>
           <div className="call-pip__actions">
@@ -844,15 +848,17 @@ export default function CallOverlay() {
             >
               <Icon name={deafened ? 'headphonesOff' : 'headphones'} size={16} />
             </button>
-            <button
-              type="button"
-              className="call-pip__btn"
-              aria-label="Expand call"
-              title="Expand"
-              onClick={() => setMinimized(false)}
-            >
-              <Icon name="maximize" size={16} />
-            </button>
+            {!activeLocked && (
+              <button
+                type="button"
+                className="call-pip__btn"
+                aria-label="Expand call"
+                title="Expand"
+                onClick={() => setMinimized(false)}
+              >
+                <Icon name="maximize" size={16} />
+              </button>
+            )}
             <button
               type="button"
               className="call-pip__btn call-pip__btn--end"
@@ -1381,7 +1387,7 @@ export default function CallOverlay() {
                     void navigator.clipboard?.writeText(text).then(() => {
                       setCopiedTranscript(true);
                       setTimeout(() => setCopiedTranscript(false), 2000);
-                    });
+                    }).catch(() => undefined);
                   }}
                 >
                   <Icon name={copiedTranscript ? 'check' : 'copy'} size={13} />

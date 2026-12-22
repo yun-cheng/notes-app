@@ -176,6 +176,7 @@ export class CallEngine {
   private captionListener: ((fromPeer: string, payload: unknown) => void) | null = null;
   private dataListener: ((fromPeer: string, payload: Record<string, unknown>) => void) | null = null;
   private dataChannelOpenListener: ((peerId: string) => void) | null = null;
+  private joinedPeers: Set<string> | null = null;
   private destroyed = false;
 
   constructor(
@@ -422,6 +423,7 @@ export class CallEngine {
     const remoteJoined = new Set(
       participants.filter((p) => p.state === 'joined' && p.peerId !== this.myPeerId).map((p) => p.peerId),
     );
+    this.joinedPeers = remoteJoined;
     for (const remotePeerId of remoteJoined) {
       if (!this.peers.has(remotePeerId)) {
         this.createPeer(remotePeerId);
@@ -638,6 +640,8 @@ export class CallEngine {
       this.emit();
       return Promise.resolve();
     }
+    // Drop stale signals from departed/pruned peers so they cannot resurrect zombie RTCPeerConnections.
+    if (this.joinedPeers !== null && !this.joinedPeers.has(sig.fromPeer)) return Promise.resolve();
 
     let slot = this.peers.get(sig.fromPeer);
     if (!slot) slot = this.createPeer(sig.fromPeer);
@@ -688,12 +692,15 @@ export class CallEngine {
         void this.updateSafetyEmojis();
         this.emit();
       } else if (sig.kind === 'ice') {
-        if (slot.ignoreOffer) return;
+        // Per MDN Perfect Negotiation: never drop ICE candidates when ignoreOffer is true (only suppress errors),
+        // because valid candidates for the winning offer/answer can arrive before the answer clears ignoreOffer.
         const cand = sig.payload as RTCIceCandidateInit;
         if (!pc.remoteDescription) {
           slot.pendingIce.push(cand);
         } else {
-          await pc.addIceCandidate(cand).catch(() => undefined);
+          await pc.addIceCandidate(cand).catch((err) => {
+            if (!slot.ignoreOffer) throw err;
+          });
         }
       }
     } catch (err) {
@@ -857,6 +864,9 @@ export class CallEngine {
       }
       this.screenTrack = track;
       this.screen = true;
+      track.onended = () => {
+        if (!this.destroyed && this.screenTrack === track) this.stopScreenShare(true);
+      };
       const tabAudio = display.getAudioTracks()[0] ?? null;
       if (tabAudio) {
         this.screenAudioTrack = tabAudio;
@@ -867,20 +877,21 @@ export class CallEngine {
           }
         };
         await this.attachScreenAudio(tabAudio);
-        if (this.destroyed || opGen !== this.screenOpGen) {
+        if (this.destroyed || opGen !== this.screenOpGen || this.screenTrack !== track) {
           this.stopScreenShare(false);
           return false;
         }
       }
-      track.onended = () => {
-        if (!this.destroyed && this.screenTrack === track) this.stopScreenShare(true);
-      };
       this.rebuildLocalStream();
       await this.replaceVideoTrack(track);
-      if (this.destroyed) return false;
+      if (this.destroyed || opGen !== this.screenOpGen || this.screenTrack !== track) {
+        this.stopScreenShare(false);
+        return false;
+      }
       this.emit();
       return true;
     } catch {
+      if (this.screenTrack && opGen === this.screenOpGen) this.stopScreenShare(false);
       return false;
     } finally {
       this.screenRequestInFlight = false;
@@ -960,6 +971,7 @@ export class CallEngine {
 
   private stopScreenShare(fromExternalEnd = false): void {
     if (!this.screenTrack) return;
+    this.screenOpGen += 1;
     const t = this.screenTrack;
     this.screenTrack = null;
     this.screen = false;
@@ -1103,20 +1115,26 @@ export class CallEngine {
     }
   }
 
-  private async renegotiate(slot: PeerSlot): Promise<void> {
-    if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
-    if (slot.makingOffer || slot.pc.signalingState !== 'stable') return;
-    try {
-      slot.makingOffer = true;
-      await slot.pc.setLocalDescription();
-      if (!this.destroyed && slot.pc.localDescription) {
-        await this.sendSignal(slot.peerId, 'offer', slot.pc.localDescription.toJSON()).catch(() => undefined);
-      }
-    } catch {
-      // Perfect negotiation will recover on next signal if a glare occurs.
-    } finally {
-      slot.makingOffer = false;
-    }
+  private renegotiate(slot: PeerSlot): Promise<void> {
+    const next = slot.signalChain
+      .then(async () => {
+        if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
+        if (slot.makingOffer || slot.pc.signalingState !== 'stable') return;
+        try {
+          slot.makingOffer = true;
+          await slot.pc.setLocalDescription();
+          if (!this.destroyed && this.peers.get(slot.peerId) === slot && slot.pc.localDescription?.type === 'offer') {
+            await this.sendSignal(slot.peerId, 'offer', slot.pc.localDescription.toJSON()).catch(() => undefined);
+          }
+        } catch {
+          // Perfect negotiation will recover on next signal if a glare occurs.
+        } finally {
+          slot.makingOffer = false;
+        }
+      })
+      .catch(() => undefined);
+    slot.signalChain = next;
+    return next;
   }
 
   private attachAnalyser(key: string, stream: MediaStream): void {
@@ -1243,31 +1261,37 @@ export class CallEngine {
     await this.restartPeerIce(slot);
   }
 
-  private async restartPeerIce(slot: PeerSlot): Promise<void> {
-    if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
-    const { pc } = slot;
-    if (pc.connectionState === 'closed' || pc.signalingState === 'closed') return;
-    try {
-      // Send a single explicit iceRestart offer when stable (avoid calling pc.restartIce() simultaneously,
-      // which queues a competing onnegotiationneeded offer and causes self-glare).
-      if (pc.signalingState === 'stable' && !slot.makingOffer) {
-        slot.makingOffer = true;
+  private restartPeerIce(slot: PeerSlot): Promise<void> {
+    const next = slot.signalChain
+      .then(async () => {
+        if (this.destroyed || this.peers.get(slot.peerId) !== slot) return;
+        const { pc } = slot;
+        if (pc.connectionState === 'closed' || pc.signalingState === 'closed') return;
         try {
-          const offer = await pc.createOffer({ iceRestart: true });
-          if (this.destroyed || this.peers.get(slot.peerId) !== slot || pc.signalingState !== 'stable') return;
-          await pc.setLocalDescription(offer);
-          if (!this.destroyed && pc.localDescription) {
-            await this.sendSignal(slot.peerId, 'offer', pc.localDescription.toJSON()).catch(() => undefined);
+          // Send a single explicit iceRestart offer when stable (avoid calling pc.restartIce() simultaneously,
+          // which queues a competing onnegotiationneeded offer and causes self-glare).
+          if (pc.signalingState === 'stable' && !slot.makingOffer) {
+            slot.makingOffer = true;
+            try {
+              const offer = await pc.createOffer({ iceRestart: true });
+              if (this.destroyed || this.peers.get(slot.peerId) !== slot || pc.signalingState !== 'stable') return;
+              await pc.setLocalDescription(offer);
+              if (!this.destroyed && this.peers.get(slot.peerId) === slot && pc.localDescription?.type === 'offer') {
+                await this.sendSignal(slot.peerId, 'offer', pc.localDescription.toJSON()).catch(() => undefined);
+              }
+            } finally {
+              slot.makingOffer = false;
+            }
+          } else if (typeof pc.restartIce === 'function') {
+            pc.restartIce();
           }
-        } finally {
-          slot.makingOffer = false;
+        } catch {
+          // Perfect negotiation will recover if glare occurred concurrently.
         }
-      } else if (typeof pc.restartIce === 'function') {
-        pc.restartIce();
-      }
-    } catch {
-      // Perfect negotiation will recover if glare occurred concurrently.
-    }
+      })
+      .catch(() => undefined);
+    slot.signalChain = next;
+    return next;
   }
 
   /**

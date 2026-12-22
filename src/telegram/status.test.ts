@@ -2,9 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TelegramClient } from '@mtcute/web';
 import {
   flushActiveTelegramStorage,
+  forgetTelegramAccountStorage,
   getTelegramStatus,
   registerTelegramClientReset,
   registerTelegramFlusher,
+  registerTelegramStickerReset,
   setTelegramOn,
   subscribeTelegramStatus,
 } from './status';
@@ -150,5 +152,57 @@ describe('telegram storage flush & session checks', () => {
     received.length = 0;
     peer.postMessage({ type: 'query', accountId: 'acct-bc' });
     expect(received).toEqual([]);
+  });
+
+  it('forgets all per-account Telegram storage, caches, client, and IndexedDB on sign-out', async () => {
+    const store = new Map<string, string>([
+      ['telegram:acct-wipe', '1'],
+      ['telegram:scroll:acct-wipe', '{}'],
+      ['notes:tg:deviceId:acct-wipe', 'web-abc123'],
+      ['telegram:acct-other', '1'],
+    ]);
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    });
+    const deletedCaches: string[] = [];
+    vi.stubGlobal('caches', {
+      delete: vi.fn(async (name: string) => {
+        deletedCaches.push(name);
+        return true;
+      }),
+    });
+    const order: string[] = [];
+    const deletedDbs: string[] = [];
+    vi.stubGlobal('indexedDB', {
+      deleteDatabase: vi.fn((name: string) => {
+        order.push('deleteDatabase');
+        deletedDbs.push(name);
+        const req: { onsuccess?: () => void } = {};
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      }),
+    });
+    const resetClient = vi.fn(async () => {
+      await Promise.resolve();
+      order.push('clientDestroyed');
+    });
+    const resetStickers = vi.fn();
+    registerTelegramClientReset(resetClient);
+    registerTelegramStickerReset(resetStickers);
+
+    await forgetTelegramAccountStorage('acct-wipe');
+
+    expect(store.has('telegram:acct-wipe')).toBe(false);
+    expect(store.has('telegram:scroll:acct-wipe')).toBe(false);
+    expect(store.has('notes:tg:deviceId:acct-wipe')).toBe(false);
+    expect(store.get('telegram:acct-other')).toBe('1');
+    expect(resetClient).toHaveBeenCalledWith('acct-wipe');
+    expect(resetStickers).toHaveBeenCalledWith('acct-wipe');
+    expect(deletedCaches).toContain('telegram-stickers-v1:acct-wipe');
+    expect(deletedDbs).toEqual(['telegram-acct-wipe']);
+    // Client teardown MUST finish closing IDB before deleteDatabase runs.
+    expect(order).toEqual(['clientDestroyed', 'deleteDatabase']);
   });
 });

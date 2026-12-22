@@ -17,6 +17,20 @@ export function callInviteUrl(token: string): string {
   return `${origin}/call/${encodeURIComponent(token)}`;
 }
 
+export class CallHttpError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'CallHttpError';
+  }
+}
+
+export function isFatalCallStatus(err: unknown): boolean {
+  return err instanceof CallHttpError && (err.status === 401 || err.status === 403 || err.status === 404 || err.status === 410);
+}
+
 async function callFetch<T>(accountId: string, path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set('X-Account', accountId);
@@ -24,7 +38,7 @@ async function callFetch<T>(accountId: string, path: string, init?: RequestInit)
   const res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init, headers });
   if (!res.ok) {
     const err = ((await res.json().catch(() => ({}))) as { error?: string }).error;
-    throw new Error(err ?? `Call request failed (${res.status})`);
+    throw new CallHttpError(res.status, err ?? `Call request failed (${res.status})`);
   }
   return (await res.json()) as T;
 }
@@ -35,7 +49,7 @@ async function publicCallFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const res = await fetch(`/api${path}`, { ...init, headers });
   if (!res.ok) {
     const err = ((await res.json().catch(() => ({}))) as { error?: string }).error;
-    throw new Error(err ?? `Call request failed (${res.status})`);
+    throw new CallHttpError(res.status, err ?? `Call request failed (${res.status})`);
   }
   return (await res.json()) as T;
 }
@@ -275,7 +289,7 @@ export const transcribeCallChunk = async (
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
+    throw new CallHttpError(res.status, (body as { error?: string }).error || `Request failed (${res.status})`);
   }
   return (await res.json()) as CallTranscribeResponse;
 };
@@ -384,7 +398,7 @@ export const transcribePublicCallChunk = async (
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error((body as { error?: string }).error || `Request failed (${res.status})`);
+    throw new CallHttpError(res.status, (body as { error?: string }).error || `Request failed (${res.status})`);
   }
   return (await res.json()) as CallTranscribeResponse;
 };
@@ -491,6 +505,7 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
     let gotDone = false;
 
     es.addEventListener('state', (ev) => {
+      if (this.stopped || this.source !== es) return;
       try {
         const session = JSON.parse((ev as MessageEvent<string>).data) as TState;
         this.onState(session);
@@ -501,9 +516,11 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
     });
 
     es.addEventListener('signal', (ev) => {
+      if (this.stopped || this.source !== es) return;
       try {
         const sig = JSON.parse((ev as MessageEvent<string>).data) as CallSignalEvent;
-        if (sig.id > this.lastSignalId) this.lastSignalId = sig.id;
+        if (sig.id <= this.lastSignalId) return;
+        this.lastSignalId = sig.id;
         this.onSignal(sig);
       } catch {
         // Ignore malformed signal.
@@ -511,6 +528,7 @@ export class CallEventStream<TState extends { state: string } = CallSession> {
     });
 
     es.addEventListener('done', () => {
+      if (this.stopped || this.source !== es) return;
       gotDone = true;
       this.backoffMs = 500;
     });

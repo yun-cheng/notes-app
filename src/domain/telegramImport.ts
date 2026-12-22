@@ -69,6 +69,8 @@ export interface TelegramMessage {
   media?: TelegramMedia;
   /** A photo or file the export left out (too big, or not asked for): its name, said in its place. */
   missing?: string;
+  /** Optional specific reason why a missing file wasn't brought in (e.g. 'over 25 MB, in Telegram'). */
+  missingReason?: string;
   replyTo?: number;
   forwardedFrom?: string;
   editedAt?: number;
@@ -82,6 +84,10 @@ export interface TelegramMessage {
   pins?: number;
   /** Photos and videos sent together as an album, by the first one's ID. */
   album?: number;
+  /** View-once / self-destructing media (never downloaded or indexed into cloud Vision). */
+  viewOnce?: boolean;
+  /** Disappearing message expiration epoch ms derived from Telegram `ttlPeriod`. */
+  expiresAt?: number;
 }
 
 const isRaw = (v: unknown): v is Raw => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -194,10 +200,17 @@ function shapeOf(m: Raw): Pick<TelegramMedia, 'width' | 'height' | 'thumb'> {
   return { ...(width && height ? { width, height } : {}), ...(thumb?.startsWith('data:image/jpeg;base64,') ? { thumb } : {}) };
 }
 
+function missingReasonOf(marker: string): string | undefined {
+  if (marker === '(File over 25 MB, in Telegram.)') return 'over 25 MB, in Telegram';
+  if (marker === '(File over 100 MB, in Telegram.)') return 'over 100 MB, in Telegram';
+  if (marker === '(Empty file, in Telegram.)') return 'empty file, in Telegram';
+  return undefined;
+}
+
 /** Its photo or file, and what kind of entry it makes. A sticker that can't be drawn is left to its emoji. */
-function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
+function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string; missingReason?: string } {
   const photo = str(m.photo);
-  if (photo) return left(photo) ? { missing: 'Photo' } : { media: { kind: 'photo', path: photo, name: baseName(photo), mime: mimeOf(photo), ...shapeOf(m) } };
+  if (photo) return left(photo) ? { missing: 'Photo', ...(missingReasonOf(photo) ? { missingReason: missingReasonOf(photo) } : {}) } : { media: { kind: 'photo', path: photo, name: baseName(photo), mime: mimeOf(photo), ...shapeOf(m) } };
   const file = str(m.file);
   if (!file) return {};
   const name = str(m.file_name) ?? baseName(file);
@@ -205,7 +218,10 @@ function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string } {
     const sticker = stickerOf(m, file, name);
     if (sticker) return { media: sticker };
   }
-  if (left(file)) return m.media_type === 'sticker' ? {} : { missing: name || 'File' };
+  if (left(file)) {
+    const reason = missingReasonOf(file);
+    return m.media_type === 'sticker' ? {} : { missing: name || 'File', ...(reason ? { missingReason: reason } : {}) };
+  }
   const mime = mimeOf(file, str(m.mime_type));
   const duration = num(m.duration_seconds);
   const kind: TelegramMediaKind | null = (() => {
@@ -508,7 +524,7 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
     }
     if (m.type !== 'message') continue;
     const author = who(str(m.from_id), str(m.from) ?? (m.from === null ? 'Deleted Account' : undefined));
-    const { media, missing } = mediaOf(m);
+    const { media, missing, missingReason } = mediaOf(m);
     const extras = extrasOf(m);
     let content = [...textBlocks(m.text, m.text_entities), ...extras.content];
     // A sticker left to its emoji, or one that can't be shown, is its emoji.
@@ -526,6 +542,9 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
     }
     const edited = num(m.edited_unixtime);
     const forwarded = str(m.forwarded_from) ?? str(m.saved_from);
+    const ttlPeriod = num(m.ttl_period);
+    const expiresAt = ttlPeriod && ttlPeriod > 0 ? at + ttlPeriod * 1000 : undefined;
+    const viewOnce = m.view_once_media === true;
     out.push({
       id,
       at,
@@ -533,11 +552,14 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
       content,
       ...(media ? { media: { ...media, path: media.path && folder ? `${folder}/${media.path}` : media.path, ...(media.animation && folder ? { animation: `${folder}/${media.animation}` } : {}) } } : {}),
       ...(missing ? { missing } : {}),
+      ...(missingReason ? { missingReason } : {}),
       ...(num(m.reply_to_message_id) !== undefined && !str(m.reply_to_peer_id) ? { replyTo: num(m.reply_to_message_id) } : {}),
       ...(forwarded ? { forwardedFrom: forwarded } : {}),
       ...(edited ? { editedAt: edited * 1000 } : {}),
       ...(extras.location ? { location: extras.location } : {}),
       ...(Object.keys(reactions).length ? { reactions } : {}),
+      ...(viewOnce ? { viewOnce: true } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
     });
   }
   // Every message ever pinned stays pinned (the owner's call, 2026-12-10), as Telegram never says when one was

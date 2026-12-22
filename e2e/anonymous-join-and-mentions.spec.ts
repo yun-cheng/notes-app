@@ -98,6 +98,8 @@ test('anonymous join via invite link with persistent alias and @mentions', async
     await expect(todoBubble).toContainText('Due today');
 
     // 6. Sam leaves the space; verify the audit log never leaks Sam's real identity or email after departure.
+    // Navigate Sam off the space first so background presence polling doesn't race with the raw DELETE membership call.
+    await samPage.goto('/journal');
     const samMe = await samPage.evaluate(async () => (await (await fetch('/api/me')).json()) as { user: { id: string; email: string } });
     const leaveStatus = await samPage.evaluate(
       async ({ id, uid }) => (await fetch(`/api/vaults/${encodeURIComponent(id)}/members/${encodeURIComponent(uid)}`, { method: 'DELETE' })).status,

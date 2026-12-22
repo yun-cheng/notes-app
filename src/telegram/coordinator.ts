@@ -11,6 +11,8 @@ import type { Linked, LinkedChat } from './telegramLive';
 const DEVICE_ID_STORAGE_KEY = 'notes:tg:deviceId';
 const HEARTBEAT_MS = 25_000;
 
+export const telegramDeviceIdKey = (accountId: string) => `${DEVICE_ID_STORAGE_KEY}:${accountId}`;
+
 /** Detects whether this browser session is a desktop or mobile web client for upload-lease priority. */
 export function detectWebTelegramPlatform(): TelegramDevicePlatform {
   if (typeof navigator === 'undefined') return 'web_desktop';
@@ -20,13 +22,14 @@ export function detectWebTelegramPlatform(): TelegramDevicePlatform {
   return isMobileUa || coarsePointer ? 'web_mobile' : 'web_desktop';
 }
 
-/** Returns a stable per-browser device ID for the Telegram upload lease. */
-export function telegramDeviceId(): string {
+/** Returns a stable per-account browser device ID for the Telegram upload lease. */
+export function telegramDeviceId(accountId?: string): string {
+  const storageKey = accountId ? telegramDeviceIdKey(accountId) : DEVICE_ID_STORAGE_KEY;
   try {
-    const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY);
+    const existing = localStorage.getItem(storageKey);
     if (existing && /^[A-Za-z0-9._:-]{6,120}$/.test(existing)) return existing;
     const created = `web-${crypto.randomUUID()}`;
-    localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
+    localStorage.setItem(storageKey, created);
     return created;
   } catch {
     return `web-${crypto.randomUUID()}`;
@@ -53,6 +56,7 @@ export interface TelegramCoordinator {
 export function startTelegramCoordinator(
   onLeadershipChange: (isLeader: boolean) => void,
   opts?: {
+    accountId?: string;
     deviceId?: string;
     platform?: TelegramDevicePlatform;
     claim?: typeof claimTelegramUploadLease;
@@ -60,7 +64,8 @@ export function startTelegramCoordinator(
     heartbeatMs?: number;
   },
 ): TelegramCoordinator {
-  const deviceId = opts?.deviceId ?? telegramDeviceId();
+  const accountId = opts?.accountId;
+  const deviceId = opts?.deviceId ?? telegramDeviceId(accountId);
   const platform = opts?.platform ?? detectWebTelegramPlatform();
   const claim = opts?.claim ?? claimTelegramUploadLease;
   const release = opts?.release ?? releaseTelegramUploadLease;
@@ -72,7 +77,7 @@ export function startTelegramCoordinator(
 
   const refresh = async () => {
     if (stopped) return;
-    const status = await claim(deviceId, platform);
+    const status = await (accountId !== undefined ? claim(deviceId, platform, accountId) : claim(deviceId, platform));
     if (stopped) return;
     // Offline or server unavailable: allow local uploads rather than stalling forever.
     const nextLeader = status ? status.isLeader : true;
@@ -89,7 +94,7 @@ export function startTelegramCoordinator(
     if (typeof document !== 'undefined' && document.visibilityState === 'visible') void refresh();
   };
   const onPageHide = () => {
-    if (!stopped) void release(deviceId);
+    if (!stopped) void (accountId !== undefined ? release(deviceId, accountId) : release(deviceId));
   };
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
   if (typeof window !== 'undefined') window.addEventListener('pagehide', onPageHide);
@@ -104,7 +109,7 @@ export function startTelegramCoordinator(
       clearInterval(timer);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
       if (typeof window !== 'undefined') window.removeEventListener('pagehide', onPageHide);
-      void release(deviceId);
+      void (accountId !== undefined ? release(deviceId, accountId) : release(deviceId));
     },
   };
 }
@@ -137,10 +142,11 @@ export function reconcileSyncedLinks(
   let changed = false;
 
   // Precompute max & min synced Telegram message ID per vault so adopted chats resume without re-fetching history.
+  // Include deleted tombstones ("Keep in Telegram") so trashed newest messages aren't re-fetched on other devices.
   const maxMsgByVault = new Map<string, number>();
   const minMsgByVault = new Map<string, number>();
   for (const card of cards.values()) {
-    if (card.deleted || isSealed(card) || !card.telegram) continue;
+    if (isSealed(card) || !card.telegram) continue;
     const prevMax = maxMsgByVault.get(card.vaultId) ?? 0;
     if (card.telegram.id > prevMax) maxMsgByVault.set(card.vaultId, card.telegram.id);
     const prevMin = minMsgByVault.get(card.vaultId);

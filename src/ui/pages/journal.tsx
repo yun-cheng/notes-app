@@ -497,6 +497,7 @@ function JournalStream() {
   // Worked out again only when the cards, the filter, the day or what's found change: not on every redraw, a
   // keystroke in the search field that finds the same entries or a pick included.
   const filterKey = `${JSON.stringify(filter)}|${effectiveSort}`;
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const listed = useMemo(() => {
     if (scheduleView && remindedCardIds) {
@@ -508,7 +509,7 @@ function JournalStream() {
         when: filter.when,
         tagId: filter.tagId,
       };
-      const base = streamItems(index, remFilter, today, sharedInto).filter((i) => remindedCardIds.has(i.card.id));
+      const base = streamItems(index, remFilter, today, sharedInto, vaultChats).filter((i) => remindedCardIds.has(i.card.id));
       const seen = new Set(base.map((i) => i.card.id));
       const matchExtra = entryMatcher(remFilter, today, sharedInto);
       for (const id of remindedCardIds) {
@@ -520,8 +521,8 @@ function JournalStream() {
       }
       return base;
     }
-    return streamItems(index, { ...filter, sort: effectiveSort }, today, sharedInto);
-  }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds]);
+    return streamItems(index, { ...filter, sort: effectiveSort }, today, sharedInto, vaultChats);
+  }, [index, filterKey, today, sharedInto, scheduleView, remindedCardIds, vaultChats]);
   // A shared space's comings and goings, as lines among its entries, as a chat shows them: only in the whole space
   // in the order written, not narrowed or searched.
   const eventsShown = !!vault && (vault.members ?? 1) > 1 && !vaultLocked && !vault.withheld && !isNarrowed(filter) && effectiveSort === 'written' && !filter.board && !found;

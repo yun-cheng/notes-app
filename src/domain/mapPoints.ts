@@ -1,3 +1,4 @@
+import { effectiveExpiresAt, type VaultChatSettings } from './chatSettings';
 import { displayPhotoId, mediaItems, type FileInfo } from './content';
 import { onEveryPage } from './library';
 import { shotAt } from './photos';
@@ -38,14 +39,22 @@ const real = (lat: unknown, lng: unknown): lat is number =>
  * newer entry. When `range` (`[from, to]`) is given, each entry pin is filtered by its day written and each photo or
  * video pin by the day it was taken (`shotAt`).
  */
-export function mapPoints(cards: readonly Card[], show?: MapShown, places?: ReadonlyMap<string, { lat: number; lng: number }>, range?: readonly [string, string], now = Date.now()): MapPoint[] {
+export function mapPoints(
+  cards: readonly Card[],
+  show?: MapShown,
+  places?: ReadonlyMap<string, { lat: number; lng: number }>,
+  range?: readonly [string, string],
+  now = Date.now(),
+  vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>,
+): MapPoint[] {
   const points: MapPoint[] = [];
   const seen = new Set<string>();
   const inRange = (day: string) => !range || (day >= range[0] && day <= range[1]);
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
   for (const card of sorted) {
     if (card.type === 'tag' || card.viewOnce) continue;
-    if (card.expiresAt && card.expiresAt <= now) continue;
+    const exp = effectiveExpiresAt(card, vaultChats?.get(card.vaultId));
+    if (exp !== null && exp <= now) continue;
     const loc = card.location;
     if (show !== 'photos' && loc && real(loc.lat, loc.lng)) {
       const day = dayKey(new Date(card.createdAt));

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useBackToClose } from './backStack';
 import { canPostWithRole, isFeedSpace } from '../domain/chatSettings';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { count } from '../domain/plural';
 import { displayTitle } from '../domain/content';
 import type { Card } from '../domain/types';
@@ -9,6 +10,7 @@ import { SyncOffline } from '../sync/engine';
 import { createPublicLink, deletePublicLink, fetchCardShares, shareCard, unshareCard, type CardShares, type ShareRole } from '../sync/http';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useToast } from './Toast';
 import { usePermissions } from './viewOnly';
 
@@ -93,17 +95,7 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
 
   const backdrop = useBackdropClose(onClose);
   useDialogFocus(dialog);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  useEscapeToClose(onClose);
 
   const run = async (work: () => Promise<CardShares>, done?: string) => {
     if (busyRef.current || !canShare) return false;
@@ -240,22 +232,27 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                   </>
                 )}
                 <ul className="share-list">
-                  {shares.vaults.map((v) => (
-                    <li key={v.vault_id}>
-                      <span>
-                        {v.name} <span className="muted">{people(v.members)}</span>
-                      </span>
-                      {/* Only a writable, unlocked, unencrypted space the sharer is in can have its role changed; others stay revocable. */}
-                      {others.some((own) => own.id === v.vault_id) ? (
-                        <RoleSelect value={v.role} label={`Access for ${v.name}'s members`} disabled={busy} onChange={(r) => void run(() => shareCard(card.id, { vault_id: v.vault_id }, r))} />
-                      ) : (
-                        <span className="muted">{ROLE_LABEL[v.role]}</span>
-                      )}
-                      <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void run(() => unshareCard(card.id, 'vault', v.vault_id))}>
-                        Remove
-                      </button>
-                    </li>
-                  ))}
+                  {shares.vaults.map((v) => {
+                    const local = vaults.find((x) => x.id === v.vault_id);
+                    if (local?.hidden && locked.has(v.vault_id)) return null;
+                    const shownName = local ? resolveLockedDisplay(local, locked.has(local.id)).name : v.name;
+                    return (
+                      <li key={v.vault_id}>
+                        <span>
+                          {shownName} <span className="muted">{people(v.members)}</span>
+                        </span>
+                        {/* Only a writable, unlocked, unencrypted space the sharer is in can have its role changed; others stay revocable. */}
+                        {others.some((own) => own.id === v.vault_id) ? (
+                          <RoleSelect value={v.role} label={`Access for ${shownName}'s members`} disabled={busy} onChange={(r) => void run(() => shareCard(card.id, { vault_id: v.vault_id }, r))} />
+                        ) : (
+                          <span className="muted">{ROLE_LABEL[v.role]}</span>
+                        )}
+                        <button type="button" className="btn btn--quiet" disabled={busy} onClick={() => void run(() => unshareCard(card.id, 'vault', v.vault_id))}>
+                          Remove
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               </>
             )}

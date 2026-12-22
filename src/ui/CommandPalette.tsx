@@ -275,9 +275,10 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
   }
 
   const vaultById = useMemo(() => new Map(vaults.map((v) => [v.id, v])), [vaults]);
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
   const allFound = useMemo(
-    () => (text && !onlyCommands ? (engine?.search(text) ?? []).filter((h) => h.card.type === 'tag' || !h.card.archived) : []),
-    [engine, text, onlyCommands],
+    () => (text && !onlyCommands ? (engine?.search(text, { vaultChats }) ?? []).filter((h) => h.card.type === 'tag' || !h.card.archived) : []),
+    [engine, text, onlyCommands, vaultChats],
   );
   const found: Command[] = allFound.slice(0, 8).map((hit) => {
     const spaceName = vaultById.get(hit.card.vaultId)?.name;
@@ -322,6 +323,9 @@ export function CommandPalette({ onClose, onShortcuts }: { onClose: () => void; 
       <div ref={dialogRef} tabIndex={-1} className="palette" role="dialog" aria-modal="true" aria-label="Commands">
         <input
           className="palette__input"
+          role="combobox"
+          aria-expanded={true}
+          aria-autocomplete="list"
           autoFocus
           value={query}
           placeholder="Search, write a note, or type / for commands"

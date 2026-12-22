@@ -121,4 +121,14 @@ describe('incremental updateIndex', () => {
     const t2Renamed = { ...t2, title: 'Alpha', pinned: true, updatedAt: 650 };
     step([t1, t2Renamed, nArch, tdTrash, n2], false);
   });
+
+  it('redacts view-once and expired targets in linkTitle', () => {
+    const vo = note('vo', 'Bank PIN 9876', { viewOnce: true });
+    const expired = note('exp', 'Old secret', { expiresAt: Date.now() - 60_000 });
+    const active = note('ok', 'Active note', { expiresAt: Date.now() + 60_000 });
+    const idx = buildIndex([vo, expired, active]);
+    expect(linkTitle(idx, 'vo', 'fallback')).toBe('View-once message');
+    expect(linkTitle(idx, 'exp', 'fallback')).toBe('Expired');
+    expect(linkTitle(idx, 'ok', 'fallback')).toBe('Active note');
+  });
 });

@@ -82,8 +82,10 @@ const OneEnter = Extension.create({
 export function linkOptions(index: CardIndex, rawQuery: string, selfId?: string): LinkOption[] {
   const typed = rawQuery.replace(/\]+$/, '').trim();
   const q = typed.toLowerCase();
+  const now = Date.now();
   const scored = index.live.flatMap((card) => {
     if (card.id === selfId) return [];
+    if (card.type !== 'tag' && (card.viewOnce || (card.expiresAt && card.expiresAt <= now))) return [];
     const title = displayTitle(card);
     const lower = title.toLowerCase();
     if (q && !lower.includes(q)) return [];

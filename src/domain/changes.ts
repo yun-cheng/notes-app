@@ -118,9 +118,19 @@ export function describeChange({ before, after, fields, auto, sealed }: Pick<Cha
   return 'Changed';
 }
 
+/** Whether a change belongs to (or previously belonged to) a view-once entry whose contents must stay redacted. */
+export function isViewOnceChange(change: Change, current?: Card): boolean {
+  return (
+    (current?.type !== 'tag' && !!current?.viewOnce) ||
+    (change.after.type !== 'tag' && !!change.after.viewOnce) ||
+    (!!change.before && change.before.type !== 'tag' && !!change.before.viewOnce)
+  );
+}
+
 /** What to call the card a change was made to: its newest readable name. */
 export function changeTitle(change: Change, current?: Card): string {
   if (change.sealed) return 'Locked entry';
+  if (isViewOnceChange(change, current)) return 'View-once message';
   return displayTitle(current ?? change.after);
 }
 

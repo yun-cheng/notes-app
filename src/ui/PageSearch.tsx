@@ -12,8 +12,9 @@ import { usePhotoVision } from './photoVision';
  * change of words shows the page from where it starts: the foot (`fromFoot`, the journal in written order) or the top.
  */
 export function usePageSearch({ placeholder, fromFoot = false, off = false, initial }: { placeholder: string; fromFoot?: boolean; off?: boolean; initial?: string }) {
-  const { index } = useCards();
+  const { index, vaults } = useCards();
   const vision = usePhotoVision();
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
   // Null while closed.
   const [query, setQuery] = useState<string | null>(() => (initial ? initial : null));
   useEffect(() => {
@@ -26,7 +27,7 @@ export function usePageSearch({ placeholder, fromFoot = false, off = false, init
   useBackToClose(() => setQuery(null), !off && query !== null);
   const words = off ? '' : (query?.trim() ?? '');
   const engine = useMemo(() => (!off && words ? buildSearch(index, vision) : null), [index, vision, !off && !!words]);
-  const found = useMemo(() => (engine ? new Set(engine.search(words).map((h) => h.card.id)) : null), [engine, words]);
+  const found = useMemo(() => (engine ? new Set(engine.search(words, { vaultChats }).map((h) => h.card.id)) : null), [engine, words, vaultChats]);
   const box = useRef<HTMLInputElement>(null);
   const open = () => {
     setQuery((q) => q ?? '');

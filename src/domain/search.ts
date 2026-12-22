@@ -1,5 +1,6 @@
 import MiniSearch from 'minisearch';
 import { cardText, pagesText, resolveTags, type CardIndex } from './cardIndex';
+import { effectiveExpiresAt, type VaultChatSettings } from './chatSettings';
 import { displayTitle, mediaItems, storedPages, walk } from './content';
 import { feedPlatformLabel } from './feedParser';
 import { onEveryPage } from './library';
@@ -16,7 +17,7 @@ export interface SearchHit {
 
 export interface CardSearch {
   /** The cards with all its words; with `photos` false, not those that only have them in what AI read in a photo. */
-  search(query: string, opts?: { photos?: boolean }): SearchHit[];
+  search(query: string, opts?: { photos?: boolean; vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>; now?: number }): SearchHit[];
 }
 
 const built = new WeakMap<CardIndex, { vision: ReadonlyMap<string, PhotoVision> | undefined; search: CardSearch }>();
@@ -95,12 +96,14 @@ function makeSearch(index: CardIndex, vision?: ReadonlyMap<string, PhotoVision>)
   }
 
   return {
-    search(query, { photos = true } = {}) {
+    search(query, { photos = true, vaultChats, now } = {}) {
       if (!query.trim()) return [];
-      const searchNow = Date.now();
+      const searchNow = now ?? Date.now();
       return engine.search(query, photos ? {} : { fields: ['title', 'text', 'tags', 'feed'] }).flatMap((r) => {
         const card = index.byId.get(String(r.id));
-        if (!card || card.viewOnce || (card.expiresAt && card.expiresAt <= searchNow)) return [];
+        if (!card || card.viewOnce) return [];
+        const exp = effectiveExpiresAt(card, vaultChats?.get(card.vaultId));
+        if (exp !== null && exp <= searchNow) return [];
         const body = texts.get(card.id) ?? '';
         const vis = visions.get(card.id) ?? '';
         const matchedVision = !!vis && Object.values(r.match).some((fields) => fields.includes('vision')) && !Object.values(r.match).some((fields) => fields.includes('text'));

@@ -64,15 +64,17 @@ function pinsKept(): boolean {
  * scrolling naturally with the right-side year ScrollRail. The grip between them slides the list over the map (`MapGrip`).
  */
 export function MapPage() {
-  const { index, sharedInto, accountId } = useCards();
+  const { index, sharedInto, accountId, vaults, locked } = useCards();
   const { photos } = useServices();
   const today = useToday();
   const filter = useJournalFilter();
   const location = useLocation();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const show = mapShownIn(params);
   const focus = useMemo(() => mapFocusIn(params), [params]);
-  const focusKey = focus ? `${focus.lat},${focus.lng},${focus.zoom},${focus.cardId ?? ''},${focus.photoId ?? ''}` : '';
+  const focusLocked = !!(focus?.cardId && index.lockedCards.has(focus.cardId));
+  const visibleFocus = focusLocked ? null : focus;
+  const focusKey = visibleFocus ? `${visibleFocus.lat},${visibleFocus.lng},${visibleFocus.zoom},${visibleFocus.cardId ?? ''},${visibleFocus.photoId ?? ''}` : '';
   const keepKey = `${accountId}|${filter.vaultId ?? ''}|${filter.across ? 'across' : ''}`;
   const title = useSpaceTitle(filter, 'Map');
   const search = usePageSearch({ placeholder: 'Search the map' });
@@ -83,6 +85,7 @@ export function MapPage() {
   const entry = useEntryActions();
   const key = filterParams(filter).toString();
   const placePoints = usePlacePoints();
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
 
   const points = useMemo(() => {
     // Entries filter by day written, photos and videos by the day taken (`shotAt`), via `mapPoints`'s range.
@@ -90,9 +93,9 @@ export function MapPage() {
     const hits = search.found;
     const range = filter.when ? whenRange(filter.when, today) : undefined;
     const cards = index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c) && (!hits || hits.has(c.id)));
-    return mapPoints(cards, show, placePoints, range);
+    return mapPoints(cards, show, placePoints, range, Date.now(), vaultChats);
     // The filter by what it says, not which object it is.
-  }, [index, key, today, sharedInto, show, search.found, placePoints]);
+  }, [index, key, today, sharedInto, show, search.found, placePoints, vaultChats]);
 
   const toast = useToast();
   const copyPhoto = useCopyPhoto();
@@ -133,7 +136,7 @@ export function MapPage() {
   const [you, setYou] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
   const [pickedPlace, setPickedPlace] = useState<Town | null>(null);
-  const [focusPinned, setFocusPinned] = useState(!!focus);
+  const [focusPinned, setFocusPinned] = useState(!!visibleFocus);
   const didMountFocus = useRef(false);
   const prevKeepKey = useRef(keepKey);
   const wentFor = useRef(location.key);
@@ -144,7 +147,7 @@ export function MapPage() {
       didMountFocus.current = true;
       return;
     }
-    if (!focus) {
+    if (!visibleFocus) {
       setFocusPinned(false);
       return;
     }
@@ -156,10 +159,26 @@ export function MapPage() {
     setPickedPlace(null);
     setFocusPinned(true);
     if (sameKeep) {
-      goOn({ lat: focus.lat, lng: focus.lng, zoom: focus.zoom });
+      goOn({ lat: visibleFocus.lat, lng: visibleFocus.lng, zoom: visibleFocus.zoom });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusKey, location.key, keepKey]);
+  // If a focused card's space locks while viewing it on /map (or immediately via "Lock after: Leaving the space"),
+  // strip its GPS coordinates from the URL and pan away to unlocked points.
+  const prevLockedSize = useRef(locked.size);
+  useEffect(() => {
+    const grew = locked.size > prevLockedSize.current;
+    prevLockedSize.current = locked.size;
+    if (!focusLocked && !(grew && focus)) return;
+    if (focusLocked || (focus?.cardId && !points.some((p) => p.card.id === focus.cardId))) {
+      setFocusPinned(false);
+      const next = new URLSearchParams(params);
+      for (const k of ['lat', 'lng', 'z', 'focus', 'photo']) next.delete(k);
+      setParams(next, { replace: true });
+      goOn('fit');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusLocked, locked]);
   const towns = useGazetteer(points.length > 0 || !!search.words);
   const places = useMemo(() => (towns ? placesOf(towns, points) : []), [towns, points]);
   const found = useMemo(() => (towns && search.words ? findTowns(towns, search.words, 4) : []), [towns, search.words]);
@@ -197,25 +216,25 @@ export function MapPage() {
 
   const [ringed, setRinged] = useState<MapHighlight | null>(null);
   const focusHighlight = useMemo((): MapHighlight | null => {
-    if (!focus) return null;
+    if (!visibleFocus) return null;
     const toSpot = (p: MapPoint) => ({ id: p.id, lat: p.lat, lng: p.lng, ...(p.thumb ? { thumb: p.thumb } : {}) });
-    if (focus.photoId) {
-      const hit = points.find((p) => p.id === focus.photoId);
+    if (visibleFocus.photoId) {
+      const hit = points.find((p) => p.id === visibleFocus.photoId);
       if (hit) return { id: hit.id, at: [toSpot(hit)] };
-      return { id: focus.photoId, at: [{ id: focus.photoId, lat: focus.lat, lng: focus.lng }] };
+      return { id: visibleFocus.photoId, at: [{ id: visibleFocus.photoId, lat: visibleFocus.lat, lng: visibleFocus.lng }] };
     }
-    if (focus.cardId) {
-      const cardPts = points.filter((p) => p.card.id === focus.cardId);
+    if (visibleFocus.cardId) {
+      const cardPts = points.filter((p) => p.card.id === visibleFocus.cardId);
       if (cardPts.length === 1) return { id: cardPts[0].id, at: [toSpot(cardPts[0])] };
       if (cardPts.length > 1) {
         const entryPin = cardPts.find((p) => p.kind === 'entry');
         if (entryPin) return { id: entryPin.id, at: [toSpot(entryPin)] };
-        return { cardId: focus.cardId, at: cardPts.map(toSpot) };
+        return { cardId: visibleFocus.cardId, at: cardPts.map(toSpot) };
       }
-      return { cardId: focus.cardId, at: [{ id: focus.cardId, lat: focus.lat, lng: focus.lng }] };
+      return { cardId: visibleFocus.cardId, at: [{ id: visibleFocus.cardId, lat: visibleFocus.lat, lng: visibleFocus.lng }] };
     }
-    return { at: [{ id: 'focus', lat: focus.lat, lng: focus.lng }] };
-  }, [focus, points]);
+    return { at: [{ id: 'focus', lat: visibleFocus.lat, lng: visibleFocus.lng }] };
+  }, [visibleFocus, points]);
   const activeRinged = ringed ?? (focusPinned ? focusHighlight : null);
   const highlights = useMemo(() => {
     const byPoint = new Map<string, MapHighlight>();
@@ -362,6 +381,23 @@ export function MapPage() {
     const at = ids.indexOf(id);
     setViewing(at >= 0 ? { ids, at } : { ids: [id], at: 0 });
   };
+  // Reconcile photoMenu, hovered marker, and pickedPlace against visible unlocked points so locking clears them at once.
+  useEffect(() => {
+    if (photoMenu && !points.some((p) => p.id === photoMenu.item.id)) setPhotoMenu(null);
+  }, [photoMenu, points]);
+  useEffect(() => {
+    if (!ringed) return;
+    const stillVisible = ringed.id
+      ? points.some((p) => p.id === ringed.id)
+      : ringed.cardId
+        ? points.some((p) => p.card.id === ringed.cardId)
+        : false;
+    if (!stillVisible) setRinged(null);
+  }, [ringed, points]);
+  useEffect(() => {
+    if (pickedPlace && !places.some((p) => p.town.rank === pickedPlace.rank)) setPickedPlace(null);
+  }, [pickedPlace, places]);
+
   // Reconcile an open PhotoViewer against all live unlocked photos so locking a space closes it immediately without
   // dropping edge-of-viewport pins or stepping past index 0.
   useEffect(() => {
@@ -464,7 +500,7 @@ export function MapPage() {
                 onView={onMapView}
                 onOpen={open}
                 onProblem={setOffline}
-                initial={focus}
+                initial={visibleFocus}
                 go={go}
                 you={you}
                 ringed={activeRinged}

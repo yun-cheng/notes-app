@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { effectiveExpiresAt } from '../domain/chatSettings';
 import { clipLength, displayPhotoId, liveMotion, formatLocation, locationMapUrl, type FileInfo, type PhotoFacts } from '../domain/content';
 import { isPureMedia, photoCaptionIn, withMediaCaption } from '../domain/mediaEntry';
 import { patchMediaAttrs, type MediaPatch } from '../domain/mediaPatch';
 import { exposureLine, formatTakenFields, megapixels, parseTakenFields, takenLabel } from '../domain/photoInfo';
 import { peopleInPhoto } from '../domain/photoPeople';
 import { pointOf } from '../domain/photoPlaces';
+import { vaultAllowsPhotoOcr } from '../domain/privacyTiers';
 import type { CardLocation, NoteCard, TodoCard } from '../domain/types';
 import { cameraName } from '../photos/exif';
 import { isAndroidBrowser } from '../photos/raw';
@@ -56,7 +58,10 @@ export function PhotoInfo({
   const peopleData = usePhotoPeople();
   const unlockedVaults = useUnlockedVaultIds();
   const facesHere = peopleInPhoto(peopleData, id, unlockedVaults);
-  const encryptedSpace = !!card && !!vaults.find((v) => v.id === card.vaultId)?.encryption;
+  const vault = card ? vaults.find((v) => v.id === card.vaultId) : undefined;
+  const encryptedSpace = !!vault?.encryption;
+  const allowsOcr = vaultAllowsPhotoOcr(vault);
+  const isEphemeral = !!card && (!!card.viewOnce || effectiveExpiresAt(card, vault?.chat) !== null);
   const [scanning, setScanning] = useState(false);
   const { taken, camera, original } = facts ?? {};
   // Kept apart from the entry (`PhotoPlaces`): its owner's, and the others' where the space shares it.
@@ -127,7 +132,7 @@ export function PhotoInfo({
   };
 
   const scanTargetId = video ? (video.poster ?? '') : displayPhotoId(id, facts);
-  const canScan = canEdit && !!card && !encryptedSpace && !!photos.vision && !!scanTargetId;
+  const canScan = canEdit && !!card && !encryptedSpace && allowsOcr && !isEphemeral && !!photos.vision && !!scanTargetId;
 
   const scanNow = async (force: boolean) => {
     if (!canScan || !card || !photos.vision || scanning) return;
@@ -477,9 +482,9 @@ export function PhotoInfo({
           </div>
         </div>
       )}
-      {(recognized || canScan || encryptedSpace) && (
+      {(recognized || canScan || encryptedSpace || (!!vault && !allowsOcr)) && (
         <div className="viewer__info-row">
-          <Icon name={encryptedSpace ? 'lock' : 'search'} size={18} />
+          <Icon name={encryptedSpace || !allowsOcr ? 'lock' : 'search'} size={18} />
           <div className="viewer__vision">
             <div className="viewer__info-line">
               <span>In this {video ? 'video' : 'photo'}</span>
@@ -491,6 +496,8 @@ export function PhotoInfo({
             </div>
             {encryptedSpace ? (
               <div className="viewer__info-sub">Encrypted spaces aren’t scanned on the server.</div>
+            ) : !allowsOcr ? (
+              <div className="viewer__info-sub">Photo search &amp; OCR is off for this space.</div>
             ) : recognized ? (
               <>
                 {recognized.summary && <div className="viewer__info-sub viewer__vision-summary">{recognized.summary}</div>}

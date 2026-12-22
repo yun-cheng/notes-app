@@ -60,7 +60,7 @@ import { HeldMenu, menuAt, useEntryActions, useLibrary } from './library';
  */
 export function PhotosPage() {
   const { repo, photos } = useServices();
-  const { index } = useCards();
+  const { index, vaults } = useCards();
   const vision = usePhotoVision();
   const placePoints = usePlacePoints();
   const may = usePermissions();
@@ -122,7 +122,11 @@ export function PhotosPage() {
       setParams(next, { replace: true });
     }
   }, [search.field, params, setParams]);
-  const cardTextHits = useMemo(() => (search.words ? new Set(buildSearch(index, vision).search(search.words, { photos: false }).map((h) => h.card.id)) : null), [index, vision, search.words]);
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
+  const cardTextHits = useMemo(
+    () => (search.words ? new Set(buildSearch(index, vision).search(search.words, { photos: false, vaultChats }).map((h) => h.card.id)) : null),
+    [index, vision, search.words, vaultChats],
+  );
   const semanticHits = useSemanticPhotoMatches(search.words, filter.vaultId);
   const personHits = useMemo(() => (search.words ? photosMatchingPersonQuery(peopleData, unlockedVaults, search.words) : null), [peopleData, unlockedVaults, search.words]);
   const days = useMemo(() => {

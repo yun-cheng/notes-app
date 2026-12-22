@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { canWriteIn, quickNotesVault } from '../domain/access';
+import { effectiveExpiresAt } from '../domain/chatSettings';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { cardText, resolveTags, type Backlink } from '../domain/cardIndex';
 import { displayTitle } from '../domain/content';
@@ -585,8 +586,15 @@ export function VaultField({ card, compact = false, fallback = null }: { card: C
 }
 
 export function Backlinks({ cardId, isTag }: { cardId: string; isTag?: boolean }) {
-  const { index } = useCards();
-  const links: Backlink[] = index.backlinks.get(cardId) ?? [];
+  const { index, vaults } = useCards();
+  const now = Date.now();
+  const vaultChats = new Map(vaults.map((v) => [v.id, v.chat]));
+  const links: Backlink[] = (index.backlinks.get(cardId) ?? []).filter((l) => {
+    if (l.from.type === 'tag') return true;
+    if (l.from.viewOnce) return false;
+    const exp = effectiveExpiresAt(l.from, vaultChats.get(l.from.vaultId));
+    return exp === null || exp > now;
+  });
   const tagged = links.filter((l) => l.kind === 'tag').map((l) => l.from);
   const seen = new Set(tagged.map((c) => c.id));
   const linked = links.filter((l) => l.kind === 'link' && !seen.has(l.from.id)).map((l) => l.from);

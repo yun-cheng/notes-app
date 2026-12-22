@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  appendRecent, canRedo, canUndo, changedFields, describeChange, groupChanges, inLog, isTextChange, madeBy, matchesChange, mergeHistory, nextRedo, nextUndo, reachOf,
+  appendRecent, canRedo, canUndo, changeTitle, changedFields, describeChange, groupChanges, inLog, isTextChange, isViewOnceChange, madeBy, matchesChange, mergeHistory, nextRedo, nextUndo, reachOf,
   refreshRecent, revertCard, sealLocked, syncedChange, versionEntry, type Change, type ChangeSource,
 } from './changes';
 import type { RecentVersion } from '../sync/protocol';
@@ -323,5 +323,15 @@ describe('changes that came by sync', () => {
     expect(sealed.after.deleted).toBe(false);
     expect(sealed.after.vaultId).toBe('diary');
     expect(describeChange(sealed)).toBe('Changed');
+  });
+
+  it('redacts view-once titles in changeTitle and flags view-once changes via isViewOnceChange', () => {
+    const vo = note('vo1', 'Bank PIN 9876', { viewOnce: true });
+    const c = change(null, vo);
+    expect(isViewOnceChange(c, vo)).toBe(true);
+    expect(changeTitle(c, vo)).toBe('View-once message');
+    const regular = note('vo1', 'Regular');
+    expect(isViewOnceChange(c, regular)).toBe(true);
+    expect(changeTitle(c, regular)).toBe('View-once message');
   });
 });

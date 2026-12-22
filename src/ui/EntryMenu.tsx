@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
 import { afterClosing, useBackToClose } from './backStack';
 import { currentVisualViewport, isEditableElement, onVisualViewportChange } from './useVisualViewport';
-import { endOf, offerWordStyles, styledWords } from './bubbleWords';
+import { endOf, isInputControlSelection, offerWordStyles, styledWords } from './bubbleWords';
 import type { ChipAnchor } from './clipboardChoice';
 import { clipboardPrefs } from './clipboardPrefs';
 import { createPortal } from 'react-dom';
@@ -129,6 +129,48 @@ export interface MenuExtras {
 }
 
 /**
+ * Returns the trimmed text and cloned range of a non-collapsed DOM selection that belongs to `container`,
+ * ignoring selections inside form controls (`input`, `textarea`, `select`).
+ */
+export function selectedWordsIn(container: Node, selection: Selection | null): { text: string; range: Range } | null {
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
+  const range = selection.getRangeAt(0);
+  if (isInputControlSelection(range)) return null;
+  const inContainer =
+    (selection.anchorNode !== null && container.contains(selection.anchorNode)) ||
+    (selection.focusNode !== null && container.contains(selection.focusNode));
+  if (!inContainer) return null;
+  const text = selection.toString().trim();
+  if (!text) return null;
+  return { text, range: range.cloneRange() };
+}
+
+/** True when pointer `(x, y)` lies on or within `slop` px of any rendered box of `range`. */
+export function pointNearRange(range: Range, x: number, y: number, slop = 6): boolean {
+  const rawRects = typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
+  const rects = rawRects.length > 0 ? rawRects : [range.getBoundingClientRect()];
+  return rects.some(
+    (r) =>
+      (r.width > 0 || r.height > 0) &&
+      x >= r.left - slop &&
+      x <= r.right + slop &&
+      y >= r.top - slop &&
+      y <= r.bottom + slop,
+  );
+}
+
+/** Point where a context menu opens: the pointer coordinates, else near the selected text or container corner (Menu key / Shift+F10). */
+function contextMenuPoint(e: { clientX: number; clientY: number }, fallbackEl: Element, range?: Range | null): Point {
+  if (e.clientX || e.clientY) return { x: e.clientX, y: e.clientY };
+  if (range) {
+    const sr = range.getBoundingClientRect();
+    if (sr.width > 0 || sr.height > 0) return { x: sr.left + 12, y: sr.bottom + 4 };
+  }
+  const r = fallbackEl.getBoundingClientRect();
+  return { x: r.left + 12, y: r.top + 12 };
+}
+
+/**
  * An entry's menu: from a right-click on its bubble, or the menu key or Shift+F10 on it. A right-click on text selected in
  * the bubble gets a menu for those words instead (`TextMenu`), one on a link a menu to open it or copy its
  * address (`LinkItems`), and one on a photo a menu to copy it (`PhotoItems`). With Shift it gets the browser's own menu. On a touch screen a long press keeps picking the
@@ -145,20 +187,14 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
   const { said } = useUndo();
 
   const onContextMenu = (e: ReactMouseEvent<HTMLElement>) => {
-    if (e.shiftKey || (e.target instanceof Element && e.target.closest('input, textarea, select'))) return;
+    if (e.shiftKey || (e.target instanceof Element && e.target.closest('input, textarea, select, .clip-choice'))) return;
     setLink(e.target instanceof Element ? (e.target.closest<HTMLAnchorElement>('a[href]')?.href ?? null) : null);
     setPhoto(photoAt(e.target));
-    const picked = window.getSelection();
     // Taken now: the menu takes the focus, and with it the selection.
-    const selected = picked && !picked.isCollapsed && e.currentTarget.contains(picked.anchorNode) ? picked.toString().trim() : '';
-    setWords(selected ? { text: selected, end: endOf(picked!.getRangeAt(0).cloneRange()) } : null);
+    const picked = selectedWordsIn(e.currentTarget, window.getSelection());
+    setWords(picked ? { text: picked.text, end: endOf(picked.range) } : null);
     e.preventDefault();
-    // The menu key, or Shift+F10, gives no point: the menu opens at the bubble's corner instead.
-    if (!e.clientX && !e.clientY) {
-      const r = e.currentTarget.getBoundingClientRect();
-      return setAt({ x: r.left + 12, y: r.top + 12 });
-    }
-    setAt({ x: e.clientX, y: e.clientY });
+    setAt(contextMenuPoint(e, e.currentTarget, picked?.range));
   };
 
   const openAt = (point: Point) => {
@@ -182,12 +218,12 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
                   </ContextMenu>
                 );
               })()
+            ) : words ? (
+              <TextMenu card={card} words={words.text} end={words.end} at={at} link={link} onReply={extras.reply} onClose={() => setAt(null)} />
             ) : link ? (
               <ContextMenu at={at} label="Link" onClose={() => setAt(null)}>
                 <LinkItems href={link} onClose={() => setAt(null)} />
               </ContextMenu>
-            ) : words ? (
-              <TextMenu card={card} words={words.text} end={words.end} at={at} onReply={extras.reply} onClose={() => setAt(null)} />
             ) : (
               <EntryMenu card={card} at={at} extras={extras} onShare={() => afterClosing(() => setSharing(true))} onPlace={() => afterClosing(() => setPlacing(true))} onClose={() => setAt(null)} />
             )}
@@ -219,6 +255,95 @@ export function useEntryMenu(card: Entry, extras: MenuExtras = {}) {
   return { onContextMenu, openAt, view };
 }
 
+/**
+ * Right-click and keyboard (`ContextMenu` / `Shift+F10`) menu for the read-only full-page feed post view
+ * (`EntrySheet` `.feed-post-page`): shows `TextMenu` when text is selected inside `bodyRef` (and the pointer falls
+ * on/near the selection, or triggered via keyboard), and `PhotoItems`/`VideoItems`/`LinkItems` when right-clicking an
+ * attached photo, video, or link. Unselected blank areas, external images/videos, and distant clicks keep the browser's menu.
+ */
+export function useFeedReaderMenu(card: Entry, bodyRef: RefObject<HTMLElement | null>, enabled = true) {
+  const [menu, setMenu] = useState<{
+    at: Point;
+    words: { text: string; end: ChipAnchor } | null;
+    link: string | null;
+    photo: string | null;
+    video: FileInfo | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const bodyEl = bodyRef.current;
+    if (!bodyEl) return;
+    // Listen on `.feed-post-page` (the focus container) so keyboard Shift+F10 / ContextMenu key reaches us even when
+    // focus sits on `.feed-post-page` rather than a focusable child inside `.feed-post-page__body`.
+    const hostEl = bodyEl.closest<HTMLElement>('.feed-post-page') ?? bodyEl;
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.shiftKey) return;
+      const target = e.target instanceof Node ? e.target : null;
+      const targetEl = target instanceof Element ? target : target?.parentElement ?? null;
+      if (targetEl?.closest('input, textarea, select, .clip-choice, [role="menu"]')) return;
+      const isPointer = !!(e.clientX || e.clientY);
+      const inBody = !!target && bodyEl.contains(target);
+      // Ignore right-clicks in the sticky header bar; allow keyboard triggers fired on `.feed-post-page` itself.
+      if (!inBody && (isPointer || target !== hostEl)) return;
+
+      const hitPhoto = inBody ? photoAt(target) : null;
+      const hitVideo = inBody ? videoAt(target) : null;
+      const hitLink = inBody ? (targetEl?.closest<HTMLAnchorElement>('a[href]')?.href ?? null) : null;
+      const rawPicked = selectedWordsIn(bodyEl, window.getSelection());
+      // For pointer clicks, only treat a selection as active when clicking on/near the highlighted text so a stale
+      // selection never hijacks unrelated links, external images/videos, blank space, or distant comments.
+      const picked =
+        rawPicked && (!isPointer || pointNearRange(rawPicked.range, e.clientX, e.clientY)) ? rawPicked : null;
+      if (!picked && !hitPhoto && !hitVideo && !hitLink) return;
+
+      e.preventDefault();
+      setMenu({
+        at: contextMenuPoint(e, targetEl ?? bodyEl, picked?.range),
+        words: picked ? { text: picked.text, end: endOf(picked.range) } : null,
+        link: hitLink,
+        photo: hitPhoto,
+        video: hitVideo,
+      });
+    };
+
+    hostEl.addEventListener('contextmenu', onContextMenu);
+    return () => hostEl.removeEventListener('contextmenu', onContextMenu);
+  }, [bodyRef, enabled]);
+
+  const close = () => setMenu(null);
+  const view = menu
+    ? createPortal(
+        <Shield>
+          {menu.photo ? (
+            (() => {
+              const facts = photoFactsIn([card.content, ...storedPages(card)], menu.photo);
+              return (
+                <ContextMenu at={menu.at} label="Photo" onClose={close}>
+                  <PhotoItems id={displayPhotoId(menu.photo, facts)} photoId={menu.photo} original={facts.original} place={facts.place} cardId={card.id} onClose={close} />
+                </ContextMenu>
+              );
+            })()
+          ) : menu.video ? (
+            <ContextMenu at={menu.at} label="Video" onClose={close}>
+              <VideoItems video={menu.video} cardId={card.id} onClose={close} />
+            </ContextMenu>
+          ) : menu.words ? (
+            <TextMenu card={card} words={menu.words.text} end={menu.words.end} at={menu.at} link={menu.link} onClose={close} />
+          ) : menu.link ? (
+            <ContextMenu at={menu.at} label="Link" onClose={close}>
+              <LinkItems href={menu.link} onClose={close} />
+            </ContextMenu>
+          ) : null}
+        </Shield>,
+        document.body,
+      )
+    : null;
+
+  return { view };
+}
+
 interface MenuProps {
   card: Entry;
   at: Point;
@@ -245,6 +370,7 @@ function TextMenu({
   words,
   end,
   at,
+  link,
   onReply,
   onClose,
 }: {
@@ -252,13 +378,18 @@ function TextMenu({
   words: string;
   end: ChipAnchor;
   at: Point;
+  link?: string | null;
   onReply?: (quote?: string) => void;
   onClose: () => void;
 }) {
+  const { vaults } = useCards();
   const may = usePermissions();
   const viewOnly = useViewOnly();
   const toast = useToast();
   const canReply = !!onReply && !viewOnly && !card.archived && !card.deleted;
+  const homeVault = vaults.find((v) => v.id === card.vaultId);
+  // Notes created from feed entries land in the user's own default writable space rather than a read-only Feed Space.
+  const targetVaultId = !card.feed && may(card).edit && (!homeVault || !isFeedSpace(homeVault)) ? card.vaultId : undefined;
   // In the Copy setting's style, with the chip under where the words end.
   const copy = async () => {
     const style = clipboardPrefs().copy;
@@ -268,6 +399,7 @@ function TextMenu({
   };
   return (
     <ContextMenu at={at} label="Selected text" onClose={onClose}>
+      {link && <LinkItems href={link} onClose={onClose} />}
       <div className="style-menu__group">
         <Item icon="copy" onClick={() => (onClose(), void copy())}>
           Copy
@@ -278,7 +410,7 @@ function TextMenu({
           </Item>
         )}
       </div>
-      <WordItems words={words} vaultId={may(card).edit ? card.vaultId : undefined} onClose={onClose} />
+      <WordItems words={words} vaultId={targetVaultId} onClose={onClose} />
       <span className="context-menu__note context-menu__note--desktop">Shift-right-click for the browser's menu</span>
     </ContextMenu>
   );

@@ -50,7 +50,7 @@ import type { FeedAiUsage, FeedAskCitation } from '../sync/protocol';
 import { AttachedPhotos } from './Attachments';
 import { FeedMedia } from './bubbles';
 import { isDcardArticleCard } from './DcardComments';
-import { useEntryMenu, type MenuExtras } from './EntryMenu';
+import { selectedWordsIn, useEntryMenu, type MenuExtras } from './EntryMenu';
 import {
   putCachedFeedCardAiBatch,
   subscribeFeedCardAiUpdates,
@@ -1362,7 +1362,14 @@ export default function FeedNewsroom({
                 {ai?.summary && <p className="newsroom-card__tldr">{ai.summary}</p>}
                 {displayTitle && (
                   <h3 className="newsroom-card__title">
-                    <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
+                    <button
+                      type="button"
+                      className="newsroom-card__title-btn"
+                      onClick={(e) => {
+                        if (e.detail > 0 && selectedWordsIn(e.currentTarget, window.getSelection())) return;
+                        handleOpenCard(card);
+                      }}
+                    >
                       {displayTitle}
                     </button>
                   </h3>
@@ -2136,7 +2143,14 @@ export default function FeedNewsroom({
                               </div>
                               {caption && (
                                 <p className="newsroom-visual-card__caption">
-                                  <button type="button" className="newsroom-card__title-btn" onClick={() => handleOpenCard(card)}>
+                                  <button
+                                    type="button"
+                                    className="newsroom-card__title-btn"
+                                    onClick={(e) => {
+                                      if (e.detail > 0 && selectedWordsIn(e.currentTarget, window.getSelection())) return;
+                                      handleOpenCard(card);
+                                    }}
+                                  >
                                     {caption}
                                   </button>
                                 </p>

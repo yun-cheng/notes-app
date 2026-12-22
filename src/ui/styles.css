@@ -7795,6 +7795,8 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   color: var(--text);
   text-align: left;
   cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
 }
 .newsroom-card__title-btn:hover { color: var(--accent); }
 .newsroom-card__excerpt {

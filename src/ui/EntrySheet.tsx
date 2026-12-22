@@ -28,6 +28,7 @@ import { openOutside } from './translate';
 import { ReminderDialog } from './ReminderPicker';
 import { canScheduleExistingCard, useScheduleExistingEntry } from './useScheduleExisting';
 import { StyleMenu } from './EntryStyle';
+import { useFeedReaderMenu } from './EntryMenu';
 import { useEntryActions, writeClipboard } from './entryActions';
 import { useEntryViewOnly } from './BubbleTools';
 import { DueMenu, useTickTodo } from './TodoDue';
@@ -374,6 +375,8 @@ function EntryDetail({
   const viewOnly = useViewOnly();
   const homeVault = vaults.find((v) => v.id === card.vaultId);
   const isFeedReader = !!card.feed;
+  const feedBodyRef = useRef<HTMLDivElement>(null);
+  const feedMenu = useFeedReaderMenu(card, feedBodyRef, isFeedReader);
   const canEditHere = can.edit && !isFeedReader;
   const forwardTo = useForwardEntries();
   const saveDestinations = isFeedReader ? forwardDestinations(vaults, locked) : [];
@@ -760,7 +763,7 @@ function EntryDetail({
           onClose={onClose}
           onCloseWithoutSaving={closeWithoutSaving}
         />
-        <div className="feed-post-page__body">
+        <div ref={feedBodyRef} className="feed-post-page__body">
           <article className="feed-post-page__col">
             <div className="feed-post-page__post">
               {card.template && <TemplateNote card={card} />}
@@ -995,6 +998,7 @@ function EntryDetail({
             )}
           </article>
         </div>
+        {feedMenu.view}
         {dialogs}
       </ShortMediaGroupProvider>
     );

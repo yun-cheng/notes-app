@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { signInDemo, watchPageErrors } from './helpers';
+import { cleanupDemoCardsContaining, latestSeq, signInDemo, watchPageErrors } from './helpers';
 import { assertLayoutInvariants } from './layoutInvariants';
 
 async function pickMenu(scope: Page | Locator, triggerName: RegExp | string, optionName: RegExp | string) {
@@ -3878,6 +3878,358 @@ test('Global short-media (personal notes): auto-loads date-unlocked video + rich
 
     guard.assertClean();
   } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Feed text selection right-click menu works across Newsroom cards, feed bubbles, post detail body, links, and comments', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  const stamp = Date.now().toString(36);
+  const spaceName = `Dcard Reader Menu ${stamp}`;
+  const postTitle = `Evening coffee notes ${stamp}`;
+  const bodyHighlight = `Pour-over extraction ratio ${stamp}`;
+  const commentHighlight = `Try grinding slightly finer ${stamp}`;
+  const articleLink = 'https://example.com/coffee-guide';
+  let vaultId = '';
+  let startSeq = 0;
+
+  const selectTextIn = async (locator: Locator, needle: string) => {
+    await locator.evaluate((el, text) => {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const val = node.nodeValue ?? '';
+        const idx = val.indexOf(text);
+        if (idx !== -1) {
+          const range = document.createRange();
+          range.setStart(node, idx);
+          range.setEnd(node, idx + text.length);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          return;
+        }
+      }
+      throw new Error(`Could not find text "${text}" inside element`);
+    }, needle);
+  };
+
+  try {
+    const TINY_PNG = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    await page.route('https://feed-img.test/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
+    );
+    await page.route('**/api/unfurl*', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ url: articleLink }) }),
+    );
+    await signInDemo(page);
+    startSeq = await latestSeq(page);
+
+    vaultId = await page.evaluate(async (name) => {
+      const res = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name, chat: { feed: { enabled: true, defaultMode: 'for-you' } } }),
+      });
+      if (!res.ok) throw new Error(`create vault failed: ${res.status}`);
+      const data = (await res.json()) as { id: string };
+      return data.id;
+    }, spaceName);
+
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
+    await expect(page.getByRole('heading', { name: 'Feed sources' })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: '+ Add feed source' }).click();
+    await page.getByRole('tab', { name: 'Advanced / Import' }).click();
+    await page.getByLabel('Feed label').fill('Dcard Coffee Bridge');
+    await page.getByLabel('Platform').selectOption('dcard');
+    await page.getByRole('button', { name: 'Create bridge' }).click();
+
+    const tokenBox = page.getByRole('region', { name: 'Bridge token' });
+    await expect(tokenBox).toBeVisible();
+    const token = (await tokenBox.getByTestId('feed-bridge-token').textContent())?.trim() ?? '';
+    expect(token.length).toBeGreaterThan(16);
+
+    const pushed = await page.evaluate(
+      async ({ tok, title, body, comment, link, s }) => {
+        const res = await fetch('/api/feeds/push', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            items: [
+              {
+                externalId: `dcard:menu-${s}`,
+                platform: 'dcard',
+                author: '@barista',
+                title,
+                text: `${body}\nReference guide ${link}\nhttps://feed-img.test/pour-over.png`,
+                url: `https://www.dcard.tw/f/coffee/p/99001122`,
+                dcardForum: 'coffee',
+                dcardForumName: '咖啡',
+                dcardLikeCount: 12,
+                dcardCommentCount: 6,
+                dcardDetailSyncedAt: Date.now(),
+                dcardComments: [
+                  {
+                    id: `c-${s}-1`,
+                    floor: 1,
+                    author: '國立臺灣大學',
+                    gender: 'M',
+                    content: comment,
+                    likeCount: 3,
+                    createdAt: Date.now() - 60_000,
+                  },
+                  ...Array.from({ length: 5 }, (_, idx) => ({
+                    id: `c-${s}-${idx + 2}`,
+                    floor: idx + 2,
+                    author: `咖啡同好 ${idx + 2}`,
+                    gender: idx % 2 === 0 ? 'F' : 'M',
+                    content: `Filter seed comment #${idx + 2} ${s}`,
+                    likeCount: 1,
+                    createdAt: Date.now() - (50 - idx * 5) * 1000,
+                  })),
+                ],
+              },
+            ],
+          }),
+        });
+        return res.json();
+      },
+      { tok: token, title: postTitle, body: bodyHighlight, comment: commentHighlight, link: articleLink, s: stamp },
+    );
+    expect(pushed).toMatchObject({ imported: 1 });
+
+    // 1. Newsroom card: mouse-dragging to select text in the title button must NOT open the post,
+    // and right-clicking the selection opens TextMenu.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const newsCard = page.locator('.newsroom-card__inner', { hasText: postTitle });
+    await expect(newsCard).toBeVisible({ timeout: 15_000 });
+
+    const titleBtn = newsCard.locator('.newsroom-card__title-btn');
+    const titleBox = await titleBtn.boundingBox();
+    expect(titleBox).not.toBeNull();
+    await page.mouse.move(titleBox!.x + 4, titleBox!.y + titleBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(titleBox!.x + Math.min(120, titleBox!.width - 4), titleBox!.y + titleBox!.height / 2, { steps: 6 });
+    await page.mouse.up();
+    // Drag-selecting text in the title must keep the text selected and NOT accidentally open the post page.
+    await expect(page.locator('.feed-post-page')).toHaveCount(0);
+    const draggedTitle = await page.evaluate(() => String(window.getSelection() ?? '').trim());
+    expect(draggedTitle.length).toBeGreaterThan(2);
+    await page.mouse.click(titleBox!.x + 40, titleBox!.y + titleBox!.height / 2, { button: 'right' });
+    const textMenu = page.getByRole('menu', { name: 'Selected text' });
+    await expect(textMenu).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'New note from selection' })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: /Search Google for/ })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Translate with Google' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(textMenu).toHaveCount(0);
+
+    // 1b. Chronological feed bubble (`.bubble--feed` in Latest mode): selecting text and right-clicking opens TextMenu.
+    await pickMenu(page, /^Feed view/, 'Latest');
+    const feedBubble = page.locator('.bubble--feed', { hasText: postTitle });
+    await expect(feedBubble).toBeVisible({ timeout: 10_000 });
+    await selectTextIn(feedBubble, bodyHighlight);
+    await feedBubble.getByText(bodyHighlight).click({ button: 'right' });
+    await expect(textMenu).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'New note from selection' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(textMenu).toHaveCount(0);
+
+    // 2. Open the full-page Feed Post Detail view (`.feed-post-page`).
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    await feedBubble.locator('.bubble__title').click();
+    const postPage = page.locator('.feed-post-page');
+    await expect(postPage).toBeVisible({ timeout: 10_000 });
+
+    const rightClickSelection = async () => {
+      const pt = await page.evaluate(() => {
+        const sel = window.getSelection();
+        if (!sel || sel.rangeCount === 0) throw new Error('No active selection');
+        const r = sel.getRangeAt(0).getClientRects()[0] ?? sel.getRangeAt(0).getBoundingClientRect();
+        return { x: r.left + Math.min(24, r.width / 2), y: r.top + r.height / 2 };
+      });
+      await page.mouse.click(pt.x, pt.y, { button: 'right' });
+    };
+
+    // 2a. Select text in the post prose (`FeedReaderBody`) and right-click -> TextMenu opens!
+    const prose = postPage.locator('.feed-reader-prose');
+    await expect(prose).toContainText(bodyHighlight);
+    await selectTextIn(prose, bodyHighlight);
+    await rightClickSelection();
+    await expect(textMenu).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'New note from selection' })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: /Search Google for/ })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Translate with Google' })).toBeVisible();
+
+    // Check Light & Dark layout invariants while TextMenu is open over `.feed-post-page`.
+    await assertLayoutInvariants(page, 'Feed Post TextMenu Desktop Light');
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'dark';
+    });
+    await assertLayoutInvariants(page, 'Feed Post TextMenu Desktop Dark');
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = '';
+    });
+
+    // Click "New note from selection" -> creates the note in the user's writable default space (NOT the read-only Feed Space!).
+    await textMenu.getByRole('menuitem', { name: 'New note from selection' }).click();
+    await expect(page.getByText('Made a new note from the selection')).toBeVisible({ timeout: 10_000 });
+    await expect(textMenu).toHaveCount(0);
+
+    // Wait for the created note to sync and verify it does NOT live inside the read-only Feed Space.
+    await expect
+      .poll(
+        async () =>
+          page.evaluate(
+            async ({ needle, feedVaultId, after }) => {
+              let cursor = after;
+              for (let i = 0; i < 20; i++) {
+                const res = await fetch(`/api/sync/pull?since=${cursor}`);
+                if (!res.ok) return null;
+                const data = (await res.json()) as {
+                  records: { id: string; vault_id: string; deleted: boolean; payload: string }[];
+                  next: number;
+                  more: boolean;
+                };
+                const match = data.records.find(
+                  (r) => !r.deleted && r.vault_id !== feedVaultId && r.payload.includes(needle),
+                );
+                if (match) return match.vault_id;
+                cursor = data.next;
+                if (!data.more) break;
+              }
+              return null;
+            },
+            { needle: bodyHighlight, feedVaultId: vaultId, after: startSeq },
+          ),
+        { timeout: 10_000 },
+      )
+      .not.toBeNull();
+
+    // 2b. Selecting text overlapping a link and right-clicking the link shows BOTH LinkItems and TextMenu actions!
+    const linkEl = prose.locator(`a[href="${articleLink}"]`);
+    await expect(linkEl).toBeVisible();
+    await selectTextIn(prose, articleLink);
+    await linkEl.click({ button: 'right' });
+    await expect(textMenu).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Open link' })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Copy link address' })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(textMenu).toHaveCount(0);
+
+    // 2c. Right-clicking an unselected link opens Link menu (Open link / Copy link address).
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    await linkEl.click({ button: 'right' });
+    const linkMenu = page.getByRole('menu', { name: 'Link' });
+    await expect(linkMenu).toBeVisible();
+    await expect(linkMenu.getByRole('menuitem', { name: 'Open link' })).toBeVisible();
+    await expect(linkMenu.getByRole('menuitem', { name: 'Copy link address' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(linkMenu).toHaveCount(0);
+
+    // 2d. Right-clicking unselected prose, an unrelated link, or an external inline feed image does NOT hijack with a stale selection.
+    await selectTextIn(prose, bodyHighlight);
+    const inlineImg = postPage.locator('.feed-inline-img__img');
+    await expect(inlineImg).toBeVisible();
+    await inlineImg.click({ button: 'right' });
+    await expect(page.locator('.context-menu')).toHaveCount(0);
+
+    // Right-clicking an unrelated link while prose is selected opens Link menu (not TextMenu with stale prose!).
+    await selectTextIn(prose, bodyHighlight);
+    const origLink = postPage.locator('.feed-post-page__original');
+    await origLink.click({ button: 'right' });
+    await expect(linkMenu).toBeVisible();
+    await expect(textMenu).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(linkMenu).toHaveCount(0);
+
+    // Right-clicking unselected distant comment text while prose is selected does NOT hijack with stale prose.
+    const commentsSection = postPage.locator('.feed-comments');
+    await expect(commentsSection).toContainText(commentHighlight);
+    await selectTextIn(prose, bodyHighlight);
+    await commentsSection.getByText(commentHighlight).click({ button: 'right' });
+    await expect(page.locator('.context-menu')).toHaveCount(0);
+
+    // 2e. Shift + right-click on selected text preserves browser default (does NOT open custom menu).
+    await selectTextIn(prose, bodyHighlight);
+    const selPt = await page.evaluate(() => {
+      const sel = window.getSelection();
+      const r = sel!.getRangeAt(0).getClientRects()[0] ?? sel!.getRangeAt(0).getBoundingClientRect();
+      return { x: r.left + Math.min(24, r.width / 2), y: r.top + r.height / 2 };
+    });
+    await page.keyboard.down('Shift');
+    try {
+      await page.mouse.click(selPt.x, selPt.y, { button: 'right' });
+    } finally {
+      await page.keyboard.up('Shift');
+    }
+    await expect(page.locator('.context-menu')).toHaveCount(0);
+
+    // 2e2. Keyboard ContextMenu / Shift+F10 dispatched on `.feed-post-page` (focus container) opens TextMenu!
+    await selectTextIn(prose, bodyHighlight);
+    await postPage.evaluate((el) => {
+      el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 0, clientY: 0 }));
+    });
+    await expect(textMenu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(textMenu).toHaveCount(0);
+
+    // 2f. Selecting text inside Dcard comments and right-clicking opens TextMenu (not swallowed by stopBubblePropagation).
+    await selectTextIn(commentsSection, commentHighlight);
+    await rightClickSelection();
+    await expect(textMenu).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: 'Copy', exact: true })).toBeVisible();
+    await expect(textMenu.getByRole('menuitem', { name: /Search Google for/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(textMenu).toHaveCount(0);
+
+    // 2g. Comment search <input>: selecting URL text inside it must NOT hijack right-click (on input or prose) or Ctrl+C copy!
+    await commentsSection.getByRole('button', { name: 'Search comments' }).click();
+    const commentSearch = commentsSection.locator('input[type="search"]');
+    await expect(commentSearch).toBeVisible();
+    await commentSearch.fill('https://example.com/search');
+    await commentSearch.selectText();
+    await commentSearch.click({ button: 'right' });
+    await expect(page.locator('.context-menu')).toHaveCount(0);
+    await commentSearch.press('ControlOrMeta+c');
+    await expect(page.locator('.clip-choice-float')).toHaveCount(0);
+    // Also verify stale selection inside the <input> doesn't open TextMenu on prose click.
+    await prose.locator('p').first().click({ button: 'right' });
+    await expect(page.locator('.context-menu')).toHaveCount(0);
+
+    // 3. Narrow viewports with TextMenu open pass layout invariants cleanly.
+    await page.setViewportSize({ width: 768, height: 900 });
+    await selectTextIn(prose, bodyHighlight);
+    await rightClickSelection();
+    await expect(textMenu).toBeVisible();
+    await assertLayoutInvariants(page, 'Feed Post TextMenu 768px Light');
+    await page.keyboard.press('Escape');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await selectTextIn(prose, bodyHighlight);
+    await rightClickSelection();
+    await expect(textMenu).toBeVisible();
+    await assertLayoutInvariants(page, 'Feed Post TextMenu Mobile 390px Light');
+    await page.keyboard.press('Escape');
+
+    guard.assertClean();
+  } finally {
+    await cleanupDemoCardsContaining(page, bodyHighlight, startSeq).catch(() => undefined);
     if (vaultId) {
       await page
         .evaluate(async (vid) => {

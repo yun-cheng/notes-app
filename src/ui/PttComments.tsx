@@ -244,7 +244,6 @@ const stopBubblePropagation = {
   onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
   onDoubleClick: (e: React.MouseEvent) => e.stopPropagation(),
   onPointerDown: (e: React.PointerEvent) => e.stopPropagation(),
-  onContextMenu: (e: React.MouseEvent) => e.stopPropagation(),
 };
 
 /** Related thread navigator (`Re:` / `Fw:` series) shown subtly inside the Reader Sheet when sibling posts exist. */

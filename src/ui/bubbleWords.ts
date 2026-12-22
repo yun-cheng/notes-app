@@ -60,9 +60,29 @@ export function endOf(range: Range): ChipAnchor {
   };
 }
 
+const isElementNode = (node: unknown): node is Element => typeof Element !== 'undefined' && node instanceof Element;
+
+/**
+ * True when a DOM selection range belongs to a form control (`input`, `textarea`, `select`),
+ * including Chromium's 1-child range representation on the control's parent element.
+ */
+export function isInputControlSelection(range: Range): boolean {
+  const startEl = isElementNode(range.startContainer) ? range.startContainer : range.startContainer.parentElement;
+  if (startEl?.closest('input, textarea, select')) return true;
+  if (
+    range.startContainer === range.endContainer &&
+    isElementNode(range.startContainer) &&
+    range.endOffset - range.startOffset === 1
+  ) {
+    const pickedNode = range.startContainer.childNodes[range.startOffset];
+    if (isElementNode(pickedNode) && pickedNode.matches('input, textarea, select')) return true;
+  }
+  return false;
+}
+
 const bubbleOf = (node: Node | null) => {
   const el = node instanceof Element ? node : node?.parentElement;
-  return el && !el.closest('.ProseMirror, input, textarea') ? el.closest('[data-entry-id]') : null;
+  return el && !el.closest('.ProseMirror, input, textarea, select') ? el.closest('[data-entry-id], .feed-post-page__col') : null;
 };
 
 /**
@@ -75,9 +95,11 @@ export function useBubbleWordsCopy() {
   useEffect(() => {
     const onCopy = (e: ClipboardEvent) => {
       if (e.defaultPrevented || !e.clipboardData || writingClipboard()) return;
+      if (e.target instanceof Element && e.target.closest('.ProseMirror, input, textarea, select')) return;
       const picked = window.getSelection();
       if (!picked || picked.isCollapsed || !picked.rangeCount) return;
       const range = picked.getRangeAt(0);
+      if (isInputControlSelection(range)) return;
       if (!bubbleOf(range.startContainer) || !bubbleOf(range.endContainer)) return;
       const start = range.startContainer instanceof Element ? range.startContainer : range.startContainer.parentElement;
       if (start?.closest('pre')?.contains(range.endContainer)) return;

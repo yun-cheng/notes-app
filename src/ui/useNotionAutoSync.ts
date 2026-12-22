@@ -34,20 +34,23 @@ export function useNotionAutoSync() {
     let onVisibility: (() => void) | null = null;
 
     const isSameAccount = () => !stopped && latestRef.current.accountId === accountId;
+    const isVaultOpen = (vaultId: string) => {
+      const cur = latestRef.current;
+      const v = cur.vaults.find((x) => x.id === vaultId);
+      return !!v && !v.withheld && !cur.locked.has(vaultId) && (!v.encryption || !!cur.keyring.key(vaultId));
+    };
 
     const release = () => {
       if (deviceId && isLeader) {
         isLeader = false;
-        if (latestRef.current.accountId === accountId) {
-          void releaseIntegrationSyncLease('notion', deviceId);
-        }
+        void releaseIntegrationSyncLease('notion', deviceId, accountId);
       }
     };
 
     const startBoot = async () => {
       if (booted || !isSameAccount()) return;
       try {
-        const status = await fetchNotionStatus().catch(() => null);
+        const status = await fetchNotionStatus(accountId).catch(() => null);
         if (!isSameAccount()) return;
         if (status === null) {
           // Offline / transient server error on startup: retry once connectivity returns.
@@ -63,7 +66,7 @@ export function useNotionAutoSync() {
         ]);
         if (!isSameAccount()) return;
 
-        deviceId = coordMod.telegramDeviceId();
+        deviceId = coordMod.telegramDeviceId(accountId);
         const platform = coordMod.detectWebTelegramPlatform();
 
         const heartbeat = async () => {
@@ -77,11 +80,9 @@ export function useNotionAutoSync() {
             release();
             return;
           }
-          const res = await claimIntegrationSyncLease('notion', deviceId, platform);
+          const res = await claimIntegrationSyncLease('notion', deviceId, platform, accountId);
           if (!isSameAccount()) {
-            if (res?.isLeader && latestRef.current.accountId === accountId) {
-              void releaseIntegrationSyncLease('notion', deviceId);
-            }
+            if (res?.isLeader) void releaseIntegrationSyncLease('notion', deviceId, accountId);
             return;
           }
           isLeader = res ? res.isLeader : false;
@@ -96,7 +97,10 @@ export function useNotionAutoSync() {
           try {
             await heartbeat();
             if (!isSameAccount() || !isLeader) return;
-            const links = await notionMod.loadSyncedNotionLinks(cur.repo);
+            const links = await notionMod.loadSyncedNotionLinks(cur.repo, {
+              accountId,
+              isCancelled: () => !isSameAccount() || !isLeader,
+            });
             if (!isSameAccount() || !isLeader) return;
             for (const link of links) {
               if (!isSameAccount() || !isLeader) break;
@@ -119,9 +123,11 @@ export function useNotionAutoSync() {
                     repo: latest.repo,
                     photos: latest.photos,
                     sync: () => void latest.engine.sync(),
-                    accountId: latest.accountId,
+                    accountId,
                     author: latest.author,
                     sharedInto: latest.sharedInto,
+                    isCancelled: () => !isSameAccount() || !isLeader,
+                    isVaultOpen,
                   },
                   { id: link.id, type: link.type, title: link.title },
                   vault,

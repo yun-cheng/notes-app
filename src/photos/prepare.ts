@@ -6,6 +6,21 @@ import type { PreparedPhoto } from './types';
 const MAX_EDGE = 2048;
 const QUALITY = 0.85;
 const KEEP_AS_IS = ['image/gif', 'image/png', 'image/webp'];
+const SERVER_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/heif', 'image/avif']);
+
+function sniffSourceMime(file: Blob, head: Uint8Array): string | undefined {
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return 'image/jpeg';
+  if (head.length >= 4 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47) return 'image/png';
+  if (head.length >= 12 && head[0] === 0x52 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x46 && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50) {
+    return 'image/webp';
+  }
+  if (head.length >= 4 && head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46 && head[3] === 0x38) return 'image/gif';
+  if (head.length >= 12 && head[4] === 0x66 && head[5] === 0x74 && head[6] === 0x79 && head[7] === 0x70) {
+    const brand = String.fromCharCode(head[8], head[9], head[10], head[11]);
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+  }
+  return heicMime(file, head) ?? rawMime(file, head) ?? undefined;
+}
 
 /** Draws `bitmap` onto a canvas scaled to `MAX_EDGE`, applying EXIF `orientation` (1–8) when given. */
 async function drawBitmap(bitmap: ImageBitmap, orientation = 1): Promise<{ blob: Blob; width: number; height: number; source: { width: number; height: number } }> {
@@ -87,7 +102,7 @@ export async function preparePhoto(file: Blob): Promise<PreparedPhoto> {
         : rendered.source;
       return { blob: rendered.blob, mime: 'image/jpeg', width: rendered.width, height: rendered.height, source, sourceMime: rawMime(file, head) ?? 'image/x-dcraw' };
     }
-    if (!file.type.startsWith('image/')) throw new Error("That file isn't an image this browser can read.");
+    if (!SERVER_IMAGE_TYPES.has(file.type)) throw new Error("That file isn't an image this browser can read.");
     return { blob: file, mime: file.type, width: null, height: null };
   }
   const { width, height } = bitmap;
@@ -96,5 +111,17 @@ export async function preparePhoto(file: Blob): Promise<PreparedPhoto> {
     return { blob: file, mime: file.type, width, height };
   }
   const rendered = await drawBitmap(bitmap);
-  return { blob: rendered.blob, mime: 'image/jpeg', width: rendered.width, height: rendered.height, source: rendered.source };
+  let sourceMime: string | undefined;
+  if (!file.type || file.type === 'application/octet-stream') {
+    const head = new Uint8Array(await file.slice(0, 96).arrayBuffer());
+    sourceMime = sniffSourceMime(file, head);
+  }
+  return {
+    blob: rendered.blob,
+    mime: 'image/jpeg',
+    width: rendered.width,
+    height: rendered.height,
+    source: rendered.source,
+    ...(sourceMime ? { sourceMime } : {}),
+  };
 }

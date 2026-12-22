@@ -28,6 +28,7 @@ import { decryptPayload, encryptPayload, unlockWithPin } from '../crypto/vaultKe
 import { PhotoPlaces } from '../photos/places';
 import { PhotoVisionStore } from '../photos/vision';
 import { PhotoPeopleStore } from '../photos/people';
+import { forgetPhotoSignatures } from '../photos/photoHash';
 import { forgetTranslations, keepTranslationsIn, markTranslationsHydrated, syncTranslationsFromServer } from '../ui/translate';
 import { closeChoiceNear } from '../ui/clipboardChoice';
 import { forgetVoiceMemory } from '../ui/voice';
@@ -84,6 +85,7 @@ export async function forgetAccountStorage(accountId: string) {
   }
   forgetDrafts(accountId);
   forgetVaultSeen(accountId);
+  forgetPhotoSignatures(accountId);
   await forgetTelegramAccountStorage(accountId).catch(() => undefined);
   await Dexie.delete(`notes-app:user:${accountId}`);
 }
@@ -598,21 +600,30 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     if (!open.length) return { open, todos: [] as Card[], key: '' };
     const ids = new Set(open.map((v) => v.id));
     const todos = (activeTodos ?? []).filter((c) => ids.has(c.vaultId));
-    const key = JSON.stringify([open.map((v) => v.id), todos.map((c) => [c.id, c.vaultId, reminderOf(c)])]);
+    const key = JSON.stringify([
+      open.map((v) => [v.id, !!v.hidden, v.locked_display ?? null, v.chat?.autoDeleteSeconds ?? null]),
+      todos.map((c) => [c.id, c.vaultId, !!c.viewOnce, !!c.pinnedAt, c.expiresAt ?? null, reminderOf(c)]),
+    ]);
     return { open, todos, key };
   }, [activeTodos, vaults, locked]);
   const sealingRef = useRef(sealing);
   sealingRef.current = sealing;
   useEffect(() => {
     if (!sealingRef.current.open.length) return;
-    const run = () => void sealReminders(repo, sealingRef.current.open, sealingRef.current.todos).catch(() => undefined);
+    let cancelled = false;
+    const run = () =>
+      void sealReminders(repo, sealingRef.current.open, sealingRef.current.todos, undefined, {
+        accountId,
+        isCancelled: () => cancelled,
+      }).catch(() => undefined);
     const soon = setTimeout(run, 3000);
     const often = setInterval(run, 30 * 60_000);
     return () => {
+      cancelled = true;
       clearTimeout(soon);
       clearInterval(often);
     };
-  }, [sealing.key, repo]);
+  }, [sealing.key, repo, accountId]);
 
   // The shared lists change only when a sync brings new ones.
   useEffect(() => {
@@ -693,6 +704,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     let stopLive: (() => void) | null = null;
     const stopPlaces = photos.places?.start() ?? null;
     const stopVision = photos.vision?.start() ?? null;
+    const stopPeople = photos.people?.start() ?? null;
     const live = new LiveSync(
       accountId,
       () => repo.getCursor(),
@@ -720,13 +732,14 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       const initialVaults = await repo.store.listVaults();
       if (!active) return;
       keyring.setVaults(initialVaults);
-      photos.vision?.setPrivate(initialVaults.filter((v) => !vaultAllowsPhotoOcr(v)).map((v) => v.id));
+      photos.vision?.setPrivate(initialVaults.filter((v) => !vaultAllowsPhotoOcr(v) || !!v.chat?.autoDeleteSeconds).map((v) => v.id));
       photos.places?.setShares(new Map(initialVaults.map((v) => [v.id, !!v.chat?.sharePlaces])));
       await repo.init();
       if (!active) return;
       stopSync = engine.start();
       stopPhotos = photos.start();
       stopLive = live.start();
+      void photos.places?.loadCached();
       void photos.vision?.loadCached();
       void photos.people?.loadCached();
     })().catch((e: unknown) => active && setError(String(e)));
@@ -743,7 +756,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
     const stopVaults = repo.store.subscribeVaults((list) => {
       keyring.setVaults(list);
       // Which share where photos were taken, for photos added to them (`addPhoto`) and copied (`resealVaults`).
-      photos.vision?.setPrivate(list.filter((v) => !vaultAllowsPhotoOcr(v)).map((v) => v.id));
+      photos.vision?.setPrivate(list.filter((v) => !vaultAllowsPhotoOcr(v) || !!v.chat?.autoDeleteSeconds).map((v) => v.id));
       photos.places?.setShares(new Map(list.map((v) => [v.id, !!v.chat?.sharePlaces])));
       // Every sync stores the list again: the same one keeps its identity, so what reads it doesn't redraw.
       const sorted = sortVaults(list);
@@ -777,6 +790,7 @@ export function CardsProvider({ accountId, children }: { accountId: string; chil
       stopLive?.();
       stopPlaces?.();
       stopVision?.();
+      stopPeople?.();
       if (activeAccountTeardowns.get(accountId) === teardown) activeAccountTeardowns.delete(accountId);
       store.close({ permanent });
     };

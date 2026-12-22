@@ -119,4 +119,94 @@ describe('PhotoPeopleStore', () => {
     expect(store.getState().scanned).toEqual(['p1']);
     await vi.waitFor(() => expect(JSON.stringify([...meta.values()])).not.toContain('face-of-ava'));
   });
+
+  it('isolates face clustering across encryption boundaries so encrypted person names never leak into plaintext CACHE', async () => {
+    const meta = new Map<string, unknown>();
+    const sameFace = { box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, descriptor: '1,0,0,0', avatar: 'data:image/jpeg;base64,same' };
+    let seq = 0;
+    const store = new PhotoPeopleStore(
+      { get: async (k) => meta.get(k), set: async (k, v) => void meta.set(k, v) },
+      async () => [sameFace],
+      () => 1000,
+      () => `id-${++seq}`,
+      {
+        isEncrypted: (v) => v === 'secret',
+        isOpen: () => true,
+        seal: async (_v, text) => btoa(text),
+        open: async (_v, data) => atob(data),
+        subscribe: () => () => undefined,
+      },
+    );
+    await store.scanPhotos(
+      [
+        { id: 'p-open', displayId: 'p-open', vaultId: 'home' },
+        { id: 'p-secret', displayId: 'p-secret', vaultId: 'secret' },
+      ],
+      async () => new Blob(['img']),
+    );
+    const faces = store.getState().faces;
+    const openFace = faces.find((f) => f.photoId === 'p-open')!;
+    const secretFace = faces.find((f) => f.photoId === 'p-secret')!;
+    // Identical descriptor in open vs encrypted space MUST NOT share a personId.
+    expect(openFace.personId).not.toBe(secretFace.personId);
+
+    // Naming the encrypted person must NEVER appear in plaintext CACHE.
+    await store.rename(secretFace.personId, 'Confidential Name');
+    expect(JSON.stringify(meta.get('photoPeople'))).not.toContain('Confidential Name');
+
+    // Cross-boundary merge must be rejected.
+    await store.merge(secretFace.personId, openFace.personId);
+    expect(JSON.stringify(meta.get('photoPeople'))).not.toContain('Confidential Name');
+  });
+
+  it('drains lock events that fire mid-loadCached and serializes clearAll after loadCached', async () => {
+    let releaseSealed!: (v: unknown) => void;
+    const sealedPromise = new Promise<unknown>((r) => {
+      releaseSealed = r;
+    });
+    const secretBundle = btoa(
+      JSON.stringify({
+        scanned: ['p-secret'],
+        faces: [{ id: 'f1', photoId: 'p-secret', vaultId: 'diary', personId: 'per1', box: { x: 0, y: 0, w: 1, h: 1 }, descriptor: '1,0', avatar: 'data:a' }],
+        people: [{ id: 'per1', name: 'Secret Person', coverFaceId: 'f1', updatedAt: 100 }],
+      }),
+    );
+    const meta = new Map<string, unknown>([['photoPeople', { scanned: [], faces: [], people: [] }]]);
+    let open = true;
+    const listeners = new Set<() => void>();
+    const store = new PhotoPeopleStore(
+      {
+        get: async (k) => (k === 'photoPeople:sealed' ? sealedPromise : meta.get(k)),
+        set: async (k, v) => void meta.set(k, v),
+      },
+      async () => [],
+      () => 1000,
+      () => 'x',
+      {
+        isEncrypted: (v) => v === 'diary',
+        isOpen: () => open,
+        seal: async (_v, text) => (open ? btoa(text) : null),
+        open: async (_v, data) => (open ? atob(data) : null),
+        subscribe: (l) => (listeners.add(l), () => void listeners.delete(l)),
+      },
+    );
+
+    const loading = store.loadCached();
+    await new Promise((r) => setTimeout(r, 5));
+    // Vault locks while `loadCached()` is still waiting on IDB.
+    open = false;
+    listeners.forEach((l) => l());
+    releaseSealed({ diary: secretBundle });
+    await loading;
+    expect(store.getState().faces).toEqual([]);
+    expect(store.getState().people).toEqual([]);
+
+    // Re-open, then trigger clearAll cleanly.
+    open = true;
+    listeners.forEach((l) => l());
+    await vi.waitFor(() => expect(store.getState().people).toHaveLength(1));
+    await store.clearAll();
+    expect(store.getState().people).toEqual([]);
+    expect(meta.get('photoPeople:sealed')).toEqual({});
+  });
 });

@@ -6,6 +6,7 @@ import { resetViewOnceState } from '../state/chatWave';
 import { resetEntryReminders } from '../state/entryReminders';
 import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
+import { forgetPhotoSignatures, setPhotoHashAccount } from '../photos/photoHash';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
 import { forgetTelegramAccountStorage } from '../telegram/status';
 import { clearLiveFeedCommentCounts } from '../ui/feedCommentCounts';
@@ -82,6 +83,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setRequestAccount(saved?.id ?? null);
     setFeedSignalsAccount(saved?.id ?? null);
     setFeedReadStateAccount(saved?.id ?? null);
+    setPhotoHashAccount(saved?.id ?? null);
     return saved;
   });
   const activeAccountIdRef = useRef<string | null>(account?.id ?? null);
@@ -102,6 +104,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setRequestAccount(nextId);
     setFeedSignalsAccount(nextId);
     setFeedReadStateAccount(nextId);
+    setPhotoHashAccount(nextId);
     save(ACCOUNT_KEY, user);
     setAccount(user);
     setAdding(false);
@@ -109,6 +112,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setFeaturesAccount(account?.id ?? null);
+    setPhotoHashAccount(account?.id ?? null);
   }, [account?.id]);
 
   // The server knows which accounts this browser is signed in to. Asked again whenever another account opens.
@@ -155,9 +159,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     const leaving = account?.id;
     const keep = leaving ? await hasUnsent(leaving).catch(() => true) : true;
+    const lastAccount = signedIn.every((a) => a.id === leaving);
     // Reminders and active WebRTC calls stop cleanly while this account's session cookie is still valid.
     await Promise.all([
-      leavePushHere().catch(() => undefined),
+      leavePushHere(leaving, lastAccount).catch(() => undefined),
       leaving ? leaveActiveCallsBeforeSignOut(leaving).catch(() => undefined) : Promise.resolve(),
     ]);
     const rest = await signOutOfServer().catch(() => signedIn.filter((a) => a.id !== account?.id));
@@ -169,6 +174,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedAutoSummarizePrefsCache(leaving);
       clearFeedReadState(leaving);
       clearCallAccountStorage(leaving);
+      forgetPhotoSignatures(leaving);
       resetIncomingNotifyState();
       // Always wipe Telegram MTProto keys & caches on sign-out even if unsent notes remain in Dexie.
       await forgetTelegramAccountStorage(leaving).catch(() => undefined);
@@ -179,8 +185,9 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const deleteAccount = useCallback(
     async (email: string) => {
       if (!account) return;
+      const lastAccount = signedIn.every((a) => a.id === account.id);
       await Promise.all([
-        leavePushHere().catch(() => undefined),
+        leavePushHere(account.id, lastAccount).catch(() => undefined),
         leaveActiveCallsBeforeSignOut(account.id).catch(() => undefined),
       ]);
       const rest = await deleteAccountOnServer(email);
@@ -192,10 +199,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
       clearFeedAutoSummarizePrefsCache(account.id);
       clearFeedReadState(account.id);
       clearCallAccountStorage(account.id);
+      forgetPhotoSignatures(account.id);
       resetIncomingNotifyState();
       await forgetAccountStorage(account.id);
     },
-    [account, open],
+    [account, signedIn, open],
   );
 
   const updateProfilePicture = useCallback(

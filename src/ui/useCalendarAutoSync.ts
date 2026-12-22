@@ -37,13 +37,16 @@ export function useCalendarAutoSync() {
     let onVisibility: (() => void) | null = null;
 
     const isSameAccount = () => !stopped && latestRef.current.accountId === accountId;
+    const isVaultOpen = (vaultId: string) => {
+      const cur = latestRef.current;
+      const v = cur.vaults.find((x) => x.id === vaultId);
+      return !!v && !v.withheld && !cur.locked.has(vaultId) && (!v.encryption || !!cur.keyring.key(vaultId));
+    };
 
     const release = () => {
       if (deviceId && isLeader) {
         isLeader = false;
-        if (latestRef.current.accountId === accountId) {
-          void releaseIntegrationSyncLease('google_calendar', deviceId);
-        }
+        void releaseIntegrationSyncLease('google_calendar', deviceId, accountId);
       }
     };
 
@@ -51,7 +54,7 @@ export function useCalendarAutoSync() {
       if (booted || !isSameAccount()) return;
       try {
         // Single lightweight status check on startup so users who never connected a calendar incur 1 request, not 3.
-        const gcalStatus = await fetchGoogleCalendarStatus().catch(() => null);
+        const gcalStatus = await fetchGoogleCalendarStatus(accountId).catch(() => null);
         if (!isSameAccount()) return;
         if (gcalStatus === null) {
           // Offline / transient server error on startup: retry once when the browser comes back online.
@@ -67,7 +70,7 @@ export function useCalendarAutoSync() {
         ]);
         if (!isSameAccount()) return;
 
-        deviceId = coordMod.telegramDeviceId();
+        deviceId = coordMod.telegramDeviceId(accountId);
         const platform = coordMod.detectWebTelegramPlatform();
 
         const heartbeat = async () => {
@@ -81,11 +84,9 @@ export function useCalendarAutoSync() {
             release();
             return;
           }
-          const res = await claimIntegrationSyncLease('google_calendar', deviceId, platform);
+          const res = await claimIntegrationSyncLease('google_calendar', deviceId, platform, accountId);
           if (!isSameAccount()) {
-            if (res?.isLeader && latestRef.current.accountId === accountId) {
-              void releaseIntegrationSyncLease('google_calendar', deviceId);
-            }
+            if (res?.isLeader) void releaseIntegrationSyncLease('google_calendar', deviceId, accountId);
             return;
           }
           isLeader = res ? res.isLeader : false;
@@ -100,7 +101,10 @@ export function useCalendarAutoSync() {
           try {
             await heartbeat();
             if (!isSameAccount() || !isLeader) return;
-            let links = await calMod.loadSyncedCalendarLinks(cur.repo);
+            let links = await calMod.loadSyncedCalendarLinks(cur.repo, {
+              accountId,
+              isCancelled: () => !isSameAccount() || !isLeader,
+            });
             if (!isSameAccount() || !isLeader) return;
             for (const link of links) {
               if (!isSameAccount() || !isLeader) break;
@@ -122,9 +126,11 @@ export function useCalendarAutoSync() {
                     index: latest.index,
                     repo: latest.repo,
                     sync: () => void latest.engine.sync(),
-                    accountId: latest.accountId,
+                    accountId,
                     author: latest.author,
                     sharedInto: latest.sharedInto,
+                    isCancelled: () => !isSameAccount() || !isLeader,
+                    isVaultOpen,
                   },
                   vault,
                   link,
@@ -133,7 +139,11 @@ export function useCalendarAutoSync() {
                 .catch(() => null);
               if (!isSameAccount() || !isLeader) break;
               if (out?.nextLink) {
-                links = await calMod.saveSyncedCalendarLink(latestRef.current.repo, links, out.nextLink);
+                links = await calMod.saveSyncedCalendarLink(latestRef.current.repo, links, out.nextLink, {
+                  accountId,
+                  onlyIfPresent: true,
+                  isCancelled: () => !isSameAccount() || !isLeader,
+                });
               }
             }
           } catch {

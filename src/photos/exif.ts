@@ -95,16 +95,30 @@ function placeIn(raw: Raw): { lat: number; lng: number } | undefined {
 
 /** Whether the file still says where it was taken, in its EXIF or its XMP, at any depth of what's read. */
 export async function hasPlace(blob: Blob): Promise<boolean> {
-  let raw: unknown;
-  try {
-    raw = await (await exifr()).parse(await bytesOf(blob), { tiff: false, ifd0: {}, exif: false, gps: true, xmp: true, icc: false, iptc: false, reviveValues: false });
-  } catch {
-    return false;
-  }
+  const bytes = await bytesOf(blob);
+  const reader = await exifr();
+  const opts = { tiff: false, ifd0: {}, exif: false, gps: true, xmp: true, icc: false, iptc: false, reviveValues: false };
   const said = (v: unknown) => (typeof v === 'string' ? v.trim() !== '' : (degrees(v) ?? 0) !== 0);
   const look = (o: unknown, depth: number): boolean =>
     !!o && typeof o === 'object' && depth < 6 && Object.entries(o).some(([k, v]) => (/^GPS(Latitude|Longitude)$/.test(k) && said(v)) || look(v, depth + 1));
-  return look(raw, 0);
+  try {
+    const raw = await reader.parse(bytes, opts);
+    if (look(raw, 0)) return true;
+  } catch {
+    // Fall through to embedded preview check for RAW containers (e.g. Canon CR3).
+  }
+  if (isRawFile(blob) || isRawBytes(bytes, blob)) {
+    const preview = extractRawPreview(bytes);
+    if (preview) {
+      try {
+        const rawPreview = await reader.parse(preview.jpeg, opts);
+        if (look(rawPreview, 0)) return true;
+      } catch {
+        // Unreadable preview.
+      }
+    }
+  }
+  return false;
 }
 
 /**

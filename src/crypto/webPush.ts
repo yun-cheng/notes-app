@@ -60,6 +60,8 @@ export async function importLocalKeys(privateKey: string, publicKey: string): Pr
 
 /** The record size the body says it uses: one record holds any reminder. */
 const RECORD = 4096;
+/** Max RFC 8188/8291 single-record plaintext bytes (4096 - 86 header - 16 GCM tag - 1 delimiter). */
+export const MAX_PUSH_PLAINTEXT_BYTES = 3993;
 
 /**
  * A message encrypted for one browser, as the body of the push: the salt, record size and this message's own public
@@ -67,11 +69,24 @@ const RECORD = 4096;
  * browser's auth secret.
  */
 export async function encryptPayload(message: Uint8Array, p256dh: string, auth: string, local?: LocalKeys, salt: Bytes = crypto.getRandomValues(new Uint8Array(16))): Promise<Bytes> {
+  if (message.byteLength > MAX_PUSH_PLAINTEXT_BYTES) {
+    throw new RangeError(`Push payload exceeds ${MAX_PUSH_PLAINTEXT_BYTES} bytes`);
+  }
+  if (salt.byteLength !== 16) {
+    throw new RangeError('Push salt must be 16 bytes');
+  }
   const browser = b64url.decode(p256dh);
+  if (browser.byteLength !== 65 || browser[0] !== 0x04) {
+    throw new RangeError('Invalid P-256 push subscription key');
+  }
+  const authBytes = b64url.decode(auth);
+  if (authBytes.byteLength !== 16) {
+    throw new RangeError('Invalid push auth secret');
+  }
   const keys = local ?? (await oneTimeKeys());
   const theirs = await crypto.subtle.importKey('raw', browser, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: theirs }, keys.privateKey, 256));
-  const ikm = await hkdf(b64url.decode(auth), shared, concat(text.encode('WebPush: info\u0000'), browser, keys.publicKey), 32);
+  const ikm = await hkdf(authBytes, shared, concat(text.encode('WebPush: info\u0000'), browser, keys.publicKey), 32);
   const cek = await hkdf(salt, ikm, text.encode('Content-Encoding: aes128gcm\u0000'), 16);
   const nonce = await hkdf(salt, ikm, text.encode('Content-Encoding: nonce\u0000'), 12);
   const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);

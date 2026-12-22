@@ -70,7 +70,25 @@ const random = (n: number): Bytes => crypto.getRandomValues(new Uint8Array(n));
 
 export const isEncryptedPayload = (data: string) => data.startsWith(PREFIX);
 
+const MIN_KDF_MEMORY = 8;
+const MAX_KDF_MEMORY = 256 * 1024;
+const MAX_KDF_ITERATIONS = 32;
+const MAX_KDF_PARALLELISM = 8;
+
 async function pinKey(pin: string, kdf: KdfParams): Promise<CryptoKey> {
+  if (
+    !Number.isInteger(kdf.memory) ||
+    kdf.memory < MIN_KDF_MEMORY ||
+    kdf.memory > MAX_KDF_MEMORY ||
+    !Number.isInteger(kdf.iterations) ||
+    kdf.iterations < 1 ||
+    kdf.iterations > MAX_KDF_ITERATIONS ||
+    !Number.isInteger(kdf.parallelism) ||
+    kdf.parallelism < 1 ||
+    kdf.parallelism > MAX_KDF_PARALLELISM
+  ) {
+    throw new Error('Unsupported encryption parameters.');
+  }
   // Loaded on demand so non-encrypted boots skip parsing the embedded Argon2id WASM binary.
   const { argon2id } = await import('hash-wasm');
   const raw = await argon2id({

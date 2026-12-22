@@ -50,6 +50,7 @@ export class AttachmentKeeper {
   private state: KeeperState = { trash: null, problem: null };
   private listeners = new Set<() => void>();
   private running: Promise<void> | null = null;
+  private metaQueue: Promise<unknown> = Promise.resolve();
   private last = 0;
   private view: (() => SweepView) | null = null;
   /** What each sealed one turned out to be, opened here. */
@@ -117,14 +118,39 @@ export class AttachmentKeeper {
     return this.running;
   }
 
+  private serializeMeta<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.metaQueue.then(fn);
+    this.metaQueue = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Chunks `api.mark` calls into batches of at most 500 items (`trash.length + keep.length <= 500`) to stay within server limits. */
+  private async markChunked(trash: { id: string; from: string | null; name: string | null }[], keep: string[]): Promise<void> {
+    const MAX_BATCH = 500;
+    let ti = 0;
+    let ki = 0;
+    while (ti < trash.length || ki < keep.length) {
+      const tSlice = trash.slice(ti, ti + MAX_BATCH);
+      ti += tSlice.length;
+      const kBudget = MAX_BATCH - tSlice.length;
+      const kSlice = kBudget > 0 ? keep.slice(ki, ki + kBudget) : [];
+      ki += kSlice.length;
+      if (tSlice.length || kSlice.length) {
+        await this.api.mark({ trash: tSlice, keep: kSlice });
+      }
+    }
+  }
+
   /** Notes photos and files replaced by copies (`resealVault`), to delete at the next sweep once their copies are up. */
   async replaced(pairs: Replaced[]): Promise<void> {
     if (!pairs.length) return;
-    const kept = await this.pendingReplaced();
-    // A copy replaced in turn (encrypted, then not, before the first copy went up): the first waits for the newest.
-    const newest = new Map(pairs.map((p) => [p.id, p.by]));
-    const followed = kept.map((k) => (k.by && newest.has(k.by) ? { ...k, by: newest.get(k.by)! } : k));
-    await this.meta.set(REPLACED, [...followed.filter((k) => !newest.has(k.id)), ...pairs]);
+    await this.serializeMeta(async () => {
+      const kept = await this.pendingReplaced();
+      // A copy replaced in turn (encrypted, then not, before the first copy went up): the first waits for the newest.
+      const newest = new Map(pairs.map((p) => [p.id, p.by]));
+      const followed = kept.map((k) => (k.by && newest.has(k.by) ? { ...k, by: newest.get(k.by)! } : k));
+      await this.meta.set(REPLACED, [...followed.filter((k) => !newest.has(k.id)), ...pairs]);
+    });
   }
 
   private async pendingReplaced(): Promise<Replaced[]> {
@@ -159,15 +185,17 @@ export class AttachmentKeeper {
     const done = new Set(ready.filter((p) => held.has(p.id) || !there.has(p.id)).map((p) => p.id));
     const going = ready.filter((p) => !done.has(p.id)).map((p) => p.id);
     const toTrash = going.filter((id) => there.get(id)!.trashed_at === null);
-    if (toTrash.length) await this.api.mark({ trash: toTrash.map((id) => ({ id, from: null, name: null })), keep: [] });
+    if (toTrash.length) await this.markChunked(toTrash.map((id) => ({ id, from: null, name: null })), []);
     for (const id of going) {
       const result = await this.api.remove(id);
       if (result === 'ok' || result === 'gone') await this.forget(id);
       if (result === 'ok' || result === 'gone' || result === 'in_use') done.add(id);
     }
-    // Re-read before writing so pairs queued by resealVaults while deletions were in flight aren't dropped.
-    const latest = await this.pendingReplaced();
-    await this.meta.set(REPLACED, latest.filter((p) => !done.has(p.id)));
+    // Re-read & write serialized so pairs queued by resealVaults while deletions were in flight aren't dropped.
+    await this.serializeMeta(async () => {
+      const latest = await this.pendingReplaced();
+      await this.meta.set(REPLACED, latest.filter((p) => !done.has(p.id)));
+    });
     return going.length > 0;
   }
 
@@ -199,7 +227,7 @@ export class AttachmentKeeper {
       // A sealed one's name stays on the device: the server keeps none for it.
       const sealed = new Set(stored.filter((a) => a.sealed).map((a) => a.id));
       const trash = plan.trash.map((t) => (sealed.has(t.id) ? { ...t, name: null } : t));
-      if (trash.length || plan.keep.length) await this.api.mark({ trash, keep: plan.keep });
+      if (trash.length || plan.keep.length) await this.markChunked(trash, plan.keep);
       for (const id of plan.remove) {
         const result = await this.api.remove(id);
         if (result === 'ok' || result === 'gone') await this.forget(id);

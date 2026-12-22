@@ -69,6 +69,13 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const busyRef = useRef(false);
   const linksRef = useRef(links);
   linksRef.current = links;
+  const vaultStateRef = useRef({ vaults, locked, keyring, accountId });
+  vaultStateRef.current = { vaults, locked, keyring, accountId };
+  const isVaultOpen = useCallback((vaultId: string) => {
+    const cur = vaultStateRef.current;
+    const v = cur.vaults.find((x) => x.id === vaultId);
+    return !!v && !v.withheld && !cur.locked.has(vaultId) && (!v.encryption || !!cur.keyring.key(vaultId));
+  }, []);
   const closeSafe = useCallback(() => {
     if (!busyRef.current) onClose();
   }, [onClose]);
@@ -96,15 +103,18 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     setLoading(true);
     setError(null);
     try {
-      const syncedLinks = await loadSyncedCalendarLinks(repo).catch(() => []);
+      const syncedLinks = await loadSyncedCalendarLinks(repo, {
+        accountId,
+        isCancelled: () => !mountedRef.current || loadGenRef.current !== gen,
+      }).catch(() => []);
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setLinks(syncedLinks);
-      const st = await fetchGoogleCalendarStatus();
+      const st = await fetchGoogleCalendarStatus(accountId);
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setStatus(st);
       if (st.connected) {
         try {
-          const cals = await listGoogleCalendars();
+          const cals = await listGoogleCalendars(accountId);
           if (!mountedRef.current || loadGenRef.current !== gen) return;
           setCalendars(cals);
         } catch (err) {
@@ -125,7 +135,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     } finally {
       if (mountedRef.current && loadGenRef.current === gen) setLoading(false);
     }
-  }, [repo]);
+  }, [repo, accountId]);
 
   useEffect(() => {
     void load();
@@ -139,8 +149,10 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
       accountId,
       author,
       sharedInto,
+      isCancelled: () => !mountedRef.current || vaultStateRef.current.accountId !== accountId,
+      isVaultOpen,
     }),
-    [index, repo, engine, accountId, author, sharedInto],
+    [index, repo, engine, accountId, author, sharedInto, isVaultOpen],
   );
 
   const runSync = async (source: LinkedCalendarSource, key: string): Promise<boolean> => {
@@ -160,7 +172,10 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     try {
       const res = await syncCalendarSource(deps, vault, source, { tagWithCalendarName: true, auto: false });
       if (res.nextLink) {
-        const nextLinks = await saveSyncedCalendarLink(repo, linksRef.current, res.nextLink);
+        const nextLinks = await saveSyncedCalendarLink(repo, linksRef.current, res.nextLink, {
+          accountId,
+          isCancelled: () => !mountedRef.current || vaultStateRef.current.accountId !== accountId,
+        });
         if (mountedRef.current) setLinks(nextLinks);
       }
       const parts: string[] = [];
@@ -188,7 +203,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     setBusyKey(`unlink:${link.id}`);
     setError(null);
     try {
-      const next = await unlinkSyncedCalendarLink(repo, linksRef.current, link);
+      const next = await unlinkSyncedCalendarLink(repo, linksRef.current, link, { accountId });
       if (mountedRef.current) setLinks(next);
     } catch (err) {
       if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not unlink calendar.');
@@ -201,7 +216,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   const handleConnectGoogle = async () => {
     setError(null);
     try {
-      const url = await startGoogleCalendarConnect();
+      const url = await startGoogleCalendarConnect(accountId);
       window.location.href = url;
     } catch (err) {
       if (mountedRef.current) setError(err instanceof Error ? err.message : 'Could not start Google Calendar sign-in.');
@@ -214,7 +229,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
     setBusyKey('disconnect');
     setError(null);
     try {
-      await disconnectGoogleCalendar();
+      await disconnectGoogleCalendar(accountId);
       toast('Google Calendar disconnected');
       await load();
     } catch (err) {

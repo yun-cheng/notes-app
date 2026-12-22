@@ -49,7 +49,11 @@ export class PhotoPeopleStore {
   private progress: PeopleProgress = IDLE;
   private listeners = new Set<() => void>();
   private hydrated = false;
+  private loading: Promise<void> | null = null;
+  private keysDirty = false;
   private stopRequested = false;
+  private active = true;
+  private unsubSealer: (() => void) | null = null;
 
   constructor(
     private meta: { get: (key: string) => Promise<unknown>; set: (key: string, value: unknown) => Promise<void> },
@@ -58,9 +62,28 @@ export class PhotoPeopleStore {
     private newId: () => string = () => crypto.randomUUID(),
     private sealer: PeopleSeal | null = null,
   ) {
-    sealer?.subscribe(() => {
+    this.bindSealer();
+  }
+
+  private bindSealer() {
+    if (this.unsubSealer || !this.sealer) return;
+    this.unsubSealer = this.sealer.subscribe(() => {
+      if (!this.active) return;
       if (this.hydrated) void this.serial(() => this.matchKeys());
+      else this.keysDirty = true;
     });
+  }
+
+  /** Enables scanning/key watching on mount (and StrictMode remount) and halts background scans on teardown. */
+  start(): () => void {
+    this.active = true;
+    this.bindSealer();
+    return () => {
+      this.active = false;
+      this.stopRequested = true;
+      this.unsubSealer?.();
+      this.unsubSealer = null;
+    };
   }
 
   /** The photos scanned in encrypted spaces open now, by space; and those spaces' bundles as they're kept. */
@@ -85,7 +108,7 @@ export class PhotoPeopleStore {
   /** Brings in what's kept of spaces opened since, and lets go of those locked (including newly encrypted ones). */
   private async matchKeys() {
     const { sealer } = this;
-    if (!sealer) return;
+    if (!sealer || !this.active) return;
     let data = this.data;
     const toEvict = new Set<string>();
     for (const id of [...this.opened]) {
@@ -115,7 +138,7 @@ export class PhotoPeopleStore {
     for (const [id, bundle] of Object.entries(this.bundles)) {
       if (this.opened.has(id) || !sealer.isOpen(id)) continue;
       const text = await sealer.open(id, bundle).catch(() => null);
-      if (!text || !sealer.isOpen(id)) continue;
+      if (!text || !this.active || !sealer.isOpen(id)) continue;
       this.opened.add(id);
       const kept = JSON.parse(text) as PeopleData;
       const people = new Map(data.people.map((p) => [p.id, p]));
@@ -179,10 +202,42 @@ export class PhotoPeopleStore {
     this.listeners.forEach((l) => l());
   }
 
-  private async update(next: PeopleData) {
-    this.data = next;
-    this.emit();
-    await this.save();
+  private async update(transform: (cur: PeopleData) => PeopleData) {
+    await this.serial(async () => {
+      if (!this.active) return;
+      this.data = transform(this.data);
+      this.emit();
+      await this.persistNow();
+    });
+  }
+
+  /** Encryption scope for clustering isolation: encrypted vaults cluster strictly within themselves, open vaults together. */
+  private scopeOfVault(vaultId: string | undefined): string | null {
+    return vaultId && this.sealer?.isEncrypted(vaultId) ? vaultId : null;
+  }
+
+  /** Assigns detected faces strictly within the same encryption scope so encrypted person names never cross into plaintext CACHE. */
+  private assignScoped(data: PeopleData, detected: readonly Omit<DetectedFace, 'personId'>[], photoId: string, vaultId: string): PeopleData {
+    const scope = this.scopeOfVault(vaultId);
+    const inScopeFaces: DetectedFace[] = [];
+    const outScopeFaces: DetectedFace[] = [];
+    for (const f of data.faces) {
+      if (this.scopeOfVault(f.vaultId) === scope) inScopeFaces.push(f);
+      else outScopeFaces.push(f);
+    }
+    const inScopePersonIds = new Set(inScopeFaces.map((f) => f.personId));
+    const outScopePersonIds = new Set(outScopeFaces.map((f) => f.personId));
+    const inScopePeople = data.people.filter((p) => inScopePersonIds.has(p.id) && !outScopePersonIds.has(p.id));
+    const outScopePeople = data.people.filter((p) => !inScopePersonIds.has(p.id) || outScopePersonIds.has(p.id));
+    const scoped: PeopleData = { scanned: data.scanned, faces: inScopeFaces, people: inScopePeople };
+    const updated = assignFacesToPeople(scoped, detected, [photoId], this.now(), () => `person-${this.newId()}`);
+    const mergedPeople = new Map(outScopePeople.map((p) => [p.id, p]));
+    for (const p of updated.people) mergedPeople.set(p.id, p);
+    return {
+      scanned: updated.scanned,
+      faces: [...outScopeFaces, ...updated.faces],
+      people: [...mergedPeople.values()],
+    };
   }
 
   private setProgress(next: PeopleProgress) {
@@ -190,37 +245,53 @@ export class PhotoPeopleStore {
     this.emit();
   }
 
-  async loadCached(): Promise<void> {
-    if (this.hydrated) return;
-    this.hydrated = true;
-    const saved = (await this.meta.get(CACHE).catch(() => null)) as PeopleData | null;
-    if (saved && Array.isArray(saved.scanned) && Array.isArray(saved.faces) && Array.isArray(saved.people)) {
-      // Kept readable before 2026-12-08, an encrypted space's: let go, to be scanned again, sealed.
-      const faces = saved.faces.filter((f) => !this.sealer?.isEncrypted(f.vaultId));
-      if (faces.length !== saved.faces.length) {
-        const dropped = new Set(saved.faces.filter((f) => this.sealer?.isEncrypted(f.vaultId)).map((f) => f.photoId));
-        const here = new Set(faces.map((f) => f.personId));
-        this.data = { scanned: saved.scanned.filter((p) => !dropped.has(p)), faces, people: saved.people.filter((p) => here.has(p.id)) };
-        await this.meta.set(CACHE, this.data).catch(() => undefined);
-      } else this.data = saved;
-      this.emit();
-    }
-    if (this.sealer) {
-      this.bundles = ((await this.meta.get(SEALED).catch(() => null)) as Record<string, string> | null) ?? {};
-      await this.serial(() => this.matchKeys());
-    }
+  loadCached(): Promise<void> {
+    if (!this.active || this.hydrated) return Promise.resolve();
+    if (this.loading) return this.loading;
+    this.loading = (async () => {
+      const saved = (await this.meta.get(CACHE).catch(() => null)) as PeopleData | null;
+      if (!this.active) return;
+      if (saved && Array.isArray(saved.scanned) && Array.isArray(saved.faces) && Array.isArray(saved.people)) {
+        // Kept readable before 2026-12-08, an encrypted space's: let go, to be scanned again, sealed.
+        const faces = saved.faces.filter((f) => !this.sealer?.isEncrypted(f.vaultId));
+        if (faces.length !== saved.faces.length) {
+          const dropped = new Set(saved.faces.filter((f) => this.sealer?.isEncrypted(f.vaultId)).map((f) => f.photoId));
+          const here = new Set(faces.map((f) => f.personId));
+          this.data = { scanned: saved.scanned.filter((p) => !dropped.has(p)), faces, people: saved.people.filter((p) => here.has(p.id)) };
+          await this.meta.set(CACHE, this.data).catch(() => undefined);
+        } else this.data = saved;
+        this.emit();
+      }
+      if (this.sealer) {
+        this.bundles = ((await this.meta.get(SEALED).catch(() => null)) as Record<string, string> | null) ?? {};
+        if (!this.active) return;
+        await this.serial(() => this.matchKeys());
+      }
+      if (this.active) {
+        this.hydrated = true;
+        // Drain any lock/unlock events that arrived while IDB hydration was in flight.
+        while (this.active && this.keysDirty) {
+          this.keysDirty = false;
+          await this.serial(() => this.matchKeys());
+        }
+      }
+    })().finally(() => {
+      this.loading = null;
+    });
+    return this.loading;
   }
 
   /** Seeds demo people once if the demo account has no local People index yet (never overwrites user edits or resets). */
   async seedDemoIfEmpty(items: readonly { id: string; vaultId: string }[]): Promise<void> {
     await this.loadCached();
+    if (!this.active) return;
     const touched = await this.meta.get(`${CACHE}:init`).catch(() => null);
-    if (touched || this.data.scanned.length || this.data.people.length) return;
+    if (!this.active || touched || this.data.scanned.length || this.data.people.length) return;
     const { buildDemoPeople } = await import('./demoPeople');
     const seeded = buildDemoPeople(items);
-    if (!seeded) return;
+    if (!this.active || !seeded) return;
     await this.meta.set(`${CACHE}:init`, true).catch(() => undefined);
-    await this.update(seeded);
+    await this.update(() => seeded);
   }
 
   /**
@@ -232,7 +303,7 @@ export class PhotoPeopleStore {
     fetchBlob: (displayId: string) => Promise<Blob | null>,
   ): Promise<PeopleProgress> {
     await this.loadCached();
-    if (this.progress.running) return this.progress;
+    if (!this.active || this.progress.running) return this.progress;
     const already = new Set(this.data.scanned);
     const todo = items.filter((item) => !already.has(item.id));
     if (!todo.length) {
@@ -242,6 +313,7 @@ export class PhotoPeopleStore {
 
     this.stopRequested = false;
     await this.meta.set(`${CACHE}:init`, true).catch(() => undefined);
+    if (!this.active) return this.progress;
     this.setProgress({ running: true, loadingModel: true, done: 0, total: todo.length, error: null });
     let done = 0;
     let saved = this.now();
@@ -249,8 +321,14 @@ export class PhotoPeopleStore {
 
     try {
       for (const item of todo) {
-        if (this.stopRequested) break;
+        if (this.stopRequested || !this.active) break;
+        if (this.sealer?.isEncrypted(item.vaultId) && !this.sealer.isOpen(item.vaultId)) {
+          done++;
+          this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
+          continue;
+        }
         const blob = await fetchBlob(item.displayId).catch(() => null);
+        if (this.stopRequested || !this.active) break;
         if (!blob) {
           done++;
           this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
@@ -263,6 +341,7 @@ export class PhotoPeopleStore {
           error = err instanceof Error ? err.message : 'Face detection could not load on this browser.';
           break;
         }
+        if (this.stopRequested || !this.active) break;
         const detected: Omit<DetectedFace, 'personId'>[] = rawFaces.map((f) => ({
           id: `face-${this.newId()}`,
           photoId: item.id,
@@ -272,6 +351,7 @@ export class PhotoPeopleStore {
           avatar: f.avatar,
         }));
         await this.serial(async () => {
+          if (this.stopRequested || !this.active) return;
           // The space locked while it was looked at: nothing of it is kept.
           if (this.sealer?.isEncrypted(item.vaultId) && !this.sealer.isOpen(item.vaultId)) return;
           if (this.sealer?.isEncrypted(item.vaultId)) {
@@ -279,8 +359,7 @@ export class PhotoPeopleStore {
             // Let go of if it locks before it's kept; one with something kept already is opened by `matchKeys`.
             if (!this.bundles[item.vaultId]) this.opened.add(item.vaultId);
           }
-          const next = assignFacesToPeople(this.data, detected, [item.id], this.now(), () => `person-${this.newId()}`);
-          this.data = next;
+          this.data = this.assignScoped(this.data, detected, item.id, item.vaultId);
           done++;
           this.setProgress({ running: true, loadingModel: false, done, total: todo.length, error: null });
           if (this.now() - saved >= SAVE_MS) {
@@ -289,7 +368,7 @@ export class PhotoPeopleStore {
           }
         });
       }
-      await this.save();
+      if (this.active) await this.save();
     } finally {
       this.setProgress({ running: false, loadingModel: false, done, total: todo.length, error });
     }
@@ -302,30 +381,46 @@ export class PhotoPeopleStore {
 
   async rename(personId: string, name: string) {
     await this.loadCached();
-    await this.update(renamePerson(this.data, personId, name, this.now()));
+    await this.update((cur) => renamePerson(cur, personId, name, this.now()));
   }
 
   async merge(sourceId: string, targetId: string) {
     await this.loadCached();
-    await this.update(mergePeople(this.data, sourceId, targetId, this.now()));
+    await this.update((cur) => {
+      // Never merge people across distinct encryption boundaries (prevents leaking encrypted names into plaintext CACHE).
+      const scopesOf = (pid: string) => new Set(cur.faces.filter((f) => f.personId === pid).map((f) => this.scopeOfVault(f.vaultId)));
+      const srcScopes = scopesOf(sourceId);
+      const dstScopes = scopesOf(targetId);
+      if (srcScopes.size > 0 && dstScopes.size > 0) {
+        const same = srcScopes.size === dstScopes.size && [...srcScopes].every((s) => dstScopes.has(s));
+        if (!same) return cur;
+      }
+      return mergePeople(cur, sourceId, targetId, this.now());
+    });
   }
 
   async removeFace(faceId: string) {
     await this.loadCached();
-    await this.update(removeFaceFromPerson(this.data, faceId, this.now(), () => `person-${this.newId()}`));
+    await this.update((cur) => removeFaceFromPerson(cur, faceId, this.now(), () => `person-${this.newId()}`));
   }
 
   async toggleHide(personId: string) {
     await this.loadCached();
-    await this.update(toggleHidePerson(this.data, personId, this.now()));
+    await this.update((cur) => toggleHidePerson(cur, personId, this.now()));
   }
 
   async clearAll() {
     this.stopRequested = true;
-    await this.meta.set(`${CACHE}:init`, true).catch(() => undefined);
-    this.bundles = {};
-    this.scannedIn = {};
-    await this.update(EMPTY_PEOPLE);
+    await this.loading?.catch(() => undefined);
+    await this.serial(async () => {
+      await this.meta.set(`${CACHE}:init`, true).catch(() => undefined);
+      this.bundles = {};
+      this.scannedIn = {};
+      this.opened.clear();
+      this.data = EMPTY_PEOPLE;
+      this.emit();
+      await this.persistNow();
+    });
     this.setProgress(IDLE);
   }
 }

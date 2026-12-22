@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BATCH_BYTES, HEADER_BYTES, openAttachment, padded, PIECE_BYTES, sealAttachment, sealedFacts, sealedVault } from './attachmentSeal';
+import { BATCH_BYTES, HEADER_BYTES, openAttachment, padded, PIECE_BYTES, readHeader, sealAttachment, sealedFacts, sealedVault } from './attachmentSeal';
 
 const vaultKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 const bytes = async (blob: Blob) => new Uint8Array(await blob.arrayBuffer());
@@ -126,5 +126,14 @@ describe('sealed photos and files', () => {
     const opened = await openAttachment(key, legacy, id);
     expect(opened?.facts.name).toBe(longName);
     expect(await opened?.blob.text()).toBe('hello');
+  });
+
+  it('rejects headers with tampered huge pieceBytes to prevent OOM DoS', async () => {
+    const key = await vaultKey();
+    const sealed = await sealAttachment(key, new Blob(['hello']), 'oom-1', 'diary', { mime: 'text/plain' });
+    const raw = new Uint8Array(await sealed.arrayBuffer());
+    new DataView(raw.buffer).setUint32(4, 0xffffffff);
+    expect(readHeader(raw)).toBeNull();
+    expect(await openAttachment(key, new Blob([raw]), 'oom-1')).toBeNull();
   });
 });

@@ -125,6 +125,8 @@ export class PhotoService {
   private sealedThere = new Map<string, boolean>();
   /** The start of each fetched from the server, which never changes, so the Trash refreshing fetches none again. */
   private starts = new Map<string, Uint8Array>();
+  /** In-flight remote attachment downloads deduplicated by ID so concurrent `url()` + `thumbUrl()` fetch/decrypt once. */
+  private inflightDownloads = new Map<string, Promise<Blob | null>>();
 
   constructor(
     private store: PhotoStore,
@@ -274,9 +276,14 @@ export class PhotoService {
     const known = this.starts.get(id);
     if (known) return known;
     let start = (await this.transport.start?.(id, HEADER_BYTES).catch(() => null)) ?? null;
-    const need = start ? headerBytesNeeded(start) : null;
-    if (need) start = (await this.transport.start?.(id, need).catch(() => null)) ?? start;
-    if (start) this.starts.set(id, start);
+    if (!start) return null;
+    const need = headerBytesNeeded(start);
+    if (need) {
+      const extended = (await this.transport.start?.(id, need).catch(() => null)) ?? null;
+      if (!extended || extended.length < need) return null;
+      start = extended;
+    }
+    this.starts.set(id, start);
     return start;
   }
 
@@ -323,7 +330,7 @@ export class PhotoService {
     kind: 'photo' | 'video',
     file: File | Blob,
     vaultId: string,
-    { motionVideo, at, id, skipVision }: { motionVideo?: File; at?: { lat: number; lng: number }; id?: string; skipVision?: boolean } = {},
+    { motionVideo, at, id, skipVision, skipPlaces }: { motionVideo?: File; at?: { lat: number; lng: number }; id?: string; skipVision?: boolean; skipPlaces?: boolean } = {},
   ): Promise<{ node: JSONNode; placed: boolean }> {
     const sharePlaces = !!this.places?.sharesPlaces(vaultId);
     const added = async () => {
@@ -335,8 +342,8 @@ export class PhotoService {
       return { place, attrs: { id: photoId, ...(width && height ? { width, height } : {}), ...facts } };
     };
     const { place, attrs } = await added();
-    if (place || at) await this.places?.put(attrs.id, vaultId, { ...place, ...at });
-    return { node: { type: kind === 'photo' ? 'photo' : 'file', attrs: { ...attrs } }, placed: !!(place?.lat || place?.lng) };
+    if (!skipPlaces && (place || at)) await this.places?.put(attrs.id, vaultId, { ...place, ...at });
+    return { node: { type: kind === 'photo' ? 'photo' : 'file', attrs: { ...attrs } }, placed: !skipPlaces && !!(place?.lat || place?.lng) };
   }
 
   /** Shrinks and saves a photo for a card in `vaultId`, and returns its ID right away. */
@@ -378,48 +385,54 @@ export class PhotoService {
       shown = clean.blob;
       if (clean.patch.length) patches[id] = clean.patch;
     }
-    await this.keep({ id, vaultId, ...prepared, blob: shown, uploaded: 0, addedAt: added }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
-    let count = 1;
+    const savedIds: string[] = [];
     const sealed = !!this.keys?.isEncrypted(vaultId);
-    if (prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES) {
-      const clean = sealed && !sharePlaces ? await this.inspect.clean(file, true) : null;
-      const kept = sealed && !sharePlaces ? clean?.blob : file;
-      if (kept) {
-        const mime = (file.type && file.type !== SEALED_TYPE ? file.type : prepared.sourceMime) || file.type || SEALED_TYPE;
-        const name = (file instanceof File && file.name) || `Photo.${mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'}`;
-        const original: PhotoOriginal = { id: originalId(id), name, mime, size: kept.size, width: prepared.source?.width ?? null, height: prepared.source?.height ?? null };
-        await this.keep({ id: original.id, vaultId, file: { name }, blob: kept, mime, width: original.width, height: original.height, uploaded: 0, addedAt: added + 1 }, { mime, name, width: original.width, height: original.height });
-        if (clean?.patch.length) patches[original.id] = clean.patch;
-        facts.original = original;
-        count++;
+    try {
+      await this.keep({ id, vaultId, ...prepared, blob: shown, uploaded: 0, addedAt: added }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
+      savedIds.push(id);
+      if (prepared.blob !== file && file.size <= MAX_ORIGINAL_BYTES) {
+        const clean = sealed && !sharePlaces ? await this.inspect.clean(file, true) : null;
+        const kept = sealed && !sharePlaces ? clean?.blob : file;
+        if (kept) {
+          const mime = (file.type && file.type !== SEALED_TYPE ? file.type : prepared.sourceMime) || file.type || SEALED_TYPE;
+          const name = (file instanceof File && file.name) || `Photo.${mime.split('/')[1]?.replace('jpeg', 'jpg') || 'jpg'}`;
+          const original: PhotoOriginal = { id: originalId(id), name, mime, size: kept.size, width: prepared.source?.width ?? null, height: prepared.source?.height ?? null };
+          await this.keep({ id: original.id, vaultId, file: { name }, blob: kept, mime, width: original.width, height: original.height, uploaded: 0, addedAt: added + 1 }, { mime, name, width: original.width, height: original.height });
+          savedIds.push(original.id);
+          if (clean?.patch.length) patches[original.id] = clean.patch;
+          facts.original = original;
+        }
       }
-    }
-    const motionSource = motionVideo ? { blob: motionVideo as Blob, mime: videoType(motionVideo), file: motionVideo } : embeddedMotion ? { blob: embeddedMotion.blob, mime: embeddedMotion.mime, file: new File([embeddedMotion.blob], 'motion.mp4', { type: embeddedMotion.mime }) } : null;
-    if (motionSource && motionSource.blob.size > 0 && motionSource.blob.size <= MAX_VIDEO_BYTES) {
-      // A sticker's animation (`STICKER_ANIMATION_MIME`) is no video: nothing to probe, and nothing in it says where.
-      const clip = motionSource.mime.startsWith('video/');
-      const [vFacts, vMeta] = clip
-        ? await Promise.all([
-            this.probe(motionSource.file).catch(() => NOTHING_KNOWN),
-            readVideoMeta(motionSource.file).catch((): VideoMeta & { unread?: boolean } => ({ placeBytes: [], unread: true })),
-          ])
-        : [NOTHING_KNOWN, { placeBytes: [] } as VideoMeta & { unread?: boolean }];
-      // Fail closed: if a Live Photo clip's GPS metadata couldn't be inspected before sealing in a private-location space, omit the clip.
-      if (!(clip && sealed && !sharePlaces && vMeta.unread)) {
-        const blank = sealed && !sharePlaces && vMeta.placeBytes.length ? await blankVideoPlace(motionSource.file, vMeta.placeBytes) : null;
-        const mId = motionId(id);
-        const mBlob = blank?.blob ?? motionSource.blob;
-        const motion: PhotoMotion = { id: mId, mime: motionSource.mime, size: mBlob.size, ...(vFacts.duration ? { duration: vFacts.duration } : {}) };
-        await this.keep(
-          { id: mId, vaultId, file: { name: motionSource.file.name }, blob: mBlob, mime: motion.mime, width: vFacts.width, height: vFacts.height, duration: vFacts.duration, uploaded: 0, addedAt: added + 2 },
-          { mime: motion.mime, name: motionSource.file.name, width: vFacts.width, height: vFacts.height, duration: vFacts.duration },
-        );
-        if (blank?.patch.length) patches[mId] = blank.patch;
-        facts.motion = motion;
-        count++;
+      const motionSource = motionVideo ? { blob: motionVideo as Blob, mime: videoType(motionVideo), file: motionVideo } : embeddedMotion ? { blob: embeddedMotion.blob, mime: embeddedMotion.mime, file: new File([embeddedMotion.blob], 'motion.mp4', { type: embeddedMotion.mime }) } : null;
+      if (motionSource && motionSource.blob.size > 0 && motionSource.blob.size <= MAX_VIDEO_BYTES) {
+        // A sticker's animation (`STICKER_ANIMATION_MIME`) is no video: nothing to probe, and nothing in it says where.
+        const clip = motionSource.mime.startsWith('video/');
+        const [vFacts, vMeta] = clip
+          ? await Promise.all([
+              this.probe(motionSource.file).catch(() => NOTHING_KNOWN),
+              readVideoMeta(motionSource.file).catch((): VideoMeta & { unread?: boolean } => ({ placeBytes: [], unread: true })),
+            ])
+          : [NOTHING_KNOWN, { placeBytes: [] } as VideoMeta & { unread?: boolean }];
+        // Fail closed: if a Live Photo clip's GPS metadata couldn't be inspected before sealing in a private-location space, omit the clip.
+        if (!(clip && sealed && !sharePlaces && vMeta.unread)) {
+          const blank = sealed && !sharePlaces && vMeta.placeBytes.length ? await blankVideoPlace(motionSource.file, vMeta.placeBytes) : null;
+          const mId = motionId(id);
+          const mBlob = blank?.blob ?? motionSource.blob;
+          const motion: PhotoMotion = { id: mId, mime: motionSource.mime, size: mBlob.size, ...(vFacts.duration ? { duration: vFacts.duration } : {}) };
+          await this.keep(
+            { id: mId, vaultId, file: { name: motionSource.file.name }, blob: mBlob, mime: motion.mime, width: vFacts.width, height: vFacts.height, duration: vFacts.duration, uploaded: 0, addedAt: added + 2 },
+            { mime: motion.mime, name: motionSource.file.name, width: vFacts.width, height: vFacts.height, duration: vFacts.duration },
+          );
+          savedIds.push(mId);
+          if (blank?.patch.length) patches[mId] = blank.patch;
+          facts.motion = motion;
+        }
       }
+    } catch (err) {
+      await Promise.all(savedIds.map((sid) => this.store.deletePhoto(sid).catch(() => undefined)));
+      throw err;
     }
-    this.publish({ pending: this.state.pending + count });
+    this.publish({ pending: this.state.pending + savedIds.length });
     void this.upload();
     if (!sealed && !skipVision) this.vision?.enqueue(id, vaultId, shown);
     const place: PhotoPlace = { ...(at ? { lat: at.lat, lng: at.lng } : {}), ...(Object.keys(patches).length ? { patches } : {}) };
@@ -494,21 +507,29 @@ export class PhotoService {
     const mime = videoType(file);
     const at = this.now();
     let poster: string | null = null;
-    let added = 1;
-    if (facts.poster) {
-      const prepared = await this.prepare(facts.poster).catch(() => null);
-      if (prepared) {
-        poster = posterId(id);
-        await this.keep({ id: poster, vaultId, ...prepared, uploaded: 0, addedAt: at }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
-        if (!sealed && !skipVision) this.vision?.enqueue(id, vaultId, prepared.blob);
-        added++;
+    let posterBlob: Blob | null = null;
+    const savedIds: string[] = [];
+    try {
+      if (facts.poster) {
+        const prepared = await this.prepare(facts.poster).catch(() => null);
+        if (prepared) {
+          poster = posterId(id);
+          posterBlob = prepared.blob;
+          await this.keep({ id: poster, vaultId, ...prepared, uploaded: 0, addedAt: at }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
+          savedIds.push(poster);
+        }
       }
+      await this.keep(
+        { id, vaultId, file: { name }, blob: blank?.blob ?? file, mime, width: facts.width, height: facts.height, duration: facts.duration, uploaded: 0, addedAt: at + 1 },
+        { mime, name, width: facts.width, height: facts.height, duration: facts.duration },
+      );
+      savedIds.push(id);
+    } catch (err) {
+      await Promise.all(savedIds.map((sid) => this.store.deletePhoto(sid).catch(() => undefined)));
+      throw err;
     }
-    await this.keep(
-      { id, vaultId, file: { name }, blob: blank?.blob ?? file, mime, width: facts.width, height: facts.height, duration: facts.duration, uploaded: 0, addedAt: at + 1 },
-      { mime, name, width: facts.width, height: facts.height, duration: facts.duration },
-    );
-    this.publish({ pending: this.state.pending + added });
+    if (posterBlob && !sealed && !skipVision) this.vision?.enqueue(id, vaultId, posterBlob);
+    this.publish({ pending: this.state.pending + savedIds.length });
     void this.upload();
     const place: PhotoPlace = {
       ...(said.place ? { lat: said.place.lat, lng: said.place.lng } : {}),
@@ -560,13 +581,24 @@ export class PhotoService {
   private async blobAsKept(id: string): Promise<Blob | null> {
     const local = await this.store.getPhoto(id);
     if (local) return local.sealed ? ((await this.open(local.blob, id))?.blob ?? null) : local.blob;
-    const blob = await this.transport.download(id);
-    if (!blob) return null;
-    const vaultId = await sealedVault(blob);
-    // Nor is an original or motion video kept once fetched: originals are for zooming/saving, motion clips stream on demand.
-    if (blob.size <= KEEP_BYTES && !isOriginal(id) && !isMotion(id))
-      await this.store.putPhoto({ id, vaultId: vaultId ?? '', blob, mime: vaultId ? SEALED_TYPE : blob.type, width: null, height: null, ...(vaultId ? { sealed: 1 as const } : {}), uploaded: 1, addedAt: this.now() });
-    return vaultId ? ((await this.open(blob, id))?.blob ?? null) : blob;
+    const existing = this.inflightDownloads.get(id);
+    if (existing) return existing;
+    const req = (async (): Promise<Blob | null> => {
+      const blob = await this.transport.download(id);
+      if (!blob) return null;
+      const vaultId = await sealedVault(blob);
+      // Nor is an original or motion video kept once fetched: originals are for zooming/saving, motion clips stream on demand.
+      if (blob.size <= KEEP_BYTES && !isOriginal(id) && !isMotion(id)) {
+        await this.store
+          .putPhoto({ id, vaultId: vaultId ?? '', blob, mime: vaultId ? SEALED_TYPE : blob.type, width: null, height: null, ...(vaultId ? { sealed: 1 as const } : {}), uploaded: 1, addedAt: this.now() })
+          .catch(() => undefined);
+      }
+      return vaultId ? ((await this.open(blob, id))?.blob ?? null) : blob;
+    })().finally(() => {
+      if (this.inflightDownloads.get(id) === req) this.inflightDownloads.delete(id);
+    });
+    this.inflightDownloads.set(id, req);
+    return req;
   }
 
   /**

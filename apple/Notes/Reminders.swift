@@ -440,6 +440,7 @@ enum BackgroundSync {
 extension AppModel {
     /// Pulls what changed and sets this device's reminders again.
     func syncInBackground() async {
+        await waitForAccountReady()
         await sync?.sync()
         await refresh()
     }

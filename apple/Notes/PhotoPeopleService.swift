@@ -231,8 +231,9 @@ final class PhotoPeopleService {
         }
     }
 
-    func load(accountId: String) {
+    func load(accountId: String, model: AppModel? = nil) {
         resetInMemoryState(accountId: accountId)
+        self.boundModel = model
         guard !accountId.isEmpty else { return }
         let gen = storageGen
 
@@ -258,6 +259,7 @@ final class PhotoPeopleService {
     func onVaultUnlocked(_ vaultId: String, model: AppModel) {
         self.boundModel = model
         guard !accountId.isEmpty, let vault = model.vault(vaultId), vault.isPrivate,
+              !model.lockedVaults.contains(vaultId),
               !loadedPrivateVaults.contains(vaultId), !loadingPrivateVaults.contains(vaultId) else { return }
         loadingPrivateVaults.insert(vaultId)
         let url = vaultStorageURL(for: accountId, vaultId: vaultId)

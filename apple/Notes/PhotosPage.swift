@@ -79,20 +79,38 @@ func countLine(_ what: String, entries: Int) -> String {
 @Observable
 final class PhotoShapes {
     static let shared = PhotoShapes()
-    private(set) var ratios: [String: Double] = (UserDefaults.standard.dictionary(forKey: "photoShapes") as? [String: Double]) ?? [:]
+    private static let storeKey = AppBuild.kept("photoShapes")
+    private(set) var ratios: [String: Double] = (UserDefaults.standard.dictionary(forKey: AppBuild.kept("photoShapes")) as? [String: Double]) ?? [:]
+    @ObservationIgnored private var privateIds: Set<String> = []
 
-    func keep(_ id: String, _ ratio: Double) {
+    func keep(_ id: String, _ ratio: Double, persist: Bool = true) {
         guard ratio.isFinite, ratio > 0, abs((ratios[id] ?? 1) - ratio) >= 0.01 else { return }
         ratios[id] = ratio
+        if !persist { privateIds.insert(id) }
         if ratios.count > 12000 { ratios = Dictionary(uniqueKeysWithValues: ratios.prefix(10000).map { ($0.key, $0.value) }) }
         version += 1
-        // All of them are written each time, so once for the photos seen together.
-        guard saving == nil else { return }
+        guard persist, saving == nil else { return }
         saving = Task {
             try? await Task.sleep(for: .seconds(1))
-            UserDefaults.standard.set(ratios, forKey: "photoShapes")
+            let persistable = ratios.filter { !privateIds.contains($0.key) }
+            UserDefaults.standard.set(persistable, forKey: Self.storeKey)
             saving = nil
         }
+    }
+
+    func clearPrivate() {
+        guard !privateIds.isEmpty else { return }
+        for id in privateIds { ratios.removeValue(forKey: id) }
+        privateIds.removeAll()
+        version += 1
+    }
+
+    func reset() {
+        saving?.cancel()
+        saving = nil
+        privateIds.removeAll()
+        ratios = (UserDefaults.standard.dictionary(forKey: Self.storeKey) as? [String: Double]) ?? [:]
+        version += 1
     }
 
     /// Goes up with each shape learned.
@@ -988,7 +1006,11 @@ struct ShapedFill: View {
                 case .video(let file): file.poster ?? Doc.posterId(file.id)
                 }
             image = await Attachments.shared.thumbnail(id, pixels: 800, model: model)
-            if let image, image.size.height > 0 { PhotoShapes.shared.keep(media.id, Double(image.size.width / image.size.height)) }
+            if let image, image.size.height > 0 {
+                let vault = model.vault(vaultId)
+                let persist = vault.map { !$0.isPrivate && !$0.isEncrypted && !$0.hidden } ?? false
+                PhotoShapes.shared.keep(media.id, Double(image.size.width / image.size.height), persist: persist)
+            }
         }
     }
 }

@@ -24,12 +24,17 @@ final class DriveAutoBackupService {
 
     static func isEnabled(for accountId: String) -> Bool {
         guard !accountId.isEmpty else { return false }
-        return UserDefaults.standard.bool(forKey: "\(driveAutoBackupPrefix)\(accountId)")
+        return UserDefaults.standard.bool(forKey: AppBuild.kept("\(driveAutoBackupPrefix)\(accountId)"))
     }
 
     static func setEnabled(_ enabled: Bool, for accountId: String) {
         guard !accountId.isEmpty else { return }
-        UserDefaults.standard.set(enabled, forKey: "\(driveAutoBackupPrefix)\(accountId)")
+        UserDefaults.standard.set(enabled, forKey: AppBuild.kept("\(driveAutoBackupPrefix)\(accountId)"))
+    }
+
+    static func forget(accountId: String) {
+        guard !accountId.isEmpty else { return }
+        UserDefaults.standard.removeObject(forKey: AppBuild.kept("\(driveAutoBackupPrefix)\(accountId)"))
     }
 
     #if os(macOS)
@@ -151,6 +156,7 @@ struct ExportSheet: View {
     @State private var driveStatus: DriveBackupStatus?
     @State private var driveError = false
     @State private var pendingTempURL: URL?
+    @State private var exportTask: Task<Void, Never>?
     #if os(macOS)
     @State private var autoBackup = false
     @State private var autoBackupLoaded = false
@@ -341,6 +347,18 @@ struct ExportSheet: View {
             clearExporting()
         }
         .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
+            clearExporting()
+        }
+        .onChange(of: model.lockEpoch) { _, _ in
+            exportTask?.cancel()
+            exportTask = nil
+            clearExporting()
+        }
+        .onChange(of: model.accountId) { _, _ in
+            exportTask?.cancel()
+            exportTask = nil
             clearExporting()
         }
         .task {
@@ -389,14 +407,19 @@ struct ExportSheet: View {
     }
 
     private func exportMarkdownMedia() {
+        exportTask?.cancel()
         busy = "md-zip"
         progress = "Preparing archive…"
         errorMessage = nil
         let indexSnap = model.index
         let cardsSnap = scopedCards
+        let startEpoch = model.lockEpoch
+        let startAccount = model.accountId
         let fileName = "\(slug)-markdown-\(DateKey.today()).zip"
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("notes-export-\(UUID().uuidString).zip")
-        Task {
+        let exportsDir = Attachments.tempMediaDir.appending(path: "exports", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: exportsDir, withIntermediateDirectories: true)
+        let tempURL = exportsDir.appendingPathComponent("notes-export-\(UUID().uuidString).zip")
+        exportTask = Task {
             let live = cardsSnap.filter { !$0.deleted && !$0.sealed }
             var refs: [RichExport.AssetRef] = []
             var seenIds = Set<String>()
@@ -412,6 +435,9 @@ struct ExportSheet: View {
                     var fetchedByBlob: [String: String] = [:]
                     var usedAssets = Set<String>()
                     for (idx, ref) in refs.enumerated() {
+                        guard !Task.isCancelled, model.lockEpoch == startEpoch, model.accountId == startAccount else {
+                            throw CancellationError()
+                        }
                         if let reused = fetchedByBlob[ref.fetchId] {
                             assetMap[ref.refId] = reused
                             continue
@@ -425,15 +451,27 @@ struct ExportSheet: View {
                         fetchedByBlob[ref.fetchId] = fname
                         assetMap[ref.refId] = fname
                     }
+                    guard !Task.isCancelled, model.lockEpoch == startEpoch, model.accountId == startAccount else {
+                        throw CancellationError()
+                    }
                     progress = "Writing Markdown…"
                     let finalAssetMap = assetMap
                     let mdFiles = await runDetached(priority: .userInitiated) {
                         RichExport.renderMarkdownFiles(index: indexSnap, cards: live, assetMap: finalAssetMap)
                     }
+                    guard !Task.isCancelled, model.lockEpoch == startEpoch, model.accountId == startAccount else {
+                        throw CancellationError()
+                    }
                     for file in mdFiles {
+                        guard !Task.isCancelled, model.lockEpoch == startEpoch, model.accountId == startAccount else {
+                            throw CancellationError()
+                        }
                         try await writer.add(path: file.path, data: file.data)
                     }
                     try await writer.finish()
+                    guard !Task.isCancelled, model.lockEpoch == startEpoch, model.accountId == startAccount else {
+                        throw CancellationError()
+                    }
                     progress = nil
                     busy = nil
                     if let old = pendingTempURL { try? FileManager.default.removeItem(at: old) }
@@ -444,6 +482,10 @@ struct ExportSheet: View {
                     await writer.close()
                     throw error
                 }
+            } catch is CancellationError {
+                try? FileManager.default.removeItem(at: tempURL)
+                progress = nil
+                busy = nil
             } catch {
                 try? FileManager.default.removeItem(at: tempURL)
                 progress = nil

@@ -826,6 +826,13 @@ final class Transcriber {
     private(set) var working: Set<String> = []
     /// Finished, and not yet written into an entry, by file ID.
     private(set) var done: [String: Voice.Transcript] = [:]
+    @ObservationIgnored private var generation: UInt64 = 0
+
+    func reset() {
+        generation &+= 1
+        working.removeAll()
+        done.removeAll()
+    }
 
     /// A sound file as 16 kHz mono samples, as the model hears it.
     nonisolated static func samples(_ url: URL) -> [Float]? {
@@ -854,16 +861,20 @@ final class Transcriber {
 
     func start(id: String, samples: [Float], vaultId: String, model: AppModel) {
         let api = model.api
+        let expectedAccount = model.accountId
+        let gen = generation
         working.insert(id)
         Task {
-            defer { working.remove(id) }
+            defer { if generation == gen { working.remove(id) } }
             let cuts = [0] + Voice.cutPoints(samples) + [samples.count]
             var pieces: [(offset: Double, text: String, language: String?, cues: [Doc.Cue])] = []
             for i in 0..<(cuts.count - 1) where cuts[i] < cuts[i + 1] {
+                guard generation == gen, model.accountId == expectedAccount else { return }
                 do {
                     let r = try await api.transcribe(vaultId: vaultId, wav: Voice.wav(samples[cuts[i]..<cuts[i + 1]]))
                     pieces.append((Double(cuts[i]) / Double(Voice.rate), r.text, r.language, r.cues))
                 } catch let error as ServerAPI.TranscribeError {
+                    guard generation == gen, model.accountId == expectedAccount else { return }
                     switch error {
                     case .limit: model.say("That's an hour of voice today. It wasn't transcribed.")
                     case .offline: model.say("The voice message will be transcribed when you're online.")
@@ -874,6 +885,7 @@ final class Transcriber {
                     return
                 }
             }
+            guard generation == gen, model.accountId == expectedAccount else { return }
             done[id] = Voice.join(pieces)
             apply(model: model)
         }

@@ -85,7 +85,11 @@ final class Attachments {
     /// Deletes an account's photos and files from this device as it signs out, with any still waiting to go up.
     func forget(account: String, ids: Set<String>) {
         let leaving = pending.filter { $0.account == account }
-        for id in ids.union(leaving.map(\.id)) { try? FileManager.default.removeItem(at: file(id)) }
+        let allIds = ids.union(leaving.map(\.id))
+        for id in allIds {
+            loading.removeValue(forKey: id)?.cancel()
+            try? FileManager.default.removeItem(at: file(id))
+        }
         pending = pending.filter { $0.account != account }
         forgetThumbnails()
     }
@@ -96,13 +100,19 @@ final class Attachments {
         if let data = await Task.detached(operation: { try? Data(contentsOf: url) }).value { return data }
         if let task = loading[id] { return await task.value }
         let task = Task<Data?, Never> {
-            guard let data = try? await api.attachment(id) else { return nil }
-            await Task.detached(priority: .utility) { try? data.write(to: url, options: .atomic) }.value
+            guard !Task.isCancelled, let data = try? await api.attachment(id), !Task.isCancelled else { return nil }
+            await Task.detached(priority: .utility) {
+                try? data.write(to: url, options: .atomic)
+            }.value
+            guard !Task.isCancelled else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
             return data
         }
         loading[id] = task
         let data = await task.value
-        loading[id] = nil
+        if loading[id] == task { loading[id] = nil }
         return data
     }
 
@@ -163,7 +173,7 @@ final class Attachments {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    private static let tempMediaDir = URL.temporaryDirectory.appending(path: "notes-media-tmp", directoryHint: .isDirectory)
+    static let tempMediaDir = URL.temporaryDirectory.appending(path: "notes-media-tmp", directoryHint: .isDirectory)
     private var tempFileCache: [String: URL] = [:]
     // Bumped by forgetTempFiles() so in-flight writes delete their file instead of leaking decrypted media after lock.
     private var tempGen: UInt64 = 0
@@ -684,14 +694,20 @@ final class Attachments {
     /// the rest go on. A space whose owner hasn't connected Google Drive holds up only its own; what would stop the
     /// rest too (offline, signed out) ends it.
     private func uploadOnce(_ model: AppModel) async {
+        let expectedAccount = model.accountId
+        guard !expectedAccount.isEmpty else { return }
+        let sessionApi = model.api
         var noDrive: Set<String> = []
         var problem: UploadState.Problem?
         defer {
-            let left = waiting(model)
-            if !noDrive.isEmpty, problem == nil || problem == .failed { problem = .needsDrive }
-            model.uploads = UploadState(waiting: left, problem: left > 0 ? problem : nil, noDrive: noDrive)
+            if model.accountId == expectedAccount {
+                let left = waiting(model)
+                if !noDrive.isEmpty, problem == nil || problem == .failed { problem = .needsDrive }
+                model.uploads = UploadState(waiting: left, problem: left > 0 ? problem : nil, noDrive: noDrive)
+            }
         }
-        for item in pending where item.account == nil || item.account == model.accountId {
+        for item in pending where item.account == expectedAccount {
+            guard model.accountId == expectedAccount else { return }
             if noDrive.contains(item.vaultId) { continue }
             if let wait = refused[item.id], wait.until > .now {
                 problem = .failed
@@ -702,13 +718,16 @@ final class Attachments {
                 pending.removeAll { $0.id == item.id }
                 continue
             }
+            guard model.accountId == expectedAccount else { return }
             let result: ServerAPI.UploadResult
             do {
-                result = try await model.api.upload(
+                result = try await sessionApi.upload(
                     item.id, data: data, mime: item.sealed ? "application/octet-stream" : item.mime, vaultId: item.vaultId, sealed: item.sealed,
                     fileName: item.fileName, width: item.width, height: item.height, duration: item.duration)
             } catch APIError.status {
                 result = .rejected
+            } catch is CancellationError {
+                return
             } catch {
                 problem = error as? APIError == .signedOut ? .signedOut : .offline
                 return
@@ -717,7 +736,7 @@ final class Attachments {
             case .ok:
                 refused[item.id] = nil
                 pending.removeAll { $0.id == item.id }
-                model.uploads.waiting = waiting(model)
+                if model.accountId == expectedAccount { model.uploads.waiting = waiting(model) }
                 if item.dropAfterUpload == true { try? FileManager.default.removeItem(at: url) }
             case .rejected:
                 problem = .failed
@@ -736,7 +755,7 @@ final class Attachments {
     }
 
     /// How many of this account's wait to go up.
-    private func waiting(_ model: AppModel) -> Int { pending.count { $0.account == nil || $0.account == model.accountId } }
+    private func waiting(_ model: AppModel) -> Int { pending.count { $0.account == model.accountId } }
 
     /// Says what was just added to a space stays on this device when it can't go up, as the web's `useKeptHere`: what
     /// waits in another space doesn't count, and only the space's owner, whose Google Drive it needs, gets the way to
@@ -2475,36 +2494,58 @@ final class AttachmentKeeper {
     private(set) var trash: [StoredAttachment] = []
     @ObservationIgnored private var last = Date.distantPast
     @ObservationIgnored private var running = false
+    @ObservationIgnored private var generation: UInt64 = 0
+
+    /// Resets per-account trashed attachment state on sign-out or account switch so Account A's trash never leaks to Account B.
+    func reset() {
+        generation &+= 1
+        trash = []
+        last = .distantPast
+    }
 
     func sweep(model: AppModel, now: Bool = false) async {
         guard !running, now || Date().timeIntervalSince(last) > 600, let sync = model.sync, sync.state == .idle, sync.pending == 0, sync.lastSyncedAt != nil else { return }
+        let expectedAccount = model.accountId
+        guard !expectedAccount.isEmpty else { return }
+        let repoRef = model.repo
+        let apiRef = model.api
+        let gen = generation
         running = true
         defer { running = false }
         last = Date()
         // Don't trash attachments before pending scheduled cards have loaded, and exclude any space with pending scheduled messages.
-        if !model.accountId.isEmpty && !model.entryReminders.loaded { return }
-        guard let stored = try? await model.api.attachments() else { return }
-        let holders = (try? await model.repo.meta("attachmentHolders", as: [String: AttachmentSweep.Holder].self)) ?? [:]
+        if !model.entryReminders.loaded { return }
+        guard let stored = try? await apiRef.attachments() else { return }
+        guard gen == generation, model.accountId == expectedAccount, model.repo === repoRef else { return }
+        let holders = (try? await repoRef.meta("attachmentHolders", as: [String: AttachmentSweep.Holder].self)) ?? [:]
+        guard gen == generation, model.accountId == expectedAccount, model.repo === repoRef else { return }
         // A vault this device can't read all of says nothing about which of its photos are held: locked here, or
         // with cards it can't open, or holding pending scheduled entries.
         let unread = model.lockedVaults
             .union(model.cards.filter(\.sealed).map(\.vaultId))
-            .union(model.vaults.filter { $0.isEncrypted && model.repo.keyring.key($0.id) == nil }.map(\.id))
+            .union(model.vaults.filter { $0.isEncrypted && repoRef.keyring.key($0.id) == nil }.map(\.id))
             .union(model.entryReminders.pendingScheduledVaultIds())
         let plan = AttachmentSweep.plan(
             stored: stored, cards: model.cards.filter { !unread.contains($0.vaultId) },
             judges: { id in model.vault(id).map { $0.role != .viewer && !unread.contains(id) } ?? false }, mayDelete: unread.isEmpty,
             holders: holders, now: Repository.milliseconds())
-        try? await model.repo.setMeta("attachmentHolders", plan.holders)
-        if !plan.trash.isEmpty || !plan.keep.isEmpty { try? await model.api.markAttachments(trash: plan.trash, keep: plan.keep) }
-        for id in plan.remove { _ = try? await model.api.deleteAttachment(id) }
+        try? await repoRef.setMeta("attachmentHolders", plan.holders)
+        guard gen == generation, model.accountId == expectedAccount, model.repo === repoRef else { return }
+        if !plan.trash.isEmpty || !plan.keep.isEmpty { try? await apiRef.markAttachments(trash: plan.trash, keep: plan.keep) }
+        for id in plan.remove {
+            guard gen == generation, model.accountId == expectedAccount, model.repo === repoRef else { return }
+            _ = try? await apiRef.deleteAttachment(id)
+        }
+        guard gen == generation, model.accountId == expectedAccount, model.repo === repoRef else { return }
         let changed = !plan.trash.isEmpty || !plan.keep.isEmpty || !plan.remove.isEmpty
-        let latest = changed ? ((try? await model.api.attachments()) ?? stored) : stored
+        let latest = changed ? ((try? await apiRef.attachments()) ?? stored) : stored
+        guard gen == generation, model.accountId == expectedAccount, model.repo === repoRef else { return }
         trash = latest.filter { $0.trashed_at != nil }.sorted { ($0.trashed_at ?? 0) > ($1.trashed_at ?? 0) }
     }
 
     /// Puts a photo or file back: at the end of the entry it was in, or in a new note in its vault.
     func putBack(_ a: StoredAttachment, model: AppModel) {
+        let apiRef = model.api
         let stillId = Doc.posterId(a.id)
         let still = a.mime.hasPrefix("video/") && trash.contains { $0.id == stillId } ? stillId : nil
         let node = a.isFile
@@ -2519,22 +2560,30 @@ final class AttachmentKeeper {
                 try await repo.createNote(content: ["type": "doc", "content": [node]], vaultId: a.vault_id)
                 await MainActor.run { model.say("Put back, in a new note", undoable: true) }
             }
-            try? await model.api.markAttachments(trash: [], keep: [a.id] + (still.map { [$0] } ?? []))
+            try? await apiRef.markAttachments(trash: [], keep: [a.id] + (still.map { [$0] } ?? []))
         }
         trash.removeAll { $0.id == a.id || $0.id == still }
     }
 
     func deleteForGood(_ a: StoredAttachment, model: AppModel) {
+        let expectedAccount = model.accountId
+        let apiRef = model.api
+        let gen = generation
         Task {
-            switch try? await model.api.deleteAttachment(a.id) {
+            switch try? await apiRef.deleteAttachment(a.id) {
             case .ok?, .gone?:
+                guard gen == generation, model.accountId == expectedAccount else { return }
                 let still = Doc.posterId(a.id)
-                if trash.contains(where: { $0.id == still }) { _ = try? await model.api.deleteAttachment(still) }
+                if trash.contains(where: { $0.id == still }) { _ = try? await apiRef.deleteAttachment(still) }
+                guard gen == generation, model.accountId == expectedAccount else { return }
                 trash.removeAll { $0.id == a.id || $0.id == still }
                 model.say("Deleted for good")
-            case .needsDrive?: model.say("Connect Google Drive to delete it from there too.")
-            case .inUse?: model.say("An entry holds it again, so it stays.")
-            default: model.say("It couldn't be deleted now. Try again.")
+            case .needsDrive?:
+                if model.accountId == expectedAccount { model.say("Connect Google Drive to delete it from there too.") }
+            case .inUse?:
+                if model.accountId == expectedAccount { model.say("An entry holds it again, so it stays.") }
+            default:
+                if model.accountId == expectedAccount { model.say("It couldn't be deleted now. Try again.") }
             }
         }
     }

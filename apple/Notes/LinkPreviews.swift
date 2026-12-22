@@ -14,8 +14,21 @@ final class LinkPreviews {
         var preview: LinkPreview?
         var at: Date
     }
-    private var kept: [String: Kept] = (try? JSONDecoder().decode([String: Kept].self, from: UserDefaults.standard.data(forKey: "linkPreviews") ?? Data())) ?? [:]
+    private static let storeKey = AppBuild.kept("linkPreviews")
+    private var kept: [String: Kept] = (try? JSONDecoder().decode([String: Kept].self, from: UserDefaults.standard.data(forKey: AppBuild.kept("linkPreviews")) ?? Data())) ?? [:]
     private var asking: Set<String> = []
+
+    /// Clears in-memory previews when a private vault locks (unpersisted private previews stay out of RAM).
+    func clearMemory() {
+        asking.removeAll()
+        kept = (try? JSONDecoder().decode([String: Kept].self, from: UserDefaults.standard.data(forKey: Self.storeKey) ?? Data())) ?? [:]
+    }
+
+    /// Resets in-memory previews on account switch or sign-out.
+    func reset() {
+        asking.removeAll()
+        kept.removeAll()
+    }
 
     /// The preview kept for a link, however old, asking nothing of the server: shown at once.
     func kept(_ url: String) -> LinkPreview? { kept[url]?.preview }
@@ -39,7 +52,7 @@ final class LinkPreviews {
         if kept.count > 500 {
             kept = Dictionary(uniqueKeysWithValues: kept.sorted { $0.value.at > $1.value.at }.prefix(400).map { ($0.key, $0.value) })
         }
-        UserDefaults.standard.set(try? JSONEncoder().encode(kept), forKey: "linkPreviews")
+        UserDefaults.standard.set(try? JSONEncoder().encode(kept), forKey: Self.storeKey)
         return kept[url]?.preview
     }
 }
@@ -68,11 +81,11 @@ struct BubbleLinks: View {
 
     var body: some View {
         let style = card.payload["preview"]?["links"]?.stringValue.flatMap(LinkStyle.init(rawValue:)) ?? LinkStyle(rawValue: deviceStyle) ?? .card
-        let encrypted = model.vault(card.vaultId)?.isEncrypted != false
+        let isPrivateOrEncrypted = model.vault(card.vaultId).map { $0.isEncrypted || $0.isPrivate || $0.hidden } ?? true
         let urls = Self.urls(card, model: model)
         if style != .off {
             ForEach(urls.prefix(3), id: \.self) { url in
-                LinkCard(url: url, compact: style == .compact, previewing: !encrypted, embedded: embedded)
+                LinkCard(url: url, compact: style == .compact, previewing: !isPrivateOrEncrypted, embedded: embedded)
             }
             if urls.count > 3 {
                 Text("and \(urls.count - 3) more links").font(.caption).foregroundStyle(Theme.muted).padding(.leading, 4)

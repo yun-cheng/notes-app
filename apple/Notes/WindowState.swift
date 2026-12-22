@@ -275,6 +275,7 @@ final class WindowState: Identifiable {
         pendingPhotosPersonId = nil
         pendingPhotosQuery = nil
         pendingCapture = nil
+        pendingFeedTopic = nil
     }
 
     private func defaultPage(for model: AppModel) -> Page {
@@ -457,7 +458,7 @@ final class WindowState: Identifiable {
         guard let model = boundModel, !model.accountId.isEmpty else { return }
         if case .journal(let f) = page, let id = f.vaultId, !f.across {
             if model.vault(id)?.hidden == true { return }
-            UserDefaults.standard.set(id, forKey: "lastSpace:\(model.accountId)")
+            UserDefaults.standard.set(id, forKey: AppBuild.kept("lastSpace:\(model.accountId)"))
         }
     }
 

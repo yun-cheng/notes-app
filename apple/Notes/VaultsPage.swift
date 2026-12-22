@@ -1207,7 +1207,7 @@ struct VaultDetail: View {
                 Form {
                     if showFeedsGroup {
                         Section("Feeds") {
-                            if admin {
+                            if admin && !model.viewOnly {
                                 NavigationLink {
                                     FeedSourcesHubView(vaultId: vault.id)
                                 } label: {
@@ -1217,7 +1217,7 @@ struct VaultDetail: View {
                                         summary: feedsSourcesSummary(vault)
                                     )
                                 }
-                                if !vault.isEncrypted {
+                                if vault.isFeedSpace && !vault.isEncrypted {
                                     NavigationLink {
                                         FeedReaderSettingsView(vaultId: vault.id)
                                     } label: {
@@ -1229,14 +1229,16 @@ struct VaultDetail: View {
                                     }
                                 }
                             }
-                            NavigationLink {
-                                FeedAlgorithmSettingsView(vaultId: vault.id)
-                            } label: {
-                                SpaceSettingsHubRow(
-                                    icon: "sparkles",
-                                    title: "Feed algorithm",
-                                    summary: "Interest prompt, AI digest automation, morning briefing, source weights"
-                                )
+                            if !model.viewOnly {
+                                NavigationLink {
+                                    FeedAlgorithmSettingsView(vaultId: vault.id)
+                                } label: {
+                                    SpaceSettingsHubRow(
+                                        icon: "sparkles",
+                                        title: "Feed algorithm",
+                                        summary: "Interest prompt, AI digest automation, morning briefing, source weights"
+                                    )
+                                }
                             }
                         }
                     }
@@ -1969,9 +1971,12 @@ struct VaultDetail: View {
             deviceOn = false
             return
         }
+        let epoch = model.lockEpoch
         Task {
             do {
-                try await DeviceUnlock.turnOn(vault, userId: userId, keyring: model.repo.keyring)
+                try await DeviceUnlock.turnOn(vault, userId: userId, keyring: model.repo.keyring) {
+                    model.account?.id == userId && model.lockEpoch == epoch && (!vault.isEncrypted || model.repo.keyring.key(vault.id) != nil)
+                }
                 deviceOn = true
             } catch {
                 if let message = (error as? LocalizedError)?.errorDescription { model.say(message) }

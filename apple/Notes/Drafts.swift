@@ -126,6 +126,7 @@ final class Drafts {
 
     /// Keeps what's in a box so far, to send in a moment; nil drops it, everywhere. `onlyHere` keeps it in memory.
     func set(_ kind: String, _ key: String, _ value: JSONValue?, onlyHere: Bool = false) {
+        guard !accountId.isEmpty else { return }
         let k = "\(kind):\(key)"
         if let value, onlyHere { memory[k] = value } else { memory[k] = nil }
         var kept = read()
@@ -152,15 +153,16 @@ final class Drafts {
     func send() async {
         timer?.cancel()
         timer = nil
-        guard let api, !accountId.isEmpty else { return }
+        guard !accountId.isEmpty else { return }
         let expectedAccount = accountId
-        if sending {
+        while sending {
             sendAgain = true
             await withCheckedContinuation { continuation in
                 sendWaiters.append(continuation)
             }
-            return
+            guard accountId == expectedAccount else { return }
         }
+        guard let api = self.api, accountId == expectedAccount else { return }
         sending = true
         defer {
             sending = false

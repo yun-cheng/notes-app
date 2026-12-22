@@ -404,10 +404,11 @@ public enum PttFeeds {
     private static func scanHttpURLs(in text: String) -> [String] {
         var found: [String] = []
         var cursor = text.startIndex
-        let lower = text.lowercased()
         while cursor < text.endIndex {
-            let nextHttps = lower[cursor...].range(of: "https://")
-            let nextHttp = lower[cursor...].range(of: "http://")
+            // Search `text` directly with .caseInsensitive so Unicode case-folding that changes UTF-8 byte lengths
+            // (e.g. İ -> i\u{0307}, K -> k) never produces out-of-bounds indices into `text`.
+            let nextHttps = text.range(of: "https://", options: .caseInsensitive, range: cursor..<text.endIndex)
+            let nextHttp = text.range(of: "http://", options: .caseInsensitive, range: cursor..<text.endIndex)
             let matchRange: Range<String.Index>?
             switch (nextHttps, nextHttp) {
             case let (a?, b?): matchRange = a.lowerBound <= b.lowerBound ? a : b

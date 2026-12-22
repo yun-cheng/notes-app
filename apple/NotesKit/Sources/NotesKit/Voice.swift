@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Voice messages, as the web app's `voice.ts`: drawn by their loudness, cut into pieces to transcribe, sent as WAV, and
 /// their pieces' words joined into one transcript kept on the file block.
@@ -56,15 +57,21 @@ public enum Voice {
     /// Real-time loudness leveler used while a voice message plays: measures 50 ms stretches, follows speech with
     /// `nextLevel`, ramps gain toward `levelGain` with a 0.15 s time constant, and soft-limits peaks under full scale.
     public final class Leveler: @unchecked Sendable {
-        public private(set) var level: Double?
+        // Lock-free atomic bit pattern (NaN sentinel = nil) so the CoreAudio render thread and @MainActor never data-race.
+        private let levelBits: Atomic<UInt64>
+        public var level: Double? {
+            let v = Double(bitPattern: levelBits.load(ordering: .relaxed))
+            return v.isNaN ? nil : v
+        }
         public private(set) var gain: Double
         private var targetGain: Double
         private var sumSquares = 0.0
         private var windowSamples = 0
 
         public init(initialLevel: Double? = nil) {
-            self.level = initialLevel
-            let g = Voice.levelGain(initialLevel)
+            let safeInit = initialLevel.flatMap { $0.isFinite ? $0 : nil }
+            self.levelBits = Atomic(safeInit?.bitPattern ?? Double.nan.bitPattern)
+            let g = Voice.levelGain(safeInit)
             self.gain = g
             self.targetGain = g
         }
@@ -125,8 +132,9 @@ public enum Voice {
         private func finishWindow() {
             let rms = windowSamples > 0 ? (sumSquares / Double(windowSamples)).squareRoot() : 0
             let heard = rms > 0 ? 20 * log10(rms) : -.infinity
-            if let next = Voice.nextLevel(level, heard: heard), next != level {
-                level = next
+            let current = level
+            if let next = Voice.nextLevel(current, heard: heard), next != current {
+                levelBits.store(next.bitPattern, ordering: .relaxed)
                 targetGain = Voice.levelGain(next)
             }
             sumSquares = 0

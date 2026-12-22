@@ -35,7 +35,9 @@ public actor Repository {
         if let payload = keyring.decode(r.payload, id: r.id, vaultId: r.vault_id) {
             return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: modernPayload(payload))
         }
-        let payload: [String: JSONValue] = ["type": "note", "title": "", "tags": [], "content": Doc.empty]
+        var payload: [String: JSONValue] = ["type": "note", "title": "", "tags": [], "content": Doc.empty]
+        if r.silent == true { payload["silent"] = .bool(true) }
+        if let exp = r.expires_at { payload["expiresAt"] = .int(exp) }
         return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: payload, sealed: true)
     }
 
@@ -672,6 +674,7 @@ public actor Repository {
                     if c.notify != s.notify { rem.notify = c.notify }
                     if c.chat != s.chat { rem.chat = c.chat }
                     if c.pinned_at != s.pinned_at { rem.pinned_at = c.pinned_at }
+                    if c.archived_at != s.archived_at { rem.archived_at = c.archived_at }
                     if c.locked_display != s.locked_display { rem.locked_display = c.locked_display }
                     if rem != VaultChanges() { next.append(PendingVaultOp(op: .update, id: item.id, changes: rem)) }
                 }
@@ -709,7 +712,9 @@ public actor Repository {
     /// its vaults, which show there too. Cards it can no longer see leave the device. Returns true if access grew, so
     /// everything should be pulled again.
     public func applyAccess(vaults: [Vault], shared: [SharedCard], vaultShares: [VaultShare] = []) throws -> Bool {
-        if (try store.getMeta("vaultShares", as: [VaultShare].self) ?? []) != vaultShares { try store.setMeta("vaultShares", vaultShares) }
+        let prevVaultShares = try store.getMeta("vaultShares", as: [VaultShare].self) ?? []
+        let sharesChanged = prevVaultShares != vaultShares
+        if sharesChanged { try store.setMeta("vaultShares", vaultShares) }
         let known = try store.listVaults()
         let knownShared = try store.getMeta("shared", as: [SharedCard].self) ?? []
         let pendingOps = try pendingVaultOps()
@@ -726,6 +731,8 @@ public actor Repository {
             if !stray.isEmpty {
                 try store.deleteCards(stray)
                 mirrorRemove(stray)
+                changeHandler?()
+            } else if sharesChanged {
                 changeHandler?()
             }
             keyring.setVaults(effectiveVaults)
@@ -818,18 +825,75 @@ public actor Repository {
         return true
     }
 
+    private struct PendingConflict: Codable, Sendable, Equatable {
+        var loser: CardRecord
+        var winner: CardRecord
+        var home: Bool
+    }
+
+    private static let pendingConflictsKey = "pendingConflicts"
+
     /// Keeps the losing side of a conflict as its own card, when it holds text the winner doesn't.
     /// Pass `home: true` when the card's original vault is read-only or refused writes so the conflict copy lands in the user's own vault.
+    /// When either record is sealed because its E2EE vault is locked, queues the raw ciphertext pair in SQLite meta so
+    /// unlocking the vault materializes the conflict copy instead of dropping offline E2EE edits.
     public func saveConflictCopy(loser loserRecord: CardRecord, winner winnerRecord: CardRecord, home: Bool = false) throws {
         let loser = decode(loserRecord)
         let winner = decode(winnerRecord)
-        if loser.sealed || loser.deleted || loser.type == .tag || loser.isBlank { return }
-        if loser.title == winner.title && loser.content == winner.content { return }
+        let targetVault = home ? (try defaultVaultId()) : loser.vaultId
+        if loser.sealed || winner.sealed || (keyring.isEncrypted(targetVault) && keyring.key(targetVault) == nil) {
+            var queue = try store.getMeta(Self.pendingConflictsKey, as: [PendingConflict].self) ?? []
+            let item = PendingConflict(loser: loserRecord, winner: winnerRecord, home: home)
+            if !queue.contains(item) {
+                queue.append(item)
+                try store.setMeta(Self.pendingConflictsKey, queue)
+            }
+            return
+        }
+        try writeDecodedConflictCopy(loser: loser, winner: winner, home: home)
+    }
+
+    /// Resolves any conflict copies that arrived while `vaultId` was locked and sealed.
+    public func resolvePendingConflicts(for vaultId: String) throws {
+        let queue = try store.getMeta(Self.pendingConflictsKey, as: [PendingConflict].self) ?? []
+        guard !queue.isEmpty else { return }
+        var remaining: [PendingConflict] = []
+        for item in queue {
+            let targetVault = item.home ? (try defaultVaultId()) : item.loser.vault_id
+            if item.loser.vault_id != vaultId && item.winner.vault_id != vaultId && targetVault != vaultId {
+                remaining.append(item)
+                continue
+            }
+            let loser = decode(item.loser)
+            let winner = decode(item.winner)
+            if loser.sealed || winner.sealed {
+                remaining.append(item)
+                continue
+            }
+            if keyring.isEncrypted(targetVault) && keyring.key(targetVault) == nil {
+                remaining.append(item)
+                continue
+            }
+            try writeDecodedConflictCopy(loser: loser, winner: winner, home: item.home)
+        }
+        if remaining != queue {
+            try store.setMeta(Self.pendingConflictsKey, remaining)
+        }
+    }
+
+    private func writeDecodedConflictCopy(loser: Card, winner: Card, home: Bool) throws {
+        if loser.deleted || loser.type == .tag || loser.isBlank { return }
+        if loser.title == winner.title && loser.content == winner.content && loser.morePages == winner.morePages { return }
         let title = "\(loser.displayTitle) (conflict copy)"
-        var fields: [String: JSONValue] = ["type": "note", "title": .string(title), "content": loser.content, "tags": .array(loser.tags.map(JSONValue.string))]
+        // Start from loser.payload so Page 2+ (pages/back), todo schedules, location, color, stack, and unknown fields survive.
+        var fields = loser.payload
+        fields["type"] = .string(loser.type.rawValue)
+        fields["title"] = .string(title)
+        fields["content"] = loser.content
+        fields["tags"] = .array(loser.tags.map(JSONValue.string))
         fields["createdAt"] = .int(loser.createdAt)
+        fields.removeValue(forKey: "pinnedAt")
         if loser.type == .todo {
-            fields["type"] = "todo"
             fields["status"] = loser.payload["status"] ?? "open"
             fields["due"] = loser.payload["due"] ?? .null
             fields["completedAt"] = loser.payload["completedAt"] ?? .null
@@ -855,7 +919,9 @@ public actor Repository {
         let needsConflictCopy = !decodedLocal.deleted
             && decodedLocal.type != .tag
             && !decodedLocal.isBlank
-            && (decodedLocal.title != decodedServer.title || decodedLocal.content != decodedServer.content)
+            && (decodedLocal.title != decodedServer.title
+                || decodedLocal.content != decodedServer.content
+                || decodedLocal.morePages != decodedServer.morePages)
         if needsConflictCopy {
             if let sourceVault, sourceVault.isPrivate || sourceVault.hidden || sourceVault.isEncrypted {
                 return false

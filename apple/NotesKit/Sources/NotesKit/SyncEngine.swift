@@ -13,14 +13,16 @@ public final class SyncEngine {
 
     private let repo: Repository
     private let api: any SyncAPI
+    private let onSynced: (@MainActor () -> Void)?
     private var running: Task<Void, Never>?
     private var again = false
     private var debounce: Task<Void, Never>?
     private var stopped = false
 
-    public init(repo: Repository, api: any SyncAPI) {
+    public init(repo: Repository, api: any SyncAPI, onSynced: (@MainActor () -> Void)? = nil) {
         self.repo = repo
         self.api = api
+        self.onSynced = onSynced
     }
 
     public var summary: String {
@@ -83,10 +85,12 @@ public final class SyncEngine {
         }
         running = task
         await task.value
-        running = nil
     }
 
     private func runUntilSettled() async {
+        // Clear `running` atomically on @MainActor right as the loop exits so concurrent callers waking from
+        // `settled()`/`running.value` never attach `again = true` to an already-finished Task.
+        defer { running = nil }
         repeat {
             guard !stopped && !Task.isCancelled else { return }
             again = false
@@ -98,13 +102,13 @@ public final class SyncEngine {
         guard !stopped && !Task.isCancelled else { return }
         state = .syncing
         var next: State = .idle
+        var syncedAny = false
         do {
-            // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
+            // 1. Replay offline vault creates/updates first so newly created vaults exist on the server.
             let refusedOps = try await flushVaultOps()
             if stopped || Task.isCancelled { throw CancellationError() }
-            let refused = try await push() + refusedOps
-            if stopped || Task.isCancelled { throw CancellationError() }
-            // Vaults first, so a card in a newly private vault is never shown before its lock is known.
+            // 2. Refresh vaults & sharing access BEFORE pushing cards so keyring.isEncrypted reflects remote E2EE
+            // enable/disable changes and never transmits plaintext into a newly encrypted vault.
             async let vaults = api.vaults()
             async let shared = api.shared()
             let access = try await shared
@@ -117,6 +121,12 @@ public final class SyncEngine {
             if let folders = access.folders { try await repo.putChatFolders(folders) }
             if let notifyDefault = access.notify_default { try await repo.putNotifyDefault(notifyDefault) }
             if stopped || Task.isCancelled { throw CancellationError() }
+            // 3. Push local dirty cards against up-to-date vault encryption/access metadata.
+            let pushResult = try await push()
+            syncedAny = pushResult.synced > 0
+            let refused = pushResult.refused + refusedOps
+            if stopped || Task.isCancelled { throw CancellationError() }
+            // 4. Pull remote changes.
             try await pull()
             if refused > 0 { next = .error } else { lastSyncedAt = Date() }
         } catch is CancellationError {
@@ -140,6 +150,7 @@ public final class SyncEngine {
         }
         pending = (try? await repo.pendingCount()) ?? 0
         state = next
+        if syncedAny { onSynced?() }
     }
 
     /// Replays queued offline vault creates, updates, and AI default changes before pushing cards. Returns how many the
@@ -154,14 +165,14 @@ public final class SyncEngine {
                     guard let id = op.id, var changes = op.changes else { continue }
                     changes.id = id
                     if let saved = try await api.syncCreateVault(changes) {
-                        try await repo.putVaults([saved])
                         try await repo.finishVaultOp(op)
+                        try await repo.putVaults([saved])
                     }
                 case .update:
                     guard let id = op.id, let changes = op.changes else { continue }
                     if let saved = try await api.syncUpdateVault(id, changes) {
-                        try await repo.putVaults([saved])
                         try await repo.finishVaultOp(op)
+                        try await repo.putVaults([saved])
                     }
                 case .ai_default:
                     guard let access = op.ai_access else { continue }
@@ -190,12 +201,13 @@ public final class SyncEngine {
         return refused
     }
 
-    /// Pushes until nothing is left that can be pushed. Returns how many records the server refused.
-    private func push() async throws -> Int {
+    /// Pushes until nothing is left that can be pushed. Returns how many records were refused vs marked synced.
+    private func push() async throws -> (refused: Int, synced: Int) {
         var refused = Set<String>()
+        var synced = 0
         while true {
             let batch = try await repo.pushable(limit: Limits.pushBatch, excluding: refused)
-            if batch.isEmpty { return refused.count }
+            if batch.isEmpty { return (refused.count, synced) }
             let results = try await api.push(batch)
             let byId = Dictionary(uniqueKeysWithValues: batch.map { ($0.id, $0) })
             for result in results {
@@ -203,9 +215,11 @@ public final class SyncEngine {
                 switch result {
                 case .ok(_, let seq):
                     try await repo.markSynced(id: local.id, updatedAt: local.updated_at, seq: seq)
+                    synced += 1
                 case .clientWon(_, let seq, let loser):
                     try await repo.markSynced(id: local.id, updatedAt: local.updated_at, seq: seq)
                     try await repo.saveConflictCopy(loser: loser, winner: local)
+                    synced += 1
                 case .serverWon(_, let server):
                     // An edit made while the push was on its way is newer than what lost: it stays, and the next push settles it.
                     if try await repo.forceRemote(server, ifUpdatedAt: local.updated_at) {
@@ -224,7 +238,7 @@ public final class SyncEngine {
                     }
                 }
             }
-            if results.allSatisfy({ if case .retry = $0 { true } else { false } }) { return refused.count }
+            if results.allSatisfy({ if case .retry = $0 { true } else { false } }) { return (refused.count, synced) }
         }
     }
 
@@ -246,12 +260,13 @@ public final class SyncEngine {
             repeat {
                 if stopped || Task.isCancelled { throw CancellationError() }
                 let page = try await api.pull(since: since)
-                // A later page has the newer copy, and a card back after leaving this account's vaults stays.
+                // Union `gone` before removing IDs present in `page.records` so a card appearing in both on the same
+                // page (e.g. re-shared / moved back) is kept rather than immediately dropped.
+                gone.formUnion(page.gone ?? [])
                 for r in page.records {
                     if let i = at[r.id] { records[i] = r } else { at[r.id] = records.count; records.append(r) }
                     gone.remove(r.id)
                 }
-                gone.formUnion(page.gone ?? [])
                 since = page.next
                 more = page.more
             } while more && records.count < Self.pullBatch

@@ -138,10 +138,7 @@ public enum EntryParser {
     }
 
     static func hasSubstance(_ blocks: [JSONValue]) -> Bool {
-        blocks.contains { b in
-            !Doc.inlineText(b).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !Doc.photoIds(b).isEmpty || !Doc.fileIds(b).isEmpty
-                || b["type"]?.stringValue == "horizontalRule"
-        }
+        blocks.contains { !Doc.isBlank($0) }
     }
 
     static func taskItems(_ list: JSONValue) -> [JSONValue] {

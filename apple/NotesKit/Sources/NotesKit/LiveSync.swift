@@ -9,6 +9,13 @@ import Foundation
 public struct LiveNews: Sendable {
     public let seq: Int64
     public let comments: Bool
+    public let changed: Bool
+
+    public init(seq: Int64, comments: Bool, changed: Bool = false) {
+        self.seq = seq
+        self.comments = comments
+        self.changed = changed
+    }
 }
 
 public actor LiveSync {
@@ -20,6 +27,7 @@ public actor LiveSync {
     private var runId: UInt64 = 0
     private var desiredRunning = false
     private var lastComments: Int64 = 0
+    private var lastMark: Int64?
 
     public init(
         site: URL,
@@ -41,11 +49,13 @@ public actor LiveSync {
         task = Task { await self.loop(runId: id) }
     }
 
-    public func stop() {
+    public func stop() async {
         desiredRunning = false
         runId &+= 1
-        task?.cancel()
+        let prev = task
         task = nil
+        prev?.cancel()
+        await prev?.value
     }
 
     /// Serializes foreground/background toggles so rapid switches never leave two SSE loops overlapping or running in background.
@@ -84,9 +94,12 @@ public actor LiveSync {
 
         while !Task.isCancelled && desiredRunning && self.runId == id {
             let since = await getCursor()
+            let startComments = lastComments
+            let startMark = lastMark
             var components = URLComponents(url: site.appending(path: "api/sync/events"), resolvingAgainstBaseURL: false)
             var query = [URLQueryItem(name: "since", value: String(since))]
-            if lastComments > 0 { query.append(URLQueryItem(name: "commentsSince", value: String(lastComments))) }
+            if startComments > 0 { query.append(URLQueryItem(name: "commentsSince", value: String(startComments))) }
+            if let startMark { query.append(URLQueryItem(name: "markSince", value: String(startMark))) }
             components?.queryItems = query
             guard let url = components?.url else { return }
 
@@ -96,7 +109,11 @@ public actor LiveSync {
 
             var gotDone = false
             var shouldSync = false
-            var news = LiveNews(seq: .max, comments: true)
+            var observedComments = startComments
+            var observedMark = startMark
+            var sawNewComment = false
+            var sawChanged = false
+            var latestSeq: Int64 = .max
             do {
                 let (bytes, response) = try await session.bytes(for: request)
                 guard let http = response as? HTTPURLResponse else {
@@ -105,7 +122,7 @@ public actor LiveSync {
                     continue
                 }
                 if http.statusCode == 401 {
-                    _ = await onSync(LiveNews(seq: .max, comments: true))
+                    _ = await onSync(LiveNews(seq: .max, comments: true, changed: true))
                     return
                 }
                 guard http.statusCode == 200 else {
@@ -122,10 +139,16 @@ public actor LiveSync {
                         let raw = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
                         if let data = raw.data(using: .utf8),
                            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                            let comments = (json["comments"] as? NSNumber)?.int64Value ?? 0
-                            let newComment = comments > lastComments
-                            if newComment { lastComments = comments }
-                            news = LiveNews(seq: (json["seq"] as? NSNumber)?.int64Value ?? .max, comments: newComment)
+                            if let seq = (json["seq"] as? NSNumber)?.int64Value { latestSeq = seq }
+                            if let comments = (json["comments"] as? NSNumber)?.int64Value {
+                                if comments > startComments { sawNewComment = true }
+                                observedComments = max(observedComments, comments)
+                            }
+                            if let mark = (json["mark"] as? NSNumber)?.int64Value {
+                                if let prev = startMark, mark > prev { sawChanged = true }
+                                observedMark = max(observedMark ?? mark, mark)
+                            }
+                            if (json["changed"] as? Bool) == true { sawChanged = true }
                         }
                         if currentEvent == "done" {
                             gotDone = true
@@ -143,8 +166,11 @@ public actor LiveSync {
 
             if Task.isCancelled { break }
             if shouldSync {
-                // A sync that fails leaves the cursor behind, so the server would say there's news again straight away.
+                let news = LiveNews(seq: latestSeq, comments: sawNewComment, changed: sawChanged)
+                // Advance watermarks only once onSync succeeds so a failed sync does not drop comment/change events.
                 if await onSync(news) {
+                    lastComments = max(lastComments, observedComments)
+                    if let observedMark { lastMark = max(lastMark ?? observedMark, observedMark) }
                     failedSyncMs = 1_000
                     try? await Task.sleep(for: .milliseconds(150))
                 } else {
@@ -152,6 +178,8 @@ public actor LiveSync {
                     failedSyncMs = min(failedSyncMs * 2, 30_000)
                 }
             } else if gotDone {
+                lastComments = max(lastComments, observedComments)
+                if let observedMark { lastMark = max(lastMark ?? observedMark, observedMark) }
                 try? await Task.sleep(for: .milliseconds(250))
             } else {
                 try? await Task.sleep(for: .milliseconds(backoffMs))

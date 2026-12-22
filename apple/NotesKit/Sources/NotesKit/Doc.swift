@@ -45,9 +45,22 @@ public enum Doc {
 
     public static func isDoc(_ node: JSONValue) -> Bool { node["type"]?.stringValue == "doc" }
 
-    /// A document with no words, no photos and no files.
+    private static let emptyStructuralTypes: Set<String> = [
+        "doc", "paragraph", "heading", "bulletList", "orderedList",
+        "listItem", "taskList", "taskItem", "blockquote", "codeBlock", "hardBreak", "text",
+    ]
+
+    /// A document with no words, no photos, no files, no horizontal rules, and no unknown TipTap nodes.
     public static func isBlank(_ node: JSONValue) -> Bool {
-        plainText(node).isEmpty && photoIds(node).isEmpty && fileIds(node).isEmpty
+        guard plainText(node).isEmpty && photoIds(node).isEmpty && fileIds(node).isEmpty else { return false }
+        var hasNonBlankNode = false
+        walk(node) { n in
+            if hasNonBlankNode { return }
+            if let type = n["type"]?.stringValue, !emptyStructuralTypes.contains(type) {
+                hasNonBlankNode = true
+            }
+        }
+        return !hasNonBlankNode
     }
 
     /// IDs of files attached in the body, in order: videos, voice messages and anything else.

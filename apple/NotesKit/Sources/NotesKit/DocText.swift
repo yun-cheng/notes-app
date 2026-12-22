@@ -115,7 +115,7 @@ public struct DocText: Sendable {
                 out += marker(prefix)
                 paragraph(node["content"]?.arrayValue ?? [])
             case "heading":
-                let level = min(max(Int(node["attrs"]?["level"]?.intValue ?? 1), 1), 3)
+                let level = min(max(Int(node["attrs"]?["level"]?.intValue ?? 1), 1), 6)
                 let font = DocText.headingFont(level)
                 newLine()
                 out += marker(prefix + String(repeating: "#", count: level) + " ", font: font)
@@ -218,13 +218,33 @@ public struct DocText: Sendable {
             }
         }
 
-        /// A paragraph's words. Words that would be read back as a list, heading, quote or rule start with
-        /// `DocText.literal`, so they stay words.
+        /// A paragraph's words. Words (including formatted text or card links) whose rendered first line would be
+        /// read back as a list, heading, quote or rule start with `DocText.literal`, so they stay words.
         mutating func paragraph(_ nodes: [JSONValue]) {
-            if nodes.first?["type"]?.stringValue == "text", DocText.readsAsBlock(nodes.first?["text"]?.stringValue ?? "") {
+            let preview = renderedFirstLine(nodes)
+            if !preview.isEmpty && DocText.readsAsBlock(preview) {
                 out += plain(DocText.literal)
             }
             inline(nodes, font: DocText.bodyFont)
+        }
+
+        private func renderedFirstLine(_ nodes: [JSONValue]) -> String {
+            var line = ""
+            for node in nodes {
+                switch node["type"]?.stringValue {
+                case "text":
+                    line += node["text"]?.stringValue ?? ""
+                case "hardBreak":
+                    return line
+                case "cardLink":
+                    let id = node["attrs"]?["id"]?.stringValue ?? ""
+                    let label = node["attrs"]?["label"]?.stringValue ?? ""
+                    line += titleOf(id, label)
+                default:
+                    return line
+                }
+            }
+            return line
         }
 
         mutating func inline(_ nodes: [JSONValue], font: Font) {
@@ -347,11 +367,52 @@ public struct DocText: Sendable {
             return stash[url.lastPathComponent]
         }
 
-        /// A line that is nothing but one placeholder.
+        /// A line that is nothing but one block placeholder (even if formatting split it across multiple runs).
         func placeholderBlock(_ line: Line) -> JSONValue? {
             let runs = line.text.runs.filter { !String(line.text[$0.range].characters).trimmingCharacters(in: .whitespaces).isEmpty }
-            guard runs.count == 1, let url = runs[0].link, url.lastPathComponent.hasPrefix("b") else { return nil }
+            guard !runs.isEmpty else { return nil }
+            let urls = Set(runs.compactMap(\.link))
+            guard urls.count == 1, runs.allSatisfy({ $0.link != nil }),
+                  let url = urls.first, url.lastPathComponent.hasPrefix("b") else { return nil }
             return stashed(url)
+        }
+
+        /// Parses a single line that may contain a block placeholder (alone or alongside typed text) into valid top-level blocks.
+        func lineBlocks(_ line: Line) -> [JSONValue] {
+            if let block = placeholderBlock(line) { return [block] }
+            let hasBlockPlaceholder = line.text.runs.contains { run in
+                guard let url = run.link, url.scheme == DocText.nodeScheme else { return false }
+                return url.lastPathComponent.hasPrefix("b") && stash[url.lastPathComponent] != nil
+            }
+            guard hasBlockPlaceholder else {
+                return [(["type": "paragraph", "content": .array(inline(line, heading: false))] as JSONValue).pruned]
+            }
+            var result: [JSONValue] = []
+            var seenBlocks = Set<String>()
+            var pendingRuns: [AttributedSubstring] = []
+            func flushPending() {
+                guard !pendingRuns.isEmpty else { return }
+                var combined = AttributedString()
+                for part in pendingRuns { combined.append(part) }
+                pendingRuns = []
+                let trimmed = String(combined.characters).trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { return }
+                let sub = Line(text: combined[combined.startIndex..<combined.endIndex])
+                result.append((["type": "paragraph", "content": .array(inline(sub, heading: false))] as JSONValue).pruned)
+            }
+            for run in line.text.runs {
+                if let url = run.link, url.scheme == DocText.nodeScheme,
+                   url.lastPathComponent.hasPrefix("b"), let node = stash[url.lastPathComponent] {
+                    flushPending()
+                    if seenBlocks.insert(url.lastPathComponent).inserted {
+                        result.append(node)
+                    }
+                } else {
+                    pendingRuns.append(line.text[run.range])
+                }
+            }
+            flushPending()
+            return result.nonEmpty
         }
 
         func blocks(_ lines: [Line]) -> [JSONValue] {
@@ -422,8 +483,7 @@ public struct DocText: Sendable {
                 } else if let node = placeholderBlock(line) {
                     out.append(node)
                 } else {
-                    let paragraph: JSONValue = ["type": "paragraph", "content": .array(inline(line, heading: false))]
-                    out.append(paragraph.pruned)
+                    out += lineBlocks(line)
                 }
             }
             return out
@@ -439,7 +499,7 @@ public struct DocText: Sendable {
                     i += 1
                     continue
                 }
-                var content: [JSONValue] = [(["type": "paragraph", "content": .array(inline(line.dropping(marker.length), heading: false))] as JSONValue).pruned]
+                var content: [JSONValue] = lineBlocks(line.dropping(marker.length))
                 i += 1
                 var nested: [Line] = []
                 while i < lines.count {
@@ -459,7 +519,7 @@ public struct DocText: Sendable {
 
         func headingLevel(_ s: String) -> Int? {
             let hashes = s.prefix { $0 == "#" }.count
-            return (1...3).contains(hashes) && s.dropFirst(hashes).hasPrefix(" ") ? hashes : nil
+            return (1...6).contains(hashes) && s.dropFirst(hashes).hasPrefix(" ") ? hashes : nil
         }
 
         /// Consecutive list lines, starting at `indent`, as one or more lists.
@@ -491,8 +551,7 @@ public struct DocText: Sendable {
                     ordered = marker.ordered
                     start = marker.number
                 }
-                let first: JSONValue = ["type": "paragraph", "content": .array(inline(line.dropping(marker.length), heading: false))]
-                var content: [JSONValue] = [first.pruned]
+                var content: [JSONValue] = lineBlocks(line.dropping(marker.length))
                 i += 1
                 // Lines belonging to this item: deeper list items and indented continuation paragraphs.
                 var nested: [Line] = []
@@ -535,8 +594,11 @@ public struct DocText: Sendable {
                     out.append(["type": "cardLink", "attrs": ["id": .string(id), "label": .string(label)]])
                     continue
                 }
-                if let node = stashed(run.link) {
-                    out.append(node)
+                if let url = run.link, let node = stashed(url) {
+                    // Never emit block-level stashed nodes ("b...") inside paragraph.content (invalid ProseMirror schema).
+                    if !url.lastPathComponent.hasPrefix("b") {
+                        out.append(node)
+                    }
                     continue
                 }
                 var marks: [JSONValue] = []
@@ -587,7 +649,7 @@ extension DocText {
         if s.hasPrefix(" ") || s.hasPrefix(">") || s.hasPrefix("```") || s.trimmingCharacters(in: .whitespaces) == "---" { return true }
         if listMarker(s) != nil || taskMarker(s) != nil { return true }
         let hashes = s.prefix { $0 == "#" }.count
-        return (1...3).contains(hashes) && s.dropFirst(hashes).hasPrefix(" ")
+        return (1...6).contains(hashes) && s.dropFirst(hashes).hasPrefix(" ")
     }
 
     /// Words with `literal` between any two bars, so they aren't read as `||hidden||` again.

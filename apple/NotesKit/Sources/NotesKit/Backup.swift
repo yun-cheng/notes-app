@@ -38,7 +38,14 @@ public enum Backup {
         return try JSON.encoder.encode(backup)
     }
 
-    static func isTime(_ v: JSONValue?) -> Bool { v?.intValue != nil || { if case .double(let d) = v { return d.isFinite } else { return false } }() }
+    static func isTime(_ v: JSONValue?) -> Bool { timeValue(v) != nil }
+    static func timeValue(_ v: JSONValue?) -> Int64? {
+        if let i = v?.intValue { return i }
+        if case .double(let d) = v, d.isFinite, d >= Double(Int64.min), d < Double(Int64.max) {
+            return Int64(d)
+        }
+        return nil
+    }
     static func strings(_ v: JSONValue?) -> Bool { v?.arrayValue?.allSatisfy { $0.stringValue != nil } ?? false }
 
     /// Everything the app reads from a card is there and of the right kind, so a hand-edited backup can't bring in a
@@ -49,11 +56,12 @@ public enum Backup {
             let type = c["type"]?.stringValue.flatMap(CardType.init(rawValue:))
         else { return false }
         if let d = c["deleted"], d.boolValue == nil { return false }
-        if let color = c["color"], !color.isNull, color.stringValue.flatMap(CardColor.init(rawValue:)) == nil { return false }
+        if let color = c["color"], !color.isNull, color.stringValue == nil { return false }
         switch type {
         case .todo:
             let status = c["status"]?.stringValue
-            return (status == "open" || status == "done") && (c["due"]?.isNull ?? false || DateKey.isKey(c["due"]?.stringValue))
+            let dueOk = c["due"] == nil || c["due"]?.isNull == true || DateKey.isKey(c["due"]?.stringValue)
+            return (status == "open" || status == "done") && dueOk
         case .tag:
             return c["pinned"]?.boolValue != nil
         case .note:
@@ -73,8 +81,9 @@ public enum Backup {
             guard isCard(o) else { throw BackupError(message: "That backup is damaged: some cards are missing required fields.") }
             var payload = o
             for key in ["id", "vaultId", "updatedAt", "deleted", "seq"] { payload.removeValue(forKey: key) }
+            if let created = timeValue(o["createdAt"]) { payload["createdAt"] = .int(created) }
             return Card(
-                id: o["id"]!.stringValue!, vaultId: o["vaultId"]!.stringValue!, updatedAt: o["updatedAt"]!.intValue ?? 0, deleted: o["deleted"]?.boolValue ?? false,
+                id: o["id"]!.stringValue!, vaultId: o["vaultId"]!.stringValue!, updatedAt: timeValue(o["updatedAt"]) ?? 0, deleted: o["deleted"]?.boolValue ?? false,
                 seq: 0, payload: payload)
         }
     }

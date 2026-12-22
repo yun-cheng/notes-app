@@ -1095,10 +1095,12 @@ export function JournalBox({
     let videoCount = 0;
     let missingPlace = 0;
     try {
+      const targetVault = latest.current.vaults.find((v) => v.id === vault);
+      const skipVision = !!(opts?.viewOnce || (opts?.disappearSeconds ?? 0) > 0 || targetVault?.chat?.autoDeleteSeconds);
       for (let i = 0; i < items.length; i++) {
         const item = items[i];
         try {
-          const { node, placed } = await photos.addBlock(item.kind, item.file, vault, { motionVideo: item.motionVideo });
+          const { node, placed } = await photos.addBlock(item.kind, item.file, vault, { motionVideo: item.motionVideo, skipVision });
           if (!placed) missingPlace++;
           if (item.kind === 'photo') photoCount++;
           else videoCount++;

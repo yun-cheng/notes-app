@@ -30,8 +30,8 @@ const STATE_TTL = 15 * 60_000;
 const EARLY_REFRESH_MS = 60_000;
 const MAX_ICS_BYTES = 5 * 1024 * 1024;
 const MAX_FEED_URL_LEN = 2048;
-const MAX_EVENTS_PER_PULL = 500;
-const MAX_PULL_PAGES = 5;
+const MAX_EVENTS_PER_PULL = 1000;
+const MAX_PULL_PAGES = 10;
 const IANA_TZ_RE = /^[A-Za-z0-9_+-]+(?:\/[A-Za-z0-9_+-]+){0,2}$/;
 
 export interface GoogleCalendarItem {
@@ -544,7 +544,7 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
     const userId = c.get('user').id;
 
     const body = await c.req
-      .json<{ calendarId?: unknown; daysBack?: unknown; daysAhead?: unknown; timeZone?: unknown }>()
+      .json<{ calendarId?: unknown; daysBack?: unknown; daysAhead?: unknown; timeZone?: unknown; pageToken?: unknown }>()
       .catch(() => null);
     const calendarId = typeof body?.calendarId === 'string' ? body.calendarId.trim() : '';
     if (!calendarId || calendarId.length > 256) return c.json({ error: 'Invalid calendarId' }, 400);
@@ -559,13 +559,18 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
         : 180;
     const timeZone =
       typeof body?.timeZone === 'string' && IANA_TZ_RE.test(body.timeZone.trim()) ? body.timeZone.trim() : null;
+    const initialPageToken =
+      typeof body?.pageToken === 'string' && body.pageToken.trim() && body.pageToken.trim().length <= 2048
+        ? body.pageToken.trim()
+        : undefined;
 
     const at = now();
     const timeMin = new Date(at - daysBack * 86_400_000).toISOString();
     const timeMax = new Date(at + daysAhead * 86_400_000).toISOString();
 
     const events: CalendarEvent[] = [];
-    let pageToken: string | undefined;
+    let pageToken: string | undefined = initialPageToken;
+    let nextPageToken: string | null = null;
     for (let page = 0; page < MAX_PULL_PAGES && events.length < MAX_EVENTS_PER_PULL; page++) {
       const qs = new URLSearchParams({
         singleEvents: 'true',
@@ -595,11 +600,12 @@ export function googleCalendarSessionRoutes(app: Hono<AppEnv>, fetcher: GoogleFe
         const normalized = normalizeGoogleCalendarEvent(raw);
         if (normalized) events.push(normalized);
       }
-      if (!data.nextPageToken) break;
-      pageToken = data.nextPageToken;
+      nextPageToken = data.nextPageToken ?? null;
+      if (!nextPageToken) break;
+      pageToken = nextPageToken;
     }
 
-    return c.json({ events });
+    return c.json({ events, nextPageToken, truncated: nextPageToken !== null });
   });
 
   /** SSRF-hardened proxy for fetching external `.ics` / `webcal://` calendar feeds (up to 5 MB). */

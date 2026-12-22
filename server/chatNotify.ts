@@ -201,7 +201,7 @@ async function dispatchVaultPush(
   }
 
   for (const [storedTo, { to, userIds }] of commentUsersByLang) {
-    const tr = await translateIncomingSnippet(db, msg.ai, userIds, msg.rawText!, to, now).catch(() => null);
+    const tr = await translateIncomingSnippet(db, msg.ai, userIds, msg.rawText!, to, now, msg.vault.id).catch(() => null);
     commentTranslations.set(storedTo, tr);
   }
 

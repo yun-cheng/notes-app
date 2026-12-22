@@ -122,4 +122,49 @@ describe('disappearing cards pruning & privacy scrubbing', () => {
       expect(await db.prepare(`SELECT 1 FROM drive_deletions WHERE drive_file_id = ?`).bind(driveId).first()).toBeNull();
     }
   });
+
+  it('preserves expiry across soft-delete and prevents editors from escaping explicit expiry via archive/pin', async () => {
+    const { ann, db, push } = await people();
+
+    const r1 = await push(ann.cookie, [
+      rec(ann.vault, 'exp-trash', { expires_at: 1_005_000, payload: note('Trash bypass', { expiresAt: 1_005_000 }) }),
+      rec(ann.vault, 'exp-archive', { expires_at: 1_005_000, payload: note('Archive bypass', { expiresAt: 1_005_000 }) }),
+    ]);
+    const seqTrash = (r1.find((r) => r.id === 'exp-trash') as { seq: number }).seq;
+    const seqArchive = (r1.find((r) => r.id === 'exp-archive') as { seq: number }).seq;
+
+    // 1. Soft-deleting exp-trash before expiry must keep its expires_at intact.
+    await push(ann.cookie, [
+      rec(ann.vault, 'exp-trash', { seq: seqTrash, deleted: true, updated_at: 1_002_000, payload: note('Trash bypass', { expiresAt: 1_005_000 }) }),
+    ]);
+    const trashedRow = await db.prepare(`SELECT deleted, expires_at FROM cards WHERE id = 'exp-trash'`).first<{ deleted: number; expires_at: number | null }>();
+    expect(trashedRow).toEqual({ deleted: 1, expires_at: 1_005_000 });
+
+    // 2. Stripping expiresAt and adding archived/pinnedAt on exp-archive must NOT escape expiry.
+    await push(ann.cookie, [
+      rec(ann.vault, 'exp-archive', {
+        seq: seqArchive,
+        updated_at: 1_002_000,
+        payload: note('Archive bypass', { archived: true, pinnedAt: 1_002_000 }),
+      }),
+    ]);
+
+    // After the deadline, BOTH cards are permanently scrubbed to '{}'.
+    expect(await pruneExpiredDisappearingCards(db, 1_010_000)).toBe(2);
+    const afterTrash = await db.prepare(`SELECT deleted, payload, expires_at FROM cards WHERE id = 'exp-trash'`).first<{ deleted: number; payload: string; expires_at: number | null }>();
+    const afterArchive = await db.prepare(`SELECT deleted, payload, expires_at FROM cards WHERE id = 'exp-archive'`).first<{ deleted: number; payload: string; expires_at: number | null }>();
+    expect(afterTrash).toEqual({ deleted: 1, payload: '{}', expires_at: null });
+    expect(afterArchive).toEqual({ deleted: 1, payload: '{}', expires_at: null });
+
+    // 3. Stripping viewOnce: true on an update is blocked monotonically in server/sync.ts.
+    const rVo = await push(ann.cookie, [
+      rec(ann.vault, 'vo-mono', { payload: note('One time', { viewOnce: true }) }),
+    ]);
+    const seqVo = (rVo.find((r) => r.id === 'vo-mono') as { seq: number }).seq;
+    await push(ann.cookie, [
+      rec(ann.vault, 'vo-mono', { seq: seqVo, updated_at: 1_003_000, payload: note('One time stripped') }),
+    ]);
+    const voRow = await db.prepare(`SELECT payload FROM cards WHERE id = 'vo-mono'`).first<{ payload: string }>();
+    expect(JSON.parse(voRow!.payload).viewOnce).toBe(true);
+  });
 });

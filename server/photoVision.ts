@@ -121,17 +121,47 @@ async function countOne(db: Database, userId: string, day: string, most: number)
   return !!row;
 }
 
+const CARD_EXPIRED_SQL = (nowParam: string) => `(
+  (c.expires_at IS NOT NULL AND c.expires_at <= ${nowParam})
+  OR (
+    substr(c.payload, 1, 1) = '{' AND json_valid(c.payload)
+    AND (
+      (json_extract(c.payload, '$.expiresAt') IS NOT NULL AND json_extract(c.payload, '$.expiresAt') > 0 AND json_extract(c.payload, '$.expiresAt') <= ${nowParam})
+      OR (
+        COALESCE(json_extract(v.chat_settings, '$.autoDeleteSeconds'), 0) > 0
+        AND COALESCE(json_extract(c.payload, '$.type'), '') != 'tag'
+        AND COALESCE(json_extract(c.payload, '$.pinnedAt'), 0) = 0
+        AND COALESCE(json_extract(c.payload, '$.archived'), 0) = 0
+        AND COALESCE(json_extract(c.payload, '$.template'), 0) = 0
+        AND json_extract(c.payload, '$.service') IS NULL
+        AND json_extract(c.payload, '$.createdAt') IS NOT NULL
+        AND (json_extract(c.payload, '$.createdAt') + json_extract(v.chat_settings, '$.autoDeleteSeconds') * 1000) <= ${nowParam}
+      )
+    )
+  )
+)`;
+
+const NOT_EPHEMERAL_VISION = `NOT EXISTS (
+  SELECT 1 FROM cards c
+  WHERE c.vault_id = pv.vault_id
+    AND instr(c.payload, pv.photo_id) > 0
+    AND (
+      ${CARD_EXPIRED_SQL('?2')}
+      OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
+    )
+)`;
+
 const VISIBLE = `FROM photo_vision pv JOIN vault_access a ON a.vault_id = pv.vault_id AND a.user_id = ?1
   JOIN vaults v ON v.id = pv.vault_id
-  WHERE v.encryption IS NULL AND v.photo_ocr = 1`;
+  WHERE v.encryption IS NULL AND v.photo_ocr = 1 AND ${NOT_EPHEMERAL_VISION}`;
 
 /** The photo vision rows `userId` may read, in non-encrypted spaces with photo OCR enabled: those changed since `since`. */
-export async function visibleVision(db: Database, userId: string, since = 0): Promise<VisionRow[]> {
+export async function visibleVision(db: Database, userId: string, since = 0, at = Date.now()): Promise<VisionRow[]> {
   const { results } = await db
     .prepare(
-      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at ${VISIBLE} AND pv.updated_at >= ?2`,
+      `SELECT pv.photo_id, pv.vault_id, pv.summary, pv.labels, pv.ocr, pv.embedding, pv.updated_at ${VISIBLE} AND pv.updated_at >= ?3`,
     )
-    .bind(userId, since)
+    .bind(userId, at, since)
     .all<RawVisionRow>();
   return results.map(toVisionRow);
 }
@@ -147,8 +177,9 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
     const version = await photosVersion(c.env.DB, 'vision', userId);
     if (c.req.query('version') === version) return c.json({ unchanged: true, version });
     const since = Number(c.req.query('since')) || 0;
-    const total = await c.env.DB.prepare(`SELECT count(*) AS n ${VISIBLE}`).bind(userId).first<{ n: number }>();
-    return c.json({ items: await visibleVision(c.env.DB, userId, since), count: total?.n ?? 0, version });
+    const at = now();
+    const total = await c.env.DB.prepare(`SELECT count(*) AS n ${VISIBLE}`).bind(userId, at).first<{ n: number }>();
+    return c.json({ items: await visibleVision(c.env.DB, userId, since, at), count: total?.n ?? 0, version });
   });
 
   /**
@@ -193,6 +224,22 @@ export function photoVisionRoutes(app: Hono<AppEnv>, now: () => number) {
       .bind(id, id, vaultId)
       .first();
     if (elsewhere) return c.json({ error: 'Photo not found' }, 404);
+    const at = now();
+    const blockedEphemeral = await c.env.DB.prepare(
+      `SELECT 1 AS yes FROM cards c
+       JOIN vaults v ON v.id = c.vault_id
+       WHERE c.vault_id = ?1 AND instr(c.payload, ?2) > 0
+         AND (
+           ${CARD_EXPIRED_SQL('?3')}
+           OR (substr(c.payload, 1, 1) = '{' AND json_valid(c.payload) AND COALESCE(json_extract(c.payload, '$.viewOnce'), 0) != 0)
+         )
+       LIMIT 1`,
+    )
+      .bind(vaultId, id, at)
+      .first<{ yes: number }>();
+    if (blockedEphemeral) {
+      return c.json({ error: 'View-once and expired photos aren’t indexed for search' }, 403);
+    }
 
     const force = c.req.query('force') === '1';
     if (!force) {

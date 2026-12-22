@@ -1,14 +1,15 @@
 import type { Hono } from 'hono';
 import { BACKUP_FORMAT } from '../src/domain/backupFormat';
 import { todosToIcs } from '../src/domain/calendarExport';
+import { effectiveExpiresAt, parseVaultChatSettings, type VaultChatSettings } from '../src/domain/chatSettings';
 import { displayTitle, linkedCardIds } from '../src/domain/content';
 import { parsePayload } from '../src/domain/payload';
 import type { Card } from '../src/domain/types';
 import { hashToken, randomToken } from './auth';
-import type { AppEnv } from './db';
-import { DriveFailed, DriveNotConnected, driveStatus, sendPiece, startUpload, uploadFile, type GoogleFetch } from './drive';
-import { driveConfig } from './photos';
-import { getVault, listVaults } from './vaults';
+import { jsonColumn, type AppEnv, type Database } from './db';
+import { DriveFailed, DriveNotConnected, driveStatus, sendPiece, startUpload, UploadExpired, uploadFile, type GoogleFetch } from './drive';
+import { driveConfig, readBoundedBody } from './photos';
+import { getVault } from './vaults';
 
 /**
  * Outgoing `.ics` calendar subscription feed (read-only token URL for Apple Calendar / Google Calendar) and
@@ -84,6 +85,10 @@ function parseDriveBackupPayload(raw: ArrayBuffer, queryFilename: string, nowMs:
     if (ab.byteLength > MAX_DRIVE_BACKUP_BYTES) {
       return { ok: false, status: 413, error: 'Backup is larger than 20 MB.' };
     }
+    const head = new TextDecoder().decode(new Uint8Array(ab).subarray(0, Math.min(ab.byteLength, 4096))).trimStart();
+    if (/^\{\s*"(?:json|filename)"\s*:/.test(head) && !head.includes(`"${BACKUP_FORMAT}"`)) {
+      return { ok: false, status: 400, error: 'Large backups must be sent as raw backup JSON.' };
+    }
     if (!hasBackupHeader(new Uint8Array(ab))) {
       return { ok: false, status: 400, error: 'Unrecognized backup format.' };
     }
@@ -130,6 +135,37 @@ function feedUrl(reqUrl: string, token: string): string {
   return `${new URL(reqUrl).origin}/api/public/calendar/${encodeURIComponent(token)}.ics`;
 }
 
+interface ExportableVault {
+  id: string;
+  name: string;
+  chat: VaultChatSettings | null;
+}
+
+/**
+ * Lists spaces safe to expose via a public `.ics` feed: checks raw owner lock/hidden/encryption flags AND
+ * per-member PIN/hidden/withheld flags so non-owners can never export an owner's PIN-locked or hidden space.
+ */
+async function listExportableVaults(db: Database, userId: string): Promise<ExportableVault[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT v.id, v.name, v.chat_settings
+       FROM vaults v
+       JOIN vault_members m ON m.vault_id = v.id
+       WHERE m.user_id = ?
+         AND v.lock = 'none'
+         AND v.hidden = 0
+         AND v.encryption IS NULL
+         AND m.pin_hash IS NULL
+         AND m.encryption IS NULL
+         AND COALESCE(m.hidden, 0) = 0
+         AND NOT (m.role != 'owner' AND v.members_need_pin = 1 AND m.pin_hash IS NULL)
+       ORDER BY v.created_at, v.id`,
+    )
+    .bind(userId)
+    .all<{ id: string; name: string; chat_settings: string | null }>();
+  return results.map((r) => ({ id: r.id, name: r.name, chat: jsonColumn(r.chat_settings, parseVaultChatSettings) }));
+}
+
 /** Public token-authenticated outgoing `.ics` calendar feed (mounted before session auth). */
 export function captureExportPublicRoutes(app: Hono<AppEnv>, now: () => number) {
   app.get('/public/calendar/:token', async (c) => {
@@ -144,27 +180,30 @@ export function captureExportPublicRoutes(app: Hono<AppEnv>, now: () => number) 
       .first<{ user_id: string; account_label: string | null }>();
     if (!sub) return c.text('Not found', 404);
 
-    const vaults = await listVaults(c.env.DB, sub.user_id);
-    // Exclude PIN-locked, E2E-encrypted, and withheld vaults (members who haven't set a required PIN).
-    const openVaults = vaults.filter((v) => v.lock === 'none' && !v.withheld && !v.encryption);
+    const at = now();
+    const openVaults = await listExportableVaults(c.env.DB, sub.user_id);
     const eligible = sub.account_label ? openVaults.filter((v) => v.id === sub.account_label) : openVaults;
     if (!eligible.length) {
-      const empty = todosToIcs([], { calendarName: 'Notes Todos', now: now() });
+      const empty = todosToIcs([], { calendarName: 'Notes Todos', now: at });
       return new Response(empty, {
         status: 200,
         headers: { 'content-type': 'text/calendar; charset=utf-8', 'cache-control': 'private, max-age=300' },
       });
     }
 
+    const eligibleById = new Map(eligible.map((v) => [v.id, v]));
     const eligibleIdsJson = JSON.stringify(eligible.map((v) => v.id));
     // Filter open dated todos directly in SQL so large note/photo libraries never crowd out upcoming todos.
-    // Use json_each(?) instead of dynamic IN (?, ?, ...) so accounts with >=100 spaces stay under D1's 100-param limit.
+    // Exclude view-once and expired disappearing cards, and use json_each(?) to stay under D1's 100-param limit.
     const rows = await c.env.DB.prepare(
-      `SELECT id, vault_id, updated_at, deleted, seq, payload
+      `SELECT id, vault_id, updated_at, deleted, seq, payload, expires_at
        FROM cards
        WHERE vault_id IN (SELECT value FROM json_each(?))
          AND deleted = 0
+         AND (expires_at IS NULL OR expires_at > ?)
          AND substr(payload, 1, 1) = '{'
+         AND json_valid(payload)
+         AND COALESCE(json_extract(payload, '$.viewOnce'), 0) = 0
          AND json_extract(payload, '$.type') = 'todo'
          AND json_extract(payload, '$.due') IS NOT NULL
          AND COALESCE(json_extract(payload, '$.status'), 'open') != 'done'
@@ -173,15 +212,19 @@ export function captureExportPublicRoutes(app: Hono<AppEnv>, now: () => number) 
        ORDER BY json_extract(payload, '$.due') ASC
        LIMIT ?`,
     )
-      .bind(eligibleIdsJson, ICS_FEED_CARD_LIMIT)
-      .all<{ id: string; vault_id: string; updated_at: number; deleted: number; seq: number; payload: string }>();
+      .bind(eligibleIdsJson, at, ICS_FEED_CARD_LIMIT)
+      .all<{ id: string; vault_id: string; updated_at: number; deleted: number; seq: number; payload: string; expires_at: number | null }>();
 
     const cards: Card[] = [];
+    let hasExpiring = eligible.some((v) => !!v.chat?.autoDeleteSeconds);
     for (const r of rows.results) {
       if (!r.payload || r.payload.startsWith('e1:')) continue;
       try {
         const parsed = parsePayload(r.payload);
-        if (parsed.type !== 'todo') continue;
+        if (parsed.type !== 'todo' || parsed.viewOnce) continue;
+        const exp = effectiveExpiresAt(parsed, eligibleById.get(r.vault_id)?.chat);
+        if (exp !== null && exp <= at) continue;
+        if (exp !== null || r.expires_at !== null) hasExpiring = true;
         cards.push({
           ...parsed,
           id: r.id,
@@ -195,24 +238,30 @@ export function captureExportPublicRoutes(app: Hono<AppEnv>, now: () => number) 
       }
     }
 
-    // Resolve cardLink targets only against open (non-private, non-encrypted) spaces so locked titles never leak.
+    // Resolve cardLink targets strictly within the feed's eligible open spaces (never locked, out-of-scope, view-once, or expired cards).
     const referencedIds = [...new Set(cards.flatMap((card) => linkedCardIds(card.content)))];
     const allowedTitles = new Map<string, string>();
     if (referencedIds.length > 0) {
-      const openVaultIdsJson = JSON.stringify(openVaults.map((v) => v.id));
       const linkedRows = await c.env.DB.prepare(
-        `SELECT id, payload FROM cards
+        `SELECT id, vault_id, payload, expires_at FROM cards
          WHERE id IN (SELECT value FROM json_each(?))
            AND vault_id IN (SELECT value FROM json_each(?))
            AND deleted = 0
-           AND substr(payload, 1, 1) = '{'`,
+           AND (expires_at IS NULL OR expires_at > ?)
+           AND substr(payload, 1, 1) = '{'
+           AND json_valid(payload)
+           AND COALESCE(json_extract(payload, '$.viewOnce'), 0) = 0`,
       )
-        .bind(JSON.stringify(referencedIds), openVaultIdsJson)
-        .all<{ id: string; payload: string }>();
+        .bind(JSON.stringify(referencedIds), eligibleIdsJson, at)
+        .all<{ id: string; vault_id: string; payload: string; expires_at: number | null }>();
       for (const lr of linkedRows.results) {
         if (!lr.payload || lr.payload.startsWith('e1:')) continue;
         try {
           const parsed = parsePayload(lr.payload);
+          if (parsed.viewOnce) continue;
+          const exp = effectiveExpiresAt(parsed, eligibleById.get(lr.vault_id)?.chat);
+          if (exp !== null && exp <= at) continue;
+          if (exp !== null || lr.expires_at !== null) hasExpiring = true;
           allowedTitles.set(lr.id, displayTitle(parsed as Card));
         } catch {
           // ignore
@@ -224,7 +273,7 @@ export function captureExportPublicRoutes(app: Hono<AppEnv>, now: () => number) 
     const ics = todosToIcs(cards, {
       calendarName: calName,
       includeDone: false,
-      now: now(),
+      now: at,
       titleOf: (id) => allowedTitles.get(id) ?? 'Locked',
     });
     return new Response(ics, {
@@ -232,7 +281,7 @@ export function captureExportPublicRoutes(app: Hono<AppEnv>, now: () => number) 
       headers: {
         'content-type': 'text/calendar; charset=utf-8',
         'content-disposition': 'inline; filename="notes-todos.ics"',
-        'cache-control': 'private, max-age=300',
+        'cache-control': hasExpiring ? 'private, no-store' : 'private, max-age=300',
         'x-content-type-options': 'nosniff',
       },
     });
@@ -263,7 +312,8 @@ export function captureExportSessionRoutes(app: Hono<AppEnv>, googleFetch: Googl
     if (vaultId) {
       const vault = await getVault(c.env.DB, userId, vaultId);
       if (!vault) return c.json({ error: 'Space not found' }, 404);
-      if (vault.lock === 'pin' || vault.withheld || vault.encryption) {
+      const exportable = await listExportableVaults(c.env.DB, userId);
+      if (!exportable.some((v) => v.id === vaultId)) {
         return c.json({ error: 'Private or encrypted spaces can’t be published to a live calendar URL. Use a manual .ics export instead.' }, 400);
       }
     }
@@ -333,16 +383,9 @@ export function captureExportSessionRoutes(app: Hono<AppEnv>, googleFetch: Googl
     const cfg = driveConfig(c, googleFetch);
     if (!cfg) return c.json({ error: 'Google Drive is not configured on this server.' }, 501);
 
-    const contentLength = Number(c.req.header('content-length') ?? '');
-    if (Number.isFinite(contentLength) && contentLength > MAX_DRIVE_BACKUP_BYTES + LEGACY_ENVELOPE_HEADROOM) {
-      return c.json({ error: 'Backup is larger than 20 MB.' }, 413);
-    }
-
-    const raw = await c.req.arrayBuffer().catch(() => null);
+    const raw = await readBoundedBody(c.req.raw, MAX_DRIVE_BACKUP_BYTES + LEGACY_ENVELOPE_HEADROOM).catch(() => undefined);
+    if (raw === null) return c.json({ error: 'Backup is larger than 20 MB.' }, 413);
     if (!raw || !raw.byteLength) return c.json({ error: 'Missing backup data.' }, 400);
-    if (raw.byteLength > MAX_DRIVE_BACKUP_BYTES + LEGACY_ENVELOPE_HEADROOM) {
-      return c.json({ error: 'Backup is larger than 20 MB.' }, 413);
-    }
 
     const at = now();
     const parsed = parseDriveBackupPayload(raw, c.req.query('filename') ?? '', at);
@@ -367,7 +410,7 @@ export function captureExportSessionRoutes(app: Hono<AppEnv>, googleFetch: Googl
       if (err instanceof DriveNotConnected) {
         return c.json({ error: 'Connect Google Drive first in Settings → Your data.' }, 409);
       }
-      if (err instanceof DriveFailed) {
+      if (err instanceof DriveFailed || err instanceof UploadExpired) {
         return c.json({ error: 'Could not upload the backup to Google Drive.' }, 502);
       }
       throw err;

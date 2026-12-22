@@ -671,6 +671,113 @@ describe('photos, videos and files shared by their Google Drive link', () => {
     const demo = await share(t, t.ann.cookie, 'demo-photo-x');
     expect([demo.status, await demo.json()]).toEqual([409, { error: 'not_in_drive' }]);
   });
+
+  it('blocks Drive link sharing for trashed, view-once, expired, and GPS-protected originals/videos, enforces view-once/expired download gates & no-store, and masks anonymous photo-places user_id', async () => {
+    const t = await connected();
+    const ben = await t.signIn('ben');
+    const shared = (await (
+      await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Team' }) }, t.ann.cookie)
+    ).json()) as { id: string };
+    await t.call(`/api/vaults/${shared.id}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, t.ann.cookie);
+
+    // Upload view-once photo, expired photo, trashed photo, and Ann's original photo (GPS-protected in non-sharePlaces space).
+    await upload(t, 'photo-vo-01', t.ann.cookie, shared.id);
+    await upload(t, 'photo-exp-01', t.ann.cookie, shared.id);
+    await upload(t, 'photo-trash-01', t.ann.cookie, shared.id);
+    await upload(t, 'photo-gps-01-original', t.ann.cookie, shared.id);
+    await t.db.prepare(`UPDATE attachments SET trashed_at = 100 WHERE id = 'photo-trash-01'`).run();
+
+    await t.push(t.ann.cookie, [
+      {
+        id: 'card-vo-att',
+        vault_id: shared.id,
+        updated_at: 1_000,
+        deleted: false,
+        seq: 0,
+        payload: JSON.stringify({
+          type: 'note',
+          title: '',
+          viewOnce: true,
+          tags: [],
+          createdAt: 1_000,
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-vo-01' } }] },
+        }),
+      },
+      {
+        id: 'card-exp-att',
+        vault_id: shared.id,
+        updated_at: 1_000,
+        deleted: false,
+        seq: 0,
+        expires_at: 500,
+        payload: JSON.stringify({
+          type: 'note',
+          title: '',
+          expiresAt: 500,
+          tags: [],
+          createdAt: 100,
+          content: { type: 'doc', content: [{ type: 'photo', attrs: { id: 'photo-exp-01' } }] },
+        }),
+      },
+    ]);
+
+    // Link sharing is blocked for trashed, view-once, expired, and another member's GPS-protected original.
+    expect((await share(t, t.ann.cookie, 'photo-trash-01')).status).toBe(404);
+    expect((await share(t, t.ann.cookie, 'photo-vo-01')).status).toBe(404);
+    expect((await share(t, t.ann.cookie, 'photo-exp-01')).status).toBe(404);
+    expect((await share(t, ben.cookie, 'photo-gps-01-original')).status).toBe(404);
+    expect(((await (await t.call('/api/attachments/photo-gps-01-original/link', {}, ben.cookie)).json()) as LinkState).can).toBe(false);
+
+    // Download: unviewed view-once photo succeeds with Cache-Control: private, no-store.
+    const firstGet = await t.call('/api/attachments/photo-vo-01', {}, ben.cookie);
+    expect(firstGet.status).toBe(200);
+    expect(firstGet.headers.get('cache-control')).toBe('private, no-store');
+
+    // Once Ben consumes card-vo-att, re-downloading photo-vo-01 returns 404 — even if Ben creates a normal note mentioning the ID.
+    expect((await t.call('/api/cards/card-vo-att/view-once', { method: 'POST' }, ben.cookie)).status).toBe(200);
+    await t.push(ben.cookie, [
+      {
+        id: 'card-spoof-vo',
+        vault_id: shared.id,
+        updated_at: 2_000,
+        deleted: false,
+        seq: 0,
+        payload: JSON.stringify({
+          type: 'note',
+          title: 'photo-vo-01',
+          tags: [],
+          createdAt: 2_000,
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'photo-vo-01' }] }] },
+        }),
+      },
+    ]);
+    expect((await t.call('/api/attachments/photo-vo-01', {}, ben.cookie)).status).toBe(404);
+    expect((await share(t, ben.cookie, 'photo-vo-01')).status).toBe(404);
+    expect((await t.call('/api/attachments/photo-vo-01/link', {}, ben.cookie)).status).toBe(404);
+
+    // Even if Ann previously shared her own original's Drive link, GET /link masks url=null for Ben while sharePlaces is off.
+    expect((await share(t, t.ann.cookie, 'photo-gps-01-original')).status).toBe(200);
+    expect(await (await t.call('/api/attachments/photo-gps-01-original/link', {}, ben.cookie)).json()).toEqual({ url: null, can: false });
+
+    // Expired disappearing attachment returns 404 even before cron runs.
+    expect((await t.call('/api/attachments/photo-exp-01', {}, ben.cookie)).status).toBe(404);
+
+    // Anonymous member's user_id in GET /photo-places is masked to alias_id for other members.
+    await t.call(`/api/vaults/${shared.id}`, { method: 'PATCH', body: JSON.stringify({ chat: { sharePlaces: true } }) }, t.ann.cookie);
+    await t.db
+      .prepare(`UPDATE vault_members SET alias = 'Fox', alias_id = 'anon-ann-1' WHERE vault_id = ? AND user_id = ?`)
+      .bind(shared.id, t.ann.user.id)
+      .run();
+    await t.call(
+      '/api/photo-places/photo-gps-01-original',
+      { method: 'PUT', body: JSON.stringify({ vault: shared.id, data: JSON.stringify({ lat: 37.4, lng: -122.1 }) }) },
+      t.ann.cookie,
+    );
+    const benPlaces = (await (await t.call('/api/photo-places', {}, ben.cookie)).json()) as { places: { photo_id: string; user_id: string; mine: boolean }[] };
+    const found = benPlaces.places.find((p) => p.photo_id === 'photo-gps-01-original');
+    expect(found).toMatchObject({ user_id: 'anon-ann-1', mine: false });
+    expect(found?.user_id).not.toBe(t.ann.user.id);
+  });
 });
 
 describe('Google Drive storage meter', () => {

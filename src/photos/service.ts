@@ -323,15 +323,15 @@ export class PhotoService {
     kind: 'photo' | 'video',
     file: File | Blob,
     vaultId: string,
-    { motionVideo, at, id }: { motionVideo?: File; at?: { lat: number; lng: number }; id?: string } = {},
+    { motionVideo, at, id, skipVision }: { motionVideo?: File; at?: { lat: number; lng: number }; id?: string; skipVision?: boolean } = {},
   ): Promise<{ node: JSONNode; placed: boolean }> {
     const sharePlaces = !!this.places?.sharesPlaces(vaultId);
     const added = async () => {
       if (kind === 'video') {
-        const { place, ...attrs } = await this.addVideo(file as File, vaultId, { sharePlaces, id });
+        const { place, ...attrs } = await this.addVideo(file as File, vaultId, { sharePlaces, id, skipVision });
         return { place, attrs };
       }
-      const { id: photoId, width, height, facts, place } = await this.addPhoto(file, vaultId, { sharePlaces, motionVideo, id });
+      const { id: photoId, width, height, facts, place } = await this.addPhoto(file, vaultId, { sharePlaces, motionVideo, id, skipVision });
       return { place, attrs: { id: photoId, ...(width && height ? { width, height } : {}), ...facts } };
     };
     const { place, attrs } = await added();
@@ -359,7 +359,7 @@ export class PhotoService {
   async addPhoto(
     file: Blob,
     vaultId: string,
-    { sharePlaces = false, motionVideo, id: fixedId }: { sharePlaces?: boolean; motionVideo?: File; id?: string } = {},
+    { sharePlaces = false, motionVideo, id: fixedId, skipVision = false }: { sharePlaces?: boolean; motionVideo?: File; id?: string; skipVision?: boolean } = {},
   ): Promise<{ id: string; width: number | null; height: number | null; facts: PhotoFacts; place?: PhotoPlace }> {
     await mustRead(file);
     const [prepared, read, embeddedMotion] = await Promise.all([
@@ -421,7 +421,7 @@ export class PhotoService {
     }
     this.publish({ pending: this.state.pending + count });
     void this.upload();
-    if (!sealed) this.vision?.enqueue(id, vaultId, shown);
+    if (!sealed && !skipVision) this.vision?.enqueue(id, vaultId, shown);
     const place: PhotoPlace = { ...(at ? { lat: at.lat, lng: at.lng } : {}), ...(Object.keys(patches).length ? { patches } : {}) };
     return { id, width: prepared.width, height: prepared.height, facts, ...(Object.keys(place).length ? { place } : {}) };
   }
@@ -475,7 +475,7 @@ export class PhotoService {
    * Saves a video for a card in `vaultId`, as it is, with a still from it (a photo of its own, `posterId`) when this
    * browser can read it, and returns what its block keeps. Throws, saying why, for one too big to upload.
    */
-  async addVideo(file: File, vaultId: string, { sharePlaces = false, id: fixedId }: { sharePlaces?: boolean; id?: string } = {}): Promise<VideoAttrs & { place?: PhotoPlace }> {
+  async addVideo(file: File, vaultId: string, { sharePlaces = false, id: fixedId, skipVision = false }: { sharePlaces?: boolean; id?: string; skipVision?: boolean } = {}): Promise<VideoAttrs & { place?: PhotoPlace }> {
     const name = file.name || 'Video';
     if (file.size > MAX_VIDEO_BYTES) throw new Error(`${name} is ${fileSize(file.size)}. Videos can be up to ${fileSize(MAX_VIDEO_BYTES)}.`);
     if (!file.size) throw new Error(`${name} is empty.`);
@@ -500,7 +500,7 @@ export class PhotoService {
       if (prepared) {
         poster = posterId(id);
         await this.keep({ id: poster, vaultId, ...prepared, uploaded: 0, addedAt: at }, { mime: prepared.mime, width: prepared.width, height: prepared.height });
-        if (!sealed) this.vision?.enqueue(id, vaultId, prepared.blob);
+        if (!sealed && !skipVision) this.vision?.enqueue(id, vaultId, prepared.blob);
         added++;
       }
     }

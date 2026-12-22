@@ -1218,4 +1218,55 @@ describe('calls signaling & lifecycle API', () => {
     const fakeBenSse = await call(`/api/calls/${callId}/events?peer=p-never-joined&after=0&timeout=2000`, {}, ben.cookie);
     expect(fakeBenSse.status).toBe(403);
   });
+
+  it('prevents read-only viewers from co-host promotion/auto-promotion, bounds transcribe WAV bodies, and enforces daily AI quotas', async () => {
+    const fakeAi: AiBinding = {
+      run: async (model) => {
+        if (model === TRANSCRIBE_MODEL) return { text: 'Hello world', transcription_info: { language: 'en' } };
+        if (model === TRANSLATE_MODEL) return { response: JSON.stringify({ from: 'en', pieces: ['Hola mundo'] }) };
+        return {};
+      },
+    };
+    const t = setup({ ai: fakeAi });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+    const send = (cookie: string, method: string, path: string, body?: unknown) =>
+      t.call(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }, cookie);
+
+    const shared = (await (await send(ann.cookie, 'POST', '/api/vaults', { name: 'Lecture' })).json()) as { id: string };
+    await send(ann.cookie, 'POST', `/api/vaults/${shared.id}/members`, { email: ben.user.email, role: 'viewer' });
+
+    const started = (await (
+      await send(ann.cookie, 'POST', '/api/calls', { vault_id: shared.id, kind: 'voice', peer_id: 'p-ann-q', invite: true })
+    ).json()) as { call: CallSession };
+    const callId = started.call.id;
+    const token = started.call.inviteToken!;
+    expect((await send(ben.cookie, 'POST', `/api/calls/${callId}/join`, { peer_id: 'p-ben-viewer' })).status).toBe(200);
+
+    // 1. Host cannot promote read-only viewer Ben to co-host (403).
+    expect((await send(ann.cookie, 'POST', `/api/calls/${callId}/cohost`, { user_id: ben.user.id, co_host: true })).status).toBe(403);
+
+    // 2. Oversized transcribe body is rejected with 413 via readBoundedBody (both member & guest routes).
+    const bigHeader = { 'content-length': String(2 * 1024 * 1024), 'content-type': 'audio/wav' };
+    expect((await t.call(`/api/calls/${callId}/transcribe`, { method: 'POST', headers: bigHeader, body: wavBytes(new Float32Array(1600)) as BodyInit }, ann.cookie)).status).toBe(413);
+
+    expect((await t.call(`/api/public/calls/${token}/join`, { method: 'POST', body: JSON.stringify({ name: 'Guest', peer_id: 'p-gus-q' }) })).status).toBe(200);
+    expect((await t.call(`/api/public/calls/${token}/transcribe?peer=p-gus-q`, { method: 'POST', headers: bigHeader, body: wavBytes(new Float32Array(1600)) as BodyInit })).status).toBe(413);
+
+    // 3. Exhaust Ann's daily transcription & translation quotas -> both Ann and her guest receive 429.
+    const day = new Date(t.advance(0)).toISOString().slice(0, 10);
+    await t.db.prepare(`INSERT OR REPLACE INTO transcription_seconds (user_id, day, seconds) VALUES (?, ?, 3600)`).bind(ann.user.id, day).run();
+    await t.db.prepare(`INSERT OR REPLACE INTO translation_counts (user_id, day, count) VALUES (?, ?, 200)`).bind(ann.user.id, day).run();
+
+    const tinyWav = wavBytes(new Float32Array(1600)) as BodyInit;
+    expect((await t.call(`/api/calls/${callId}/transcribe`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: tinyWav }, ann.cookie)).status).toBe(429);
+    expect((await t.call(`/api/public/calls/${token}/transcribe?peer=p-gus-q`, { method: 'POST', headers: { 'content-type': 'audio/wav' }, body: tinyWav })).status).toBe(429);
+    expect((await send(ann.cookie, 'POST', `/api/calls/${callId}/translate`, { text: 'Hello', to: 'es' })).status).toBe(429);
+    expect((await t.call(`/api/public/calls/${token}/translate`, { method: 'POST', body: JSON.stringify({ peer_id: 'p-gus-q', text: 'Hello', to: 'es' }) })).status).toBe(429);
+    expect((await send(ann.cookie, 'POST', `/api/calls/${callId}/summarize`, { lines: [{ speaker: 'Ann', text: 'Ship it' }] })).status).toBe(429);
+
+    // 4. When host Ann leaves while only viewer Ben remains joined, viewer Ben must NOT be auto-promoted to co-host.
+    const left = (await (await send(ann.cookie, 'POST', `/api/calls/${callId}/leave`, { peer_id: 'p-ann-q' })).json()) as { call: CallSession };
+    expect(left.call.coHosts ?? []).not.toContain(ben.user.id);
+  });
 });

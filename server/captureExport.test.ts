@@ -373,4 +373,93 @@ describe('server capture, clip-url, outgoing .ics feed, Drive backup, and MCP bo
     });
     expect(hugeBatch.result?.isError).toBe(true);
   });
+
+  it('blocks non-owners from exporting owner PIN-locked/hidden spaces, excludes view-once/expired todos & out-of-scope cardLinks, and rejects oversized legacy backup wrappers', async () => {
+    const startAt = Date.parse('2026-12-20T12:00:00Z');
+    const t = setup({ startAt, clientSecret: 'secret' });
+    const ann = await t.signIn('ann');
+    const ben = await t.signIn('ben');
+
+    // Ann creates a PIN-locked shared space (without members_need_pin) and invites Ben.
+    const lockedShared = (await (
+      await t.call(
+        '/api/vaults',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: 'Owner Locked Shared',
+            pin: { salt: 'c2FsdA==', hash: 'aGFzaA==', iterations: 300_000 },
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as { id: string };
+    await t.call(`/api/vaults/${lockedShared.id}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+
+    // Ann also creates an open shared space and another open space (out of scope for a scoped feed).
+    const openSpace = (await (await t.call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Open Shared' }) }, ann.cookie)).json()) as { id: string };
+    await t.call(`/api/vaults/${openSpace.id}/members`, { method: 'POST', body: JSON.stringify({ email: ben.user.email, role: 'editor' }) }, ann.cookie);
+
+    await t.push(ann.cookie, [
+      rec(lockedShared.id, 'locked-todo', {
+        payload: JSON.stringify({ type: 'todo', title: 'Owner Secret Todo', status: 'open', due: '2026-12-22', content: { type: 'doc', content: [] }, tags: [], createdAt: startAt }),
+      }),
+      rec(openSpace.id, 'vo-todo', {
+        payload: JSON.stringify({ type: 'todo', title: 'ViewOnce Todo', status: 'open', due: '2026-12-22', viewOnce: true, content: { type: 'doc', content: [] }, tags: [], createdAt: startAt }),
+      }),
+      rec(openSpace.id, 'exp-todo', {
+        expires_at: startAt - 1000,
+        payload: JSON.stringify({ type: 'todo', title: 'Expired Todo', status: 'open', due: '2026-12-22', expiresAt: startAt - 1000, content: { type: 'doc', content: [] }, tags: [], createdAt: startAt - 5000 }),
+      }),
+      rec(openSpace.id, 'live-expiring-todo', {
+        expires_at: startAt + 60_000,
+        payload: JSON.stringify({
+          type: 'todo',
+          title: 'Live Expiring Todo',
+          status: 'open',
+          due: '2026-12-22',
+          expiresAt: startAt + 60_000,
+          content: {
+            type: 'doc',
+            content: [{ type: 'paragraph', content: [{ type: 'cardLink', attrs: { id: 'ben-other-note', title: 'Fallback' } }] }],
+          },
+          tags: [],
+          createdAt: startAt,
+        }),
+      }),
+    ]);
+    await t.push(ben.cookie, [
+      rec(ben.vault, 'ben-other-note', {
+        payload: JSON.stringify({ type: 'note', title: 'OutOfScope Personal Title', content: { type: 'doc', content: [] }, tags: [], createdAt: startAt }),
+      }),
+    ]);
+
+    // Ben CANNOT enable a calendar feed scoped to Ann's owner-PIN-locked shared space.
+    expect(
+      (await t.call('/api/export/calendar-feed/enable', { method: 'POST', body: JSON.stringify({ vaultId: lockedShared.id }) }, ben.cookie)).status,
+    ).toBe(400);
+
+    // Even an all-spaces feed for Ben must exclude Ann's owner-PIN-locked shared space, viewOnce todos, and expired todos.
+    const allFeed = (await (await t.call('/api/export/calendar-feed/enable', { method: 'POST', body: JSON.stringify({}) }, ben.cookie)).json()) as { url: string };
+    const allRes = await t.call(new URL(allFeed.url).pathname);
+    expect(allRes.status).toBe(200);
+    expect(allRes.headers.get('cache-control')).toBe('private, no-store');
+    const allText = await allRes.text();
+    expect(allText).toContain('SUMMARY:Live Expiring Todo');
+    expect(allText).not.toContain('Owner Secret Todo');
+    expect(allText).not.toContain('ViewOnce Todo');
+    expect(allText).not.toContain('Expired Todo');
+
+    // A feed scoped to openSpace must NOT resolve cardLink titles from Ben's other spaces.
+    const scopedFeed = (await (
+      await t.call('/api/export/calendar-feed/enable', { method: 'POST', body: JSON.stringify({ vaultId: openSpace.id }) }, ben.cookie)
+    ).json()) as { url: string };
+    const scopedText = await (await t.call(new URL(scopedFeed.url).pathname)).text();
+    expect(scopedText).toContain('SUMMARY:Live Expiring Todo');
+    expect(scopedText).not.toContain('OutOfScope Personal Title');
+
+    // Oversized >4 MiB legacy `{ json: ... }` envelope is rejected cleanly with 400 instead of uploaded verbatim.
+    const wrappedLarge = JSON.stringify({ filename: 'old.json', json: JSON.stringify({ ...makeBackup([], []), pad: 'x'.repeat(4_300_000) }) });
+    expect((await t.call('/api/drive/backup', { method: 'POST', body: wrappedLarge }, ann.cookie)).status).toBe(400);
+  });
 });

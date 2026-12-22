@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { canWriteIn } from '../domain/access';
+import { effectiveExpiresAt } from '../domain/chatSettings';
 import { displayPhotoId, mediaItems } from '../domain/content';
 import { onEveryPage } from '../domain/library';
 import type { PhotoVision } from '../domain/photoVision';
@@ -15,13 +16,16 @@ export interface EligibleVisionPhoto {
   vaultId: string;
 }
 
-/** Photos in unlocked writable spaces whose privacy settings allow server Photo search & OCR. */
+/** Photos in unlocked writable spaces whose privacy settings allow server Photo search & OCR (excludes view-once and disappearing/auto-delete cards). */
 export function eligibleVisionPhotos(liveCards: readonly Card[], vaults: readonly Vault[], locked: ReadonlySet<string>): EligibleVisionPhoto[] {
-  const eligibleVaultIds = new Set(vaults.filter((v) => vaultAllowsPhotoOcr(v) && canWriteIn(v, locked)).map((v) => v.id));
+  const eligibleVaults = new Map(vaults.filter((v) => vaultAllowsPhotoOcr(v) && canWriteIn(v, locked)).map((v) => [v.id, v]));
   const seen = new Set<string>();
   const out: EligibleVisionPhoto[] = [];
   for (const card of liveCards) {
-    if (card.type === 'tag' || !eligibleVaultIds.has(card.vaultId)) continue;
+    if (card.type === 'tag') continue;
+    const vault = eligibleVaults.get(card.vaultId);
+    if (!vault) continue;
+    if (card.viewOnce || effectiveExpiresAt(card, vault.chat) !== null) continue;
     for (const m of onEveryPage(card, mediaItems)) {
       if (seen.has(m.id)) continue;
       const displayId = m.video ? (m.video.poster ?? '') : displayPhotoId(m.id, m.facts);

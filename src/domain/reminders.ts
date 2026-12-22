@@ -24,9 +24,9 @@ export interface Reminder {
   due_time: string | null;
 }
 
-/** What a card reminds of: an open todo with a due date, not waiting, archived or a template. */
+/** What a card reminds of: an open todo with a due date, not view-once, waiting, archived or a template. */
 export function reminderOf(card: CardPayload): Reminder | null {
-  if (card.type !== 'todo' || card.status !== 'open' || card.waiting || card.archived || card.template || !isDateKey(card.due)) return null;
+  if (card.type !== 'todo' || card.status !== 'open' || card.viewOnce || card.waiting || card.archived || card.template || !isDateKey(card.due)) return null;
   return { title: card.title.trim() || 'Todo', due: card.due, due_time: isTimeKey(card.dueTime) ? card.dueTime : null };
 }
 

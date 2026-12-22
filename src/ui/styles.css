@@ -10385,6 +10385,103 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   flex-direction: column;
   gap: 6px;
 }
+.feed-post__summary {
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.feed-post__summary--loading {
+  font-size: 13px;
+  color: var(--muted);
+}
+.feed-post__summary-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.feed-cfg__ai-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.feed-cfg__ai-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.feed-cfg__ai-pill {
+  appearance: none;
+  font: inherit;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 3px 10px;
+  min-height: 28px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.feed-cfg__ai-pill:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.feed-cfg__ai-pill.is-active {
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  color: var(--accent);
+  font-weight: 600;
+}
+.feed-cfg__ai-pill:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+.feed-cfg__dcard-ai {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.feed-cfg__dcard-ai-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.feed-cfg__dcard-ai-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--sunken);
+}
+.feed-cfg__dcard-ai-row .feed-cfg__ai-row {
+  margin-top: 0;
+}
+.feed-cfg__dcard-ai-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .feed-comments__summary-head {
   display: flex;
   flex-wrap: wrap;

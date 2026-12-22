@@ -79,12 +79,14 @@ final class WebRtcCallEngine {
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var engineGen: UInt64 = 0
     @ObservationIgnored private var audioSessionConfigured = false
+    @ObservationIgnored private var screenShareStarting = false
 
     fileprivate final class PeerSlot: NSObject, @unchecked Sendable {
         let remotePeerId: String
         let polite: Bool
         let connection: RTCPeerConnection
         var makingOffer = false
+        var settingRemoteOffer = false
         var ignoreOffer = false
         var pendingIce: [RTCIceCandidate] = []
         var localFingerprint: String?
@@ -282,6 +284,7 @@ final class WebRtcCallEngine {
         screenVideoTrack?.isEnabled = false
         screenVideoTrack = nil
         screenShareActive = false
+        screenShareStarting = false
         localAudioTrack?.isEnabled = false
         localAudioTrack = nil
         for (_, slot) in peers {
@@ -379,15 +382,20 @@ final class WebRtcCallEngine {
         guard isActive else { return false }
         let gen = engineGen
         if enabled {
-            guard !screenShareActive, let factory else { return screenShareActive }
+            guard !screenShareActive, !screenShareStarting, let factory else { return screenShareActive }
+            screenShareStarting = true
+            defer { if engineGen == gen { screenShareStarting = false } }
             let src = factory.videoSource()
             let track = factory.videoTrack(with: src, trackId: "screen0")
             track.isEnabled = true
             let cap = CallScreenCapturer(videoSource: src)
             let ok = await cap.start()
-            guard ok, isActive, engineGen == gen else {
+            guard ok, isActive, engineGen == gen, screenShareStarting, !screenShareActive else {
                 await cap.stop()
-                return false
+                return screenShareActive
+            }
+            if let oldCap = screenCapturer {
+                await oldCap.stop()
             }
             screenCapturer = cap
             screenVideoTrack = track
@@ -396,6 +404,7 @@ final class WebRtcCallEngine {
             updateProximityMonitoring()
             return true
         } else {
+            screenShareStarting = false
             if let cap = screenCapturer {
                 await cap.stop()
             }
@@ -465,12 +474,26 @@ final class WebRtcCallEngine {
             let offerCollision = (type == .offer) && (slot.makingOffer || slot.connection.signalingState != .stable)
             slot.ignoreOffer = !slot.polite && offerCollision
             if slot.ignoreOffer { return }
+            if type == .offer { slot.settingRemoteOffer = true }
+            defer { if type == .offer { slot.settingRemoteOffer = false } }
             do {
                 if offerCollision && slot.connection.signalingState == .haveLocalOffer {
                     try await setLocalDescription(slot.connection, RTCSessionDescription(type: .rollback, sdp: ""))
                     guard isCurrent(slot) else { return }
                 }
-                try await setRemoteDescription(slot.connection, desc)
+                do {
+                    try await setRemoteDescription(slot.connection, desc)
+                } catch {
+                    // Polite peer glare recovery: if a concurrent createOffer transitioned to haveLocalOffer before
+                    // setRemoteDescription ran, roll back and apply the remote offer cleanly.
+                    guard type == .offer, slot.polite, isCurrent(slot),
+                          slot.connection.signalingState == .haveLocalOffer else {
+                        throw error
+                    }
+                    try await setLocalDescription(slot.connection, RTCSessionDescription(type: .rollback, sdp: ""))
+                    guard isCurrent(slot) else { return }
+                    try await setRemoteDescription(slot.connection, desc)
+                }
                 guard isCurrent(slot) else { return }
                 slot.remoteFingerprint = Calls.extractSdpFingerprint(sdpString)
                 maybeEmitSafetyEmojis(for: slot)
@@ -555,6 +578,10 @@ final class WebRtcCallEngine {
         slot.captionChannel?.close()
         slot.captionChannel = channel
         channel.delegate = slot
+        // Incoming data channels delivered via didOpen may already be .open, so notify listeners immediately.
+        if channel.readyState == .open {
+            callbacks?.onDataChannelOpen(slot.remotePeerId)
+        }
     }
 
     /// Starts lightweight local microphone tapping for live captions (~100 ms 16 kHz linear16 PCM frames for
@@ -693,12 +720,12 @@ final class WebRtcCallEngine {
         if !iceRestart && slot.polite && slot.connection.localDescription == nil && slot.connection.remoteDescription == nil {
             return
         }
-        guard !slot.makingOffer, slot.connection.signalingState == .stable else { return }
+        guard !slot.makingOffer, !slot.settingRemoteOffer, slot.connection.signalingState == .stable else { return }
         slot.makingOffer = true
         defer { slot.makingOffer = false }
         do {
             let offer = try await createOffer(slot.connection, iceRestart: iceRestart)
-            guard isCurrent(slot), slot.connection.signalingState == .stable else { return }
+            guard isCurrent(slot), !slot.settingRemoteOffer, slot.connection.signalingState == .stable else { return }
             try await setLocalDescription(slot.connection, offer)
             guard isCurrent(slot) else { return }
             slot.localFingerprint = Calls.extractSdpFingerprint(offer.sdp)
@@ -899,8 +926,9 @@ final class WebRtcCallEngine {
     // MARK: - Media Capture & Audio Routing
 
     private func enableLocalVideo() async {
+        let gen = engineGen
         let allowed = await requestMediaPermission(for: .video)
-        guard isActive, let factory = self.factory else { return }
+        guard isActive, engineGen == gen, let factory = self.factory else { return }
         guard allowed else {
             localVideoActive = false
             return
@@ -975,7 +1003,10 @@ final class WebRtcCallEngine {
             var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
             if speakerOn { options.insert(.defaultToSpeaker) }
             try rtcSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
-            try rtcSession.setActive(true)
+            // When CallKit owns manual audio activation, avoid calling setActive(true) directly before didActivate.
+            if !rtcSession.useManualAudio {
+                try rtcSession.setActive(true)
+            }
             // Never rip audio away from connected AirPods/Bluetooth/wired headsets unless the user explicitly tapped Speaker.
             let shouldOverrideSpeaker = speakerOn && (explicitUserChoice || !hasExternalAudioOutput())
             try rtcSession.overrideOutputAudioPort(shouldOverrideSpeaker ? .speaker : .none)
@@ -1164,11 +1195,17 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {
+        let removedVideo = stream.videoTracks
+        let removedAudio = stream.audioTracks
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
-            owner.remoteVideoTracks.removeValue(forKey: pid)
-            owner.clearRemoteAudio(peerId: pid)
+            if let curVideo = owner.remoteVideoTracks[pid], removedVideo.contains(where: { $0 === curVideo }) {
+                owner.remoteVideoTracks.removeValue(forKey: pid)
+            }
+            if let curAudio = owner.remoteAudioTracks[pid], removedAudio.contains(where: { $0 === curAudio }) {
+                owner.clearRemoteAudio(peerId: pid)
+            }
         }
     }
 
@@ -1185,14 +1222,18 @@ extension WebRtcCallEngine.PeerSlot: RTCPeerConnectionDelegate {
     }
 
     nonisolated func peerConnection(_ peerConnection: RTCPeerConnection, didRemove rtpReceiver: RTCRtpReceiver) {
-        let isVideo = rtpReceiver.track is RTCVideoTrack
-        let isAudio = rtpReceiver.track is RTCAudioTrack
-        guard isVideo || isAudio else { return }
+        let videoTrack = rtpReceiver.track as? RTCVideoTrack
+        let audioTrack = rtpReceiver.track as? RTCAudioTrack
+        guard videoTrack != nil || audioTrack != nil else { return }
         let pid = remotePeerId
         Task { @MainActor [weak owner, weak self] in
             guard let owner, let self, owner.isCurrent(self) else { return }
-            if isVideo { owner.remoteVideoTracks.removeValue(forKey: pid) }
-            if isAudio { owner.clearRemoteAudio(peerId: pid) }
+            if let videoTrack, owner.remoteVideoTracks[pid] === videoTrack {
+                owner.remoteVideoTracks.removeValue(forKey: pid)
+            }
+            if let audioTrack, owner.remoteAudioTracks[pid] === audioTrack {
+                owner.clearRemoteAudio(peerId: pid)
+            }
         }
     }
 

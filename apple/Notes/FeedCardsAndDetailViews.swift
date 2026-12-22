@@ -247,7 +247,9 @@ struct FeedAvatarView: View {
             loadedImage = nil
             guard let safeUrl = DcardFeeds.sanitizeAvatarURL(avatarUrl) else { return }
             let api = allowProxy && !model.viewOnly ? model.api : nil
-            loadedImage = await PttCommentThumbLoader.shared.load(url: safeUrl, proxyAPI: api)
+            let loaded = await PttCommentThumbLoader.shared.load(url: safeUrl, proxyAPI: api)
+            guard !Task.isCancelled else { return }
+            loadedImage = loaded
         }
     }
 }
@@ -326,11 +328,13 @@ struct FeedRemoteImageView: View {
             for candidate in candidates {
                 guard !Task.isCancelled, let u = URL(string: candidate) else { break }
                 if let loaded = await PttCommentThumbLoader.shared.load(url: u, proxyAPI: api) {
+                    guard !Task.isCancelled else { return }
                     cgImage = loaded
                     resolvedUrl = candidate
                     return
                 }
             }
+            guard !Task.isCancelled else { return }
             failed = true
         }
     }
@@ -442,7 +446,7 @@ struct ShortMediaLinkCardView: View {
     @State private var showMedia = true
     @State private var expandedVideoUrl: URL?
     @State private var videoPlayer: AVPlayer?
-    @State private var didAutoAttempt = false
+    @State private var resolvedCanonicalUrl = ""
 
     private var metaLine: String? {
         guard let r = result else { return nil }
@@ -486,12 +490,19 @@ struct ShortMediaLinkCardView: View {
         } else {
             cardContent
                 .task(id: link.canonicalUrl) {
-                    guard !didAutoAttempt else { return }
-                    didAutoAttempt = true
+                    guard resolvedCanonicalUrl != link.canonicalUrl else { return }
+                    resolvedCanonicalUrl = link.canonicalUrl
+                    result = nil
+                    errorMessage = nil
+                    videoPlayer?.pause()
+                    videoPlayer = nil
+                    expandedVideoUrl = nil
                     if let cached = await ShortMediaCache.shared.get(link.canonicalUrl) {
+                        guard !Task.isCancelled, resolvedCanonicalUrl == link.canonicalUrl else { return }
                         applyResult(cached, isManual: false)
                         return
                     }
+                    guard !Task.isCancelled, resolvedCanonicalUrl == link.canonicalUrl else { return }
                     let extra = group?.verifiedPasswords ?? []
                     let dateCands = ShortMediaLink.buildDatePasswordCandidates(postCreatedAt: postCreatedAt)
                     var merged: [String] = []
@@ -656,19 +667,23 @@ struct ShortMediaLinkCardView: View {
     @MainActor
     private func resolve(password: String?, candidates: [String]?, fromBroadcast: Bool = false) async {
         guard allowServerPreview, !model.viewOnly else { return }
+        let targetUrl = link.canonicalUrl
         loading = true
         errorMessage = nil
-        defer { loading = false }
+        defer { if targetUrl == link.canonicalUrl { loading = false } }
         let gen = await ShortMediaCache.shared.currentGeneration()
+        guard !Task.isCancelled, targetUrl == link.canonicalUrl else { return }
         do {
             let res = try await model.api.resolveShortMedia(
-                url: link.canonicalUrl,
+                url: targetUrl,
                 password: password,
                 candidatePasswords: candidates
             )
-            await ShortMediaCache.shared.set(link.canonicalUrl, response: res, expectedGeneration: gen)
+            await ShortMediaCache.shared.set(targetUrl, response: res, expectedGeneration: gen)
+            guard !Task.isCancelled, targetUrl == link.canonicalUrl else { return }
             applyResult(res, isManual: password != nil && !fromBroadcast)
         } catch {
+            guard !Task.isCancelled, targetUrl == link.canonicalUrl else { return }
             errorMessage = PttFeeds.friendlyError(error, fallback: "Could not load short-media preview.")
         }
     }
@@ -1786,7 +1801,7 @@ struct DcardCommentsSection: View {
     private var vault: Vault? { model.vault(card.vaultId) }
     private var cloudAiAllowed: Bool {
         guard let v = vault else { return false }
-        return !v.isEncrypted && v.allowsCloudTranslate && !model.viewOnly
+        return !v.isEncrypted && !v.isWithheld && v.allowsCloudTranslate && !model.viewOnly
     }
     private var mutedAuthorsLower: Set<String> {
         Set((vault?.chat?.feed?.mutedAuthors ?? []).map { $0.lowercased() })
@@ -1889,17 +1904,19 @@ struct DcardCommentsSection: View {
                 }
             }
 
-            if feed.dcardComments.count >= 6 {
+            if feed.dcardComments.count >= 6 || focusAuthor != nil {
                 HStack(spacing: 6) {
-                    ForEach(DcardCommentFilterMode.allCases, id: \.self) { mode in
-                        let active = filterMode == mode
-                        Button(mode.label) { filterMode = mode }
-                            .font(.caption.weight(active ? .semibold : .regular))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
-                            .foregroundStyle(active ? Theme.accent : Theme.muted)
-                            .buttonStyle(.plain)
+                    if feed.dcardComments.count >= 6 {
+                        ForEach(DcardCommentFilterMode.allCases, id: \.self) { mode in
+                            let active = filterMode == mode
+                            Button(mode.label) { filterMode = mode }
+                                .font(.caption.weight(active ? .semibold : .regular))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(active ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                                .foregroundStyle(active ? Theme.accent : Theme.muted)
+                                .buttonStyle(.plain)
+                        }
                     }
                     if let focus = focusAuthor {
                         Button {
@@ -2244,7 +2261,7 @@ struct DcardCommentsSection: View {
             Button(focusAuthor?.key == authorKey ? "Show all authors" : "Only comments by \(author)") {
                 focusAuthor = focusAuthor?.key == authorKey ? nil : (authorKey, author)
             }
-            if authorKey != "op", vault?.isAdmin == true {
+            if authorKey != "op", vault?.isFeedSpace == true, vault?.isAdmin == true, !model.viewOnly {
                 Divider()
                 Button(isBlocked ? "Unblock \(author)" : "Block \(author)", role: isBlocked ? nil : .destructive) {
                     toggleBlockAuthor(authorKey: authorKey, author: author, currentlyBlocked: isBlocked)
@@ -2262,12 +2279,12 @@ struct DcardCommentsSection: View {
     }
 
     private func toggleBlockAuthor(authorKey: String, author: String, currentlyBlocked: Bool) {
-        guard let vault else { return }
+        guard let vault, vault.isFeedSpace, vault.isAdmin, !model.viewOnly else { return }
         let handle = authorKey.hasPrefix("persona:") ? String(authorKey.dropFirst(8)) : author.trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
         guard !handle.isEmpty else { return }
         Task {
             var chat = vault.chat ?? Vault.ChatSettings()
-            var fs = chat.feed ?? Vault.FeedSettings(enabled: vault.isFeedSpace ? true : nil)
+            var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
             var list = fs.mutedAuthors ?? []
             if currentlyBlocked {
                 list.removeAll { $0.lowercased() == handle.lowercased() }
@@ -2275,7 +2292,7 @@ struct DcardCommentsSection: View {
                 list.append(handle)
             }
             fs.mutedAuthors = list.isEmpty ? nil : list
-            chat.feed = fs.normalized ?? (vault.isFeedSpace ? Vault.FeedSettings(enabled: true) : nil)
+            chat.feed = fs.normalized ?? Vault.FeedSettings(enabled: true)
             do {
                 try await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
                 model.say(currentlyBlocked ? "Unblocked \(author)" : "Blocked \(author)")

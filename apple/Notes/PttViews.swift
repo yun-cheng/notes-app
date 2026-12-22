@@ -286,7 +286,7 @@ struct PttCommentsView: View {
 
     private var cloudAiAllowed: Bool {
         guard let vault else { return false }
-        return !vault.isEncrypted && !vault.isWithheld && vault.allowsCloudTranslate
+        return !vault.isEncrypted && !vault.isWithheld && !model.viewOnly && vault.allowsCloudTranslate
     }
 
     private var effectiveAllowServerPreview: Bool {
@@ -510,7 +510,7 @@ struct PttCommentsView: View {
                 let hiddenCount = max(0, items.count - visible.count)
                 let op = authorIdLower
                 let mutedSet = mutedAuthorsLower
-                let isAdmin = vault?.isAdmin == true
+                let canBlockAuthors = vault?.isFeedSpace == true && vault?.isAdmin == true && !model.viewOnly
                 LazyVStack(alignment: .leading, spacing: 4) {
                     ForEach(visible) { item in
                         let uidLower = item.userId.lowercased()
@@ -526,7 +526,7 @@ struct PttCommentsView: View {
                                 Button("Show") { peekedBlockedFloors.insert(item.floor) }
                                     .font(.caption)
                                     .buttonStyle(.borderless)
-                                if isAdmin {
+                                if canBlockAuthors {
                                     Button("Unblock") { toggleBlockPttAuthor(item.userId, currentlyBlocked: true) }
                                         .font(.caption)
                                         .buttonStyle(.borderless)
@@ -541,7 +541,7 @@ struct PttCommentsView: View {
                                 isOp: !op.isEmpty && uidLower == op,
                                 isHighlighted: isHighlighted,
                                 isBlocked: isBlocked,
-                                canBlock: isAdmin && !uidLower.isEmpty,
+                                canBlock: canBlockAuthors && !uidLower.isEmpty,
                                 showImages: showImages,
                                 allowServerPreview: effectiveAllowServerPreview,
                                 postCreatedAt: card.createdAt,
@@ -673,12 +673,12 @@ struct PttCommentsView: View {
 
     @MainActor
     private func toggleBlockPttAuthor(_ userId: String, currentlyBlocked: Bool) {
-        guard let vault else { return }
+        guard let vault, vault.isFeedSpace, vault.isAdmin, !model.viewOnly else { return }
         let clean = userId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         Task {
             var chat = vault.chat ?? Vault.ChatSettings()
-            var fs = chat.feed ?? Vault.FeedSettings(enabled: vault.isFeedSpace ? true : nil)
+            var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
             var list = fs.mutedAuthors ?? []
             if currentlyBlocked {
                 list.removeAll { $0.lowercased() == clean.lowercased() }
@@ -686,7 +686,7 @@ struct PttCommentsView: View {
                 list.append(clean)
             }
             fs.mutedAuthors = list.isEmpty ? nil : list
-            chat.feed = fs.normalized ?? (vault.isFeedSpace ? Vault.FeedSettings(enabled: true) : nil)
+            chat.feed = fs.normalized ?? Vault.FeedSettings(enabled: true)
             do {
                 try await VaultEncryption(model: model).save(vault, VaultChanges(chat: .some(chat.normalized)))
                 model.say(currentlyBlocked ? "Unblocked \(clean)" : "Blocked \(clean)")
@@ -1121,8 +1121,7 @@ actor PttCommentThumbLoader {
            let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
            url.user() == nil, url.password() == nil,
            (url.port == nil || url.port == 80 || url.port == 443),
-           let host = url.host(), Self.isPublicHostName(host),
-           (Self.isPublicIPString(host) ?? true),
+           let host = url.host(), FeedDisplay.isPublicHost(host),
            let data = try? await proxyAPI.fetchWebPicture(url: url.absoluteString),
            data.count <= 10 * 1024 * 1024,
            let cgImage = Self.decodeThumbnail(from: data) {

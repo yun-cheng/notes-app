@@ -1,6 +1,13 @@
 import { plainText } from './content';
 import { isDateKey, isTimeKey } from './dates';
-import type { Card, TodoCard } from './types';
+import { isRepeat } from './repeat';
+import type { Card, Repeat, TodoCard } from './types';
+
+function repeatToRrule(repeat: Repeat): string {
+  if (repeat.unit === 'weekday') return 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR';
+  const freq = repeat.unit === 'day' ? 'DAILY' : repeat.unit === 'week' ? 'WEEKLY' : repeat.unit === 'month' ? 'MONTHLY' : 'YEARLY';
+  return repeat.every > 1 ? `FREQ=${freq};INTERVAL=${repeat.every}` : `FREQ=${freq}`;
+}
 
 function escapeIcs(raw: string): string {
   return raw
@@ -94,6 +101,7 @@ export function todosToIcs(
         !c.deleted &&
         !c.archived &&
         !c.template &&
+        !c.viewOnce &&
         !!c.due &&
         isDateKey(c.due) &&
         (includeDone || c.status !== 'done'),
@@ -124,6 +132,7 @@ export function todosToIcs(
       lines.push(`DTSTART;VALUE=DATE:${validStart.replace(/-/g, '')}`);
       lines.push(`DTEND;VALUE=DATE:${exclusiveEnd.replace(/-/g, '')}`);
     }
+    if (isRepeat(card.repeat)) lines.push(`RRULE:${repeatToRrule(card.repeat)}`);
     lines.push(`SUMMARY:${escapeIcs(card.status === 'done' ? `✓ ${summary}` : summary)}`);
     if (body) lines.push(`DESCRIPTION:${escapeIcs(body.slice(0, 4000))}`);
     // RFC 5545 §3.8.1.11: VEVENT allows TENTATIVE | CONFIRMED | CANCELLED (not COMPLETED).

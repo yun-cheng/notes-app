@@ -279,6 +279,17 @@ describe('richExport (Markdown+Media ZIP, Printable HTML, Outgoing ICS, Web Clip
     for (const line of rawLines) {
       expect(new TextEncoder().encode(line).byteLength).toBeLessThanOrEqual(75);
     }
+
+    // Repeating todos emit RRULE and view-once todos are never exported to .ics
+    const repeating: Card[] = [
+      { ...lateTodo, id: 'rep-weekday', status: 'open', dueTime: null, repeat: { unit: 'weekday', every: 1 } },
+      { ...lateTodo, id: 'rep-biweekly', status: 'open', dueTime: null, repeat: { unit: 'week', every: 2 } },
+      { ...lateTodo, id: 'vo-todo', status: 'open', title: 'Secret view once', viewOnce: true },
+    ];
+    const repIcs = todosToIcs(repeating, { now: 1_700_000_000_000 });
+    expect(repIcs).toContain('RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR');
+    expect(repIcs).toContain('RRULE:FREQ=WEEKLY;INTERVAL=2');
+    expect(repIcs).not.toContain('Secret view once');
   });
 
   it('builds a safe Web Clipper bookmarklet URL and falls back on non-http origins', () => {

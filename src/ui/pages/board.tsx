@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router';
-import { canWriteIn } from '../../domain/access';
+import { canWriteIn, permissions } from '../../domain/access';
 import {
   boardColumns,
   columnOf,
@@ -20,7 +20,7 @@ import { displayTitle } from '../../domain/content';
 import { effectiveType, filterParams, type StreamFilter, type StreamItem } from '../../domain/stream';
 import type { TagGroup } from '../../domain/tagGroups';
 import type { NoteCard, TodoCard } from '../../domain/types';
-import { useCards, useToday } from '../../state/CardsContext';
+import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { colorClass } from '../EntryStyle';
 import { Icon } from '../Icon';
 import { cardPath, journalPath, sheetState } from '../paths';
@@ -157,20 +157,26 @@ const BECAME: Record<Exclude<BoardMove['became'], 'moved'>, string> = { done: 'D
  * with arrow keys on the grip.
  */
 export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter }) {
-  const { index, repo } = useCards();
+  const { index, repo, locked } = useCards();
+  const { latest } = useServices();
   const may = usePermissions();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
   const today = useToday();
   const { undoButton } = useUndo();
   const { columns } = kind;
   const [folded, setFolded] = useState(readFolded);
+  const [reveal, setReveal] = useState<{ id: string; seq: number } | null>(null);
   const foldKey = (key: string) => `${kind.id}:${key || 'none'}`;
   // Stored as the columns whose fold was changed from how they start.
   const isFolded = (key: string) => folded.has(foldKey(key)) !== kind.foldedAtFirst(key);
-  const toggleFold = (key: string) => {
+  const setColumnFolded = (key: string, nextFolded: boolean) => {
+    if (isFolded(key) === nextFolded) return;
     const next = new Set(folded);
-    if (next.has(foldKey(key))) next.delete(foldKey(key));
-    else next.add(foldKey(key));
+    if (nextFolded !== kind.foldedAtFirst(key)) next.add(foldKey(key));
+    else next.delete(foldKey(key));
     setFolded(next);
     try {
       localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
@@ -178,15 +184,23 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
       // Kept for this visit only.
     }
   };
+  const toggleFold = (key: string) => setColumnFolded(key, !isFolded(key));
 
   useEffect(() => rememberBoard(kind.id), [kind.id]);
 
   /** Puts a card at a place in a column: changed for the column as the board says, and placed among its cards. */
   const drop = (id: string, to: Target) => {
-    const card = index.byId.get(id);
+    const snap = latest();
+    const card = snap.index.byId.get(id);
     const column = columns.find((c) => c.key === to.key);
     if (!card || (card.type !== 'note' && card.type !== 'todo') || !column) return;
-    if (!may(card).edit) {
+    if (card.deleted || !!card.archived !== !!filter.archived || !!card.template !== !!filter.template) return;
+    const liveMay = (entry: Entry) =>
+      !viewOnlyRef.current &&
+      !entry.deleted &&
+      !snap.locked.has(entry.vaultId) &&
+      permissions(entry, snap.vaults, snap.shared).edit;
+    if (!liveMay(card)) {
       toast("This entry can't be changed here.");
       return;
     }
@@ -199,8 +213,10 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
       toast(`Done for now. “${displayTitle(card)}” is due again ${relativeDayInSentence(move.next, today)}`, { action: undoButton(action) });
       return;
     }
-    const others = column.items.map((i) => i.card).filter((c) => c.id !== id);
-    const positions = placeAt(others, to.index, card);
+    const others = column.items
+      .map((i) => snap.index.byId.get(i.card.id))
+      .filter((c): c is Entry => !!c && (c.type === 'note' || c.type === 'todo') && !c.deleted && c.id !== id);
+    const positions = placeAt(others, to.index, card, liveMay);
     const changed = Object.keys(move.patch).length > 0;
     if (!positions.size && !changed) return;
     // Asked for together, with no waiting in between, so it's one change to undo.
@@ -208,14 +224,28 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     if (changed) void repo.update(id, { ...move.patch, ...(positions.has(id) ? { position: positions.get(id) } : {}) });
     for (const [other, position] of positions) {
       if (other === id && changed) continue;
-      const entry = index.byId.get(other);
-      // Spacing out a column skips what this account can't change; those keep their place by when they were written.
-      if (entry && (entry.type === 'note' || entry.type === 'todo') && may(entry).edit) void repo.update(other, { position });
+      const entry = snap.index.byId.get(other);
+      if (entry && (entry.type === 'note' || entry.type === 'todo') && liveMay(entry)) void repo.update(other, { position });
     }
+    setReveal({ id, seq: Date.now() });
     if (changed) toast(move.became === 'moved' ? `Moved to ${kind.title(to.key)}` : `${BECAME[move.became]}: ${displayTitle(card)}`, { action: undoButton(action) });
   };
 
   const drag = useCardDrag(drop);
+  const draggingId = drag.dragging?.id ?? null;
+  useEffect(() => {
+    if (!draggingId) return;
+    const card = index.byId.get(draggingId);
+    const stillHere =
+      !!card &&
+      (card.type === 'note' || card.type === 'todo') &&
+      !card.deleted &&
+      !!card.archived === !!filter.archived &&
+      !!card.template === !!filter.template &&
+      !locked.has(card.vaultId) &&
+      may(card).edit;
+    if (!stillHere) drag.cancel();
+  }, [draggingId, index, locked, filter.archived, filter.template, may, drag.cancel]);
 
   /** Arrow keys on a card's grip: up and down within its column, left and right to the next column's end. */
   const moveByKey = (e: ReactKeyboardEvent, card: Entry, columnIndex: number, at: number) => {
@@ -227,9 +257,15 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     else if (e.key === 'ArrowRight' && columnIndex < columns.length - 1) to = { key: columns[columnIndex + 1].key, index: Infinity };
     if (!to) return;
     e.preventDefault();
+    if (to.key !== column.key && isFolded(to.key)) setColumnFolded(to.key, false);
     drop(card.id, to);
-    // The card moves to another place in the page: the grip keeps the focus there.
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`.board [data-entry-id="${CSS.escape(card.id)}"] .board__grip`)?.focus());
+    const targetKey = to.key;
+    // The card moves to another place in the page: the grip keeps the focus there (falling back to the target column).
+    requestAnimationFrame(() => {
+      const grip = document.querySelector<HTMLElement>(`.board [data-entry-id="${CSS.escape(card.id)}"] .board__grip`);
+      if (grip) grip.focus();
+      else document.querySelector<HTMLElement>(`.board__column[data-column="${CSS.escape(targetKey)}"] .board__unfold, .board__column[data-column="${CSS.escape(targetKey)}"] .board__fold`)?.focus();
+    });
   };
 
   // Include board scope in each column key so local "Show more" pagination resets when switching space, filter, or board kind.
@@ -246,6 +282,7 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
           folded={isFolded(column.key)}
           onFold={() => toggleFold(column.key)}
           dragging={drag.dragging}
+          reveal={reveal}
           onPointerDown={drag.start}
           onMoveKey={(e, card, at) => moveByKey(e, card, i, at)}
           filter={filter}
@@ -263,15 +300,21 @@ interface ColumnProps {
   folded: boolean;
   onFold: () => void;
   dragging: Dragging | null;
+  reveal: { id: string; seq: number } | null;
   onPointerDown: (e: ReactPointerEvent<HTMLElement>, id: string) => void;
   onMoveKey: (e: ReactKeyboardEvent, card: Entry, at: number) => void;
   filter: StreamFilter;
 }
 
-function Column({ column, title, tint, addInto, folded, onFold, dragging, onPointerDown, onMoveKey, filter }: ColumnProps) {
+function Column({ column, title, tint, addInto, folded, onFold, dragging, reveal, onPointerDown, onMoveKey, filter }: ColumnProps) {
   const { vaults, locked } = useCards();
   const pageStep = column.key === 'done' ? DONE_COLUMN_PAGE : COLUMN_PAGE;
   const [count, setCount] = useState(pageStep);
+  useEffect(() => {
+    if (!reveal) return;
+    const idx = column.items.findIndex((item) => item.card.id === reveal.id);
+    if (idx >= 0) setCount((n) => (idx + 1 > n ? idx + 1 : n));
+  }, [reveal, column.items]);
   const viewOnly = useViewOnly();
   const activeVault = filter.vaultId ? vaults.find((v) => v.id === filter.vaultId) : undefined;
   const canAdd = !viewOnly && !filter.archived && (!filter.vaultId || (!!activeVault && canWriteIn(activeVault, locked)));
@@ -500,7 +543,9 @@ export function useCardDrag(onDrop: (id: string, to: Target) => void, parts: Dra
     window.addEventListener('keydown', keys, true);
   };
 
-  return { board, dragging, start };
+  const cancel = useRef(() => stop.current?.()).current;
+
+  return { board, dragging, start, cancel };
 }
 
 /**

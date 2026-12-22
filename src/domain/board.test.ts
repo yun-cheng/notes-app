@@ -50,10 +50,11 @@ describe('board', () => {
     expect(boardTags(same, status, 'todo', 'todo')).toBe(same);
   });
 
-  it('in a many-choice group, swaps only the column it left', () => {
+  it('in a many-choice group, drops earlier-ranked group tags so rightward drags land in the target column', () => {
     const topics: TagGroup = { ...status, choice: 'many' };
     expect(boardTags(['todo', 'done'], topics, 'todo', 'doing')).toEqual(['done', 'doing']);
     expect(boardTags(['todo', 'done'], topics, 'todo', 'done')).toEqual(['done']);
+    expect(boardTags(['todo', 'doing'], topics, 'todo', 'done')).toEqual(['done']);
     expect(boardTags(['todo', 'done', 'x'], topics, 'todo', '')).toEqual(['x']);
   });
 
@@ -85,6 +86,29 @@ describe('board', () => {
         ['b', 3048],
         ['c', 4072],
       ]);
+    });
+
+    it('re-spaces only the editable span bounded by non-editable anchors without corrupting column order', () => {
+      const ro = at('v', 1500);
+      const col = [at('a', 1000), at('b', 1000), ro];
+      const placed = placeAt(col, 1, at('x', 9000), (c) => c.id !== 'v');
+      expect(placed.has('v')).toBe(false);
+      expect(placed.get('a')).toBeLessThan(placed.get('x')!);
+      expect(placed.get('x')!).toBeLessThan(placed.get('b')!);
+      expect(placed.get('b')!).toBeLessThan(1500);
+
+      // Tied read-only anchors with no room between return empty instead of corrupting order.
+      const tiedRo = [at('v1', 1000), at('v2', 1000)];
+      expect(placeAt(tiedRo, 1, at('x', 9000), () => false).size).toBe(0);
+
+      // Bounded on both sides with room inside (1000, 1004)
+      const bounded = [at('v1', 1000), at('e1', 1000), at('v2', 1004)];
+      const inBetween = placeAt(bounded, 1, at('x', 9000), (c) => c.id !== 'v1' && c.id !== 'v2');
+      expect(inBetween.has('v1')).toBe(false);
+      expect(inBetween.has('v2')).toBe(false);
+      expect(inBetween.get('x')!).toBeGreaterThan(1000);
+      expect(inBetween.get('x')!).toBeLessThan(inBetween.get('e1')!);
+      expect(inBetween.get('e1')!).toBeLessThan(1004);
     });
   });
 
@@ -154,6 +178,8 @@ describe('board', () => {
     const card = todo('t', null, { tags: ['doing'] });
     expect(groupMove(card, status, 'doing', 'todo', '2026-11-17')).toEqual({ patch: { tags: ['todo'] }, became: 'moved' });
     expect(groupMove(card, status, 'doing', 'done', '2026-11-17')).toEqual({ patch: { tags: ['done'], status: 'done' }, became: 'done' });
+    const badRepeat = todo('t2', '2026-11-17', { tags: ['doing'], repeat: { unit: 'day', every: 0 } });
+    expect(groupMove(badRepeat, status, 'doing', 'done', '2026-11-17')).toEqual({ patch: { tags: ['done'], status: 'done' }, became: 'done' });
   });
 });
 

@@ -130,11 +130,18 @@ final class WindowState: Identifiable {
 
     var openEntry: String? {
         didSet {
+            if openEntry == nil {
+                openEntryScrollToComments = false
+            }
             if let oldValue, oldValue != openEntry {
                 boundModel?.handleEntrySheetClosed(oldValue, nextEntryId: openEntry, on: page)
             }
         }
     }
+    /// When opening a feed post via its comments button, scroll directly to the comments anchor.
+    var openEntryScrollToComments = false
+    /// Topic filter selected from inside `FeedPostDetailView`, consumed by `JournalView`.
+    var pendingFeedTopic: String?
     /// Deferred `openEntry` ID queued while another modal (`.sheet` / `.fullScreenCover`) is dismissing on iOS.
     var pendingOpenEntry: String?
     var openStacks: Set<String> = []

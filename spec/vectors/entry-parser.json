@@ -2,11 +2,21 @@
   "today": "2026-11-12",
   "parseDue": [
     { "word": "today", "expected": "2026-11-12" },
+    { "word": "TODAY", "expected": "2026-11-12" },
     { "word": "tomorrow", "expected": "2026-11-13" },
+    { "word": "Tomorrow", "expected": "2026-11-13" },
     { "word": "friday", "expected": "2026-11-13" },
+    { "word": "sat", "expected": "2026-11-14" },
+    { "word": "sun", "expected": "2026-11-15" },
     { "word": "thursday", "expected": "2026-11-19" },
+    { "word": "thur", "expected": "2026-11-19" },
+    { "word": "Wednesday", "expected": "2026-11-18" },
     { "word": "2027-01-05", "expected": "2027-01-05" },
+    { "word": "2024-02-29", "expected": "2024-02-29" },
+    { "word": "2026-02-29", "expected": null },
     { "word": "mon", "expected": "2026-11-16" },
+    { "word": "MON", "expected": "2026-11-16" },
+    { "word": "mo", "expected": null },
     { "word": "fri", "expected": "2026-11-13" },
     { "word": "fr", "expected": null },
     { "word": "notadate", "expected": null }
@@ -126,6 +136,136 @@
         "tags": [],
         "plainText": "Email alice@example.com about @tomorrow"
       }
+    },
+    {
+      "name": "uppercase [X] marker creates completed todo",
+      "input": "[X] Renew passport #travel",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Renew passport",
+        "done": true,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": ["travel"],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "spaced checkbox [ ] creates open todo",
+      "input": "[ ] Call dentist @fri",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Call dentist",
+        "done": false,
+        "due": "2026-11-13",
+        "dueTime": null,
+        "repeat": null,
+        "tags": [],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "checkbox without trailing space still parses todo",
+      "input": "[]Buy milk",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Buy milk",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": [],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "#TODO converts plain line into todo and strips tag while #DIARY routes to diary",
+      "input": "寫週報 #TODO #DIARY #工作-2026 #讀書_筆記",
+      "expected": {
+        "kind": "todo",
+        "diary": true,
+        "title": "寫週報",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": ["工作-2026", "讀書_筆記"],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "CRLF multiline todo collects tags from body lines",
+      "input": "[] Prepare slides\r\nAdd Q4 metrics #work #deck",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Prepare slides",
+        "done": false,
+        "due": null,
+        "dueTime": null,
+        "repeat": null,
+        "tags": ["work", "deck"],
+        "plainText": "Add Q4 metrics"
+      }
+    },
+    {
+      "name": "repeat-only todo defaults due date to today",
+      "input": "[] Stretch @daily",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Stretch",
+        "done": false,
+        "due": "2026-11-12",
+        "dueTime": null,
+        "repeat": { "every": 1, "unit": "day" },
+        "tags": [],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "multiple due, time, and repeat tokens keep the last valid value",
+      "input": "[] Standup @tomorrow @mon @9am @10:30 @daily @weekdays",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Standup",
+        "done": false,
+        "due": "2026-11-16",
+        "dueTime": "10:30",
+        "repeat": { "every": 1, "unit": "weekday" },
+        "tags": [],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "mid-word hash and email on a todo are preserved intact",
+      "input": "[] Send C# notes to a@b.com and see https://example.com#sec @fri",
+      "expected": {
+        "kind": "todo",
+        "diary": false,
+        "title": "Send C# notes to a@b.com and see https://example.com#sec",
+        "done": false,
+        "due": "2026-11-13",
+        "dueTime": null,
+        "repeat": null,
+        "tags": [],
+        "plainText": ""
+      }
+    },
+    {
+      "name": "#diary alone with no content returns null",
+      "input": "  #diary  ",
+      "expected": null
+    },
+    {
+      "name": "todo checkbox with only date and tag markers returns null",
+      "input": "[] @tomorrow #work",
+      "expected": null
     }
   ]
 }

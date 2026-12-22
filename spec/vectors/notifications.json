@@ -5,7 +5,9 @@
     { "name": "unset vault mode inherits account off default", "notifyMode": null, "defaultMode": "off", "expected": "off" },
     { "name": "explicit vault all overrides account off default", "notifyMode": "all", "defaultMode": "off", "expected": "all" },
     { "name": "explicit vault off overrides account all default", "notifyMode": "off", "defaultMode": "all", "expected": "off" },
-    { "name": "explicit vault replies overrides account all default", "notifyMode": "replies", "defaultMode": "all", "expected": "replies" }
+    { "name": "explicit vault replies overrides account all default", "notifyMode": "replies", "defaultMode": "all", "expected": "replies" },
+    { "name": "explicit vault all with unset default stays all", "notifyMode": "all", "defaultMode": null, "expected": "all" },
+    { "name": "explicit vault replies overrides account off default", "notifyMode": "replies", "defaultMode": "off", "expected": "replies" }
   ],
   "isQuietNow": [
     {
@@ -105,6 +107,48 @@
       "nowIso": "2026-12-03T05:30:00Z",
       "timeZone": "America/Los_Angeles",
       "expected": false
+    },
+    {
+      "name": "same-day window inactive one minute before start",
+      "quiet": { "start": "09:00", "end": "17:00", "days": null },
+      "nowIso": "2026-12-03T08:59:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "same-day window active one minute before end",
+      "quiet": { "start": "09:00", "end": "17:00", "days": null },
+      "nowIso": "2026-12-03T16:59:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "overnight Sunday-only schedule wraps into Monday early morning",
+      "quiet": { "start": "22:00", "end": "08:00", "days": [0] },
+      "nowIso": "2026-12-07T02:00:00Z",
+      "timeZone": "UTC",
+      "expected": true
+    },
+    {
+      "name": "overnight Sunday-only schedule inactive Sunday evening before start",
+      "quiet": { "start": "22:00", "end": "08:00", "days": [0] },
+      "nowIso": "2026-12-06T21:59:00Z",
+      "timeZone": "UTC",
+      "expected": false
+    },
+    {
+      "name": "half-hour offset timezone Asia/Kolkata (UTC+5:30) crosses into next local day",
+      "quiet": { "start": "22:00", "end": "08:00", "days": [4] },
+      "nowIso": "2026-12-03T19:00:00Z",
+      "timeZone": "Asia/Kolkata",
+      "expected": true
+    },
+    {
+      "name": "America/New_York EDT summer (UTC-4) evaluates 02:30 UTC as 22:30 local",
+      "quiet": { "start": "22:00", "end": "08:00", "days": null },
+      "nowIso": "2026-07-08T02:30:00Z",
+      "timeZone": "America/New_York",
+      "expected": true
     }
   ],
   "shouldNotify": [
@@ -262,6 +306,67 @@
       "deviceTimeZone": "UTC",
       "expectedMuted": false,
       "expectedNotify": false
+    },
+    {
+      "name": "explicit vault off mode mutes even replies when default is all",
+      "notify": { "mode": "off", "throttleSeconds": null, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": true,
+      "expectedNotify": false
+    },
+    {
+      "name": "first notification with null lastNotifiedAt is not throttled",
+      "notify": { "mode": "all", "throttleSeconds": 300, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "expired mute falls through to active throttle without marking space muted",
+      "notify": { "mode": "all", "throttleSeconds": 300, "mutedUntilIso": "2026-12-03T11:59:59Z", "quiet": null, "timeZone": null },
+      "defaultMode": "all",
+      "isReplyToMe": false,
+      "lastNotifiedAtIso": "2026-12-03T11:58:00Z",
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": false
+    },
+    {
+      "name": "all-null notify object inherits account replies default cleanly",
+      "notify": { "mode": null, "throttleSeconds": null, "mutedUntilIso": null, "quiet": null, "timeZone": null },
+      "defaultMode": "replies",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-03T12:00:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
+    },
+    {
+      "name": "outside quiet hours replies mode notifies on reply to me",
+      "notify": {
+        "mode": "replies",
+        "throttleSeconds": null,
+        "mutedUntilIso": null,
+        "quiet": { "start": "22:00", "end": "08:00", "days": null },
+        "timeZone": "UTC"
+      },
+      "defaultMode": "all",
+      "isReplyToMe": true,
+      "lastNotifiedAtIso": null,
+      "nowIso": "2026-12-04T08:01:00Z",
+      "deviceTimeZone": "UTC",
+      "expectedMuted": false,
+      "expectedNotify": true
     }
   ]
 }

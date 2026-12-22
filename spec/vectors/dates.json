@@ -2,7 +2,11 @@
   "isDateKey": [
     { "input": "2026-11-12", "expected": true },
     { "input": "2024-02-29", "expected": true },
+    { "input": "2000-02-29", "expected": true },
+    { "input": "1900-02-29", "expected": false },
+    { "input": "2100-02-29", "expected": false },
     { "input": "2026-02-29", "expected": false },
+    { "input": "2026-04-31", "expected": false },
     { "input": "2026-13-01", "expected": false },
     { "input": "2026-00-10", "expected": false },
     { "input": "2026-1-5", "expected": false },
@@ -13,6 +17,11 @@
     { "from": "2026-03-01", "days": -1, "expected": "2026-02-28" },
     { "from": "2024-03-01", "days": -1, "expected": "2024-02-29" },
     { "from": "2026-03-07", "days": 2, "expected": "2026-03-09" },
+    { "from": "2024-02-28", "days": 1, "expected": "2024-02-29" },
+    { "from": "2026-02-28", "days": 1, "expected": "2026-03-01" },
+    { "from": "2000-03-01", "days": -1, "expected": "2000-02-29" },
+    { "from": "1900-03-01", "days": -1, "expected": "1900-02-28" },
+    { "from": "2026-01-01", "days": -1, "expected": "2025-12-31" },
     { "from": "2026-11-01", "days": 0, "expected": "2026-11-01" }
   ],
   "daysBetween": [
@@ -20,31 +29,52 @@
     { "from": "2026-11-10", "to": "2026-11-10", "expected": 0 },
     { "from": "2026-03-07", "to": "2026-03-09", "expected": 2 },
     { "from": "2026-12-30", "to": "2027-01-04", "expected": 5 },
+    { "from": "2024-02-28", "to": "2024-03-01", "expected": 2 },
+    { "from": "2026-02-28", "to": "2026-03-01", "expected": 1 },
+    { "from": "2024-01-01", "to": "2025-01-01", "expected": 366 },
+    { "from": "2025-01-01", "to": "2026-01-01", "expected": 365 },
     { "from": "2026-11-15", "to": "2026-11-10", "expected": -5 }
   ],
   "addMonths": [
     { "month": "2026-12", "delta": 1, "expected": "2027-01" },
     { "month": "2026-01", "delta": -1, "expected": "2025-12" },
-    { "month": "2026-06", "delta": 12, "expected": "2027-06" }
+    { "month": "2026-06", "delta": 12, "expected": "2027-06" },
+    { "month": "2026-06", "delta": 0, "expected": "2026-06" },
+    { "month": "2026-03", "delta": -15, "expected": "2024-12" },
+    { "month": "2026-11", "delta": 26, "expected": "2029-01" }
   ],
   "monthGrid": [
     { "month": "2026-11", "weekStart": 1, "length": 42, "first": "2026-10-26", "last": "2026-12-06" },
-    { "month": "2026-11", "weekStart": 0, "length": 42, "first": "2026-11-01", "last": "2026-12-12" }
+    { "month": "2026-11", "weekStart": 0, "length": 42, "first": "2026-11-01", "last": "2026-12-12" },
+    { "month": "2026-02", "weekStart": 0, "length": 42, "first": "2026-02-01", "last": "2026-03-14" },
+    { "month": "2024-02", "weekStart": 1, "length": 42, "first": "2024-01-29", "last": "2024-03-10" },
+    { "month": "2026-11", "weekStart": 6, "length": 42, "first": "2026-10-31", "last": "2026-12-11" }
   ],
   "parseTime": [
     { "input": "15:00", "expected": "15:00" },
     { "input": "0:00", "expected": "00:00" },
+    { "input": "00:00", "expected": "00:00" },
+    { "input": "23:59", "expected": "23:59" },
+    { "input": "09:05", "expected": "09:05" },
     { "input": "9:30", "expected": "09:30" },
     { "input": "3pm", "expected": "15:00" },
+    { "input": "1p", "expected": "13:00" },
     { "input": "3:30PM", "expected": "15:30" },
     { "input": "12am", "expected": "00:00" },
+    { "input": "12:00am", "expected": "00:00" },
+    { "input": "12:59am", "expected": "00:59" },
     { "input": "12pm", "expected": "12:00" },
+    { "input": "12:30pm", "expected": "12:30" },
     { "input": "9a", "expected": "09:00" },
     { "input": "0am", "expected": null },
+    { "input": "0pm", "expected": null },
     { "input": "9:60", "expected": null },
+    { "input": "23:60", "expected": null },
+    { "input": "12:5", "expected": null },
     { "input": "24:00", "expected": null },
     { "input": "13pm", "expected": null },
-    { "input": "5", "expected": null }
+    { "input": "5", "expected": null },
+    { "input": "", "expected": null }
   ],
   "parseRepeat": [
     { "input": "daily", "expected": { "every": 1, "unit": "day" } },
@@ -54,10 +84,18 @@
     { "input": "yearly", "expected": { "every": 1, "unit": "year" } },
     { "input": "annually", "expected": { "every": 1, "unit": "year" } },
     { "input": "every-day", "expected": { "every": 1, "unit": "day" } },
+    { "input": "every-weekday", "expected": { "every": 1, "unit": "weekday" } },
+    { "input": "every-1-weekday", "expected": { "every": 1, "unit": "weekday" } },
     { "input": "every-2-weeks", "expected": { "every": 2, "unit": "week" } },
+    { "input": "EVERY-3-WEEKS", "expected": { "every": 3, "unit": "week" } },
+    { "input": "every-2-month", "expected": { "every": 2, "unit": "month" } },
+    { "input": "every-1-years", "expected": { "every": 1, "unit": "year" } },
     { "input": "every-3-days", "expected": { "every": 3, "unit": "day" } },
+    { "input": "every-999-days", "expected": { "every": 999, "unit": "day" } },
     { "input": "every-0-days", "expected": null },
+    { "input": "every-0-months", "expected": null },
     { "input": "every-1000-days", "expected": null },
+    { "input": "every-1000-weeks", "expected": null },
     { "input": "every-2-weekdays", "expected": null },
     { "input": "sometimes", "expected": null }
   ],
@@ -69,6 +107,10 @@
     { "due": "2026-11-13", "repeat": { "every": 1, "unit": "weekday" }, "today": "2026-11-13", "expected": "2026-11-16" },
     { "due": "2026-11-18", "repeat": { "every": 1, "unit": "weekday" }, "today": "2026-11-12", "expected": "2026-11-19" },
     { "due": "2026-11-01", "repeat": { "every": 1, "unit": "week" }, "today": "2026-11-12", "expected": "2026-11-15" },
+    { "due": "2024-01-31", "repeat": { "every": 1, "unit": "month" }, "today": "2024-01-31", "expected": "2024-02-29" },
+    { "due": "2024-02-29", "repeat": { "every": 1, "unit": "year" }, "today": "2028-01-01", "expected": "2028-02-29" },
+    { "due": "2026-10-31", "repeat": { "every": 1, "unit": "month" }, "today": "2026-10-31", "expected": "2026-11-30" },
+    { "due": null, "repeat": { "every": 1, "unit": "weekday" }, "today": "2026-11-13", "expected": "2026-11-16" },
     { "due": null, "repeat": { "every": 1, "unit": "day" }, "today": "2026-11-12", "expected": "2026-11-13" }
   ]
 }

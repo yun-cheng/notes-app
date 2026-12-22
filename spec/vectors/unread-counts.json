@@ -55,6 +55,27 @@
       "remote": { "at": 1500, "unread": false },
       "expectedChanged": false,
       "expected": null
+    },
+    {
+      "name": "empty local adopts remote epoch-0 manual unread",
+      "local": null,
+      "remote": { "at": 0, "unread": true },
+      "expectedChanged": true,
+      "expected": { "at": 0, "unread": true }
+    },
+    {
+      "name": "same-timestamp remote sets manual unread when local is read",
+      "local": { "at": 2000, "unread": false },
+      "remote": { "at": 2000, "unread": true },
+      "expectedChanged": true,
+      "expected": { "at": 2000, "unread": true }
+    },
+    {
+      "name": "equal watermark both manually unread is a no-op",
+      "local": { "at": 1000, "unread": true },
+      "remote": { "at": 1000, "unread": true },
+      "expectedChanged": false,
+      "expected": null
     }
   ],
   "unreadCounts": [
@@ -184,6 +205,85 @@
         "v-locked-e2ee": 1,
         "v-locked-tg": 1,
         "v-unlocked-hidden": 1
+      }
+    },
+    {
+      "name": "locked space exclusions (deleted/archived/template/tag/exact-sealed), locked personal manual unread, calm mode, and unvisited/saved telegram",
+      "accountId": "me",
+      "locked": [
+        "v-lock-clean",
+        "v-lock-personal-manual",
+        "v-lock-personal-auto",
+        "v-lock-calm-auto",
+        "v-lock-calm-manual",
+        "v-lock-tg-unvisited",
+        "v-lock-tg-saved"
+      ],
+      "vaults": [
+        { "id": "v-lock-clean", "members": 2, "lock": "pin" },
+        { "id": "v-lock-personal-manual", "members": 1, "lock": "pin" },
+        { "id": "v-lock-personal-auto", "members": 1, "lock": "pin" },
+        { "id": "v-lock-calm-auto", "members": 2, "lock": "pin", "calmMode": true },
+        { "id": "v-lock-calm-manual", "members": 2, "lock": "pin", "calmMode": true },
+        { "id": "v-lock-tg-unvisited", "members": 1, "lock": "pin", "telegramChat": "3001" },
+        { "id": "v-lock-tg-saved", "members": 1, "lock": "pin", "telegramChat": "3002", "telegramSaved": true }
+      ],
+      "cards": [
+        { "id": "lc-del", "vaultId": "v-lock-clean", "createdAt": 300, "authorId": "sam", "deleted": true },
+        { "id": "lc-arc", "vaultId": "v-lock-clean", "createdAt": 310, "authorId": "sam", "archived": true },
+        { "id": "lc-tpl", "vaultId": "v-lock-clean", "createdAt": 320, "authorId": "sam", "template": true },
+        { "id": "lc-tag", "vaultId": "v-lock-clean", "type": "tag", "createdAt": 330, "authorId": "sam" },
+        { "id": "lc-sdel", "vaultId": "v-lock-clean", "createdAt": 0, "updatedAt": 340, "sealed": true, "deleted": true },
+        { "id": "lc-seq", "vaultId": "v-lock-clean", "createdAt": 0, "updatedAt": 200, "sealed": true },
+        { "id": "lpm-1", "vaultId": "v-lock-personal-manual", "createdAt": 300, "authorId": "me" },
+        { "id": "lpa-1", "vaultId": "v-lock-personal-auto", "createdAt": 300, "authorId": "sam" },
+        { "id": "lca-1", "vaultId": "v-lock-calm-auto", "createdAt": 300, "authorId": "sam" },
+        { "id": "lcm-1", "vaultId": "v-lock-calm-manual", "createdAt": 300, "authorId": "sam" },
+        { "id": "ltu-1", "vaultId": "v-lock-tg-unvisited", "createdAt": 300, "authorId": "tg:1" },
+        { "id": "lts-1", "vaultId": "v-lock-tg-saved", "createdAt": 300, "authorId": "tg:2" }
+      ],
+      "sharedInto": {},
+      "seen": {
+        "v-lock-clean": { "at": 200, "unread": false },
+        "v-lock-personal-manual": { "at": 300, "unread": true },
+        "v-lock-personal-auto": { "at": 100, "unread": false },
+        "v-lock-calm-auto": { "at": 100, "unread": false },
+        "v-lock-calm-manual": { "at": 100, "unread": true },
+        "v-lock-tg-saved": { "at": 100, "unread": false }
+      },
+      "expected": {
+        "v-lock-personal-manual": 1,
+        "v-lock-calm-manual": 1
+      }
+    },
+    {
+      "name": "unvisited shared todos, authorless skip, sharedInto dedup & target exclusions, and manual unread with zero new",
+      "accountId": "me",
+      "locked": [],
+      "vaults": [
+        { "id": "v-fresh", "members": 2 },
+        { "id": "v-manual-zero", "members": 2 },
+        { "id": "v-target-alias", "members": 2, "myAliasId": "anon-tgt" },
+        { "id": "v-target-archived", "members": 2, "archivedAt": 500 },
+        { "id": "v-target-calm", "members": 2, "calmMode": true }
+      ],
+      "cards": [
+        { "id": "f-todo", "vaultId": "v-fresh", "type": "todo", "createdAt": 100, "authorId": "sam" },
+        { "id": "f-no-author", "vaultId": "v-fresh", "createdAt": 150 },
+        { "id": "f-alias-share", "vaultId": "v-fresh", "createdAt": 200, "authorId": "anon-tgt" },
+        { "id": "mz-old", "vaultId": "v-manual-zero", "createdAt": 100, "authorId": "sam" }
+      ],
+      "sharedInto": {
+        "f-todo": ["v-fresh", "v-target-archived", "v-target-calm"],
+        "f-alias-share": ["v-target-alias"]
+      },
+      "seen": {
+        "v-manual-zero": { "at": 200, "unread": true },
+        "v-target-alias": { "at": 50, "unread": false }
+      },
+      "expected": {
+        "v-fresh": 2,
+        "v-manual-zero": 1
       }
     }
   ]

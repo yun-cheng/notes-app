@@ -144,6 +144,102 @@
       },
       "markdown": "![Sunset trip](attachment:p1)\n\n[notes v1.pdf](attachment:f0)\n\n[voice.webm](attachment:f1)\n\npick up milk",
       "plain": "pick up\n\nmilk"
+    },
+    {
+      "name": "empty document renders empty markdown and plain text",
+      "doc": {
+        "type": "doc",
+        "content": []
+      },
+      "markdown": "",
+      "plain": ""
+    },
+    {
+      "name": "paragraphs starting with markdown block syntax escape markers in markdown only",
+      "doc": {
+        "type": "doc",
+        "content": [
+          { "type": "paragraph", "content": [{ "type": "text", "text": "# literal heading" }] },
+          { "type": "paragraph", "content": [{ "type": "text", "text": "> literal quote" }] },
+          { "type": "paragraph", "content": [{ "type": "text", "text": "- literal dash" }] },
+          { "type": "paragraph", "content": [{ "type": "text", "text": "1. literal numbered" }] }
+        ]
+      },
+      "markdown": "\\# literal heading\n\n\\> literal quote\n\n\\- literal dash\n\n\\1. literal numbered",
+      "plain": "# literal heading\n\n> literal quote\n\n- literal dash\n\n1. literal numbered"
+    },
+    {
+      "name": "nested lists, two-digit ordered list indentation, and multi-paragraph blockquote",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bulletList",
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  { "type": "paragraph", "content": [{ "type": "text", "text": "Parent" }] },
+                  {
+                    "type": "bulletList",
+                    "content": [
+                      { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Child" }] }] }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "orderedList",
+            "attrs": { "start": 9 },
+            "content": [
+              { "type": "listItem", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Nine" }] }] },
+              {
+                "type": "listItem",
+                "content": [
+                  { "type": "paragraph", "content": [{ "type": "text", "text": "Ten" }] },
+                  { "type": "paragraph", "content": [{ "type": "text", "text": "More" }] }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "blockquote",
+            "content": [
+              { "type": "paragraph", "content": [{ "type": "text", "text": "First quote" }] },
+              { "type": "paragraph", "content": [{ "type": "text", "text": "Second quote" }] }
+            ]
+          }
+        ]
+      },
+      "markdown": "- Parent\n\n  - Child\n\n9. Nine\n10. Ten\n\n    More\n\n> First quote\n>\n> Second quote",
+      "plain": "- Parent\n\n  - Child\n\n9. Nine\n10. Ten\n\n   More\n\nFirst quote\n\nSecond quote"
+    },
+    {
+      "name": "combined inline marks, bare code block, default photo/file labels, and CJK text",
+      "doc": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "中文_測試 " },
+              { "type": "text", "text": "combo", "marks": [{ "type": "bold" }, { "type": "italic" }, { "type": "strike" }] },
+              { "type": "text", "text": " " },
+              { "type": "text", "text": "https://example.com", "marks": [{ "type": "link", "attrs": { "href": "https://example.com" } }] }
+            ]
+          },
+          {
+            "type": "codeBlock",
+            "content": [{ "type": "text", "text": "echo hi" }]
+          },
+          { "type": "photo", "attrs": { "id": "p2" } },
+          { "type": "file", "attrs": { "id": "f2" } }
+        ]
+      },
+      "markdown": "中文_測試 ~~***combo***~~ [https://example.com](https://example.com)\n\n```\necho hi\n```\n\n![Photo](attachment:p2)\n\n[File](attachment:f2)",
+      "plain": "中文_測試 combo https://example.com\n\necho hi"
     }
   ]
 }

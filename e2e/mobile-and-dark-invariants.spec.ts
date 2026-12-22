@@ -1,6 +1,251 @@
-import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { signInDemo, watchPageErrors } from './helpers';
 import { assertLayoutInvariants } from './layoutInvariants';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const DEMO_LURL_IMAGE = readFileSync(resolve(__dirname, '../scripts/demoPhotos/coast-lighthouse.jpg'));
+
+interface SeededFeedSpace {
+  vaultId: string;
+  pttCardId: string;
+  dcardCardId: string;
+  unroute: () => Promise<void>;
+}
+
+const DEMO_PTT_COMMENTS = [
+  { tag: '推', userId: 'archfan', content: '這篇整理太實用，直接收藏！', time: '12/21 18:10' },
+  { tag: '推', userId: 'sysdev', content: '感謝回饋，晚點補上 P99 壓測數據', time: '12/21 18:14' },
+  { tag: '→', userId: 'clouddev', content: '冷啟動那段我們團隊也遇過類似瓶頸', time: '12/21 18:19' },
+  { tag: '噓', userId: 'skeptic99', content: '延遲數字沒附 P99 參考價值有限', time: '12/21 18:22' },
+];
+
+/** Seeds a temporary Feed Space (PTT ANSI + Dcard comments + mocked lurl.cc rich card) for layout-invariant checks. */
+async function seedDemoFeedSpace(page: Page): Promise<SeededFeedSpace> {
+  const handleResolveShortMedia = async (route: Route) => {
+    const reqBody = (route.request().postDataJSON?.() ?? {}) as { url?: string; candidatePasswords?: string[] };
+    const pass = Array.isArray(reqBody.candidatePasswords) && reqBody.candidatePasswords[0] ? reqBody.candidatePasswords[0] : '1221';
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        status: 'ok',
+        url: reqBody.url ?? 'https://lurl.cc/Demo01',
+        host: 'lurl.cc',
+        images: ['https://img.lurl.cc/demo-card.jpg'],
+        unlockedWith: pass,
+        title: 'Distributed Cache Architecture Diagram',
+        description: 'Edge caching & async pipeline whiteboard sketch',
+      }),
+    });
+  };
+  const handleLurlImage = async (route: Route) => {
+    await route.fulfill({ status: 200, contentType: 'image/jpeg', body: DEMO_LURL_IMAGE });
+  };
+  const handlePttComments = async (route: Route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ comments: DEMO_PTT_COMMENTS, pushScore: 102, pushLabel: '爆', cached: true }),
+    });
+  };
+
+  await page.route('**/api/feeds/resolve-short-media', handleResolveShortMedia);
+  await page.route('https://img.lurl.cc/**', handleLurlImage);
+  await page.route('**/api/feeds/ptt/comments*', handlePttComments);
+
+  const unroute = async () => {
+    await page.unroute('**/api/feeds/resolve-short-media', handleResolveShortMedia).catch(() => {});
+    await page.unroute('https://img.lurl.cc/**', handleLurlImage).catch(() => {});
+    await page.unroute('**/api/feeds/ptt/comments*', handlePttComments).catch(() => {});
+  };
+
+  let createdVaultId: string | null = null;
+  try {
+    const now = Date.now();
+    const vRes = await page.request.post('/api/vaults', {
+      data: {
+        name: 'Taiwan Feeds',
+        chat: { feed: { enabled: true, defaultMode: 'for-you', retentionDays: 14, dcardBoards: ['tech_job'] } },
+      },
+    });
+    expect(vRes.ok(), `create feed vault failed: ${vRes.status()}`).toBe(true);
+    const vault = (await vRes.json()) as { id: string };
+    createdVaultId = vault.id;
+
+    const fRes = await page.request.post(`/api/vaults/${encodeURIComponent(vault.id)}/feeds`, {
+      data: { kind: 'push', platform: 'ptt', title: 'PTT & Dcard Demo Bridge' },
+    });
+    expect(fRes.ok(), `create feed bridge failed: ${fRes.status()}`).toBe(true);
+    const { token } = (await fRes.json()) as { token: string };
+
+    const pRes = await page.request.post('/api/feeds/push', {
+      headers: { authorization: `Bearer ${token}` },
+      data: {
+        items: [
+          {
+            externalId: `ptt:Soft_Job:M.${Math.floor(now / 1000)}.A.I01`,
+            platform: 'ptt',
+            pttBoard: 'Soft_Job',
+            author: 'sysdev',
+            title: '[心得] 2026 分散式系統與 AI 推論架構筆記',
+            text: '\u001b[1;33m重點整理：分散式快取與非同步管線設計\u001b[m\n\u001b[1;32m1. 邊緣節點做短暫快取，大幅降低冷啟動延遲。\u001b[m\n\u001b[1;36m2. 保留完整換行與色碼，閱讀長文更輕鬆。\u001b[m\n實測架構圖與附圖整理：\nhttps://lurl.cc/Demo01',
+            url: 'https://www.ptt.cc/bbs/Soft_Job/M.1766009001.A.I01.html',
+            publishedAt: now - 15 * 60_000,
+            pttPushLabel: '爆',
+            pttPushScore: 102,
+            pttCommentCount: 128,
+            pttComments: DEMO_PTT_COMMENTS,
+          },
+          {
+            externalId: `dcard:inv:${now}`,
+            platform: 'dcard',
+            dcardForum: 'tech_job',
+            dcardForumName: '科技業',
+            author: '國立臺灣大學',
+            dcardAuthorGender: 'M',
+            title: '2026 系統架構面試心得與白板整理',
+            text: '剛結束幾輪 Senior 系統設計面試，把高頻考題與白板架構圖整理給大家參考（圖片密碼今天日期）：\nhttps://lurl.cc/Demo01\n\n歡迎在留言區交流各家準備方向！',
+            url: 'https://www.dcard.tw/f/tech_job/p/262990901',
+            publishedAt: now - 5 * 60_000,
+            dcardLikeCount: 186,
+            dcardCommentCount: 24,
+            dcardCollectionCount: 64,
+            dcardImpressions: 240000,
+            dcardImpressionLabel: '24萬+次曝光',
+            dcardTopics: ['系統設計', '面試心得', '科技業'],
+            dcardComments: [
+              {
+                floor: 1,
+                author: '國立清華大學',
+                gender: 'F',
+                isPinned: true,
+                isPopular: true,
+                likeCount: 42,
+                content: '白板架構圖好清楚！請問分散式鎖那題有追問容錯嗎？',
+                createdAt: now - 4 * 60_000,
+                subCommentCount: 1,
+                subComments: [
+                  {
+                    subFloor: 1,
+                    author: '國立臺灣大學',
+                    gender: 'M',
+                    isHost: true,
+                    likeCount: 15,
+                    content: '有喔！面試官追問了 Fencing Token 跟 lease expiry 情境。',
+                    createdAt: now - 3 * 60_000,
+                  },
+                ],
+              },
+              {
+                floor: 2,
+                author: '@techmentor',
+                gender: 'M',
+                likeCount: 18,
+                content: '這份整理比坊間講義紮實很多，推一個！',
+                createdAt: now - 2 * 60_000,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    expect(pRes.ok(), `push feed items failed: ${pRes.status()}`).toBe(true);
+    const pushed = (await pRes.json()) as { cardIds?: string[] };
+    expect(pushed.cardIds?.length).toBeGreaterThanOrEqual(2);
+
+    await page.request.put('/api/feeds/taste', {
+      data: {
+        interestPrompt: 'More deep engineering breakdowns and distributed systems; less clickbait',
+        serendipity: 0.2,
+        sourceWeights: { 'ptt:soft_job': 1, 'dcard:tech_job': 1 },
+        labelWeights: { 系統設計: 1 },
+        kindWeights: { 'deep-dive': 1 },
+        autoDigest: false,
+        morningBriefingHour: null,
+        morningBriefingPush: false,
+      },
+    });
+
+    return {
+      vaultId: vault.id,
+      pttCardId: pushed.cardIds![0],
+      dcardCardId: pushed.cardIds![1],
+      unroute,
+    };
+  } catch (err) {
+    await unroute();
+    if (createdVaultId) {
+      await page.request.delete(`/api/vaults/${encodeURIComponent(createdVaultId)}`).catch(() => {});
+    }
+    throw err;
+  }
+}
+
+async function cleanupDemoFeedSpace(page: Page, seeded: SeededFeedSpace | null) {
+  if (!seeded) return;
+  await seeded.unroute();
+  await page.request.delete(`/api/vaults/${encodeURIComponent(seeded.vaultId)}`).catch(() => {});
+  await page.request
+    .put('/api/feeds/taste', {
+      data: {
+        interestPrompt: '',
+        serendipity: 0.2,
+        sourceWeights: {},
+        labelWeights: {},
+        kindWeights: {},
+        autoDigest: false,
+        morningBriefingHour: null,
+        morningBriefingPush: false,
+        resetLearned: true,
+      },
+    })
+    .catch(() => {});
+}
+
+async function verifyFeedScreens(
+  page: Page,
+  feed: SeededFeedSpace,
+  prefix: string,
+  { expectDark }: { expectDark: boolean },
+) {
+  // Clear client-side feed read history before full reload so prior viewport passes' post-detail visits
+  // never hide the seeded posts from the default Unread For You feed.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('notes.feed.read')) localStorage.removeItem(key);
+    }
+  });
+  // 1. Feed Space (For You view).
+  await visitRoute(page, `/journal?vault=${encodeURIComponent(feed.vaultId)}`);
+  await expect(page.locator('.page__head .feed-filter-bar')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.newsroom-card').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.composer')).toHaveCount(0);
+  await assertLayoutInvariants(page, `${prefix}: feed-space (For You)`, { expectDark });
+
+  // 2. Feed Post Detail — PTT ANSI + lurl.cc card + BBS comments.
+  await page.goto(`/journal/${encodeURIComponent(feed.pttCardId)}`);
+  await expect(page.locator('.feed-post-page__head')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.ptt-s').first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.short-media-card.is-unlocked .short-media-card__img')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.feed-comment:not(.feed-comment--skeleton)').first()).toBeVisible({ timeout: 15_000 });
+  await assertLayoutInvariants(page, `${prefix}: feed-post-detail (PTT ANSI + lurl.cc + comments)`, { expectDark });
+
+  // 3. Feed Post Detail — Dcard post + B1/B2 nested comments + lurl.cc card.
+  await page.goto(`/journal/${encodeURIComponent(feed.dcardCardId)}`);
+  await expect(page.locator('.feed-post-page__head')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.short-media-card.is-unlocked .short-media-card__img')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('.feed-comment:not(.feed-comment--skeleton)').first()).toBeVisible({ timeout: 15_000 });
+  await assertLayoutInvariants(page, `${prefix}: feed-post-detail (Dcard + comments + lurl.cc)`, { expectDark });
+
+  // 4. Feed Algorithm Settings (/settings/feeds).
+  await visitRoute(page, '/settings/feeds');
+  await expect(page.locator('#feed-algorithm')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('#feed-algorithm button[type="submit"]')).toBeEnabled({ timeout: 15_000 });
+  await assertLayoutInvariants(page, `${prefix}: feed-algorithm (/settings/feeds)`, { expectDark });
+}
 
 interface VaultInfo {
   id: string;
@@ -190,8 +435,8 @@ async function verifyPhoneSuite(page: Page, vaults: DemoVaults, mode: 'light' | 
 }
 
 test('compound: mobile, tablet seam, and dark-mode layout invariants across core screens', async ({ browser }) => {
-  // 24+ route visits and overlay checks on a 2-vCPU CI runner need headroom beyond the default 60s timeout.
-  test.setTimeout(180_000);
+  // 28+ route visits and overlay checks (including Feed Space, Post Detail & Feed Algorithm) need CI headroom.
+  test.setTimeout(240_000);
   // Reuse one signed-in context across viewports and themes so demo bootstrap + IndexedDB sync run only once.
   const ctx = await browser.newContext({
     viewport: { width: 390, height: 844 },
@@ -199,13 +444,16 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
   });
   const page = await ctx.newPage();
   const guard = watchPageErrors(page);
+  let seededFeed: SeededFeedSpace | null = null;
 
   try {
     await signInDemo(page, 'demo');
     const vaults = await resolveDemoVaults(page);
+    seededFeed = await seedDemoFeedSpace(page);
 
     await test.step('phone (390x844) light', async () => {
       await verifyPhoneSuite(page, vaults, 'light');
+      await verifyFeedScreens(page, seededFeed!, 'phone-390x844-light', { expectDark: false });
     });
 
     await test.step('tablet (768x1024) light — 640-859px compact seam', async () => {
@@ -226,6 +474,8 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
       await expect(page.locator('.search-box')).toBeVisible({ timeout: 15_000 });
       await expect(page.locator('mark.search-hit').first()).toBeVisible({ timeout: 15_000 });
       await assertLayoutInvariants(page, 'tablet-768x1024-light: /search?q=plan', { expectDark: false });
+
+      await verifyFeedScreens(page, seededFeed!, 'tablet-768x1024-light', { expectDark: false });
     });
 
     await test.step('desktop (1280x800) system dark (prefers-color-scheme)', async () => {
@@ -289,6 +539,8 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
       await visitRoute(page, '/settings');
       await expect(page.locator('.settings-groups').first()).toBeVisible({ timeout: 15_000 });
       await assertLayoutInvariants(page, 'desktop-1280x800-dark: /settings', { expectDark: true });
+
+      await verifyFeedScreens(page, seededFeed!, 'desktop-1280x800-dark', { expectDark: true });
     });
 
     await test.step('phone (390x844) explicit dark theme', async () => {
@@ -303,10 +555,12 @@ test('compound: mobile, tablet seam, and dark-mode layout invariants across core
       await assertLayoutInvariants(page, 'phone-390x844-dark: /settings/appearance', { expectDark: true });
 
       await verifyPhoneSuite(page, vaults, 'dark');
+      await verifyFeedScreens(page, seededFeed!, 'phone-390x844-dark', { expectDark: true });
     });
 
     guard.assertClean();
   } finally {
+    await cleanupDemoFeedSpace(page, seededFeed);
     await ctx.close();
   }
 });

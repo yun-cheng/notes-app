@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -32,10 +34,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.rightClick
+import androidx.compose.ui.test.swipeDown
 import kotlin.math.roundToInt
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -549,13 +553,60 @@ class EmulatorScreenshotTest {
         dismissKeyboard()
     }
 
+    private fun clickMenuText(label: String) {
+        val node = composeRule.onNodeWithText(label, useUnmergedTree = true)
+        runCatching {
+            node.performScrollTo()
+            pumpFrames(150L)
+        }
+        node.performClick()
+    }
+
     @OptIn(ExperimentalTestApi::class)
     private fun rightClickMiddleBubble(): Pair<Int, Int> {
-        val bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+        // On short landscape tablets (pixel_tablet, 800dp), the bottom pure-media bubbles can push the nearest
+        // `journal-bubble` to the extreme top edge (< 48px visible) or above the LazyColumn viewport; swipe up into
+        // the stream so a real text bubble is comfortably visible before right-clicking its center.
+        var bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+        var attempts = 0
+        while (bubbles.none { it.boundsInRoot.height >= 48f } && attempts < 3) {
+            if (bubbles.isNotEmpty() && attempts == 0) {
+                val candidate = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+                runCatching {
+                    composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[candidate].performScrollTo()
+                }
+            } else {
+                val lists = composeRule.onAllNodes(hasScrollToIndexAction(), useUnmergedTree = true).fetchSemanticsNodes()
+                if (lists.isNotEmpty()) {
+                    // Prefer the widest scrollable list (the main journal stream, not the 280dp tablet sidebar).
+                    val streamIdx = lists.indices.maxByOrNull { lists[it].boundsInRoot.width } ?: 0
+                    runCatching {
+                        composeRule.onAllNodes(hasScrollToIndexAction(), useUnmergedTree = true)[streamIdx]
+                            .performTouchInput { swipeDown(startY = top + height * 0.25f, endY = top + height * 0.75f) }
+                    }
+                }
+            }
+            pumpFrames(250L)
+            bubbles = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            attempts++
+        }
         assertTrue("Expected visible journal bubbles to right-click", bubbles.isNotEmpty())
-        val idx = (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
-        composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
-            .performMouseInput { rightClick(Offset(16f, 16f)) }
+        val visibleIndices = bubbles.indices.filter { bubbles[it].boundsInRoot.height >= 48f }
+        val idx = if (visibleIndices.isNotEmpty()) {
+            visibleIndices[visibleIndices.size / 2]
+        } else {
+            (bubbles.size / 2).coerceIn(0, bubbles.lastIndex)
+        }
+        val target = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx]
+        target.performMouseInput { rightClick(center) }
+        // Real Android DropdownMenu PopupLayout attaches asynchronously; pump until EntryMenu items appear.
+        val deadline = SystemClock.uptimeMillis() + 3_000L
+        while (SystemClock.uptimeMillis() < deadline) {
+            pumpFrames(120L)
+            if (composeRule.onAllNodesWithText("More…", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()) {
+                break
+            }
+        }
         return idx to bubbles.size
     }
 
@@ -592,7 +643,7 @@ class EmulatorScreenshotTest {
                     recorder.record(flowId) {
                         rightClickMiddleBubble()
                         pumpFrames(900L)
-                        composeRule.onNodeWithText("More…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
+                        clickMenuText("More…")
                         pumpFrames(1_000L)
                         runCatching {
                             composeRule.onNode(hasContentDescription("Back") and hasText("More")).performClick()
@@ -628,13 +679,14 @@ class EmulatorScreenshotTest {
                 "flow-multi-select" -> {
                     resetToJournal()
                     recorder.record(flowId) {
-                        val (idx1, total) = rightClickMiddleBubble()
+                        val (idx1, _) = rightClickMiddleBubble()
+                        pumpFrames(500L)
+                        clickMenuText("Select")
                         pumpFrames(600L)
-                        composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
-                        pumpFrames(600L)
-                        if (total > 1) {
-                            val idx2 = if (idx1 > 0) idx1 - 1 else 1
-                            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
+                        val refreshed = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+                        val secondIdx = refreshed.indices.firstOrNull { it != idx1 && refreshed[it].boundsInRoot.height >= 48f }
+                        if (secondIdx != null) {
+                            composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[secondIdx].performClick()
                             pumpFrames(850L)
                         }
                         runCatching {
@@ -742,7 +794,7 @@ class EmulatorScreenshotTest {
                         }
                         rightClickMiddleBubble()
                         pumpFrames(600L)
-                        composeRule.onNodeWithText("Forward to…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
+                        clickMenuText("Forward to…")
                         pumpFrames(900L)
                     }
                 }
@@ -782,7 +834,11 @@ class EmulatorScreenshotTest {
         if (want("feature-context-menu")) {
             resetToJournal()
             rightClickMiddleBubble()
-            pumpFrames(400L)
+            assertTrue(
+                "Expected EntryMenu to open for feature-context-menu",
+                composeRule.onAllNodesWithText("More…", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty(),
+            )
+            pumpFrames(250L)
             saveShot("feature-context-menu")
             count++
         }
@@ -790,8 +846,7 @@ class EmulatorScreenshotTest {
         if (want("feature-context-menu-more")) {
             resetToJournal()
             rightClickMiddleBubble()
-            pumpFrames(350L)
-            composeRule.onNodeWithText("More…", useUnmergedTree = true).also { runCatching { it.performScrollTo() } }.performClick()
+            clickMenuText("More…")
             pumpFrames(350L)
             saveShot("feature-context-menu-more")
             count++
@@ -808,13 +863,13 @@ class EmulatorScreenshotTest {
 
         if (want("feature-multi-select")) {
             resetToJournal()
-            val (idx1, total) = rightClickMiddleBubble()
-            pumpFrames(350L)
-            composeRule.onNodeWithText("Select", useUnmergedTree = true).performClick()
+            val (idx1, _) = rightClickMiddleBubble()
+            clickMenuText("Select")
             pumpFrames(300L)
-            if (total > 1) {
-                val idx2 = if (idx1 > 0) idx1 - 1 else 1
-                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[idx2].performClick()
+            val refreshed = composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true).fetchSemanticsNodes()
+            val secondIdx = refreshed.indices.firstOrNull { it != idx1 && refreshed[it].boundsInRoot.height >= 48f }
+            if (secondIdx != null) {
+                composeRule.onAllNodesWithTag("journal-bubble", useUnmergedTree = true)[secondIdx].performClick()
                 pumpFrames(350L)
             }
             saveShot("feature-multi-select")

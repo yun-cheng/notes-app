@@ -14,6 +14,9 @@ import { Icon } from './Icon';
 import { mapFocusPath } from './paths';
 import { isOwnAuthor } from './spaceMembers';
 import { useToast } from './Toast';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 /** Subtle countdown badge rendered in BubbleMeta when an entry has a per-entry or space auto-delete timer. */
 export function DisappearingMark({ card }: { card: NoteCard | TodoCard }) {
@@ -57,29 +60,22 @@ function ViewOnceModal({
   onClose: () => void;
 }) {
   useBackToClose(onClose);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const backdrop = useBackdropClose(onClose);
+  useDialogFocus(dialogRef);
+  useEscapeToClose(onClose);
   const allMedia = mediaItems(card.content);
   const text = [card.title, plainText(card.content)].filter(Boolean).join('\n\n').trim();
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-
   return createPortal(
-    <div className="dialog-backdrop view-once-modal__backdrop" onClick={onClose}>
+    <div className="dialog-backdrop view-once-modal__backdrop" {...backdrop}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className="dialog view-once-modal"
         role="dialog"
         aria-modal="true"
         aria-label="View-once entry"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="dialog__head">
           <div className="view-once-modal__title">

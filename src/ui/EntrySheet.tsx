@@ -48,6 +48,7 @@ import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { composing } from './composing';
 import { usePopover } from './usePopover';
 import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
@@ -1641,16 +1642,7 @@ function SaveToSpaceDialog({
   const backdrop = useBackdropClose(() => closeRef.current());
   useDialogFocus(ref);
   useBackToClose(() => closeRef.current());
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closeRef.current();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useEscapeToClose(() => closeRef.current());
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
       <div ref={ref} tabIndex={-1} className="dialog dialog--narrow" role="dialog" aria-modal="true" aria-label="Save to Space">

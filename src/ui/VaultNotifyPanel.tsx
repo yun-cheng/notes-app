@@ -23,6 +23,7 @@ import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useNotifyDefault } from '../state/notifyDefault';
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -277,17 +278,7 @@ export function VaultNotifyButton({
   const silenced = isMutedNow(effectiveNotify(vault.notify, fallback), now, tz);
   const summary = describeNotify(effectiveNotify(vault.notify, fallback), now, tz);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      setOpen(false);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, setOpen]);
+  useEscapeToClose(() => setOpen(false), open);
 
   return (
     <>

@@ -212,7 +212,13 @@ function HeldRowCommentButton({ card, count, onOpen }: { card: NoteCard | TodoCa
   if (!canComment && !count) return null;
   if (count > 0) {
     return (
-      <button type="button" className="bubble__badge bubble__badge--button" title={`${count === 1 ? '1 open comment' : `${count} open comments`}: show`} onClick={onOpen}>
+      <button
+        type="button"
+        className="bubble__badge bubble__badge--button"
+        aria-label={count === 1 ? '1 open comment' : `${count} open comments`}
+        title={`${count === 1 ? '1 open comment' : `${count} open comments`}: show`}
+        onClick={onOpen}
+      >
         <Icon name="comment" size={13} />
         {count}
       </button>

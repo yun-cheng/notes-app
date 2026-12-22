@@ -24,6 +24,7 @@ import { authorForVault } from './spaceMembers';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useAuthor, useSaveEntries } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -123,17 +124,10 @@ export function NotesImport({ onClose }: { onClose: () => void }) {
   const backdrop = useBackdropClose(closeSafe);
   useBackToClose(closeSafe);
   useDialogFocus(dialogRef);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (stage === 'importing') cancelledRef.current = true;
-      else onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [stage, onClose]);
+  useEscapeToClose(() => {
+    if (stage === 'importing') cancelledRef.current = true;
+    else onClose();
+  });
 
   const handlePicked = async (e: ChangeEvent<HTMLInputElement>) => {
     const chosen = [...(e.target.files ?? [])];

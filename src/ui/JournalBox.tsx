@@ -2,7 +2,9 @@ import { Extension, wrappingInputRule, type Editor as TiptapEditor, type Range }
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Plugin } from '@tiptap/pm/state';
 import { ScrollJump, toEnd } from './ScrollJump';
+import { useBackToClose } from './backStack';
 import { composing } from './composing';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useKeyboardLift } from './useKeyboardLift';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
@@ -274,24 +276,29 @@ export function JournalBox({
     }
   };
 
+  useBackToClose(() => setPlusOpen(false), plusOpen);
+  useEscapeToClose(() => setPlusOpen(false), plusOpen);
+
   useEffect(() => {
     if (!plusOpen) return;
     const onDown = (e: PointerEvent) => {
       if (plusRef.current && !plusRef.current.contains(e.target as Node)) setPlusOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPlusOpen(false);
-    };
     document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
     };
   }, [plusOpen]);
 
+  const sendMenuOpen = sendMenuMode === 'choices' || sendMenuMode === 'disappear';
+  useBackToClose(() => setSendMenuMode(null), sendMenuOpen);
+  useEscapeToClose(() => {
+    setSendMenuMode(null);
+    editorRef.current?.commands.focus();
+  }, sendMenuOpen);
+
   useEffect(() => {
-    if (sendMenuMode !== 'choices' && sendMenuMode !== 'disappear') return;
+    if (!sendMenuOpen) return;
     // Move keyboard focus into the active menu so pressing Enter selects the first item cleanly.
     requestAnimationFrame(() => {
       const container = sendMenuMode === 'disappear' ? disappearMenuRef.current : sendMenuRef.current;
@@ -302,21 +309,11 @@ export function JournalBox({
       if (sendMenuRef.current?.contains(target) || disappearMenuRef.current?.contains(target)) return;
       setSendMenuMode(null);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setSendMenuMode(null);
-        editorRef.current?.commands.focus();
-      }
-    };
     document.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey, true);
     };
-  }, [sendMenuMode]);
+  }, [sendMenuMode, sendMenuOpen]);
 
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;

@@ -5,6 +5,7 @@ import { Icon } from './Icon';
 import { useBackToClose } from './backStack';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 export interface MadeSticker {
   blob: Blob;
@@ -61,17 +62,9 @@ export function StickerMaker({
     if (!busy) onClose();
   });
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [busy, onClose]);
+  useEscapeToClose(() => {
+    if (!busy) onClose();
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;

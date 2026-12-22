@@ -19,6 +19,7 @@ import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { cloudExcludedVaultIds, isDriveAutoBackupEnabled, setDriveAutoBackupEnabled } from './useDriveAutoBackup';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
@@ -148,6 +149,7 @@ export function ExportDialog({
   }, [busy, onClose]);
   useBackToClose(closeSafe);
   useDialogFocus(dialogRef);
+  useEscapeToClose(closeSafe);
   const backdrop = useBackdropClose(closeSafe);
 
   useEffect(() => {

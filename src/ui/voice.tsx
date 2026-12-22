@@ -550,7 +550,19 @@ export function VoiceMessage({ file, vaultId, onTranscript }: { file: FileInfo; 
               ) : cues.length ? (
                 cues.map((cue, i) => (
                   <span key={i}>
-                    <span className={`voice__cue${i === saying ? ' is-saying' : ''}`} role="button" tabIndex={-1} title={`Play from ${clipLength(cue.start)}`} onClick={() => seek(cue.start, true)}>
+                    <span
+                      className={`voice__cue${i === saying ? ' is-saying' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      title={`Play from ${clipLength(cue.start)}`}
+                      onClick={() => seek(cue.start, true)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          seek(cue.start, true);
+                        }
+                      }}
+                    >
                       {cue.text}
                     </span>{' '}
                   </span>

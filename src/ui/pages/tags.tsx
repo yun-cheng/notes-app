@@ -339,7 +339,7 @@ function TagScope({ tag }: { tag: TagCard }) {
   const can = usePermissions();
   const homes = useTagHomes();
   const setVaults = useSetTagVaults();
-  const { open, root, toggle, close } = usePopover();
+  const { open, root, toggle, fixedStyle, close } = usePopover();
   const [busy, setBusy] = useState(false);
   const current = tagVaults(tag, sharedInto);
   const vaultOf = (id: string) => vaults.find((v) => v.id === id);
@@ -379,7 +379,12 @@ function TagScope({ tag }: { tag: TagCard }) {
         {visibleNames}
       </button>
       {open && (
-        <div className={`style-menu tag-color__menu vault-choices${open === 'up' ? ' style-menu--up' : ''}`} role="menu" aria-label={`Where ${tag.title} is offered`}>
+        <div
+          className={`style-menu tag-color__menu vault-choices${open === 'up' ? ' style-menu--up' : ''}`}
+          role="menu"
+          aria-label={`Where ${tag.title} is offered`}
+          style={fixedStyle(200, true)}
+        >
           <div className="style-menu__group" role="group" aria-label="Offered in">
             <span className="style-menu__label">Offered in</span>
             {homes.map((v) => {

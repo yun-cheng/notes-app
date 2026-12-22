@@ -162,6 +162,8 @@ export function NewSpaceWizard() {
         e.key === 'Home' ? 'normal' : e.key === 'End' ? 'feed' : spaceKind === 'normal' ? 'feed' : 'normal';
       setSpaceKind(next);
       setError(null);
+      const tabs = e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+      tabs[next === 'normal' ? 0 : 1]?.focus();
     }
   };
 

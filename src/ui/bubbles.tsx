@@ -773,7 +773,13 @@ function CardBadges({ card }: { card: NoteCard | TodoCard }) {
       )}
       {comments > 0 &&
         (openComments ? (
-          <button type="button" className="bubble__badge bubble__badge--button" title={`${comments === 1 ? '1 open comment' : `${comments} open comments`}: show`} onClick={openComments}>
+          <button
+            type="button"
+            className="bubble__badge bubble__badge--button"
+            aria-label={comments === 1 ? '1 open comment' : `${comments} open comments`}
+            title={`${comments === 1 ? '1 open comment' : `${comments} open comments`}: show`}
+            onClick={openComments}
+          >
             <Icon name="comment" size={13} />
             {comments}
           </button>
@@ -2904,7 +2910,14 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
           pager={pager}
           translateBadge={translateBadge}
           lead={
-            <button type="button" className="bubble__fold" aria-expanded={expanded} title={expanded ? 'Close the stack' : 'Open the stack'} onClick={toggle}>
+            <button
+              type="button"
+              className="bubble__fold"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? 'Close' : 'Open'} stack (${count})`}
+              title={expanded ? 'Close the stack' : 'Open the stack'}
+              onClick={toggle}
+            >
               <Icon name={expanded ? 'up' : 'down'} size={14} />
               {count}
             </button>

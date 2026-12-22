@@ -197,7 +197,8 @@ button.filter-chip__clear { padding: 0; border: 0; background: none; cursor: poi
 .style-menu__search { padding: 4px 6px 6px; }
 .style-menu__scroll { max-height: min(320px, 50dvh); overflow-y: auto; overscroll-behavior: contain; }
 .pick-menu__list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.pick-menu .pick-menu__list > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
+.pick-menu .pick-menu__list > button,
+.pick-menu .pick-menu__list .style-menu__group > button { min-height: var(--row); padding-right: 10px; font-size: var(--row-font); }
 .pick-menu .pick-menu__list > button.tint > svg { color: var(--tint); }
 .pick-menu__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-menu__hint { flex: none; margin-left: auto; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -1101,7 +1102,7 @@ body:has(.journal-dock:focus-within) .journal-dock { --dock-gap: 8px; --dock-mar
 .token--tag { background: var(--accent-soft); color: var(--accent); }
 .token--date { background: var(--sunken); color: var(--text); font-weight: 600; }
 .composer__plus { position: relative; flex: none; }
-.style-menu.composer__menu { left: 0; right: auto; bottom: calc(100% + 8px); width: 200px; }
+.style-menu.composer__menu { left: 0; right: auto; bottom: calc(100% + 8px); width: 200px; max-height: calc(var(--vvh, 100dvh) - 120px); overflow-y: auto; overscroll-behavior: contain; }
 .style-menu__group > .composer__menu-item { gap: 10px; padding: 0 10px; }
 .style-menu__group > .composer__menu-item[aria-checked="true"]::before { content: none; }
 .style-menu__group > .composer__menu-item > svg:first-child { color: var(--muted); flex: none; }
@@ -2317,6 +2318,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 .composer__send-menu {
   position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 40;
   min-width: 210px; max-width: calc(100vw - 24px);
+  max-height: calc(var(--vvh, 100dvh) - 120px); overflow-y: auto; overscroll-behavior: contain;
   padding: 4px; border-radius: 12px;
   background: var(--surface); border: 1px solid var(--line);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
@@ -2698,7 +2700,7 @@ body:has(.viewer) .context-menu { z-index: 70; }
 }
 .pinned-banner__btn:hover { background: var(--sunken); color: var(--text); }
 .pinned-dialog { max-width: 440px; width: calc(100vw - 32px); }
-.pinned-list { display: flex; flex-direction: column; gap: 6px; max-height: 60vh; overflow-y: auto; }
+.pinned-list { display: flex; flex-direction: column; gap: 6px; max-height: calc(var(--vvh, 100dvh) * 0.6); overflow-y: auto; }
 .pinned-list__row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: var(--sunken); }
 .pinned-list__jump {
   flex: 1; min-width: 0; background: none; border: none; padding: 2px 0; text-align: left; cursor: pointer; color: var(--text);
@@ -3672,7 +3674,7 @@ button.filter-chip--toggle { display: inline-flex; align-items: center; gap: 5px
 .telegram-import__search { min-width: 0; }
 .telegram-import__order { flex: none; min-height: 40px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; color: var(--text); cursor: pointer; }
 .telegram-import__all { display: flex; align-items: center; justify-content: space-between; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
-.telegram-import__chats { list-style: none; margin: 0; padding: 0; max-height: min(50vh, 420px); overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.telegram-import__chats { list-style: none; margin: 0; padding: 0; max-height: min(calc(var(--vvh, 100dvh) * 0.5), 420px); overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
 .telegram-import__chat { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 12px; }
 .telegram-import__chat + .telegram-import__chat { border-top: 1px solid var(--line); }
 .telegram-import__pick { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0 10px; flex: 1; min-width: 0; cursor: pointer; }
@@ -4130,6 +4132,39 @@ body:has(.viewer) .reaction-menu { z-index: 75; }
   }
 }
 
+html.is-kb-open .media-send__stage {
+  flex: 1 1 96px;
+  min-height: 72px;
+  max-height: min(40dvh, calc(var(--vvh, 100dvh) * 0.4));
+}
+html.is-kb-open .media-send__preview {
+  max-height: min(40dvh, calc(var(--vvh, 100dvh) * 0.4));
+}
+@media (max-height: 560px) {
+  .media-send__stage {
+    flex: 1 1 96px;
+    min-height: 72px;
+    max-height: min(40dvh, calc(var(--vvh, 100dvh) * 0.4));
+  }
+  .media-send__preview {
+    max-height: min(40dvh, calc(var(--vvh, 100dvh) * 0.4));
+  }
+}
+
+@media (pointer: coarse) {
+  .media-send__caption,
+  .tag-picker__input,
+  .dates__count input,
+  .dates__span select,
+  .viewer__caption-input,
+  .viewer__info-inputs input,
+  .stack__add-form textarea,
+  .sticker-picker__rename .field__input,
+  .sticker-maker__caption {
+    font-size: 16px;
+  }
+}
+
 /* Problems and suggestions: the form, its screenshots, and the pages they're read on. */
 .report__kind { align-self: flex-start; }
 .report__words { flex: none; width: 100%; padding: 10px 12px; line-height: 1.45; resize: vertical; }
@@ -4196,7 +4231,7 @@ body:has(.viewer) .feedback-tab { display: none; }
   display: flex;
   flex-direction: column;
   width: min(calc(100% - 32px), 420px);
-  height: min(380px, calc(100dvh - 150px));
+  height: min(380px, calc(var(--vvh, 100dvh) - 150px));
   border: 1px solid var(--line);
   border-radius: 16px;
   background: var(--raised);
@@ -7092,7 +7127,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 50vh;
+  max-height: calc(var(--vvh, 100dvh) * 0.5);
   overflow-y: auto;
   margin-top: 8px;
 }
@@ -8880,6 +8915,9 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   right: 12px;
   bottom: calc(100% + 8px);
   z-index: 40;
+  max-height: calc(var(--vvh, 100dvh) - 120px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .media-send__options {
@@ -8974,7 +9012,7 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
 .room-info-popover {
   position: fixed;
   z-index: 90;
-  max-height: min(76vh, 520px);
+  max-height: min(calc(var(--vvh, 100dvh) * 0.76), 520px);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -9241,12 +9279,12 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   align-items: center;
   gap: 12px;
   padding: 16px;
-  max-height: 70vh;
+  max-height: calc(var(--vvh, 100dvh) * 0.7);
   overflow-y: auto;
 }
 .view-once-modal__media {
   max-width: 100%;
-  max-height: 55vh;
+  max-height: calc(var(--vvh, 100dvh) * 0.55);
   border-radius: 10px;
   object-fit: contain;
 }

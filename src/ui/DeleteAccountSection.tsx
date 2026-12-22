@@ -9,6 +9,7 @@ import { Section } from './components';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { composing } from './composing';
 
 
@@ -37,6 +38,9 @@ function DeleteAccountDialog({ onExport, onClose }: { onExport: () => void; onCl
   const input = useRef<HTMLInputElement>(null);
   const backdrop = useBackdropClose(() => !busy && onClose());
   useBackToClose(() => !busy && onClose());
+  useEscapeToClose(() => {
+    if (!busy) onClose();
+  });
 
   useEffect(() => {
     let live = true;
@@ -76,9 +80,6 @@ function DeleteAccountDialog({ onExport, onClose }: { onExport: () => void; onCl
         role="alertdialog"
         aria-modal="true"
         aria-labelledby="delete-account-title"
-        onKeyDown={(e) => {
-          if (e.key === 'Escape' && !busy) onClose();
-        }}
       >
         <div className="dialog__head">
           <h2 id="delete-account-title">Delete this account?</h2>

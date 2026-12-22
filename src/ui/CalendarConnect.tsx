@@ -28,6 +28,7 @@ import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useAuthor } from './useSaveEntry';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
@@ -74,6 +75,7 @@ export function CalendarConnect({ onClose }: { onClose: () => void }) {
   }, [onClose]);
   useBackToClose(closeSafe);
   useDialogFocus(dialogRef);
+  useEscapeToClose(closeSafe);
   const backdrop = useBackdropClose(closeSafe);
 
   useEffect(() => {

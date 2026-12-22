@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { useBackToClose } from './backStack';
+import { useEscapeToClose } from './useEscapeToClose';
 import { currentVisualViewport, onVisualViewportChange, type VisualViewportSnapshot } from './useVisualViewport';
 
 const EDGE_GAP = 8;
@@ -59,21 +60,19 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>(
   const [viewport, setViewport] = useState<VisualViewportSnapshot | null>(null);
   const triggerEl = useRef<HTMLElement | null>(null);
   const root = useRef<T>(null);
-  // On a phone, back closes it before anything under it.
+  // On a phone, back closes it before anything under it; Escape participates in the shared LIFO overlay stack.
   const isOpen = !!open;
   useBackToClose(() => setOpen(null), isOpen);
+  useEscapeToClose(() => {
+    if (!escape.current?.()) setOpen(null);
+  }, isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
     const away = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !root.current?.contains(e.target)) setOpen(null);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (!escape.current?.()) setOpen(null);
-    };
+    let raf = 0;
     const reposition = () => {
       const el = triggerEl.current;
       if (!el?.isConnected) return;
@@ -94,12 +93,21 @@ export function usePopover<T extends HTMLElement = HTMLDivElement>(
       );
       // Direction stays as opened, so the menu doesn't flip sides midway through a keyboard animation.
     };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && root.current?.contains(e.target)) return;
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        reposition();
+      });
+    };
     document.addEventListener('pointerdown', away, true);
-    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
     const unsubVv = onVisualViewportChange(reposition);
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       document.removeEventListener('pointerdown', away, true);
-      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onScroll, { capture: true });
       unsubVv();
     };
   }, [isOpen]);

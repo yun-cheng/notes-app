@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { afterClosing, useBackToClose } from './backStack';
+import { useEscapeToClose } from './useEscapeToClose';
 import { currentVisualViewport, isEditableElement, onVisualViewportChange } from './useVisualViewport';
 import { endOf, offerWordStyles, styledWords } from './bubbleWords';
 import type { ChipAnchor } from './clipboardChoice';
@@ -1462,22 +1463,19 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     // Placed again when it shows a panel instead, which is bigger.
   }, [at.x, at.y, layout]);
 
+  useEscapeToClose(() => {
+    close.current();
+    if (back.current instanceof HTMLElement) back.current.focus({ focusVisible: backVisible.current });
+  });
+
   useEffect(() => {
     let width = window.innerWidth;
     const shut = () => close.current();
     const away = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) shut();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      shut();
-      if (back.current instanceof HTMLElement) back.current.focus({ focusVisible: backVisible.current });
-    };
     const hasFocusedInput = () => isEditableElement(document.activeElement) && !!ref.current?.contains(document.activeElement);
     document.addEventListener('pointerdown', away, true);
-    window.addEventListener('keydown', onKey, true);
     // Scrolling the page closes it; scrolling a list inside it or iOS keyboard reveal scroll while typing doesn't.
     // Arm after the opening frame so any trailing scroll-into-view from clicking the trigger button doesn't slam the menu shut.
     let scrollArmed = false;
@@ -1502,7 +1500,6 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     return () => {
       cancelAnimationFrame(scrollArmRaf);
       document.removeEventListener('pointerdown', away, true);
-      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('blur', shut);

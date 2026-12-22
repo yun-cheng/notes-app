@@ -379,6 +379,8 @@ interface StoredTasteRow {
   serendipity: number;
   auto_digest?: number | null;
   auto_digest_sources?: string | null;
+  auto_summarize_posts?: number | null;
+  auto_summarize_post_sources?: string | null;
   auto_summarize_comments?: number | null;
   auto_summarize_sources?: string | null;
   morning_briefing_hour?: number | null;
@@ -418,6 +420,8 @@ function rowToTasteProfile(row: StoredTasteRow): FeedTasteProfile {
     serendipity: clampSerendipity(row.serendipity),
     autoDigest: !!row.auto_digest,
     autoDigestSources: parseJsonObject(row.auto_digest_sources, sanitizeSourceKeyList, []),
+    autoSummarizePosts: !!row.auto_summarize_posts,
+    autoSummarizePostSources: parseJsonObject(row.auto_summarize_post_sources, sanitizeSourceKeyList, []),
     autoSummarizeComments: !!row.auto_summarize_comments,
     autoSummarizeSources: parseJsonObject(row.auto_summarize_sources, sanitizeSourceKeyList, []),
     morningBriefingHour: clampBriefingHour(row.morning_briefing_hour),
@@ -484,13 +488,15 @@ async function persistTasteProfileWithStatus(
          serendipity = excluded.serendipity,
          auto_digest = excluded.auto_digest,
          auto_digest_sources = excluded.auto_digest_sources,
+         auto_summarize_posts = excluded.auto_summarize_posts,
+         auto_summarize_post_sources = excluded.auto_summarize_post_sources,
          auto_summarize_comments = excluded.auto_summarize_comments,
          auto_summarize_sources = excluded.auto_summarize_sources,
          morning_briefing_hour = excluded.morning_briefing_hour,
          tz_offset_minutes = excluded.tz_offset_minutes,
          time_zone = excluded.time_zone,
          morning_briefing_push = excluded.morning_briefing_push,
-         checkin_dismissed_at = CASE WHEN ?27 = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
+         checkin_dismissed_at = CASE WHEN ?29 = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
          updated_at = MAX(feed_taste_profiles.updated_at, excluded.updated_at)`
       : mode === 'learned'
         ? `learned_labels = excluded.learned_labels,
@@ -519,17 +525,19 @@ async function persistTasteProfileWithStatus(
            serendipity = excluded.serendipity,
            auto_digest = excluded.auto_digest,
            auto_digest_sources = excluded.auto_digest_sources,
+           auto_summarize_posts = excluded.auto_summarize_posts,
+           auto_summarize_post_sources = excluded.auto_summarize_post_sources,
            auto_summarize_comments = excluded.auto_summarize_comments,
            auto_summarize_sources = excluded.auto_summarize_sources,
            morning_briefing_hour = excluded.morning_briefing_hour,
            tz_offset_minutes = excluded.tz_offset_minutes,
            time_zone = excluded.time_zone,
            morning_briefing_push = excluded.morning_briefing_push,
-           checkin_dismissed_at = CASE WHEN ?27 = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
+           checkin_dismissed_at = CASE WHEN ?29 = 1 THEN excluded.checkin_dismissed_at ELSE MAX(feed_taste_profiles.checkin_dismissed_at, excluded.checkin_dismissed_at) END,
            updated_at = MAX(feed_taste_profiles.updated_at + 1, excluded.updated_at)`;
 
   const useCas = mode === 'learned' && typeof opts?.expectedUpdatedAt === 'number';
-  const casWhere = useCas ? ` WHERE feed_taste_profiles.updated_at <= ?27` : '';
+  const casWhere = useCas ? ` WHERE feed_taste_profiles.updated_at <= ?29` : '';
 
   const binds: unknown[] = [
     userId,
@@ -550,6 +558,8 @@ async function persistTasteProfileWithStatus(
     clean.serendipity,
     clean.autoDigest ? 1 : 0,
     JSON.stringify(sanitizeSourceKeyList(clean.autoDigestSources)),
+    clean.autoSummarizePosts ? 1 : 0,
+    JSON.stringify(sanitizeSourceKeyList(clean.autoSummarizePostSources)),
     clean.autoSummarizeComments ? 1 : 0,
     JSON.stringify(sanitizeSourceKeyList(clean.autoSummarizeSources)),
     clean.morningBriefingHour,
@@ -571,9 +581,10 @@ async function persistTasteProfileWithStatus(
       `INSERT INTO feed_taste_profiles
        (user_id, lang, interest_prompt, label_weights, author_weights, kind_weights, source_weights,
         learned_labels, learned_authors, learned_kinds, learned_keywords, source_stats, pos_vec, neg_vec, reading_budget,
-        serendipity, auto_digest, auto_digest_sources, auto_summarize_comments, auto_summarize_sources,
+        serendipity, auto_digest, auto_digest_sources, auto_summarize_posts, auto_summarize_post_sources,
+        auto_summarize_comments, auto_summarize_sources,
         morning_briefing_hour, tz_offset_minutes, time_zone, morning_briefing_push, last_morning_briefing_day, checkin_dismissed_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, '', ?25, ?26)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, '', ?27, ?28)
        ON CONFLICT (user_id) DO UPDATE SET
          ${updateClause}${casWhere}
        RETURNING *`,
@@ -1379,6 +1390,8 @@ async function enrichFeedCardsForUser(
     sinceMs?: number;
     maxDailyLimit?: number;
     includeAlreadyFresh?: boolean;
+    /** Force regeneration via Gemma 4 (bypassing `alreadyFresh` and `feed_url_ai` cache; only honored for explicit small cardIds). */
+    force?: boolean;
     sourceFilter?: readonly string[];
     at: number;
   },
@@ -1388,6 +1401,7 @@ async function enrichFeedCardsForUser(
     const usage = await readFeedAiUsage(db, userId, day);
     return { ok: true, enriched: [], cacheHits: 0, freshCount: 0, remainingUnenriched: 0, usage };
   }
+  const force = opts.force === true && !!opts.cardIds && opts.cardIds.length <= MAX_ENRICH_BATCH;
   const maxItems = Math.max(1, Math.min(MAX_ENRICH_BATCH, Math.round(opts.maxItems ?? MAX_ENRICH_BATCH)));
   const maxDailyLimit = opts.maxDailyLimit ?? DAILY_FEED_AI_CALLS;
   const profile = await loadTasteProfile(db, userId);
@@ -1438,7 +1452,7 @@ async function enrichFeedCardsForUser(
     const text = plainText(card.content);
     const hash = hashSource(card.title, text);
     const prev = existingByCard.get(card.id);
-    if (prev && prev.source_hash === hash) {
+    if (!force && prev && prev.source_hash === hash) {
       if (opts.includeAlreadyFresh) alreadyFresh.push(toFeedCardAi(prev));
       continue;
     }
@@ -1473,7 +1487,7 @@ async function enrichFeedCardsForUser(
   }
 
   // Step 1: Hydrate any matching public-URL cache hits from `feed_url_ai` at 0 Neurons / 0 quota before touching Gemma 4.
-  const candidateUrlHashes = [...new Set(needEnrich.map((x) => x.urlHash).filter((h): h is string => !!h))];
+  const candidateUrlHashes = force ? [] : [...new Set(needEnrich.map((x) => x.urlHash).filter((h): h is string => !!h))];
   const sharedCacheByUrl = new Map<string, StoredSharedUrlAiRow>();
   if (candidateUrlHashes.length > 0) {
     const { results: cachedRows } = await db
@@ -2503,7 +2517,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
 
     const userId = c.get('user').id;
     const body = await c.req
-      .json<{ cardIds?: unknown; vaultId?: unknown; lang?: unknown; maxItems?: unknown }>()
+      .json<{ cardIds?: unknown; vaultId?: unknown; lang?: unknown; maxItems?: unknown; force?: unknown }>()
       .catch(() => ({} as Record<string, unknown>));
 
     const vaultId = typeof body.vaultId === 'string' && body.vaultId.trim() ? body.vaultId.trim() : undefined;
@@ -2511,6 +2525,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     const requestedIds = hasExplicitIds
       ? (body.cardIds as unknown[]).filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 40)
       : undefined;
+    const force = body.force === true && hasExplicitIds && !!requestedIds && requestedIds.length <= MAX_ENRICH_BATCH;
     const maxItems =
       typeof body.maxItems === 'number' && Number.isFinite(body.maxItems)
         ? Math.max(1, Math.min(MAX_ENRICH_BATCH, Math.round(body.maxItems)))
@@ -2529,6 +2544,7 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
       lang: typeof body.lang === 'string' ? body.lang : undefined,
       maxItems,
       includeAlreadyFresh: hasExplicitIds,
+      force,
       at,
     });
     if (!outcome.ok) {
@@ -2558,6 +2574,8 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
         resetLearned?: unknown;
         autoDigest?: unknown;
         autoDigestSources?: unknown;
+        autoSummarizePosts?: unknown;
+        autoSummarizePostSources?: unknown;
         autoSummarizeComments?: unknown;
         autoSummarizeSources?: unknown;
         morningBriefingHour?: unknown;
@@ -2623,6 +2641,18 @@ export function feedDigestRoutes(app: Hono<AppEnv>, now: () => number) {
     if (body.autoDigestSources !== undefined) {
       if (!Array.isArray(body.autoDigestSources)) return c.json({ error: 'autoDigestSources must be an array' }, 400);
       next.autoDigestSources = sanitizeSourceKeyList(body.autoDigestSources);
+    }
+    if (body.autoSummarizePosts !== undefined) {
+      if (typeof body.autoSummarizePosts !== 'boolean') {
+        return c.json({ error: 'autoSummarizePosts must be a boolean' }, 400);
+      }
+      next.autoSummarizePosts = body.autoSummarizePosts;
+    }
+    if (body.autoSummarizePostSources !== undefined) {
+      if (!Array.isArray(body.autoSummarizePostSources)) {
+        return c.json({ error: 'autoSummarizePostSources must be an array' }, 400);
+      }
+      next.autoSummarizePostSources = sanitizeSourceKeyList(body.autoSummarizePostSources);
     }
     if (body.autoSummarizeComments !== undefined) {
       if (typeof body.autoSummarizeComments !== 'boolean') {

@@ -2138,5 +2138,141 @@ describe('AI Personal Newsroom (/api/feeds/digest, taste, feedback, briefing, as
       .bind(ann.user.id, annDc.cardIds[0])
       .first<{ signals: string }>();
     expect(JSON.parse(sigRow!.signals).sort()).toEqual(['dwell', 'open']);
+
+    // 7. Per-board `autoSummarizePosts` / `autoSummarizePostSources` persist via PUT /feeds/taste, reject invalid types,
+    //    survive concurrent learned feedback updates, and `POST /feeds/digest/enrich` with `force: true` regenerates fresh
+    //    without evicting shared `feed_url_ai`.
+    const badPostAuto = await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ autoSummarizePosts: 'yes' }) },
+      ann.cookie,
+    );
+    expect(badPostAuto.status).toBe(400);
+    const badPostSources = await call(
+      '/api/feeds/taste',
+      { method: 'PUT', body: JSON.stringify({ autoSummarizePostSources: 'ptt:stock' }) },
+      ann.cookie,
+    );
+    expect(badPostSources.status).toBe(400);
+
+    const savedPostAuto = (await (
+      await call(
+        '/api/feeds/taste',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            autoSummarizePosts: true,
+            autoSummarizePostSources: ['PTT:Stock', 'Dcard:Tech_Job'],
+          }),
+        },
+        ann.cookie,
+      )
+    ).json()) as FeedTasteResponse;
+    expect(savedPostAuto.profile.autoSummarizePosts).toBe(true);
+    expect(savedPostAuto.profile.autoSummarizePostSources).toEqual(['ptt:stock', 'dcard:tech_job']);
+
+    // Learned feedback batch must NOT clobber explicit `autoSummarizePosts` / `autoSummarizePostSources`!
+    await call(
+      '/api/feeds/feedback',
+      { method: 'POST', body: JSON.stringify({ cardId: annDc.cardIds[0], signal: 'vote_up' }) },
+      ann.cookie,
+    );
+    const afterFeedbackDigest = (await (
+      await call('/api/feeds/digest?limit=1', { method: 'GET' }, ann.cookie)
+    ).json()) as FeedDigestStateResponse;
+    expect(afterFeedbackDigest.profile.autoSummarizePosts).toBe(true);
+    expect(afterFeedbackDigest.profile.autoSummarizePostSources).toEqual(['ptt:stock', 'dcard:tech_job']);
+
+    // Enrich once -> cached hit on repeat -> `force: true` regenerates fresh via Gemma 4!
+    const firstEnrich = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ cardIds: [annDc.cardIds[0]], vaultId: personalVault.id, maxItems: 1 }) },
+        ann.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(firstEnrich.enriched).toHaveLength(1);
+    expect(firstEnrich.freshCount).toBe(1);
+    expect(firstEnrich.cacheHits).toBe(0);
+
+    const cachedRepeat = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ cardIds: [annDc.cardIds[0]], vaultId: personalVault.id, maxItems: 1 }) },
+        ann.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(cachedRepeat.enriched).toHaveLength(1);
+    expect(cachedRepeat.freshCount).toBe(0);
+    expect(cachedRepeat.cacheHits).toBe(1);
+
+    const forcedRefresh = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ cardIds: [annDc.cardIds[0]], vaultId: personalVault.id, maxItems: 1, force: true }) },
+        ann.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(forcedRefresh.enriched).toHaveLength(1);
+    expect(forcedRefresh.freshCount).toBe(1);
+    expect(forcedRefresh.cacheHits).toBe(0);
+
+    // `force: true` is ignored when `cardIds.length > 10` (must NOT bypass cache for bulk batches).
+    const overCapIds = [annDc.cardIds[0], ...Array.from({ length: 10 }, (_, i) => `nonexistent-${i}`)];
+    const bulkForce = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ cardIds: overCapIds, vaultId: personalVault.id, force: true }) },
+        ann.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(bulkForce.enriched).toHaveLength(1);
+    expect(bulkForce.freshCount).toBe(0);
+    expect(bulkForce.cacheHits).toBe(1);
+
+    // Real RSS-polled card (`stockCard` in `mixVault`): populate `feed_url_ai`, then prove `force: true` regenerates
+    // `feed_card_ai` WITHOUT evicting the existing `feed_url_ai` row!
+    await call(
+      '/api/feeds/digest/enrich',
+      { method: 'POST', body: JSON.stringify({ cardIds: [stockCard.id], vaultId: mixVault.id, lang: 'en', maxItems: 1 }) },
+      mallory.cookie,
+    );
+    const sharedBeforeForce = await db
+      .prepare(`SELECT summary, updated_at FROM feed_url_ai WHERE lang = 'en' LIMIT 1`)
+      .first<{ summary: string; updated_at: number }>();
+    expect(sharedBeforeForce?.summary).toBeTruthy();
+
+    const forcedRss = (await (
+      await call(
+        '/api/feeds/digest/enrich',
+        { method: 'POST', body: JSON.stringify({ cardIds: [stockCard.id], vaultId: mixVault.id, lang: 'en', maxItems: 1, force: true }) },
+        mallory.cookie,
+      )
+    ).json()) as EnrichFeedDigestResponse;
+    expect(forcedRss.freshCount).toBe(1);
+    expect(forcedRss.cacheHits).toBe(0);
+    const sharedAfterForce = await db
+      .prepare(`SELECT summary, updated_at FROM feed_url_ai WHERE lang = 'en' LIMIT 1`)
+      .first<{ summary: string; updated_at: number }>();
+    expect(sharedAfterForce).toEqual(sharedBeforeForce);
+
+    // `force: true` returns 429 when daily quota is exhausted (100/100), while normal non-forced request still serves cached hit at 0 quota!
+    const testDay = new Date(start).toISOString().slice(0, 10);
+    await db
+      .prepare(`INSERT INTO feed_ai_counts (user_id, day, used) VALUES (?, ?, ?) ON CONFLICT (user_id, day) DO UPDATE SET used = excluded.used`)
+      .bind(ann.user.id, testDay, DAILY_FEED_AI_CALLS)
+      .run();
+    const forceAtLimit = await call(
+      '/api/feeds/digest/enrich',
+      { method: 'POST', body: JSON.stringify({ cardIds: [annDc.cardIds[0]], vaultId: personalVault.id, maxItems: 1, force: true }) },
+      ann.cookie,
+    );
+    expect(forceAtLimit.status).toBe(429);
+    const cachedAtLimit = await call(
+      '/api/feeds/digest/enrich',
+      { method: 'POST', body: JSON.stringify({ cardIds: [annDc.cardIds[0]], vaultId: personalVault.id, maxItems: 1 }) },
+      ann.cookie,
+    );
+    expect(cachedAtLimit.status).toBe(200);
   });
 });

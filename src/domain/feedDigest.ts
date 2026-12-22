@@ -17,10 +17,11 @@ import {
   type FeedReadingBudget,
   type FeedSourceStat,
 } from './feedAdaptive';
+import { parseDcardRssHubForum } from './dcardParser';
 import { isGenericAnonymousAuthor } from './feedDisplay';
 import { isFeedPlatform } from './feedParser';
 import { decodeEmbedding } from './photoVision';
-import { normalizePttSeriesKey } from './pttParser';
+import { normalizePttSeriesKey, parsePttBoardUrl } from './pttParser';
 import type { CardFeedSource, FeedPlatform, NoteCard, TodoCard } from './types';
 
 export const FEED_CONTENT_KINDS = [
@@ -93,6 +94,10 @@ export interface FeedTasteProfile {
   autoDigest: boolean;
   /** Optional list of normalized board/source keys (`ptt:stock`, `dcard:tech_job`) for auto-digest; empty = all boards. */
   autoDigestSources?: string[];
+  /** Opt-in automatic AI post summary when clicking inside a feed post (reuses shared cache at 0 quota). */
+  autoSummarizePosts?: boolean;
+  /** Optional list of normalized board/source keys for auto-summarizing posts on open; empty = all boards. */
+  autoSummarizePostSources?: string[];
   /** Opt-in automatic comment summary when opening a PTT/Dcard post with enough comments. */
   autoSummarizeComments?: boolean;
   /** Optional list of normalized board/source keys for auto-summarizing comments; empty = all boards. */
@@ -212,6 +217,8 @@ export const DEFAULT_FEED_TASTE_PROFILE: FeedTasteProfile = {
   serendipity: 0.15,
   autoDigest: false,
   autoDigestSources: [],
+  autoSummarizePosts: false,
+  autoSummarizePostSources: [],
   autoSummarizeComments: false,
   autoSummarizeSources: [],
   morningBriefingHour: null,
@@ -227,6 +234,8 @@ export const TASTE_CHECKIN_COOLDOWN_MS = 7 * 86_400_000;
 const TASTE_CHECKIN_THRESHOLD = 0.75;
 /** Minimum comments on a post before auto-summarizing on open (avoids wasting AI on 1-2 comment threads). */
 export const AUTO_SUMMARIZE_MIN_COMMENTS = 5;
+/** Minimum plain-text characters on a post before auto-summarizing on open (avoids wasting AI on 1-line posts; manual click still works). */
+export const AUTO_SUMMARIZE_POST_MIN_CHARS = 120;
 
 /** Sanitizes and deduplicates a list of normalized feed source/board keys (e.g. `ptt:stock`, `dcard:tech_job`). */
 export function sanitizeSourceKeyList(raw: unknown, max = 40): string[] {
@@ -252,7 +261,21 @@ export function matchesAutoSourceFilter(
   if (!selectedSources || selectedSources.length === 0) return true;
   const key = feedSourceKey(feed);
   if (!key) return false;
-  return selectedSources.includes(key);
+  if (selectedSources.includes(key)) return true;
+  // Bare platform keys (e.g. `ptt`, `dcard` from push bridges) match any board on that platform, mirroring SQL filtering.
+  const sep = key.indexOf(':');
+  return sep > 0 && selectedSources.includes(key.slice(0, sep));
+}
+
+/** Returns true when a post should automatically summarize itself on open according to user preferences. */
+export function shouldAutoSummarizePost(
+  profile: Pick<FeedTasteProfile, 'autoSummarizePosts' | 'autoSummarizePostSources'> | undefined | null,
+  feed: CardFeedSource | undefined | null,
+  textLength: number,
+): boolean {
+  if (!profile?.autoSummarizePosts) return false;
+  if (!Number.isFinite(textLength) || textLength < AUTO_SUMMARIZE_POST_MIN_CHARS) return false;
+  return matchesAutoSourceFilter(feed, profile.autoSummarizePostSources);
 }
 
 /** Returns true when a post should automatically summarize comments on open according to user preferences. */
@@ -264,6 +287,84 @@ export function shouldAutoSummarizeComments(
   if (!profile?.autoSummarizeComments) return false;
   if (!Number.isFinite(commentCount) || commentCount < AUTO_SUMMARIZE_MIN_COMMENTS) return false;
   return matchesAutoSourceFilter(feed, profile.autoSummarizeSources);
+}
+
+/** Returns true when a specific normalized board/source key is covered by an `(enabled, selectedSources)` automation pair. */
+export function isSourceAutoSummarizeEnabled(
+  enabled: boolean | undefined,
+  selectedSources: readonly string[] | undefined | null,
+  sourceKey: string,
+): boolean {
+  if (!enabled) return false;
+  const norm = normalizeSourceKey(sourceKey);
+  if (!norm) return false;
+  if (!selectedSources || selectedSources.length === 0) return true;
+  if (selectedSources.includes(norm)) return true;
+  const sep = norm.indexOf(':');
+  return sep > 0 && selectedSources.includes(norm.slice(0, sep));
+}
+
+/**
+ * Pure toggle helper for turning a single board/source ON or OFF in an `(enabled, selectedSources)` pair
+ * (where `enabled && selectedSources.length === 0` means "All boards").
+ */
+export function togglePerBoardAutoSummarize(
+  enabled: boolean | undefined,
+  selectedSources: readonly string[] | undefined | null,
+  allKnownKeys: readonly string[],
+  rawBoardKey: string,
+  nextOn: boolean,
+): { enabled: boolean; sources: string[] } {
+  const boardKey = normalizeSourceKey(rawBoardKey);
+  const currentSources = sanitizeSourceKeyList(selectedSources);
+  if (!boardKey) return { enabled: Boolean(enabled), sources: currentSources };
+
+  if (nextOn) {
+    if (!enabled) {
+      return { enabled: true, sources: [boardKey] };
+    }
+    // Already enabled for all boards (`[]`) — stays enabled for all boards.
+    if (currentSources.length === 0) {
+      return { enabled: true, sources: [] };
+    }
+    return { enabled: true, sources: sanitizeSourceKeyList([...currentSources, boardKey]) };
+  }
+
+  // Turning OFF:
+  if (!enabled) return { enabled: false, sources: [] };
+  if (currentSources.length === 0) {
+    // Expand "All boards" into the remaining known boards excluding `boardKey`.
+    const remaining = sanitizeSourceKeyList(allKnownKeys).filter((k) => k !== boardKey);
+    if (remaining.length === 0) return { enabled: false, sources: [] };
+    return { enabled: true, sources: remaining };
+  }
+  const remaining = currentSources.filter((k) => k !== boardKey);
+  if (remaining.length === 0) return { enabled: false, sources: [] };
+  return { enabled: true, sources: remaining };
+}
+
+/** Maps a subscribed Space Feed item (PTT RSS, Dcard RSSHub, generic RSS, or push bridge) to its canonical normalized source key. */
+export function spaceFeedSourceKey(feed: {
+  kind: 'rss' | 'push';
+  platform: FeedPlatform;
+  title: string;
+  url?: string | null;
+}): string {
+  if (feed.kind === 'rss' && feed.url) {
+    const parsedPtt = parsePttBoardUrl(feed.url);
+    if (parsedPtt) return `ptt:${parsedPtt.board.toLowerCase()}`;
+    if (feed.platform === 'dcard') {
+      const forum = parseDcardRssHubForum(feed.url, feed.title);
+      if (forum) return `dcard:${forum.toLowerCase()}`;
+    }
+    return feedSourceKey({ platform: feed.platform, source: feed.title, url: feed.url });
+  }
+  if (feed.platform === 'ptt') return 'ptt';
+  if (feed.platform === 'dcard') {
+    const forum = parseDcardRssHubForum(feed.url ?? null, feed.title);
+    return forum ? `dcard:${forum.toLowerCase()}` : 'dcard';
+  }
+  return feedSourceKey({ platform: feed.platform, source: feed.title });
 }
 
 /** Clamps a Morning Briefing hour to an integer in `0..23`, or returns `null` when disabled/invalid. */

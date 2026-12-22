@@ -1433,7 +1433,9 @@ export const fetchFeedDigestState = (opts: { vaultId?: string; limit?: number } 
   return jsonApiRequest<FeedDigestStateResponse>(`/feeds/digest${suffix}`);
 };
 
-export const enrichFeedDigest = (body: { cardIds?: string[]; vaultId?: string; lang?: string; maxItems?: number } = {}) =>
+export const enrichFeedDigest = (
+  body: { cardIds?: string[]; vaultId?: string; lang?: string; maxItems?: number; force?: boolean } = {},
+) =>
   jsonApiRequest<EnrichFeedDigestResponse>('/feeds/digest/enrich', {
     method: 'POST',
     body: JSON.stringify(body),
@@ -1452,6 +1454,8 @@ export const saveFeedTasteProfile = (
       | 'serendipity'
       | 'autoDigest'
       | 'autoDigestSources'
+      | 'autoSummarizePosts'
+      | 'autoSummarizePostSources'
       | 'autoSummarizeComments'
       | 'autoSummarizeSources'
       | 'morningBriefingHour'

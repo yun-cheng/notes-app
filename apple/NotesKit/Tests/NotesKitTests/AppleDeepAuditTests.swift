@@ -257,8 +257,8 @@ import Testing
         repoB.keyring.set(encVault.id, key: key)
         let syncB = SyncEngine(repo: repoB, api: server)
 
-        // Create and sync initial card to both devices.
-        let initial = try await repoA.createNote(title: "Shared note", content: Doc.fromText("v1"), vaultId: encVault.id)
+        // Create and sync initial card to both devices (use an explicit ID distinct from makeRepo's sequential `id-1` counter).
+        let initial = try await repoA.createNote(id: "c-shared-e2ee", title: "Shared note", content: Doc.fromText("v1"), vaultId: encVault.id)
         await syncA.sync()
         await syncB.sync()
 

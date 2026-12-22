@@ -300,9 +300,11 @@ final class Translations {
             drainTasks.removeValue(forKey: vid)?.cancel()
             pendingByVault.removeValue(forKey: vid)
             spaceWorkingCount.removeValue(forKey: vid)
-            spaceTranslatingAll.remove(vid)
+            spaceTranslatingAll.removeValue(forKey: vid)
         }
-        forget(includeMemory: includeMemory, drop: drop)
+        withoutActuallyEscaping(drop) { escapingDrop in
+            forget(includeMemory: includeMemory, drop: escapingDrop)
+        }
         bump()
     }
 

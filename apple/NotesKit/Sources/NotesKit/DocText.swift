@@ -85,8 +85,7 @@ public struct DocText: Sendable {
         }
 
         func marker(_ s: String, font: Font = DocText.bodyFont) -> AttributedString {
-            var a = plain(s, font: font)
-            return a
+            plain(s, font: font)
         }
 
         /// Block placeholders get keys starting with "b", inline ones with "i".

@@ -33,6 +33,9 @@ const rpcText = (err: unknown): string => (err && typeof err === 'object' && 'te
 
 /** What Telegram's refusal means, said plainly, from its code (`PHONE_CODE_INVALID`, `FLOOD_WAIT_%d`, …). */
 function problemText(err: unknown): string {
+  if (err instanceof Error && err.message === 'VAULT_LOCKED') {
+    return 'Unlock this hidden space first before linking its Telegram chat.';
+  }
   const text = rpcText(err);
   if (text.startsWith('FLOOD_WAIT') || text.startsWith('SLOWMODE_WAIT') || text.startsWith('FLOOD_PREMIUM_WAIT')) {
     const rawSecs = err && typeof err === 'object' && 'seconds' in err ? Number((err as { seconds: unknown }).seconds) : NaN;
@@ -340,6 +343,12 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     return () => window.clearInterval(timer);
   }, [stage, repo]);
 
+  const isHiddenLockedChat = (chatId: string): boolean => {
+    const id = linked[chatId]?.vault;
+    const found = vaults.find((v) => (id ? v.id === id : v.chat?.telegram?.chat === chatId));
+    return !!found && (!!found.withheld || (!!found.hidden && locked.has(found.id)));
+  };
+
   const spaceOf = (chatId: string): Vault | undefined => {
     const id = linked[chatId]?.vault;
     const found = vaults.find((v) => (id ? v.id === id : v.chat?.telegram?.chat === chatId) && !v.withheld);
@@ -364,6 +373,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
       vaults: () => vaults,
       sync: () => void engine.sync(),
       isVaultSealed: (vid: string) => keyring.isEncrypted(vid) && !keyring.key(vid),
+      isVaultLocked: (vid: string) => locked.has(vid),
     };
     const got: Record<string, number> = {};
     let total = 0;
@@ -402,6 +412,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
       vaults: () => vaults,
       sync: () => void engine.sync(),
       isVaultSealed: (vid: string) => keyring.isEncrypted(vid) && !keyring.key(vid),
+      isVaultLocked: (vid: string) => locked.has(vid),
     };
     if (to === 'all') {
       setStage('linking');
@@ -418,7 +429,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
   };
 
   const unlink = async (chatId: string) => {
-    await live.current!.unlinkChat(repo, chatId);
+    await live.current!.unlinkChat(repo, chatId, accountId);
     setLinked(await live.current!.linkedChats(repo));
   };
 
@@ -448,9 +459,11 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     (c) => c.chat.name,
     (c) => c.at ?? 0,
   );
-  const unlinked = (chats ?? []).filter((c) => canBringIn(c.chat) && !linked[c.chat.id]);
+  const isVisiblyLinked = (chatId: string) => !!linked[chatId] && !isHiddenLockedChat(chatId);
+  // Exclude hidden locked chats from "Select all" so bulk-linking never mutates or leaks hidden locked spaces.
+  const unlinked = (chats ?? []).filter((c) => canBringIn(c.chat) && !isVisiblyLinked(c.chat.id) && !isHiddenLockedChat(c.chat.id));
   // Select all picks the chats shown, as a filtered list's does; ones picked before stay picked.
-  const shownUnlinked = shown.filter((c) => canBringIn(c.chat) && !linked[c.chat.id]);
+  const shownUnlinked = shown.filter((c) => canBringIn(c.chat) && !isVisiblyLinked(c.chat.id) && !isHiddenLockedChat(c.chat.id));
   const narrowed = !!query || inTab !== 'all';
   const allPicked = shownUnlinked.length > 0 && shownUnlinked.every((c) => picked.has(c.chat.id));
   const togglePick = (id: string) => setPicked((cur) => (cur.has(id) ? new Set([...cur].filter((x) => x !== id)) : new Set([...cur, id])));
@@ -673,12 +686,13 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
                 {query && !shown.length && <p className="prose-note">No chats called “{query.trim()}”.</p>}
                 <ul className="telegram-import__chats" hidden={!shown.length}>
                   {shown.map((c) => {
-                    const isLinked = !!linked[c.chat.id];
+                    const hiddenLocked = isHiddenLockedChat(c.chat.id);
+                    const isLinked = !!linked[c.chat.id] && !hiddenLocked;
                     const can = canBringIn(c.chat);
                     const space = spaceOf(c.chat.id);
                     const spaceLocked = !!space && locked.has(space.id);
                     const spaceName = space ? resolveLockedDisplay(space, spaceLocked).name : '';
-                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${spaceName}”` : '', can ? '' : `${chatKind(c.chat.type) === 'bots' ? 'bots' : 'channels'} come later`].filter(Boolean).join(' · ');
+                    const facts = [when(c.at), c.unread ? `${c.unread.toLocaleString()} unread` : '', !hiddenLocked && results[c.chat.id] ? `${plural(results[c.chat.id], 'message')} brought in` : '', !hiddenLocked && coming[c.chat.id] ? `${plural(coming[c.chat.id], 'photo or file', 'photos and files')} to come` : '', !isLinked && space ? `adds what’s new to “${spaceName}”` : '', can ? '' : `${chatKind(c.chat.type) === 'bots' ? 'bots' : 'channels'} come later`].filter(Boolean).join(' · ');
                     return (
                       <li key={c.chat.id} className={`telegram-import__chat${can ? '' : ' is-later'}`}>
                         {isLinked ? (

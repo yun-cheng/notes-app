@@ -1435,7 +1435,7 @@ function TelegramLinkSection({ vault }: { vault: Vault }) {
     setTimeout(() => setAnswer((a) => a ?? { type: 'failed', chat, message: 'Telegram isn’t connected in any open tab just now. Try again in a moment.' }), NO_ANSWER_MS);
   };
   const unlink = async () => {
-    await unlinkHere(repo, chat);
+    await unlinkHere(repo, chat, accountId);
     toast('Unlinked. What’s here stays.');
   };
 
@@ -1554,7 +1554,7 @@ function DeleteSpaceSection({ vault }: { vault: Vault }) {
       setBusy(false);
       return toast(err instanceof SyncOffline ? 'Connect to the internet to delete a space.' : 'The space couldn’t be deleted. Try again in a moment.');
     }
-    if (telegram) await unlinkHere(repo, telegram);
+    if (telegram) await unlinkHere(repo, telegram, accountId);
     void navigate('/vaults/spaces', { replace: true });
     toast(asking?.files && fromDrive ? `${vault.name} deleted. Its photos and files are being deleted from Google Drive.` : `${vault.name} deleted`);
     void engine.sync();

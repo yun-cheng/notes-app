@@ -866,24 +866,33 @@ export interface SyncedTelegramLink {
 export async function claimTelegramUploadLease(
   deviceId: string,
   platform: TelegramDevicePlatform,
+  accountId?: string,
 ): Promise<TelegramLeaseStatus | null> {
-  const res = await rawRequest('/telegram/lease', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ deviceId, platform }),
-  }).catch(() => null);
+  const res = await rawRequest(
+    '/telegram/lease',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, platform }),
+    },
+    accountId,
+  ).catch(() => null);
   return res?.ok ? ((await res.json()) as TelegramLeaseStatus) : null;
 }
 
-export async function releaseTelegramUploadLease(deviceId: string): Promise<void> {
-  await rawRequest(`/telegram/lease?deviceId=${encodeURIComponent(deviceId)}`, {
-    method: 'DELETE',
-    keepalive: true,
-  }).catch(() => undefined);
+export async function releaseTelegramUploadLease(deviceId: string, accountId?: string): Promise<void> {
+  await rawRequest(
+    `/telegram/lease?deviceId=${encodeURIComponent(deviceId)}`,
+    {
+      method: 'DELETE',
+      keepalive: true,
+    },
+    accountId,
+  ).catch(() => undefined);
 }
 
-export async function fetchTelegramSyncedLinks(): Promise<SyncedTelegramLink[] | null> {
-  const res = await rawRequest('/telegram/links').catch(() => null);
+export async function fetchTelegramSyncedLinks(accountId?: string): Promise<SyncedTelegramLink[] | null> {
+  const res = await rawRequest('/telegram/links', undefined, accountId).catch(() => null);
   if (!res?.ok) return null;
   const data = (await res.json().catch(() => null)) as { links?: SyncedTelegramLink[] } | null;
   return Array.isArray(data?.links) ? data.links : null;
@@ -892,18 +901,27 @@ export async function fetchTelegramSyncedLinks(): Promise<SyncedTelegramLink[] |
 export async function upsertTelegramSyncedLink(
   chatId: string,
   link: { peerId: number; vaultId: string; name: string; mode: 'all' | 'scroll'; since: number },
+  accountId?: string,
 ): Promise<void> {
-  await rawRequest(`/telegram/links/${encodeURIComponent(chatId)}`, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(link),
-  }).catch(() => undefined);
+  await rawRequest(
+    `/telegram/links/${encodeURIComponent(chatId)}`,
+    {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(link),
+    },
+    accountId,
+  ).catch(() => undefined);
 }
 
-export async function deleteTelegramSyncedLink(chatId: string): Promise<void> {
-  await rawRequest(`/telegram/links/${encodeURIComponent(chatId)}`, {
-    method: 'DELETE',
-  }).catch(() => undefined);
+export async function deleteTelegramSyncedLink(chatId: string, accountId?: string): Promise<void> {
+  await rawRequest(
+    `/telegram/links/${encodeURIComponent(chatId)}`,
+    {
+      method: 'DELETE',
+    },
+    accountId,
+  ).catch(() => undefined);
 }
 
 export interface SyncedIntegrationLink {
@@ -1014,17 +1032,31 @@ export async function pullGoogleCalendarEvents(
   daysAhead = 180,
   timeZone?: string,
 ): Promise<CalendarEvent[]> {
-  const res = await rawRequest('/integrations/google-calendar/pull', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ calendarId, daysBack, daysAhead, ...(timeZone ? { timeZone } : {}) }),
-  });
-  const body = (await res.json().catch(() => ({}))) as {
-    events?: CalendarEvent[];
-    error?: string;
-  };
-  if (!res.ok) throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
-  return body.events ?? [];
+  const all: CalendarEvent[] = [];
+  let pageToken: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const res = await rawRequest('/integrations/google-calendar/pull', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        calendarId,
+        daysBack,
+        daysAhead,
+        ...(timeZone ? { timeZone } : {}),
+        ...(pageToken ? { pageToken } : {}),
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      events?: CalendarEvent[];
+      nextPageToken?: string | null;
+      error?: string;
+    };
+    if (!res.ok) throw new SyncHttpError(res.status, body.error ?? `HTTP ${res.status}`);
+    if (body.events?.length) all.push(...body.events);
+    if (!body.nextPageToken) break;
+    pageToken = body.nextPageToken;
+  }
+  return all;
 }
 
 export async function fetchIcsFeed(url: string): Promise<string> {

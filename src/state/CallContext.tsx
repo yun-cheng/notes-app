@@ -17,6 +17,7 @@ import {
   revokeCallInvite,
   setCallCoHost,
   startCallSession,
+  isFatalCallStatus,
   summarizeCallTranscript,
   transcribeCallChunk,
   translateCallCaption,
@@ -35,7 +36,27 @@ import { trackEvent } from './telemetry';
 
 const HEARTBEAT_MS = 12_000;
 const ACTIVE_POLL_MS = 15_000;
-const PEER_VOLUMES_KEY = 'notes.call.peerVolumes';
+const PEER_VOLUMES_PREFIX = 'notes.call.peerVolumes';
+const peerVolumesKey = (accountId: string) => `${PEER_VOLUMES_PREFIX}:${accountId}`;
+const activeCallLeavers = new Map<string, () => Promise<void>>();
+
+/** Cleanly leaves any active/ringing call for `accountId` BEFORE session logout revokes the cookie. */
+export async function leaveActiveCallsBeforeSignOut(accountId: string): Promise<void> {
+  const fn = activeCallLeavers.get(accountId);
+  if (!fn) return;
+  await fn().catch(() => undefined);
+}
+
+/** Removes per-account call preferences from localStorage (called on sign-out/account deletion). */
+export function clearCallAccountStorage(accountId: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(peerVolumesKey(accountId));
+    localStorage.removeItem(PEER_VOLUMES_PREFIX);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 const PTT_KEY_STORAGE = 'notes.call.pttKey';
 const CAPTION_TRANSLATE_KEY = 'notes.call.captionTranslateTo';
 const CAPTION_SPOKEN_KEY = 'notes.call.captionSpokenLang';
@@ -61,9 +82,12 @@ function loadStorageBool(key: string, fallback: boolean): boolean {
   }
 }
 
-function loadPeerVolumes(): Record<string, number> {
+function loadPeerVolumes(accountId: string): Record<string, number> {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(PEER_VOLUMES_KEY) : null;
+    const raw =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem(peerVolumesKey(accountId)) ?? localStorage.getItem(PEER_VOLUMES_PREFIX)
+        : null;
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const out: Record<string, number> = {};
@@ -314,7 +338,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [pttEnabled, setPttEnabledState] = useState(false);
   const [pttActive, setPttActive] = useState(false);
   const [pttKey, setPttKeyState] = useState<string>(loadPttKey);
-  const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>(loadPeerVolumes);
+  const [peerVolumes, setPeerVolumes] = useState<Record<string, number>>(() => loadPeerVolumes(accountId));
+  useEffect(() => {
+    setPeerVolumes(loadPeerVolumes(accountId));
+  }, [accountId]);
   const [captionsEnabled, setCaptionsEnabled] = useState(false);
   const [captionTranslateTo, setCaptionTranslateToState] = useState<string>(() => loadStorageString(CAPTION_TRANSLATE_KEY));
   const [captionSpokenLang, setCaptionSpokenLangState] = useState<string>(() => loadStorageString(CAPTION_SPOKEN_KEY));
@@ -577,16 +604,26 @@ export function CallProvider({ children }: { children: ReactNode }) {
   // Clean up on unmount, account switch, or page close (both pagehide for Safari/bfcache and beforeunload).
   useEffect(() => {
     let beaconSentForCallId: string | null = null;
-    const sendLeaveBeacon = () => {
+    const leaveNow = async (keepalive: boolean) => {
       const call = currentCallRef.current;
       if (call && call.state !== 'ended' && beaconSentForCallId !== call.id) {
         beaconSentForCallId = call.id;
-        void leaveCallSession(accountId, call.id, peerIdRef.current, true);
+        await leaveCallSession(accountId, call.id, peerIdRef.current, keepalive).catch(() => undefined);
       }
     };
+    const sendLeaveBeacon = () => {
+      void leaveNow(true);
+    };
+    const beforeLogout = async () => {
+      await leaveNow(false);
+      teardownMedia();
+      setCurrentCall(null);
+    };
+    activeCallLeavers.set(accountId, beforeLogout);
     window.addEventListener('beforeunload', sendLeaveBeacon);
     window.addEventListener('pagehide', sendLeaveBeacon);
     return () => {
+      if (activeCallLeavers.get(accountId) === beforeLogout) activeCallLeavers.delete(accountId);
       window.removeEventListener('beforeunload', sendLeaveBeacon);
       window.removeEventListener('pagehide', sendLeaveBeacon);
       sendLeaveBeacon();
@@ -617,14 +654,22 @@ export function CallProvider({ children }: { children: ReactNode }) {
       if (gen !== sessionGenRef.current || !mountedRef.current) return;
 
       const selfParticipant = session.participants.find((p) => p.peerId === myPeer);
-      const callVault = (() => {
+      const getCallVault = () => {
         try {
           return latest().vaults.find((v) => v.id === session.vaultId);
         } catch {
           return undefined;
         }
-      })();
-      const isPrivateCall = !!callVault?.encryption || callVault?.lock === 'pin';
+      };
+      // Fail closed if vault metadata is missing, encrypted, PIN-locked, or requires member PINs.
+      const isPrivateCall = () => {
+        const v = getCallVault();
+        return !v || !!v.encryption || v.lock === 'pin' || !!v.members_need_pin;
+      };
+      const canCloudTranslate = () => {
+        const v = getCallVault();
+        return !isPrivateCall() && v?.cloud_translate !== false;
+      };
       const webrtc = new CallEngine(
         myPeer,
         iceServers,
@@ -653,18 +698,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
           // Always send P2P over DTLS-encrypted DataChannel (~20-50ms, works in E2EE spaces too).
           const deliveredP2P = webrtc.broadcastCaption(payload as unknown as Record<string, unknown>);
           // Only fall back to D1 signaling for finalized lines when a peer lacks an open DataChannel.
-          if (!deliveredP2P && payload.final && !isPrivateCall) {
+          if (!deliveredP2P && payload.final && !isPrivateCall()) {
             await postCallSignal(accountId, session.id, { fromPeer: myPeer, kind: 'caption', payload });
           }
         },
-        streamTranscribeUrl: (lang) => (isPrivateCall ? null : callTranscribeStreamUrl(accountId, session.id, lang)),
+        canUseServerTranscribe: () => !isPrivateCall(),
+        streamTranscribeUrl: (lang) => (isPrivateCall() ? null : callTranscribeStreamUrl(accountId, session.id, lang)),
         transcribeChunk: (wav, lang) =>
-          isPrivateCall
+          isPrivateCall()
             ? Promise.reject(new Error('Server transcription is disabled for private spaces'))
             : transcribeCallChunk(accountId, session.id, wav, lang),
         translateText: (text, to, from) =>
-          isPrivateCall
-            ? Promise.reject(new Error('Server translation is disabled for private spaces'))
+          !canCloudTranslate()
+            ? Promise.reject(new Error('Cloud translation is disabled for this space'))
             : translateCallCaption(accountId, session.id, { text, to, from }),
         onChange: (entries) => {
           if (gen === sessionGenRef.current) setCaptions(entries);
@@ -676,6 +722,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
       captionsEngine.setTranslateTo(captionTranslateToRef.current);
       captionsEngine.setSpokenLang(captionSpokenLangRef.current);
       captionsEngineRef.current = captionsEngine;
+      if (captionsEnabledRef.current) captionsEngine.setEnabled(true);
       webrtc.setCaptionListener((fromPeer, payload) => {
         const speaker = currentCallRef.current?.participants.find((p) => p.peerId === fromPeer)?.name ?? 'Participant';
         captionsEngineRef.current?.handleIncomingCaption(fromPeer, speaker, payload);
@@ -828,7 +875,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       stream.start();
 
       heartbeatRef.current = setInterval(() => {
-        void updateCallMediaState(accountId, session.id, myPeer, {}).catch(() => undefined);
+        void updateCallMediaState(accountId, session.id, myPeer, {}).catch((err) => {
+          if (gen === sessionGenRef.current && isFatalCallStatus(err)) {
+            teardownMedia();
+            setCurrentCall(null);
+            setError('Call ended or access was revoked.');
+            void refreshActive();
+          }
+        });
       }, HEARTBEAT_MS);
     },
     [accountId, pttEnabled, recordCallCard, refreshActive, teardownMedia],
@@ -1110,13 +1164,13 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setPeerVolumes((prev) => {
       const next = { ...prev, [userId]: clamped };
       try {
-        localStorage.setItem(PEER_VOLUMES_KEY, JSON.stringify(next));
+        localStorage.setItem(peerVolumesKey(accountId), JSON.stringify(next));
       } catch {
         // Ignore storage quota errors.
       }
       return next;
     });
-  }, []);
+  }, [accountId]);
 
   const setPttEnabled = useCallback(
     (enabled: boolean) => {
@@ -1459,7 +1513,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
         const para = (text: string): JSONNode => ({ type: 'paragraph', content: [{ type: 'text', text }] });
         const heading = (text: string): JSONNode => ({ type: 'heading', attrs: { level: 3 }, content: [{ type: 'text', text }] });
 
-        if (withAiSummary && !vault.encryption && vault.lock !== 'pin') {
+        if (withAiSummary && !vault.encryption && vault.lock !== 'pin' && !vault.members_need_pin && vault.cloud_translate !== false) {
           try {
             const summary = await summarizeCallTranscript(accountId, call.id, {
               lines: finals.map((c) => ({ speaker: c.speaker, text: c.translated || c.text })),

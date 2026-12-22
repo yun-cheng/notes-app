@@ -1,4 +1,5 @@
 import { VOICE_RATE, wavBytes } from '../domain/voice';
+import { CallHttpError } from './api';
 import type { CallCaptionPayload, CallTranscribeResponse, CallTranslateResponse } from './protocol';
 
 export interface CaptionLanguageOption {
@@ -162,10 +163,14 @@ class StreamChunkTranscriber {
     if (!AudioCtx || this.stream.getAudioTracks().length === 0) return;
     try {
       const ctx = create16kAudioContext(AudioCtx);
+      this.ctx = ctx;
       if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
       const src = ctx.createMediaStreamSource(this.stream);
+      this.src = src;
       const proc = ctx.createScriptProcessor(4096, 1, 1);
+      this.proc = proc;
       const sinkGain = ctx.createGain();
+      this.sinkGain = sinkGain;
       sinkGain.gain.value = 0;
       proc.onaudioprocess = (ev) => {
         if (this.stopped) return;
@@ -201,10 +206,6 @@ class StreamChunkTranscriber {
       src.connect(proc);
       proc.connect(sinkGain);
       sinkGain.connect(ctx.destination);
-      this.ctx = ctx;
-      this.src = src;
-      this.proc = proc;
-      this.sinkGain = sinkGain;
     } catch {
       this.stop();
     }
@@ -425,10 +426,14 @@ class StreamWsTranscriber {
   private startAudioTap(AudioCtx: typeof AudioContext): void {
     try {
       const ctx = create16kAudioContext(AudioCtx);
+      this.ctx = ctx;
       if (ctx.state === 'suspended') void ctx.resume().catch(() => undefined);
       const src = ctx.createMediaStreamSource(this.stream);
+      this.src = src;
       const proc = ctx.createScriptProcessor(2048, 1, 1);
+      this.proc = proc;
       const sinkGain = ctx.createGain();
+      this.sinkGain = sinkGain;
       sinkGain.gain.value = 0;
       proc.onaudioprocess = (ev) => {
         if (this.stopped || !this.shouldCapture() || this.ws?.readyState !== WebSocket.OPEN) return;
@@ -444,10 +449,6 @@ class StreamWsTranscriber {
       src.connect(proc);
       proc.connect(sinkGain);
       sinkGain.connect(ctx.destination);
-      this.ctx = ctx;
-      this.src = src;
-      this.proc = proc;
-      this.sinkGain = sinkGain;
     } catch {
       this.scheduleFallback();
     }
@@ -572,10 +573,13 @@ export interface CallCaptionsConfig {
   myPeerId: string;
   myName: string;
   sendCaption: (payload: CallCaptionPayload) => Promise<void>;
-  /** Optional WebSocket URL factory for real-time `@cf/deepgram/nova-3` streaming (returns null for E2EE spaces). */
+  /** Optional WebSocket URL factory for real-time `@cf/deepgram/nova-3` streaming (returns null for E2EE/private spaces). */
   streamTranscribeUrl?: (lang?: string) => string | null;
-  transcribeChunk: (wav: Uint8Array<ArrayBuffer>, lang?: string) => Promise<CallTranscribeResponse>;
-  translateText: (text: string, to: string, from?: string | null) => Promise<CallTranslateResponse>;
+  /** Optional batch Whisper fallback; omit or return null from `canUseServerTranscribe` in private/E2EE spaces. */
+  transcribeChunk?: (wav: Uint8Array<ArrayBuffer>, lang?: string) => Promise<CallTranscribeResponse>;
+  /** Dynamic privacy check evaluated before starting any server audio transcription (default: true when transcribeChunk is set). */
+  canUseServerTranscribe?: () => boolean;
+  translateText?: (text: string, to: string, from?: string | null) => Promise<CallTranslateResponse>;
   onChange: (entries: CallCaptionEntry[]) => void;
   onNotice?: (message: string | null) => void;
 }
@@ -606,6 +610,7 @@ export class CallCaptionsEngine {
   private localWhisper: StreamChunkTranscriber | null = null;
   private localWs: StreamWsTranscriber | null = null;
   private wsFallbackToBatch = false;
+  private batchDisabled = false;
   private remoteStreams = new Map<string, { stream: MediaStream; speaker: string }>();
   private remoteWhispers = new Map<string, { stream: MediaStream; stop: () => void }>();
   private remoteDraftIds = new Map<string, string>();
@@ -631,6 +636,8 @@ export class CallCaptionsEngine {
       }
     } else {
       this.wsFallbackToBatch = false;
+      this.speechFallbackToWhisper = false;
+      this.batchDisabled = false;
       this.stopLocalCapture();
       this.stopAllRemoteWhisperers();
     }
@@ -689,10 +696,17 @@ export class CallCaptionsEngine {
     this.localStream = localStream;
     this.remoteStreams = remoteStreams;
     if (this.enabled) {
-      // Only restart server Whisper/WS on stream changes when Whisper/WS is already active or Web Speech fell back;
-      // otherwise private/E2EE spaces that paused Web Speech while muted would accidentally enter Whisper mode.
-      if (localChanged && !this.muted && (this.speechFallbackToWhisper || this.localWs != null || this.localWhisper != null)) {
-        this.restartLocalWhisper();
+      // Rebind or stop local WS/Whisper whenever the local stream changes (even while muted, so unmuting later
+      // doesn't stay stuck on a dead AudioContext/MediaStream after a mic switch or camera toggle).
+      if (localChanged && (this.speechFallbackToWhisper || this.localWs != null || this.localWhisper != null)) {
+        if (this.muted) {
+          this.localWs?.stop();
+          this.localWs = null;
+          this.localWhisper?.stop();
+          this.localWhisper = null;
+        } else {
+          this.restartLocalWhisper();
+        }
       }
       this.syncRemoteWhisperers();
     }
@@ -735,7 +749,10 @@ export class CallCaptionsEngine {
     this.stopLocalCapture();
     // Prefer real-time Deepgram Nova-3 WebSocket streaming FIRST on Web too (far more accurate and faster than
     // legacy browser webkitSpeechRecognition, which drops words on pauses and locks to navigator.language).
-    const preferWs = !this.wsFallbackToBatch && Boolean(this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined));
+    const preferWs =
+      this.canUseServerTranscribe() &&
+      !this.wsFallbackToBatch &&
+      Boolean(this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined));
     if (preferWs) {
       this.speechFallbackToWhisper = true;
       this.restartLocalWhisper();
@@ -816,19 +833,38 @@ export class CallCaptionsEngine {
     this.restartLocalWhisper();
   }
 
+  private canUseServerTranscribe(): boolean {
+    if (this.batchDisabled && this.wsFallbackToBatch) return false;
+    return this.cfg.canUseServerTranscribe ? this.cfg.canUseServerTranscribe() : !!this.cfg.transcribeChunk;
+  }
+
+  private handleTerminalBatchError(err: unknown): boolean {
+    if (err instanceof CallHttpError && (err.status === 403 || err.status === 429 || err.status === 501)) {
+      this.batchDisabled = true;
+      this.wsFallbackToBatch = true;
+      this.localWhisper?.stop();
+      this.localWhisper = null;
+      this.stopAllRemoteWhisperers();
+      this.cfg.onNotice?.(err.message);
+      return true;
+    }
+    return false;
+  }
+
   private restartLocalWhisper(): void {
     this.localWs?.stop();
     this.localWs = null;
     this.localWhisper?.stop();
     this.localWhisper = null;
     if (!this.enabled || !this.localStream || this.localStream.getAudioTracks().length === 0) return;
+    if (!this.canUseServerTranscribe()) return;
 
     const wsUrl = !this.wsFallbackToBatch ? this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined) : null;
     if (wsUrl) {
-      this.localWs = new StreamWsTranscriber(
+      const ws = new StreamWsTranscriber(
         wsUrl,
         this.localStream,
-        () => this.enabled && !this.muted,
+        () => this.enabled && !this.muted && this.canUseServerTranscribe(),
         (text, isFinal, detectedLang) => {
           if (this.destroyed || !this.enabled || !text) return;
           if (!this.speechDraftId) this.speechDraftId = this.nextId();
@@ -858,25 +894,29 @@ export class CallCaptionsEngine {
           }
         },
         () => {
-          if (this.destroyed || !this.enabled) return;
+          if (this.destroyed || !this.enabled || this.localWs !== ws) return;
           this.wsFallbackToBatch = true;
           this.localWs = null;
           this.cfg.onNotice?.('Using Whisper batch fallback (streaming captions unavailable).');
           this.restartLocalWhisper();
         },
         () => {
-          if (!this.destroyed && this.enabled) this.cfg.onNotice?.(null);
+          if (!this.destroyed && this.enabled && this.localWs === ws) this.cfg.onNotice?.(null);
         },
       );
+      this.localWs = ws;
       return;
     }
 
+    const transcribeChunk = this.cfg.transcribeChunk;
+    if (!transcribeChunk || this.batchDisabled) return;
     this.localWhisper = new StreamChunkTranscriber(
       this.localStream,
-      () => this.enabled && !this.muted,
+      () => this.enabled && !this.muted && this.canUseServerTranscribe(),
       async (wav) => {
+        if (!this.canUseServerTranscribe() || this.batchDisabled) return;
         try {
-          const res = await this.cfg.transcribeChunk(wav, this.spokenLang || undefined);
+          const res = await transcribeChunk(wav, this.spokenLang || undefined);
           if (this.destroyed || !this.enabled || !res.text) return;
           const rawId = this.nextId();
           const fullId = `${this.cfg.myPeerId}:${rawId}`;
@@ -896,7 +936,9 @@ export class CallCaptionsEngine {
             void this.translateEntry(fullId, res.text, res.language, this.translateTo);
           }
         } catch (err) {
-          this.cfg.onNotice?.(err instanceof Error ? err.message : null);
+          if (!this.handleTerminalBatchError(err)) {
+            this.cfg.onNotice?.(err instanceof Error ? err.message : null);
+          }
         }
       },
     );
@@ -927,7 +969,7 @@ export class CallCaptionsEngine {
   }
 
   private syncRemoteWhisperers(): void {
-    if (!this.enabled) {
+    if (!this.enabled || !this.canUseServerTranscribe()) {
       this.stopAllRemoteWhisperers();
       return;
     }
@@ -948,13 +990,15 @@ export class CallCaptionsEngine {
   }
 
   private startRemoteTranscriber(peerId: string, stream: MediaStream): void {
+    if (!this.canUseServerTranscribe()) return;
     const shouldCapture = () => {
-      if (!this.enabled) return false;
+      if (!this.enabled || !this.canUseServerTranscribe()) return false;
       const lastSelf = this.peerLastBroadcastMs.get(peerId) ?? 0;
       return Date.now() - lastSelf > REMOTE_SELF_CAPTION_GRACE_MS;
     };
     const wsUrl = !this.wsFallbackToBatch ? this.cfg.streamTranscribeUrl?.(this.spokenLang || undefined) : null;
     if (wsUrl) {
+      let entry!: { stream: MediaStream; stop: () => void };
       const ws = new StreamWsTranscriber(
         wsUrl,
         stream,
@@ -986,7 +1030,7 @@ export class CallCaptionsEngine {
           }
         },
         () => {
-          if (this.destroyed || !this.enabled) return;
+          if (this.destroyed || !this.enabled || this.remoteWhispers.get(peerId) !== entry) return;
           this.wsFallbackToBatch = true;
           this.remoteWhispers.delete(peerId);
           if (this.remoteStreams.get(peerId)?.stream === stream) {
@@ -994,16 +1038,20 @@ export class CallCaptionsEngine {
           }
         },
       );
-      this.remoteWhispers.set(peerId, { stream, stop: () => ws.stop() });
+      entry = { stream, stop: () => ws.stop() };
+      this.remoteWhispers.set(peerId, entry);
       return;
     }
 
+    const transcribeChunk = this.cfg.transcribeChunk;
+    if (!transcribeChunk || this.batchDisabled) return;
     const transcriber = new StreamChunkTranscriber(
       stream,
       shouldCapture,
       async (wav) => {
+        if (!this.canUseServerTranscribe() || this.batchDisabled) return;
         try {
-          const res = await this.cfg.transcribeChunk(wav, this.spokenLang || undefined);
+          const res = await transcribeChunk(wav, this.spokenLang || undefined);
           if (this.destroyed || !this.enabled || !res.text) return;
           const speaker = this.remoteStreams.get(peerId)?.speaker ?? 'Participant';
           const detectedLang = res.language || (this.spokenLang || null);
@@ -1022,8 +1070,8 @@ export class CallCaptionsEngine {
           if (this.translateTo) {
             void this.translateEntry(id, res.text, detectedLang, this.translateTo);
           }
-        } catch {
-          // Ignore transient chunk errors so live captions stay unobtrusive.
+        } catch (err) {
+          this.handleTerminalBatchError(err);
         }
       },
     );
@@ -1049,6 +1097,7 @@ export class CallCaptionsEngine {
       return;
     }
     try {
+      if (!this.cfg.translateText) throw new Error('Server translation disabled');
       const res = await this.cfg.translateText(text, toLang, fromLang);
       if (this.destroyed || this.translateTo !== toLang) return;
       if (res.unchanged) {

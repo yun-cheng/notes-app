@@ -1,5 +1,6 @@
 import { Long, Sticker, type StickerSet, type tl } from '@mtcute/web';
 import { readSticker } from '../domain/stickerFile';
+import { registerTelegramStickerReset } from './status';
 import { signedInAs, telegramClient } from './telegramLive';
 
 /**
@@ -43,7 +44,8 @@ export interface TelegramStickerItem {
 }
 
 const MAX_BLOBS = 120;
-const CACHE_NAME = 'telegram-stickers-v1';
+const LEGACY_CACHE_NAME = 'telegram-stickers-v1';
+const cacheNameFor = (accountId: string) => `${LEGACY_CACHE_NAME}:${accountId}`;
 const MAX_PERSISTED_BLOBS = 400;
 
 const packsCache = new Map<string, TelegramStickerPack[]>();
@@ -76,17 +78,17 @@ async function withIconSlot<T>(fn: () => Promise<T>): Promise<T> {
 /** Browser Cache Storage helpers for persistent cross-reload caching of Telegram sticker media. */
 const cacheUrl = (key: string) => `/__tg-sticker-cache/${encodeURIComponent(key)}`;
 
-async function openDiskCache(): Promise<Cache | null> {
+async function openDiskCache(accountId: string): Promise<Cache | null> {
   if (typeof caches === 'undefined') return null;
   try {
-    return await caches.open(CACHE_NAME);
+    return await caches.open(cacheNameFor(accountId));
   } catch {
     return null;
   }
 }
 
-async function readDiskBlob(key: string): Promise<Blob | null> {
-  const cache = await openDiskCache();
+async function readDiskBlob(accountId: string, key: string): Promise<Blob | null> {
+  const cache = await openDiskCache(accountId);
   if (!cache) return null;
   try {
     const hit = await cache.match(cacheUrl(key));
@@ -96,8 +98,8 @@ async function readDiskBlob(key: string): Promise<Blob | null> {
   }
 }
 
-async function writeDiskBlob(key: string, blob: Blob): Promise<void> {
-  const cache = await openDiskCache();
+async function writeDiskBlob(accountId: string, key: string, blob: Blob): Promise<void> {
+  const cache = await openDiskCache(accountId);
   if (!cache) return;
   try {
     await cache.put(cacheUrl(key), new Response(blob, { headers: { 'Content-Type': blob.type || 'application/octet-stream' } }));
@@ -128,17 +130,18 @@ function lruGet<V>(map: Map<string, Promise<V | null>>, key: string, make: () =>
 }
 
 /** Checks in-memory LRU -> persistent Cache Storage -> Telegram download, persisting hits for future reloads. */
-function cachedBlob(map: Map<string, Promise<Blob | null>>, key: string, fetchRemote: () => Promise<Blob | null>): Promise<Blob | null> {
-  return lruGet(map, key, async () => {
-    const disk = await readDiskBlob(key);
+function cachedBlob(accountId: string, map: Map<string, Promise<Blob | null>>, key: string, fetchRemote: () => Promise<Blob | null>): Promise<Blob | null> {
+  const scopedKey = `${accountId}:${key}`;
+  return lruGet(map, scopedKey, async () => {
+    const disk = await readDiskBlob(accountId, key);
     if (disk) return disk;
     const fresh = await fetchRemote();
-    if (fresh) void writeDiskBlob(key, fresh);
+    if (fresh) void writeDiskBlob(accountId, key, fresh);
     return fresh;
   });
 }
 
-function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s: Sticker, emoji: string, packIdHint?: string): TelegramStickerItem {
+function stickerToItem(accountId: string, client: NonNullable<ReturnType<typeof telegramClient>>, s: Sticker, emoji: string, packIdHint?: string): TelegramStickerItem {
   const mime = s.mimeType || (s.sourceType === 'animated' ? 'application/x-tgsticker' : s.sourceType === 'video' ? 'video/webm' : 'image/webp');
   const uniqueId = s.uniqueFileId || s.fileId;
   const docId = s.raw.id.toString();
@@ -151,7 +154,7 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
     fileReference: s.raw.fileReference,
   };
   const downloadFull = () =>
-    cachedBlob(fullCache, `f:${uniqueId}`, async () => {
+    cachedBlob(accountId, fullCache, `f:${uniqueId}`, async () => {
       try {
         const buf = await client.downloadAsBuffer(s);
         return new Blob([new Uint8Array(buf)], { type: mime });
@@ -172,7 +175,7 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
     mime,
     inputDocument,
     downloadThumb: () =>
-      cachedBlob(thumbCache, `t:${uniqueId}`, async () => {
+      cachedBlob(accountId, thumbCache, `t:${uniqueId}`, async () => {
         try {
           // Prefer a small raster thumbnail so the picker grid shows immediately while full animation loads.
           const thumb = s.thumbnails.find((t) => t.type !== 'i' && t.type !== 'j') ?? s.thumbnails[0];
@@ -187,7 +190,7 @@ function stickerToItem(client: NonNullable<ReturnType<typeof telegramClient>>, s
     downloadFull,
     loadAnimationJson: () => {
       if (s.sourceType !== 'animated') return Promise.resolve(null);
-      return lruGet(jsonCache, `j:${uniqueId}`, async () => {
+      return lruGet(jsonCache, `${accountId}:j:${uniqueId}`, async () => {
         const blob = await downloadFull();
         return blob ? readSticker(blob) : null;
       });
@@ -207,14 +210,29 @@ export function cachedTelegramFavedStickers(accountId: string): TelegramStickerI
 
 /** Clears in-memory and persistent sticker caches for an account (e.g. after Telegram sign-out). */
 export function clearTelegramStickerCache(accountId: string): void {
+  const prefix = `${accountId}:`;
   packsCache.delete(accountId);
   favedCache.delete(accountId);
   signInChecks.delete(accountId);
   for (const key of packItemsCache.keys()) {
-    if (key.startsWith(`${accountId}:`)) packItemsCache.delete(key);
+    if (key.startsWith(prefix)) packItemsCache.delete(key);
   }
-  if (typeof caches !== 'undefined') void caches.delete(CACHE_NAME).catch(() => undefined);
+  for (const key of thumbCache.keys()) {
+    if (key.startsWith(prefix)) thumbCache.delete(key);
+  }
+  for (const key of fullCache.keys()) {
+    if (key.startsWith(prefix)) fullCache.delete(key);
+  }
+  for (const key of jsonCache.keys()) {
+    if (key.startsWith(prefix)) jsonCache.delete(key);
+  }
+  if (typeof caches !== 'undefined') {
+    void caches.delete(cacheNameFor(accountId)).catch(() => undefined);
+    void caches.delete(LEGACY_CACHE_NAME).catch(() => undefined);
+  }
 }
+
+registerTelegramStickerReset(clearTelegramStickerCache);
 
 /** Deduplicates concurrent `signedInAs` calls when packs and favorites load in parallel; transient errors propagate. */
 function ensureSignedIn(accountId: string, client: NonNullable<ReturnType<typeof telegramClient>>): Promise<boolean> {
@@ -250,7 +268,7 @@ export async function listTelegramFavedStickers(accountId: string, refresh = fal
         a._ === 'documentAttributeImageSize' || a._ === 'documentAttributeVideo',
     );
     const s = new Sticker(rawDoc, stickerAttr, sizeAttr);
-    items.push(stickerToItem(client, s, stickerAttr.alt || s.emoji || ''));
+    items.push(stickerToItem(accountId, client, s, stickerAttr.alt || s.emoji || ''));
   }
   if (telegramClient(accountId) === client) favedCache.set(accountId, items);
   return items;
@@ -293,7 +311,7 @@ export async function listTelegramStickerPacks(accountId: string, refresh = fals
         count: s.count,
         raw: s,
         downloadIcon: () =>
-          cachedBlob(thumbCache, `pack:${accountId}:${packId}`, () =>
+          cachedBlob(accountId, thumbCache, `pack:${packId}`, () =>
             withIconSlot(async () => {
               try {
                 // Use the pack's small raster thumbnail when available (skipping stripped/outline/video/gzipped TGS thumbs).
@@ -330,7 +348,7 @@ export function loadTelegramStickerPack(accountId: string, pack: TelegramSticker
   if (!client) return Promise.reject(new Error('Telegram is not connected.'));
   const p = client
     .getStickerSet(pack.raw)
-    .then((full) => full.stickers.map((info) => stickerToItem(client, info.sticker, info.alt || info.emoji, pack.id)))
+    .then((full) => full.stickers.map((info) => stickerToItem(accountId, client, info.sticker, info.alt || info.emoji, pack.id)))
     .catch((err) => {
       if (packItemsCache.get(key) === p) packItemsCache.delete(key);
       throw err;

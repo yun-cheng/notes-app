@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CallEventStream } from './api';
+import { CallEventStream, CallHttpError, isFatalCallStatus } from './api';
 import { CallEngine } from './webrtc';
 
 function makeMockTrack(kind: 'audio' | 'video', id: string) {
@@ -251,6 +251,73 @@ describe('CallEngine hardening', () => {
     expect(engine.snapshot().notice).toBeNull();
     engine.destroy();
   });
+
+  it('drops stale signals from departed or unknown peers instead of recreating zombie peer connections', async () => {
+    const { createdPcs } = installMockWebRtcGlobals();
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: vi.fn(async () => []) } });
+
+    const engine = new CallEngine('p-a', [], vi.fn(async () => undefined), vi.fn());
+    engine.syncParticipants([
+      { peerId: 'p-a', state: 'joined' },
+      { peerId: 'p-z', state: 'joined' },
+    ]);
+    expect(createdPcs).toHaveLength(1);
+
+    // Peer leaves and is pruned.
+    engine.syncParticipants([{ peerId: 'p-a', state: 'joined' }]);
+    expect(createdPcs[0].close).toHaveBeenCalledTimes(1);
+
+    // Late-arriving offer/ice from departed peer must be dropped without creating a zombie PC.
+    await engine.handleSignal({
+      id: 10,
+      callId: 'c1',
+      fromPeer: 'p-z',
+      fromUser: 'u-z',
+      kind: 'offer',
+      payload: { type: 'offer', sdp: 'v=0\r\n' },
+      createdAt: 10,
+    });
+    expect(createdPcs).toHaveLength(1);
+    engine.destroy();
+  });
+
+  it('still applies ICE candidates during glare (ignoreOffer) while suppressing rejected ICE errors', async () => {
+    const { createdPcs } = installMockWebRtcGlobals();
+    vi.stubGlobal('navigator', { mediaDevices: { enumerateDevices: vi.fn(async () => []) } });
+
+    // 'p-z' > 'p-a' -> impolite peer, so colliding remote offer sets ignoreOffer = true.
+    const engine = new CallEngine('p-z', [], vi.fn(async () => undefined), vi.fn());
+    engine.syncParticipants([
+      { peerId: 'p-z', state: 'joined' },
+      { peerId: 'p-a', state: 'joined' },
+    ]);
+    const pc = createdPcs[0];
+    // Simulate local offer already in progress (have-local-offer) + remoteDescription already present from earlier negotiation.
+    await pc.setRemoteDescription({ type: 'answer', sdp: 'v=0\r\n' });
+    await pc.setLocalDescription({ type: 'offer', sdp: 'v=0\r\n' });
+
+    await engine.handleSignal({
+      id: 1,
+      callId: 'c1',
+      fromPeer: 'p-a',
+      fromUser: 'u-a',
+      kind: 'offer',
+      payload: { type: 'offer', sdp: 'v=0\r\n' },
+      createdAt: 1,
+    });
+    // Subsequent ICE candidate from p-a must still be passed to addIceCandidate (not silently dropped).
+    await engine.handleSignal({
+      id: 2,
+      callId: 'c1',
+      fromPeer: 'p-a',
+      fromUser: 'u-a',
+      kind: 'ice',
+      payload: { candidate: 'candidate:glare-1' },
+      createdAt: 2,
+    });
+    expect(pc.addedIce).toEqual([{ candidate: 'candidate:glare-1' }]);
+    engine.destroy();
+  });
 });
 
 describe('CallEventStream hardening', () => {
@@ -260,26 +327,43 @@ describe('CallEventStream hardening', () => {
     class FakeEventSource {
       closed = false;
       onerror: (() => void) | null = null;
+      listeners = new Map<string, ((ev: MessageEvent) => void)[]>();
       constructor(public url: string) {
         instances.push(this);
       }
-      addEventListener() {}
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        const list = this.listeners.get(type) ?? [];
+        list.push(fn);
+        this.listeners.set(type, list);
+      }
+      emit(type: string, data: unknown) {
+        for (const fn of this.listeners.get(type) ?? []) fn({ data: JSON.stringify(data) } as MessageEvent);
+      }
       close() {
         this.closed = true;
       }
     }
     vi.stubGlobal('EventSource', FakeEventSource);
 
-    const stream = CallEventStream.forMember('acct', 'call-1', 'p-1', vi.fn(), vi.fn());
+    const onSignal = vi.fn();
+    const stream = CallEventStream.forMember('acct', 'call-1', 'p-1', vi.fn(), onSignal);
     stream.start();
     expect(instances).toHaveLength(1);
     const first = instances[0];
+
+    // Deduplicate replayed signals by monotonic signal ID.
+    first.emit('signal', { id: 5, callId: 'call-1', fromPeer: 'p-2', fromUser: 'u-2', kind: 'ice', payload: {}, createdAt: 1 });
+    first.emit('signal', { id: 5, callId: 'call-1', fromPeer: 'p-2', fromUser: 'u-2', kind: 'ice', payload: {}, createdAt: 1 });
+    expect(onSignal).toHaveBeenCalledTimes(1);
 
     stream.reconnectNow();
     expect(first.closed).toBe(true);
     expect(instances).toHaveLength(2);
 
-    // Stale async error on first EventSource must NOT schedule a duplicate reconnect.
+    // Stale async events/errors on replaced EventSource must be ignored.
+    first.emit('signal', { id: 6, callId: 'call-1', fromPeer: 'p-2', fromUser: 'u-2', kind: 'ice', payload: {}, createdAt: 2 });
+    expect(onSignal).toHaveBeenCalledTimes(1);
+
     first.onerror?.();
     vi.advanceTimersByTime(5000);
     expect(instances).toHaveLength(2);
@@ -287,5 +371,14 @@ describe('CallEventStream hardening', () => {
     stream.stop();
     expect(instances[1].closed).toBe(true);
     vi.useRealTimers();
+  });
+
+  it('classifies fatal call HTTP statuses accurately', () => {
+    expect(isFatalCallStatus(new CallHttpError(404, 'gone'))).toBe(true);
+    expect(isFatalCallStatus(new CallHttpError(403, 'denied'))).toBe(true);
+    expect(isFatalCallStatus(new CallHttpError(401, 'unauth'))).toBe(true);
+    expect(isFatalCallStatus(new CallHttpError(410, 'ended'))).toBe(true);
+    expect(isFatalCallStatus(new CallHttpError(500, 'server'))).toBe(false);
+    expect(isFatalCallStatus(new Error('network'))).toBe(false);
   });
 });

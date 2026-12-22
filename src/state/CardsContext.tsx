@@ -40,6 +40,7 @@ import { sealComments } from './sealedComments';
 import { finishEncrypting } from './encrypting';
 import { Unsynced } from './unsynced';
 import { setNotifyDefaultLocal } from './notifyDefault';
+import { forgetTelegramAccountStorage } from '../telegram/status';
 
 /** Each account has its own database and journal, so accounts on one browser stay apart. */
 export function openAccountStorage(accountId: string) {
@@ -77,11 +78,13 @@ export async function forgetAccountStorage(accountId: string) {
     localStorage.removeItem(`notes-app:view-once-pending:${accountId}`);
     localStorage.removeItem(`notes-app:last-space:${accountId}`);
     localStorage.removeItem(`notes-app:notify-default:${accountId}`);
+    localStorage.removeItem(`notes.call.peerVolumes:${accountId}`);
   } catch {
     // Storage the browser refuses holds nothing to remove.
   }
   forgetDrafts(accountId);
   forgetVaultSeen(accountId);
+  await forgetTelegramAccountStorage(accountId).catch(() => undefined);
   await Dexie.delete(`notes-app:user:${accountId}`);
 }
 

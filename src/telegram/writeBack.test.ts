@@ -546,4 +546,182 @@ describe('writing back to Telegram', () => {
     const claimed = await reloaded.claimUnsentCard(VAULT, CHAT, { id: 901, at: createdAt + 500, authorId: ME, text: '', hasMedia: true });
     expect(claimed).toBe('local-pic');
   });
+
+  it('blocks disappearing/view-once notes and todos and auto-delete vaults from write-back', async () => {
+    const t = SINCE + 5000;
+    const ephemeralNote = note('ephemeral-note', 'secret note', { createdAt: t, updatedAt: old, expiresAt: Date.now() + 60_000 });
+    const viewOnceTodo: Card = {
+      id: 'view-once-todo',
+      type: 'todo',
+      vaultId: VAULT,
+      title: 'secret task',
+      status: 'open',
+      due: null,
+      completedAt: null,
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+      tags: [],
+      createdAt: t,
+      updatedAt: old,
+      deleted: false,
+      seq: 1,
+      author: { id: ME, name: 'Me' },
+      viewOnce: true,
+    };
+    const expiringTodo: Card = {
+      id: 'expiring-todo',
+      type: 'todo',
+      vaultId: VAULT,
+      title: 'burn task',
+      status: 'open',
+      due: null,
+      completedAt: null,
+      content: { type: 'doc', content: [{ type: 'paragraph' }] },
+      tags: [],
+      createdAt: t,
+      updatedAt: old,
+      deleted: false,
+      seq: 1,
+      author: { id: ME, name: 'Me' },
+      expiresAt: Date.now() + 60_000,
+    };
+    const { client, pass } = setUp([ephemeralNote, viewOnceTodo, expiringTodo]);
+    await pass();
+    expect(client.sendText).not.toHaveBeenCalled();
+
+    // Auto-delete space blocks even normal cards from writing back to Telegram.
+    const autoDel = setUp([note('normal', 'should not leak', { createdAt: t, updatedAt: old })], {}, { isAutoDeleteVault: () => true });
+    await autoDel.pass();
+    expect(autoDel.client.sendText).not.toHaveBeenCalled();
+  });
+
+  it('records primary media message before overflow text so overflow failures never duplicate media, and deletes extraIds via authoritative repo.getCard', async () => {
+    const longCaption = 'x'.repeat(1200);
+    const t = SINCE + 5000;
+    const overCard = note('c-over', longCaption, {
+      createdAt: t,
+      updatedAt: old,
+      media: 'photo',
+      content: {
+        type: 'doc',
+        content: [{ type: 'photo', attrs: { id: 'p-1' } }, { type: 'paragraph', content: [{ type: 'text', text: longCaption }] }],
+      },
+    } as Partial<Card>);
+    const { byId, client, pass } = setUp([overCard], { 'p-1': new Blob(['img'], { type: 'image/jpeg' }) });
+    client.sendMedia.mockResolvedValue({ id: 501 });
+    client.sendText.mockRejectedValue(new Error('network hiccup'));
+
+    await pass();
+    expect(client.sendMedia).toHaveBeenCalledTimes(1);
+    expect(byId.get('c-over')?.telegram).toEqual({ chat: CHAT, id: 501 });
+    // Second pass must NOT resend media even though overflow text failed (and retries only sendText once retry window clears).
+    await pass();
+    expect(client.sendMedia).toHaveBeenCalledTimes(1);
+
+    // Editing a card whose caption was sent as a separate companion text message targets that explicit textMsgId even if shortened below 1024 chars.
+    const shortClient = {
+      sendText: vi.fn(async () => ({ id: 702 })),
+      sendMedia: vi.fn(async () => ({ id: 701 })),
+      sendMediaGroup: vi.fn(),
+      editMessage: vi.fn(async () => ({})),
+      sendReaction: vi.fn(),
+      deleteMessagesById: vi.fn(async () => undefined),
+      getMessages: vi.fn(async () => [null]),
+    };
+    const overCard2 = note('c-over2', longCaption, {
+      createdAt: t,
+      updatedAt: old,
+      media: 'photo',
+      content: {
+        type: 'doc',
+        content: [{ type: 'photo', attrs: { id: 'p-1' } }, { type: 'paragraph', content: [{ type: 'text', text: longCaption }] }],
+      },
+    } as Partial<Card>);
+    const shortById = new Map<string, Card>([['c-over2', overCard2]]);
+    const shortMeta = new Map<string, unknown>();
+    const shortRepo = {
+      getMeta: async (k: string) => shortMeta.get(k),
+      setMeta: async (k: string, v: unknown) => void shortMeta.set(k, v),
+      getCard: async (id: string) => shortById.get(id),
+      isKept: async (id: string) => !!shortById.get(id),
+      action: () => 'act',
+      setDeleted: async () => undefined,
+      rewrite: async (id: string, change: (c: Card) => Partial<Card> | null) => {
+        const c = shortById.get(id);
+        const patch = c && change(c);
+        if (c && patch) shortById.set(id, { ...c, ...patch } as Card);
+        return shortById.get(id);
+      },
+    } as unknown as CardRepository;
+    const wShort = startWriteBack(
+      shortClient as never,
+      {
+        repo: shortRepo,
+        photos: { blob: async () => new Blob(['img'], { type: 'image/jpeg' }) },
+        accountId: ME,
+        cards: () => shortById,
+        onCards: () => () => undefined,
+        tell: () => undefined,
+      },
+      async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
+      async () => undefined,
+    );
+    running.push(wShort);
+    await wShort.settled();
+    expect(shortClient.sendMedia).toHaveBeenCalledTimes(1);
+    expect(shortClient.sendText).toHaveBeenCalledTimes(1);
+    // Shorten the caption below 1024 chars -> must still edit message 702 (companion text), NOT 701 (photo).
+    shortById.set('c-over2', {
+      ...shortById.get('c-over2')!,
+      updatedAt: old,
+      content: {
+        type: 'doc',
+        content: [{ type: 'photo', attrs: { id: 'p-1' } }, { type: 'paragraph', content: [{ type: 'text', text: 'Shortened fix' }] }],
+      },
+    } as Card);
+    wShort.nudge();
+    await wShort.settled();
+    expect(shortClient.editMessage).toHaveBeenCalledWith({
+      chatId: PEER,
+      message: 702,
+      text: { text: 'Shortened fix', entities: [] },
+    });
+
+    // Deleting a card with persisted extraIds deletes both primary + overflow IDs, trusting authoritative repo.getCard even if deps.cards() lags.
+    const cDel = note('c-del', 'hi', { createdAt: t, updatedAt: old, deleted: true, telegram: { chat: CHAT, id: 601 } });
+    const delClient = {
+      sendText: vi.fn(),
+      sendMedia: vi.fn(),
+      sendMediaGroup: vi.fn(),
+      editMessage: vi.fn(),
+      sendReaction: vi.fn(),
+      deleteMessagesById: vi.fn(async () => undefined),
+      getMessages: vi.fn(async () => [null]),
+    };
+    const delMeta = new Map<string, unknown>([
+      [KNOWN_KEY, { 'c-del': { t: 'hi', r: '', extraIds: { vault: VAULT, chat: CHAT, ids: [602] } } }],
+      [DELETING_KEY, { 'c-del': Date.now() - 20_000 }],
+    ]);
+    const delRepo = {
+      getMeta: async (k: string) => delMeta.get(k),
+      setMeta: async (k: string, v: unknown) => void delMeta.set(k, v),
+      getCard: async (id: string) => (id === 'c-del' ? cDel : undefined),
+      isKept: async () => false,
+      action: () => 'act',
+      setDeleted: async () => undefined,
+      rewrite: async () => undefined,
+    } as unknown as CardRepository;
+    // First call returns deleted cDel (initial scan); second call simulates stale React map where c-del looks not-deleted.
+    let calls = 0;
+    const staleCards = new Map<string, Card>([['c-del', { ...cDel, deleted: false } as Card]]);
+    const initialCards = new Map<string, Card>([['c-del', cDel]]);
+    const wDel = startWriteBack(
+      delClient as never,
+      { repo: delRepo, accountId: ME, cards: () => (calls++ === 0 ? initialCards : staleCards), onCards: () => () => undefined, tell: () => undefined },
+      async () => ({ [CHAT]: { peer: PEER, vault: VAULT, since: SINCE } }),
+      async () => undefined,
+    );
+    running.push(wDel);
+    await wDel.settled();
+    expect(delClient.deleteMessagesById).toHaveBeenCalledWith(PEER, [601, 602], { revoke: true });
+  });
 });

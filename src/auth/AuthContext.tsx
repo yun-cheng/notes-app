@@ -1,15 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { claimLegacyNotes } from '../storage/legacy';
 import { CardsProvider, forgetAccountStorage, hasUnsent, openAccountStorage } from '../state/CardsContext';
+import { clearCallAccountStorage, leaveActiveCallsBeforeSignOut } from '../state/CallContext';
 import { resetViewOnceState } from '../state/chatWave';
 import { resetEntryReminders } from '../state/entryReminders';
 import { forgetFeaturesCache, hydrateFeatures, setFeaturesAccount } from '../state/features';
 import { leavePushHere } from '../reminders/push';
 import { deleteAccountOnServer, fetchSignedInAccounts, setRequestAccount, signInWithGoogle, signOutOfServer } from '../sync/http';
+import { forgetTelegramAccountStorage } from '../telegram/status';
 import { clearLiveFeedCommentCounts } from '../ui/feedCommentCounts';
 import { clearFeedMediaSaveState } from '../ui/feedMediaSave';
 import { clearFeedReadState, setFeedReadStateAccount } from '../ui/feedReadState';
 import { clearFeedImageProxyCache } from '../ui/useFeedImageSrc';
+import { resetIncomingNotifyState } from '../ui/incomingTranslate';
 import { resetShortMediaCache } from '../ui/shortMediaStore';
 import { setFeedSignalsAccount } from '../ui/useFeedSignals';
 import { clearFeedAutoSummarizePrefsCache } from '../ui/feedAutoSummarizePrefs';
@@ -152,8 +155,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     const leaving = account?.id;
     const keep = leaving ? await hasUnsent(leaving).catch(() => true) : true;
-    // Its reminders stop reaching this browser, while its session can still say so.
-    await leavePushHere().catch(() => undefined);
+    // Reminders and active WebRTC calls stop cleanly while this account's session cookie is still valid.
+    await Promise.all([
+      leavePushHere().catch(() => undefined),
+      leaving ? leaveActiveCallsBeforeSignOut(leaving).catch(() => undefined) : Promise.resolve(),
+    ]);
     const rest = await signOutOfServer().catch(() => signedIn.filter((a) => a.id !== account?.id));
     save(ACCOUNTS_KEY, rest);
     setSignedIn(rest);
@@ -162,6 +168,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     if (leaving) {
       clearFeedAutoSummarizePrefsCache(leaving);
       clearFeedReadState(leaving);
+      clearCallAccountStorage(leaving);
+      resetIncomingNotifyState();
+      // Always wipe Telegram MTProto keys & caches on sign-out even if unsent notes remain in Dexie.
+      await forgetTelegramAccountStorage(leaving).catch(() => undefined);
     }
     if (leaving && !keep) await forgetAccountStorage(leaving).catch(() => undefined);
   }, [account, signedIn, open]);
@@ -169,6 +179,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const deleteAccount = useCallback(
     async (email: string) => {
       if (!account) return;
+      await Promise.all([
+        leavePushHere().catch(() => undefined),
+        leaveActiveCallsBeforeSignOut(account.id).catch(() => undefined),
+      ]);
       const rest = await deleteAccountOnServer(email);
       save(ACCOUNTS_KEY, rest);
       setSignedIn(rest);
@@ -177,6 +191,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
       forgetFeaturesCache(account.id);
       clearFeedAutoSummarizePrefsCache(account.id);
       clearFeedReadState(account.id);
+      clearCallAccountStorage(account.id);
+      resetIncomingNotifyState();
       await forgetAccountStorage(account.id);
     },
     [account, open],

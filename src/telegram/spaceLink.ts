@@ -111,13 +111,13 @@ export function onLinkAsked(accountId: string, handle: (ask: LinkAsk) => Promise
 }
 
 /** Takes a chat off this device's links: nothing more comes in or goes out; what's in the space stays. */
-export async function unlinkHere(repo: CardRepository, chatId: string): Promise<void> {
+export async function unlinkHere(repo: CardRepository, chatId: string, accountId?: string): Promise<void> {
   const kept = ((await repo.getMeta(LINKED_KEY)) as Record<string, unknown> | undefined) ?? {};
   if (!(chatId in kept)) return;
   const { [chatId]: _, ...rest } = kept;
   await repo.setMeta(LINKED_KEY, rest);
   linksChanged();
-  void deleteTelegramSyncedLink(chatId);
+  void deleteTelegramSyncedLink(chatId, accountId);
 }
 
 /**

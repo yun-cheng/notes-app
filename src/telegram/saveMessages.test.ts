@@ -96,4 +96,62 @@ describe('words first, files after', () => {
     await expect(fillFile(saving, sized, noBatch)).rejects.toBeInstanceOf(VaultClosed);
     expect(cards.get(id)?.telegram?.coming).toBeDefined();
   });
+
+  it('rethrows transient errors in fillFile without wiping coming, while swallowing permanent Telegram media errors', async () => {
+    const sized = { ...photo, id: 25, media: { ...photo.media!, path: 'tg/25/photo.jpg', width: 800, height: 600 } };
+    const { cards, saving } = setUp();
+    saving.files = new Map([
+      [
+        'tg/25/photo.jpg',
+        async () => {
+          throw { text: 'FLOOD_WAIT_30' };
+        },
+      ],
+    ]);
+    await saveMessage(saving, sized, noBatch);
+    const [id] = cards.keys();
+    await expect(fillFile(saving, sized, noBatch)).rejects.toEqual({ text: 'FLOOD_WAIT_30' });
+    expect(cards.get(id)?.telegram?.coming).toBeDefined();
+
+    // Permanent FILE_ID_INVALID drops coming cleanly.
+    saving.files = new Map([
+      [
+        'tg/25/photo.jpg',
+        async () => {
+          throw { text: 'FILE_ID_INVALID' };
+        },
+      ],
+    ]);
+    await expect(fillFile(saving, sized, noBatch)).resolves.toBe(false);
+    expect(cards.get(id)?.telegram?.coming).toBeUndefined();
+  });
+
+  it('skips Vision OCR for disappearing/view-once media and does not resurrect locally trashed cards during live sync', async () => {
+    const { cards, saving } = setUp();
+    let capturedSkipVision: boolean | undefined;
+    saving.later = false;
+    saving.auto = true;
+    saving.photos = {
+      addBlock: async (_k: string, _f: Blob, _v: string, opts?: { skipVision?: boolean }) => {
+        capturedSkipVision = opts?.skipVision;
+        return { node: { type: 'image', attrs: { photoId: 'p1' } } };
+      },
+    } as unknown as PhotoService;
+    (saving.repo as unknown as { getCard: (id: string) => Promise<Card | undefined> }).getCard = async (id) => cards.get(id);
+    (saving.repo as unknown as { isKept: (id: string) => Promise<boolean> }).isKept = async (id) => {
+      const c = cards.get(id);
+      return !!c && !c.deleted;
+    };
+
+    const expiringPhoto: TelegramMessage = { ...photo, id: 30, expiresAt: Date.now() + 60_000 };
+    saving.files = new Map([['tg/7/photo.jpg', async () => new Blob(['img'], { type: 'image/jpeg' })]]);
+    expect(await saveMessage(saving, expiringPhoto, noBatch)).toBe('saved-file');
+    expect(capturedSkipVision).toBe(true);
+    const [id] = cards.keys();
+    expect(cards.get(id)?.expiresAt).toBe(expiringPhoto.expiresAt);
+
+    // Mark card deleted locally ("Keep in Telegram"); live sync (auto: true) must NOT resurrect it.
+    cards.set(id, { ...cards.get(id)!, deleted: true });
+    expect(await saveMessage(saving, expiringPhoto, noBatch)).toBe('had');
+  });
 });

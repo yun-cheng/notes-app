@@ -201,4 +201,71 @@ describe('Telegram multi-device coordinator', () => {
     expect(res.next['666']).toMatchObject({ last: 250, oldest: 200, complete: false, mode: 'scroll' });
     expect(res.next['777']).toBeDefined();
   });
+
+  it('scopes lease deviceId & claim/release requests per accountId and includes deleted tombstones in maxMsgByVault', async () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, v),
+      removeItem: (k: string) => store.delete(k),
+    });
+
+    const claim = vi.fn(async () => ({
+      isLeader: true,
+      leaderDeviceId: 'd1',
+      leaderPlatform: 'web_desktop' as const,
+      leaderPriority: 20,
+      expiresAt: Date.now() + 60_000,
+      ttlMs: 60_000,
+    }));
+    const release = vi.fn(async () => undefined);
+
+    const coordA = startTelegramCoordinator(vi.fn(), { accountId: 'acct-a', platform: 'web_desktop', claim, release, heartbeatMs: 60_000 });
+    await coordA.refresh();
+    expect(claim).toHaveBeenCalledWith(expect.stringMatching(/^web-/), 'web_desktop', 'acct-a');
+    expect(store.has('notes:tg:deviceId:acct-a')).toBe(true);
+    coordA.stop();
+    expect(release).toHaveBeenCalledWith(store.get('notes:tg:deviceId:acct-a'), 'acct-a');
+
+    // Deleted Telegram tombstone ("Keep in Telegram") must still advance `last` so adopted chats don't re-fetch it.
+    const vaults: Vault[] = [
+      {
+        id: 'v-1',
+        name: 'Chat',
+        owner_id: 'acct-a',
+        lock: 'none',
+        pin: null,
+        hidden: false,
+        ai_access: 'off',
+        created_at: 1000,
+        chat: { telegram: { chat: '900', me: 'user1', personal: true } },
+      },
+    ];
+    const cards = new Map<string, Card>([
+      [
+        'c-trashed',
+        {
+          id: 'c-trashed',
+          type: 'note',
+          vaultId: 'v-1',
+          title: '',
+          content: { type: 'doc', content: [{ type: 'paragraph' }] },
+          tags: [],
+          createdAt: 1000,
+          updatedAt: 1000,
+          deleted: true,
+          seq: 2,
+          telegram: { chat: '900', id: 777 },
+        },
+      ],
+    ]);
+    const res = reconcileSyncedLinks(
+      {},
+      [{ chatId: '900', peerId: 900, vaultId: 'v-1', name: 'Chat', mode: 'all', since: 1000, deleted: false, updatedAt: 2000 }],
+      vaults,
+      cards,
+    );
+    expect(res.next['900']?.last).toBe(777);
+    vi.unstubAllGlobals();
+  });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { clearTelegramPresence } from './presence';
 
 /**
  * Whether this device is connected to Telegram for an account, without loading the Telegram library (`telegramLive.ts`),
@@ -34,10 +35,16 @@ const statuses = new Map<string, TelegramStatus>();
 const listeners = new Set<() => void>();
 
 /** Lazy client-reset hook registered by `telegramLive.ts` so cross-tab sign-outs evict stale cached `TelegramClient` instances. */
-let clientResetter: ((accountId: string) => void) | null = null;
+let clientResetter: ((accountId: string) => Promise<void> | void) | null = null;
+/** Lazy sticker-cache reset hook registered by `stickers.ts` so sign-out clears in-memory sticker maps without importing `@mtcute/web`. */
+let stickerResetter: ((accountId: string) => void) | null = null;
 
-export function registerTelegramClientReset(fn: (accountId: string) => void): void {
+export function registerTelegramClientReset(fn: (accountId: string) => Promise<void> | void): void {
   clientResetter = fn;
+}
+
+export function registerTelegramStickerReset(fn: (accountId: string) => void): void {
+  stickerResetter = fn;
 }
 
 type StatusMessage =
@@ -132,4 +139,53 @@ export function registerTelegramFlusher(fn: () => Promise<void>): void {
 export async function flushActiveTelegramStorage(): Promise<void> {
   if (!flusher) return;
   await flusher().catch(() => undefined);
+}
+
+/** Deletes an account's `@mtcute/web` IndexedDB (`telegram-<accountId>`) without importing `@mtcute/web`. */
+export function deleteTelegramIdb(accountId: string): Promise<void> {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.deleteDatabase !== 'function') return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, 3_000);
+    try {
+      const req = indexedDB.deleteDatabase(`telegram-${accountId}`);
+      req.onsuccess = finish;
+      req.onerror = finish;
+      req.onblocked = finish;
+    } catch {
+      finish();
+    }
+  });
+}
+
+/**
+ * Removes all local Telegram session keys, caches, presence, and preferences for `accountId` on sign-out or account
+ * deletion without pulling `@mtcute/web` into the main bundle.
+ */
+export async function forgetTelegramAccountStorage(accountId: string): Promise<void> {
+  // Update localStorage & status first without double-invoking clientResetter; await client teardown BEFORE deleting IDB.
+  try {
+    localStorage.removeItem(onKey(accountId));
+    localStorage.removeItem(`telegram:scroll:${accountId}`);
+    localStorage.removeItem(`notes:tg:deviceId:${accountId}`);
+  } catch {
+    // Ignore storage refusals in private browsing.
+  }
+  setStatus(accountId, { kind: 'off' });
+  await Promise.resolve(clientResetter?.(accountId)).catch(() => undefined);
+  clearTelegramPresence(accountId, false);
+  stickerResetter?.(accountId);
+  if (typeof caches !== 'undefined') {
+    await Promise.all([
+      caches.delete(`telegram-stickers-v1:${accountId}`).catch(() => undefined),
+      caches.delete('telegram-stickers-v1').catch(() => undefined),
+    ]);
+  }
+  await deleteTelegramIdb(accountId);
 }

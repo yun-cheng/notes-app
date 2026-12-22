@@ -1,6 +1,7 @@
 import { strippedPhotoToJpg } from '@mtcute/core/utils.js';
 import type { Dialog, FileDownloadLocation, Message, MessageAction, MessageEntity, Peer, Photo, Video } from '@mtcute/web';
 import type { TelegramChat } from '../domain/telegramImport';
+import { MAX_FILE_BYTES } from '../photos/service';
 
 /**
  * A message from Telegram live (`telegramLive.ts`) in the shape Telegram Desktop's export writes it (`export_output_json.cpp`),
@@ -17,12 +18,15 @@ export interface LiveFile {
 }
 
 /**
- * The biggest file brought in with a message: bigger ones (a film, a big archive) are named where they'd be, to be
- * opened in Telegram, as the export leaves out what's past its own limit.
+ * The biggest video brought in with a message (100 MB); non-video files follow `MAX_FILE_BYTES` (25 MB) so files
+ * larger than the server upload limit or 0-byte files are kept as placeholders instead of failing card save.
  */
 export const MOST_LIVE_FILE_BYTES = 100 * 1024 * 1024;
 
-const TOO_BIG = '(File over 100 MB, in Telegram.)';
+const TOO_BIG_VIDEO = '(File over 100 MB, in Telegram.)';
+const TOO_BIG_FILE = '(File over 25 MB, in Telegram.)';
+const EMPTY_FILE = '(Empty file, in Telegram.)';
+const VIEW_ONCE_MEDIA = '(View-once media, in Telegram.)';
 
 const bigNumber = (v: unknown): number => (typeof v === 'number' ? v : typeof (v as { toNumber?: () => number })?.toNumber === 'function' ? (v as { toNumber: () => number }).toNumber() : 0);
 
@@ -248,9 +252,27 @@ function thumbOf(media: Photo | Video): string | undefined {
 function exportMedia(m: Message): { fields: Raw; file?: LiveFile } {
   const media = m.media;
   if (!media) return { fields: {} };
+  // Never download or permanently archive view-once / self-destructing Telegram media (including Document/Audio where ttlSeconds lives on raw.media).
+  const rawMedia = m.raw && 'media' in m.raw ? (m.raw.media as { ttlSeconds?: number | null } | undefined) : undefined;
+  const ttlSeconds = (media as { ttlSeconds?: number | null }).ttlSeconds ?? rawMedia?.ttlSeconds;
+  if (typeof ttlSeconds === 'number' && ttlSeconds > 0) {
+    if (media.type === 'photo') return { fields: { view_once_media: true, photo: VIEW_ONCE_MEDIA } };
+    const name = media.type === 'voice' ? 'Voice message' : media.type === 'video' ? 'Video' : 'Media';
+    return { fields: { view_once_media: true, file: VIEW_ONCE_MEDIA, file_name: name } };
+  }
   const at = `tg/${m.id}`;
-  const sized = (size: number, path: string, fields: Raw, location: FileDownloadLocation): { fields: Raw; file?: LiveFile } =>
-    size > MOST_LIVE_FILE_BYTES ? { fields: { ...fields, file: TOO_BIG } } : { fields: { ...fields, file: path }, file: { path, location } };
+  const sized = (
+    size: number,
+    maxBytes: number,
+    tooBigLabel: string,
+    path: string,
+    fields: Raw,
+    location: FileDownloadLocation,
+  ): { fields: Raw; file?: LiveFile } => {
+    if (size <= 0) return { fields: { ...fields, file: EMPTY_FILE } };
+    if (size > maxBytes) return { fields: { ...fields, file: tooBigLabel } };
+    return { fields: { ...fields, file: path }, file: { path, location } };
+  };
   switch (media.type) {
     case 'photo': {
       const path = `${at}/photo.jpg`;
@@ -280,7 +302,15 @@ function exportMedia(m: Message): { fields: Raw; file?: LiveFile } {
         fields.media_type = 'sticker';
         if (media.emoji) fields.sticker_emoji = media.emoji;
       }
-      return sized(bigNumber(media.raw.size), `${at}/${name.replace(/[/\\]/g, '_')}`, fields, media);
+      const isVideo = media.type === 'video';
+      return sized(
+        bigNumber(media.raw.size),
+        isVideo ? MOST_LIVE_FILE_BYTES : MAX_FILE_BYTES,
+        isVideo ? TOO_BIG_VIDEO : TOO_BIG_FILE,
+        `${at}/${name.replace(/[/\\]/g, '_')}`,
+        fields,
+        media,
+      );
     }
     case 'location':
     case 'live_location':
@@ -310,38 +340,67 @@ function exportReactions(m: Message): Raw[] | undefined {
   for (const count of r.reactions) {
     const emoji = count.isPaid ? undefined : typeof count.emoji === 'string' ? count.emoji : undefined;
     if (!emoji && !count.isPaid) continue;
-    const recent = r.recentReactions.filter((p) => p.emoji === count.emoji).map((p) => ({ from: p.peer.displayName, from_id: exportPeerId(p.peer) }));
+    const recent: Raw[] = [];
+    for (const p of r.recentReactions) {
+      if (p.emoji !== count.emoji) continue;
+      try {
+        const peer = p.peer;
+        recent.push({ from: peer.displayName, from_id: exportPeerId(peer) });
+      } catch {
+        // Missing peer entry in `_peers` map: keep count without crashing message export.
+      }
+    }
     out.push({ type: count.isPaid ? 'paid' : 'emoji', count: count.count, ...(emoji ? { emoji } : {}), recent });
   }
   return out.length ? out : undefined;
 }
 
+function safeSender(m: Message): { name: string; id: string } {
+  try {
+    const sender = m.sender;
+    return { name: sender.displayName, id: exportPeerId(sender) };
+  } catch {
+    return { name: 'Deleted Account', id: 'unknown' };
+  }
+}
+
+function safeForwardName(m: Message): string | undefined {
+  try {
+    const forward = m.forward;
+    if (!forward) return undefined;
+    return forward.sender.displayName;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A live message as the export writes one, and the file to fetch for it, if any. */
 export function exportMessage(m: Message): { raw: Raw; file?: LiveFile } {
-  const sender = m.sender;
+  const sender = safeSender(m);
   const base: Raw = { id: m.id, date_unixtime: String(Math.floor(m.date.getTime() / 1000)) };
   if (m.isService) {
-    const actor = sender.displayName;
-    const action = m.action ? exportAction(m, m.action, actor) : null;
-    return { raw: { ...base, type: 'service', actor, actor_id: exportPeerId(sender), ...(action ?? {}) } };
+    const action = m.action ? exportAction(m, m.action, sender.name) : null;
+    return { raw: { ...base, type: 'service', actor: sender.name, actor_id: sender.id, ...(action ?? {}) } };
   }
   const { fields, file } = exportMedia(m);
   const reply = m.replyToMessage;
-  const forward = m.forward;
+  const forwardedFrom = safeForwardName(m);
   const reactions = exportReactions(m);
+  const ttlPeriod = typeof m.ttlPeriod === 'number' && m.ttlPeriod > 0 ? m.ttlPeriod : undefined;
   return {
     raw: {
       ...base,
       type: 'message',
-      from: sender.displayName,
-      from_id: exportPeerId(sender),
+      from: sender.name,
+      from_id: sender.id,
       text: m.text,
       text_entities: exportEntities(m.text, m.entities),
       ...fields,
       ...(reply?.id && reply.origin === 'same_chat' ? { reply_to_message_id: reply.id } : {}),
-      ...(forward ? { forwarded_from: forward.sender.displayName } : {}),
+      ...(forwardedFrom ? { forwarded_from: forwardedFrom } : {}),
       ...(m.editDate && !m.hideEditMark ? { edited_unixtime: String(Math.floor(m.editDate.getTime() / 1000)) } : {}),
       ...(reactions ? { reactions } : {}),
+      ...(ttlPeriod ? { ttl_period: ttlPeriod } : {}),
     },
     ...(file ? { file } : {}),
   };

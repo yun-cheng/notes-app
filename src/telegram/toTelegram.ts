@@ -30,8 +30,9 @@ const MARKS: Record<string, TelegramEntity['_']> = {
   hidden: 'messageEntitySpoiler',
 };
 
-/** A line that stands in for a photo or file: still to come, too big, or left out of an export (`saveMessages.ts`). */
-export const STAND_IN = /^📎 .+ \((in Telegram|over 100 MB, in Telegram|not in the export)\)$/;
+/** A line that stands in for a photo or file: still to come, too big, view-once, or left out of an export (`saveMessages.ts`). */
+export const STAND_IN =
+  /^(?:📎 .+ \((in Telegram|over 100 MB, in Telegram|over 25 MB, in Telegram|empty file, in Telegram|not in the export)\)|🔒 .+ \(view-once, in Telegram\))$/;
 
 const textIn = (node: JSONNode): string => (node.type === 'text' ? (node.text ?? '') : (node.content ?? []).map(textIn).join(''));
 

@@ -132,6 +132,7 @@ export function useTelegramLive() {
           onCards: subscribe,
           tell: (text: string) => tellRef.current(text, { sticky: true }),
           isVaultSealed: (vid: string) => keyring.isEncrypted(vid) && !keyring.key(vid),
+          isVaultLocked: (vid: string) => latest().locked.has(vid),
           onIncomingCard: (card: import('../domain/types').Card, vault: import('../domain/types').Vault) => {
             const replied = card.type !== 'tag' && card.replyTo ? latest().index.byId.get(card.replyTo.id) : undefined;
             const repliedToMe =

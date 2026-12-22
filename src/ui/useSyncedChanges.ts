@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { appendRecent, reachOf, refreshRecent, syncedChange, versionEntry, type Change } from '../domain/changes';
+import { appendRecent, reachOf, refreshRecent, sealLocked, syncedChange, versionEntry, type Change } from '../domain/changes';
 import { useCards } from '../state/CardsContext';
 import { SyncAuthExpired, SyncOffline } from '../sync/engine';
 import { fetchRecentVersions } from '../sync/http';
@@ -83,13 +83,18 @@ export function useSyncedChanges(): SyncedChanges {
     };
   }, [repo, engine]);
 
-  // Read again when a vault is unlocked or locked: what can be read has changed.
+  // Immediately scrub any newly locked changes out of React state, then wait for queued writes/key forgets to settle
+  // before decoding the versions list against the updated lock state.
   useEffect(() => {
+    setRead((prev) => (prev ? { ...prev, changes: prev.changes.map((c) => sealLocked(c, locked)) } : prev));
     if (!pages) return;
     let live = true;
-    void Promise.all(pages.versions.map(async (version) => syncedChange(await repo.decodeChange(versionEntry(version)), version))).then((list) => {
-      if (live) setRead({ from: pages, changes: list.filter((change): change is Change => !!change) });
-    });
+    void repo
+      .settled()
+      .then(() => Promise.all(pages.versions.map(async (version) => syncedChange(await repo.decodeChange(versionEntry(version)), version))))
+      .then((list) => {
+        if (live) setRead({ from: pages, changes: list.filter((change): change is Change => !!change).map((c) => sealLocked(c, locked)) });
+      });
     return () => {
       live = false;
     };

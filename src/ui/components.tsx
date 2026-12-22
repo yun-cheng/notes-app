@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { canWriteIn, quickNotesVault } from '../domain/access';
+import { canWriteIn, mainVault, quickNotesVault } from '../domain/access';
 import { effectiveExpiresAt } from '../domain/chatSettings';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { cardText, resolveTags, type Backlink } from '../domain/cardIndex';
@@ -7,7 +7,7 @@ import { displayTitle } from '../domain/content';
 import { dedupLeadingTitle, tokenize } from '../domain/search';
 import { clashingTags, orderTags, pickInGroup, withTag, type TagGroup } from '../domain/tagGroups';
 import type { Card, TagCard } from '../domain/types';
-import { useCards, useCardsSelect } from '../state/CardsContext';
+import { useCards, useCardsSelect, useServices } from '../state/CardsContext';
 import { usePermissions, useViewOnly, VIEW_ONLY_NOTE, ViewOnlyIndicator } from './viewOnly';
 import { Icon, type IconName } from './Icon';
 import { cardPath, entryPath, journalPath, sheetState } from './paths';
@@ -679,22 +679,44 @@ export function useDeleteCard() {
 /** Makes an empty note and opens it in a sheet over the current page, ready to type. */
 export function useNewNote() {
   const { repo, vaults, locked, accountId } = useCards();
+  const { latest, keyring } = useServices();
   const navigate = useNavigate();
   const location = useLocation();
   const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
-  // In the space being looked at if unlocked and writable, else in Quick notes.
+  // In the space being looked at if unlocked and writable, else in Quick notes (or main vault if Quick notes is locked).
   const [params] = useSearchParams();
+  const writable = (v: (typeof vaults)[number] | undefined, lck: ReadonlySet<string>) =>
+    !!v && canWriteIn(v, lck) && (!v.encryption || !!keyring.key(v.id));
   const current = vaults.find((v) => v.id === params.get('vault'));
-  const here = current && canWriteIn(current, locked) ? current.id : undefined;
-  const quick = quickNotesVault(vaults, accountId)?.id;
+  const here = writable(current, locked) ? current!.id : undefined;
+  const quickVault = quickNotesVault(vaults, accountId);
+  const quick = writable(quickVault, locked) ? quickVault!.id : mainVault(vaults, accountId)?.id;
   return async (tags: string[] = [], vaultId?: string) => {
-    if (viewOnly) return toast(VIEW_ONLY_NOTE);
+    if (viewOnlyRef.current) return toast(VIEW_ONLY_NOTE);
+    const snap = latest();
+    const chosenId = vaultId ?? here ?? quick;
+    const chosenVault = chosenId ? snap.vaults.find((v) => v.id === chosenId) : undefined;
+    const space = writable(chosenVault, snap.locked) ? chosenId : mainVault(snap.vaults, accountId)?.id;
+    const finalVault = space ? snap.vaults.find((v) => v.id === space) : undefined;
+    if (!writable(finalVault, snap.locked)) {
+      toast('Unlock this space first to add a note.');
+      return;
+    }
     // With Add location on for its space, where the device is: known already, or added once found, so the note opens at once.
-    const space = vaultId ?? here ?? quick;
     const place = placeNow(space);
     const card = await repo.createNote({ tags, vaultId: space, location: place });
     void navigate(entryPath(card.id), { state: sheetState(location, card, { fresh: true }) });
-    if (!place) void placeSoon(space).then((found) => found && repo.update(card.id, { location: found }));
+    if (!place) {
+      void placeSoon(space).then((found) => {
+        if (!found || viewOnlyRef.current) return;
+        const after = latest();
+        const target = space ? after.vaults.find((v) => v.id === space) : undefined;
+        if (!writable(target, after.locked)) return;
+        void repo.update(card.id, { location: found });
+      });
+    }
   };
 }

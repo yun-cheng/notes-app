@@ -7,13 +7,13 @@ import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { StarterKit } from '@tiptap/starter-kit';
 import { Placeholder } from '@tiptap/extensions';
 import type { SuggestionKeyDownProps, SuggestionProps } from '@tiptap/suggestion';
-import { mainVault } from '../../domain/access';
+import { canWriteIn, mainVault } from '../../domain/access';
 import { BEFORE_LOCK_EVENT } from '../../domain/locks';
 import { Echoes } from './echoes';
 import { displayTitle } from '../../domain/content';
 import type { CardIndex } from '../../domain/cardIndex';
 import type { JSONNode } from '../../domain/types';
-import { useCards } from '../../state/CardsContext';
+import { useCards, useServices } from '../../state/CardsContext';
 import { Icon, type IconName } from '../Icon';
 import { composing } from '../composing';
 import { useToast } from '../Toast';
@@ -196,6 +196,7 @@ function Toolbar({ editor, onPhoto, onFile, onVoice, history }: { editor: Tiptap
 
 export function Editor({ content, onChange, placeholder, selfId, vaultId, editable = true, toolbar = false, toolbarHost, historyHost, autofocus = false, saveDelay = SAVE_DELAY }: EditorProps) {
   const { index, repo, vaults, accountId } = useCards();
+  const { latest: latestCtx, keyring } = useServices();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const slash = useTypeaheadMenu();
   const [, redraw] = useState(0);
@@ -310,8 +311,17 @@ export function Editor({ content, onChange, placeholder, selfId, vaultId, editab
             if (option.kind === 'card') {
               insertCardLink(ed, range, option.id, option.title);
             } else {
+              const snap = latestCtx();
+              const writable = (v: (typeof snap.vaults)[number] | undefined) =>
+                !!v && canWriteIn(v, snap.locked) && (!v.encryption || !!keyring.key(v.id));
+              const preferred = latest.current.vaultId ? snap.vaults.find((v) => v.id === latest.current.vaultId) : undefined;
+              const target = writable(preferred) ? preferred : mainVault(snap.vaults, accountId);
+              if (!writable(target)) {
+                toast('Unlock a writable space first to create a linked note.');
+                return;
+              }
               const id = repo.newId();
-              void repo.createNote({ id, title: option.title, vaultId: latest.current.vaultId });
+              void repo.createNote({ id, title: option.title, vaultId: target!.id });
               insertCardLink(ed, range, id, option.title);
             }
           },

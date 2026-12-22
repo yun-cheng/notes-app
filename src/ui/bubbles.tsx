@@ -2578,7 +2578,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
               </button>
             )}
             onReply={!sched && chat?.reply ? (c) => chat.reply!(c) : undefined}
-            canTrash={() => !sched && !trashed && may(card).edit}
+            canTrash={() => !sched && !trashed && may(card).manage}
             onTrash={trashPhoto}
           />
         )}
@@ -2809,7 +2809,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
             );
           }}
           onReply={chat?.reply ? (c) => chat.reply!(c) : undefined}
-          canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).edit}
+          canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).manage}
           onTrash={(idx) => {
             const target = entries[idx]?.card;
             if (!target) return;

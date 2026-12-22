@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildIndex } from './cardIndex';
-import { makeBackup, markdownFiles, parseBackup } from './backup';
+import { filterRestorableBackup, makeBackup, markdownFiles, parseBackup } from './backup';
 import { toMarkdown } from './markdown';
 import { base, doc, link, note, p, tag, text, todo } from './testFixtures';
 import type { JSONNode } from './types';
@@ -185,5 +185,26 @@ describe('backup', () => {
     expect(md).toContain('> Replying to Bob: prev');
     expect(md).not.toContain('Secret One-Time');
     expect(md).not.toContain('Expired Note');
+  });
+
+  it('prevents deleted private spaces in a backup from downgrading into the default unencrypted space', () => {
+    const b = makeBackup(
+      [
+        { id: 'v-open', name: 'Personal', owner_id: 'u1', lock: 'none', ai_access: 'off', hidden: false, created_at: 1, pin: null },
+        { id: 'v-pin-gone', name: 'Old Diary', owner_id: 'u1', lock: 'pin', ai_access: 'off', hidden: false, created_at: 2, pin: null },
+        { id: 'v-hidden-gone', name: 'Old Secret', owner_id: 'u1', lock: 'none', ai_access: 'off', hidden: true, created_at: 3, pin: null },
+        { id: 'v-pin-kept', name: 'Diary', owner_id: 'u1', lock: 'pin', ai_access: 'off', hidden: false, created_at: 4, pin: null },
+      ],
+      [
+        note('c1', 'Public', { vaultId: 'v-open' }),
+        note('c2', 'Secret 1', { vaultId: 'v-pin-gone' }),
+        note('c3', 'Secret 2', { vaultId: 'v-hidden-gone' }),
+        note('c4', 'Kept diary', { vaultId: 'v-pin-kept' }),
+      ],
+      1000,
+    );
+    const { backup, skippedPrivate } = filterRestorableBackup(b, [{ id: 'v-open' }, { id: 'v-pin-kept' }]);
+    expect(skippedPrivate).toBe(2);
+    expect(backup.cards.map((c) => c.id)).toEqual(['c1', 'c4']);
   });
 });

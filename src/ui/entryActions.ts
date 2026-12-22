@@ -1,5 +1,7 @@
+import { canWriteIn } from '../domain/access';
 import { planBatch } from '../domain/batch';
 import { linkTitle } from '../domain/cardIndex';
+import { canPinWithRole, isFeedSpace } from '../domain/chatSettings';
 import { count } from '../domain/plural';
 import { displayTitle } from '../domain/content';
 import { encodeEntries, entriesClipboard, ENTRIES_TYPE, isPlainText, toEntries } from '../domain/clipboard';
@@ -58,14 +60,14 @@ export async function writeClipboard(text: string, json?: string, html?: string)
   }
 }
 
-/** Entries to copy: those in the Trash too, where they can be read. */
-const copyable = (c: Card | undefined): c is NoteCard | TodoCard => !!c && c.type !== 'tag';
-const live = (c: Card | undefined): c is NoteCard | TodoCard => copyable(c) && !c.deleted;
+/** Entries to copy: those in the Trash too, where they can be read, excluding view-once entries. */
+const copyable = (c: Card | undefined): c is NoteCard | TodoCard => !!c && c.type !== 'tag' && !c.viewOnce;
+const live = (c: Card | undefined): c is NoteCard | TodoCard => !!c && c.type !== 'tag' && !c.deleted;
 
 /** Copy, cut, trash, restore, archive and paste for journal entries, each with a toast and, where it changes something, an undo. */
 export function useEntryActions() {
   // The cards as they are when acting: drawing nothing, it needn't redraw each time they change (every bubble has it).
-  const { repo, latest, accountId } = useServices();
+  const { repo, latest, accountId, keyring } = useServices();
   const may = usePermissions();
   const canRestore = useCanRestore();
   const toast = useToast();
@@ -177,15 +179,27 @@ export function useEntryActions() {
    * said as "Moved to Family"; several with their count, and how many couldn't be moved.
    */
   const move = async (ids: string[], vaultId: string) => {
-    const cards = ids.map((id) => latest().index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
-    const allowed = cards.filter((c) => may(c).manage);
+    const snap = latest();
+    const dest = snap.vaults.find((v) => v.id === vaultId);
+    if (!dest || !canWriteIn(dest, snap.locked) || isFeedSpace(dest) || (dest.encryption && !keyring.key(dest.id))) {
+      toast(`Unlock or check access to ${dest?.name ?? 'the destination space'} first.`);
+      return;
+    }
+    const cards = ids.map((id) => snap.index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
+    const allowed = cards.filter((c) => may(c).manage && (c.type === 'tag' || (!c.viewOnce && !c.feed && !c.service)));
     const moving = allowed.filter((c) => c.vaultId !== vaultId);
     if (!moving.length) return;
     const skipped = cards.length - allowed.length;
+    const destCanPin = canPinWithRole(dest.role, dest.chat);
     const action = repo.action();
-    await Promise.all(moving.map((c) => repo.moveToVault(c.id, vaultId)));
-    const name = latest().vaults.find((v) => v.id === vaultId)?.name ?? 'another space';
-    said(`Moved ${ids.length === 1 ? '' : `${entries(moving.length)} `}to ${name}${skipped ? `; ${entries(skipped)} couldn't be moved` : ''}`, action);
+    await Promise.all(
+      moving.map(async (c) => {
+        await repo.moveToVault(c.id, vaultId);
+        // Clear pins when moving into a space where this member cannot pin (avoids E2EE onlyAdminsPin bypass and server push rejection).
+        if (c.type !== 'tag' && c.pinnedAt && !destCanPin) await repo.update(c.id, { pinnedAt: null });
+      }),
+    );
+    said(`Moved ${ids.length === 1 ? '' : `${entries(moving.length)} `}to ${dest.name}${skipped ? `; ${entries(skipped)} couldn't be moved` : ''}`, action);
   };
 
   /** Brings entries, or tags, back from the Trash, where this account may, as one action with an undo. */
@@ -194,7 +208,14 @@ export function useEntryActions() {
     if (!cards.length) return;
     const action = repo.action();
     await Promise.all(cards.map((c) => repo.setDeleted(c.id, false)));
-    const what = cards.length === 1 ? `“${displayTitle(cards[0])}”` : cards.some((c) => c.type === 'tag') ? `${cards.length} items` : entries(cards.length);
+    const what =
+      cards.length === 1
+        ? cards[0].type !== 'tag' && cards[0].viewOnce
+          ? 'View-once message'
+          : `“${displayTitle(cards[0])}”`
+        : cards.some((c) => c.type === 'tag')
+          ? `${cards.length} items`
+          : entries(cards.length);
     said(`Restored ${what}`, action);
   };
 
@@ -220,10 +241,10 @@ export function useEntryActions() {
   };
 
   const cut = async (ids: string[]) => {
-    const cards = cardsFor(ids);
+    const cards = cardsFor(ids).filter((c) => !c.viewOnce);
     if (!cards.length) return;
     if (!(await write(cards))) return toast("Couldn't copy here, so nothing was cut.");
-    await trash(ids, 'Cut');
+    await trash(cards.map((c) => c.id), 'Cut');
   };
 
   /** Makes copied entries again, as new entries written now, in whatever the journal is narrowed to. */
@@ -247,7 +268,7 @@ export function useEntryActions() {
 
   /** Pins entries to the top of their space, or unpins them, where this account may, as one action with an undo. */
   const pin = async (ids: string[], on: boolean) => {
-    const pinnable = cardsFor(ids).filter((c) => !c.archived && !c.template && may(c).pin);
+    const pinnable = cardsFor(ids).filter((c) => !c.archived && !c.template && !c.viewOnce && may(c).pin);
     const steps = planBatch(pinnable, { kind: 'pin', pinnedAt: on ? Date.now() : null });
     if (!steps.length) return;
     const action = repo.action();

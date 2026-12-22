@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
-import type { Permissions } from '../domain/access';
+import { canWriteIn, type Permissions } from '../domain/access';
 import { cardPages, displayTitle, formatLocation, plainText, storedPages, withoutPage, withPage } from '../domain/content';
 import { detectPureMediaKind } from '../domain/mediaEntry';
 import { formatClock, toDateKey } from '../domain/dates';
@@ -48,6 +48,7 @@ import { useTakeOut } from './useStacking';
 import { useSaveAsTemplate, useStartFromTemplate } from './useTemplates';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { composing } from './composing';
 import { usePopover } from './usePopover';
 import { afterClosing, dismissOverlaysHere, useBackToClose } from './backStack';
 import { useFeature } from '../state/features';
@@ -244,7 +245,7 @@ export function EntrySheet() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const blockingDialogs = isFeedPageRef.current ? 1 : 2;
-      if (e.key !== 'Escape' || document.querySelectorAll('.dialog-backdrop').length >= blockingDialogs) return;
+      if (e.key !== 'Escape' || composing(e) || document.querySelectorAll('.dialog-backdrop').length >= blockingDialogs) return;
       // ProseMirror marks every Escape typed in the text as handled, though it does nothing with it; the editor's own
       // menus stop theirs before it gets here. So from the text, Escape closes the sheet too.
       const inText = e.target instanceof Element && !!e.target.closest('.ProseMirror');
@@ -1782,13 +1783,23 @@ export const isDiscardDirty = (current: NoteCard | TodoCard, opened: NoteCard | 
  */
 function useDiscard(card: NoteCard | TodoCard, fresh: boolean) {
   const { repo } = useCards();
+  const { latest, keyring } = useServices();
   const { said } = useUndo();
+  const toast = useToast();
   const remove = useDeleteCard();
   const [opened] = useState(card);
   return {
     changed: isDiscardDirty(card, opened),
     run: () => {
       if (fresh) return remove(card, null);
+      if (card.vaultId !== opened.vaultId) {
+        const snap = latest();
+        const orig = snap.vaults.find((v) => v.id === opened.vaultId);
+        if (!orig || !canWriteIn(orig, snap.locked) || (orig.encryption && !keyring.key(orig.id))) {
+          toast(`Unlock or check access to ${orig?.name ?? 'the original space'} before discarding the space move.`);
+          return;
+        }
+      }
       const action = repo.action();
       // Move back to the original vault BEFORE logging the field restore so moving back into an encrypted vault
       // doesn't wipe the field-restore change-log entry (which would break Undo of Discard).

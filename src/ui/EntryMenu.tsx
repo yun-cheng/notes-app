@@ -635,8 +635,8 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     ? selection!.ids.map((id) => index.byId.get(id)).filter((c): c is Entry => !!c && c.type !== 'tag' && !c.deleted)
     : [];
   const forwardable = several
-    ? pickedCards.filter((c) => !(c.type === 'note' && c.service))
-    : line || card.deleted
+    ? pickedCards.filter((c) => !c.viewOnce && !(c.type === 'note' && c.service))
+    : line || card.deleted || card.viewOnce
       ? []
       : [card];
   const canForward = !viewOnly && forwardable.length > 0 && forwardSpaces.length > 0;
@@ -1064,7 +1064,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   if (card.viewOnce) {
     return (
       <ContextMenu at={at} label="View-once entry" onClose={onClose} layout="entry">
-        {can.edit && (
+        {can.manage && (
           <div className="style-menu__group">
             <Item icon="trash" danger onClick={run(() => actions.trash([card.id]))}>
               Delete

@@ -29,9 +29,13 @@ const isEntry = (c: Card): c is NoteCard | TodoCard => c.type === 'note' || c.ty
  * A page of its own since 2026-11-18, a list at the foot of Settings before, then a plain list here.
  */
 export function TrashPage() {
-  const { index, sharedInto, attachments, locked } = useCards();
+  const { index, sharedInto, attachments, locked, vaults, keyring } = useCards();
   const trashItems = useSyncExternalStore(attachments.subscribe, attachments.getState).trash;
-  const heldThere = !!trashItems?.some((a) => !locked.has(a.vault_id));
+  const vaultById = new Map(vaults.map((v) => [v.id, v]));
+  const heldThere = !!trashItems?.some((a) => {
+    const v = vaultById.get(a.vault_id);
+    return !!v && !locked.has(v.id) && !v.withheld && (!v.encryption || !!keyring.key(v.id));
+  });
   const today = useToday();
   const filter = useJournalFilter();
   const title = useSpacePlaceTitle(filter, 'Trash');
@@ -43,7 +47,7 @@ export function TrashPage() {
   const search = usePageSearch({ placeholder: 'Search the Trash' });
   const words = search.words;
   const keep = entryMatcher(filter, today, sharedInto);
-  const hasWords = (card: Card) => !words || holdsWords(`${card.title} ${cardText(index, card)}`, words);
+  const hasWords = (card: Card) => !words || ((card.type === 'tag' || !card.viewOnce) && holdsWords(`${card.title} ${cardText(index, card)}`, words));
   // Each under the day it was trashed, at the time it was: the last change to a card in the Trash is trashing it.
   const items: StreamItem[] = index.trash.filter(isEntry).flatMap((card) => (keep(card) && hasWords(card) ? [{ card, day: toDateKey(new Date(card.updatedAt)), at: card.updatedAt }] : []));
   const tags = isFiltered(filter) ? [] : index.trash.filter((c) => c.type === 'tag' && hasWords(c));

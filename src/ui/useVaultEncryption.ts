@@ -1,9 +1,10 @@
 import { changeMemberPin, changePin, createVaultKey, grantVaultKey, isMemberCopy, requestVaultKey, unlockWithPin, unlockWithRecoveryKey } from '../crypto/vaultKeys';
 import { hashPin } from '../domain/pin';
 import type { Vault } from '../domain/types';
-import { deviceKeyName, useCards } from '../state/CardsContext';
+import { deviceKeyName, useCards, useServices } from '../state/CardsContext';
 import { encryptingName, finishEncrypting } from '../state/encrypting';
 import { writeOutComments } from '../state/sealedComments';
+import { isSealed } from '../storage/repository';
 import { decryptVaultCards, giveVaultKey, type VaultChanges, type VaultPeople } from '../sync/http';
 
 export class NeedsPin extends Error {}
@@ -17,12 +18,13 @@ export class SealedOutOfReach extends Error {}
  * re-stored from this device and the server ends up holding only one kind of payload.
  */
 export function useVaultEncryption() {
-  const { repo, engine, keyring, vaults, locks, reseal, attachments, photos } = useCards();
+  const { repo, engine, keyring, locks, reseal, attachments, photos } = useCards();
+  const { latest } = useServices();
 
   const save = async (vault: Vault, changes: VaultChanges, { sync = true } = {}): Promise<Vault> => {
     const updated = await repo.updateVaultLocal(vault.id, changes);
-    // The codec must know straight away, not when the vault list next loads.
-    keyring.setVaults(vaults.map((v) => (v.id === updated.id ? updated : v)));
+    // The codec must know straight away, using the freshest vault list so concurrent sync updates aren't clobbered.
+    keyring.setVaults(latest().vaults.map((v) => (v.id === updated.id ? updated : v)));
     if (sync) void engine.sync();
     return updated;
   };
@@ -68,14 +70,20 @@ export function useVaultEncryption() {
     if (unknown)
       throw new SealedOutOfReach(`${unknown === 1 ? 'A photo or file' : `${unknown} photos or files`} in it hasn’t reached the server from another device yet. Try again once it has.`);
     const key = keyring.key(vault.id);
+    if (!key) throw new NeedsPin('The space locked before decryption finished. Unlock it with its PIN and try again.');
     // Push decrypted plaintext batches to the server FIRST while `vaults.encryption` (and its recovery key) remain intact.
     const plain = await repo.decryptedVaultPayloads(vault.id);
+    if (keyring.key(vault.id) !== key) throw new NeedsPin('The space locked before decryption finished. Unlock it with its PIN and try again.');
     const synced = new Map<string, { seq: number; updated_at: number }>();
     for (let i = 0; i < plain.length; i += 200) {
       const res = await decryptVaultCards(vault.id, plain.slice(i, i + 200));
       for (const r of res.records ?? []) synced.set(r.id, { seq: r.seq, updated_at: r.updated_at });
     }
     const pinChange = keepPin ? (pin ? await hashPin(pin) : vault.pin) : null;
+    // Never clear `vault.encryption` if the space auto-locked mid-flight or any local card is still sealed ciphertext.
+    if (keyring.key(vault.id) !== key || (await repo.cardsIn([vault.id])).some(isSealed)) {
+      throw new NeedsPin('The space locked before decryption finished. Unlock it with its PIN and try again.');
+    }
     await save(vault, keepPin && pinChange ? { pin: pinChange, encryption: null } : { pin: null, encryption: null }, { sync: false });
     await repo.recodeVault(vault.id, synced);
     await repo.setMeta(deviceKeyName(vault.id), null);
@@ -131,8 +139,10 @@ export function useVaultEncryption() {
     const key = await unlockWithRecoveryKey(vault.encryption, recoveryKey);
     if (!key) return false;
     await save(vault, { encryption: await changePin(vault.encryption, key, newPin) });
-    keyring.set(vault.id, key);
-    locks.unlockVerified(vault.id);
+    if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+      keyring.set(vault.id, key);
+      locks.unlockVerified(vault.id);
+    }
     return true;
   };
 

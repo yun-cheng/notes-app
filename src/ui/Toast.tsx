@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { BEFORE_LOCK_EVENT } from '../domain/locks';
 
 interface ToastAction {
   label: string;
@@ -12,11 +13,29 @@ interface ToastState {
 type ShowToast = (message: string, options?: { action?: ToastAction; actions?: ToastAction[]; sticky?: boolean }) => void;
 
 const ToastContext = createContext<ShowToast>(() => undefined);
+const DismissToastContext = createContext<() => void>(() => undefined);
 export const useToast = () => useContext(ToastContext);
+export const useDismissToast = () => useContext(DismissToastContext);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const dismiss = useCallback(() => {
+    if (timer.current) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
+    setToast(null);
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener(BEFORE_LOCK_EVENT, dismiss);
+    return () => {
+      window.removeEventListener(BEFORE_LOCK_EVENT, dismiss);
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [dismiss]);
 
   const show = useCallback<ShowToast>((message, options) => {
     if (timer.current) clearTimeout(timer.current);
@@ -27,27 +46,29 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   return (
     <ToastContext.Provider value={show}>
-      {children}
-      <div className="toast-slot" aria-live="polite">
-        {toast && (
-          <div className="toast">
-            <span>{toast.message}</span>
-            {toast.actions.map((action) => (
-              <button
-                key={action.label}
-                type="button"
-                onClick={() => {
-                  // Closed first, so an action that says something new shows its own toast.
-                  setToast(null);
-                  action.run();
-                }}
-              >
-                {action.label}
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      <DismissToastContext.Provider value={dismiss}>
+        {children}
+        <div className="toast-slot" aria-live="polite">
+          {toast && (
+            <div className="toast">
+              <span>{toast.message}</span>
+              {toast.actions.map((action) => (
+                <button
+                  key={action.label}
+                  type="button"
+                  onClick={() => {
+                    // Closed first, so an action that says something new shows its own toast.
+                    dismiss();
+                    action.run();
+                  }}
+                >
+                  {action.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </DismissToastContext.Provider>
     </ToastContext.Provider>
   );
 }

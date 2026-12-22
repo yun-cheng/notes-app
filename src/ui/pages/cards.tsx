@@ -3,7 +3,8 @@ import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-route
 import { isDateKey } from '../../domain/dates';
 import type { Card } from '../../domain/types';
 import { useCards } from '../../state/CardsContext';
-import { usePermissions } from '../viewOnly';
+import { useCanRestore, usePermissions } from '../viewOnly';
+import { useEntryActions } from '../entryActions';
 import { Backlinks, Empty, Page, TagChips, TagPicker, TitleField, useDeleteCard, VaultField } from '../components';
 import { NotHere } from '../NotHere';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
@@ -37,7 +38,9 @@ const LABEL: Record<Card['type'], string> = { note: 'Note', todo: 'Todo', tag: '
 
 export function CardPage() {
   const { id } = useParams();
-  const { index, repo, vaults } = useCards();
+  const { index, vaults } = useCards();
+  const canRestore = useCanRestore();
+  const { restore } = useEntryActions();
   const card = id ? index.byId.get(id) : undefined;
   const lockedIn = id ? index.lockedCards.get(id) : undefined;
   const lockedVault = lockedIn ? vaults.find((v) => v.id === lockedIn) : undefined;
@@ -69,9 +72,11 @@ export function CardPage() {
     return (
       <Page title={card.title || 'Untitled'}>
         <Empty>This card is in the Trash.</Empty>
-        <button type="button" className="btn" onClick={() => void repo.setDeleted(card.id, false)}>
-          Restore
-        </button>
+        {canRestore(card) && (
+          <button type="button" className="btn" onClick={() => void restore([card.id])}>
+            Restore
+          </button>
+        )}
       </Page>
     );
   }

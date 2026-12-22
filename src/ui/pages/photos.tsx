@@ -365,7 +365,7 @@ export function PhotosPage() {
     );
   };
   const trashItems = (items: readonly PhotoItem[]) => {
-    const ids = [...new Set(items.filter((i) => isPureMedia(i.card) && may(i.card).edit).map((i) => i.card.id))];
+    const ids = [...new Set(items.filter((i) => isPureMedia(i.card) && may(i.card).manage).map((i) => i.card.id))];
     if (!ids.length) return;
     const action = repo.action();
     for (const id of ids) void repo.setDeleted(id, true);
@@ -373,7 +373,7 @@ export function PhotosPage() {
     said(ids.length === 1 ? 'Moved to Trash' : `Moved ${plural(ids.length, 'item')} to Trash`, action);
   };
   const removeStackExtras = (slot: PhotoSlot, keepId: string) => {
-    const extras = slot.items.filter((i) => i.id !== keepId && i.card.type !== 'tag' && may(i.card).edit);
+    const extras = slot.items.filter((i) => i.id !== keepId && i.card.type !== 'tag' && (isPureMedia(i.card) ? may(i.card).manage : may(i.card).edit));
     if (!extras.length) return;
     const action = repo.action();
     const pureCardIds = new Set(extras.filter((i) => isPureMedia(i.card)).map((i) => i.card.id));

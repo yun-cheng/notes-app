@@ -1,9 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { canMaintainVault, permissions } from '../domain/access';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { canMaintainVault, canWriteIn, permissions } from '../domain/access';
 import { daysLeft, isFile, TRASH_DAYS, type StoredAttachment } from '../domain/attachments';
 import { displayTitle, isMotion, isOriginal, isPoster, isVideo, motionId, originalId, posterId, type PhotoFacts } from '../domain/content';
 import type { JSONNode } from '../domain/types';
-import { useCards } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { SyncOffline } from '../sync/engine';
 import { PhotoViewer } from './Attachments';
 import { usePhotoUrl } from './editor/photo';
@@ -26,18 +26,27 @@ const videoFacts = (a: StoredAttachment) => ({ ...(a.width && a.height ? { width
  * `vaultId` narrows it to one vault, as the sidebar's vault does the Trash.
  */
 export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
-  const { attachments, vaults, locked } = useCards();
+  const { attachments, vaults, locked, keyring } = useCards();
   const { trash, problem } = useSyncExternalStore(attachments.subscribe, attachments.getState);
   const [viewing, setViewing] = useState<number | null>(null);
   useEffect(() => void attachments.sweep(true), [attachments]);
 
+  const vaultById = new Map(vaults.map((v) => [v.id, v]));
   // A video's still goes where the video goes, and a photo's original/motion clip where the photo goes, so none is listed on its own.
-  // Attachments in locked spaces stay hidden until their space is unlocked.
-  const shown = (trash ?? []).filter((a) => !locked.has(a.vault_id) && (!vaultId || a.vault_id === vaultId) && !isPoster(a.id) && !isOriginal(a.id) && !isMotion(a.id));
+  // Attachments in locked, withheld, unknown, or unkeyed E2EE spaces stay hidden until unlocked and accessible.
+  const shown = (trash ?? []).filter((a) => {
+    const v = vaultById.get(a.vault_id);
+    if (!v || locked.has(v.id) || v.withheld || (v.encryption && !keyring.key(v.id))) return false;
+    return (!vaultId || a.vault_id === vaultId) && !isPoster(a.id) && !isOriginal(a.id) && !isMotion(a.id);
+  });
   if (!shown.length) return null;
   const photos = shown.filter((a) => !isFile(a));
-  const writable = (a: StoredAttachment) => {
-    const vault = vaults.find((v) => v.id === a.vault_id);
+  const canRestoreAttachment = (a: StoredAttachment) => {
+    const vault = vaultById.get(a.vault_id);
+    return !!vault && canWriteIn(vault, locked) && (!vault.encryption || !!keyring.key(vault.id));
+  };
+  const canDeleteAttachment = (a: StoredAttachment) => {
+    const vault = vaultById.get(a.vault_id);
     return !!vault && canMaintainVault(vault, locked);
   };
 
@@ -50,7 +59,13 @@ export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
       </p>
       <ul className="trash-held__items">
         {shown.map((a) => (
-          <TrashedItem key={a.id} item={a} writable={writable(a)} onView={() => setViewing(photos.indexOf(a))} />
+          <TrashedItem
+            key={a.id}
+            item={a}
+            canRestore={canRestoreAttachment(a)}
+            canDelete={canDeleteAttachment(a)}
+            onView={() => setViewing(photos.indexOf(a))}
+          />
         ))}
       </ul>
       {viewing !== null && photos[viewing] && <PhotoViewer ids={photos.map((p) => p.id)} start={viewing} onClose={() => setViewing(null)} />}
@@ -58,7 +73,7 @@ export function TrashedAttachments({ vaultId }: { vaultId?: string }) {
   );
 }
 
-function TrashedItem({ item, writable, onView }: { item: StoredAttachment; writable: boolean; onView: () => void }) {
+function TrashedItem({ item, canRestore, canDelete, onView }: { item: StoredAttachment; canRestore: boolean; canDelete: boolean; onView: () => void }) {
   const { index, attachments } = useCards();
   const { trash } = useSyncExternalStore(attachments.subscribe, attachments.getState);
   const still = isVideoItem(item) && trash?.some((a) => a.id === posterId(item.id)) ? posterId(item.id) : null;
@@ -82,13 +97,15 @@ function TrashedItem({ item, writable, onView }: { item: StoredAttachment; writa
         {from ? `From “${displayTitle(from) || 'Untitled'}”` : 'From an entry'}
       </span>
       <span className="trash-held__left">{left === 0 ? 'Deleted at the next check' : left === 1 ? '1 day left' : `${left} days left`}</span>
-      {writable && (
+      {(canRestore || canDelete) && (
         <span className="trash-held__actions">
-          <button type="button" className="btn" onClick={() => void putBack(item)}>
-            <Icon name="undo" size={16} />
-            Restore
-          </button>
-          <ConfirmDelete what={isVideoItem(item) ? 'video' : file ? 'file' : 'photo'} onDelete={() => void deleteForever(item)} />
+          {canRestore && (
+            <button type="button" className="btn" onClick={() => void putBack(item)}>
+              <Icon name="undo" size={16} />
+              Restore
+            </button>
+          )}
+          {canDelete && <ConfirmDelete what={isVideoItem(item) ? 'video' : file ? 'file' : 'photo'} onDelete={() => void deleteForever(item)} />}
         </span>
       )}
     </li>
@@ -150,11 +167,27 @@ function ConfirmDelete({ what, onDelete }: { what: string; onDelete: () => void 
 
 /** Puts a photo or file back: at the end of the entry it was in, or in a new note in its vault when that can't take it. */
 function usePutBack() {
-  const { index, repo, attachments, vaults, shared, photos } = useCards();
+  const { repo, attachments, photos } = useCards();
+  const { latest, keyring } = useServices();
   const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
   return async (a: StoredAttachment) => {
-    if (viewOnly) return toast(VIEW_ONLY_NOTE);
+    const checkVault = () => {
+      if (viewOnlyRef.current) {
+        toast(VIEW_ONLY_NOTE);
+        return null;
+      }
+      const snap = latest();
+      const v = snap.vaults.find((x) => x.id === a.vault_id);
+      if (!v || !canWriteIn(v, snap.locked) || (v.encryption && !keyring.key(v.id))) {
+        toast('Unlock or check access to this space before restoring.');
+        return null;
+      }
+      return snap;
+    };
+    if (!checkVault()) return;
     // A video comes back with its still, if that's in the Trash with it.
     const still = isVideoItem(a) && attachments.getState().trash?.some((t) => t.id === posterId(a.id)) ? posterId(a.id) : null;
     // A photo comes back with its original, and what that says of when and how it was taken.
@@ -162,14 +195,23 @@ function usePutBack() {
     const keptMotion = isFile(a) ? undefined : attachments.getState().trash?.find((t) => t.id === motionId(a.id));
     // Where it was taken isn't put in the entry: its own record (`PhotoPlaces`) keeps it, by the photo's ID.
     const { place: _place, ...facts }: PhotoFacts = kept ? await photos.blob(kept.id).then((b): Promise<PhotoFacts> | PhotoFacts => (b ? readPhotoFacts(b) : {}), (): PhotoFacts => ({})) : {};
+    const snap = checkVault();
+    if (!snap) return;
     const original = kept && { id: kept.id, name: kept.name ?? 'Photo', mime: kept.mime, size: kept.size, width: kept.width ?? null, height: kept.height ?? null };
     const motion = keptMotion && { id: keptMotion.id, mime: keptMotion.mime, size: keptMotion.size, ...(keptMotion.duration ? { duration: keptMotion.duration } : {}) };
     const node: JSONNode = isFile(a)
       ? { type: 'file', attrs: { id: a.id, name: a.name ?? 'Untitled', mime: a.mime, size: a.size, ...(still ? { poster: still } : {}), ...(isVideoItem(a) ? videoFacts(a) : {}) } }
       : { type: 'photo', attrs: { id: a.id, ...(a.width && a.height ? { width: a.width, height: a.height } : {}), ...facts, ...(original ? { original } : {}), ...(motion ? { motion } : {}) } };
-    const from = a.trashed_from ? index.byId.get(a.trashed_from) : undefined;
-    // The entry's own permissions: everything shown in the Trash counts as read only, but the entry isn't in it.
-    if (from && from.type !== 'tag' && !from.deleted && permissions(from, vaults, shared).edit) {
+    const from = a.trashed_from ? snap.index.byId.get(a.trashed_from) : undefined;
+    // Only re-attach into `from` if it is still in the SAME vault (prevents E2EE/plain cross-vault attachment corruption) and not a read-only feed post.
+    if (
+      from &&
+      from.type !== 'tag' &&
+      !from.deleted &&
+      !from.feed &&
+      from.vaultId === a.vault_id &&
+      permissions(from, snap.vaults, snap.shared).edit
+    ) {
       await repo.update(from.id, { content: { ...from.content, content: [...(from.content.content ?? []), node] } });
       toast(`Put back in “${displayTitle(from) || 'Untitled'}”`);
     } else {
@@ -185,10 +227,19 @@ function usePutBack() {
 
 function useDeleteForever() {
   const { attachments } = useCards();
+  const { latest } = useServices();
   const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
   return async (a: StoredAttachment) => {
-    if (viewOnly) return toast(VIEW_ONLY_NOTE);
+    if (viewOnlyRef.current) return toast(VIEW_ONLY_NOTE);
+    const snap = latest();
+    const vault = snap.vaults.find((v) => v.id === a.vault_id);
+    if (!vault || !canMaintainVault(vault, snap.locked)) {
+      toast('Unlock or check access to this space first.');
+      return;
+    }
     const what = isVideoItem(a) ? 'video' : isFile(a) ? 'file' : 'photo';
     try {
       const result = await attachments.deleteForever(a.id);

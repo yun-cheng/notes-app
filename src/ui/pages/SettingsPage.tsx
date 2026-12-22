@@ -1,14 +1,15 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router';
+import { canWriteIn } from '../../domain/access';
 import { count } from '../../domain/plural';
 import { formatClock } from '../../domain/dates';
-import { makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
+import { filterRestorableBackup, makeBackup, markdownFiles, parseBackup, zipMarkdown } from '../../domain/backup';
 import { activeGoalsFromResolved, FEATURE_META, overridesFromGoals, USAGE_GOALS, type UsageGoalId, type UserFeatureKey } from '../../domain/features';
 import { saveFeaturePreferences, useFeature, useFeatures } from '../../state/features';
 import { makeWebClipperBookmarklet } from '../../domain/richExport';
 import { isDemoAccount } from '../../auth/account';
 import { useAccount } from '../../auth/AuthContext';
-import { useCards, useSyncStatus, useToday } from '../../state/CardsContext';
+import { useCards, useServices, useSyncStatus, useToday } from '../../state/CardsContext';
 import { deviceTimeZone, describeNotify, effectiveNotify, NOTIFY_MODES, type NotifyMode } from '../../domain/notifications';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { setNotifyDefaultLocal, useNotifyDefault } from '../../state/notifyDefault';
@@ -26,6 +27,7 @@ import { RemindersSection } from '../RemindersSection';
 import { useReportsSummary } from '../../state/reports';
 import { setTelemetryEnabled, trackEvent, useTelemetryEnabled } from '../../state/telemetry';
 import { useToast } from '../Toast';
+import { useViewOnly, VIEW_ONLY_NOTE } from '../viewOnly';
 const AiAppsSection = lazy(() => import('./ai').then((m) => ({ default: m.AiAppsSection })));
 import { DriveStorageSection, PhotosSection } from './photosSettings';
 import { DeleteAccountSection } from '../DeleteAccountSection';
@@ -820,6 +822,10 @@ function DataSettings() {
   const telegramOn = useFeature('telegram_sync');
   const integrationsOn = useFeature('integrations');
   const { repo, locked, accountId } = useCards();
+  const { latest, keyring } = useServices();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const today = useToday();
   const toast = useToast();
   const { search } = useLocation();
@@ -885,9 +891,28 @@ function DataSettings() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (viewOnlyRef.current) {
+      toast(VIEW_ONLY_NOTE);
+      return;
+    }
     try {
-      const r = await repo.importBackup(parseBackup(await file.text()), locked);
-      toast(`Restored: ${r.added} added, ${r.updated} updated, ${r.skipped} skipped${locked.size ? ' (locked spaces skipped)' : ''}`);
+      const parsed = parseBackup(await file.text());
+      if (viewOnlyRef.current) {
+        toast(VIEW_ONLY_NOTE);
+        return;
+      }
+      const snap = latest();
+      const { backup, skippedPrivate } = filterRestorableBackup(parsed, snap.vaults);
+      const excluded = new Set<string>(snap.locked);
+      for (const v of snap.vaults) {
+        if (!canWriteIn(v, snap.locked) || (v.encryption && !keyring.key(v.id))) excluded.add(v.id);
+      }
+      const r = await repo.importBackup(backup, excluded);
+      const totalSkipped = r.skipped + skippedPrivate;
+      const notes: string[] = [];
+      if (excluded.size) notes.push('locked/read-only spaces skipped');
+      if (skippedPrivate) notes.push(`${skippedPrivate} from deleted private spaces skipped`);
+      toast(`Restored: ${r.added} added, ${r.updated} updated, ${totalSkipped} skipped${notes.length ? ` (${notes.join('; ')})` : ''}`);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'That backup could not be restored.');
     }

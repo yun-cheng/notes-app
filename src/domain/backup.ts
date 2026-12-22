@@ -468,3 +468,18 @@ export function parseBackup(text: string): Backup {
     cards: [...byId.values()],
   };
 }
+
+/**
+ * Strips cards belonging to private (`lock === 'pin'` or `hidden`) spaces from `backup` that no longer exist in
+ * `currentVaults` so restoring a backup never silently downgrades deleted private spaces into the unencrypted default space.
+ */
+export function filterRestorableBackup(backup: Backup, currentVaults: readonly Pick<Vault, 'id'>[]): { backup: Backup; skippedPrivate: number } {
+  const existing = new Set(currentVaults.map((v) => v.id));
+  const missingPrivate = new Set(backup.vaults.filter((v) => (v.lock === 'pin' || v.hidden) && !existing.has(v.id)).map((v) => v.id));
+  if (!missingPrivate.size) return { backup, skippedPrivate: 0 };
+  const cards = backup.cards.filter((c) => !missingPrivate.has(c.vaultId));
+  return {
+    backup: { ...backup, cards },
+    skippedPrivate: backup.cards.length - cards.length,
+  };
+}

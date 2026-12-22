@@ -1,10 +1,13 @@
+import { useRef } from 'react';
+import { canWriteIn } from '../domain/access';
 import type { NoteCard, TodoCard, Vault } from '../domain/types';
-import { useCards } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { SyncOffline } from '../sync/engine';
 import { shareCard, unshareCard } from '../sync/http';
 import { useVaultMove } from './components';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
+import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
 type Entry = NoteCard | TodoCard;
 
@@ -14,16 +17,30 @@ type Entry = NoteCard | TodoCard;
  */
 function useAlsoIn(card: Entry) {
   const { engine } = useCards();
+  const { latest } = useServices();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
   const change = async (vault: Vault, on: boolean) => {
+    if (viewOnlyRef.current) {
+      toast(VIEW_ONLY_NOTE);
+      return false;
+    }
+    const snap = latest();
+    if (snap.locked.has(card.vaultId) || snap.locked.has(vault.id)) {
+      toast('Unlock the space first.');
+      return false;
+    }
     await (on ? shareCard(card.id, { vault_id: vault.id }, 'edit') : unshareCard(card.id, 'vault', vault.id));
     void engine.sync();
+    return true;
   };
   const failed = (err: unknown) =>
     toast(err instanceof SyncOffline ? 'Putting an entry in another space needs a connection.' : "That didn't work. An entry can go in another space once it has synced.");
   return async (vault: Vault, on: boolean) => {
     try {
-      await change(vault, on);
+      if (!(await change(vault, on))) return;
       toast(on ? `Also in ${vault.name}` : `No longer in ${vault.name}`, { action: { label: 'Undo', run: () => void change(vault, !on).catch(failed) } });
     } catch (err) {
       failed(err);
@@ -49,7 +66,7 @@ export function VaultChoices({ card, onMoved }: { card: Entry; onMoved: () => vo
   if (!vaultMove || !home) return null;
   const also = vaults.filter((v) => v.id !== home.id && sharedInto.get(card.id)?.includes(v.id));
   // A private vault's entries are shared from the share dialog, which warns that the PIN won't guard them.
-  const more = home.lock === 'pin' ? [] : vaults.filter((v) => v.id !== home.id && !v.encryption && !v.withheld && !locked.has(v.id));
+  const more = home.lock === 'pin' ? [] : vaults.filter((v) => v.id !== home.id && !v.encryption && canWriteIn(v, locked));
   return (
     <div className="vault-choices">
       <div className="style-menu__group" role="group" aria-label="Lives in">

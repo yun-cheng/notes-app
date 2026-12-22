@@ -1,6 +1,7 @@
+import { useRef } from 'react';
 import { parseEntries, type Entry } from '../domain/entry';
-import { isFeedSpace } from '../domain/chatSettings';
-import { diaryVault, mainVault, quickNotesVault } from '../domain/access';
+import { canPostWithRole, isFeedSpace } from '../domain/chatSettings';
+import { canWriteIn, diaryVault, mainVault, quickNotesVault } from '../domain/access';
 import { isDateKey, parseDateKey } from '../domain/dates';
 import type { StreamFilter } from '../domain/stream';
 import { isGroupName, settleTags } from '../domain/tagGroups';
@@ -92,38 +93,68 @@ function onDay(date: string, now = new Date()): number {
 /** Saves entries read from the journal box, or typed text read the same way (`saveText`). */
 export function useSaveEntries() {
   // The cards as they are when saving: drawing nothing, it needn't redraw each time they change.
-  const { repo, accountId, latest } = useServices();
+  const { repo, accountId, latest, keyring } = useServices();
   const author = useAuthor();
   const today = useToday();
   const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
 
   const saveEntries = async (entries: Entry[], opts: SaveOptions = {}): Promise<SaveResult> => {
     if (!entries.length) return { saved: 0, ids: [] };
-    if (viewOnly) {
-      toast(VIEW_ONLY_NOTE);
-      return { saved: 0, ids: [] };
-    }
-    const { index, vaults, locked, sharedInto } = latest();
-    const diary = diaryVault(vaults, accountId)?.id;
-    const main = mainVault(vaults, accountId)?.id;
-    // Written outside any space (Today, a tag), it goes to Quick notes.
-    const quick = quickNotesVault(vaults, accountId)?.id;
-    const vaultOf = (entry: Entry) => (entry.diary && diary ? diary : opts.vaultId ?? quick);
 
-    // Nothing is saved if part of it can't be, so the whole text stays in the box.
-    const lockedIn = entries.map(vaultOf).find((v) => v && locked.has(v));
-    if (lockedIn) return { saved: 0, ids: [], unlock: lockedIn };
-    const feedTarget = entries.map(vaultOf).find((v) => v && isFeedSpace(vaults.find((x) => x.id === v)));
-    if (feedTarget) {
-      toast('Feed spaces are read-only.');
-      return { saved: 0, ids: [] };
-    }
+    const checkTargets = (): { ok: true; snap: ReturnType<typeof latest>; diary?: string; main?: string; quick?: string } | { ok: false; result: SaveResult } => {
+      if (viewOnlyRef.current) {
+        toast(VIEW_ONLY_NOTE);
+        return { ok: false, result: { saved: 0, ids: [] } };
+      }
+      const snap = latest();
+      const { vaults, locked } = snap;
+      const diary = diaryVault(vaults, accountId)?.id;
+      const main = mainVault(vaults, accountId)?.id;
+      // Written outside any space (Today, a tag), it goes to Quick notes.
+      const quick = quickNotesVault(vaults, accountId)?.id;
+      const targetIds = entries.map((entry) => (entry.diary && diary ? diary : opts.vaultId ?? quick));
+      // Nothing is saved if part of it can't be, so the whole text stays in the box.
+      const lockedIn = targetIds.find((vid) => {
+        if (!vid) return false;
+        const v = vaults.find((x) => x.id === vid);
+        return locked.has(vid) || (!!v?.encryption && !keyring.key(vid));
+      });
+      if (lockedIn) return { ok: false, result: { saved: 0, ids: [], unlock: lockedIn } };
+      for (const vid of targetIds) {
+        if (!vid) continue;
+        const v = vaults.find((x) => x.id === vid);
+        if (!v) continue;
+        if (isFeedSpace(v)) {
+          toast('Feed spaces are read-only.');
+          return { ok: false, result: { saved: 0, ids: [] } };
+        }
+        if (v.withheld || !canPostWithRole(v.role, v.chat) || !canWriteIn(v, locked)) {
+          toast('You can’t add entries in this space.');
+          return { ok: false, result: { saved: 0, ids: [] } };
+        }
+      }
+      return { ok: true, snap, diary, main, quick };
+    };
+
+    const initial = checkTargets();
+    if (!initial.ok) return initial.result;
+
+    const initialVaultOf = (entry: Entry) => (entry.diary && initial.diary ? initial.diary : opts.vaultId ?? initial.quick);
     // Where they're written, for the spaces with Add location on: asked for before the writes, which go together as
     // one action, and only when one of them wants it (skipping pure photo/video uploads and view-once entries).
-    const wants = (entry: Entry) => !opts.viewOnce && wantsAutoLocation(entry, opts.writtenHere, placeWanted(vaultOf(entry)));
+    const wants = (entry: Entry) => !opts.viewOnce && wantsAutoLocation(entry, opts.writtenHere, placeWanted(initialVaultOf(entry)));
     const found = !opts.location && entries.some(wants) ? await placeForNewEntry() : undefined;
-    const placeOf = (entry: Entry) => opts.location ?? (wants(entry) ? found : undefined);
+
+    // Re-validate after awaiting GPS so an auto-lock, key wipe, or View-Only toggle mid-flight cannot write.
+    const verified = checkTargets();
+    if (!verified.ok) return verified.result;
+    const { index, vaults, sharedInto } = verified.snap;
+    const { diary, main, quick } = verified;
+    const vaultOf = (entry: Entry) => (entry.diary && diary ? diary : opts.vaultId ?? quick);
+    const placeOf = (entry: Entry) => opts.location ?? (!opts.viewOnce && wantsAutoLocation(entry, opts.writtenHere, placeWanted(vaultOf(entry))) ? found : undefined);
 
     // Tags typed in several entries are made once. Their saves are waited for with the entries', so a failed one is told.
     const made = new Map<string, string>();

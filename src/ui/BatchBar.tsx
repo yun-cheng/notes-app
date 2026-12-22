@@ -33,11 +33,12 @@ export function BatchBar({ selection }: { selection: Selection }) {
   const [panel, setPanel] = useState<'tags' | 'due' | null>(null);
   const cards = selection.ids.map((id) => index.byId.get(id)).filter((c): c is Card => !!c && !c.deleted);
   const isFeed = (c: Card) => c.type !== 'tag' && !!c.feed;
+  const isViewOnce = (c: Card) => c.type !== 'tag' && !!c.viewOnce;
   const allUnarchivedFeed = cards.length > 0 && cards.every((c) => isFeed(c) && !c.archived);
-  const editable = cards.filter((c) => !isFeed(c) && may(c).edit);
+  const editable = cards.filter((c) => !isFeed(c) && !isViewOnce(c) && may(c).edit);
   const manageable = cards.filter((c) => may(c).manage);
-  const movable = manageable.filter((c) => !isFeed(c));
-  const pinnable = cards.filter((c) => c.type !== 'tag' && !c.archived && !c.template && may(c).pin);
+  const movable = manageable.filter((c) => !isFeed(c) && !isViewOnce(c));
+  const pinnable = cards.filter((c) => c.type !== 'tag' && !c.archived && !c.template && !c.viewOnce && may(c).pin);
   const allPinned = pinnable.length > 0 && pinnable.every((c) => !!c.pinnedAt);
   const todos = editable.filter((c) => c.type === 'todo');
   // Waiting is for open todos: mark them while any isn't, and take it off when all are.
@@ -45,7 +46,7 @@ export function BatchBar({ selection }: { selection: Selection }) {
   const waiting = openTodos.length > 0 && openTodos.every((c) => c.type === 'todo' && c.waiting);
   const stackIt = useStacking();
   // Two entries or more make a stack; with a stack among them, the rest go into it.
-  const stackable = cards.filter((c) => c.type !== 'tag' && !isFeed(c));
+  const stackable = cards.filter((c) => c.type !== 'tag' && !isFeed(c) && !c.viewOnce);
   const canStack = stackable.some(isStack) ? stackable.some((c) => !isStack(c)) : stackable.length > 1;
   const stack = () => {
     const ids = selection.ids;

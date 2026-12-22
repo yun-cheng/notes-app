@@ -539,7 +539,7 @@ export function FilesPage() {
       menu={(item, close) => (
         <>
           <FileItems file={item} onClose={close} />
-          {isPureMedia(item.card) && may(item.card).edit && (
+          {isPureMedia(item.card) && may(item.card).manage && (
             <div className="style-menu__group">
               <Item
                 icon="trash"

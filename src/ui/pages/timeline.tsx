@@ -225,7 +225,10 @@ export function TimelinePage() {
   };
 
   const onKey = (e: ReactKeyboardEvent, span: Span) => {
-    if (e.key === 'Enter') return open(span.card);
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      return open(span.card);
+    }
     const step = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0;
     if (!step || !may(span.card).edit) return;
     e.preventDefault();

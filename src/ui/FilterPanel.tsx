@@ -5,6 +5,8 @@ import { composing } from './composing';
 import { STATE_BOARD } from '../domain/board';
 import { canShowVoiceRoom } from '../domain/calls';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import {
   BUILTIN_ALL,
@@ -837,23 +839,14 @@ function PickSheet({
   onKeys: (e: KeyboardEvent<HTMLElement>) => void;
   children: ReactNode;
 }) {
+  const sheetRef = useRef<HTMLDivElement>(null);
   useBackToClose(onClose);
   const backdrop = useBackdropClose(onClose);
-  const escape = useRef(onEscape);
-  escape.current = onEscape;
-  useEffect(() => {
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      escape.current();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useDialogFocus(sheetRef);
+  useEscapeToClose(onEscape);
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog filter-chip__menu pick-menu pick-sheet" role="menu" aria-label={label} onKeyDown={onKeys}>
+      <div ref={sheetRef} tabIndex={-1} className="dialog filter-chip__menu pick-menu pick-sheet" role="menu" aria-label={label} onKeyDown={onKeys}>
         <div className="pick-sheet__top">
           <h2 className="pick-sheet__title">{title}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
@@ -1083,9 +1076,9 @@ export function SpaceMenu({
     updateTranslate({ enabled: !translateCfg.enabled });
   };
   const body = (
-    <>
+    <div className="pick-menu__list">
       {canCall && (
-        <span className="style-menu__group pick-menu__list">
+        <span className="style-menu__group">
           {showRoom && (
             <button type="button" role="menuitem" disabled={busy || inOtherCall} onClick={openRoom}>
               <Icon name="headphones" size={14} />
@@ -1109,7 +1102,7 @@ export function SpaceMenu({
         </span>
       )}
       {sheet && shared && (onNotify || onRoomInfo) && (
-        <span className="style-menu__group pick-menu__list">
+        <span className="style-menu__group">
           {onNotify && (
             <button type="button" role="menuitem" onClick={() => { close(); afterClosing(onNotify); }}>
               <Icon name="bell" size={14} />
@@ -1125,7 +1118,7 @@ export function SpaceMenu({
         </span>
       )}
       {canTranslate && (
-        <span className="style-menu__group pick-menu__list">
+        <span className="style-menu__group">
           <button type="button" role="menuitemcheckbox" aria-checked={translateCfg.enabled} onClick={toggleSpaceTranslate}>
             <Icon name="translate" size={14} />
             <span className="pick-menu__name">
@@ -1136,7 +1129,7 @@ export function SpaceMenu({
         </span>
       )}
       {!feedSpace && (
-        <span className="style-menu__group pick-menu__list">
+        <span className="style-menu__group">
           <button type="button" role="menuitemcheckbox" aria-checked={viewOnly} onClick={() => { close(); setViewOnly(!viewOnly); }}>
             <Icon name="eye" size={14} />
             <span className="pick-menu__name">View only</span>
@@ -1144,12 +1137,12 @@ export function SpaceMenu({
           </button>
         </span>
       )}
-      <span className="style-menu__group pick-menu__list">
+      <span className="style-menu__group">
         {(!feedSpace || hasArchivedInFeedSpace) && row('archive', 'archive', 'Archive', journalPath({ vaultId: vault.id, archived: true }))}
         {row('trash', 'trash', 'Trash', trashPath({ vaultId: vault.id }))}
         {!feedSpace && row('history', 'history', 'History', historyPath({ vaultId: vault.id }))}
       </span>
-      <span className="style-menu__group pick-menu__list">
+      <span className="style-menu__group">
         {vault.lock === 'pin' && !locked.has(vault.id) && (
           <button
             type="button"
@@ -1195,7 +1188,7 @@ export function SpaceMenu({
         )}
         {row('settings', 'settings', 'Space settings', settingsPath)}
       </span>
-    </>
+    </div>
   );
   return (
     <span ref={popover.root} className="space-menu">

@@ -20,6 +20,8 @@ import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { PinInput } from './PinInput';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 
@@ -142,19 +144,14 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
     }
     onClose();
   };
+  const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(close);
   useBackToClose(close);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      // A search typed is cleared first, as a search field's Escape does.
-      if (query && stage === 'chats') return setQuery('');
-      close();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+  useDialogFocus(dialogRef);
+  useEscapeToClose(() => {
+    // A search typed is cleared first, as a search field's Escape does.
+    if (query && stage === 'chats') return setQuery('');
+    close();
   });
   useEffect(() => {
     mounted.current = true;
@@ -471,7 +468,7 @@ export function TelegramConnect({ onClose }: { onClose: () => void }) {
 
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog photo-import telegram-import telegram-connect" role="dialog" aria-modal="true" aria-label="Telegram">
+      <div ref={dialogRef} tabIndex={-1} className="dialog photo-import telegram-import telegram-connect" role="dialog" aria-modal="true" aria-label="Telegram">
         <div className="dialog__head">
           <h2>{me ? 'Telegram' : 'Connect Telegram'}</h2>
           <button type="button" className="icon-btn" aria-label={stage === 'linking' ? 'Stop' : 'Close'} onClick={close}>

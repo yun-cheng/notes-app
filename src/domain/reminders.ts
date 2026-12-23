@@ -102,9 +102,15 @@ export function localInstant(date: string, time: string, timeZone: string): numb
   const [y, m, d] = date.split('-').map(Number);
   const [h, min] = time.split(':').map(Number);
   const wall = Date.UTC(y, m - 1, d, h, min);
-  const first = wall - zoneOffset(wall, timeZone);
+  const off1 = zoneOffset(wall, timeZone);
+  const first = wall - off1;
+  const off2 = zoneOffset(first, timeZone);
+  if (off2 === off1) return first;
   // Across a clock change the offset at the answer can differ from the guess's.
-  return wall - zoneOffset(first, timeZone);
+  const second = wall - off2;
+  if (zoneOffset(second, timeZone) === off2) return second;
+  // Nonexistent spring-forward wall-clock time: advance forward consistently across all timezones.
+  return Math.max(first, second);
 }
 
 /** When a reminder goes off for one browser: at its due time less the lead, or for a date alone, at `remind_at`. */

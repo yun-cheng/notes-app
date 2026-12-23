@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { composing } from './composing';
 
 /**
  * The report form opens over anything (a photo full screen, an open entry, a menu), each listening for keys of its own.
@@ -20,8 +21,8 @@ export function startReportKeys() {
       // Let Tab reach document capture listeners so `useDialogFocus` modal focus trapping keeps working.
       if (e.key === 'Tab') return;
       e.stopImmediatePropagation();
-      // Escape while composing (Chinese, Japanese) leaves the composing, not the form.
-      if (e.key === 'Escape' && !e.isComposing) {
+      // Escape while composing (Chinese, Japanese, including Safari keyCode 229) leaves the composing, not the form.
+      if (e.key === 'Escape' && !composing(e)) {
         e.preventDefault();
         top.close();
       } else top.onKey?.(e);

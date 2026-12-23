@@ -1,3 +1,4 @@
+import { effectiveExpiresAt, type VaultChatSettings } from './chatSettings';
 import { fileAttachments, isVideo, linkUrls, storedPages, type FileInfo } from './content';
 import { toDateKey } from './dates';
 import type { Card, JSONNode } from './types';
@@ -23,13 +24,20 @@ export function onEveryPage<T extends { id: string }>(card: Card, take: (page: J
  * entry's own in the order they're in it, by the day the entry was written. With `once`, a thing in two entries, as
  * a copy of a template leaves a photo or file, shows once, with the newer.
  */
-export function entryDays<T extends { id: string }>(cards: readonly Card[], take: (card: Card) => T[], once: boolean): ItemDay<T>[] {
+export function entryDays<T extends { id: string }>(
+  cards: readonly Card[],
+  take: (card: Card) => T[],
+  once: boolean,
+  vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>,
+  now = Date.now(),
+): ItemDay<T>[] {
   const seen = new Set<string>();
   const days: ItemDay<T>[] = [];
-  const now = Date.now();
   const sorted = [...cards].sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? -1 : 1));
   for (const card of sorted) {
-    if (card.viewOnce || (card.expiresAt && card.expiresAt <= now)) continue;
+    if (card.viewOnce) continue;
+    const exp = effectiveExpiresAt(card, vaultChats?.get(card.vaultId));
+    if (exp !== null && exp <= now) continue;
     const found = take(card).filter((t) => !seen.has(t.id));
     if (!found.length) continue;
     const day = toDateKey(new Date(card.createdAt));
@@ -58,13 +66,15 @@ export const cardFiles = (card: Card): FileInfo[] => onEveryPage(card, fileAttac
  * Every web link in `cards`, by day, for the Links page. A link in two entries shows under each, as each says
  * something of its own about it.
  */
-export const linkDays = (cards: readonly Card[]) => entryDays(cards, cardLinks, false);
+export const linkDays = (cards: readonly Card[], vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>, now?: number) =>
+  entryDays(cards, cardLinks, false, vaultChats, now);
 
 /**
  * Every attached file in `cards`, by day, for the Files page; one in two entries (a template's copy) shows once.
  * Videos are left to the Photos page.
  */
-export const fileDays = (cards: readonly Card[]) => entryDays(cards, (card) => cardFiles(card).filter((f) => !isVideo(f)), true);
+export const fileDays = (cards: readonly Card[], vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>, now?: number) =>
+  entryDays(cards, (card) => cardFiles(card).filter((f) => !isVideo(f)), true, vaultChats, now);
 
 /** What sort of file one is, for the Files page's switch. */
 export type FileKind = 'pdf' | 'document' | 'spreadsheet' | 'slides' | 'audio' | 'image' | 'video' | 'archive' | 'other';

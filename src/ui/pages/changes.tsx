@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useSearchParams } from 'react-router';
 import { cardText, linkTitle } from '../../domain/cardIndex';
 import { holdsWords, usePageSearch } from '../PageSearch';
 import {
-  canRedo, canUndo, changeTitle, describeChange, groupChanges, inLog, madeBy, matchesChange, mergeHistory, nextRedo, nextUndo, sealLocked, type Change, type ChangeGroup,
+  canRedo, canUndo, changeTitle, describeChange, groupChanges, inLog, isViewOnceChange, madeBy, matchesChange, mergeHistory, nextRedo, nextUndo, sealLocked, type Change, type ChangeGroup,
 } from '../../domain/changes';
 import { formatClock, relativeDay, toDateKey } from '../../domain/dates';
 import { cardLines, diffExcerpt, diffLines } from '../../domain/history';
@@ -106,11 +106,18 @@ export function ChangesPage() {
   const { shown, others, any } = useMemo(() => {
     // A hidden vault stays out of sight until it's unlocked from Vaults.
     const hidden = new Set(vaults.filter((v) => v.hidden && locked.has(v.id)).map((v) => v.id));
-    const seen = (change: Change) =>
-      !hidden.has(change.after.vaultId) &&
-      !(change.before && hidden.has(change.before.vaultId)) &&
-      (!filtered || matchesChange(change, filter, today)) &&
-      (!words || (!change.sealed && [change.after, change.before].some((c) => c && holdsWords(`${c.title} ${cardText(index, c)}`, words))));
+    const seen = (change: Change) => {
+      const current = index.byId.get(change.cardId);
+      return (
+        !hidden.has(change.after.vaultId) &&
+        !(change.before && hidden.has(change.before.vaultId)) &&
+        (!filtered || matchesChange(change, filter, today)) &&
+        (!words ||
+          (!change.sealed &&
+            !isViewOnceChange(change, current) &&
+            [change.after, change.before].some((c) => c && holdsWords(`${c.title} ${cardText(index, c)}`, words))))
+      );
+    };
     const log = (rows ?? []).map((row) => row.change);
     // What this device did is in its log, with undo. The server's copy of it would say it twice.
     const elsewhere = (synced.changes ?? []).filter((change) => !inLog(change, log));
@@ -328,13 +335,14 @@ function Row({ change, current, can, revert, takeBack }: { change: Change; curre
   const [open, setOpen] = useState(false);
   // The card as the index has it: readable, and missing while its vault is locked.
   const card = index.byId.get(change.cardId);
+  const viewOnce = isViewOnceChange(change, card);
   const title = changeTitle(change, card);
   const undone = change.undoneAt !== undefined;
   const undoable = can('undo')(change);
   const redoable = can('redo')(change);
   // Its card has moved on: another change has to come off first.
   const passed = !change.sealed && !!current && !(undone ? canRedo(change, current) : canUndo(change, current));
-  const compared = !change.sealed && (!change.before || change.fields.some((f) => COMPARED.has(f)));
+  const compared = !change.sealed && !viewOnce && (!change.before || change.fields.some((f) => COMPARED.has(f)));
 
   return (
     <div className={`change${undone ? ' is-undone' : ''}`}>
@@ -344,7 +352,7 @@ function Row({ change, current, can, revert, takeBack }: { change: Change; curre
       <div className="change__body">
         <p className="change__line">
           <span className="change__what">{describeChange(change)}</span>{' '}
-          {card && !card.deleted ? (
+          {card && !card.deleted && !viewOnce ? (
             <Link className="change__title" to={cardPath(card)} state={sheetState(location, card)}>
               {title}
             </Link>
@@ -362,7 +370,7 @@ function Row({ change, current, can, revert, takeBack }: { change: Change; curre
               {open ? 'Hide changes' : 'Show changes'}
             </button>
           )}
-          {change.by && card && !change.sealed && (
+          {change.by && card && !change.sealed && !viewOnce && (
             <Link className="change__toggle" to={versionsPath(card)} title="Every version of this entry, with restore">
               Version history
             </Link>

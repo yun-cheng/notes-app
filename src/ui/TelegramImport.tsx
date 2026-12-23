@@ -19,6 +19,8 @@ import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -127,21 +129,15 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
     if (stage === 'importing') return stop();
     onClose();
   };
+  const dialogRef = useRef<HTMLDivElement>(null);
   const backdrop = useBackdropClose(closeSafe);
   useBackToClose(closeSafe);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      // A search typed is cleared first, as a search field's Escape does.
-      if (query && stage === 'review') return setQuery('');
-      closeSafe();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, onClose, query]);
+  useDialogFocus(dialogRef);
+  useEscapeToClose(() => {
+    // A search typed is cleared first, as a search field's Escape does.
+    if (query && stage === 'review') return setQuery('');
+    closeSafe();
+  });
 
   const handlePicked = async (e: ChangeEvent<HTMLInputElement>) => {
     const chosen = [...(e.target.files ?? [])];
@@ -366,7 +362,7 @@ export function TelegramImport({ onClose }: { onClose: () => void }) {
 
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog photo-import telegram-import" role="dialog" aria-modal="true" aria-label="Import from Telegram">
+      <div ref={dialogRef} tabIndex={-1} className="dialog photo-import telegram-import" role="dialog" aria-modal="true" aria-label="Import from Telegram">
         <div className="dialog__head">
           <h2>Import from Telegram</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={closeSafe}>

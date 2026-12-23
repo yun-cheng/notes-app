@@ -4,7 +4,6 @@ import { locationMapUrl } from '../domain/content';
 import { findTowns, townLabel } from '../domain/placeNames';
 import type { CardLocation } from '../domain/types';
 import { useBackToClose } from './backStack';
-import { composing } from './composing';
 import { useDisplayPrefs, useIsDark } from './displayPrefs';
 import { Icon } from './Icon';
 import { getCurrentLocation } from './location';
@@ -12,6 +11,8 @@ import { isDarkMapStyle, resolveMapStyle } from './mapStyles';
 import { useGazetteer, usePlaceName } from './placeNames';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 const PickerMap = lazy(() => import('./PlacePickerMap'));
 
@@ -76,17 +77,12 @@ export function PlacePicker({
     setAt(clean);
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || composing(e)) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (query) setQuery('');
-      else onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, query]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
+  useEscapeToClose(() => {
+    if (query) setQuery('');
+    else onClose();
+  });
 
   const here = async () => {
     const seq = ++pickSeqRef.current;
@@ -106,7 +102,7 @@ export function PlacePicker({
 
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
-      <div className="dialog place-picker" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={dialogRef} tabIndex={-1} className="dialog place-picker" role="dialog" aria-modal="true" aria-label={title}>
         <div className="dialog__head">
           <h2>{title}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>

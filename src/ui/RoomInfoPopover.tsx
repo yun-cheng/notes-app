@@ -14,6 +14,8 @@ import { FILES_PATH, libraryPath, MAP_PATH, PHOTOS_PATH } from './paths';
 import { formatLastSeen } from './spacePresence';
 import { useToast } from './Toast';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
+import { currentVisualViewport, onVisualViewportChange } from './useVisualViewport';
 import { useNotifyDefault } from '../state/notifyDefault';
 
 const ROLE_LABEL: Record<string, string> = {
@@ -95,20 +97,22 @@ export function RoomInfoPopover({
         onClose();
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        onClose();
-      }
-    };
     window.addEventListener('pointerdown', onDown, true);
-    window.addEventListener('keydown', onKey, true);
     return () => {
       window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('keydown', onKey, true);
     };
   }, [onClose, anchor]);
+  useEscapeToClose(onClose);
+  const [vv, setVv] = useState(() => currentVisualViewport());
+  useEffect(() => {
+    const update = () => setVv(currentVisualViewport());
+    const unsub = onVisualViewportChange(update);
+    window.addEventListener('resize', update);
+    return () => {
+      unsub();
+      window.removeEventListener('resize', update);
+    };
+  }, []);
 
   const presenceById = new Map((presence?.members ?? []).map((m) => [m.id, m]));
   const onlineCount = (presence?.members ?? []).filter((m) => !m.isYou && m.online === true).length;
@@ -155,18 +159,20 @@ export function RoomInfoPopover({
     }
   };
 
-  const width = Math.min(340, window.innerWidth - 24);
-  const left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12));
-  const top = Math.min(anchor.bottom + 8, window.innerHeight - 120);
+  const width = Math.min(340, vv.width - 24);
+  const left = Math.max(12, Math.min(anchor.left, vv.width - width - 12));
+  const top = Math.max(vv.top + 8, Math.min(anchor.bottom + 8, vv.bottom - 180));
+  const maxHeight = Math.max(160, Math.min(520, Math.round(vv.bottom - top - 12)));
 
   return createPortal(
     <div
       ref={boxRef}
       className="room-info-popover"
       role="dialog"
+      aria-modal="true"
       tabIndex={-1}
       aria-label={`${vault.name} room info`}
-      style={{ top: `${top}px`, left: `${left}px`, width: `${width}px` }}
+      style={{ top: `${top}px`, left: `${left}px`, width: `${width}px`, maxHeight: `${maxHeight}px` }}
     >
       <div className="room-info__head">
         <SpaceAvatar vault={vault} fallbackIcon="comment" size={38} online={onlineCount > 0} />

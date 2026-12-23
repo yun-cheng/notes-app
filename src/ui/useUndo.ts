@@ -1,6 +1,7 @@
 import { useCallback, useRef } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { canWriteIn, permissions } from '../domain/access';
+import { canPinWithRole } from '../domain/chatSettings';
 import { canRedo, canUndo, changeTitle, describeChange, matchesChange, nextRedo, nextUndo, type Change } from '../domain/changes';
 import { isFiltered, parseFilter, type StreamFilter } from '../domain/stream';
 import type { Card } from '../domain/types';
@@ -28,7 +29,7 @@ function enqueueUndo(repo: CardRepository, task: () => Promise<void>): Promise<v
  */
 export function useCanRevert() {
   // Read when undoing, as they are then: drawing nothing, it needn't redraw when they change.
-  const { latest } = useServices();
+  const { latest, keyring } = useServices();
   const viewOnly = useViewOnly();
   const viewOnlyRef = useRef(viewOnly);
   viewOnlyRef.current = viewOnly;
@@ -44,10 +45,11 @@ export function useCanRevert() {
       // Evaluate directly from latest() rather than usePermissions() so Restore -> Undo toasts work inside Trash.
       const can = permissions(current, vaults, shared);
       if (change.fields.includes('vaultId')) {
-        // The vault it goes back to has to be one this account can still write to.
+        // The vault it goes back to has to be one this account can still write to (and unsealed if E2EE, and allowed to hold pins).
         const target = direction === 'undo' ? change.before?.vaultId : change.after.vaultId;
         const vault = vaults.find((v) => v.id === target);
-        if (!vault || !canWriteIn(vault, locked)) return false;
+        if (!vault || !canWriteIn(vault, locked) || (vault.encryption && !keyring.key(vault.id))) return false;
+        if (current.type !== 'tag' && current.pinnedAt && !canPinWithRole(vault.role, vault.chat)) return false;
       }
       const managing = !change.before || change.fields.includes('deleted') || change.fields.includes('vaultId');
       // Turning a card's view only on or off is taken back by whoever may turn it.

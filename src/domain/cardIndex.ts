@@ -487,6 +487,8 @@ export function linkTitle(index: CardIndex, id: string, fallback: string): strin
   if (index.lockedCards.has(id)) return 'Locked';
   const target = index.byId.get(id);
   if (!target) return 'Not shared';
+  if (target.type !== 'tag' && target.viewOnce) return 'View-once message';
+  if (target.type !== 'tag' && target.expiresAt && target.expiresAt <= Date.now()) return 'Expired';
   return target.deleted ? fallback : displayTitle(target);
 }
 

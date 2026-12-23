@@ -143,7 +143,8 @@ function useDueEdits(card: TodoCard) {
     },
     setTime: (time: string) => {
       if (time && !isTimeKey(time)) return;
-      update({ dueTime: time || null, ...(!card.due && time ? { due: today } : {}) });
+      const base = card.start && isDateKey(card.start) && card.start > today ? card.start : today;
+      update({ dueTime: time || null, ...(!card.due && time ? { due: base } : {}) });
     },
     // A start after the due date moves the due date to it, so it's never due before it starts.
     setStart: (start: string) => {
@@ -157,7 +158,8 @@ function useDueEdits(card: TodoCard) {
         aria-label="Repeat"
         onChange={(e) => {
           const repeat = choices.find((r) => repeatKey(r) === e.target.value) ?? null;
-          update({ repeat, ...(!card.due && repeat ? { due: firstDue(repeat, today) } : {}) });
+          const base = card.start && isDateKey(card.start) && card.start > today ? card.start : today;
+          update({ repeat, ...(!card.due && repeat ? { due: firstDue(repeat, base) } : {}) });
         }}
       >
         <option value="">Doesn’t repeat</option>

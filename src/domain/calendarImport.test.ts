@@ -39,7 +39,7 @@ describe('calendarImport (RFC 5545 .ics + deterministic IDs + link reconciliatio
       'END:VCALENDAR',
     ].join('\r\n');
 
-    const parsed = parseIcsCalendar(ics);
+    const parsed = parseIcsCalendar(ics, 'Calendar', { timeZone: 'America/Los_Angeles' });
     expect(parsed.name).toBe('Team, Engineering');
     expect(parsed.events).toHaveLength(3);
     expect(parsed.events[0]).toMatchObject({
@@ -128,7 +128,7 @@ describe('calendarImport (RFC 5545 .ics + deterministic IDs + link reconciliatio
       'END:VCALENDAR',
     ].join('\r\n');
 
-    const parsed = parseIcsCalendar(ics);
+    const parsed = parseIcsCalendar(ics, 'Calendar', { timeZone: 'Asia/Taipei' });
     expect(parsed.events).toHaveLength(1);
     const ev = parsed.events[0];
     expect(ev).toMatchObject({
@@ -146,5 +146,38 @@ describe('calendarImport (RFC 5545 .ics + deterministic IDs + link reconciliatio
     expect(text).toContain('Path C:\\new\\dir');
     expect(text).toContain('Second & third');
     expect(text).toContain('Fourth');
+  });
+
+  it('converts IANA and fixed-offset TZIDs into target local timezone without shifting wrong hours or days', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:ny-to-la@example.com',
+      'DTSTART;TZID=America/New_York:20260705T093000',
+      'DTEND;TZID=America/New_York:20260705T103000',
+      'SUMMARY:Cross-coast sync',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:la-to-tokyo@example.com',
+      'DTSTART;TZID=America/Los_Angeles:20260705T220000',
+      'DTEND;TZID=America/Los_Angeles:20260705T230000',
+      'SUMMARY:Late LA call',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:mixed-tzid-utc@example.com',
+      'DTSTART;TZID=America/New_York:20260705T090000',
+      'DTEND:20260705T140000Z',
+      'SUMMARY:Mixed TZID and Z',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+
+    const inLa = parseIcsCalendar(ics, 'Calendar', { timeZone: 'America/Los_Angeles' });
+    expect(inLa.events[0]).toMatchObject({ startDate: '2026-07-05', startTime: '06:30', endDate: '2026-07-05', endTime: '07:30' });
+    expect(inLa.events[2]).toMatchObject({ startDate: '2026-07-05', startTime: '06:00', endDate: '2026-07-05', endTime: '07:00' });
+
+    const inTokyo = parseIcsCalendar(ics, 'Calendar', { timeZone: 'Asia/Tokyo' });
+    expect(inTokyo.events[1]).toMatchObject({ startDate: '2026-07-06', startTime: '14:00', endDate: '2026-07-06', endTime: '15:00' });
   });
 });

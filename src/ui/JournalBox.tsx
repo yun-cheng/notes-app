@@ -2,14 +2,16 @@ import { Extension, wrappingInputRule, type Editor as TiptapEditor, type Range }
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { Plugin } from '@tiptap/pm/state';
 import { ScrollJump, toEnd } from './ScrollJump';
+import { useBackToClose } from './backStack';
 import { composing } from './composing';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useKeyboardLift } from './useKeyboardLift';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { Placeholder } from '@tiptap/extensions';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { diaryVault, quickNotesVault } from '../domain/access';
+import { canWriteIn, diaryVault, quickNotesVault } from '../domain/access';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
 import type { PickedSticker } from './StickerPicker';
@@ -274,24 +276,29 @@ export function JournalBox({
     }
   };
 
+  useBackToClose(() => setPlusOpen(false), plusOpen);
+  useEscapeToClose(() => setPlusOpen(false), plusOpen);
+
   useEffect(() => {
     if (!plusOpen) return;
     const onDown = (e: PointerEvent) => {
       if (plusRef.current && !plusRef.current.contains(e.target as Node)) setPlusOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPlusOpen(false);
-    };
     document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
     };
   }, [plusOpen]);
 
+  const sendMenuOpen = sendMenuMode === 'choices' || sendMenuMode === 'disappear';
+  useBackToClose(() => setSendMenuMode(null), sendMenuOpen);
+  useEscapeToClose(() => {
+    setSendMenuMode(null);
+    editorRef.current?.commands.focus();
+  }, sendMenuOpen);
+
   useEffect(() => {
-    if (sendMenuMode !== 'choices' && sendMenuMode !== 'disappear') return;
+    if (!sendMenuOpen) return;
     // Move keyboard focus into the active menu so pressing Enter selects the first item cleanly.
     requestAnimationFrame(() => {
       const container = sendMenuMode === 'disappear' ? disappearMenuRef.current : sendMenuRef.current;
@@ -302,21 +309,11 @@ export function JournalBox({
       if (sendMenuRef.current?.contains(target) || disappearMenuRef.current?.contains(target)) return;
       setSendMenuMode(null);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        setSendMenuMode(null);
-        editorRef.current?.commands.focus();
-      }
-    };
     document.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey, true);
     };
-  }, [sendMenuMode]);
+  }, [sendMenuMode, sendMenuOpen]);
 
   const todoFirst = effectiveType(filter) === 'todo';
   const start = todoFirst ? EMPTY_TODO : EMPTY;
@@ -380,16 +377,19 @@ export function JournalBox({
   // follows the account to its other devices.
   const draftKey = journalPath({ ...filter, sort: undefined });
   const keepDraft = (doc: JSONNode) => {
-    const { filter: f, today: day, vaults: vs } = latest.current;
+    const { filter: f, today: day, vaults: vs, viewOnce: isViewOnce, disappearSec: dispSec } = latest.current;
     const entries = entriesFromDoc(doc, day);
     if (!entries.length) return drafts.set('journal', draftKey, null);
-    // Drafts bound for a private or encrypted vault stay in memory only and never persist to storage or sync.
+    // Drafts bound for private, encrypted, view-once, disappearing, or auto-delete spaces stay memory-only and never persist or sync.
     const diaryOf = diaryVault(vs, accountId)?.id;
     const home = f.vaultId ?? quickNotesVault(vs, accountId)?.id;
-    const isPrivate = entries.some((e) => {
-      const target = vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home));
-      return !!target?.encryption || target?.lock === 'pin';
-    });
+    const isPrivate =
+      isViewOnce ||
+      dispSec > 0 ||
+      entries.some((e) => {
+        const target = vs.find((v) => v.id === (e.diary && diaryOf ? diaryOf : home));
+        return !target || !!target.encryption || target.lock === 'pin' || (target.chat?.autoDeleteSeconds ?? 0) > 0;
+      });
     drafts.set('journal', draftKey, doc, isPrivate);
   };
   const [draft] = useState(() => {
@@ -708,12 +708,28 @@ export function JournalBox({
     }
 
     const targets = entries.map((e) => targetVaultIds([e], f, vs)[0] ?? fallbackVault);
-    const lockedTarget = targets.find((vid) => vid && latest.current.locked.has(vid));
-    if (lockedTarget) {
-      setUnlock(lockedTarget);
-      setSendMenuMode(null);
-      return;
-    }
+    const checkScheduleTargets = (curVaults: typeof vs, curLocked: ReadonlySet<string>): string | null => {
+      const lockedTarget = targets.find((vid) => {
+        if (!vid) return false;
+        const v = curVaults.find((x) => x.id === vid);
+        return curLocked.has(vid) || (!!v?.encryption && !keyring.key(vid));
+      });
+      if (lockedTarget) {
+        setUnlock(lockedTarget);
+        setSendMenuMode(null);
+        return 'locked';
+      }
+      for (const vid of targets) {
+        if (!vid) continue;
+        const v = curVaults.find((x) => x.id === vid);
+        if (!v || !canWriteIn(v, curLocked)) {
+          toast('You can’t schedule entries in this space.');
+          return 'denied';
+        }
+      }
+      return null;
+    };
+    if (checkScheduleTargets(vs, latest.current.locked)) return;
 
     const defaults = journalDefaults(f, day);
     const { groups, groupOf } = curIndex.tagGroups;
@@ -781,6 +797,9 @@ export function JournalBox({
           }
         }
       }
+
+      // Re-validate after awaiting translation in case a target space locked or the editor unmounted mid-flight.
+      if (editor.isDestroyed || checkScheduleTargets(latest.current.vaults, latest.current.locked)) return;
 
       let scheduledCount = 0;
       for (let i = 0; i < entries.length; i++) {
@@ -859,7 +878,7 @@ export function JournalBox({
     }
     const { filter: f, today: day, photoVault: vault, replyTo: target, onClearReply: clearReply } = latest.current;
     if (!vault) return;
-    if (locked.has(vault)) {
+    if (latest.current.locked.has(vault)) {
       setUnlock(vault);
       setStickersOpen(false);
       return;
@@ -951,7 +970,7 @@ export function JournalBox({
     }
     const { filter: f, today: day, photoVault: vault, replyTo: target, onClearReply: clearReply } = latest.current;
     if (!vault) return false;
-    if (locked.has(vault)) {
+    if (latest.current.locked.has(vault)) {
       setUnlock(vault);
       setStickersOpen(false);
       return false;
@@ -1016,7 +1035,7 @@ export function JournalBox({
     }
     const { filter: f, today: day, photoVault: vault, replyTo: target, onClearReply: clearReply } = latest.current;
     if (!vault) return;
-    if (locked.has(vault)) {
+    if (latest.current.locked.has(vault)) {
       setUnlock(vault);
       return;
     }
@@ -1079,7 +1098,7 @@ export function JournalBox({
     }
     const { filter: f, today: day, photoVault: vault, location: loc, replyTo: target, onClearReply: clearReply } = latest.current;
     if (!vault) return;
-    if (locked.has(vault)) {
+    if (latest.current.locked.has(vault)) {
       // Kept, captions and options, until it's unlocked.
       setStagedMedia((was) => was && { ...was, items, opts, waiting: true });
       setUnlock(vault);
@@ -1343,6 +1362,36 @@ export function JournalBox({
     window.addEventListener(BOX_PASTE, take);
     return () => window.removeEventListener(BOX_PASTE, take);
   }, [editor]);
+
+  // Re-evaluate draft privacy when View-Once, disappearing timer, or space auto-delete changes mid-draft so any
+  // previously persisted/synced plaintext is immediately purged from localStorage and server drafts.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const doc = editor.getJSON() as JSONNode;
+    if (entriesFromDoc(doc, latest.current.today).length) keepDraft(doc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, viewOnce, disappearSec, scheduleVault?.chat?.autoDeleteSeconds]);
+
+  // If a vault transitions unlocked -> locked (e.g. Cmd+Shift+L or auto-lock while typing `#diary secret`),
+  // immediately clear the editor and in-memory draft even when focused so locked-space plaintext never lingers.
+  const prevLockedRef = useRef(locked);
+  useEffect(() => {
+    const prev = prevLockedRef.current;
+    prevLockedRef.current = locked;
+    if (!editor || editor.isDestroyed) return;
+    const newlyLocked = new Set<string>();
+    for (const id of locked) if (!prev.has(id)) newlyLocked.add(id);
+    if (!newlyLocked.size) return;
+    const doc = editor.getJSON() as JSONNode;
+    const entries = entriesFromDoc(doc, latest.current.today);
+    if (!entries.length) return;
+    const targets = targetVaultIds(entries, latest.current.filter, latest.current.vaults);
+    if (targets.some((id) => newlyLocked.has(id))) {
+      editor.commands.setContent(start, { emitUpdate: false });
+      setDraftPreview(null);
+      drafts.set('journal', draftKey, null);
+    }
+  }, [locked, editor, start, drafts, draftKey]);
 
   // A draft from another device shows here, unless something is being written here: the last to reach the server wins.
   useEffect(() => {

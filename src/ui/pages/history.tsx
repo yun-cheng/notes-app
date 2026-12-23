@@ -78,6 +78,13 @@ export function HistoryPage() {
       </Page>
     );
   }
+  if (card.type !== 'tag' && card.viewOnce) {
+    return (
+      <Page title="View once" viewOnly={false}>
+        <Empty>View-once entries don’t keep readable version history.</Empty>
+      </Page>
+    );
+  }
   return <History key={`${card.id}:${card.vaultId}`} card={card} />;
 }
 

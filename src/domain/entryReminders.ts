@@ -91,7 +91,7 @@ export function formatReminderTime(at: number, now = Date.now(), locale?: string
     }).format(d);
     return `${day}, ${clock}`;
   } catch {
-    return `${d.toISOString().slice(0, 10)} ${clock}`;
+    return `${toLocalDateInput(at)} ${clock}`;
   }
 }
 
@@ -108,7 +108,7 @@ export function formatReminderBadge(at: number, now = Date.now(), locale?: strin
   try {
     return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' }).format(d);
   } catch {
-    return d.toISOString().slice(5, 10);
+    return toLocalDateInput(at).slice(5);
   }
 }
 

@@ -27,6 +27,7 @@ import { authorForVault } from './spaceMembers';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -140,22 +141,15 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (stage === 'importing') {
-        cancelledRef.current = true;
-      } else {
-        cancelledRef.current = true;
-        stopPolling();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [stage, onClose]);
+  useEscapeToClose(() => {
+    if (stage === 'importing') {
+      cancelledRef.current = true;
+    } else {
+      cancelledRef.current = true;
+      stopPolling();
+      onClose();
+    }
+  });
 
   useEffect(() => {
     let alive = true;

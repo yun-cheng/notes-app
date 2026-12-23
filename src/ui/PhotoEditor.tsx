@@ -17,6 +17,8 @@ import type { NoteCard, TodoCard } from '../domain/types';
 import { canEditFromOriginal, drawAdjusted, loadEditableImage, renderEditedPhoto } from '../photos/editRender';
 import { useServices } from '../state/CardsContext';
 import { useBackToClose } from './backStack';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { Icon } from './Icon';
 import { useToast } from './Toast';
 import { useUndo } from './useUndo';
@@ -106,17 +108,12 @@ export function PhotoEditor({
     };
   }, [id, facts?.original, photos]);
 
+  const editorDialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(editorDialogRef);
   // Escape closes editor cleanly without closing PhotoViewer underneath.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (!saving) onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, saving]);
+  useEscapeToClose(() => {
+    if (!saving) onClose();
+  });
 
   const oriented = useMemo(() => {
     if (!img) return { width: 1, height: 1 };
@@ -334,7 +331,7 @@ export function PhotoEditor({
   };
 
   return createPortal(
-    <div className="photo-editor" role="dialog" aria-modal="true" aria-label="Edit photo">
+    <div ref={editorDialogRef} tabIndex={-1} className="photo-editor" role="dialog" aria-modal="true" aria-label="Edit photo">
       <header className="photo-editor__top">
         <button type="button" className="photo-editor__btn" disabled={saving} onClick={onClose}>
           Cancel

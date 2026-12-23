@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useBackToClose } from './backStack';
 import { createPortal } from 'react-dom';
 import { displayTitle } from '../domain/content';
@@ -6,6 +6,8 @@ import type { NoteCard, TodoCard } from '../domain/types';
 import { useCards } from '../state/CardsContext';
 import { Icon } from './Icon';
 import { useTranslatedSnippet } from './spaceTranslate';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useUndo } from './useUndo';
@@ -86,17 +88,9 @@ export function PinnedBanner({
     fallback: current ? displayTitle(current) : '',
   });
 
-  useEffect(() => {
-    if (!listOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      setListOpen(false);
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [listOpen]);
+  const listDialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(listDialogRef, listOpen);
+  useEscapeToClose(() => setListOpen(false), listOpen);
 
   if (!pinned.length || !current) return null;
 
@@ -152,7 +146,7 @@ export function PinnedBanner({
       {listOpen &&
         createPortal(
           <div className="dialog-backdrop" {...backdrop}>
-            <div className="dialog pinned-dialog" role="dialog" aria-modal="true" aria-label="Pinned messages">
+            <div ref={listDialogRef} tabIndex={-1} className="dialog pinned-dialog" role="dialog" aria-modal="true" aria-label="Pinned messages">
               <div className="dialog__head">
                 <h2>Pinned messages ({pinned.length})</h2>
                 <button type="button" className="icon-btn" aria-label="Close" onClick={() => setListOpen(false)}>

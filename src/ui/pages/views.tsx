@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
+import { effectiveExpiresAt } from '../../domain/chatSettings';
 import { mediaItems } from '../../domain/content';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { relativeDay, toDateKey } from '../../domain/dates';
@@ -127,14 +128,23 @@ export function SearchPage() {
     return visibleSpaces.filter((v) => resolveLockedDisplay(v, locked.has(v.id)).name.toLowerCase().includes(q)).slice(0, 5);
   }, [visibleSpaces, trimmed, locked]);
 
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
+
   const rawHits = useMemo(() => {
     if (!trimmed) return [];
-    const exact = engine.search(query);
+    const now = Date.now();
+    const isHiddenEphemeral = (c: (typeof index.live)[number]) => {
+      if (c.type === 'tag') return false;
+      if (c.viewOnce) return true;
+      const exp = effectiveExpiresAt(c, vaultChats.get(c.vaultId));
+      return exp !== null && exp <= now;
+    };
+    const exact = engine.search(query, { vaultChats, now });
     const seen = new Set(exact.map((h) => h.card.id));
     const merged: SearchHit[] = [...exact];
     if (personHits.size) {
       for (const card of index.live) {
-        if (card.type === 'tag' || seen.has(card.id)) continue;
+        if (card.type === 'tag' || seen.has(card.id) || isHiddenEphemeral(card)) continue;
         const matched = onEveryPage(card, mediaItems).some((m) => personHits.has(m.id));
         if (matched) {
           seen.add(card.id);
@@ -145,7 +155,7 @@ export function SearchPage() {
     if (semanticHits.size) {
       const scored: { hit: SearchHit; score: number }[] = [];
       for (const card of index.live) {
-        if (card.type === 'tag' || seen.has(card.id)) continue;
+        if (card.type === 'tag' || seen.has(card.id) || isHiddenEphemeral(card)) continue;
         let best = 0;
         let bestId = '';
         for (const m of onEveryPage(card, mediaItems)) {
@@ -167,7 +177,7 @@ export function SearchPage() {
     if (!scope) return merged;
     const within = new Set(scope.ids);
     return merged.filter((h) => within.has(h.card.vaultId) || !!sharedInto.get(h.card.id)?.some((v) => within.has(v)));
-  }, [engine, query, trimmed, personHits, semanticHits, index.live, vision, scope, sharedInto]);
+  }, [engine, query, trimmed, personHits, semanticHits, index.live, vision, scope, sharedInto, vaultChats]);
 
   const allHits = useMemo(
     () => (includeArchived ? rawHits : rawHits.filter((h) => h.card.type === 'tag' || !h.card.archived)),

@@ -47,4 +47,12 @@ describe('the Map’s points', () => {
     expect(boundsOf([{ lat: 35, lng: 135 }, { lat: 51, lng: -1 }])).toEqual([-1, 35, 135, 51]);
     expect(boundsOf([])).toBeNull();
   });
+
+  it('excludes view-once and space-auto-deleted cards from map points', () => {
+    const vo = note('vo', '', { createdAt: 1_000, viewOnce: true, location: { lat: 35, lng: 135 } });
+    const autoDel = { ...note('auto', '', { createdAt: 1_000, location: { lat: 35, lng: 135 } }), vaultId: 'v-auto' };
+    const alive = { ...note('ok', '', { createdAt: 100_000, location: { lat: 35, lng: 135 } }), vaultId: 'v-auto' };
+    const vaultChats = new Map([['v-auto', { autoDeleteSeconds: 60 }]]);
+    expect(mapPoints([vo, autoDel, alive], undefined, undefined, undefined, 110_000, vaultChats).map((p) => p.id)).toEqual(['ok']);
+  });
 });

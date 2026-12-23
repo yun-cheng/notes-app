@@ -1,5 +1,6 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router';
+import { canWriteIn } from '../domain/access';
 import { canPostWithRole, isChatSpace, isFeedSpace } from '../domain/chatSettings';
 import {
   fileAttachments,
@@ -19,13 +20,14 @@ import { sortVaults } from '../domain/locks';
 import type { JSONNode, NoteCard, TodoCard, Vault } from '../domain/types';
 import { withCopies } from '../photos/reseal';
 import type { PhotoService } from '../photos/service';
-import { useCards } from '../state/CardsContext';
+import { useCards, useServices } from '../state/CardsContext';
 import { entries } from './entryActions';
 import { spacePath } from './paths';
 import { authorForVault } from './spaceMembers';
 import { useToast } from './Toast';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
+import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
 
 type Entry = NoteCard | TodoCard;
 
@@ -169,6 +171,10 @@ export async function copyEntryAttachments(
 /** Forwards one or more entries into a destination space as copies carrying `forwardedFrom` attribution. */
 export function useForwardEntries() {
   const { repo, vaults, photos } = useCards();
+  const { latest, keyring } = useServices();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const author = useAuthor();
   const toast = useToast();
   const { undoButton } = useUndo();
@@ -177,13 +183,37 @@ export function useForwardEntries() {
   return useCallback(
     async (cards: readonly Entry[], dest: Vault) => {
       const targets = cards
-        .filter((c) => !c.deleted && !(c.type === 'note' && c.service))
+        .filter((c) => !c.deleted && !c.viewOnce && !(c.type === 'note' && c.service))
         .sort((a, b) => a.createdAt - b.createdAt);
       if (!targets.length) return;
 
+      const checkAccess = (): Vault | null => {
+        if (viewOnlyRef.current) {
+          toast(VIEW_ONLY_NOTE);
+          return null;
+        }
+        const snap = latest();
+        const liveDest = snap.vaults.find((v) => v.id === dest.id);
+        if (!liveDest || !canWriteIn(liveDest, snap.locked) || isFeedSpace(liveDest) || (liveDest.encryption && !keyring.key(liveDest.id))) {
+          toast(`Unlock or check access to ${dest.name} first.`);
+          return null;
+        }
+        if (targets.some((t) => snap.locked.has(t.vaultId))) {
+          toast('A space locked before forwarding finished.');
+          return null;
+        }
+        return liveDest;
+      };
+
+      const liveBefore = checkAccess();
+      if (!liveBefore) return;
+
       const vaultNames = new Map(vaults.map((v) => [v.id, v.name]));
-      const { renamed, failed } = await copyEntryAttachments(targets, dest, photos);
-      const stripTg = !dest.chat?.telegram;
+      const { renamed, failed } = await copyEntryAttachments(targets, liveBefore, photos);
+      // Re-validate after awaiting attachment copies/re-encryption in case a space auto-locked or View-Only turned on.
+      const liveAfter = checkAccess();
+      if (!liveAfter) return;
+      const stripTg = !liveAfter.chat?.telegram;
       const batches = new Map<string, string>();
       const batchFor = (old?: string | null) => {
         if (!old) return undefined;

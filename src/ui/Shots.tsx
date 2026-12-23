@@ -7,6 +7,8 @@ import { Icon } from './Icon';
 import { shotFromFile, toShot, type Shot } from './screenshots';
 import { useReportKeys } from './reportKeys';
 import { useToast } from './Toast';
+import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
 
 const FULL = `Up to ${REPORT_SHOTS} screenshots`;
 
@@ -226,10 +228,13 @@ export function SentShots({ shots }: { shots: ReportShot[] }) {
 }
 
 function ShotView({ shot, onClose }: { shot: ReportShot; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
   useBackToClose(onClose);
   useReportKeys(onClose);
+  useDialogFocus(ref);
+  const backdrop = useBackdropClose(onClose);
   return createPortal(
-    <div className="shot-view" role="dialog" aria-modal="true" aria-label="Screenshot" onClick={onClose}>
+    <div ref={ref} tabIndex={-1} className="shot-view" role="dialog" aria-modal="true" aria-label="Screenshot" {...backdrop}>
       <div className="shot-view__bar">
         <button type="button" className="btn" autoFocus onClick={onClose}>
           Close

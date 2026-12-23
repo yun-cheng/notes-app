@@ -1,4 +1,5 @@
 import { textToDoc } from './content';
+import { localInstant } from './reminders';
 import type { JSONNode } from './types';
 
 /** Normalized calendar event shared across Google Calendar API pulls and RFC 5545 `.ics` parsing. */
@@ -102,9 +103,80 @@ function shiftDateKey(dateKey: string, deltaDays: number): string {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 }
 
+function extractTzidParam(params: string): string | null {
+  if (!params) return null;
+  let inQuotes = false;
+  let start = 0;
+  for (let i = 0; i <= params.length; i++) {
+    const ch = params[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if ((ch === ';' || i === params.length) && !inQuotes) {
+      const part = params.slice(start, i).trim();
+      start = i + 1;
+      const eq = part.indexOf('=');
+      if (eq > 0 && part.slice(0, eq).trim().toUpperCase() === 'TZID') {
+        const raw = part.slice(eq + 1).trim();
+        const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1) : raw;
+        return unquoted.trim() || null;
+      }
+    }
+  }
+  return null;
+}
+
+function parseFixedOffsetMs(tzid: string): number | null {
+  const m = /^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$/i.exec(tzid.trim());
+  if (!m) return null;
+  const sign = m[1] === '-' ? -1 : 1;
+  const hours = Number(m[2]);
+  const mins = Number(m[3] ?? 0);
+  if (hours > 14 || mins > 59) return null;
+  return sign * (hours * 60 + mins) * 60_000;
+}
+
+function formatInstantInZone(ms: number, timeZone?: string): { date: string; time: string } | null {
+  if (!Number.isFinite(ms)) return null;
+  if (timeZone) {
+    try {
+      const parts = new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).formatToParts(new Date(ms));
+      let year = '', month = '', day = '', hour = '', minute = '';
+      for (const p of parts) {
+        if (p.type === 'year') year = p.value;
+        else if (p.type === 'month') month = p.value;
+        else if (p.type === 'day') day = p.value;
+        else if (p.type === 'hour') hour = p.value;
+        else if (p.type === 'minute') minute = p.value;
+      }
+      if (year && month && day && hour && minute) {
+        return { date: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
+      }
+    } catch {
+      // Fall through to host local timezone.
+    }
+  }
+  const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return null;
+  return {
+    date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+    time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
+  };
+}
+
 function parseIcsDateValue(
   rawValue: string,
   params: string,
+  targetTimeZone?: string,
 ): { date: string; time: string | null; allDay: boolean } | null {
   const v = rawValue.trim();
   const isDateOnly = hasDateValueParam(params) || /^\d{8}$/.test(v);
@@ -120,12 +192,26 @@ function parseIcsDateValue(
   const y = Number(m[1]), mo = Number(m[2]), da = Number(m[3]);
   const hh = Number(m[4]), mm = Number(m[5]), ss = Number(m[6] ?? 0);
   if (!isValidYmd(y, mo, da) || hh > 23 || mm > 59 || ss > 60) return null;
+  const sec = Math.min(ss, 59);
   if (m[7]?.toUpperCase() === 'Z') {
-    const d = new Date(Date.UTC(y, mo - 1, da, hh, mm, Math.min(ss, 59)));
-    if (!Number.isFinite(d.getTime())) return null;
-    const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    const time = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    return { date, time, allDay: false };
+    const formatted = formatInstantInZone(Date.UTC(y, mo - 1, da, hh, mm, sec), targetTimeZone);
+    return formatted ? { ...formatted, allDay: false } : null;
+  }
+  const tzid = extractTzidParam(params);
+  if (tzid) {
+    const fixedOffset = parseFixedOffsetMs(tzid);
+    if (fixedOffset !== null) {
+      const formatted = formatInstantInZone(Date.UTC(y, mo - 1, da, hh, mm, sec) - fixedOffset, targetTimeZone);
+      if (formatted) return { ...formatted, allDay: false };
+    } else {
+      try {
+        const instant = localInstant(`${m[1]}-${m[2]}-${m[3]}`, `${m[4]}:${m[5]}`, tzid) + sec * 1000;
+        const formatted = formatInstantInZone(instant, targetTimeZone);
+        if (formatted) return { ...formatted, allDay: false };
+      } catch {
+        // Unknown/non-IANA TZID: fall back to floating local wall-clock time.
+      }
+    }
   }
   return {
     date: `${m[1]}-${m[2]}-${m[3]}`,
@@ -135,7 +221,7 @@ function parseIcsDateValue(
 }
 
 /** Parses an RFC 5545 iCalendar (`.ics`) document into normalized `CalendarEvent` entries. */
-export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): ParsedIcsCalendar {
+export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opts?: { timeZone?: string }): ParsedIcsCalendar {
   // RFC 5545 section 3.1: unfold CRLF/LF followed by a single space or tab.
   const unfolded = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n[ \t]/g, '');
   const lines = unfolded.split('\n');
@@ -159,13 +245,13 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar'): Pa
     const rawUrl = (props.URL?.value ?? '').trim();
     const htmlLink = /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
 
-    const startParsed = startProp ? parseIcsDateValue(startProp.value, startProp.params) : null;
+    const startParsed = startProp ? parseIcsDateValue(startProp.value, startProp.params, opts?.timeZone) : null;
     if (!startParsed && !cancelled) return;
 
     const startDate = startParsed?.date ?? '';
     const startTime = startParsed?.time ?? null;
     const allDay = startParsed?.allDay ?? false;
-    const endParsed = endProp ? parseIcsDateValue(endProp.value, endProp.params) : null;
+    const endParsed = endProp ? parseIcsDateValue(endProp.value, endProp.params, opts?.timeZone) : null;
 
     let endDate = endParsed?.date ?? startDate;
     const endTime = allDay ? null : (endParsed?.time ?? null);

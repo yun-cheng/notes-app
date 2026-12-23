@@ -159,7 +159,7 @@ export function AiSessionBadge({ vault }: { vault: Vault }) {
         <span>AI {session.phase === 'active' ? <AiCountdown until={session.until} /> : 'Ending…'}</span>
       </button>
       {popover.open && (
-        <div className="style-menu ai-session-menu" role="menu">
+        <div className="style-menu ai-session-menu" role="menu" style={popover.fixedStyle(220, true)}>
           <div className="ai-session-menu__head">
             <strong>Temporary AI access</strong>
             <span className="prose-note">

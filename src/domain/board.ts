@@ -40,23 +40,27 @@ export function columnOf(card: Entry, group: TagGroup): string {
 
 /**
  * An entry's tags after moving it from one column to another. In a one-choice group the new column's tag takes the
- * place of the group's; in a many-choice group only the column it left is swapped for the one it went to, so its
- * other tags in the group stay. To "No {group}" takes all of the group's tags off.
+ * place of the group's; in a many-choice group only the column it left (plus any earlier-ranked tags in the group
+ * that would otherwise pull it back into an earlier column) is dropped when swapping to `to`. To "No {group}" takes
+ * all of the group's tags off.
  */
 export function boardTags(tags: string[], group: TagGroup, from: string, to: string): string[] {
   if (from === to) return tags;
   if (!to) return pickInGroup(tags, group, null);
   if (group.choice === 'one') return pickInGroup(tags, group, to);
-  const kept = tags.filter((t) => t !== from);
+  const toRank = group.members.findIndex((m) => m.id === to);
+  const earlier = toRank > 0 ? new Set(group.members.slice(0, toRank).map((m) => m.id)) : null;
+  const kept = tags.filter((t) => t !== from && !earlier?.has(t));
   return kept.includes(to) ? kept : [...kept, to];
 }
 
 /**
  * The positions to save for dropping `moved` at `index` among `others`, a column's entries in order without it:
  * just its own, halfway between its new neighbours, or, when they're too close to fit one between (or level), the
- * whole column spaced out again. Empty when it's already there.
+ * maximal contiguous editable span around `at` spaced out between its nearest non-editable anchors. Empty when it's
+ * already there or when adjacent tied read-only cards leave no mathematically valid position.
  */
-export function placeAt(others: Entry[], index: number, moved: Entry): Map<string, number> {
+export function placeAt(others: Entry[], index: number, moved: Entry, canEdit: (card: Entry) => boolean = () => true): Map<string, number> {
   const at = Math.max(0, Math.min(index, others.length));
   const before = others[at - 1];
   const after = others[at];
@@ -71,13 +75,48 @@ export function placeAt(others: Entry[], index: number, moved: Entry): Map<strin
   else if (high === undefined) place = low + STEP;
   else place = low + (high - low) / 2;
   if ((low === undefined || low < place) && (high === undefined || place < high)) return new Map([[moved.id, place]]);
-  // No room: space the column out from where it starts.
-  const order = [...others.slice(0, at), moved, ...others.slice(at)];
-  const start = positionOf(order[0] === moved ? (others[0] ?? moved) : order[0]);
+  // No room: space out only the contiguous editable span around `at` so read-only cards keep their order untouched.
+  let left = at - 1;
+  while (left >= 0 && canEdit(others[left])) left--;
+  let right = at;
+  while (right < others.length && canEdit(others[right])) right++;
+  const leftAnchor = left >= 0 ? positionOf(others[left]) : undefined;
+  const rightAnchor = right < others.length ? positionOf(others[right]) : undefined;
+  const span = [...others.slice(left + 1, at), moved, ...others.slice(at, right)];
   const spaced = new Map<string, number>();
-  order.forEach((card, i) => {
-    const place = start + i * STEP;
-    if (card === moved || positionOf(card) !== place) spaced.set(card.id, place);
+  if (leftAnchor !== undefined && rightAnchor !== undefined) {
+    if (leftAnchor >= rightAnchor) return new Map();
+    const step = (rightAnchor - leftAnchor) / (span.length + 1);
+    for (let i = 0; i < span.length; i++) {
+      const p = leftAnchor + step * (i + 1);
+      // Guard float precision exhaustion when anchors are adjacent ULPs apart.
+      if (!(p > leftAnchor && p < rightAnchor) || (i > 0 && !(p > (spaced.get(span[i - 1].id) ?? positionOf(span[i - 1]))))) {
+        return new Map();
+      }
+      if (span[i] === moved || positionOf(span[i]) !== p) spaced.set(span[i].id, p);
+    }
+    return spaced;
+  }
+  if (rightAnchor !== undefined) {
+    const start = rightAnchor - span.length * STEP;
+    span.forEach((card, i) => {
+      const p = start + i * STEP;
+      if (card === moved || positionOf(card) !== p) spaced.set(card.id, p);
+    });
+    return spaced;
+  }
+  if (leftAnchor !== undefined) {
+    const start = leftAnchor + STEP;
+    span.forEach((card, i) => {
+      const p = start + i * STEP;
+      if (card === moved || positionOf(card) !== p) spaced.set(card.id, p);
+    });
+    return spaced;
+  }
+  const start = positionOf(span[0] === moved ? (others[0] ?? moved) : span[0]);
+  span.forEach((card, i) => {
+    const p = start + i * STEP;
+    if (card === moved || positionOf(card) !== p) spaced.set(card.id, p);
   });
   return spaced;
 }
@@ -140,13 +179,11 @@ export interface BoardMove {
 /** Moving a card between a tag group's columns: its tag swapped, and in a Done column ticked or reopened. */
 export function groupMove(card: Entry, group: TagGroup, from: string, to: string, today: string): BoardMove {
   const status = statusForMove(card, group, from, to);
-  if (status === 'done' && card.type === 'todo' && card.repeat) {
-    const { patch, next } = completeTodo(card, today);
-    return { patch, next, became: 'done' };
-  }
+  const done = card.type === 'todo' && status === 'done' ? completeTodo(card, today) : null;
+  if (done?.next) return { patch: done.patch, next: done.next, became: 'done' };
   const tags = boardTags(card.tags, group, from, to);
-  const done = card.type === 'todo' && status === 'done' ? completeTodo(card, today).patch : status === 'open' ? { status: 'open' as const } : {};
-  return { patch: { ...(tags !== card.tags ? { tags } : {}), ...done }, became: status ?? 'moved' };
+  const patchStatus = done ? done.patch : status === 'open' ? { status: 'open' as const } : {};
+  return { patch: { ...(tags !== card.tags ? { tags } : {}), ...patchStatus }, became: status ?? 'moved' };
 }
 
 /**

@@ -1,13 +1,14 @@
-import { useMemo, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { count } from '../../domain/plural';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { canWriteIn, diaryVault } from '../../domain/access';
+import { canWriteIn, diaryVault, permissions } from '../../domain/access';
 import { lanes, shiftDates, spanOn, spans, type Span } from '../../domain/calendar';
+import { effectiveExpiresAt } from '../../domain/chatSettings';
 import { displayTitle } from '../../domain/content';
-import { addMonths, daysBetween, formatDate, formatDay, formatMonth, isDateKey, monthGrid, monthKey, parseDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
+import { addDays, addMonths, daysBetween, formatDate, formatDay, formatMonth, isDateKey, monthGrid, monthKey, parseDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
 import { entryMatcher, filterParams, type StreamFilter } from '../../domain/stream';
 import type { TodoCard } from '../../domain/types';
-import { useCards, useToday } from '../../state/CardsContext';
+import { useCards, useServices, useToday } from '../../state/CardsContext';
 import { Page } from '../components';
 import { firstDayOfWeek } from '../DatesDialog';
 import { colorClass } from '../EntryStyle';
@@ -32,19 +33,27 @@ const DRAG_TYPE = 'application/x-notes-calendar';
  * toast's Undo takes back.
  */
 export function useMoveTodo() {
-  const { index, repo } = useCards();
-  const may = usePermissions();
+  const { repo } = useCards();
+  const { latest } = useServices();
+  const viewOnly = useViewOnly();
+  const viewOnlyRef = useRef(viewOnly);
+  viewOnlyRef.current = viewOnly;
   const toast = useToast();
   const today = useToday();
   const { said } = useUndo();
   return (id: string, days: number) => {
-    const card = index.byId.get(id);
-    if (card?.type !== 'todo' || !days) return;
-    if (!may(card).edit) return void toast("This todo can't be changed here.");
+    if (!days) return;
+    const snap = latest();
+    const card = snap.index.byId.get(id);
+    if (card?.type !== 'todo' || card.deleted) return;
+    if (viewOnlyRef.current || snap.locked.has(card.vaultId) || !permissions(card, snap.vaults, snap.shared).edit) {
+      return void toast("This todo can't be changed here.");
+    }
     const patch = shiftDates(card, days);
+    const when = patch.due ?? patch.start;
+    if (!when) return;
     const action = repo.action();
     void repo.update(id, patch);
-    const when = patch.due ?? patch.start!;
     said(`${patch.due ? 'Now due' : 'Now starts'} ${relativeDayInSentence(when, today)}: ${displayTitle(card)}`, action);
   };
 }
@@ -61,15 +70,24 @@ export function useOpenCard() {
  * in the title bar. Archived ones only with the Archived filter, as in the journal.
  */
 export function useDatedTodos(filter: StreamFilter, found: ReadonlySet<string> | null = null): Span[] {
-  const { index, sharedInto } = useCards();
+  const { index, sharedInto, vaults } = useCards();
   const today = useToday();
   const key = `${filterParams(filter).toString()}|${filter.vaultIds?.join(',') ?? ''}`;
   return useMemo(() => {
     const keep = entryMatcher(filter, today, sharedInto);
+    const vaultChats = new Map(vaults.map((v) => [v.id, v.chat]));
+    const now = Date.now();
     // `found`: the todos with the words searched for, when there are any.
-    return spans(index.todos.filter((t) => !t.deleted && !!t.archived === !!filter.archived && keep(t) && (!found || found.has(t.id))));
+    return spans(
+      index.todos.filter((t) => {
+        if (t.deleted || t.viewOnce || !!t.archived !== !!filter.archived) return false;
+        const exp = effectiveExpiresAt(t, vaultChats.get(t.vaultId));
+        if (exp !== null && exp <= now) return false;
+        return keep(t) && (!found || found.has(t.id));
+      }),
+    );
     // The filter by what it says, not which object it is.
-  }, [index, key, today, sharedInto, found]);
+  }, [index, key, today, sharedInto, vaults, found]);
 }
 
 /**
@@ -153,11 +171,38 @@ export function CalendarPage() {
   const diary = diaryVault(vaults, accountId)?.id;
   const written = useMemo(() => new Set(index.live.filter((c) => c.vaultId === diary && c.type !== 'tag').map((c) => toDateKey(new Date(c.createdAt)))), [index, diary]);
 
+  const gridRef = useRef<HTMLDivElement>(null);
+
   const drop = (e: DragEvent, to: string) => {
     e.preventDefault();
     setOver(null);
-    const [id, from] = (e.dataTransfer.getData(DRAG_TYPE) || '').split('|');
-    if (id && from) move(id, daysBetween(from, to));
+    const raw = e.dataTransfer.getData(DRAG_TYPE) || '';
+    const sep = raw.lastIndexOf('|');
+    if (sep <= 0) return;
+    const id = raw.slice(0, sep);
+    const from = raw.slice(sep + 1);
+    if (id && isDateKey(from)) move(id, daysBetween(from, to));
+  };
+
+  const onDayKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>, d: string) => {
+    // Ignore key presses originating from interactive child chips inside the cell.
+    if (e.target !== e.currentTarget) return;
+    let delta = 0;
+    if (e.key === 'ArrowLeft') delta = -1;
+    else if (e.key === 'ArrowRight') delta = 1;
+    else if (e.key === 'ArrowUp') delta = -7;
+    else if (e.key === 'ArrowDown') delta = 7;
+    else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      pick(d);
+      return;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    const target = addDays(d, delta);
+    pick(target);
+    requestAnimationFrame(() => gridRef.current?.querySelector<HTMLElement>(`[data-day="${target}"]`)?.focus());
   };
 
   return (
@@ -178,7 +223,7 @@ export function CalendarPage() {
       }
     >
       {nav.row}
-      <div className="month" role="grid" aria-label={formatMonth(month)}>
+      <div ref={gridRef} className="month" role="grid" aria-label={formatMonth(month)}>
         <div className="month__week month__week--head" role="row">
           {grid.slice(0, 7).map((d) => (
             <div className="month__weekday" key={d} role="columnheader">
@@ -199,11 +244,14 @@ export function CalendarPage() {
                 return (
                   <div
                     key={d}
+                    data-day={d}
                     className={cls}
                     role="gridcell"
+                    tabIndex={d === day ? 0 : -1}
                     aria-label={label}
                     aria-selected={d === day}
                     onClick={() => pick(d)}
+                    onKeyDown={(e) => onDayKeyDown(e, d)}
                     onDragOver={(e) => {
                       if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
                       e.preventDefault();

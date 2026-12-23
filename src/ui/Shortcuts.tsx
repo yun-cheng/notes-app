@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef } from 'react';
 import { useBackToClose } from './backStack';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The command key as the keyboard shows it: ⌘ on a Mac, Ctrl elsewhere. */
@@ -88,14 +89,17 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const backdrop = useBackdropClose(onClose);
   useBackToClose(onClose, true, { global: true });
   useDialogFocus(dialogRef);
+  useEscapeToClose(onClose);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' && e.key !== '?') return;
+      if (e.key !== '?') return;
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const backdrops = document.querySelectorAll('.dialog-backdrop');
+      if (backdrops.length > 1 && dialogRef.current && !backdrops[backdrops.length - 1]?.contains(dialogRef.current)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       onClose();
     };
-    // Before other Escape handlers, so this closes only the list.
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);

@@ -11,6 +11,8 @@ import { composing } from './composing';
 import { Icon } from './Icon';
 import { useTouchSwipe } from './photoZoom';
 import { useBackdropClose } from './useBackdrop';
+import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 
 const isVisual = (f: File) => isPictureFile(f) || isVideoFile(f);
 const enterSaves = () => typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches;
@@ -142,15 +144,15 @@ export function MediaSendSheet({
     el.style.overflowY = next > 88 ? 'auto' : 'hidden';
   }, [current?.caption, currentIndex]);
 
-  // Keyboard shortcuts: Esc closes, Left/Right steps through items when not editing caption.
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(dialogRef);
+  useEscapeToClose(() => {
+    if (!sending) onClose();
+  });
+
+  // Keyboard shortcuts: Left/Right steps through items when not editing caption.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        if (!sending) onClose();
-        return;
-      }
       if (itemsRef.current.length < 2) return;
       const inInput = e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement;
       if (inInput && !e.altKey) return;
@@ -164,7 +166,7 @@ export function MediaSendSheet({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose, sending]);
+  }, []);
 
   if (!current) return null;
 
@@ -224,6 +226,8 @@ export function MediaSendSheet({
   return createPortal(
     <div className="dialog-backdrop" {...backdrop}>
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         className={`dialog media-send${dragging ? ' is-dragging' : ''}`}
         role="dialog"
         aria-modal="true"

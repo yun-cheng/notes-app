@@ -219,4 +219,13 @@ describe('search kind classification', () => {
   it('scopes recent searches per account', () => {
     expect(recentSearchesKey('u-1')).toBe('notes-app:recent-searches:u-1');
   });
+
+  it('excludes cards expired by space-level autoDeleteSeconds at search time', () => {
+    const autoCard = { ...note('a1', 'Ephemeral secret', { createdAt: 1_000 }), vaultId: 'auto-vault' };
+    const normalCard = { ...note('n1', 'Ephemeral normal', { createdAt: 1_000 }), vaultId: 'plain-vault' };
+    const eng = buildSearch(buildIndex([autoCard, normalCard]));
+    const vaultChats = new Map([['auto-vault', { autoDeleteSeconds: 60 }]]);
+    expect(eng.search('ephemeral', { vaultChats, now: 30_000 }).map((h) => h.card.id)).toEqual(['a1', 'n1']);
+    expect(eng.search('ephemeral', { vaultChats, now: 120_000 }).map((h) => h.card.id)).toEqual(['n1']);
+  });
 });

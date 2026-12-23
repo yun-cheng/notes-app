@@ -1,4 +1,5 @@
 import type { CardIndex } from './cardIndex';
+import { effectiveExpiresAt, type VaultChatSettings } from './chatSettings';
 import { checklistProgress, fileAttachments, hasPhoto, isAudio, isVideo, linkedCardIds, linkUrls, walk } from './content';
 import { addDays, addMonths, formatRange, isDateKey, relativeDay, toDateKey } from './dates';
 import { isStack } from './stacks';
@@ -414,13 +415,24 @@ function dedupeTelegramItems(items: StreamItem[]): StreamItem[] {
 }
 
 /** Notes and todos in the order they were written, oldest first, like messages in a chat. Archived ones only with the Archived filter. */
-export function streamItems(index: CardIndex, filter: StreamFilter = {}, today = toDateKey(new Date()), sharedInto?: SharedInto): StreamItem[] {
+export function streamItems(
+  index: CardIndex,
+  filter: StreamFilter = {},
+  today = toDateKey(new Date()),
+  sharedInto?: SharedInto,
+  vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>,
+  now = Date.now(),
+): StreamItem[] {
   const keep = entryMatcher(filter, today, sharedInto);
   const group = sortGroup(filter.sort, index.tagGroups.groups);
   // A sort by a group that's gone falls back to the usual order.
   const sort = filter.sort && filter.sort in SORT_LABEL ? (filter.sort as BaseSort) : 'written';
   const wantArchived = !!filter.archived;
   const wantTemplate = !!filter.template;
+  const expired = (card: NoteCard | TodoCard) => {
+    const exp = effectiveExpiresAt(card, vaultChats?.get(card.vaultId));
+    return exp !== null && exp <= now;
+  };
 
   // `entriesByCreated` is already sorted by `createdAt` ascending, so `written` and `newest` skip O(N log N) sorting.
   if (!group && (sort === 'written' || sort === 'newest')) {
@@ -429,14 +441,14 @@ export function streamItems(index: CardIndex, filter: StreamFilter = {}, today =
     if (sort === 'written') {
       for (let i = 0; i < src.length; i++) {
         const card = src[i];
-        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate) continue;
+        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card)) continue;
         const day = entryDay(card);
         if (keep(card, day)) items.push({ card, day, at: card.createdAt });
       }
     } else {
       for (let i = src.length - 1; i >= 0; i--) {
         const card = src[i];
-        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate) continue;
+        if (!!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card)) continue;
         const day = entryDay(card);
         if (keep(card, day)) items.push({ card, day, at: card.createdAt });
       }
@@ -447,7 +459,7 @@ export function streamItems(index: CardIndex, filter: StreamFilter = {}, today =
   const items: StreamItem[] = [];
   for (const card of index.live) {
     // Archived entries only under Archived, and templates only under Templates.
-    if ((card.type !== 'note' && card.type !== 'todo') || !!card.archived !== wantArchived || !!card.template !== wantTemplate) continue;
+    if ((card.type !== 'note' && card.type !== 'todo') || !!card.archived !== wantArchived || !!card.template !== wantTemplate || expired(card)) continue;
     const day = entryDay(card);
     if (keep(card, day)) items.push({ card, day, at: card.createdAt });
   }

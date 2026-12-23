@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
+import { effectiveExpiresAt } from '../../domain/chatSettings';
 import { displayTitle, isAudio, type FileInfo } from '../../domain/content';
 import { relativeDay } from '../../domain/dates';
 import { FILE_KINDS, fileDays, fileKind, fileKindIn, linkDays, type DayItem, type FileKind, type ItemDay, type LinkInfo } from '../../domain/library';
@@ -39,18 +40,27 @@ import { usePermissions } from '../viewOnly';
  * applies to each item's own day (when the photo was taken, `shotAt`) rather than the entry's day.
  */
 export function useLibrary<T extends { id: string }>(days: (cards: readonly Card[]) => ItemDay<T>[], { byItemDay = false } = {}) {
-  const { index, sharedInto } = useCards();
+  const { index, sharedInto, vaults } = useCards();
   const today = useToday();
   const filter = useJournalFilter();
   const key = filterParams(filter).toString();
+  const vaultChats = useMemo(() => new Map(vaults.map((v) => [v.id, v.chat])), [vaults]);
   const found = useMemo(() => {
     const keep = entryMatcher(byItemDay ? { ...filter, when: undefined } : filter, today, sharedInto);
-    const all = days(index.live.filter((c) => (c.type === 'note' || c.type === 'todo') && !c.archived && !c.template && keep(c)));
+    const now = Date.now();
+    const all = days(
+      index.live.filter((c) => {
+        if ((c.type !== 'note' && c.type !== 'todo') || c.archived || c.template) return false;
+        const exp = effectiveExpiresAt(c, vaultChats.get(c.vaultId));
+        if (exp !== null && exp <= now) return false;
+        return keep(c);
+      }),
+    );
     if (!byItemDay || !filter.when) return all;
     const [from, to] = whenRange(filter.when, today);
     return all.filter((d) => d.day >= from && d.day <= to);
     // The filter by what it says, not which object it is.
-  }, [index, key, today, sharedInto, days, byItemDay]);
+  }, [index, key, today, sharedInto, days, byItemDay, vaultChats]);
   return { filter, days: found };
 }
 
@@ -202,7 +212,13 @@ function HeldRowCommentButton({ card, count, onOpen }: { card: NoteCard | TodoCa
   if (!canComment && !count) return null;
   if (count > 0) {
     return (
-      <button type="button" className="bubble__badge bubble__badge--button" title={`${count === 1 ? '1 open comment' : `${count} open comments`}: show`} onClick={onOpen}>
+      <button
+        type="button"
+        className="bubble__badge bubble__badge--button"
+        aria-label={count === 1 ? '1 open comment' : `${count} open comments`}
+        title={`${count === 1 ? '1 open comment' : `${count} open comments`}: show`}
+        onClick={onOpen}
+      >
         <Icon name="comment" size={13} />
         {count}
       </button>
@@ -529,7 +545,7 @@ export function FilesPage() {
       menu={(item, close) => (
         <>
           <FileItems file={item} onClose={close} />
-          {isPureMedia(item.card) && may(item.card).edit && (
+          {isPureMedia(item.card) && may(item.card).manage && (
             <div className="style-menu__group">
               <Item
                 icon="trash"

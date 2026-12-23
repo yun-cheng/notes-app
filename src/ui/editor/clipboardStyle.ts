@@ -188,10 +188,17 @@ function pasteAs(view: EditorView, pasted: Pasted, style: PasteStyle, resolve: L
 }
 
 /** The editor's link lookup for pasted `[[Title]]`: a card the account can see, by its title. */
-export function titleResolver(cards: { id: string; title: string; type: string }[]): LinkResolver {
+export function titleResolver(cards: { id: string; title: string; type: string; viewOnce?: boolean; expiresAt?: number | null }[]): LinkResolver {
   return (wanted) => {
     const lower = wanted.toLowerCase();
-    const card = cards.find((c) => c.type !== 'tag' && c.title.trim().toLowerCase() === lower);
+    const now = Date.now();
+    const card = cards.find(
+      (c) =>
+        c.type !== 'tag' &&
+        !c.viewOnce &&
+        !(c.expiresAt && c.expiresAt <= now) &&
+        c.title.trim().toLowerCase() === lower,
+    );
     return card ? { id: card.id, label: card.title } : null;
   };
 }

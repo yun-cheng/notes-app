@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { displayPhotoId } from '../domain/content';
-import { buildMemories, type Memory } from '../domain/memories';
+import { buildMemories } from '../domain/memories';
 import type { PhotoItem } from '../domain/photos';
 import { useToday } from '../state/CardsContext';
 import { factsIn, PhotoViewer, videosIn } from './Attachments';
@@ -19,7 +19,13 @@ export function MemoriesStrip({ items }: { items: readonly PhotoItem[] }) {
   const places = usePlacePoints();
   const gazetteer = useGazetteer();
   const memories = useMemo(() => buildMemories(items, places, today, gazetteer), [items, places, today, gazetteer]);
-  const [open, setOpen] = useState<Memory | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const open = useMemo(() => (openId ? memories.find((m) => m.id === openId) ?? null : null), [memories, openId]);
+
+  // Clear open memory immediately if its photos disappear (e.g. a private space locks while viewing it).
+  useEffect(() => {
+    if (openId && !open) setOpenId(null);
+  }, [openId, open]);
 
   if (!memories.length) return null;
 
@@ -27,7 +33,7 @@ export function MemoriesStrip({ items }: { items: readonly PhotoItem[] }) {
     <section className="memories" aria-label="Memories">
       <div className="memories__row" role="list">
         {memories.map((m) => (
-          <button key={m.id} type="button" role="listitem" className="memory-card" onClick={() => setOpen(m)}>
+          <button key={m.id} type="button" role="listitem" className="memory-card" onClick={() => setOpenId(m.id)}>
             <MemoryCover item={m.cover} />
             <span className="memory-card__scrim" aria-hidden="true" />
             <span className="memory-card__kind">
@@ -47,7 +53,7 @@ export function MemoriesStrip({ items }: { items: readonly PhotoItem[] }) {
           videos={videosIn(open.items)}
           facts={factsIn(open.items)}
           start={0}
-          onClose={() => setOpen(null)}
+          onClose={() => setOpenId(null)}
           cardFor={(at) => {
             const c = open.items[at]?.card;
             return c && c.type !== 'tag' ? c : undefined;

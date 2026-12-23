@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
 import { afterClosing, useBackToClose } from './backStack';
+import { useEscapeToClose } from './useEscapeToClose';
 import { currentVisualViewport, isEditableElement, onVisualViewportChange } from './useVisualViewport';
 import { endOf, isInputControlSelection, offerWordStyles, styledWords } from './bubbleWords';
 import type { ChipAnchor } from './clipboardChoice';
@@ -767,8 +768,8 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
     ? selection!.ids.map((id) => index.byId.get(id)).filter((c): c is Entry => !!c && c.type !== 'tag' && !c.deleted)
     : [];
   const forwardable = several
-    ? pickedCards.filter((c) => !(c.type === 'note' && c.service))
-    : line || card.deleted
+    ? pickedCards.filter((c) => !c.viewOnce && !(c.type === 'note' && c.service))
+    : line || card.deleted || card.viewOnce
       ? []
       : [card];
   const canForward = !viewOnly && forwardable.length > 0 && forwardSpaces.length > 0;
@@ -1196,7 +1197,7 @@ function EntryMenu({ card, at, extras, onShare, onPlace, onClose }: MenuProps) {
   if (card.viewOnce) {
     return (
       <ContextMenu at={at} label="View-once entry" onClose={onClose} layout="entry">
-        {can.edit && (
+        {can.manage && (
           <div className="style-menu__group">
             <Item icon="trash" danger onClick={run(() => actions.trash([card.id]))}>
               Delete
@@ -1594,22 +1595,19 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     // Placed again when it shows a panel instead, which is bigger.
   }, [at.x, at.y, layout]);
 
+  useEscapeToClose(() => {
+    close.current();
+    if (back.current instanceof HTMLElement) back.current.focus({ focusVisible: backVisible.current });
+  });
+
   useEffect(() => {
     let width = window.innerWidth;
     const shut = () => close.current();
     const away = (e: PointerEvent) => {
       if (!(e.target instanceof Node) || !ref.current?.contains(e.target)) shut();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      shut();
-      if (back.current instanceof HTMLElement) back.current.focus({ focusVisible: backVisible.current });
-    };
     const hasFocusedInput = () => isEditableElement(document.activeElement) && !!ref.current?.contains(document.activeElement);
     document.addEventListener('pointerdown', away, true);
-    window.addEventListener('keydown', onKey, true);
     // Scrolling the page closes it; scrolling a list inside it or iOS keyboard reveal scroll while typing doesn't.
     // Arm after the opening frame so any trailing scroll-into-view from clicking the trigger button doesn't slam the menu shut.
     let scrollArmed = false;
@@ -1634,7 +1632,6 @@ export function ContextMenu({ at, label, onClose, children, wide, layout }: { at
     return () => {
       cancelAnimationFrame(scrollArmRaf);
       document.removeEventListener('pointerdown', away, true);
-      window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
       window.removeEventListener('blur', shut);

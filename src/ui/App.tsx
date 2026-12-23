@@ -30,7 +30,7 @@ import { ReportHost } from './ReportDialog';
 import { reportHere } from './reportHere';
 import { note, plainPage } from '../state/trail';
 import { trackEvent } from '../state/telemetry';
-import { ToastProvider, useToast } from './Toast';
+import { ToastProvider, useDismissToast, useToast } from './Toast';
 import { useUndo } from './useUndo';
 import { useDriveAutoBackup } from './useDriveAutoBackup';
 import { CallProvider, useCalls } from '../state/CallContext';
@@ -302,6 +302,30 @@ export function App() {
   );
 }
 
+function ToastAccountGuard() {
+  const { account } = useAccount();
+  const dismiss = useDismissToast();
+  const prevId = useRef(account.id);
+  const mounted = useRef(true);
+  useEffect(() => {
+    if (prevId.current !== account.id) {
+      prevId.current = account.id;
+      dismiss();
+    }
+  }, [account.id, dismiss]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      // Defer across StrictMode's synchronous double-mount cleanup so mount-time OAuth/status toasts survive dev StrictMode.
+      queueMicrotask(() => {
+        if (!mounted.current) dismiss();
+      });
+    };
+  }, [dismiss]);
+  return null;
+}
+
 function CallOverlayHost() {
   const { currentCall, incomingCall, greenRoom, error } = useCalls();
   if (!currentCall && !incomingCall && !greenRoom && !error) return null;
@@ -387,6 +411,7 @@ function SignedInApp() {
             </Routes>
           </Suspense>
         )}
+        <ToastAccountGuard />
         <SpaceFocusLock />
         <CallOverlayHost />
       </CallProvider>

@@ -31,6 +31,7 @@ import { spacePath } from './paths';
 import { useToast } from './Toast';
 import { useBackdropClose } from './useBackdrop';
 import { useDialogFocus } from './useDialogFocus';
+import { useEscapeToClose } from './useEscapeToClose';
 import { useAuthor } from './useSaveEntry';
 import { useUndo } from './useUndo';
 import { useViewOnly, VIEW_ONLY_NOTE } from './viewOnly';
@@ -100,17 +101,10 @@ export function NotionConnect({ onClose }: { onClose: () => void }) {
   const backdrop = useBackdropClose(closeSafe);
   useBackToClose(closeSafe);
   useDialogFocus(dialogRef);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (busyRef.current || syncingId) toast('Wait for the current Notion sync to finish.');
-      else onClose();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [syncingId, onClose, toast]);
+  useEscapeToClose(() => {
+    if (busyRef.current || syncingId) toast('Wait for the current Notion sync to finish.');
+    else onClose();
+  });
 
   const handleRevokedIf409 = (err: unknown) => {
     if (err instanceof SyncHttpError && err.status === 409 && mountedRef.current) {

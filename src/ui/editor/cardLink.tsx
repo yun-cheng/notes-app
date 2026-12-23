@@ -37,6 +37,20 @@ function CardLinkView({ node }: ReactNodeViewProps) {
       </NodeViewWrapper>
     );
   }
+  if (card.type !== 'tag' && card.viewOnce) {
+    return (
+      <NodeViewWrapper as="span" className="card-link card-link--dead" title="View-once message">
+        View-once message
+      </NodeViewWrapper>
+    );
+  }
+  if (card.type !== 'tag' && card.expiresAt && card.expiresAt <= Date.now()) {
+    return (
+      <NodeViewWrapper as="span" className="card-link card-link--dead" title="This card has expired">
+        Expired
+      </NodeViewWrapper>
+    );
+  }
   if (card.deleted) {
     return (
       <NodeViewWrapper as="span" className="card-link card-link--dead" title="This card was deleted">

@@ -26,6 +26,7 @@ import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosI
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
 import { feedMuteReason } from '../domain/chatSettings';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
 import { effectiveFeedCommentCount, feedImageDedupeKey, formatFeedHeader, parseFeedTitle, resolveInlineImageUrl, stripImageUrlsFromExcerpt } from '../domain/feedDisplay';
@@ -772,7 +773,13 @@ function CardBadges({ card }: { card: NoteCard | TodoCard }) {
       )}
       {comments > 0 &&
         (openComments ? (
-          <button type="button" className="bubble__badge bubble__badge--button" title={`${comments === 1 ? '1 open comment' : `${comments} open comments`}: show`} onClick={openComments}>
+          <button
+            type="button"
+            className="bubble__badge bubble__badge--button"
+            aria-label={comments === 1 ? '1 open comment' : `${comments} open comments`}
+            title={`${comments === 1 ? '1 open comment' : `${comments} open comments`}: show`}
+            onClick={openComments}
+          >
             <Icon name="comment" size={13} />
             {comments}
           </button>
@@ -936,14 +943,14 @@ function ReplyButton({ card }: { card: NoteCard | TodoCard }) {
 type VaultLabelDisplay =
   | { kind: 'none' }
   | { kind: 'shared' }
-  | { kind: 'vaults'; list: { id: string; name: string; lock?: string }[] };
+  | { kind: 'vaults'; list: { id: string; name: string; showLock: boolean }[] };
 
 function sameVaultLabel(a: VaultLabelDisplay, b: VaultLabelDisplay): boolean {
   if (a.kind !== b.kind) return false;
   if (a.kind !== 'vaults' || b.kind !== 'vaults') return true;
   return (
     a.list.length === b.list.length &&
-    a.list.every((x, i) => x.id === b.list[i].id && x.name === b.list[i].name && x.lock === b.list[i].lock)
+    a.list.every((x, i) => x.id === b.list[i].id && x.name === b.list[i].name && x.showLock === b.list[i].showLock)
   );
 }
 
@@ -953,11 +960,18 @@ function VaultLabel({ card }: { card: NoteCard | TodoCard }) {
     const into = v.sharedInto.get(card.id);
     const home = v.vaults.find((x) => x.id === card.vaultId);
     const also = into?.length ? v.vaults.filter((x) => x.id !== card.vaultId && into.includes(x.id)) : [];
-    const inVaults = home ? [home, ...also] : also;
+    const inVaults = (home ? [home, ...also] : also).filter((x) => !(x.hidden && v.locked.has(x.id)));
     if (!inVaults.length) return v.shared.has(card.id) ? { kind: 'shared' } : { kind: 'none' };
     if (v.vaults.length < 2) return { kind: 'none' };
     if (filter.vaultId && inVaults.length < 2) return { kind: 'none' };
-    return { kind: 'vaults', list: inVaults.map((x) => ({ id: x.id, name: x.name, lock: x.lock })) };
+    return {
+      kind: 'vaults',
+      list: inVaults.map((x) => {
+        const isLocked = v.locked.has(x.id);
+        const shown = resolveLockedDisplay(x, isLocked);
+        return { id: x.id, name: shown.name, showLock: isLocked ? shown.showLockIcon : x.lock === 'pin' };
+      }),
+    };
   }, sameVaultLabel);
 
   if (display.kind === 'none') return null;
@@ -975,7 +989,7 @@ function VaultLabel({ card }: { card: NoteCard | TodoCard }) {
     <span className="bubble__vault" title={`In ${inVaults.map((v) => v.name).join(', ')}`}>
       {inVaults.map((v, i) => (
         <span key={v.id} className="bubble__vault-name">
-          {v.lock === 'pin' && <Icon name="lock" size={11} />}
+          {v.showLock && <Icon name="lock" size={11} />}
           {v.name}
           {i < inVaults.length - 1 && ','}
         </span>
@@ -2570,7 +2584,7 @@ function MediaBubble({ card, at, mine, grouped }: { card: NoteCard; at: number; 
               </button>
             )}
             onReply={!sched && chat?.reply ? (c) => chat.reply!(c) : undefined}
-            canTrash={() => !sched && !trashed && may(card).edit}
+            canTrash={() => !sched && !trashed && may(card).manage}
             onTrash={trashPhoto}
           />
         )}
@@ -2801,7 +2815,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
             );
           }}
           onReply={chat?.reply ? (c) => chat.reply!(c) : undefined}
-          canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).edit}
+          canTrash={(idx) => !trashed && !!entries[idx] && may(entries[idx].card).manage}
           onTrash={(idx) => {
             const target = entries[idx]?.card;
             if (!target) return;
@@ -2896,7 +2910,14 @@ function StackEntry({ stack, at, mine, grouped }: { stack: NoteCard; at: number;
           pager={pager}
           translateBadge={translateBadge}
           lead={
-            <button type="button" className="bubble__fold" aria-expanded={expanded} title={expanded ? 'Close the stack' : 'Open the stack'} onClick={toggle}>
+            <button
+              type="button"
+              className="bubble__fold"
+              aria-expanded={expanded}
+              aria-label={`${expanded ? 'Close' : 'Open'} stack (${count})`}
+              title={expanded ? 'Close the stack' : 'Open the stack'}
+              onClick={toggle}
+            >
               <Icon name={expanded ? 'up' : 'down'} size={14} />
               {count}
             </button>

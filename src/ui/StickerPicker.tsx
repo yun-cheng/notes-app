@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { quickNotesVault } from '../domain/access';
+import { useBackToClose } from './backStack';
+import { useEscapeToClose } from './useEscapeToClose';
 import { STICKER_ANIMATION_MIME } from '../domain/content';
 import { readSticker } from '../domain/stickerFile';
 import {
@@ -1051,35 +1053,41 @@ export function StickerPicker({
     setNewColName('');
   };
 
-  // Close on outside click or Escape (stepwise: sub-editor -> organize sheet -> search bar -> picker).
+  const stepBack = () => {
+    if (labelEditing) setLabelEditing(false);
+    else if (newColOpen) {
+      setNewColOpen(false);
+      setNewColName('');
+    } else if (editing) closeManage();
+    else if (renamingCol) setRenamingCol(null);
+    else if (mode === 'emoji' && emojiSearchOpen) closeEmojiSearch();
+    else if (mode === 'stickers' && searchOpen) closeSearch();
+    else onClose();
+  };
+  useBackToClose(onClose);
+  useBackToClose(closeSearch, mode === 'stickers' && searchOpen);
+  useBackToClose(closeEmojiSearch, mode === 'emoji' && emojiSearchOpen);
+  useBackToClose(() => setRenamingCol(null), !!renamingCol);
+  useBackToClose(closeManage, !!editing);
+  useBackToClose(() => {
+    setNewColOpen(false);
+    setNewColName('');
+  }, newColOpen);
+  useBackToClose(() => setLabelEditing(false), labelEditing);
+  useEscapeToClose(stepBack);
+
+  // Close on outside click.
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('.composer')) return;
       if (rootRef.current && !rootRef.current.contains(target)) onClose();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        if (labelEditing) setLabelEditing(false);
-        else if (newColOpen) {
-          setNewColOpen(false);
-          setNewColName('');
-        } else if (editing) closeManage();
-        else if (renamingCol) setRenamingCol(null);
-        else if (mode === 'emoji' && emojiSearchOpen) closeEmojiSearch();
-        else if (mode === 'stickers' && searchOpen) closeSearch();
-        else onClose();
-      }
-    };
     document.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('keydown', onKey, true);
     };
-  }, [editing, labelEditing, newColOpen, renamingCol, mode, emojiSearchOpen, searchOpen, onClose]);
+  }, [onClose]);
 
   const tgMatchesId = telegramStickerMatchesId;
 

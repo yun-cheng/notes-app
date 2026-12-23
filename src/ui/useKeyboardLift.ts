@@ -31,7 +31,11 @@ export function useKeyboardLift(enabled = true) {
       const turned = window.innerWidth !== width;
       height = window.innerHeight;
       width = window.innerWidth;
-      if (turned || Math.abs(by) < KEYBOARD_MIN) return void (y = window.scrollY);
+      if (turned) {
+        lifted = false;
+        return void (y = window.scrollY);
+      }
+      if (Math.abs(by) < KEYBOARD_MIN) return void (y = window.scrollY);
       const writing = !!document.activeElement?.closest('.journal-dock');
       if (by > 0 && writing) lifted = true;
       else if (by < 0 && lifted) lifted = false;

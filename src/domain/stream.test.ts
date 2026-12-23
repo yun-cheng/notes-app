@@ -407,5 +407,14 @@ describe('unified reminder filter', () => {
     expect(datedFilter({ reminder: true })).toBeNull();
     expect(filterParts({ reminder: true, vaultId: 'v1' }).map((p) => p.part)).toEqual(['vaultId', 'reminder']);
   });
+
+  it('excludes cards expired by per-entry expiresAt or space-level autoDeleteSeconds', () => {
+    const expiredEntry = note('e1', 'Expired entry', { createdAt: 1_000, expiresAt: 5_000 });
+    const spaceAuto = { ...note('e2', 'Auto deleted', { createdAt: 1_000 }), vaultId: 'v-auto' };
+    const alive = { ...note('e3', 'Still alive', { createdAt: 100_000 }), vaultId: 'v-auto' };
+    const idx = buildIndex([expiredEntry, spaceAuto, alive]);
+    const vaultChats = new Map([['v-auto', { autoDeleteSeconds: 60 }]]);
+    expect(streamItems(idx, {}, TODAY, undefined, vaultChats, 110_000).map((i) => i.card.id)).toEqual(['e3']);
+  });
 });
 

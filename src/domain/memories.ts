@@ -1,3 +1,4 @@
+import { parseDateKey } from './dates';
 import { cityOf, distanceKm, type Gazetteer } from './placeNames';
 import { shotAt, type PhotoItem } from './photos';
 import { count as plural } from './plural';
@@ -29,14 +30,9 @@ function pickCover(items: readonly PhotoItem[]): PhotoItem {
   return items.find((i) => i.facts?.favorite && !i.video) ?? items.find((i) => !i.video) ?? items[0];
 }
 
-function parseDay(day: string): Date {
-  const [y, m, d] = day.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
-}
-
 function formatRange(firstDay: string, lastDay: string, todayYear: number, locale?: string): string {
-  const a = parseDay(firstDay);
-  const b = parseDay(lastDay);
+  const a = parseDateKey(firstDay);
+  const b = parseDateKey(lastDay);
   const sameYear = a.getFullYear() === b.getFullYear();
   const showYear = !sameYear || a.getFullYear() !== todayYear;
   if (firstDay === lastDay) {

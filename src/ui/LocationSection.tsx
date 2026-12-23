@@ -2,6 +2,7 @@ import { ADD_PLACES, setDisplayPrefs, useDisplayPrefs, type AddPlace } from './d
 import { Section } from './components';
 import { Choice } from './DisplaySection';
 import { Link } from 'react-router';
+import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { useCards } from '../state/CardsContext';
 import { askForPlace, usePlaceChoices } from './location';
 import { useToast } from './Toast';
@@ -15,10 +16,10 @@ import { useToast } from './Toast';
 export function LocationSection() {
   const prefs = useDisplayPrefs();
   const toast = useToast();
-  const { vaults } = useCards();
+  const { vaults, locked } = useCards();
   const choices = usePlaceChoices();
-  // The spaces with their own choice on this device, so the exceptions are in sight, each a step from its setting.
-  const own = vaults.filter((v) => choices[v.id]);
+  // The spaces with their own choice on this device, hiding locked hidden spaces and respecting disguised names.
+  const own = vaults.filter((v) => choices[v.id] && !(v.hidden && locked.has(v.id)));
   const pick = async (addPlace: AddPlace) => {
     if (addPlace === 'on' && !(await askForPlace())) return toast('Location access was refused. Allow it for this site in the browser, then turn this on again.');
     setDisplayPrefs({ addPlace });
@@ -37,7 +38,7 @@ export function LocationSection() {
           {own.map((v, i) => (
             <span key={v.id}>
               {i > 0 && ', '}
-              <Link to={`/vault/${encodeURIComponent(v.id)}/preferences`}>{v.name}</Link> ({choices[v.id] === 'on' ? 'On' : 'Off'})
+              <Link to={`/vault/${encodeURIComponent(v.id)}/preferences`}>{resolveLockedDisplay(v, locked.has(v.id)).name}</Link> ({choices[v.id] === 'on' ? 'On' : 'Off'})
             </span>
           ))}
           .

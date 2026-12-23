@@ -6,6 +6,7 @@ import type { ExpressionSpecification, GeoJSONSource, Map as MapLibre, Marker } 
 import '../../node_modules/maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from '../../node_modules/maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import { heatPeak, type HeatSpot } from '../domain/heat';
+import { BEFORE_LOCK_EVENT } from '../domain/locks';
 import { boundsOf, type Bounds, type MapPoint } from '../domain/mapPoints';
 
 maplibregl.setWorkerUrl(workerUrl);
@@ -141,6 +142,12 @@ const MAX_THUMB_CACHE = 256;
 const thumbCache = new Map<string, string>();
 let thumbCacheAccount = '';
 
+/** Purges cached thumbnail URLs and last-visited map coordinates (used on vault lock and account switch). */
+export function clearMapViewCaches() {
+  thumbCache.clear();
+  left.clear();
+}
+
 function cacheThumb(id: string, url: string) {
   thumbCache.delete(id);
   thumbCache.set(id, url);
@@ -172,9 +179,11 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
     if (!box.current) return;
     const accountPrefix = keep.split('|')[0] ?? '';
     if (accountPrefix !== thumbCacheAccount) {
-      thumbCache.clear();
+      clearMapViewCaches();
       thumbCacheAccount = accountPrefix;
     }
+    const onLock = () => clearMapViewCaches();
+    window.addEventListener(BEFORE_LOCK_EVENT, onLock);
     lastPointsKey.current = pointsKey(latest.current.points);
     const start = latest.current.initial;
     const map_kept = left.get(keep);
@@ -449,6 +458,7 @@ export default function MapView({ points, styleUrl, keep, asLeft = false, thumb,
       settle.current = () => undefined;
       for (const type of ['pointerdown', 'wheel', 'keydown']) el.removeEventListener(type, touched, { capture: true });
       window.removeEventListener('online', online);
+      window.removeEventListener(BEFORE_LOCK_EVENT, onLock);
       resize.disconnect();
       for (const { marker } of markers.current.values()) marker.remove();
       markers.current.clear();

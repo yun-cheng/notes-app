@@ -1,3 +1,4 @@
+import type { VaultChatSettings } from './chatSettings';
 import { mediaItems, type Media } from './content';
 import { entryDays, onEveryPage, type DayItem, type ItemDay } from './library';
 import type { Card } from './types';
@@ -35,8 +36,13 @@ export function shotAt(item: Pick<Media, 'facts'>, card: Pick<Card, 'createdAt'>
  * was taken (`shotAt`): an entry's own in the order they're in it when they say no more. One in two entries, as a
  * copy of a template leaves it, shows once, with the newer.
  */
-export function photoDays(cards: readonly Card[], range?: readonly [string, string]): PhotoDay[] {
-  const found = entryDays(cards, libraryMedia, true).flatMap((d) => d.items);
+export function photoDays(
+  cards: readonly Card[],
+  range?: readonly [string, string],
+  vaultChats?: ReadonlyMap<string, VaultChatSettings | null | undefined>,
+  now?: number,
+): PhotoDay[] {
+  const found = entryDays(cards, libraryMedia, true, vaultChats, now).flatMap((d) => d.items);
   const placed = found
     .map((item, order) => ({ item, order, ...shotAt(item, item.card) }))
     .filter((p) => !range || (p.day >= range[0] && p.day <= range[1]));

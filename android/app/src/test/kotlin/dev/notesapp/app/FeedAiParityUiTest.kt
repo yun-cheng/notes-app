@@ -220,7 +220,10 @@ class FeedAiParityUiTest {
         composeRule.onNodeWithContentDescription("Auto-summarize post on open for PTT Soft_Job")
             .performScrollTo()
             .performClick()
-        NotesUiTestEnv.waitUntil { server.tasteRequests.size == 1 }
+        NotesUiTestEnv.waitUntil {
+            server.tasteRequests.size == 1 &&
+                FeedAutoSummarizeCache.peekPrefs(m.accountId)?.autoSummarizePosts == true
+        }
         assertEquals(true, server.feedTasteProfile.autoSummarizePosts)
         assertEquals(listOf("ptt:soft_job"), server.feedTasteProfile.autoSummarizePostSources)
         assertTrue(FeedAutoSummarizeCache.peekPrefs(m.accountId)?.autoSummarizePosts == true)

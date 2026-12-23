@@ -1,7 +1,7 @@
 import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, Navigate, Outlet, useLocation, useNavigate, useParams } from 'react-router';
 import { canWriteIn, diaryVault, quickNotesVault } from '../../domain/access';
-import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
+import { canPinWithRole, canPostWithRole, formatCountdown, isChatSpace, isFeedCardSensitive, isFeedSourceKeySensitive, isFeedSpace, isOneOnOne, isSavedMessages, isVaultAdmin } from '../../domain/chatSettings';
 import { computePostVelocity, computeRawEngagement, feedSourceKey, formatFeedSourceKeyLabel } from '../../domain/feedAdaptive';
 import { parseFeedTitle } from '../../domain/feedDisplay';
 import { isDateKey, relativeDay, relativeDayInSentence, toDateKey } from '../../domain/dates';
@@ -316,6 +316,7 @@ function parseFeedUrlFilters(search: string): {
   readSort: 'read-time' | 'rank';
   time: 'all' | '24h' | '3d' | '7d';
   pinned: boolean;
+  sensitive: boolean;
   streamSort: 'newest' | 'hot' | 'oldest';
 } {
   const p = new URLSearchParams(search);
@@ -328,6 +329,7 @@ function parseFeedUrlFilters(search: string): {
   const rawTime = p.get('time');
   const time = rawTime === '24h' || rawTime === '3d' || rawTime === '7d' ? rawTime : 'all';
   const pinned = p.get('pinned') === '1';
+  const sensitive = p.get('sensitive') === '1';
   const rawSort = p.get('fsort');
   const streamSort = rawSort === 'hot' || rawSort === 'oldest' ? rawSort : 'newest';
   return {
@@ -337,6 +339,7 @@ function parseFeedUrlFilters(search: string): {
     readSort,
     time,
     pinned,
+    sensitive,
     streamSort,
   };
 }
@@ -395,6 +398,7 @@ function JournalStream() {
   const feedReadSort = urlFeedFilters.readSort;
   const feedTimeRange = urlFeedFilters.time;
   const feedPinnedOnly = urlFeedFilters.pinned;
+  const feedShowSensitive = urlFeedFilters.sensitive;
   const feedStreamSort = urlFeedFilters.streamSort;
 
   const readLiveSearch = useCallback(
@@ -436,6 +440,10 @@ function JournalStream() {
   );
   const setFeedPinnedOnly = useCallback(
     (next: boolean) => updateFeedQueryParams({ pinned: next ? '1' : null }),
+    [updateFeedQueryParams],
+  );
+  const setFeedShowSensitive = useCallback(
+    (next: boolean) => updateFeedQueryParams({ sensitive: next ? '1' : null }),
     [updateFeedQueryParams],
   );
   const setFeedStreamSort = useCallback(
@@ -721,11 +729,34 @@ function JournalStream() {
         } else if (label.toLowerCase().startsWith('dcard ') && vaultNameLow.startsWith('dcard')) {
           label = label.slice(6);
         }
+        if (isFeedSourceKeySensitive(key, vault?.chat?.feed)) label = `${label} · Sensitive`;
         return { key, label, count };
       });
-  }, [inFeedSpace, items, vault?.name]);
-  const { feedFilteredItems, feedReadCount, feedReadHiddenCount, feedPendingReadSweepCount } = useMemo(() => {
-    if (!showFeedNewsroom) return { feedFilteredItems: items, feedReadCount: 0, feedReadHiddenCount: 0, feedPendingReadSweepCount: 0 };
+  }, [inFeedSpace, items, vault?.name, vault?.chat?.feed]);
+  const hasSensitiveBoards = useMemo(() => {
+    if (!showFeedNewsroom) return false;
+    if (inFeedSpace) return (vault?.chat?.feed?.sensitiveSources?.length ?? 0) > 0;
+    return vaults.some((v) => !v.withheld && !locked.has(v.id) && isFeedSpace(v) && (v.chat?.feed?.sensitiveSources?.length ?? 0) > 0);
+  }, [showFeedNewsroom, inFeedSpace, vault?.chat?.feed?.sensitiveSources, vaults, locked]);
+  const visiblePinnedEntries = useMemo(() => {
+    if (!inFeedSpace || feedShowSensitive) return pinnedEntries;
+    return pinnedEntries.filter(
+      (c) =>
+        !isFeedCardSensitive(c.feed, vaultById.get(c.vaultId)?.chat?.feed) &&
+        !isFeedCardSensitive(c.feed, vault?.chat?.feed),
+    );
+  }, [inFeedSpace, feedShowSensitive, pinnedEntries, vaultById, vault?.chat?.feed]);
+
+  const { feedFilteredItems, feedReadCount, feedReadHiddenCount, feedPendingReadSweepCount, feedSensitiveHiddenCount } = useMemo(() => {
+    if (!showFeedNewsroom) {
+      return {
+        feedFilteredItems: items,
+        feedReadCount: 0,
+        feedReadHiddenCount: 0,
+        feedPendingReadSweepCount: 0,
+        feedSensitiveHiddenCount: 0,
+      };
+    }
     const cutoff =
       inFeedSpace && feedTimeRange === '24h'
         ? Date.now() - 86_400_000
@@ -734,8 +765,10 @@ function JournalStream() {
           : inFeedSpace && feedTimeRange === '7d'
             ? Date.now() - 7 * 86_400_000
             : 0;
+    let sensitiveHidden = 0;
     let preRead = items;
     if (
+      !feedShowSensitive ||
       (inFeedSpace && (feedSourceFilter || cutoff > 0 || feedPinnedOnly)) ||
       feedCategoryFilter ||
       feedTopicFilter ||
@@ -750,6 +783,19 @@ function JournalStream() {
         if (feedGenderFilter && !matchesFeedGenderFilter(feedGenderFilter, c)) return false;
         if (cutoff > 0 && c.createdAt < cutoff) return false;
         if (inFeedSpace && feedPinnedOnly && !(c.pinnedAt && c.pinnedAt > 0)) return false;
+        if (
+          !feedShowSensitive &&
+          (isFeedCardSensitive(c.feed, vaultById.get(c.vaultId)?.chat?.feed) ||
+            (inFeedSpace && isFeedCardSensitive(c.feed, vault?.chat?.feed)))
+        ) {
+          const matchesReadFilter =
+            feedReadFilter === 'all' ||
+            (feedReadFilter === 'unread'
+              ? !(sessionReadSnapshot.has(c.id) && readFeedIds.has(c.id))
+              : readFeedIds.has(c.id));
+          if (matchesReadFilter) sensitiveHidden++;
+          return false;
+        }
         return true;
       });
     }
@@ -805,7 +851,13 @@ function JournalStream() {
       });
     }
     const pendingReadSweepCount = feedReadFilter === 'unread' ? Math.max(0, readCount - hiddenReadCount) : 0;
-    return { feedFilteredItems: out, feedReadCount: readCount, feedReadHiddenCount: hiddenReadCount, feedPendingReadSweepCount: pendingReadSweepCount };
+    return {
+      feedFilteredItems: out,
+      feedReadCount: readCount,
+      feedReadHiddenCount: hiddenReadCount,
+      feedPendingReadSweepCount: pendingReadSweepCount,
+      feedSensitiveHiddenCount: sensitiveHidden,
+    };
   }, [
     showFeedNewsroom,
     inFeedSpace,
@@ -816,6 +868,9 @@ function JournalStream() {
     feedGenderFilter,
     feedTimeRange,
     feedPinnedOnly,
+    feedShowSensitive,
+    vaultById,
+    vault?.chat?.feed,
     feedReadFilter,
     feedReadSort,
     readFeedIds,
@@ -1471,6 +1526,7 @@ function JournalStream() {
     !!feedCategoryFilter ||
     !!feedTopicFilter ||
     !!feedGenderFilter ||
+    feedShowSensitive ||
     feedReadFilter !== 'unread';
   const handleFeedSourceFilterChange = useCallback(
     (key: string) => {
@@ -1494,7 +1550,7 @@ function JournalStream() {
       });
       const cur = new URLSearchParams(readLiveSearch());
       const nextUrl = new URL(nextPath, 'http://local');
-      for (const keep of ['mode', 'window', 'topic', 'gender', 'read', 'rsort', 'time', 'pinned', 'fsort']) {
+      for (const keep of ['mode', 'window', 'topic', 'gender', 'read', 'rsort', 'time', 'pinned', 'sensitive', 'fsort']) {
         const v = cur.get(keep);
         if (v) nextUrl.searchParams.set(keep, v);
       }
@@ -1559,6 +1615,7 @@ function JournalStream() {
         rsort: null,
         time: null,
         pinned: null,
+        sensitive: null,
       });
       return;
     }
@@ -1732,7 +1789,7 @@ function JournalStream() {
                 <LiveLocationBanner vaultId={openReadableVaultId} />
               )}
               <SpaceTranslateBar />
-              <PinnedBanner pinned={pinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
+              <PinnedBanner pinned={visiblePinnedEntries} onJump={jumpToEntry} names={!effectiveOneOnOne} canUnpin={!viewOnly && (!vault || canPinWithRole(vault.role, vault.chat))} />
             </>
           )
         }
@@ -1785,7 +1842,7 @@ function JournalStream() {
                   vaultId={filter.vaultId}
                   mode={newsroomMode}
                   onModeChange={handleNewsroomModeChange}
-                  filtered={filtered || feedSpaceNarrowed || !!filter.feedPlatform || !!filter.vaultIds?.length}
+                  filtered={isNarrowed({ ...filter, feeds: undefined }) || feedSpaceNarrowed || !!filter.feedPlatform || !!filter.vaultIds?.length}
                   searchWords={words}
                   filterBarHost={feedFilterHost}
                   sourceOptions={
@@ -1813,14 +1870,31 @@ function JournalStream() {
                   timeRange={inFeedSpace ? feedTimeRange : undefined}
                   onTimeRangeChange={inFeedSpace ? setFeedTimeRange : undefined}
                   pinnedOnly={inFeedSpace ? feedPinnedOnly : undefined}
-                  hasPinned={inFeedSpace ? pinnedEntries.length > 0 : undefined}
+                  hasPinned={inFeedSpace ? visiblePinnedEntries.length > 0 : undefined}
                   onPinnedOnlyChange={inFeedSpace ? setFeedPinnedOnly : undefined}
+                  showSensitive={feedShowSensitive}
+                  hasSensitiveBoards={hasSensitiveBoards}
+                  sensitiveHiddenCount={feedSensitiveHiddenCount}
+                  onShowSensitiveChange={setFeedShowSensitive}
                   streamSort={inFeedSpace ? feedStreamSort : undefined}
                   onStreamSortChange={inFeedSpace ? setFeedStreamSort : undefined}
                   onClearAllFilters={handleClearAllFeedFilters}
                   refreshSeq={feedRefreshSeq}
                   chronologicalView={
-                    feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (
+                    visibleStreamItems.length === 0 && !feedShowSensitive && feedSensitiveHiddenCount > 0 ? (
+                      <>
+                        <div className="newsroom-empty">
+                          <p>
+                            {feedSensitiveHiddenCount} {feedSensitiveHiddenCount === 1 ? 'post' : 'posts'} from sensitive boards{' '}
+                            {feedSensitiveHiddenCount === 1 ? 'is' : 'are'} hidden.
+                          </p>
+                          <button type="button" className="btn btn--quiet" onClick={() => setFeedShowSensitive(true)}>
+                            Show sensitive
+                          </button>
+                        </div>
+                        {dcardTopicFooterNode && <div className="dcard-topic-feed-wrap">{dcardTopicFooterNode}</div>}
+                      </>
+                    ) : feedReadFilter === 'unread' && visibleStreamItems.length === 0 && feedReadHiddenCount > 0 ? (
                       <>
                         <div className="newsroom-empty">
                           <p>

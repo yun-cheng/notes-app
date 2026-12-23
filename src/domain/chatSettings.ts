@@ -1,5 +1,7 @@
 import { MAX_DCARD_BOARDS, normalizeDcardBoardList } from './dcardParser';
+import { feedSourceKey, normalizeSourceKey } from './feedAdaptive';
 import { isGenericAnonymousAuthor } from './feedDisplay';
+import type { CardFeedSource } from './types';
 
 /** The layouts a space can open on by default (since 2026-12-06). */
 export const SPACE_LAYOUTS = ['list', 'board', 'calendar', 'timeline', 'map', 'photos', 'links', 'files'] as const;
@@ -80,6 +82,8 @@ export interface SpaceFeedSettings {
   dcardAutoSyncMinutes?: number;
   /** How many hot Dcard posts to slowly SPA-click in the background after board sync (0 = off / passive capture only, 10 = slow top 10, 30 = slow top 30). */
   dcardHotPrefetchLimit?: 0 | 10 | 30;
+  /** Canonical source/board keys (e.g. `['dcard:sex', 'ptt:sex', 'rss:example.com']`) marked as sensitive (hidden by default until toggled on). */
+  sensitiveSources?: string[];
 }
 
 export const DCARD_POSTS_PER_BOARD_OPTIONS = [
@@ -116,6 +120,55 @@ export const FEED_RETENTION_OPTIONS = [
 
 const MAX_FEED_RETENTION_DAYS = 365;
 const MAX_FEED_MUTES = 50;
+const MAX_SENSITIVE_SOURCES = 50;
+
+/** Normalizes a list of canonical board/source keys marked as sensitive (e.g. `dcard:sex`, `ptt:gossiping`). */
+export function normalizeSensitiveSources(rawList: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of rawList) {
+    const key = normalizeSourceKey(item);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+    if (out.length >= MAX_SENSITIVE_SOURCES) break;
+  }
+  return out;
+}
+
+/** Toggles a canonical board/source key inside `sensitiveSources`. */
+export function toggleSensitiveSource(cur: readonly string[] | undefined, sourceKey: string): string[] {
+  const key = normalizeSourceKey(sourceKey);
+  if (!key) return normalizeSensitiveSources(cur ?? []);
+  const list = normalizeSensitiveSources(cur ?? []);
+  return list.includes(key) ? list.filter((k) => k !== key) : normalizeSensitiveSources([...list, key]);
+}
+
+/** Returns true when a canonical board/source key matches any sensitive entry (exact or bare-platform prefix like `dcard`). */
+export function isFeedSourceKeySensitive(
+  sourceKey: string | null | undefined,
+  settings: SpaceFeedSettings | null | undefined,
+): boolean {
+  if (!sourceKey || !settings?.sensitiveSources?.length) return false;
+  const key = normalizeSourceKey(sourceKey);
+  if (!key) return false;
+  const sep = key.indexOf(':');
+  const barePlatform = sep > 0 ? key.slice(0, sep) : '';
+  return settings.sensitiveSources.some((s) => {
+    const norm = normalizeSourceKey(s);
+    if (!norm) return false;
+    return norm === key || (!!barePlatform && norm === barePlatform);
+  });
+}
+
+/** Returns true when a feed post belongs to a board/source marked sensitive in its Space's feed settings. */
+export function isFeedCardSensitive(
+  feed: CardFeedSource | null | undefined,
+  settings: SpaceFeedSettings | null | undefined,
+): boolean {
+  if (!feed || !settings?.sensitiveSources?.length) return false;
+  return isFeedSourceKeySensitive(feedSourceKey(feed), settings);
+}
 
 /** Normalizes a feed mute list (keywords or authors): trims, caps length, deduplicates case-insensitively. */
 export function normalizeFeedMuteList(rawList: readonly string[], opts?: { stripLeadingAt?: boolean }): string[] {
@@ -345,6 +398,14 @@ export function parseVaultChatSettings(raw: unknown): VaultChatSettings | null |
         return undefined;
       }
       if (f.dcardHotPrefetchLimit !== 0) parsedFeed.dcardHotPrefetchLimit = f.dcardHotPrefetchLimit as 10 | 30;
+    }
+    if (f.sensitiveSources !== undefined && f.sensitiveSources !== null) {
+      if (!Array.isArray(f.sensitiveSources) || f.sensitiveSources.length > MAX_SENSITIVE_SOURCES) return undefined;
+      for (const item of f.sensitiveSources) {
+        if (typeof item !== 'string') return undefined;
+      }
+      const normalizedSensitive = normalizeSensitiveSources(f.sensitiveSources as string[]);
+      if (normalizedSensitive.length) parsedFeed.sensitiveSources = normalizedSensitive;
     }
     if (Object.keys(parsedFeed).length) out.feed = parsedFeed;
   }

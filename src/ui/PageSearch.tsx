@@ -27,7 +27,7 @@ export function usePageSearch({ placeholder, fromFoot = false, off = false, init
   useBackToClose(() => setQuery(null), !off && query !== null);
   const words = off ? '' : (query?.trim() ?? '');
   const engine = useMemo(() => (!off && words ? buildSearch(index, vision) : null), [index, vision, !off && !!words]);
-  const found = useMemo(() => (engine ? new Set(engine.search(words, { vaultChats }).map((h) => h.card.id)) : null), [engine, words, vaultChats]);
+  const found = useMemo(() => (engine ? new Set(engine.search(words, { vaultChats, includeSensitive: true }).map((h) => h.card.id)) : null), [engine, words, vaultChats]);
   const box = useRef<HTMLInputElement>(null);
   const open = () => {
     setQuery((q) => q ?? '');

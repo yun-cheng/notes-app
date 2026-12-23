@@ -484,10 +484,14 @@ async function changeVault(db: Database, userId: string, current: Vault, update:
   const ending = encryption && !current.encryption ? unshare(db, `SELECT id FROM cards WHERE vault_id = ?`, id) : [];
   // Drop server-stored translations & feed AI enrichments/briefings once encryption or cloud_translate turns off.
   const dropTranslations = (encryption && !current.encryption) || (!cloudTranslate && current.cloud_translate !== false);
+  const prevSensitive = JSON.stringify(current.chat?.feed?.sensitiveSources ?? []);
+  const nextSensitive = JSON.stringify(chat?.feed?.sensitiveSources ?? []);
+  const sensitiveChanged = prevSensitive !== nextSensitive;
   const newlyPrivateBriefings =
     becamePrivate ||
     (hidden && !current.hidden) ||
-    (needPin && !current.members_need_pin);
+    (needPin && !current.members_need_pin) ||
+    sensitiveChanged;
   if (dropTranslations) {
     ending.push(
       db.prepare(`DELETE FROM card_translations WHERE card_id IN (SELECT id FROM cards WHERE vault_id = ?)`).bind(id),

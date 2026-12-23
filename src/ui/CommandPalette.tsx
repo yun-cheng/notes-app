@@ -11,7 +11,7 @@ import { buildSearch } from '../domain/search';
 import { usePhotoVision } from './photoVision';
 import { CONTAINS_LABEL, SORT_LABEL, STATUS_LABEL, TYPE_LABEL, WHEN_LABEL, type Contains, type EntryType, type BaseSort, type StreamFilter, type TodoStatus } from '../domain/stream';
 import type { Card } from '../domain/types';
-import { isFeedSpace } from '../domain/chatSettings';
+import { isFeedCardSensitive, isFeedSpace } from '../domain/chatSettings';
 import { useCards, useServices, useToday } from '../state/CardsContext';
 import { useFeature } from '../state/features';
 import { reportUnder } from './reportHere';
@@ -165,12 +165,17 @@ export function usePaletteCommands({ onShortcuts, enabled = true }: { onShortcut
           if (!isLocked && isFeedSpace(vault) && actionsRef.current.current.vaultId !== vault.id) {
             const saved = getRememberedFeedPost(accountId, vault.id);
             const savedCard = saved ? index.byId.get(saved.cardId) : undefined;
+            const savedAllowsSensitive =
+              !!saved && new URLSearchParams(saved.backgroundPath.split('?')[1] ?? '').get('sensitive') === '1';
+            const savedIsSensitive =
+              !!savedCard && savedCard.type !== 'tag' && isFeedCardSensitive(savedCard.feed, vault.chat?.feed);
             if (
               saved &&
               isVaultJournalPath(saved.backgroundPath, vault.id) &&
               savedCard &&
               !savedCard.deleted &&
-              savedCard.vaultId === vault.id
+              savedCard.vaultId === vault.id &&
+              (!savedIsSensitive || savedAllowsSensitive)
             ) {
               void actionsRef.current.navigate(entryPath(saved.cardId), {
                 state: makeRestoredFeedPostState(saved.backgroundPath),

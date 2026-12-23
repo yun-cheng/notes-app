@@ -228,4 +228,21 @@ describe('search kind classification', () => {
     expect(eng.search('ephemeral', { vaultChats, now: 30_000 }).map((h) => h.card.id)).toEqual(['a1', 'n1']);
     expect(eng.search('ephemeral', { vaultChats, now: 120_000 }).map((h) => h.card.id)).toEqual(['n1']);
   });
+
+  it('excludes posts from sensitive feed boards by default unless includeSensitive is true', () => {
+    const sensPost = {
+      ...note('s1', 'Shared keyword sensitive'),
+      vaultId: 'feed-vault',
+      feed: { platform: 'dcard' as const, dcardForum: 'sex' },
+    };
+    const safePost = {
+      ...note('s2', 'Shared keyword safe'),
+      vaultId: 'feed-vault',
+      feed: { platform: 'dcard' as const, dcardForum: 'tech_job' },
+    };
+    const eng = buildSearch(buildIndex([sensPost, safePost]));
+    const vaultChats = new Map([['feed-vault', { feed: { enabled: true as const, sensitiveSources: ['dcard:sex'] } }]]);
+    expect(eng.search('keyword', { vaultChats }).map((h) => h.card.id)).toEqual(['s2']);
+    expect(eng.search('keyword', { vaultChats, includeSensitive: true }).map((h) => h.card.id).sort()).toEqual(['s1', 's2']);
+  });
 });

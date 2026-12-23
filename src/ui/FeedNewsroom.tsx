@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
-import { feedMuteReason, isVaultAdmin } from '../domain/chatSettings';
+import { feedMuteReason, isFeedCardSensitive, isVaultAdmin } from '../domain/chatSettings';
 import { plainText } from '../domain/content';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey, formatFeedSourceKeyLabel, normalizeSourceKey, type FeedBoardDiscovery } from '../domain/feedAdaptive';
@@ -72,6 +72,7 @@ import {
   consumePendingFeedScrollRestore,
   getRememberedFeedScroll,
   rememberFeedScroll,
+  rememberFeedTopPost,
   restoreFeedListScroll,
   subscribeFeedScrollRestore,
 } from './feedSpaceSession';
@@ -236,6 +237,10 @@ export interface FeedNewsroomProps {
   pinnedOnly?: boolean;
   hasPinned?: boolean;
   onPinnedOnlyChange?: (next: boolean) => void;
+  showSensitive?: boolean;
+  hasSensitiveBoards?: boolean;
+  sensitiveHiddenCount?: number;
+  onShowSensitiveChange?: (next: boolean) => void;
   streamSort?: FeedStreamSort;
   onStreamSortChange?: (next: FeedStreamSort) => void;
   /** Optional atomic reset handler so clearing multiple URL-backed filters happens in a single navigation. */
@@ -276,6 +281,10 @@ export default function FeedNewsroom({
   pinnedOnly = false,
   hasPinned = false,
   onPinnedOnlyChange,
+  showSensitive = false,
+  hasSensitiveBoards = false,
+  sensitiveHiddenCount = 0,
+  onShowSensitiveChange,
   streamSort = 'newest',
   onStreamSortChange,
   onClearAllFilters,
@@ -1079,6 +1088,22 @@ export default function FeedNewsroom({
   ]);
 
   const skipTrackKey = useMemo(() => clusters.map((c) => c.primary.card.id).join(','), [clusters]);
+
+  // Publish the personalized #1 top post of an unfiltered For You feed space so the sidebar shows the exact top post.
+  const topForYouCardId =
+    !filtered &&
+    !searchWords &&
+    !selectedLabel &&
+    mode === 'for-you' &&
+    readFilter === 'unread' &&
+    !showSensitive &&
+    currentVault?.chat?.feed?.defaultMode !== 'latest'
+      ? (clusters[0]?.primary.card.id ?? null)
+      : undefined;
+  useEffect(() => {
+    if (!vaultId || topForYouCardId === undefined) return;
+    rememberFeedTopPost(accountId, vaultId, topForYouCardId);
+  }, [accountId, vaultId, topForYouCardId]);
   const currentVaultTrackable =
     !currentVault ||
     (!currentVault.encryption &&
@@ -1348,6 +1373,9 @@ export default function FeedNewsroom({
                       <Icon name="pin" size={12} />
                     </span>
                   )}
+                  {isFeedCardSensitive(card.feed, vaultById.get(card.vaultId)?.chat?.feed) && (
+                    <span className="feed-sensitive-badge">Sensitive</span>
+                  )}
                   {ai && <span className="newsroom-kind-pill">{FEED_KIND_LABELS[ai.kind]}</span>}
                   {onHideMuted && (
                     <button type="button" className="bubble__muffler-btn" onClick={onHideMuted}>
@@ -1538,7 +1566,8 @@ export default function FeedNewsroom({
     (!!onReadFilterChange && readFilter !== 'unread') ||
     (!!onTimeRangeChange && timeRange !== 'all') ||
     !!selectedLabel ||
-    (!!onPinnedOnlyChange && pinnedOnly);
+    (!!onPinnedOnlyChange && pinnedOnly) ||
+    (!!onShowSensitiveChange && showSensitive);
 
   const readPickItems = (): PickItem[] => [
     { key: 'unread', label: 'Unread', checked: readFilter === 'unread', onPick: () => onReadFilterChange?.('unread') },
@@ -1661,6 +1690,7 @@ export default function FeedNewsroom({
     if (readFilter !== 'unread' && onReadFilterChange) onReadFilterChange('unread');
     if (timeRange !== 'all' && onTimeRangeChange) onTimeRangeChange('all');
     if (pinnedOnly && onPinnedOnlyChange) onPinnedOnlyChange(false);
+    if (showSensitive && onShowSensitiveChange) onShowSensitiveChange(false);
   };
 
   const categoryChipLabel = categoryFilter ? formatFeedCategoryFilterLabel(categoryFilter, currentSpaceName) : '';
@@ -1750,6 +1780,21 @@ export default function FeedNewsroom({
             onClick={() => onPinnedOnlyChange(!pinnedOnly)}
           >
             Pinned
+          </button>
+        )}
+        {onShowSensitiveChange && (hasSensitiveBoards || showSensitive || sensitiveHiddenCount > 0) && (
+          <button
+            type="button"
+            className={`chip filter-chip filter-chip--toggle${showSensitive ? ' is-set' : ''}`}
+            aria-pressed={showSensitive}
+            title={
+              showSensitive
+                ? 'Showing posts from boards marked sensitive — click to hide'
+                : 'Show posts from boards marked sensitive'
+            }
+            onClick={() => onShowSensitiveChange(!showSensitive)}
+          >
+            {!showSensitive && sensitiveHiddenCount > 0 ? `Sensitive (${sensitiveHiddenCount})` : 'Sensitive'}
           </button>
         )}
         {hasActiveFilter && (
@@ -2046,7 +2091,9 @@ export default function FeedNewsroom({
               {visualItems.length === 0 ? (
                 <div className="newsroom-empty">
                   <p>
-                    {cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
+                    {cards.length === 0 && !showSensitive && sensitiveHiddenCount > 0
+                      ? `${sensitiveHiddenCount} ${sensitiveHiddenCount === 1 ? 'post' : 'posts'} from sensitive boards ${sensitiveHiddenCount === 1 ? 'is' : 'are'} hidden.`
+                      : cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
                       ? `You’re all caught up (${readHiddenCount} read ${readHiddenCount === 1 ? 'post' : 'posts'}).`
                       : cards.length === 0 && readFilter === 'read'
                         ? 'No read posts yet.'
@@ -2054,12 +2101,17 @@ export default function FeedNewsroom({
                           ? `No visual posts labeled #${selectedLabel} match your current filters.`
                           : 'No photo or visual feed posts yet. Instagram, photo-bearing RSS posts, and visual-tagged items appear here.'}
                   </p>
+                  {cards.length === 0 && !showSensitive && sensitiveHiddenCount > 0 && onShowSensitiveChange && (
+                    <button type="button" className="btn btn--quiet" onClick={() => onShowSensitiveChange(true)}>
+                      Show sensitive
+                    </button>
+                  )}
                   {cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0 && onReadFilterChange && (
                     <button type="button" className="btn btn--quiet" onClick={() => onReadFilterChange('read')}>
                       Show read posts
                     </button>
                   )}
-                  {cards.length === 0 && !filtered && readHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
+                  {cards.length === 0 && !filtered && readHiddenCount === 0 && sensitiveHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
                     <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}/feeds`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>
@@ -2166,6 +2218,9 @@ export default function FeedNewsroom({
                                 <time className="newsroom-card__age" title={visualAge.full}>
                                   {visualAge.label}
                                 </time>
+                                {isFeedCardSensitive(card.feed, vaultById.get(card.vaultId)?.chat?.feed) && (
+                                  <span className="feed-sensitive-badge">Sensitive</span>
+                                )}
                                 {isRead && (
                                   <span className="feed-read-mark" title="Read" aria-label="Read">
                                     <Icon name="check" size={12} />
@@ -2368,9 +2423,13 @@ export default function FeedNewsroom({
                 <div className="newsroom-empty">
                   <p>
                     {searchWords
-                      ? cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
-                        ? `No unread posts match “${searchWords}” (${readHiddenCount} read ${readHiddenCount === 1 ? 'post matches' : 'posts match'}).`
-                        : `Nothing in your feeds has “${searchWords}” in it.`
+                      ? cards.length === 0 && !showSensitive && sensitiveHiddenCount > 0
+                        ? `No visible posts match “${searchWords}” (${sensitiveHiddenCount} sensitive ${sensitiveHiddenCount === 1 ? 'post' : 'posts'} hidden).`
+                        : cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
+                          ? `No unread posts match “${searchWords}” (${readHiddenCount} read ${readHiddenCount === 1 ? 'post matches' : 'posts match'}).`
+                          : `Nothing in your feeds has “${searchWords}” in it.`
+                      : cards.length === 0 && !showSensitive && sensitiveHiddenCount > 0
+                        ? `${sensitiveHiddenCount} ${sensitiveHiddenCount === 1 ? 'post' : 'posts'} from sensitive boards ${sensitiveHiddenCount === 1 ? 'is' : 'are'} hidden.`
                       : cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0
                         ? `You’re all caught up (${readHiddenCount} read ${readHiddenCount === 1 ? 'post' : 'posts'}).`
                         : cards.length === 0 && readFilter === 'read'
@@ -2393,12 +2452,17 @@ export default function FeedNewsroom({
                                     ? `No posts labeled #${selectedLabel} match your current filters.`
                                     : 'No feed posts match your current filters.'}
                   </p>
+                  {cards.length === 0 && !showSensitive && sensitiveHiddenCount > 0 && onShowSensitiveChange && (
+                    <button type="button" className="btn btn--quiet" onClick={() => onShowSensitiveChange(true)}>
+                      Show sensitive
+                    </button>
+                  )}
                   {cards.length === 0 && readFilter === 'unread' && readHiddenCount > 0 && onReadFilterChange && (
                     <button type="button" className="btn btn--quiet" onClick={() => onReadFilterChange('read')}>
                       Show read posts
                     </button>
                   )}
-                  {cards.length === 0 && !filtered && readHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
+                  {cards.length === 0 && !filtered && readHiddenCount === 0 && sensitiveHiddenCount === 0 && !searchWords && vaultId && canManageCurrentFeedSpace && (
                     <Link className="btn btn--primary" to={`/vault/${encodeURIComponent(vaultId)}/feeds`} state={{ fromSpace: true }}>
                       Manage feed sources
                     </Link>

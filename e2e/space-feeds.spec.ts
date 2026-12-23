@@ -1090,7 +1090,7 @@ test('Taiwan PTT Feeds: PTT board preset setup, push badges, live 推/噓/原PO 
     //    verify persistence across reload AND automatic sync with Feed algorithm (`/vault/:id/algorithm`), then confirm
     //    opening a post auto-summarizes BOTH the post and comments (showing `Cached` + `Refresh` sending `force: true`).
     await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
-    const boardAutoGroup = page.getByRole('group', { name: /Auto-summarize on open for PTT Soft_Job/i });
+    const boardAutoGroup = page.getByRole('group', { name: /Board options for PTT Soft_Job/i });
     await expect(boardAutoGroup).toBeVisible({ timeout: 15_000 });
     const boardPostToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize post on open for PTT Soft_Job/i });
     const boardCommentsToggle = boardAutoGroup.getByRole('button', { name: /Auto-summarize comments on open for PTT Soft_Job/i });
@@ -4523,6 +4523,174 @@ test('Dcard gender filter, anonymous silhouette avatar, column post images, post
     guard.assertClean();
   } finally {
     void bridgeToken;
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('feed title keeps steady color on hover, sensitive board setting hides/toggles sensitive posts, and sidebar shows top post', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  const marker = `sens-${Date.now().toString(36)}`;
+  const visualDir = process.env.CAPTURE_VISUAL_DIR || '';
+  let vaultId = '';
+
+  await signInDemo(page, 'demo');
+
+  try {
+    const setupRes = await page.evaluate(async (m) => {
+      const vRes = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `Feed ${m}`,
+          chat: { feed: { enabled: true, dcardBoards: ['tech_job', 'sex'] } },
+        }),
+      });
+      const v = (await vRes.json()) as { id: string };
+      const fRes = await fetch(`/api/vaults/${encodeURIComponent(v.id)}/feeds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }),
+      });
+      const f = (await fRes.json()) as { token: string };
+      const now = Date.now();
+      const pushRes = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${f.token}`,
+        },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: `dcard:279910001-${m}`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Top Viral Story ${m}`,
+              text: 'High engagement top post.',
+              url: 'https://www.dcard.tw/f/tech_job/p/279910001',
+              author: '工程師',
+              dcardAuthorGender: 'M',
+              dcardLikeCount: 500,
+              dcardCommentCount: 120,
+              dcardDetailSyncedAt: now - 300_000,
+              publishedAt: now - 25 * 60_000,
+            },
+            {
+              externalId: `dcard:279910002-${m}`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Latest Quiet Story ${m}`,
+              text: 'Brand new zero-engagement post.',
+              url: 'https://www.dcard.tw/f/tech_job/p/279910002',
+              author: '新鮮人',
+              dcardAuthorGender: 'F',
+              dcardLikeCount: 0,
+              dcardCommentCount: 0,
+              dcardDetailSyncedAt: now - 60_000,
+              publishedAt: now - 2 * 60_000,
+            },
+            {
+              externalId: `dcard:279910003-${m}`,
+              platform: 'dcard',
+              dcardForum: 'sex',
+              dcardForumName: '西斯',
+              title: `Sensitive Board Story ${m}`,
+              text: 'Post from a board marked sensitive.',
+              url: 'https://www.dcard.tw/f/sex/p/279910003',
+              author: '匿名',
+              dcardAuthorGender: 'F',
+              dcardLikeCount: 950,
+              dcardCommentCount: 240,
+              dcardDetailSyncedAt: now - 30_000,
+              publishedAt: now - 60_000,
+            },
+          ],
+        }),
+      });
+      return { vaultId: v.id, pushOk: pushRes.ok };
+    }, marker);
+
+    expect(setupRes.pushOk).toBe(true);
+    vaultId = setupRes.vaultId;
+
+    // 1. Mark `dcard:sex` as sensitive in Space Settings -> Sources & sync.
+    await page.goto(`/vault/${encodeURIComponent(vaultId)}/feeds`);
+    const sensBtn = page.getByRole('button', { name: /Mark Dcard.*as sensitive/i }).last();
+    await expect(sensBtn).toBeVisible({ timeout: 15_000 });
+    await sensBtn.click();
+    await expect(sensBtn).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+    await assertLayoutInvariants(page, 'Sensitive board setting Desktop Light');
+    if (visualDir) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await sensBtn.scrollIntoViewIfNeeded();
+      await assertLayoutInvariants(page, 'Sensitive board setting Mobile 390px Dark');
+      await page.screenshot({ path: `${visualDir}/04-sensitive-board-settings-mobile-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
+
+    // 2. Open the Feed Space:
+    //    - Sidebar preview MUST show `Top Viral Story` (NOT `Latest Quiet Story` and NEVER `Sensitive Board Story`)!
+    //    - `Sensitive Board Story` is hidden by default; `Sensitive (1)` toggle chip is shown.
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const main = page.locator('main.main');
+    await expect(main.getByText(`Top Viral Story ${marker}`)).toBeVisible({ timeout: 15_000 });
+    await expect(main.getByText(`Latest Quiet Story ${marker}`)).toBeVisible();
+    await expect(main.getByText(`Sensitive Board Story ${marker}`)).toHaveCount(0);
+
+    const sidebarRow = page.locator('.sidebar .nav-chat', { hasText: `Feed ${marker}` }).first();
+    await expect(sidebarRow).toContainText(`Top Viral Story ${marker}`);
+    await expect(sidebarRow).not.toContainText(`Latest Quiet Story ${marker}`);
+    await expect(sidebarRow).not.toContainText(`Sensitive Board Story ${marker}`);
+
+    // 3. Hovering on a post title does NOT change its color.
+    const titleBtn = main.locator('.newsroom-card__title-btn', { hasText: `Top Viral Story ${marker}` }).first();
+    const colorBefore = await titleBtn.evaluate((el) => getComputedStyle(el).color);
+    await titleBtn.hover();
+    const colorHover = await titleBtn.evaluate((el) => getComputedStyle(el).color);
+    expect(colorHover).toBe(colorBefore);
+
+    if (visualDir) {
+      await page.screenshot({ path: `${visualDir}/05-top-preview-and-sensitive-hidden-desktop-light.png` });
+    }
+
+    // 4. Toggle `Sensitive (1)` ON -> sensitive post appears with `Sensitive` badge and persists via `?sensitive=1`.
+    const sensToggle = page.locator('.filter-bar__chips').getByRole('button', { name: /^Sensitive/ });
+    await expect(sensToggle).toBeVisible();
+    await expect(sensToggle).toHaveAttribute('aria-pressed', 'false');
+    await sensToggle.click();
+    await expect(sensToggle).toHaveAttribute('aria-pressed', 'true');
+    expect(new URL(page.url()).searchParams.get('sensitive')).toBe('1');
+    await expect(main.getByText(`Sensitive Board Story ${marker}`)).toBeVisible();
+    const sensCard = main.locator('.newsroom-card', { hasText: `Sensitive Board Story ${marker}` }).first();
+    await expect(sensCard.locator('.feed-sensitive-badge')).toHaveText('Sensitive');
+    await assertLayoutInvariants(page, 'Sensitive toggle ON Desktop Light');
+
+    if (visualDir) {
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await assertLayoutInvariants(page, 'Sensitive toggle ON Desktop Dark');
+      await page.screenshot({ path: `${visualDir}/06-sensitive-shown-desktop-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    }
+
+    // Clear all hides sensitive posts again.
+    await page.getByRole('button', { name: 'Clear all' }).click();
+    await expect(main.getByText(`Sensitive Board Story ${marker}`)).toHaveCount(0);
+    await expect(sensToggle).toHaveAttribute('aria-pressed', 'false');
+
+    guard.assertClean();
+  } finally {
     if (vaultId) {
       await page
         .evaluate(async (vid) => {

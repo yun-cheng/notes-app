@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import type { Location } from 'react-router';
 import type { SheetState } from './paths';
 
@@ -23,6 +24,9 @@ const MAX_REMEMBERED_SCROLLS = 128;
 const rememberedPosts = new Map<string, RememberedFeedPost>();
 const rememberedScrolls = new Map<string, SavedFeedScroll>();
 const rememberedSpaceViews = new Map<string, string>();
+const rememberedTopPosts = new Map<string, Map<string, string>>(); // accountId -> (vaultId -> cardId)
+const topPostListeners = new Set<() => void>();
+const EMPTY_TOP_POSTS: ReadonlyMap<string, string> = new Map();
 const pendingRestores = new Map<string, number>();
 const restoreListeners = new Set<() => void>();
 let restoreSeq = 0;
@@ -129,6 +133,35 @@ export function getRememberedSpaceViewPath(accountId: string, vaultId: string): 
   return getLru(rememberedSpaceViews, postKey(accountId, vaultId));
 }
 
+export function rememberFeedTopPost(accountId: string, vaultId: string, cardId: string | null): void {
+  if (!accountId || !vaultId) return;
+  const cur = rememberedTopPosts.get(accountId);
+  const prev = cur?.get(vaultId);
+  if (cardId ? prev === cardId : prev === undefined) return;
+  const next = new Map(cur ?? []);
+  if (cardId) next.set(vaultId, cardId);
+  else next.delete(vaultId);
+  if (next.size > MAX_REMEMBERED_POSTS) {
+    const oldest = next.keys().next().value;
+    if (oldest !== undefined) next.delete(oldest);
+  }
+  rememberedTopPosts.set(accountId, next);
+  for (const fn of topPostListeners) fn();
+}
+
+function subscribeTopPosts(fn: () => void): () => void {
+  topPostListeners.add(fn);
+  return () => topPostListeners.delete(fn);
+}
+
+export function useRememberedFeedTopPosts(accountId: string): ReadonlyMap<string, string> {
+  return useSyncExternalStore(
+    subscribeTopPosts,
+    () => rememberedTopPosts.get(accountId) ?? EMPTY_TOP_POSTS,
+    () => EMPTY_TOP_POSTS,
+  );
+}
+
 export function resetFeedSpaceSession(accountId?: string): void {
   if (activeRestoreStop) {
     activeRestoreStop();
@@ -138,6 +171,10 @@ export function resetFeedSpaceSession(accountId?: string): void {
     rememberedPosts.clear();
     rememberedScrolls.clear();
     rememberedSpaceViews.clear();
+    if (rememberedTopPosts.size > 0) {
+      rememberedTopPosts.clear();
+      for (const fn of topPostListeners) fn();
+    }
     pendingRestores.clear();
     return;
   }
@@ -145,6 +182,9 @@ export function resetFeedSpaceSession(accountId?: string): void {
   for (const k of [...rememberedPosts.keys()]) if (k.startsWith(prefix)) rememberedPosts.delete(k);
   for (const k of [...rememberedScrolls.keys()]) if (k.startsWith(prefix)) rememberedScrolls.delete(k);
   for (const k of [...rememberedSpaceViews.keys()]) if (k.startsWith(prefix)) rememberedSpaceViews.delete(k);
+  if (rememberedTopPosts.delete(accountId)) {
+    for (const fn of topPostListeners) fn();
+  }
   for (const k of [...pendingRestores.keys()]) if (k.startsWith(prefix)) pendingRestores.delete(k);
 }
 

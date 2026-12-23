@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { isFeedSpace, isOneOnOne, isSavedMessages, parseVaultChatSettings, SPACE_LAYOUTS } from './chatSettings';
+import {
+  isFeedCardSensitive,
+  isFeedSpace,
+  isOneOnOne,
+  isSavedMessages,
+  normalizeSensitiveSources,
+  parseVaultChatSettings,
+  SPACE_LAYOUTS,
+  toggleSensitiveSource,
+} from './chatSettings';
 import { describeSettingsChange, REVERTIBLE, type SettingsChange } from './settingsChanges';
 
 describe('parseVaultChatSettings defaultLayout', () => {
@@ -83,5 +92,31 @@ describe('Feed Spaces', () => {
     });
     expect(parseVaultChatSettings({ feed: { enabled: true, defaultMode: 'calendar' } })).toBeUndefined();
     expect(parseVaultChatSettings({ feed: { enabled: 'yes' } })).toBeUndefined();
+  });
+
+  it('normalizes, validates, toggles, and matches sensitive board sources cleanly', () => {
+    expect(normalizeSensitiveSources(['Dcard:Sex', 'dcard:sex', 'PTT:Sex', ''])).toEqual(['dcard:sex', 'ptt:sex']);
+    expect(
+      parseVaultChatSettings({ feed: { enabled: true, sensitiveSources: ['Dcard:Sex', 'dcard:sex', 'PTT:Gossiping'] } }),
+    ).toEqual({
+      feed: { enabled: true, sensitiveSources: ['dcard:sex', 'ptt:gossiping'] },
+    });
+    expect(parseVaultChatSettings({ feed: { enabled: true, sensitiveSources: [123] } })).toBeUndefined();
+
+    const toggledOn = toggleSensitiveSource(undefined, 'Dcard:Sex');
+    expect(toggledOn).toEqual(['dcard:sex']);
+    expect(toggleSensitiveSource(toggledOn, 'dcard:sex')).toEqual([]);
+
+    const settings = { enabled: true as const, sensitiveSources: ['dcard:sex', 'ptt:sex'] };
+    expect(isFeedCardSensitive({ platform: 'dcard', dcardForum: 'sex' }, settings)).toBe(true);
+    expect(isFeedCardSensitive({ platform: 'dcard', dcardForum: 'tech_job' }, settings)).toBe(false);
+    expect(isFeedCardSensitive({ platform: 'ptt', pttBoard: 'Sex' }, settings)).toBe(true);
+    expect(isFeedCardSensitive({ platform: 'ptt', pttBoard: 'Stock' }, settings)).toBe(false);
+
+    // Bare platform keys (e.g. from a push bridge or multi-forum feed) match all boards on that platform.
+    const barePlatformSettings = { enabled: true as const, sensitiveSources: ['dcard'] };
+    expect(isFeedCardSensitive({ platform: 'dcard', dcardForum: 'sex' }, barePlatformSettings)).toBe(true);
+    expect(isFeedCardSensitive({ platform: 'dcard', dcardForum: 'tech_job' }, barePlatformSettings)).toBe(true);
+    expect(isFeedCardSensitive({ platform: 'ptt', pttBoard: 'Stock' }, barePlatformSettings)).toBe(false);
   });
 });

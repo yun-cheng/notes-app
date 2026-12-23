@@ -1,8 +1,18 @@
-import { displayTitle, pinLine } from './content';
-import { effectiveExpiresAt, isChatSpace, isFeedSpace, isOneOnOne, isSavedMessages } from './chatSettings';
+import { displayTitle, pinLine, plainText } from './content';
+import {
+  effectiveExpiresAt,
+  feedMuteReason,
+  isChatSpace,
+  isFeedCardSensitive,
+  isFeedSpace,
+  isOneOnOne,
+  isSavedMessages,
+} from './chatSettings';
+import { computePostVelocity, computeRawEngagement } from './feedAdaptive';
+import { parseFeedTitle } from './feedDisplay';
 import { resolveLockedDisplay } from './lockedDisplay';
 import { sortVaults } from './locks';
-import type { Card, Vault } from './types';
+import type { Card, NoteCard, TodoCard, Vault } from './types';
 
 /** A user-defined tab grouping specific vaults / chat rooms. */
 export interface ChatFolder {
@@ -120,7 +130,80 @@ export function formatChatTime(ms: number, now: number): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
 }
 
-/** Computes last-message preview and relative timestamp for every vault in a single linear pass over live cards. */
+const FEED_PREVIEW_HALF_LIFE_MS = 18 * 3_600_000;
+
+function scoreFeedPreviewCard(card: NoteCard | TodoCard, now: number): number {
+  const createdAt = Number.isFinite(card.createdAt) ? card.createdAt : now;
+  const ageMs = Math.max(0, now - createdAt);
+  let score = 28 * Math.pow(0.5, ageMs / FEED_PREVIEW_HALF_LIFE_MS);
+  if (card.pinnedAt && card.pinnedAt > 0) score += 10;
+  const rawEng = computeRawEngagement(card.feed);
+  if (rawEng !== null) {
+    const vel = computePostVelocity(rawEng, ageMs);
+    score += Math.min(26, Math.log1p(Math.max(0, vel)) * 7);
+  }
+  return score;
+}
+
+function pickTopFeedCard(
+  cards: readonly (NoteCard | TodoCard)[],
+  vault: Vault,
+  vaultById: ReadonlyMap<string, Vault>,
+  now: number,
+  opts?: { readFeedIds?: ReadonlySet<string>; rememberedTopId?: string },
+): { card: NoteCard | TodoCard | null; onlySensitiveHidden: boolean } {
+  const settings = vault.chat?.feed;
+  const hasMutes = !!(settings?.mutedKeywords?.length || settings?.mutedAuthors?.length);
+  const nonSensitive: (NoteCard | TodoCard)[] = [];
+  let sawSensitive = false;
+  for (const c of cards) {
+    if (c.viewOnce || (c.type === 'note' && c.service)) continue;
+    const homeSettings = c.vaultId !== vault.id ? vaultById.get(c.vaultId)?.chat?.feed : undefined;
+    if (isFeedCardSensitive(c.feed, settings) || isFeedCardSensitive(c.feed, homeSettings)) {
+      sawSensitive = true;
+      continue;
+    }
+    if (hasMutes) {
+      const hay = `${c.title} ${plainText(c.content).slice(0, 240)}`;
+      if (feedMuteReason(c.feed, hay, settings)) continue;
+    }
+    nonSensitive.push(c);
+  }
+  if (!nonSensitive.length) {
+    return { card: null, onlySensitiveHidden: sawSensitive };
+  }
+  const readSet = opts?.readFeedIds;
+  const unreadPool = readSet && readSet.size > 0 ? nonSensitive.filter((c) => !readSet.has(c.id)) : nonSensitive;
+  const pool = unreadPool.length > 0 ? unreadPool : nonSensitive;
+
+  if (settings?.defaultMode === 'latest') {
+    let newest = pool[0];
+    for (let i = 1; i < pool.length; i++) {
+      if (pool[i].createdAt > newest.createdAt) newest = pool[i];
+    }
+    return { card: newest, onlySensitiveHidden: false };
+  }
+
+  // Prefer the exact #1 top post most recently computed by FeedNewsroom when still eligible in this pool.
+  if (opts?.rememberedTopId) {
+    const hit = pool.find((c) => c.id === opts.rememberedTopId);
+    if (hit) return { card: hit, onlySensitiveHidden: false };
+  }
+
+  let best = pool[0];
+  let bestScore = scoreFeedPreviewCard(best, now);
+  for (let i = 1; i < pool.length; i++) {
+    const c = pool[i];
+    const s = scoreFeedPreviewCard(c, now);
+    if (s > bestScore || (s === bestScore && c.createdAt > best.createdAt)) {
+      best = c;
+      bestScore = s;
+    }
+  }
+  return { card: best, onlySensitiveHidden: false };
+}
+
+/** Computes last-message (or top-post for Feed Spaces) preview and relative timestamp for every vault in a single linear pass over live cards. */
 export function computeVaultActivity(
   vaults: readonly Vault[],
   liveCards: readonly Card[],
@@ -129,11 +212,17 @@ export function computeVaultActivity(
   accountId: string,
   now = Date.now(),
   lockedLastAt?: ReadonlyMap<string, number>,
+  opts?: { readFeedIds?: ReadonlySet<string>; topFeedCardIds?: ReadonlyMap<string, string> },
 ): Map<string, VaultActivity> {
   const latestByVault = new Map<string, Card>();
+  const feedCardsByVault = new Map<string, (NoteCard | TodoCard)[]>();
   // Who else has written in each, up to two, to tell a chat with one person (`isOneOnOne`).
   const othersByVault = new Map<string, Set<string>>();
   const vaultById = new Map(vaults.map((v) => [v.id, v]));
+  const feedVaultIds = new Set<string>();
+  for (const v of vaults) {
+    if (isFeedSpace(v)) feedVaultIds.add(v.id);
+  }
   for (const card of liveCards) {
     if (card.type === 'tag' || card.archived || card.template) continue;
     const exp = effectiveExpiresAt(card, vaultById.get(card.vaultId)?.chat);
@@ -144,11 +233,27 @@ export function computeVaultActivity(
     }
     const prev = latestByVault.get(card.vaultId);
     if (!prev || card.createdAt > prev.createdAt) latestByVault.set(card.vaultId, card);
+    if (feedVaultIds.has(card.vaultId)) {
+      let arr = feedCardsByVault.get(card.vaultId);
+      if (!arr) {
+        arr = [];
+        feedCardsByVault.set(card.vaultId, arr);
+      }
+      arr.push(card);
+    }
     const extra = sharedInto.get(card.id);
     if (extra) {
       for (const vid of extra) {
         const prevExtra = latestByVault.get(vid);
         if (!prevExtra || card.createdAt > prevExtra.createdAt) latestByVault.set(vid, card);
+        if (feedVaultIds.has(vid)) {
+          let arr = feedCardsByVault.get(vid);
+          if (!arr) {
+            arr = [];
+            feedCardsByVault.set(vid, arr);
+          }
+          arr.push(card);
+        }
       }
     }
   }
@@ -168,6 +273,32 @@ export function computeVaultActivity(
     const last = latestByVault.get(v.id);
     if (!last) {
       out.set(v.id, { lastAt: 0, preview: v.chat?.description || 'No messages yet', timeLabel: '' });
+      continue;
+    }
+    if (isFeedSpace(v)) {
+      const feedCards = feedCardsByVault.get(v.id) ?? [];
+      const picked = pickTopFeedCard(feedCards, v, vaultById, now, {
+        readFeedIds: opts?.readFeedIds,
+        rememberedTopId: opts?.topFeedCardIds?.get(v.id),
+      });
+      if (!picked.card) {
+        out.set(v.id, {
+          lastAt: last.createdAt,
+          preview: picked.onlySensitiveHidden ? 'Sensitive posts hidden' : v.chat?.description || 'No posts yet',
+          timeLabel: formatChatTime(last.createdAt, now),
+        });
+        continue;
+      }
+      const top = picked.card;
+      const preview = top.feed
+        ? parseFeedTitle(top.feed, top.title).displayTitle || displayTitle(top)
+        : displayTitle(top);
+      out.set(v.id, {
+        lastAt: last.createdAt,
+        preview,
+        timeLabel: formatChatTime(top.createdAt, now),
+        lastCard: top,
+      });
       continue;
     }
     const own = (id: string | undefined) => !!id && (id === accountId || (!!v.my_alias_id && id === v.my_alias_id));

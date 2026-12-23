@@ -39,6 +39,26 @@
       "name": "disguise emoji icon caps cleanly at 8 surrogate-pair emojis (16 UTF-16 units)",
       "input": { "style": "disguise", "name": "Notes", "icon": "🛒🛒🛒🛒🛒🛒🛒🛒🛒", "preview": null },
       "expected": { "style": "disguise", "name": "Notes", "icon": "🛒🛒🛒🛒🛒🛒🛒🛒", "preview": null }
+    },
+    {
+      "name": "discreet mode with all-null fields normalizes to null",
+      "input": { "style": "discreet", "name": null, "icon": null, "preview": null },
+      "expected": null
+    },
+    {
+      "name": "disguise preserves CJK text cleanly within caps and drops surrogate pair straddling 80 UTF-16 preview cap",
+      "input": {
+        "style": "disguise",
+        "name": "購物清單 2026",
+        "icon": "📓",
+        "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx🛒"
+      },
+      "expected": {
+        "style": "disguise",
+        "name": "購物清單 2026",
+        "icon": "📓",
+        "preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
     }
   ],
   "resolve": [
@@ -129,6 +149,61 @@
       },
       "isLocked": true,
       "expected": { "style": "disguise", "name": "Work Docs", "icon": "📁", "preview": "Q4 plan", "showLockIcon": false }
+    },
+    {
+      "name": "unlocked non-hidden vault ignores locked style and shows real name",
+      "vault": {
+        "name": "Taxes",
+        "hidden": false,
+        "chatIcon": null,
+        "lockedDisplay": { "style": "locked", "name": null, "icon": null, "preview": null }
+      },
+      "isLocked": false,
+      "expected": { "style": "discreet", "name": "Taxes", "icon": null, "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked hidden vault with null lockedDisplay stays neutral Notes",
+      "vault": {
+        "name": "Hidden Journal",
+        "hidden": true,
+        "chatIcon": "📓",
+        "lockedDisplay": null
+      },
+      "isLocked": true,
+      "expected": { "style": "discreet", "name": "Notes", "icon": null, "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked explicit discreet style ignores stray disguise fields",
+      "vault": {
+        "name": "Diary",
+        "hidden": false,
+        "chatIcon": "🌿",
+        "lockedDisplay": { "style": "discreet", "name": "Ignored", "icon": "🛒", "preview": "Ignored" }
+      },
+      "isLocked": true,
+      "expected": { "style": "discreet", "name": "Diary", "icon": "🌿", "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked disguise with custom name only preserves chat icon and blank preview",
+      "vault": {
+        "name": "Medical",
+        "hidden": false,
+        "chatIcon": "🌿",
+        "lockedDisplay": { "style": "disguise", "name": "Recipes", "icon": null, "preview": null }
+      },
+      "isLocked": true,
+      "expected": { "style": "disguise", "name": "Recipes", "icon": "🌿", "preview": "", "showLockIcon": false }
+    },
+    {
+      "name": "locked disguise with custom preview only preserves vault name and chat icon",
+      "vault": {
+        "name": "Archive",
+        "hidden": false,
+        "chatIcon": "📓",
+        "lockedDisplay": { "style": "disguise", "name": null, "icon": null, "preview": "Nothing new" }
+      },
+      "isLocked": true,
+      "expected": { "style": "disguise", "name": "Archive", "icon": "📓", "preview": "Nothing new", "showLockIcon": false }
     }
   ]
 }

@@ -209,6 +209,7 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
             },
           ],
           nextPageToken: null,
+          truncated: false,
         }),
       });
     }
@@ -444,12 +445,21 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
   // Seed one non-encrypted photo embedding so store.getEmbeddings().size > 0 (making the positive control and
   // negative encrypted-space privacy assertion genuine rather than vacuously true).
   const seedEmbedding = Buffer.from(new Int8Array([120, 40, 10, 5]).buffer).toString('base64');
+  const seedVisionVersion = `e2e-${stamp}`;
+  const seedVisionUpdatedAt = Date.now();
   const visionAnalyzeCalls: string[] = [];
   const visionEmbedCalls: string[] = [];
   const handleVisionRoute = async (route: Route) => {
     const req = route.request();
     const url = new URL(req.url());
     if (url.pathname === '/api/photo-vision' && req.method() === 'GET') {
+      if (url.searchParams.get('version') === seedVisionVersion) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ unchanged: true, version: seedVisionVersion }),
+        });
+      }
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -462,11 +472,11 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
               labels: ['lighthouse', 'coast'],
               ocr: '',
               embedding: seedEmbedding,
-              updated_at: Date.now(),
+              updated_at: seedVisionUpdatedAt,
             },
           ],
           count: 1,
-          version: `e2e-${stamp}`,
+          version: seedVisionVersion,
         }),
       });
     }
@@ -476,7 +486,20 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
     }
     if (url.pathname.startsWith('/api/photo-vision/') && req.method() === 'POST') {
       visionAnalyzeCalls.push(url.pathname + url.search);
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      const photoId = decodeURIComponent(url.pathname.slice('/api/photo-vision/'.length));
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          photo_id: photoId,
+          vault_id: url.searchParams.get('vault') ?? '',
+          summary: 'Mocked vision summary',
+          labels: ['photo'],
+          ocr: '',
+          embedding: seedEmbedding,
+          updated_at: Date.now(),
+        }),
+      });
     }
     return route.fallback();
   };
@@ -484,7 +507,7 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
     const req = route.request();
     const match = /^\/api\/attachments\/([^/]+)$/.exec(new URL(req.url()).pathname);
     if (!match || req.method() !== 'PUT') return route.fallback();
-    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: match[1], stored: true }) });
+    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: match[1] }) });
   };
   const visionRouteRe = /\/api\/photo-vision(\/|\?|$)/;
   await demoPage.route(visionRouteRe, handleVisionRoute);
@@ -529,7 +552,7 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
     await stdSharePlaces.click();
     await expect(stdSharePlaces).toBeChecked();
     await expect(demoPage.locator('.toast')).toContainText('Photo locations shared in this space', { timeout: 10_000 });
-    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
 
     await samPage.reload();
     await expect(samPage.locator('.boot')).toHaveCount(0);
@@ -578,7 +601,7 @@ test('privacy: encrypted vaults block server Photo Vision/OCR & semantic search,
     expect(shareRes.ok(), `failed adding Sam to encrypted space: ${shareRes.status()}`).toBe(true);
     // Trigger an immediate sync pull so local vault metadata reflects members > 1 without reloading (keeping E2EE unlocked).
     await demoPage.evaluate(() => window.dispatchEvent(new Event('online')));
-    await expect(demoPage.locator('.sync-badge[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
+    await expect(demoPage.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
 
     // Owner opens General settings on the shared encrypted space (via SPA Back -> General to stay unlocked)
     // and verifies the encrypted EXIF-stripping notice is shown when Share photo locations is off.

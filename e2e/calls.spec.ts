@@ -200,10 +200,10 @@ test('two-user live call: start, incoming ring via SSE, accept, E2EE 4-emoji mat
   } finally {
     if (sharedVaultId) {
       await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
-      await cleanupCallCards(demoPage, since);
+      await cleanupCallCards(demoPage, since).catch(() => undefined);
     }
-    await demoCtx.close();
-    await samCtx.close();
+    await demoCtx.close().catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
   }
 });
 
@@ -394,8 +394,8 @@ test('Discord-style drop-in voice room: silent room open, 1-click Drop in, deafe
     if (sharedVaultId) {
       await Promise.all([endActiveCallsInVault(demoPage, sharedVaultId), endActiveCallsInVault(samPage, sharedVaultId)]);
     }
-    await demoCtx.close();
-    await samCtx.close();
+    await demoCtx.close().catch(() => undefined);
+    await samCtx.close().catch(() => undefined);
   }
 });
 

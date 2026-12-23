@@ -265,7 +265,7 @@ test('production bundle: queued offline create, edit, and photo attachment survi
         body: req.postDataBuffer() ?? Buffer.alloc(0),
         contentType: req.headers()['content-type'] ?? 'application/octet-stream',
       });
-      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id, stored: true }) });
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id }) });
     }
     if (req.method() === 'GET' && uploadedAttachments.has(id)) {
       const stored = uploadedAttachments.get(id)!;

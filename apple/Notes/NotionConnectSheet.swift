@@ -269,7 +269,7 @@ struct NotionConnectSheet: View {
                         Section("Sign in with Notion") {
                             HStack(spacing: 10) {
                                 Button("Connect with Notion") { startOAuth() }
-                                    .buttonStyle(.borderedProminent)
+                                    .prominentOnAccent()
                                 Button("I finished signing in") { Task { await reload() } }
                                     .buttonStyle(.bordered)
                             }
@@ -278,7 +278,7 @@ struct NotionConnectSheet: View {
                     Section("Or use an internal integration token") {
                         SecureField("ntn_… or secret_…", text: $tokenInput)
                         Button("Connect with token") { connectToken() }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             .disabled(tokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busyId != nil)
                     }
                 } else {

@@ -39,7 +39,9 @@ struct SettingsPage: View {
 
     var body: some View {
         if let forced = window.settingsRoute, !switcher {
-            destination(forced).id(forced)
+            destination(forced)
+                .id(forced)
+                .environment(\.settingsBack, { window.settingsRoute = nil })
         } else {
             settingsList
         }
@@ -47,6 +49,7 @@ struct SettingsPage: View {
 
     private var settingsList: some View {
         Form {
+            Group {
             if let account = model.account {
                 Section {
                     HStack(spacing: 12) {
@@ -103,6 +106,8 @@ struct SettingsPage: View {
                 Text("Notes \(AppBuild.version)")
                 #endif
             }
+            }
+            .macGroupedCardSurface()
         }
         .themedForm()
         .macSerifTitle(switcher ? "Account" : "Settings")
@@ -119,6 +124,7 @@ struct SettingsPage: View {
         }
         .navigationDestination(item: $route) { dest in
             destination(dest)
+                .environment(\.settingsBack, { route = nil })
         }
     }
 
@@ -263,7 +269,7 @@ private struct SettingsFeaturesPage: View {
             }
         }
         .themedForm()
-        .macSerifTitle("Features")
+        .macSerifTitle("Features", showSettingsBack: true)
     }
 }
 
@@ -390,7 +396,7 @@ private struct SettingsAccountPage: View {
             }
         }
         .themedForm()
-        .macSerifTitle("Account and sync")
+        .macSerifTitle("Account and sync", showSettingsBack: true)
         .sheet(isPresented: $deleting) {
             DeleteAccountSheet()
         }
@@ -465,6 +471,7 @@ private struct SettingsNotificationsPage: View {
     var body: some View {
         let shared = model.vaults.filter { ($0.members ?? 1) > 1 && !($0.hidden && model.lockedVaults.contains($0.id)) }
         Form {
+            Group {
             RemindersSettings()
             Section {
                 Picker("Notify me of", selection: Binding(
@@ -491,9 +498,11 @@ private struct SettingsNotificationsPage: View {
             } footer: {
                 Text("Configure mute, throttle, and quiet hours per shared space.")
             }
+            }
+            .macGroupedCardSurface()
         }
         .themedForm()
-        .macSerifTitle("Notifications")
+        .macSerifTitle("Notifications", showSettingsBack: true)
         .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
 }
@@ -514,6 +523,7 @@ private struct SettingsAppearancePage: View {
         let missingCount = eligible.count - indexedCount
         let vp = model.visionProgress
         Form {
+            Group {
             Section {
                 Picker("Theme", selection: $prefs.theme) {
                     ForEach(DisplayPrefs.themes, id: \.0) { Text($0.1).tag($0.0) }
@@ -590,9 +600,11 @@ private struct SettingsAppearancePage: View {
                     ForEach(DisplayPrefs.weekStarts, id: \.0) { Text($0.1).tag($0.0) }
                 }
             }
+            }
+            .macGroupedCardSurface()
         }
         .themedForm()
-        .macSerifTitle("Appearance")
+        .macSerifTitle("Appearance", showSettingsBack: true)
     }
 }
 
@@ -711,7 +723,7 @@ private struct SettingsWritingPage: View {
             }
         }
         .themedForm()
-        .macSerifTitle("Writing")
+        .macSerifTitle("Writing", showSettingsBack: true)
         .navigationDestination(item: $openVaultId) { id in VaultDetail(id: id) }
     }
 }
@@ -772,6 +784,7 @@ private struct SettingsPrivacyPage: View {
     var body: some View {
         @Bindable var prefs = DisplayPrefs.shared
         Form {
+            Group {
             Section {
                 Toggle("Share online status", isOn: Binding(
                     get: { shareOnline ?? model.presence.privacy?.shareOnline ?? true },
@@ -850,9 +863,11 @@ private struct SettingsPrivacyPage: View {
             } footer: {
                 Text("What was changed in settings, by you, by others in shared spaces and by AI apps, with a way to change most of it back.")
             }
+            }
+            .macGroupedCardSurface()
         }
         .themedForm()
-        .macSerifTitle("Privacy and security")
+        .macSerifTitle("Privacy and security", showSettingsBack: true)
         .navigationDestination(isPresented: $openHidden) { HiddenSpacePage { openHidden = false } }
         .navigationDestination(isPresented: $openAiApps) { SettingsAiAppsPage() }
         .navigationDestination(isPresented: $openSettingsHistory) {
@@ -1132,10 +1147,11 @@ private struct SettingsDataPage: View {
 
     var body: some View {
         Form {
+            Group {
             Section {
                 #if os(macOS)
                 HStack {
-                    Button("Rich export & calendar feed…") { exportingRich = true }.buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
+                    Button("Rich export & calendar feed…") { exportingRich = true }.prominentOnAccent()
                     Button("Download backup") { exportBackup() }.buttonStyle(.bordered)
                     Button("Restore from backup") { restoring = true }.buttonStyle(.bordered)
                     Button("Quick Markdown") { exportMarkdown() }.buttonStyle(.bordered)
@@ -1193,7 +1209,7 @@ private struct SettingsDataPage: View {
                                     .font(.caption).foregroundStyle(Theme.alert)
                                 #if os(macOS)
                                 HStack(spacing: 10) {
-                                    Button("Retry connection") { model.telegram.retryReconnectNow() }.buttonStyle(.borderedProminent).foregroundStyle(Theme.onAccent)
+                                    Button("Retry connection") { model.telegram.retryReconnectNow() }.prominentOnAccent()
                                     Button("Manage Telegram…") { connectingTelegram = true }.buttonStyle(.bordered)
                                     Button("Sign out", role: .destructive) { confirmTelegramSignOut = true }.buttonStyle(.bordered)
                                 }
@@ -1280,9 +1296,11 @@ private struct SettingsDataPage: View {
             } footer: {
                 Text("Photos and attached files (up to 25 MB each) are saved on this device first, then uploaded to a folder called “Notes app photos” in the Google Drive of the space's owner.")
             }
+            }
+            .macGroupedCardSurface()
         }
         .themedForm()
-        .macSerifTitle("Your data")
+        .macSerifTitle("Your data", showSettingsBack: true)
         .task { await load() }
         .fileExporter(isPresented: Binding(get: { exporting != nil }, set: { if !$0 { exporting = nil } }), document: exporting, contentType: exporting?.type ?? .json, defaultFilename: exporting?.name) { _ in
             exporting = nil

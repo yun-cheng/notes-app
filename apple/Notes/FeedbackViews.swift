@@ -49,7 +49,7 @@ struct FeedbackForm: View {
                     HStack {
                         Spacer()
                         Button("Cancel") { Feedback.shared.close() }.keyboardShortcut(.cancelAction)
-                        Button(busy ? "Sending…" : "Send", action: send).buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(!ready)
+                        Button(busy ? "Sending…" : "Send", action: send).prominentOnAccent().keyboardShortcut(.return, modifiers: .command).disabled(!ready)
                     }
                     .padding(14)
                 }
@@ -364,7 +364,7 @@ private struct ShotMarker: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer(minLength: 0)
                 Button { marks.removeLast() } label: { Image(systemName: "arrow.uturn.backward") }.disabled(marks.isEmpty).accessibilityLabel("Undo the last box")
-                Button(action: finish) { Text("Done").foregroundStyle(Theme.onAccent) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).fixedSize()
+                Button(action: finish) { Text("Done") }.prominentOnAccent().keyboardShortcut(.defaultAction).fixedSize()
             }
             .tint(Theme.accent)
             Text(hide ? "Drag over anything private to black it out." : "Drag a box around what you mean.").font(.subheadline).foregroundStyle(.white.opacity(0.75))
@@ -538,7 +538,7 @@ struct FeedbackPage: View {
             }
         }
         .themedForm()
-        .navigationTitle("Help and feedback")
+        .macSerifTitle("Help and feedback", showSettingsBack: true)
         .navigationDestination(item: $open) { ReportPage(id: $0) }
         // Again as one is sent, or closed after reading it.
         .task(id: "\(Feedback.shared.changed) \(open ?? 0)") {
@@ -648,7 +648,7 @@ private struct AnswerBox: View {
                     busy = false
                 }
             }
-            .buttonStyle(.borderedProminent)
+            .prominentOnAccent()
             .disabled(typed.isEmpty || busy)
         }
     }

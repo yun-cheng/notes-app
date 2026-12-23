@@ -53,7 +53,7 @@ struct GooglePhotosPickerSheet: View {
                             .foregroundStyle(Theme.muted)
                         HStack(spacing: 10) {
                             Button("Connect Google Photos") { startConnect() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                             Button("I finished signing in") { Task { await reload() } }
                                 .buttonStyle(.bordered)
                         }
@@ -99,7 +99,7 @@ struct GooglePhotosPickerSheet: View {
                         }
                         HStack(spacing: 10) {
                             Button("Pick from Google Photos") { startPicking() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .disabled(destVaultId == nil)
                             if phase == .done, let vid = destVaultId {
                                 Button("Open space") {

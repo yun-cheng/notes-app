@@ -39,16 +39,23 @@ struct VaultsPage: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .segmentedAccentTint()
                 .labelsHidden()
+                #if os(iOS)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                #endif
             }
             if segment == .spaces {
                 SpacesTabSection(onOpen: { route = $0 })
+                    .macGroupedCardSurface()
             } else {
                 FoldersTabSection(onOpenFolder: { route = .folder($0) })
+                    .macGroupedCardSurface()
             }
         }
         .themedForm()
-        .macSerifTitle("Spaces and folders")
+        .macSerifTitle("Spaces and folders", showSettingsBack: true)
         .navigationDestination(item: $route) { dest in
             switch dest {
             case .space(let id): VaultDetail(id: id)
@@ -535,9 +542,14 @@ struct NewSpacePage: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .segmentedAccentTint()
                     .labelsHidden()
                     .disabled(working)
                     .onChange(of: kind) { message = nil }
+                    #if os(iOS)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    #endif
                 }
 
                 if kind == .normal {
@@ -1136,7 +1148,7 @@ struct RecoveryKeySheet: View {
             Text(key).font(.title3.monospaced()).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding().background(RoundedRectangle(cornerRadius: 10).fill(Theme.sunken))
             HStack {
                 Button("Copy") { Clipboard.copy(key) }
-                Button("I saved it") { dismiss() }.buttonStyle(.borderedProminent)
+                Button("I saved it") { dismiss() }.prominentOnAccent()
             }
         }
         .padding(24)
@@ -2360,7 +2372,7 @@ struct LetInSheet: View {
                         }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
             }
         }
         .padding(24)
@@ -2414,8 +2426,7 @@ private struct DeleteSpaceSection: View {
                         Button("Cancel") { self.asking = nil }
                             .disabled(busy)
                         Button("Delete for good", role: .destructive) { remove(asking) }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Theme.alert)
+                            .prominentOnAccent(destructive: true)
                             .disabled(busy)
                         if busy { ProgressView().controlSize(.small) }
                     }

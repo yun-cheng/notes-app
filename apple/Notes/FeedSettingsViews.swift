@@ -278,7 +278,7 @@ struct FeedSourcesHubView: View {
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
                         Button("Add feed source") { startAdding() }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             .controlSize(.small)
                             .padding(.top, 2)
                     }
@@ -452,7 +452,7 @@ struct FeedSourcesHubView: View {
                         FeedClipboard.copy(revealed.token)
                         model.say("Bridge token copied")
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                     .controlSize(.small)
                     Button("Copy push URL") {
                         FeedClipboard.copy(revealed.pushUrl)
@@ -628,7 +628,7 @@ struct FeedSourcesHubView: View {
                 Button("Save filters") {
                     Task { await savePttFilters(feed) }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .controlSize(.small)
                 .disabled(busyById[feed.id] != nil)
                 Button("Cancel") { editingFilterFeedId = nil }
@@ -815,7 +815,7 @@ struct FeedSourcesHubView: View {
                 Button(submitting ? "Adding…" : addSubmitTitle) {
                     Task { await submitAddSource(vault) }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .disabled(submitting)
 
                 Button("Cancel") {
@@ -868,7 +868,7 @@ struct FeedSourcesHubView: View {
                 Button(opmlImporting ? "Importing…" : "Import selected") {
                     Task { await runOpmlImport() }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .disabled(opmlImporting || opmlSelectedUrls.isEmpty)
                 Button("Cancel") {
                     opmlEntries = []
@@ -1227,7 +1227,7 @@ struct FeedSourcesHubView: View {
                             Button(clearingMode == "refetch" ? "Clearing & refetching…" : "Clear & refetch now", role: .destructive) {
                                 Task { await clearPosts(refetchAfter: true, activeRss: activeRss) }
                             }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent(destructive: true)
                             .disabled(clearingMode != nil)
                         }
                         Button("Cancel") { confirmClear = false }
@@ -1942,7 +1942,7 @@ struct FeedAlgorithmSettingsView: View {
                     Button(saving ? "Saving…" : "Save algorithm preferences") {
                         Task { await savePreferences() }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                     .disabled(saving || resetting)
 
                     Button(resetting ? "Resetting…" : "Reset learned signals", role: .destructive) {

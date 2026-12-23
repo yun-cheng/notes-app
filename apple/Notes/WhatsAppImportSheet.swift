@@ -67,7 +67,7 @@ struct WhatsAppImportSheet: View {
                                 window.page = .journal(StreamFilter(vaultId: res.vaultId))
                                 dismiss()
                             }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                             Button("Import another") {
                                 opened = nil
                                 resultSummary = nil
@@ -107,7 +107,7 @@ struct WhatsAppImportSheet: View {
                     Section {
                         HStack(spacing: 10) {
                             Button("Import") { startImport() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                             Button("Choose another file") {
                                 opened = nil
                                 errorMessage = nil
@@ -119,7 +119,7 @@ struct WhatsAppImportSheet: View {
                 } else {
                     Section {
                         Button("Choose WhatsApp .zip or .txt") { picking = true }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                     }
                 }
             }

@@ -330,9 +330,9 @@ enum Swatch {
     static func image(_ color: CardColor?) -> PlatformImage {
         let key = color?.rawValue ?? "none"
         if let hit = made[key] { return hit }
-        let size = CGSize(width: 18, height: 18)
+        let size = CGSize(width: 16, height: 16)
         func draw(_ ctx: CGContext) {
-            let r = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5)
             if let color {
                 ctx.setFillColor(PlatformColor(Theme.tint(color)).cgColor)
                 ctx.fillEllipse(in: r)

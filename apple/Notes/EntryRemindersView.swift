@@ -206,7 +206,7 @@ struct ReminderDialog: View {
                 Button(submitLabel ?? (isSchedule ? "Schedule" : "Set")) {
                     submit(at: Int64(customDate.timeIntervalSince1970 * 1000))
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .keyboardShortcut(.defaultAction)
                 .disabled(busy)
             }
@@ -535,7 +535,7 @@ struct ScheduledEntrySheet: View {
                         } catch { }
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .keyboardShortcut(.defaultAction)
                 .disabled(busy || saving)
             }

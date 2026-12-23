@@ -1252,15 +1252,9 @@ struct MediaViewer: View {
 
         HStack(spacing: 0) {
             ZStack {
-                #if os(iOS)
-                Color.black.opacity(0.98).ignoresSafeArea()
+                Color(red: 0x0B / 255, green: 0x0D / 255, blue: 0x0C / 255).ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture(perform: close)
-                #else
-                Color.black.opacity(0.95).ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: close)
-                #endif
                 if let m = currentMedia {
                     MediaPage(media: m, facts: currentFacts, vaultId: request.vaultId, scale: $scale, liveReplayToken: liveReplayToken, livePlaying: $livePlaying)
                         .id(m.id)
@@ -1550,10 +1544,12 @@ struct MediaViewer: View {
                         }
                     }
                 }
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.fraction(0.62), .large])
+                .presentationDragIndicator(.visible)
             }
         }
         #endif
+        .preferredColorScheme(.dark)
         .onAppear {
             current = request.start
             if let forced = request.infoOpenOverride {
@@ -1977,12 +1973,13 @@ struct PhotoInfoPanel: View {
                     Label(liveFacts?.original != nil ? "Download original" : (isVideo ? "Download video" : "Download photo"), systemImage: "arrow.down.to.line")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .foregroundStyle(Theme.onAccent)
+                .prominentOnAccent()
                 .controlSize(.regular)
             }
             .padding(16)
+            .padding(.bottom, 20)
         }
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .background(dark ? Color(white: 0.11) : Theme.bg)
         .transformEnvironment(\.colorScheme) { if dark { $0 = .dark } }
         .onAppear { syncDrafts() }
@@ -2447,7 +2444,7 @@ struct MediaSendSheet: View {
                                 .padding(.horizontal, 16).padding(.vertical, 8)
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                     .disabled(sending || items.isEmpty)
                 }
                 .padding(14)
@@ -2626,7 +2623,7 @@ struct TrashedAttachments: View {
             Color.clear.frame(height: 130).frame(maxWidth: .infinity).overlay {
             Group {
                 if a.mime.hasPrefix("video/") {
-                    ShapedFill(media: .photo(still ?? a.id), vaultId: a.vault_id)
+                    ShapedFill(media: .photo(still ?? Doc.posterId(a.id)), vaultId: a.vault_id, isVideoPlaceholder: true)
                         .overlay(alignment: .topTrailing) { VideoMark(duration: a.duration) }
                 } else if a.isFile {
                     VStack(alignment: .leading, spacing: 2) {
@@ -2698,10 +2695,10 @@ struct PhotoEditorSheet: View {
             #if os(iOS)
             HStack {
                 Button("Cancel", action: dismiss)
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .buttonStyle(DarkEditorButtonStyle())
                     .disabled(saving)
                 Spacer()
-                Text("Edit photo").font(.headline)
+                Text("Edit photo").font(.headline).foregroundStyle(.white)
                 Spacer()
                 Button(saving ? "Saving…" : "Save") { Task { await saveEdit() } }
                     .prominentOnAccent()
@@ -2711,21 +2708,21 @@ struct PhotoEditorSheet: View {
             .padding(.horizontal, 16).padding(.vertical, 12)
             #else
             HStack {
-                Text("Edit photo").font(.headline)
+                Text("Edit photo").font(.headline).foregroundStyle(.white)
                 Spacer()
                 if facts?.edit != nil {
                     Button("Revert to original") {
                         model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
                         dismiss()
                     }
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .buttonStyle(DarkEditorButtonStyle())
                     .disabled(saving)
                 }
                 Button("Reset") { edit = PhotoEdit() }
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .buttonStyle(DarkEditorButtonStyle())
                     .disabled(edit.isEmpty || saving)
                 Button("Cancel", action: dismiss)
-                    .buttonStyle(.bordered).controlSize(.small)
+                    .buttonStyle(DarkEditorButtonStyle())
                     .disabled(saving)
                 Button(saving ? "Saving…" : "Save") { Task { await saveEdit() } }
                     .prominentOnAccent()
@@ -2773,7 +2770,7 @@ struct PhotoEditorSheet: View {
                                         Label("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right").lineLimit(1)
                                     }
                                 }
-                                .buttonStyle(.bordered).controlSize(.small).fixedSize()
+                                .buttonStyle(DarkEditorButtonStyle()).fixedSize()
                             }
                         }
                         HStack(spacing: 8) {
@@ -2793,11 +2790,11 @@ struct PhotoEditorSheet: View {
                                     model.revertPhotoEdit(cardId: card.id, mediaId: photoId)
                                     dismiss()
                                 }
-                                .buttonStyle(.bordered).controlSize(.small)
+                                .buttonStyle(DarkEditorButtonStyle())
                                 .disabled(saving)
                             }
                             Button("Reset") { edit = PhotoEdit() }
-                                .buttonStyle(.bordered).controlSize(.small)
+                                .buttonStyle(DarkEditorButtonStyle())
                                 .disabled(edit.isEmpty || saving)
                             #endif
                         }
@@ -2817,7 +2814,7 @@ struct PhotoEditorSheet: View {
                                             edit.crop = nil
                                         }
                                     }
-                                    .buttonStyle(.bordered).controlSize(.small)
+                                    .buttonStyle(DarkEditorButtonStyle())
                                 }
                             }
                         }
@@ -2865,13 +2862,14 @@ struct PhotoEditorSheet: View {
 
     private func editSlider(_ title: String, value: Binding<Int>) -> some View {
         HStack(spacing: 10) {
-            Text(title).font(.caption.weight(.medium)).foregroundStyle(Theme.text).frame(width: 74, alignment: .leading)
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(Color.white.opacity(0.92)).frame(width: 74, alignment: .leading)
             Slider(
                 value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0.rounded()) }),
                 in: -100...100, step: 1
             )
+            .tint(Color(red: 0x5D / 255, green: 0xB5 / 255, blue: 0xA6 / 255))
             Text("\(value.wrappedValue > 0 ? "+" : "")\(value.wrappedValue)")
-                .font(.caption.monospacedDigit()).foregroundStyle(Theme.muted).frame(width: 36, alignment: .trailing)
+                .font(.caption.monospacedDigit()).foregroundStyle(Self.labelMuted).frame(width: 36, alignment: .trailing)
         }
     }
 
@@ -2904,6 +2902,22 @@ struct PhotoEditorSheet: View {
         }
         await model.savePhotoEdit(cardId: card.id, mediaId: photoId, edit: currentEdit, renderedData: rendered.data, width: rendered.width, height: rendered.height)
         dismiss()
+    }
+}
+
+/// Explicit bright-ink secondary button style for the dark photo editor so Light-mode `NSAppearance` never renders dark-on-dark labels.
+private struct DarkEditorButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(isEnabled ? Color.white.opacity(0.92) : Color.white.opacity(0.45))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(isEnabled ? 0.16 : 0.08)))
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 

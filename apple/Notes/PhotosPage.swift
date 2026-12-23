@@ -392,6 +392,7 @@ struct PhotosPage: View {
     @State private var sharing: [URL] = []
     @State private var rail = RailPlace()
     @State private var position = ScrollPosition()
+    @State private var scrolledAway = false
     /// The stretch of the page near what's in view, in the scrolled content's points: only photos in it are drawn,
     /// as the web's, since thousands at once each load and decode their picture. It moves in steps of half a screen.
     @State private var near: ClosedRange<CGFloat> = 0...2000
@@ -476,11 +477,11 @@ struct PhotosPage: View {
         } actions: {
             if selectedPersonId != nil {
                 Button("Show all photos") { selectedPersonId = nil }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
             } else if canUpload && query.isEmpty && !filter.isNarrowed && kind == .all && !favoritesOnly {
                 HStack(spacing: 10) {
                     Button("Add photos or videos") { addingMedia = true }
-                        .buttonStyle(.borderedProminent)
+                        .prominentOnAccent()
                     Button("Import photo library…") { importingLibrary = true }
                         .buttonStyle(.bordered)
                 }
@@ -549,9 +550,11 @@ struct PhotosPage: View {
                         }
                     }
                     .padding(16)
+                    .padding(.bottom, 56)
                     .coordinateSpace(.named(RailPlace.space))
                 }
                 .onScrollGeometryChange(for: ClosedRange<CGFloat>.self, of: PhotoCanvasRange.of) { _, range in near = range }
+                .onScrollGeometryChange(for: Bool.self, of: { $0.contentOffset.y > 260 }) { _, away in scrolledAway = away }
                 .task(id: LookFor(days: DisplayPrefs.shared.photoStacks ? nearDays : [], count: all.count)) {
                     let wanted = PhotoShelf.bursts(shown, days: DisplayPrefs.shared.photoStacks ? nearDays : [])
                     if !wanted.isEmpty { await model.looks.look(wanted, model: model) }
@@ -560,7 +563,7 @@ struct PhotosPage: View {
                 .pageRail(keys: shown.railKeys, ids: shown.railIds,
                     name: { DateKey.relativeDay($0, today: model.today) }, place: rail, position: $position, proxy: proxy, keep: "\(model.accountId) photos")
                 .overlay(alignment: .bottomTrailing) {
-                    if shown.railIds.count > 20 {
+                    if shown.railIds.count > 20 && scrolledAway {
                         ScrollTopBottomButtons(
                             onTop: { withAnimation { position.scrollTo(edge: .top) } },
                             onBottom: { withAnimation { position.scrollTo(edge: .bottom) } }
@@ -742,7 +745,7 @@ struct PhotosPage: View {
         .sheet(isPresented: Binding(get: { !sharing.isEmpty }, set: { if !$0 { sharing = [] } })) {
             VStack(spacing: 16) {
                 Text("\(sharing.count) ready to share").font(.headline)
-                ShareLink(items: sharing) { Label("Share", systemImage: "square.and.arrow.up") }.buttonStyle(.borderedProminent)
+                ShareLink(items: sharing) { Label("Share", systemImage: "square.and.arrow.up") }.prominentOnAccent()
                 Button("Done") { sharing = [] }
             }
             .padding(24)
@@ -987,12 +990,23 @@ struct ShapedFill: View {
     var facts: PhotoFacts? = nil
     let vaultId: String
     var cornerRadius: CGFloat = 6
+    var isVideoPlaceholder: Bool = false
     @State private var image: PlatformImage?
+
+    private var showsVideoIcon: Bool {
+        if isVideoPlaceholder { return true }
+        if case .video = media { return true }
+        return false
+    }
 
     var body: some View {
         ZStack {
             Theme.sunken
-            if let image { Image(platform: image).resizable().scaledToFill() } else { Image(systemName: "photo").foregroundStyle(Theme.muted) }
+            if let image {
+                Image(platform: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: showsVideoIcon ? "film" : "photo").foregroundStyle(Theme.muted)
+            }
         }
         .overlay(alignment: .topTrailing) {
             if case .video(let f) = media { VideoMark(duration: f.duration) }

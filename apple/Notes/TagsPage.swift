@@ -66,7 +66,7 @@ struct TagsPage: View {
             }
         }
         .themedForm()
-        .macSerifTitle("Tags")
+        .macSerifTitle("Tags", showSettingsBack: true)
     }
 
     /// The usual Priority group, one per entry and ordered: High, Medium, Low.
@@ -335,6 +335,7 @@ struct GroupBlock: View {
                 Text("Any number").tag(false)
             }
             .pickerStyle(.segmented)
+            .segmentedAccentTint()
             .labelsHidden()
             .fixedSize()
             Toggle("Ordered, to sort the journal by it", isOn: Binding(get: { group.ordered }, set: { set("ordered", .bool($0)) }))

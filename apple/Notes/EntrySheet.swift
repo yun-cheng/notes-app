@@ -490,7 +490,7 @@ struct TemplateNote: View {
             Image(systemName: "doc.on.doc").foregroundStyle(Theme.accent)
             Text("Template: entries started from it get a copy, its checklists unticked and {date} filled in.").font(.callout).foregroundStyle(Theme.muted)
             Spacer(minLength: 8)
-            if !model.viewOnly { Button("Use it") { model.startFrom(card, window: window) }.buttonStyle(.borderedProminent) }
+            if !model.viewOnly { Button("Use it") { model.startFrom(card, window: window) }.prominentOnAccent() }
         }
     }
 }
@@ -1148,11 +1148,15 @@ struct EntryPanelView: View {
             HStack {
                 Text(panelTitle).font(.headline).foregroundStyle(Theme.text)
                 Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .foregroundStyle(Theme.onAccent)
-                    .controlSize(.small)
-                    .keyboardShortcut(.cancelAction)
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Close")
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -1160,14 +1164,27 @@ struct EntryPanelView: View {
             Divider()
             panelBody
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Done") { dismiss() }
+                    .prominentOnAccent()
+                    .controlSize(.regular)
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Theme.surface)
         }
         .background(Theme.bg)
-        .frame(minWidth: 380, minHeight: 420)
+        .frame(minWidth: 380, idealWidth: 420, minHeight: 340)
         #else
         NavigationStack {
             panelBody
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         #endif
     }
 }
@@ -1185,6 +1202,7 @@ struct TagPicker: View {
             let applied = model.index.resolveTags(groups.order(card.tags))
             let shown = offered.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
             List {
+                Group {
                 if !applied.isEmpty {
                     Section {
                         FlowLayout(spacing: 6) {
@@ -1210,6 +1228,9 @@ struct TagPicker: View {
                 }
                 Section {
                     TextField("Find or make a tag", text: $query)
+                        #if os(macOS)
+                        .textFieldStyle(.roundedBorder)
+                        #endif
                         .onSubmit { make(card) }
                     if !query.trimmingCharacters(in: .whitespaces).isEmpty, tagNamed(query, in: offered, vaultId: card.vaultId, model.sharedInto) == nil, !groups.isGroupName(query) {
                         Button("Make “\(query.trimmingCharacters(in: .whitespaces))”") { make(card) }
@@ -1228,7 +1249,12 @@ struct TagPicker: View {
                         row(tag, card) { tags in tags.contains(tag.id) ? tags.filter { $0 != tag.id } : tags + [tag.id] }
                     }
                 }
+                }
+                .listRowBackground(Theme.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg.ignoresSafeArea())
+            .tint(Theme.accent)
             .inlineNavigationTitle("Tags")
         }
     }
@@ -1341,6 +1367,7 @@ struct VaultPicker: View {
     var body: some View {
         if let card = model.card(id) {
             List {
+                Group {
                 Section("Lives in") {
                     ForEach(model.shownVaults.filter { $0.role != .viewer && !$0.isWithheld }) { vault in
                         Button {
@@ -1382,7 +1409,12 @@ struct VaultPicker: View {
                         }
                     }
                 }
+                }
+                .listRowBackground(Theme.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.bg.ignoresSafeArea())
+            .tint(Theme.accent)
             .navigationTitle("Spaces")
         }
     }
@@ -1442,9 +1474,13 @@ struct ForwardPicker: View {
         let singleVaultId = cards.count == 1 ? cards[0].vaultId : nil
 
         List {
+            Group {
             if spaces.count >= 8 {
                 Section {
                     TextField("Find a space…", text: $query)
+                        #if os(macOS)
+                        .textFieldStyle(.roundedBorder)
+                        #endif
                 }
             }
             Section {
@@ -1481,7 +1517,12 @@ struct ForwardPicker: View {
                         .foregroundStyle(Theme.muted)
                 }
             }
+            }
+            .listRowBackground(Theme.surface)
         }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg.ignoresSafeArea())
+        .tint(Theme.accent)
         .navigationTitle(cards.count > 1 ? "Forward \(cards.count) entries to" : "Forward to")
     }
 }

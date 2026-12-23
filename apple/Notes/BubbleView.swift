@@ -1787,7 +1787,7 @@ struct AddToStackRow: View {
                     .onSubmit { add() }
                 HStack(spacing: 8) {
                     Button("Add", action: add)
-                        .buttonStyle(.borderedProminent)
+                        .prominentOnAccent()
                         .controlSize(.small)
                         .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") { text = ""; open = false }

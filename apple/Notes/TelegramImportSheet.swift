@@ -179,7 +179,7 @@ struct TelegramImportSheet: View {
                 } label: {
                     Label(scanning ? "Reading export…" : "Choose export folder or ZIP…", systemImage: "folder.badge.plus")
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .disabled(scanning)
                 if scanning {
                     HStack(spacing: 8) {
@@ -310,7 +310,7 @@ struct TelegramImportSheet: View {
                     let msgCount = selectedChats.reduce(0) { $0 + (summariesByChat[$1.id]?.messages ?? 0) }
                     Text("Import \(selectedChats.count) \(selectedChats.count == 1 ? "chat" : "chats") (\(msgCount.formatted()) messages)")
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .disabled(selectedChats.isEmpty)
             }
         }
@@ -368,7 +368,7 @@ struct TelegramImportSheet: View {
                         window.page = .journal(StreamFilter(vaultId: vid))
                         dismiss()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .prominentOnAccent()
                 }
                 Button("Done") { dismiss() }
             }

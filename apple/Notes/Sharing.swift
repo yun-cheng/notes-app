@@ -63,7 +63,7 @@ struct SharePanel: View {
                                 changeVault(chosen.id, vaultRole, done: "Shared with \(name)")
                                 target = ""
                             }
-                            .buttonStyle(.borderedProminent)
+                            .prominentOnAccent()
                         }
                         ForEach(shares?.vaults ?? [], id: \.vault_id) { v in
                             // Only a vault the sharer is in can have its access changed by them; omit hidden locked vaults and mask disguised ones.
@@ -95,7 +95,11 @@ struct SharePanel: View {
                             Text("Expires in 30 days").tag(30)
                         }
                         .labelsHidden()
+                        Spacer()
                         Button("Create link") { run(done: "Link created") { try await $0.createLink(id, expiresInDays: expires == 0 ? nil : expires) } }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(Theme.accent)
                     }
                     ForEach(shares?.links ?? [], id: \.token) { link in
                         let url = model.api.publicLink(link.token)
@@ -131,7 +135,7 @@ struct SharePanel: View {
         let emailField = TextField("Email address", text: $email).onSubmit(addPerson)
         let rolePicker = Picker("", selection: $role) { rolePickerOptions }.labelsHidden().fixedSize()
         let shareButton = Button("Share", action: addPerson)
-            .buttonStyle(.borderedProminent)
+            .prominentOnAccent()
             .disabled(email.trimmingCharacters(in: .whitespaces).isEmpty)
         #if os(iOS)
         VStack(alignment: .leading, spacing: 10) {
@@ -144,7 +148,7 @@ struct SharePanel: View {
         }
         #else
         HStack {
-            emailField
+            emailField.textFieldStyle(.roundedBorder)
             rolePicker
             shareButton
         }

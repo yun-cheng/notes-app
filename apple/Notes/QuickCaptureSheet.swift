@@ -131,7 +131,7 @@ struct QuickCaptureView: View {
                     Section {
                         HStack(spacing: 10) {
                             Button(saving ? "Saving…" : "Save to Notes") { saveEntry() }
-                                .buttonStyle(.borderedProminent)
+                                .prominentOnAccent()
                                 .keyboardShortcut(.return, modifiers: [.command])
                                 .disabled(saving || clipping || destVaultId == nil)
 

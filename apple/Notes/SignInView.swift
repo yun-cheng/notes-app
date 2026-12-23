@@ -44,21 +44,23 @@ struct SignInView: View {
                     startGoogle()
                 } label: {
                     Group {
-                        if busy { ProgressView().controlSize(.small).tint(Theme.onAccent) } else { Text("Sign in with Google").foregroundStyle(Theme.onAccent) }
+                        if busy { ProgressView().controlSize(.small).tint(Theme.onAccent) } else { Text("Sign in with Google") }
                     }
                     .frame(maxWidth: 260)
                 }
-                .buttonStyle(.borderedProminent)
+                .prominentOnAccent()
                 .controlSize(.large)
                 .disabled(busy)
                 .padding(.top, 8)
                 if offerBrowser { Button("Sign in with the browser") { start() }.buttonStyle(.borderless) }
                 // A dev build on a server on this computer goes straight into the demo, as the web's /demo does.
                 if AppBuild.isDev && model.api.isLocal {
-                    HStack(spacing: 16) {
+                    HStack(spacing: 10) {
                         Button("Use the demo account") { useDemo() }
-                        Button("Sam's") { useDemo(sam: true) }
+                        Text("·").foregroundStyle(Theme.muted).accessibilityHidden(true)
+                        Button("Try Sam's account") { useDemo(sam: true) }
                     }
+                    .font(.subheadline)
                     .buttonStyle(.borderless)
                     .disabled(busy)
                 }

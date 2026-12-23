@@ -500,15 +500,16 @@ struct RailView: View {
                     if let label = mark.label {
                         Text(label).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.muted).lineLimit(1).fixedSize()
                             .frame(width: 0, alignment: .trailing)
-                            .position(x: 34, y: mark.at * height + 6)
+                            .position(x: 33, y: max(9, min(height - 9, mark.at * height + 6)))
                     } else {
                         Circle().fill(Theme.line).frame(width: 4, height: 4).position(x: 24, y: mark.at * height)
                     }
                 }
                 if let point, drag == nil {
-                    Rectangle().fill(Theme.muted).frame(width: 32, height: 1).position(x: 24, y: point * height)
+                    Rectangle().fill(Theme.muted.opacity(0.6)).frame(width: 10, height: 1.5).position(x: 39, y: max(6, min(height - 6, point * height)))
                 }
-                Capsule().fill(Theme.accent).frame(width: 32, height: 3).position(x: 24, y: thumb * height)
+                // Trailing-edge accent thumb keeps clear of the right-aligned year labels ("2026") so it never strikes through text.
+                Capsule().fill(Theme.accent).frame(width: 4, height: 14).position(x: 40, y: max(8, min(height - 8, thumb * height)))
                 if let told, !keys.isEmpty {
                     Text(Rail.label(keys[Rail.item(at: told, count: keys.count, spacing: spaced).index], scale: cached.scale(keys), name: name))
                         .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.bg).lineLimit(1).fixedSize()

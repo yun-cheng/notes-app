@@ -830,10 +830,66 @@ object Attachments {
             val f = file(item.id)
             val exists = withContext(Dispatchers.IO) { f.exists() }
             if (!exists) { withContext(Dispatchers.IO) { updatePending { it.filter { p -> p.id != item.id } } }; continue }
+            var activeItem = item
+            val needsSealing = !activeItem.sealed &&
+                (model.repo.keyring.isEncrypted(activeItem.vaultId) || model.vault(activeItem.vaultId)?.isEncrypted == true)
+            if (needsSealing) {
+                val vaultKey = model.repo.keyring.key(activeItem.vaultId) ?: continue
+                val sealedOk = try {
+                    val raw = withContext(Dispatchers.IO) { f.readBytes() }
+                    if (model.accountId != expectedAccount || activeItem.vaultId in model.lockedVaults) return problem
+                    // Guard against double-sealing if a prior pass renamed the sealed file before persisting pending.json.
+                    val alreadySealed = AttachmentSeal.sealedVault(raw) != null
+                    if (alreadySealed) {
+                        withContext(Dispatchers.IO) {
+                            if (model.accountId != expectedAccount || !f.exists()) return@withContext
+                            val nextItem = activeItem.copy(sealed = true)
+                            updatePending { list -> list.map { if (it.id == activeItem.id) nextItem else it } }
+                            activeItem = nextItem
+                        }
+                        if (model.accountId != expectedAccount) return problem
+                        activeItem.sealed
+                    } else {
+                        val cleaned = if (activeItem.mime.startsWith("video/")) {
+                            withoutPlace(raw, hidesPlaces(activeItem.vaultId, model, true)).data
+                        } else raw
+                        val facts = AttachmentSeal.Facts(activeItem.mime, cleaned.size, activeItem.fileName, activeItem.width, activeItem.height, activeItem.duration)
+                        val sealedBytes = withContext(Dispatchers.Default) {
+                            AttachmentSeal.seal(cleaned, activeItem.id, activeItem.vaultId, vaultKey, facts)
+                        }
+                        if (model.accountId != expectedAccount || activeItem.vaultId in model.lockedVaults) return problem
+                        val wrote = withContext(Dispatchers.IO) {
+                            // Re-check account/file existence right before writing so sign-out cannot resurrect a deleted file.
+                            if (model.accountId != expectedAccount || activeItem.vaultId in model.lockedVaults || !f.exists()) {
+                                return@withContext false
+                            }
+                            val tmp = File(f.parentFile, "${f.name}.seal.tmp")
+                            try {
+                                tmp.writeBytes(sealedBytes)
+                                if (!tmp.renameTo(f)) {
+                                    f.writeBytes(sealedBytes)
+                                }
+                            } finally {
+                                if (tmp.exists()) runCatching { tmp.delete() }
+                            }
+                            val nextItem = activeItem.copy(sealed = true)
+                            updatePending { list -> list.map { if (it.id == activeItem.id) nextItem else it } }
+                            activeItem = nextItem
+                            true
+                        }
+                        wrote
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                }
+                if (!sealedOk) continue
+            }
             val result = try {
                 val data = withContext(Dispatchers.IO) { f.readBytes() }
                 if (model.accountId != expectedAccount) return problem
-                apiClient.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
+                apiClient.upload(activeItem.id, data, if (activeItem.sealed) "application/octet-stream" else activeItem.mime, activeItem.vaultId, activeItem.sealed, activeItem.fileName, activeItem.width, activeItem.height, activeItem.duration)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: dev.notesapp.core.ApiError.Status) {

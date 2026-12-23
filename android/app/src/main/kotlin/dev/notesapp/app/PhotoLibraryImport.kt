@@ -191,6 +191,12 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
     fun startImport() {
         val currentPlan = plan ?: return
         if (currentPlan.items.isEmpty()) return
+        if (model.viewOnly) {
+            model.say("This device is in view-only mode.")
+            return
+        }
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         cancelled = false
         stage = ImportStage.Importing
         doneCount = 0
@@ -198,11 +204,13 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
         currentFile = ""
 
         model.scope.launch {
+            if (model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly) return@launch
             var vault = writableVaults.firstOrNull { it.id == targetId }
             if (vault == null) {
                 try {
-                    val created = model.repo.createVaultLocal(model.accountId, VaultChanges(name = "Imported photos"))
-                    model.repo.updateVaultLocal(created.id, VaultChanges(chat = VaultChatSettings(defaultLayout = "photos")))
+                    val created = expectedRepo.createVaultLocal(expectedAccount, VaultChanges(name = "Imported photos"))
+                    expectedRepo.updateVaultLocal(created.id, VaultChanges(chat = VaultChatSettings(defaultLayout = "photos")))
+                    if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                     model.refresh()
                     model.sync?.schedule(model.scope)
                     vault = created.copy(chat = VaultChatSettings(defaultLayout = "photos"))
@@ -230,124 +238,138 @@ fun PhotoLibraryImportDialog(defaultVaultId: String? = null, onClose: () -> Unit
 
             val unnamedKey = "photo-import:${vault.id}"
             val mapSer = MapSerializer(String.serializer(), String.serializer())
-            val unnamed = model.repo.metaString(unnamedKey)?.let {
+            val unnamed = expectedRepo.metaString(unnamedKey)?.let {
                 runCatching { json.decodeFromString(mapSer, it) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
 
             val author = model.account?.let { CardAuthor(it.id, it.name, it.picture) }
-            val actionGroup = model.repo.action()
+            val actionGroup = expectedRepo.action()
             var imported = 0
             var had = 0
             var failed = 0
+            fun stillWritable(): Boolean =
+                model.accountId == expectedAccount &&
+                    model.repo === expectedRepo &&
+                    !model.viewOnly &&
+                    vault.id !in model.lockedVaults
 
-            for ((idx, item) in currentPlan.items.withIndex()) {
-                if (cancelled) break
-                doneCount = idx
-                currentFile = item.entry.name
-                val nameKey = "${item.entry.name}|${item.entry.size}"
-                val hash = if (item.kind == "photo") PhotoImport.unnamedImportHash(vault.id, item.entry.name, item.entry.size) else ""
-                if (nameKey in here || (hash.isNotEmpty() && unnamed[hash] in liveIds)) {
-                    had++
-                    doneCount = idx + 1
-                    continue
-                }
-
-                try {
-                    val bytes = withContext(Dispatchers.IO) { readPayload(context, item.payload) }
-                        ?: error("Missing file")
-                    val mp = item.motionPayload
-                    val me = item.motionEntry
-                    val motionPair = if (mp != null && me != null) {
-                        withContext(Dispatchers.IO) { readPayload(context, mp) }?.let { it to me.mime }
-                    } else null
-
-                    var node: JsonElement = if (item.kind == "photo") {
-                        Attachments.addPhoto(
-                            raw = bytes,
-                            vaultId = vault.id,
-                            model = model,
-                            fileName = item.entry.name,
-                            motionVideo = motionPair,
-                        )
-                    } else {
-                        Attachments.addVideo(
-                            data = bytes,
-                            name = item.entry.name,
-                            mime = item.entry.mime,
-                            vaultId = vault.id,
-                            model = model,
-                        )
+            try {
+                for ((idx, item) in currentPlan.items.withIndex()) {
+                    if (cancelled || !stillWritable()) break
+                    doneCount = idx
+                    currentFile = item.entry.name
+                    val nameKey = "${item.entry.name}|${item.entry.size}"
+                    val hash = if (item.kind == "photo") PhotoImport.unnamedImportHash(vault.id, item.entry.name, item.entry.size) else ""
+                    if (nameKey in here || (hash.isNotEmpty() && unnamed[hash] in liveIds)) {
+                        had++
+                        doneCount = idx + 1
+                        continue
                     }
 
-                    // Merge Takeout sidecar taken date, favorite flag, and location.
-                    val nodeObj = node.obj ?: jobj()
-                    var attrs = nodeObj["attrs"].obj ?: jobj()
-                    val taken = PhotoImport.takenFrom(attrs["taken"].str, item.meta?.taken)
-                    if (taken != null) attrs = attrs.with("taken", j(taken))
-                    if (item.meta?.favorite == true) attrs = attrs.with("favorite", j(true))
-                    node = nodeObj.with("attrs", attrs)
+                    try {
+                        val maxBytes = if (item.kind == "video") Attachments.MAX_IN_MEMORY_VIDEO_BYTES else Attachments.MAX_IN_MEMORY_IMAGE_BYTES
+                        val bytes = withContext(Dispatchers.IO) { readPayload(context, item.payload, maxBytes) }
+                            ?: error("Missing or oversized file")
+                        if (cancelled || !stillWritable()) break
+                        val mp = item.motionPayload
+                        val me = item.motionEntry
+                        val motionPair = if (mp != null && me != null) {
+                            withContext(Dispatchers.IO) { readPayload(context, mp, Attachments.MAX_IN_MEMORY_VIDEO_BYTES) }?.let { it to me.mime }
+                        } else null
+                        if (cancelled || !stillWritable()) break
 
-                    val mediaId = attrs["id"].str
-                    val lat = item.meta?.lat
-                    val lng = item.meta?.lng
-                    if (mediaId != null && lat != null && lng != null) {
-                        val existing = model.photoPlaces[mediaId]
-                        if (existing == null) {
-                            model.putPhotoPlace(mediaId, vault.id, PhotoPlace(lat, lng))
+                        var node: JsonElement = if (item.kind == "photo") {
+                            Attachments.addPhoto(
+                                raw = bytes,
+                                vaultId = vault.id,
+                                model = model,
+                                fileName = item.entry.name,
+                                motionVideo = motionPair,
+                            )
+                        } else {
+                            Attachments.addVideo(
+                                data = bytes,
+                                name = item.entry.name,
+                                mime = item.entry.mime,
+                                vaultId = vault.id,
+                                model = model,
+                            )
+                        }
+                        if (cancelled || !stillWritable()) break
+
+                        // Merge Takeout sidecar taken date, favorite flag, and location.
+                        val nodeObj = node.obj ?: jobj()
+                        var attrs = nodeObj["attrs"].obj ?: jobj()
+                        val taken = PhotoImport.takenFrom(attrs["taken"].str, item.meta?.taken)
+                        if (taken != null) attrs = attrs.with("taken", j(taken))
+                        if (item.meta?.favorite == true) attrs = attrs.with("favorite", j(true))
+                        node = nodeObj.with("attrs", attrs)
+
+                        val mediaId = attrs["id"].str
+                        val lat = item.meta?.lat
+                        val lng = item.meta?.lng
+                        if (mediaId != null && lat != null && lng != null) {
+                            val existing = model.photoPlaces[mediaId]
+                            if (existing == null) {
+                                model.putPhotoPlace(mediaId, vault.id, PhotoPlace(lat, lng))
+                            }
+                        }
+
+                        val blocks = mutableListOf(node)
+                        item.meta?.description?.let { desc ->
+                            blocks.add(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j(desc))))))
+                        }
+                        val doc = Doc.of(blocks)
+                        val whenMs = taken?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+                            ?: taken?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+                        val extra = buildMap<String, JsonElement> {
+                            put("media", j(item.kind))
+                            author?.let { put("author", it.json) }
+                        }
+                        if (cancelled || !stillWritable()) break
+                        val card = expectedRepo.createNote(
+                            title = "",
+                            content = doc,
+                            tags = emptyList(),
+                            vaultId = vault.id,
+                            createdAt = whenMs,
+                            extra = JsonObject(extra),
+                            group = actionGroup,
+                        )
+                        here.add(nameKey)
+                        liveIds.add(card.id)
+                        if (item.kind == "photo" && attrs["original"] == null) {
+                            unnamed[hash] = card.id
+                            expectedRepo.setMetaString(unnamedKey, json.encodeToString(mapSer, unnamed))
+                        }
+                        imported++
+                    } catch (e: Exception) {
+                        failed++
+                        if (e.message?.contains("ENOSPC", ignoreCase = true) == true || e.message?.contains("No space", ignoreCase = true) == true) {
+                            model.say("This device is out of space. Import again once there’s room: it continues from here.")
+                            cancelled = true
                         }
                     }
-
-                    val blocks = mutableListOf(node)
-                    item.meta?.description?.let { desc ->
-                        blocks.add(jobj("type" to j("paragraph"), "content" to jarr(listOf(jobj("type" to j("text"), "text" to j(desc))))))
-                    }
-                    val doc = Doc.of(blocks)
-                    val whenMs = taken?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
-                        ?: taken?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
-                    val extra = buildMap<String, JsonElement> {
-                        put("media", j(item.kind))
-                        author?.let { put("author", it.json) }
-                    }
-                    val card = model.repo.createNote(
-                        title = "",
-                        content = doc,
-                        tags = emptyList(),
-                        vaultId = vault.id,
-                        createdAt = whenMs,
-                        extra = JsonObject(extra),
-                        group = actionGroup,
-                    )
-                    here.add(nameKey)
-                    liveIds.add(card.id)
-                    if (item.kind == "photo" && attrs["original"] == null) {
-                        unnamed[hash] = card.id
-                        model.repo.setMetaString(unnamedKey, json.encodeToString(mapSer, unnamed))
-                    }
-                    imported++
-                } catch (e: Exception) {
-                    failed++
-                    if (e.message?.contains("ENOSPC", ignoreCase = true) == true || e.message?.contains("No space", ignoreCase = true) == true) {
-                        model.say("This device is out of space. Import again once there’s room: it continues from here.")
-                        cancelled = true
+                    doneCount = idx + 1
+                    if (imported > 0 && imported % 10 == 0 && !cancelled && stillWritable()) {
+                        model.refresh()
+                        Attachments.upload(model)
                     }
                 }
-                doneCount = idx + 1
-                if (imported > 0 && imported % 10 == 0 && !cancelled) {
-                    model.refresh()
+
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
+                model.refresh()
+                if (imported > 0) {
                     Attachments.upload(model)
+                    model.sync?.schedule(model.scope)
+                    val msg = "Imported $imported ${if (imported == 1) "item" else "items"} into ${vault.name}"
+                    model.say(msg, undoable = imported <= UNDO_LOG_LIMIT)
                 }
+                outcome = ImportOutcome(imported, failed, had, cancelled, vault)
+                stage = ImportStage.Done
+            } finally {
+                cleanupTemp()
             }
-
-            model.refresh()
-            if (imported > 0) {
-                Attachments.upload(model)
-                model.sync?.schedule(model.scope)
-                val msg = "Imported $imported ${if (imported == 1) "item" else "items"} into ${vault.name}"
-                model.say(msg, undoable = imported <= UNDO_LOG_LIMIT)
-            }
-            cleanupTemp()
-            outcome = ImportOutcome(imported, failed, had, cancelled, vault)
-            stage = ImportStage.Done
         }
     }
 
@@ -640,7 +662,7 @@ private fun collectFromTree(context: Context, treeUri: Uri, extractDir: File): I
     return PhotoImport.buildPlan(media, jsonFiles, skipped)
 }
 
-private fun readPayload(context: Context, payload: ImportPayload): ByteArray? = when (payload) {
-    is ImportPayload.ContentUri -> context.contentResolver.openInputStream(payload.uri)?.use { it.readBytes() }
-    is ImportPayload.TempFile -> if (payload.file.exists()) payload.file.readBytes() else null
+private fun readPayload(context: Context, payload: ImportPayload, maxBytes: Int): ByteArray? = when (payload) {
+    is ImportPayload.ContentUri -> context.contentResolver.openInputStream(payload.uri)?.use { it.readBounded(maxBytes) }
+    is ImportPayload.TempFile -> if (payload.file.exists()) payload.file.inputStream().use { it.readBounded(maxBytes) } else null
 }

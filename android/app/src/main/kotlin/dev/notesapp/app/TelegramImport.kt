@@ -392,14 +392,23 @@ object TelegramStorage {
         m: TelegramMessage,
         batchOf: (TelegramMessage) -> String?,
     ): SaveOutcome {
+        val expectedAccount = s.model.accountId
+        val expectedRepo = s.model.repo
+        fun stillWritable(): Boolean =
+            s.model.accountId == expectedAccount &&
+                s.model.repo === expectedRepo &&
+                s.vaultId !in s.model.lockedVaults &&
+                (s.auto || !s.model.viewOnly)
+        if (!stillWritable()) return SaveOutcome.Had
         if (s.sentCard?.invoke(m.id) != null) return SaveOutcome.Had
         if (s.claimLocal?.invoke(m) != null) return SaveOutcome.Had
         val id = TelegramImport.cardId(s.vaultId, s.chatId, m.id)
-        if (s.model.repo.isKept(id)) return SaveOutcome.Had
+        if (expectedRepo.card(id) != null) return SaveOutcome.Had
 
         val mMedia = m.media
         val later = s.later && mMedia != null
         val saved = if (later) null else runCatching { saveMedia(context, s, m) }.getOrNull()
+        if (!stillWritable()) return SaveOutcome.Had
         val fallback = if (saved == null && !mMedia?.emoji.isNullOrEmpty()) mMedia?.emoji else null
         val missing = if (later) null else (m.missing ?: if (mMedia != null && saved == null && fallback == null) mMedia.name else null)
         val coming = if (later && fallback == null) TelegramImport.standIn(m) else null
@@ -441,8 +450,9 @@ object TelegramStorage {
         if (m.service) extraFields["service"] = j(true)
         m.call?.let { extraFields["call"] = it.json }
 
-        val group = if (s.auto) s.model.repo.action() else s.actionGroup.ifEmpty { s.model.repo.action().also { s.actionGroup = it } }
-        s.model.repo.createNote(
+        if (!stillWritable()) return SaveOutcome.Had
+        val group = if (s.auto) expectedRepo.action() else s.actionGroup.ifEmpty { expectedRepo.action().also { s.actionGroup = it } }
+        expectedRepo.createNote(
             id = id,
             title = "",
             content = doc,
@@ -699,16 +709,27 @@ fun TelegramImportDialog(onClose: () -> Unit) {
     fun startImport() {
         val current = opened ?: return
         if (chosen.isEmpty()) return
+        if (model.viewOnly) {
+            model.say("This device is in view-only mode.")
+            return
+        }
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         cancelled = false
         stopped = false
         stage = TgImportStage.Importing
         model.scope.launch {
+            if (model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly) return@launch
             val mine = me.values.firstOrNull { it.isNotEmpty() && it != TELEGRAM_NOT_ME }
-            if (mine != null) model.repo.setMetaString(TELEGRAM_ME_KEY, mine)
+            if (mine != null) expectedRepo.setMetaString(TELEGRAM_ME_KEY, mine)
 
-            val account = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(model.accountId, "You")
+            val account = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(expectedAccount, "You")
             val planned = withContext(Dispatchers.Default) {
                 chosen.map { chat -> chat to TelegramImport.messages(chat, me[chat.id]?.takeIf { it.isNotEmpty() }, account) }
+            }
+            if (model.accountId != expectedAccount || model.repo !== expectedRepo) {
+                cleanupTemp()
+                return@launch
             }
             val total = planned.sumOf { (_, msgs) -> msgs.count { !it.service } }
             totalCount = total
@@ -721,7 +742,7 @@ fun TelegramImportDialog(onClose: () -> Unit) {
             var sharedGroup = ""
 
             for ((chat, msgs) in planned) {
-                if (cancelled) break
+                if (cancelled || model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly) break
                 currentChat = chat.name
                 val nonService = msgs.count { !it.service }
                 var vault = spaceFor(chat.id)
@@ -753,7 +774,10 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                 val pins = mutableListOf<Pair<Long, Long>>()
 
                 for (m in msgs) {
-                    if (cancelled) break
+                    if (cancelled || model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly || vault.id in model.lockedVaults) {
+                        if (vault.id in model.lockedVaults) problem = "Import paused because “${vault.name}” was locked."
+                        break
+                    }
                     if (!m.service) {
                         doneCount++
                     }
@@ -782,11 +806,16 @@ fun TelegramImportDialog(onClose: () -> Unit) {
                     }
                 }
                 for ((target, at) in pins) {
+                    if (model.accountId != expectedAccount || model.repo !== expectedRepo || vault.id in model.lockedVaults) break
                     runCatching { TelegramStorage.savePin(saving, target, at) }
                 }
                 out.add(TgChatResult(chat, vault, imported, had, failed, problem))
             }
 
+            if (model.accountId != expectedAccount || model.repo !== expectedRepo) {
+                cleanupTemp()
+                return@launch
+            }
             if (importedAll > 0) {
                 model.refresh()
                 model.scope.launch { Attachments.upload(model) }
@@ -1107,9 +1136,10 @@ private fun collectTgTree(context: Context, treeUri: Uri): Map<String, suspend (
                     if (name != "__MACOSX") walk(docId, rel)
                 } else {
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    val maxBytes = if (name.endsWith(".json", ignoreCase = true)) 25 * 1024 * 1024 else Attachments.MAX_IN_MEMORY_VIDEO_BYTES
                     files[rel.replace('\\', '/').trimStart('/')] = {
                         withContext(Dispatchers.IO) {
-                            runCatching { context.contentResolver.openInputStream(docUri)?.use { it.readBytes() } }.getOrNull()
+                            runCatching { context.contentResolver.openInputStream(docUri)?.use { it.readBounded(maxBytes) } }.getOrNull()
                         }
                     }
                 }
@@ -1155,8 +1185,11 @@ private fun collectTgUris(context: Context, uris: List<Uri>, extractDir: File): 
                                     read = zis.read(buf)
                                 }
                             }
+                            val maxBytes = if (rel.endsWith(".json", ignoreCase = true)) 25 * 1024 * 1024 else Attachments.MAX_IN_MEMORY_VIDEO_BYTES
                             files[rel] = {
-                                withContext(Dispatchers.IO) { runCatching { outFile.readBytes() }.getOrNull() }
+                                withContext(Dispatchers.IO) {
+                                    runCatching { outFile.inputStream().use { it.readBounded(maxBytes) } }.getOrNull()
+                                }
                             }
                         }
                         zis.closeEntry()
@@ -1166,9 +1199,10 @@ private fun collectTgUris(context: Context, uris: List<Uri>, extractDir: File): 
             }
         } else {
             val rel = name.replace('\\', '/').trimStart('/')
+            val maxBytes = if (rel.endsWith(".json", ignoreCase = true)) 25 * 1024 * 1024 else Attachments.MAX_IN_MEMORY_VIDEO_BYTES
             files[rel] = {
                 withContext(Dispatchers.IO) {
-                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBounded(maxBytes) } }.getOrNull()
                 }
             }
         }

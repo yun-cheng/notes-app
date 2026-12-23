@@ -374,7 +374,7 @@ object MarkdownImport {
             val parts = mutableListOf(mutableListOf<String>())
             for (line in own.split("\n")) {
                 val m = pageBreakRx.matchEntire(line.trim())
-                if (m != null && m.groupValues[1].toInt() == parts.size + 1) parts.add(mutableListOf()) else parts.last().add(line)
+                if (m != null && m.groupValues[1].toIntOrNull() == parts.size + 1) parts.add(mutableListOf()) else parts.last().add(line)
             }
             val content = doc(parts[0].joinToString("\n"), resolve)
             val pages = parts.drop(1).map { doc(it.joinToString("\n"), resolve) }.filterNot(Doc::isBlank)

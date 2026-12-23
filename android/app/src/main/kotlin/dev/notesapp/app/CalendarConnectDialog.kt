@@ -80,10 +80,22 @@ private suspend fun applyCalendarEventsAndroid(
     events: List<CalendarImport.Event>,
 ): Triple<Int, Int, Int> {
     if (model.viewOnly) throw IllegalStateException("This device is in view-only mode.")
+    val expectedAccount = model.accountId
+    val expectedRepo = model.repo
     val vault = model.vault(vaultId)
     if (vault == null || vault.isWithheld || vault.id in model.lockedVaults || !vault.canPost) {
         throw IllegalStateException("Unlock “${vault?.name ?: "the destination space"}” first.")
     }
+    fun stillWritable(): Boolean {
+        val cur = model.vault(vaultId) ?: return false
+        return model.accountId == expectedAccount &&
+            model.repo === expectedRepo &&
+            !model.viewOnly &&
+            vaultId !in model.lockedVaults &&
+            !cur.isWithheld &&
+            cur.canPost
+    }
+
     var resolvedTagIds: List<String>? = null
     suspend fun ensureTagIds(): List<String> {
         resolvedTagIds?.let { return it }
@@ -93,7 +105,7 @@ private suspend fun applyCalendarEventsAndroid(
             it.title.trim().equals(clean, ignoreCase = true) &&
                 (it.vaultId == vaultId || it.payload["scope"]?.toString()?.contains("vault") != true)
         }
-        val id = existing?.id ?: model.repo.createTag(title = clean, vaultId = vaultId, auto = true, undoable = false, notify = false).id
+        val id = existing?.id ?: expectedRepo.createTag(title = clean, vaultId = vaultId, auto = true, undoable = false, notify = false).id
         return listOf(id).also { resolvedTagIds = it }
     }
 
@@ -101,14 +113,16 @@ private suspend fun applyCalendarEventsAndroid(
     var added = 0
     var updated = 0
     var removed = 0
+    var aborted = false
 
     for (ev in events) {
+        if (!stillWritable()) { aborted = true; break }
         val cid = CalendarImport.eventCardId(vaultId, sourceId, ev.uid)
-        val existing = model.repo.card(cid)
+        val existing = expectedRepo.card(cid)
         if (existing?.sealed == true) continue
         if (ev.cancelled) {
             if (existing != null && !existing.deleted) {
-                model.repo.update(cid, auto = true, undoable = false, notify = false) { it.copy(deleted = true) }
+                expectedRepo.update(cid, auto = true, undoable = false, notify = false) { it.copy(deleted = true) }
                 removed++
             }
             continue
@@ -118,15 +132,16 @@ private suspend fun applyCalendarEventsAndroid(
         if (existing?.deleted == true) continue
 
         val due = if (ev.endDate.isNotEmpty() && ev.endDate >= ev.startDate) ev.endDate else ev.startDate
-        val start = if (ev.endDate.isNotEmpty() && ev.endDate > ev.startDate) ev.startDate else null
+        val start = if (ev.endDate.isNotEmpty() && ev.endDate > ev.startDate) ev.endDate.let { ev.startDate } else null
         val dueTime = if (ev.allDay) null else ev.startTime
         val doc = CalendarImport.eventToDoc(ev)
         val tagIds = ensureTagIds()
+        if (!stillWritable()) { aborted = true; break }
 
         if (existing != null) {
             if (existing.type != CardType.todo) continue
             var didChange = false
-            model.repo.update(cid, auto = true, undoable = false, notify = false) { card ->
+            expectedRepo.update(cid, auto = true, undoable = false, notify = false) { card ->
                 if (card.type != CardType.todo) return@update card
                 var next = card.withTitle(ev.summary).withContent(doc)
                     .with("due", j(due))
@@ -140,7 +155,7 @@ private suspend fun applyCalendarEventsAndroid(
         } else {
             val extra = mutableMapOf<String, JsonElement>()
             vaultAuthor?.let { extra["author"] = it.json }
-            model.repo.createTodo(
+            expectedRepo.createTodo(
                 id = cid,
                 title = ev.summary,
                 due = due,
@@ -159,9 +174,12 @@ private suspend fun applyCalendarEventsAndroid(
         }
     }
 
-    if (added > 0 || updated > 0 || removed > 0) {
+    if ((added > 0 || updated > 0 || removed > 0) && model.accountId == expectedAccount && model.repo === expectedRepo) {
         model.refresh()
         model.sync?.schedule(model.scope, 0)
+    }
+    if (aborted) {
+        throw IllegalStateException("Calendar sync stopped because the space was locked or changed.")
     }
     return Triple(added, updated, removed)
 }
@@ -232,24 +250,29 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
 
     fun syncSource(source: CalendarImport.LinkedCalendarSource, onSuccess: (() -> Unit)? = null) {
         if (busyId != null) return
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
+        val apiClient = model.api
         busyId = source.id
         error = null
         model.scope.launch {
             try {
                 val events = if (source.provider == "google_calendar") {
-                    model.api.pullGoogleCalendarEvents(source.sourceKey, timeZone = TimeZone.getDefault().id)
+                    apiClient.pullGoogleCalendarEvents(source.sourceKey, timeZone = TimeZone.getDefault().id)
                 } else {
-                    val rawIcs = model.api.fetchIcsFeed(source.sourceKey)
+                    val rawIcs = apiClient.fetchIcsFeed(source.sourceKey)
                     withContext(Dispatchers.Default) { CalendarImport.parseIcs(rawIcs, source.title).events }
                 }
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 val (added, updated, removed) = applyCalendarEventsAndroid(model, source.vaultId, source.id, source.title, events)
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 val now = System.currentTimeMillis()
                 val nextLink = source.copy(lastSyncedAt = now, updatedAt = now)
                 val fresh = readLocalCalendarLinks(model)
                 val nextLinks = listOf(nextLink) + fresh.filterNot { it.id == source.id }
                 links = nextLinks
                 writeLocalCalendarLinks(model, nextLinks)
-                model.api.upsertIntegrationSyncedLink(
+                apiClient.upsertIntegrationSyncedLink(
                     provider = nextLink.provider,
                     sourceId = nextLink.id,
                     sourceType = if (nextLink.provider == "ics") "feed" else "calendar",
@@ -258,6 +281,7 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                     lastSyncedAt = now,
                     meta = jobj("sourceKey" to j(nextLink.sourceKey)),
                 )
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 onSuccess?.invoke()
                 val parts = buildList {
                     if (added > 0) add("$added added")
@@ -266,7 +290,9 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                 }
                 model.say(if (parts.isEmpty()) "${source.title} is up to date" else "${source.title}: ${parts.joinToString(", ")}")
             } catch (e: Exception) {
-                error = e.message ?: "Calendar sync failed."
+                if (model.accountId == expectedAccount) {
+                    error = e.message ?: "Calendar sync failed."
+                }
             } finally {
                 busyId = null
             }
@@ -275,6 +301,12 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
 
     val pickIcs = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
+        if (model.viewOnly) {
+            error = "This device is in view-only mode."
+            return@rememberLauncherForActivityResult
+        }
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         val vid = destVaultId ?: writableVaults.firstOrNull()?.id ?: return@rememberLauncherForActivityResult
         busyId = "ics-file"
         error = null
@@ -286,11 +318,16 @@ fun CalendarConnectDialog(onClose: () -> Unit) {
                 } ?: throw IllegalArgumentException("Couldn’t read that .ics file.")
                 val parsed = withContext(Dispatchers.Default) { CalendarImport.parseIcs(bytes.decodeToString(), name) }
                 if (parsed.events.isEmpty()) throw IllegalArgumentException("No events found in that .ics file.")
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly) return@launch
                 val sid = CalendarImport.sourceId("ics", "file:$name")
                 val (added, updated, _) = applyCalendarEventsAndroid(model, vid, sid, parsed.name, parsed.events)
-                model.say("Imported $added added, $updated updated from ${parsed.name}")
+                if (model.accountId == expectedAccount) {
+                    model.say("Imported $added added, $updated updated from ${parsed.name}")
+                }
             } catch (e: Exception) {
-                error = e.message ?: "Couldn’t import that .ics file."
+                if (model.accountId == expectedAccount) {
+                    error = e.message ?: "Couldn’t import that .ics file."
+                }
             } finally {
                 busyId = null
             }

@@ -2155,24 +2155,29 @@ object TelegramLiveService {
     }
 
     private suspend fun runWriteBackPass(model: AppModel, c: TelegramMtProtoClient, user: TelegramLiveUser): Long {
-        val rawLinks = TelegramLocalLinks.all(model.repo)
+        val repoRef = model.repo
+        val accountId = model.accountId
+        val rawLinks = TelegramLocalLinks.all(repoRef)
         if (rawLinks.isEmpty()) return TG_WRITE_IDLE_MS
         val allCards = model.index.byId
-        val accountId = model.accountId
+        fun stillSameSession(): Boolean = activeAccountId == accountId && model.accountId == accountId && model.repo === repoRef
         val writableVaultIds = rawLinks.values.map { it.vaultId }.filter { isWritableVault(model, model.vault(it)) }.toSet()
-        suspend fun sayOnMain(msg: String) = withContext(Dispatchers.Main) { model.say(msg) }
+        suspend fun sayOnMain(msg: String) = withContext(Dispatchers.Main) { if (stillSameSession()) model.say(msg) }
         return withContext(Dispatchers.Default) {
+            if (!stillSameSession()) return@withContext TG_WRITE_IDLE_MS
             val now = System.currentTimeMillis()
             // Ensure legacy links without `since` never blast pre-existing local notes to Telegram.
             val links = rawLinks.mapValues { (_, link) ->
-                if (link.since > 0L) link else link.copy(since = now).also { TelegramLocalLinks.put(model.repo, it) }
+                if (link.since > 0L) link else link.copy(since = now).also {
+                    if (stillSameSession()) TelegramLocalLinks.put(repoRef, it)
+                }
             }
             val byVault = links.values.associateBy { it.vaultId }
             val (known, unsent, deleting) = writeStateLock.withLock {
                 Triple(
-                    readMetaMap(model.repo, TG_KNOWN_KEY, knownSer),
-                    readMetaMap(model.repo, TG_UNSENT_KEY, stringMapSer),
-                    readMetaMap(model.repo, TG_DELETING_KEY, longMapSer),
+                    readMetaMap(repoRef, TG_KNOWN_KEY, knownSer),
+                    readMetaMap(repoRef, TG_UNSENT_KEY, stringMapSer),
+                    readMetaMap(repoRef, TG_DELETING_KEY, longMapSer),
                 )
             }
 
@@ -2189,18 +2194,19 @@ object TelegramLiveService {
                 words: TelegramText,
                 extraIds: List<Long> = emptyList(),
             ) {
+                if (!stillSameSession()) return
                 justSent["${card.vaultId}:${link.chatId}:$sentId"] = card.id
                 for (extraId in extraIds) {
                     justSent["${card.vaultId}:${link.chatId}:$extraId"] = card.id
                 }
-                model.repo.rewrite(card.id) { cur ->
+                repoRef.rewrite(card.id) { cur ->
                     if (cur.telegram == null) cur.withTelegram(TelegramSource(link.chatId, sentId)) else cur
                 }
                 knownUpdates[card.id] = KnownSentState(TelegramToText.textKey(words), "")
                 // If another connected device raced an echo card (`TelegramImport.cardId`) for this message, remove it.
                 val dupId = TelegramImport.cardId(card.vaultId, link.chatId, sentId)
-                if (dupId != card.id && model.repo.isKept(dupId)) {
-                    model.repo.update(dupId, auto = true) { it.copy(deleted = true) }
+                if (dupId != card.id && repoRef.isKept(dupId)) {
+                    repoRef.update(dupId, auto = true) { it.copy(deleted = true) }
                 }
                 needsRefresh = true
             }
@@ -2236,6 +2242,8 @@ object TelegramLiveService {
                 try {
                     c.deleteMessages(model.scope, peerType, peerId, accessHash, batch.map { it.msgId }, revoke = true)
                     for (item in batch) deletingRemovals.add(item.card.id)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     if (isRetryableRpc(e)) {
                         for (item in batch) retryAt[item.card.id] = now + TG_WRITE_RETRY_MS
@@ -2407,6 +2415,8 @@ object TelegramLiveService {
                             val capId = c.sendMessage(model.scope, peerType, peerId, accessHash, fullCap, firstSentId, TelegramToText.randomIdLong("${cItem.id}:cap"))
                             if (capId != null) justSent["${cItem.vaultId}:${link.chatId}:$capId"] = cItem.id
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
                             for (cItem in chunk) retryAt[cItem.id] = now + TG_WRITE_RETRY_MS
@@ -2485,6 +2495,8 @@ object TelegramLiveService {
                         if (sentId != null) {
                             recordSent(card, link, sentId, words, extraIds)
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
                             retryAt[card.id] = now + TG_WRITE_RETRY_MS
@@ -2517,6 +2529,8 @@ object TelegramLiveService {
                     if (mine && (words.text.isNotEmpty() || cardHasMedia(card))) {
                         try {
                             c.editMessage(model.scope, peerType, peerId, accessHash, tg.id.toInt(), words)
+                        } catch (e: CancellationException) {
+                            throw e
                         } catch (e: Exception) {
                             if (isRetryableRpc(e)) {
                                 retryAt[card.id] = now + TG_WRITE_RETRY_MS
@@ -2534,6 +2548,8 @@ object TelegramLiveService {
                     try {
                         c.sendReaction(model.scope, peerType, peerId, accessHash, tg.id.toInt(), reacted)
                         knownUpdates[card.id] = nextKnown.copy(reactionsKey = currentState.reactionsKey)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         if (isRetryableRpc(e)) {
                             retryAt[card.id] = now + TG_WRITE_RETRY_MS
@@ -2545,25 +2561,29 @@ object TelegramLiveService {
                 }
             }
 
+            if (!stillSameSession()) return@withContext TG_WRITE_IDLE_MS
             if (knownUpdates.isNotEmpty() || unsentUpdates.isNotEmpty() || deletingRemovals.isNotEmpty()) {
                 writeStateLock.withLock {
+                    if (!stillSameSession()) return@withLock
                     if (knownUpdates.isNotEmpty()) {
-                        updateMetaMap(model.repo, TG_KNOWN_KEY, knownSer) { it.putAll(knownUpdates) }
+                        updateMetaMap(repoRef, TG_KNOWN_KEY, knownSer) { it.putAll(knownUpdates) }
                     }
                     if (unsentUpdates.isNotEmpty()) {
-                        updateMetaMap(model.repo, TG_UNSENT_KEY, stringMapSer) { it.putAll(unsentUpdates) }
+                        updateMetaMap(repoRef, TG_UNSENT_KEY, stringMapSer) { it.putAll(unsentUpdates) }
                     }
                     if (deletingRemovals.isNotEmpty()) {
-                        updateMetaMap(model.repo, TG_DELETING_KEY, longMapSer) { cur ->
+                        updateMetaMap(repoRef, TG_DELETING_KEY, longMapSer) { cur ->
                             for (id in deletingRemovals) cur.remove(id)
                         }
                     }
                 }
             }
-            if (needsRefresh) {
+            if (needsRefresh && stillSameSession()) {
                 withContext(Dispatchers.Main) {
-                    model.refresh()
-                    model.sync?.schedule(model.scope, 0)
+                    if (stillSameSession()) {
+                        model.refresh()
+                        model.sync?.schedule(model.scope, 0)
+                    }
                 }
             }
             soonest

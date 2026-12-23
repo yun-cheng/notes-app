@@ -113,12 +113,27 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
     val slug = scopeLabel.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "notes" }
     val closeSafe: () -> Unit = { if (busy == null) onClose() }
 
+    var pendingZipAccount by remember { mutableStateOf<String?>(null) }
+    var pendingZipVaultIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
     val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+        val expectedAccount = pendingZipAccount
+        val targetVaultIds = pendingZipVaultIds
+        pendingZipAccount = null
+        pendingZipVaultIds = emptySet()
         if (uri == null) return@rememberLauncherForActivityResult
-        busy = "md-zip"
-        error = null
         val indexSnap = model.index
         val cardsSnap = scopedCards
+        if (expectedAccount == null || model.accountId != expectedAccount ||
+            targetVaultIds.isEmpty() || targetVaultIds.any { it in model.lockedVaults } ||
+            cardsSnap.map { it.vaultId }.any { it in model.lockedVaults }
+        ) {
+            error = "Space locked — unlock before exporting."
+            runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            return@rememberLauncherForActivityResult
+        }
+        busy = "md-zip"
+        error = null
         model.scope.launch {
             try {
                 val stats = withContext(Dispatchers.IO) {
@@ -126,15 +141,36 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                         ?: error("Couldn’t open file for writing.")
                     stream.use { out ->
                         RichExport.writeMarkdownMediaZip(out, indexSnap, cardsSnap) { ref ->
+                            if (model.accountId != expectedAccount || targetVaultIds.any { it in model.lockedVaults }) {
+                                throw kotlinx.coroutines.CancellationException("Space locked during export")
+                            }
                             val bytes = Attachments.data(ref.fetchId, model)
+                            if (model.accountId != expectedAccount || targetVaultIds.any { it in model.lockedVaults }) {
+                                throw kotlinx.coroutines.CancellationException("Space locked during export")
+                            }
                             if (bytes != null && bytes.isNotEmpty()) {
                                 RichExport.AssetBytes(bytes, mime = ref.mime ?: "application/octet-stream", name = ref.name)
                             } else null
                         }
                     }
                 }
+                if (model.accountId != expectedAccount || targetVaultIds.any { it in model.lockedVaults }) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    }
+                    error = "Export cancelled because the space was locked."
+                    return@launch
+                }
                 model.say("Exported ${stats.cardCount} entries and ${stats.assetCount} media files")
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+                error = "Export cancelled because the space was locked."
             } catch (e: Exception) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
                 error = e.message ?: "Export failed."
             } finally {
                 busy = null
@@ -142,24 +178,78 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
         }
     }
 
+    var pendingFileKind by remember { mutableStateOf<String?>(null) }
+    var pendingFileAccount by remember { mutableStateOf<String?>(null) }
+    var pendingFileVaultIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingFileTitle by remember { mutableStateOf("") }
+    var pendingFileIncludeDone by remember { mutableStateOf(false) }
+
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val data = pendingBytes
+        val kind = pendingFileKind
+        val expectedAccount = pendingFileAccount
+        val targetVaultIds = pendingFileVaultIds
+        val titleSnap = pendingFileTitle
+        val doneSnap = pendingFileIncludeDone
         val msg = pendingToast
+        pendingFileKind = null
+        pendingFileAccount = null
+        pendingFileVaultIds = emptySet()
         pendingBytes = null
         pendingToast = null
-        if (uri != null && data != null) {
-            model.scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        val stream = context.contentResolver.openOutputStream(uri)
-                            ?: error("Couldn’t open file for writing.")
-                        stream.use { it.write(data) }
+        if (uri == null || kind == null) return@rememberLauncherForActivityResult
+        val indexSnap = model.index
+        val cardsSnap = if (scope == "all") indexSnap.live else indexSnap.live.filter { it.vaultId == scope }
+        if (expectedAccount == null || model.accountId != expectedAccount ||
+            targetVaultIds.isEmpty() || targetVaultIds.any { it in model.lockedVaults } ||
+            cardsSnap.map { it.vaultId }.any { it in model.lockedVaults }
+        ) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            error = "Export cancelled because the space was locked."
+            return@rememberLauncherForActivityResult
+        }
+        busy = kind
+        error = null
+        model.scope.launch {
+            try {
+                val data = withContext(Dispatchers.Default) {
+                    if (kind == "html") {
+                        RichExport.cardsToPrintableHtml(indexSnap, cardsSnap, title = titleSnap).toByteArray(Charsets.UTF_8)
+                    } else {
+                        RichExport.todosToIcs(cardsSnap, calendarName = titleSnap, includeDone = doneSnap, titleOf = indexSnap.titleOf).toByteArray(Charsets.UTF_8)
                     }
-                }.onSuccess {
-                    if (msg != null) model.say(msg)
-                }.onFailure {
-                    error = "Couldn’t write export file."
                 }
+                if (model.accountId != expectedAccount || targetVaultIds.any { it in model.lockedVaults }) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    }
+                    if (model.accountId == expectedAccount) error = "Export cancelled because the space was locked."
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    val stream = context.contentResolver.openOutputStream(uri)
+                        ?: error("Couldn’t open file for writing.")
+                    stream.use { it.write(data) }
+                }
+                if (model.accountId != expectedAccount || targetVaultIds.any { it in model.lockedVaults }) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    }
+                    if (model.accountId == expectedAccount) error = "Export cancelled because the space was locked."
+                    return@launch
+                }
+                if (msg != null) model.say(msg)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+                if (model.accountId == expectedAccount) error = "Export cancelled because the space was locked."
+            } catch (e: Exception) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+                if (model.accountId == expectedAccount) error = e.message ?: "Couldn’t write export file."
+            } finally {
+                busy = null
             }
         }
     }
@@ -204,6 +294,8 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                         enabled = busy == null && scopedCards.isNotEmpty(),
                         onClick = {
                             error = null
+                            pendingZipAccount = model.accountId
+                            pendingZipVaultIds = scopedCards.map { it.vaultId }.toSet()
                             saveZip.launch("$slug-markdown-${DateKey.today()}.zip")
                         },
                     ) { Text(if (busy == "md-zip") "Bundling…" else "Markdown + Media") }
@@ -211,25 +303,13 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                     OutlinedButton(
                         enabled = busy == null && scopedCards.isNotEmpty(),
                         onClick = {
-                            busy = "html"
                             error = null
-                            val indexSnap = model.index
-                            val cardsSnap = scopedCards
-                            val titleSnap = scopeLabel
-                            model.scope.launch {
-                                try {
-                                    val html = withContext(Dispatchers.Default) {
-                                        RichExport.cardsToPrintableHtml(indexSnap, cardsSnap, title = titleSnap)
-                                    }
-                                    pendingBytes = html.toByteArray(Charsets.UTF_8)
-                                    pendingToast = "Exported $titleSnap as HTML"
-                                    saveFile.launch("$slug-${DateKey.today()}.html")
-                                } catch (e: Exception) {
-                                    error = e.message ?: "HTML export failed."
-                                } finally {
-                                    busy = null
-                                }
-                            }
+                            pendingFileKind = "html"
+                            pendingFileAccount = model.accountId
+                            pendingFileVaultIds = scopedCards.map { it.vaultId }.toSet()
+                            pendingFileTitle = scopeLabel
+                            pendingToast = "Exported $scopeLabel as HTML"
+                            saveFile.launch("$slug-${DateKey.today()}.html")
                         },
                     ) { Text(if (busy == "html") "Exporting…" else "HTML / Print") }
                 }
@@ -238,28 +318,16 @@ fun ExportDialog(onClose: () -> Unit, initialVaultId: String? = null) {
                     OutlinedButton(
                         enabled = busy == null && scopedCards.isNotEmpty(),
                         onClick = {
-                            busy = "ics"
                             error = null
-                            val indexSnap = model.index
-                            val cardsSnap = scopedCards
-                            val titleSnap = scopeLabel
-                            val doneSnap = includeDoneIcs
-                            model.scope.launch {
-                                try {
-                                    val ics = withContext(Dispatchers.Default) {
-                                        RichExport.todosToIcs(cardsSnap, calendarName = titleSnap, includeDone = doneSnap, titleOf = indexSnap.titleOf)
-                                    }
-                                    pendingBytes = ics.toByteArray(Charsets.UTF_8)
-                                    pendingToast = "Exported todos calendar (.ics)"
-                                    saveFile.launch("$slug-todos-${DateKey.today()}.ics")
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Calendar export failed."
-                                } finally {
-                                    busy = null
-                                }
-                            }
+                            pendingFileKind = "ics"
+                            pendingFileAccount = model.accountId
+                            pendingFileVaultIds = scopedCards.map { it.vaultId }.toSet()
+                            pendingFileTitle = scopeLabel
+                            pendingFileIncludeDone = includeDoneIcs
+                            pendingToast = "Exported todos calendar (.ics)"
+                            saveFile.launch("$slug-todos-${DateKey.today()}.ics")
                         },
-                    ) { Text("Todos (.ics)") }
+                    ) { Text(if (busy == "ics") "Exporting…" else "Todos (.ics)") }
                     Checkbox(checked = includeDoneIcs, onCheckedChange = { includeDoneIcs = it })
                     Text("Include done", fontSize = 13.sp, color = Theme.muted)
                 }

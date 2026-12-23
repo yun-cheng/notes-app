@@ -702,7 +702,7 @@ class Repository(
     }
 
     private fun writableFallbackVaultId(vaults: List<Vault>): String? {
-        fun canWrite(v: Vault) = !v.isWithheld && v.role != "viewer" && (!v.isEncrypted || keyring.hasKey(v.id))
+        fun canWrite(v: Vault) = !v.isWithheld && v.canPost && (!v.isEncrypted || keyring.hasKey(v.id))
         val byId = vaults.associateBy { it.id }
         val def = runCatching { defaultVaultId() }.getOrNull()?.let(byId::get)
         if (def != null && canWrite(def)) return def.id
@@ -769,14 +769,14 @@ class Repository(
         true
     }
 
-    suspend fun saveConflictCopy(loserRecord: CardRecord, winnerRecord: CardRecord) = locked {
+    suspend fun saveConflictCopy(loserRecord: CardRecord, winnerRecord: CardRecord, home: Boolean = false) = locked {
         // Atomically queue locked encrypted conflicts under Repository.lock so a concurrent vault lock
         // cannot lose the conflict between check and write.
         if (VaultCrypto.isEncrypted(loserRecord.payload) && !keyring.hasKey(loserRecord.vault_id)) {
             queueLockedConflictLocked(loserRecord, winnerRecord)
             return@locked
         }
-        saveConflictCopyLocked(loserRecord, winnerRecord)
+        saveConflictCopyLocked(loserRecord, winnerRecord, home = home)
     }
 
     /** Queues a locked encrypted conflict so it can be materialized once the user unlocks its vault. */
@@ -810,7 +810,7 @@ class Repository(
         created
     }
 
-    private suspend fun saveConflictCopyLocked(loserRecord: CardRecord, winnerRecord: CardRecord): Boolean {
+    private suspend fun saveConflictCopyLocked(loserRecord: CardRecord, winnerRecord: CardRecord, home: Boolean = false): Boolean {
         val loser = decode(loserRecord)
         val winner = decode(winnerRecord)
         if (loser.sealed || loser.deleted || loser.type == CardType.tag || loser.isBlank || loser.viewOnce || loser.expiresAt != null) return false
@@ -818,12 +818,14 @@ class Repository(
         val vaultList = store.listVaults()
         val vaults = vaultList.associateBy { it.id }
         val srcVault = vaults[loser.vaultId]
-        val targetVault = srcVault?.takeIf { !it.isWithheld && it.role != "viewer" && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
-            ?: if (keyring.isEncrypted(loser.vaultId) || srcVault?.isEncrypted == true || srcVault?.isPrivate == true || srcVault?.hidden == true) {
-                return false
-            } else {
-                writableFallbackVaultId(vaultList) ?: return false
-            }
+        val canUseSrc = !home && srcVault != null && !srcVault.isWithheld && srcVault.canPost && (!srcVault.isEncrypted || keyring.hasKey(srcVault.id))
+        val targetVault = if (canUseSrc) {
+            srcVault!!.id
+        } else if (keyring.isEncrypted(loser.vaultId) || srcVault?.isEncrypted == true || srcVault?.isPrivate == true || srcVault?.hidden == true) {
+            return false
+        } else {
+            writableFallbackVaultId(vaultList) ?: return false
+        }
         saveCopy(loser, targetVault, "conflict copy")
         return true
     }
@@ -854,22 +856,35 @@ class Repository(
     }
 
     suspend fun importBackup(cards: List<Card>, locked: Set<String> = emptySet()): Triple<Int, Int, Int> = locked {
-        val known = store.listVaults().map { it.id }.toSet()
-        // This account's own vault, not merely the oldest here, which may be someone else's shared one.
-        val target = runCatching { defaultVaultId() }.getOrNull()
+        val vaultList = store.listVaults()
+        val writable = vaultList.filter { !it.isWithheld && it.canPost }.map { it.id }.toSet()
+        // This account's own writable vault, not merely the oldest here, which may be someone else's shared one.
+        val target = writableFallbackVaultId(vaultList)
         var added = 0
         var updated = 0
         var skipped = 0
         val pending = LinkedHashMap<String, Pair<Card, CardRecord>>()
         for (c0 in cards) {
-            var c = if (c0.vaultId !in known && target != null) c0.copy(vaultId = target) else c0
+            val destVault = when {
+                c0.vaultId in writable -> c0.vaultId
+                target != null -> target
+                else -> {
+                    skipped++
+                    continue
+                }
+            }
+            var c = if (destVault != c0.vaultId) c0.copy(vaultId = destVault) else c0
             if (c.vaultId in locked || (keyring.isEncrypted(c.vaultId) && !keyring.hasKey(c.vaultId))) {
                 skipped++
                 continue
             }
             val current = pending[c.id]?.first ?: read(c.id)
             if (current != null) {
-                if (current.updatedAt >= c.updatedAt) {
+                // Never overwrite a read-only/viewer/withheld, locked, sealed, or unreadable encrypted card via ID collision.
+                if (current.vaultId !in writable || current.sealed || current.vaultId in locked ||
+                    (keyring.isEncrypted(current.vaultId) && !keyring.hasKey(current.vaultId)) ||
+                    current.updatedAt >= c.updatedAt
+                ) {
                     skipped++
                     continue
                 }

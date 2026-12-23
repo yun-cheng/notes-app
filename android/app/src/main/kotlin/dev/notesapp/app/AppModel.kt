@@ -1472,6 +1472,7 @@ class AppModel(private val context: Context, val site: String) {
         LinkPreviews.clear()
         clearStickerCache()
         FeedRemoteImages.clearCache()
+        FeedAutoSummarizeCache.clear()
         PhotoPeopleStore.detach()
         liveFeedCommentCounts = emptyMap()
         feedQuickFilter = null
@@ -1565,6 +1566,7 @@ class AppModel(private val context: Context, val site: String) {
         repo.keyring.forgetAll()
         // Cold-launch ACTION_SEND / capture / notification intents arrive in onCreate before open() finishes.
         val isColdStart = this.account == null
+        if (!isColdStart) Reminders.cancelAll(context)
         resetSessionState(preservePendingShare = isColdStart)
         oldSync?.stop()
         repo.onChange = null
@@ -1655,6 +1657,7 @@ class AppModel(private val context: Context, val site: String) {
             }
         }
         phase = Phase.signedIn
+        BackgroundSync.plan(context)
         refresh()
         loadPhotoPlacesCache()
         loadPhotoVisionCache()
@@ -1758,6 +1761,7 @@ class AppModel(private val context: Context, val site: String) {
         Settings.bindAccount("")
         entryReminders.reset()
         Reminders.cancelAll(context)
+        if (accounts.isEmpty()) BackgroundSync.cancel(context)
         DeviceUnlock.clearAccount(context, leaving.id)
         scope.launch(Dispatchers.IO) { WebmStickerRenderer.clearCache(context) }
         // Best-effort remote call leave + session revoke outside serialized local teardown so network latency cannot delay wipe.
@@ -1901,7 +1905,9 @@ class AppModel(private val context: Context, val site: String) {
         if (run != refreshes) return
         val marks = all.map { CardMark(it.id, it.vaultId, it.updatedAt, it.seq, it.deleted, it.sealed) }
         val locked = lockedVaults
-        if (marks == indexed?.first && locked == indexed?.second) { loaded = true; preview = null; autoArchiveIfDue(); return }
+        val reminderScope = vaults.map { Triple(it.id, it.isPrivate || it.isEncrypted, it.hidden) } to java.time.ZoneId.systemDefault().id
+        val reminderScopeChanged = reminderScope != lastReminderScope
+        if (marks == indexed?.first && locked == indexed?.second && !reminderScopeChanged) { loaded = true; preview = null; autoArchiveIfDue(); return }
         val prevIndex = index
         val sameLock = loaded && indexed?.second == locked
         val next = withContext(Dispatchers.Default) {
@@ -1909,6 +1915,7 @@ class AppModel(private val context: Context, val site: String) {
         }
         if (run != refreshes) return
         indexed = marks to locked
+        lastReminderScope = reminderScope
         cards = all
         cardsVersion++
         index = next
@@ -1929,7 +1936,7 @@ class AppModel(private val context: Context, val site: String) {
             }
         }
         warmSearch(next)
-        if (!sameLock || next.todos != prevIndex.todos) {
+        if (!sameLock || reminderScopeChanged || next.todos != prevIndex.todos) {
             Reminders.reschedule(context, next, vaults, lockedVaults)
         }
         entryReminders.pruneDeletedCards(next.byId)
@@ -2025,6 +2032,7 @@ class AppModel(private val context: Context, val site: String) {
     /** What tells one version of a card from another without comparing its whole body. */
     private data class CardMark(val id: String, val vaultId: String, val updatedAt: Long, val seq: Long, val deleted: Boolean, val sealed: Boolean)
     private var indexed: Pair<List<CardMark>, Set<String>>? = null
+    private var lastReminderScope: Pair<List<Triple<String, Boolean, Boolean>>, String>? = null
     private var refreshes = 0
 
     /** Opens a private vault on this device: its cards show until the app locks again. */
@@ -2060,6 +2068,7 @@ class AppModel(private val context: Context, val site: String) {
         WebImages.clear()
         LinkPreviews.clear()
         FeedRemoteImages.clearCache()
+        FeedAutoSummarizeCache.evictVaults(accountId, lockedIds)
         PhotoPeopleStore.evictAvatars()
         if (feedQuickFilter?.vaultId in lockedIds) feedQuickFilter = null
         if (liveFeedCommentCounts.isNotEmpty()) {

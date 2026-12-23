@@ -109,10 +109,9 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
         var synced = previous.lastSyncedAt
         var problem: String? = null
         try {
-            // Replay offline vault creates/updates first so cards written into a new vault push cleanly.
+            // Replay offline vault creates/updates first, then refresh vaults/access BEFORE pushing cards
+            // so `keyring.isEncrypted` and revoked/viewer roles are fresh before any card leaves the device.
             val refusedOps = flushVaultOps()
-            val refused = push() + refusedOps
-            // Vaults first, so a card in a newly private vault is never shown before its lock is known.
             coroutineScope {
                 val vaults = async { api.vaults() }
                 val access = api.shared()
@@ -122,6 +121,7 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                 access.folders?.let { repo.putChatFolders(it) }
                 access.notify_default?.let { repo.putNotifyDefault(it) }
             }
+            val refused = push() + refusedOps
             pull()
             if (refused > 0) next = State.error else synced = System.currentTimeMillis()
         } catch (_: ApiError.Offline) {
@@ -227,7 +227,17 @@ class SyncEngine(private val repo: Repository, private val api: SyncApi) {
                     }
                     is PushResult.Retry -> {}
                     is PushResult.Refused -> {
-                        if (refused.add(local.id)) progressed++
+                        val srv = result.server
+                        if (srv != null) {
+                            if (repo.forceRemote(srv, local.updated_at)) {
+                                // Place the refused edit's conflict copy in the user's own writable vault (home = true)
+                                // so it never bounces back into a read-only or onlyAdminsPost shared space.
+                                repo.saveConflictCopy(local, srv, home = true)
+                            }
+                            progressed++
+                        } else if (refused.add(local.id)) {
+                            progressed++
+                        }
                     }
                 }
             }

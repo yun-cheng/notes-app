@@ -113,6 +113,7 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
               id: `notion-page-${stamp}`,
               type: 'page',
               title: notionPageTitle,
+              url: `https://www.notion.so/notion-page-${stamp}`,
               icon: '📄',
               editedAt: Date.now(),
             },
@@ -125,14 +126,14 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          targetType: 'page',
-          targetTitle: notionPageTitle,
           pages: [
             {
               id: `notion-page-${stamp}`,
               title: notionPageTitle,
+              url: `https://www.notion.so/notion-page-${stamp}`,
               createdAt: Date.now() - 10_000,
               editedAt: Date.now(),
+              tags: ['roadmap'],
               blocks: [
                 {
                   id: `blk-${stamp}`,
@@ -156,7 +157,12 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ configured: true, connected: gcalConnected, email: gcalConnected ? 'demo@demo.test' : null }),
+        body: JSON.stringify({
+          configured: true,
+          connected: gcalConnected,
+          email: gcalConnected ? 'demo@demo.test' : null,
+          hasLinks: false,
+        }),
       });
     }
     if (path === '/api/integrations/google-calendar/calendars') {
@@ -279,10 +285,11 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
     await expect(notionDialog).toContainText('Demo Workspace', { timeout: 10_000 });
     await expect(notionDialog).toContainText(notionPageTitle, { timeout: 10_000 });
 
-    // Sync page into our still-unlocked PIN space, then lock it with Ctrl+Shift+L and verify the locked-space guard!
+    // Sync page into our still-unlocked PIN space (verifying real 1 added with 0 skipped), then lock it with Ctrl+Shift+L and verify the locked-space guard!
     await notionDialog.locator('select').selectOption(lockedVaultId!);
     const pageRow = notionDialog.locator('.row', { hasText: notionPageTitle });
     await pageRow.getByRole('button', { name: 'Sync', exact: true }).click();
+    await expect(page.locator('.toast')).toContainText(`Synced Notion “${notionPageTitle}” (1 added)`, { timeout: 15_000 });
     await expect(notionDialog.getByText('Synced from Notion')).toBeVisible({ timeout: 15_000 });
 
     await page.keyboard.press('Control+Shift+L');
@@ -309,7 +316,7 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
     await notionDialog.getByRole('button', { name: 'Close' }).click();
     await expect(notionDialog).toHaveCount(0);
 
-    // ── Part B: Google Calendar & .ics dialog (writableVaults excludes locked space, .ics file errors + import, URL error + subscribe/unlink, GCal 409 + disconnect) ──
+    // ── Part B: Google Calendar & .ics dialog (writableVaults excludes locked space, .ics file errors + import, URL error + subscribe/unlink, GCal 409 revocation + unlink) ──
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.getByRole('button', { name: /Google Calendar/i }).click();
@@ -372,11 +379,16 @@ test('integrations: Notion & Google Calendar / .ics dialogs enforce error states
     await calDialog.getByRole('button', { name: 'Close' }).click();
     await expect(calDialog).toHaveCount(0);
 
-    // Confirm synced calendar entries landed in targetSpaceName!
+    // Confirm synced calendar entries landed in targetSpaceName and the synced Notion page body landed in lockedSpaceName!
     await openRoute(page, `/journal?vault=${encodeURIComponent(targetVaultId!)}`);
     await expect(page.getByRole('article').filter({ hasText: icsFileEventTitle }).first()).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('article').filter({ hasText: gcalEventTitle }).first()).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('article').filter({ hasText: icsEventTitle }).first()).toBeVisible({ timeout: 15_000 });
+
+    await openRoute(page, `/journal?vault=${encodeURIComponent(lockedVaultId!)}`);
+    await page.getByLabel('PIN', { exact: true }).fill('4321');
+    await page.getByRole('button', { name: 'Unlock' }).click();
+    await expect(page.getByRole('article').filter({ hasText: notionBodyText }).first()).toBeVisible({ timeout: 15_000 });
 
     guard.assertClean();
   } finally {

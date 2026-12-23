@@ -375,10 +375,10 @@ test.describe('chaos and stress E2E', () => {
       await expect(palette).toHaveCount(0);
 
       await assertLayoutInvariants(desktop, 'chaos-desktop: settled after overlays');
+      desktopGuard.assertClean();
     } finally {
-      await desktopCtx.close();
+      await desktopCtx.close().catch(() => undefined);
     }
-    desktopGuard.assertClean();
 
     // Part B: Mobile (390x844) rapid space switching + filter sheet + search + space menu Back unwinding.
     const mobileCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -431,9 +431,9 @@ test.describe('chaos and stress E2E', () => {
       expect(new URL(mobile.url()).searchParams.get('vault')).toBe('vault-u-demo');
 
       await assertLayoutInvariants(mobile, 'chaos-mobile: settled after Back unwinding');
+      mobileGuard.assertClean();
     } finally {
-      await mobileCtx.close();
+      await mobileCtx.close().catch(() => undefined);
     }
-    mobileGuard.assertClean();
   });
 });

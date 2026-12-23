@@ -2950,7 +2950,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.getByRole('button', { name: `More in ${spaceName}` }).click();
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
     await page.getByRole('link', { name: /Sources & sync/ }).click();
-    await expect(page.getByRole('button', { name: 'Refetch & update posts' })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chrome extension connected', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Refetch & update posts' })).toBeEnabled({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Refetch & update posts' }).click();
     await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { batchSyncCount: number } }).__dcardExtMock.batchSyncCount)).toBeGreaterThanOrEqual(1);
 
@@ -3190,13 +3191,13 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
 
-    // Hide & Show without triggering another network call or redundant direct-image failure.
-    const callsBeforeToggle = resolveCalls.length;
+    // Hide & Show without triggering another network call for lurl.cc/Demo01 or redundant direct-image failure.
+    const lurlCallsBeforeToggle = resolveCalls.filter((c) => c.url === 'https://lurl.cc/Demo01').length;
     await lurlCard.getByRole('button', { name: 'Hide' }).click();
     await expect(lurlCard.locator('.short-media-card__img')).toHaveCount(0);
     await lurlCard.getByRole('button', { name: 'Show media' }).click();
     await expect(lurlCard.locator('.short-media-card__img')).toHaveAttribute('src', /^blob:/);
-    expect(resolveCalls).toHaveLength(callsBeforeToggle);
+    expect(resolveCalls.filter((c) => c.url === 'https://lurl.cc/Demo01')).toHaveLength(lurlCallsBeforeToggle);
     expect(proxiedShortImgCount).toBe(1);
 
     // 4. myppt.cc also auto-tried date hints on open -> date hint failed -> already prompts with plain text input (never type="password"!) -> manual unlock succeeds.

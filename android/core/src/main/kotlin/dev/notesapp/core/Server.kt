@@ -1343,6 +1343,58 @@ class ServerApi(
         return json(ShortMediaResolveResponse.serializer(), "/feeds/resolve-short-media", "POST", JsonObject(fields))
     }
 
+    suspend fun fetchFeedDigestState(vaultId: String? = null, limit: Int? = null): FeedDigestStateResponse {
+        val params = buildList {
+            vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("vaultId" to it) }
+            limit?.takeIf { it > 0 }?.let { add("limit" to it.toString()) }
+        }
+        val path = if (params.isEmpty()) "/feeds/digest" else "/feeds/digest" + query(params)
+        return json(FeedDigestStateResponse.serializer(), path)
+    }
+
+    suspend fun enrichFeedDigest(
+        cardIds: List<String>? = null,
+        vaultId: String? = null,
+        lang: String? = null,
+        maxItems: Int? = null,
+        force: Boolean = false,
+    ): EnrichFeedDigestResponse {
+        val fields = mutableMapOf<String, JsonElement>()
+        cardIds?.takeIf { it.isNotEmpty() }?.let { ids ->
+            fields["cardIds"] = JsonArray(ids.map { j(it) })
+        }
+        vaultId?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["vaultId"] = j(it) }
+        lang?.trim()?.takeIf { it.isNotEmpty() }?.let { fields["lang"] = j(it) }
+        maxItems?.takeIf { it > 0 }?.let { fields["maxItems"] = j(it) }
+        if (force) fields["force"] = j(true)
+        return json(EnrichFeedDigestResponse.serializer(), "/feeds/digest/enrich", "POST", JsonObject(fields))
+    }
+
+    suspend fun saveFeedTasteProfile(patch: FeedTasteProfilePatch): FeedTasteResponse {
+        val fields = mutableMapOf<String, JsonElement>()
+        patch.lang?.let { fields["lang"] = j(it) }
+        patch.interestPrompt?.let { fields["interestPrompt"] = j(it) }
+        patch.labelWeights?.let { m -> fields["labelWeights"] = JsonObject(m.mapValues { j(it.value) }) }
+        patch.authorWeights?.let { m -> fields["authorWeights"] = JsonObject(m.mapValues { j(it.value) }) }
+        patch.kindWeights?.let { m -> fields["kindWeights"] = JsonObject(m.mapValues { j(it.value) }) }
+        patch.sourceWeights?.let { m -> fields["sourceWeights"] = JsonObject(m.mapValues { j(it.value) }) }
+        patch.serendipity?.let { fields["serendipity"] = j(it) }
+        patch.autoDigest?.let { fields["autoDigest"] = j(it) }
+        patch.autoDigestSources?.let { list -> fields["autoDigestSources"] = JsonArray(list.map { j(it) }) }
+        patch.autoSummarizePosts?.let { fields["autoSummarizePosts"] = j(it) }
+        patch.autoSummarizePostSources?.let { list -> fields["autoSummarizePostSources"] = JsonArray(list.map { j(it) }) }
+        patch.autoSummarizeComments?.let { fields["autoSummarizeComments"] = j(it) }
+        patch.autoSummarizeSources?.let { list -> fields["autoSummarizeSources"] = JsonArray(list.map { j(it) }) }
+        if (patch.morningBriefingHourSet) {
+            fields["morningBriefingHour"] = patch.morningBriefingHour?.let { j(it) } ?: JsonNull
+        }
+        patch.tzOffsetMinutes?.let { fields["tzOffsetMinutes"] = j(it) }
+        patch.timeZone?.let { fields["timeZone"] = j(it) }
+        patch.morningBriefingPush?.let { fields["morningBriefingPush"] = j(it) }
+        if (patch.resetLearned == true) fields["resetLearned"] = j(true)
+        return json(FeedTasteResponse.serializer(), "/feeds/taste", "PUT", JsonObject(fields))
+    }
+
     suspend fun joinCall(callId: String, peerId: String, video: Boolean = false, muted: Boolean = false): CallSession =
         json(
             CallSessionResponse.serializer(),

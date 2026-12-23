@@ -316,18 +316,15 @@ test('high-risk: recurring todos and Calendar month navigation, tick advancement
     await expect(monthLabel).toHaveText(currentMonthText);
     await expect(page.locator('.agenda__list')).toContainText(monthlyMarker);
 
-    // 3. Tick the repeating todo inside Calendar agenda -> verify local due advancement (leaves today's agenda) & click
-    //    Undo immediately (before 7s toast auto-dismiss), then verify a second tick advances due on server and reverts cleanly.
+    // 3. Tick the repeating todo once inside Calendar agenda -> verify Undo toast + local advancement (leaves today's
+    //    agenda), wait for server-synced due advancement (while staying `open`), then revert cleanly via Undo toast
+    //    (or Ctrl+Z if the 7s toast auto-dismissed while syncing — avoiding a second tick inside REPEAT_TICK_COOLDOWN_MS).
     const agendaRow = page.locator('.agenda__item', { hasText: monthlyMarker });
     const undoBtn = page.locator('.toast').getByRole('button', { name: 'Undo', exact: true });
     await agendaRow.locator('input[type="checkbox"]').click();
     await expect(undoBtn).toBeVisible({ timeout: 5_000 });
     await expect(agendaRow).toHaveCount(0, { timeout: 5_000 });
-    await undoBtn.click();
-    await expect(page.locator('.agenda__list')).toContainText(monthlyMarker, { timeout: 10_000 });
 
-    // Confirm a full server-synced tick advances `due` while staying `open`, then revert via Ctrl+Z (no 7s toast race).
-    await page.locator('.agenda__item', { hasText: monthlyMarker }).locator('input[type="checkbox"]').click();
     let advancedSeq = syncedTodo.seq;
     await expect
       .poll(
@@ -359,7 +356,11 @@ test('high-risk: recurring todos and Calendar month navigation, tick advancement
       )
       .toBe(true);
 
-    await page.keyboard.press('ControlOrMeta+z');
+    if (await undoBtn.isVisible().catch(() => false)) {
+      await undoBtn.click().catch(() => page.keyboard.press('ControlOrMeta+z'));
+    } else {
+      await page.keyboard.press('ControlOrMeta+z');
+    }
 
     await expect
       .poll(

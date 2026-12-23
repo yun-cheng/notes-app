@@ -460,8 +460,13 @@ private fun rememberMarkdownExporter(exportDoc: DocumentExporter = rememberDocum
     val model = LocalModel.current
     return remember(model, exportDoc) {
         {
-            val index = model.index
             exportDoc("notes-markdown-${DateKey.today()}.zip", "Couldn't prepare the export.") {
+                // Read model.index after SAF returns so spaces locked remotely while the picker was open are excluded.
+                val locked = model.lockedVaults
+                val index = model.index
+                if (index.live.any { it.vaultId in locked }) {
+                    throw kotlinx.coroutines.CancellationException("Space locked during export")
+                }
                 Backup.zip(Backup.markdownFiles(index))
             }
         }
@@ -1269,30 +1274,43 @@ private fun SettingsDataPage(back: () -> Unit) {
         stream.readBounded(maxBytes) ?: throw IllegalArgumentException("That file is too large to import (limit ${maxBytes / (1024 * 1024)} MB).")
     }
     fun exportBackup() {
-        val locked = model.lockedVaults
-        val vaults = model.vaults.filter { it.id !in locked }
-        val cards = model.cards.filter { it.vaultId !in locked && !it.sealed }
         exportDoc("notes-backup-${DateKey.today()}.json", "Couldn't prepare the backup.") {
+            val locked = model.lockedVaults
+            val vaults = model.vaults.filter { it.id !in locked }
+            val cards = model.cards.filter { it.vaultId !in locked && !it.sealed }
             model.trackEvent("backup_exported")
             Backup.make(vaults, cards).toByteArray()
         }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         uri ?: return@rememberLauncherForActivityResult
+        if (model.viewOnly) {
+            model.say("This device is in view-only mode.")
+            return@rememberLauncherForActivityResult
+        }
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         model.scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { readUriBounded(uri, 100 * 1024 * 1024) }
                     ?: throw IllegalArgumentException("Couldn't open that file.")
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly) return@launch
                 val text = bytes.decodeToString()
-                val (added, updated, skipped) = model.repo.importBackup(Backup.parse(text), model.lockedVaults)
-                model.say("Restored: $added added, $updated updated, $skipped already newer")
+                val (added, updated, skipped) = expectedRepo.importBackup(Backup.parse(text), model.lockedVaults)
+                if (model.accountId == expectedAccount) {
+                    model.say("Restored: $added added, $updated updated, $skipped already newer")
+                }
             } catch (e: Exception) {
-                model.say(e.message ?: "That isn't a backup this app can read.")
+                if (model.accountId == expectedAccount) {
+                    model.say(e.message ?: "That isn't a backup this app can read.")
+                }
             }
         }
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         model.scope.launch {
             try {
                 val files = withContext(Dispatchers.IO) {
@@ -1302,10 +1320,13 @@ private fun SettingsDataPage(back: () -> Unit) {
                         if (name.endsWith(".zip", ignoreCase = true)) Backup.filesFromZip(bytes) else listOf(name to bytes.decodeToString())
                     }
                 }
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 val r = model.save(MarkdownImport.entries(files), SaveOptions())
                 if (r is SaveResult.Saved) model.say("Imported ${r.ids.size} ${if (r.ids.size == 1) "file" else "files"}", undoable = true)
             } catch (e: Exception) {
-                model.say(e.message ?: "Those files couldn't be imported.")
+                if (model.accountId == expectedAccount) {
+                    model.say(e.message ?: "Those files couldn't be imported.")
+                }
             }
         }
     }
@@ -1327,7 +1348,9 @@ private fun SettingsDataPage(back: () -> Unit) {
                 FormButton("Rich export, calendar feed & Drive backup…") { exportingRich = true }
                 FormDivider()
                 FormButton("Download backup", onClick = ::exportBackup)
-                FormButton("Restore from backup") { restore.launch(arrayOf("application/json", "*/*")) }
+                FormButton("Restore from backup", enabled = !model.viewOnly) {
+                    if (!model.viewOnly) restore.launch(arrayOf("application/json", "*/*"))
+                }
                 FormButton("Quick Markdown export", onClick = exportMarkdown)
             }
             val showTelegram = model.isFeatureEnabled(FeatureFlags.TELEGRAM_SYNC)
@@ -1441,29 +1464,70 @@ private fun SettingsDataPage(back: () -> Unit) {
 private fun rememberDocumentExporter(): DocumentExporter {
     val model = LocalModel.current
     val context = LocalContext.current
-    var pending by remember { mutableStateOf<ByteArray?>(null) }
+    var pendingBuild by remember { mutableStateOf<(() -> ByteArray)?>(null) }
+    var pendingError by remember { mutableStateOf("It couldn't be saved there.") }
+    var pendingAccount by remember { mutableStateOf("") }
+    var pendingUnlockedVaults by remember { mutableStateOf<Set<String>>(emptySet()) }
     var exporting by remember { mutableStateOf(false) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val data = pending
-        pending = null
-        if (uri != null && data != null) model.scope.launch {
-            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(data) } } }
-                .onSuccess { model.say("Saved") }.onFailure { model.say("It couldn't be saved there.") }
+        val build = pendingBuild
+        val errMsg = pendingError
+        val expectedAccount = pendingAccount
+        val expectedUnlocked = pendingUnlockedVaults
+        pendingBuild = null
+        pendingAccount = ""
+        pendingUnlockedVaults = emptySet()
+        if (uri == null || build == null) return@rememberLauncherForActivityResult
+        if (model.accountId != expectedAccount || expectedUnlocked.any { it in model.lockedVaults }) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+            model.say("Export cancelled because a space was locked.")
+            return@rememberLauncherForActivityResult
+        }
+        exporting = true
+        model.scope.launch {
+            try {
+                val data = withContext(Dispatchers.Default) { build() }
+                if (model.accountId != expectedAccount || expectedUnlocked.any { it in model.lockedVaults }) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    }
+                    if (model.accountId == expectedAccount) model.say("Export cancelled because a space was locked.")
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
+                        ?: error("Couldn't open file")
+                }
+                if (model.accountId != expectedAccount || expectedUnlocked.any { it in model.lockedVaults }) {
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    }
+                    if (model.accountId == expectedAccount) model.say("Export cancelled because a space was locked.")
+                    return@launch
+                }
+                model.say("Saved")
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+                if (model.accountId == expectedAccount) model.say("Export cancelled because a space was locked.")
+            } catch (_: Exception) {
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    runCatching { android.provider.DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+                if (model.accountId == expectedAccount) model.say(errMsg)
+            } finally {
+                exporting = false
+            }
         }
     }
     return { filename, error, build ->
         if (!exporting) {
-            exporting = true
-            model.scope.launch {
-                try {
-                    pending = withContext(Dispatchers.Default) { build() }
-                    save.launch(filename)
-                } catch (_: Exception) {
-                    model.say(error)
-                } finally {
-                    exporting = false
-                }
-            }
+            pendingBuild = build
+            pendingError = error
+            pendingAccount = model.accountId
+            pendingUnlockedVaults = model.openVaults
+            save.launch(filename)
         }
     }
 }

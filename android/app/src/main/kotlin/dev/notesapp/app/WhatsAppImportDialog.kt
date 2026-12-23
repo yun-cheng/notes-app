@@ -108,7 +108,8 @@ private fun extractWhatsAppZip(context: Context, uri: Uri, filename: String, dir
                     }
                 }
                 if (base.endsWith(".txt", ignoreCase = true) && (chatText == null || base.equals("_chat.txt", ignoreCase = true) || base.startsWith("WhatsApp Chat", ignoreCase = true))) {
-                    chatText = outFile.readText(Charsets.UTF_8)
+                    chatText = outFile.inputStream().use { it.readBounded(25 * 1024 * 1024) }?.decodeToString()
+                        ?: throw IllegalArgumentException("That WhatsApp chat log is too large to import on this device.")
                     chatTxtName = base
                 } else {
                     filesByName[base.lowercase()] = outFile
@@ -192,6 +193,7 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
                 meSender = got.parsed.senders.firstOrNull { it.name.equals(accountName, ignoreCase = true) }?.name
                     ?: got.parsed.senders.firstOrNull()?.name
             } catch (e: Exception) {
+                cleanup()
                 error = e.message ?: "Couldn’t read that WhatsApp export."
             } finally {
                 reading = false
@@ -201,7 +203,13 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
 
     fun startImport() {
         val current = opened ?: return
+        if (model.viewOnly) {
+            error = "This device is in view-only mode."
+            return
+        }
         val parsed = current.parsed
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         importing = true
         cancelled = false
         error = null
@@ -209,10 +217,11 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
         totalCount = parsed.messages.size
         model.scope.launch {
             try {
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly) return@launch
                 val targetVault = existingVaultId?.let { id -> writableVaults.firstOrNull { it.id == id } }
                     ?: run {
-                        val created = model.repo.createVaultLocal(model.accountId, VaultChanges(name = spaceName.trim().ifEmpty { parsed.name }))
-                        model.repo.updateVaultLocal(
+                        val created = expectedRepo.createVaultLocal(expectedAccount, VaultChanges(name = spaceName.trim().ifEmpty { parsed.name }))
+                        expectedRepo.updateVaultLocal(
                             created.id,
                             VaultChanges(
                                 chat = VaultChatSettings(
@@ -221,20 +230,20 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
                             ),
                         )
                     }
-                val meAuthor = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(model.accountId, "You")
-                val group = if (parsed.messages.size <= 500) model.repo.action() else null
+                val meAuthor = model.account?.let { CardAuthor(it.id, it.name, it.picture) } ?: CardAuthor(expectedAccount, "You")
+                val group = if (parsed.messages.size <= 500) expectedRepo.action() else null
                 val occurrences = HashMap<String, Int>()
                 var added = 0
                 var skipped = 0
                 var mediaAttached = 0
 
                 for (msg in parsed.messages) {
-                    if (cancelled) break
+                    if (cancelled || model.accountId != expectedAccount || model.repo !== expectedRepo || model.viewOnly || targetVault.id in model.lockedVaults) break
                     val occKey = "${msg.at}\u0000${msg.sender.orEmpty()}\u0000${msg.text}\u0000${msg.attachment?.filename.orEmpty()}"
                     val occ = occurrences[occKey] ?: 0
                     occurrences[occKey] = occ + 1
                     val cardId = WhatsAppImport.cardId(targetVault.id, parsed.chatKey, msg, occ)
-                    if (model.repo.isKept(cardId)) {
+                    if (expectedRepo.card(cardId) != null) {
                         skipped++
                         doneCount++
                         continue
@@ -246,7 +255,15 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
                     if (att != null) {
                         val file = current.mediaFiles[att.filename.lowercase()]
                         if (file != null && file.exists()) {
-                            val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
+                            val maxBytes = if (att.kind == WhatsAppImport.MediaKind.video) {
+                                Attachments.MAX_IN_MEMORY_VIDEO_BYTES
+                            } else {
+                                Attachments.MAX_IN_MEMORY_IMAGE_BYTES
+                            }
+                            val raw = withContext(Dispatchers.IO) {
+                                runCatching { file.inputStream().use { it.readBounded(maxBytes) } }.getOrNull()
+                            }
+                            if (model.accountId != expectedAccount || model.repo !== expectedRepo || targetVault.id in model.lockedVaults) break
                             if (raw != null && raw.isNotEmpty()) {
                                 val mime = WhatsAppImport.mimeOf(att.filename).ifEmpty { "application/octet-stream" }
                                 when (att.kind) {
@@ -328,7 +345,8 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
                     msg.location?.let { extra["location"] = it.json }
                     mediaType?.let { extra["media"] = j(it) }
 
-                    model.repo.createNote(
+                    if (model.accountId != expectedAccount || model.repo !== expectedRepo || targetVault.id in model.lockedVaults) break
+                    expectedRepo.createNote(
                         id = cardId,
                         title = "",
                         content = doc,
@@ -344,6 +362,7 @@ fun WhatsAppImportDialog(onClose: () -> Unit) {
                     if (mediaAttached > 0 && mediaAttached % 10 == 0) Attachments.upload(model)
                 }
 
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 model.refresh()
                 model.scope.launch { Attachments.upload(model) }
                 model.sync?.schedule(model.scope, 0)

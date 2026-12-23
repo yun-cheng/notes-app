@@ -541,9 +541,9 @@ fun FeedPostCard(
     var menuOpen by remember(card.id) { mutableStateOf(false) }
     val canManage = model.canManage(card) && !card.deleted
     val canPin = model.canPin(card)
-    val canMuteAuthor = vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted &&
+    val canMuteAuthor = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted &&
         !FeedDisplay.isGenericAnonymousAuthor(feed.author)
-    val allowImageProxy = !model.viewOnly && vault != null && !vault.isEncrypted
+    val allowImageProxy = !model.viewOnly && vault != null && !vault.isEncrypted && !vault.isWithheld
     val safeUrl = PttFeeds.safeHttpUrl(feed.url)
 
     val cardBg = if (isRead) Theme.surface.copy(alpha = 0.72f) else Theme.surface

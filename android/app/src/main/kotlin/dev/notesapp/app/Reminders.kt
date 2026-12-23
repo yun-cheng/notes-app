@@ -16,6 +16,9 @@ import dev.notesapp.core.TimeKey
 import dev.notesapp.core.Vault
 import java.time.LocalTime
 import java.time.ZoneId
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Due-date reminders and shared-vault chat notifications on this device, as the web app's: an open todo with a due
@@ -51,15 +54,13 @@ object Reminders {
 
     private fun pending(c: Context, id: String, card: Card? = null, isPrivate: Boolean = false): PendingIntent {
         val intent = Intent(c, ReminderReceiver::class.java).setAction("due:$id").putExtra("cardId", id)
-        if (card != null) {
-            if (isPrivate) {
-                intent.putExtra("title", "Private reminder")
-                intent.putExtra("body", "Due reminder")
-                intent.putExtra("private", true)
-            } else {
-                intent.putExtra("title", card.title.trim().ifEmpty { "Todo" })
-                intent.putExtra("body", card.dueTime?.let { "Due at ${TimeKey.format(it)}" } ?: "Due today")
-            }
+        if (isPrivate) {
+            intent.putExtra("title", "Private reminder")
+            intent.putExtra("body", "Due reminder")
+            intent.putExtra("private", true)
+        } else if (card != null) {
+            intent.putExtra("title", card.title.trim().ifEmpty { "Todo" })
+            intent.putExtra("body", card.dueTime?.let { "Due at ${TimeKey.format(it)}" } ?: "Due today")
         }
         return PendingIntent.getBroadcast(c, id.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
@@ -77,22 +78,30 @@ object Reminders {
     }
 
     /** Schedules the soonest reminders again from the todos as they are now, preserving already-scheduled alarms in locked vaults. */
-    fun reschedule(c: Context, index: CardIndex, vaults: List<Vault> = emptyList(), locked: Set<String> = emptySet()) {
+    fun reschedule(
+        c: Context,
+        index: CardIndex,
+        vaults: List<Vault> = emptyList(),
+        locked: Set<String> = emptySet(),
+        forceReRegister: Boolean = false,
+    ) {
         val now = System.currentTimeMillis()
         val vaultById = vaults.associateBy { it.id }
         val enabled = on(c)
         val soon = if (enabled) index.todos.mapNotNull { card -> fireAt(c, card)?.let { card to it } }.filter { it.second > now }.sortedBy { it.second }.take(MOST) else emptyList()
         val signature = buildString {
             append(enabled).append(';')
+            append(ZoneId.systemDefault().id).append(';')
             append(locked.sorted().joinToString(",")).append(';')
             append(vaults.filter { it.hidden }.map { it.id }.sorted().joinToString(",")).append(';')
+            append(vaults.filter { it.isPrivate || it.isEncrypted }.map { it.id }.sorted().joinToString(",")).append(';')
             append(soon.joinToString(",") { (card, at) ->
                 val v = vaultById[card.vaultId]
                 val priv = v != null && (v.isPrivate || v.isEncrypted)
                 "${card.id}|${if (priv) "priv" else card.title}|$at"
             })
         }
-        if (signature == scheduled) return
+        if (!forceReRegister && signature == scheduled) return
         scheduled = signature
         val alarms = c.getSystemService(AlarmManager::class.java)
         val previous = scheduledEntries(c)
@@ -102,10 +111,14 @@ object Reminders {
             val id = parts[0]
             val vid = parts.getOrNull(1)
             val alreadyMasked = parts.getOrNull(2) == "p"
+            val savedAt = parts.getOrNull(3)?.toLongOrNull()
             // Preserve alarms already set AND masked as private for non-hidden locked vaults;
             // cancel alarms for hidden locked spaces so they never fire while hidden.
-            if (enabled && vid != null && vid in locked && alreadyMasked && vaultById[vid]?.hidden != true) {
+            if (enabled && vid != null && vid in locked && alreadyMasked && vaultById[vid]?.hidden != true && (savedAt == null || savedAt > now)) {
                 keptLocked.add(entry)
+                if (forceReRegister && savedAt != null && savedAt > now) {
+                    runCatching { alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, savedAt, pending(c, id, card = null, isPrivate = true)) }
+                }
             } else {
                 runCatching { alarms.cancel(pending(c, id)) }
             }
@@ -117,23 +130,24 @@ object Reminders {
         }
         // Kept on the device, so the next run of the app can cancel what this one set, for todos it may not see then.
         val nextEntries = HashSet(keptLocked)
-        for ((card, _) in soon) {
+        for ((card, at) in soon) {
             val v = vaultById[card.vaultId]
             val isPrivate = v != null && (v.isPrivate || v.isEncrypted)
-            nextEntries.add("${card.id}|${card.vaultId}|${if (isPrivate) "p" else "o"}")
+            nextEntries.add("${card.id}|${card.vaultId}|${if (isPrivate) "p" else "o"}|$at")
         }
         prefs(c).edit().putStringSet("ids", nextEntries).apply()
     }
 
     private fun scheduledEntries(c: Context): Set<String> = prefs(c).getStringSet("ids", null) ?: emptySet()
 
-    /** Cancels every reminder this device set, as an account signs out. */
+    /** Cancels every reminder and active notification this device set, as an account signs out or switches. */
     fun cancelAll(c: Context) {
         val alarms = c.getSystemService(AlarmManager::class.java)
         for (entry in scheduledEntries(c)) {
             val id = entry.substringBefore('|')
             runCatching { alarms.cancel(pending(c, id)) }
         }
+        runCatching { c.getSystemService(NotificationManager::class.java).cancelAll() }
         prefs(c).edit().remove("ids").apply()
         scheduled = null
     }
@@ -174,9 +188,29 @@ object Reminders {
         runCatching { c.getSystemService(NotificationManager::class.java).notify(groupKey.hashCode(), n) }
     }
 
-    /** Nothing to do itself: the app's start, which a broadcast brings, reschedules the reminders. */
+    /** Re-arms alarms after device boot, timezone shift, or wall-clock change before Android freezes the process. */
     class BootReceiver : BroadcastReceiver() {
-        override fun onReceive(c: Context, intent: Intent) {}
+        override fun onReceive(c: Context, intent: Intent) {
+            if (!on(c)) return
+            val app = c.applicationContext as? NotesApplication ?: return
+            val pendingResult = goAsync()
+            val isBoot = intent.action == Intent.ACTION_BOOT_COMPLETED
+            app.model.scope.launch {
+                try {
+                    // Stay safely under Android's 10-second foreground broadcast ANR limit for TIMEZONE_CHANGED / TIME_SET.
+                    withTimeoutOrNull(7_500L) {
+                        while (!app.model.loaded && app.model.phase != AppModel.Phase.signedOut) {
+                            delay(100)
+                        }
+                    }
+                    if (app.model.loaded) {
+                        reschedule(c.applicationContext, app.model.index, app.model.vaults, app.model.lockedVaults, forceReRegister = isBoot)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+        }
     }
 
     class ReminderReceiver : BroadcastReceiver() {

@@ -74,10 +74,12 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
         <receiver android:name=".Reminders$ReminderReceiver" android:exported="false" />
-        <!-- A restart clears the alarms; starting the app's process loads the todos and sets them again. -->
+        <!-- A restart or timezone/clock change resets or shifts alarms; reschedule via BootReceiver. -->
         <receiver android:name=".Reminders$BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
         </receiver>
         <service

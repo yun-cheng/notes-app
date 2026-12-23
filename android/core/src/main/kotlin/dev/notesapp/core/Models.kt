@@ -523,7 +523,7 @@ sealed class PushResult(open val id: String) {
     /** Both sides changed; the server's newer version was kept. */
     data class ServerWon(override val id: String, val server: CardRecord) : PushResult(id)
     data class Retry(override val id: String) : PushResult(id)
-    data class Refused(override val id: String) : PushResult(id)
+    data class Refused(override val id: String, val server: CardRecord? = null) : PushResult(id)
 
     companion object {
         fun from(o: JsonObject): PushResult {
@@ -533,7 +533,12 @@ sealed class PushResult(open val id: String) {
                 "conflict_client_won" -> ClientWon(id, o["seq"].long ?: 0, json.decodeFromJsonElement(CardRecord.serializer(), o["loser"]!!))
                 "conflict_server_won" -> ServerWon(id, json.decodeFromJsonElement(CardRecord.serializer(), o["server"]!!))
                 "retry" -> Retry(id)
-                else -> Refused(id)
+                else -> {
+                    val srv = o["server"]?.let { el ->
+                        runCatching { json.decodeFromJsonElement(CardRecord.serializer(), el) }.getOrNull()
+                    }
+                    Refused(id, srv)
+                }
             }
         }
     }

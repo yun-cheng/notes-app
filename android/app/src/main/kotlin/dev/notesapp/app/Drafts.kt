@@ -188,12 +188,15 @@ object Drafts {
         for ((kind, key, value) in changed) onRemoteChange?.invoke(kind, key, value)
     }
 
-    /** Detaches from the active session (stopping timers and clearing in-memory private drafts) without deleting persisted drafts. */
+    /** Detaches from the active session (flushing any debounced disk write and clearing in-memory private drafts). */
     fun detach() {
         timer?.cancel()
         timer = null
         storing?.cancel()
         storing = null
+        cached?.let { (key, kept) ->
+            prefs?.edit()?.putString(key, json.encodeToString(Kept.serializer(), kept))?.apply()
+        }
         memory.clear()
         arrived.clear()
         cached = null

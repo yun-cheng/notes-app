@@ -305,8 +305,10 @@ fun PttCommentsSection(
     val vault = model.vault(card.vaultId)
     // Fail closed: never query the server PTT comments endpoint for encrypted, withheld, or unresolved spaces.
     if (vault == null || vault.isEncrypted || vault.isWithheld) return
-    val cloudAiAllowed = !model.viewOnly && vault.allowsCloudTranslate
-    val canBlockAuthors = vault.isAdmin && vault.isFeedSpace
+    val cloudAiAllowed = !model.viewOnly && vault.allowsCloudTranslate && !card.archived && !card.template
+    val canBlockAuthors = !model.viewOnly && vault.isAdmin && vault.isFeedSpace
+    val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
+    val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
 
     var data by remember(card.id) { mutableStateOf<PttCommentsResponse?>(null) }
     var loading by remember(card.id) { mutableStateOf(true) }
@@ -324,6 +326,7 @@ fun PttCommentsSection(
     var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
     var reqSeq by remember(card.id) { mutableIntStateOf(0) }
     var summarySeq by remember(card.id) { mutableIntStateOf(0) }
+    var autoSummarizedFor by remember(card.id) { mutableStateOf<String?>(null) }
 
     val mutedAuthors = remember(vault?.chat?.feed?.mutedAuthors) {
         vault?.chat?.feed?.mutedAuthors.orEmpty().map { it.trim().trimStart('@').lowercase() }.toSet()
@@ -387,21 +390,36 @@ fun PttCommentsSection(
     }
 
     fun runSummary(force: Boolean) {
+        if (!cloudAiAllowed || summarizing || loading || refreshing || data?.comments.isNullOrEmpty()) return
         val seq = ++summarySeq
         val targetId = card.id
+        val targetAccountId = model.accountId
+        val targetLang = resolvedLang
+        autoSummarizedFor = targetId
         summarizing = true
         summaryError = null
         scope.launch {
             try {
-                val res = model.api.summarizePttComments(targetId, force = force)
-                if (seq == summarySeq) summary = res
+                val res = model.api.summarizePttComments(targetId, lang = targetLang, force = force)
+                if (seq == summarySeq && model.accountId == targetAccountId) summary = res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (seq == summarySeq) summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
+                if (seq == summarySeq && model.accountId == targetAccountId) {
+                    summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
+                }
             } finally {
-                if (seq == summarySeq) summarizing = false
+                if (seq == summarySeq && model.accountId == targetAccountId) summarizing = false
             }
+        }
+    }
+
+    LaunchedEffect(cloudAiAllowed) {
+        if (!cloudAiAllowed) {
+            summarySeq++
+            summary = null
+            summarizing = false
+            summaryError = null
         }
     }
 
@@ -411,6 +429,7 @@ fun PttCommentsSection(
         summary = null
         summarizing = false
         summaryError = null
+        autoSummarizedFor = null
         filter = PttCommentFilter.ALL
         searchQuery = ""
         highlightedUser = null
@@ -421,6 +440,21 @@ fun PttCommentsSection(
     }
 
     val current = data
+    LaunchedEffect(cloudAiAllowed, autoSummarizePrefs, card.id, current?.comments?.size, loading, refreshing) {
+        val loadedCount = current?.comments?.size ?: return@LaunchedEffect
+        if (!cloudAiAllowed || loading || refreshing || loadedCount == 0 || summary != null || summarizing || autoSummarizedFor == card.id) {
+            return@LaunchedEffect
+        }
+        if (dev.notesapp.core.FeedDigest.shouldAutoSummarizeComments(
+                autoSummarizePrefs?.autoSummarizeComments == true,
+                autoSummarizePrefs?.autoSummarizeSources,
+                feed,
+                loadedCount,
+            )
+        ) {
+            runSummary(force = false)
+        }
+    }
     val authorId = (current?.authorId?.takeIf { it.isNotBlank() } ?: PttFeeds.extractAuthorId(feed.author)).lowercase()
     val merged = remember(current, card.createdAt) {
         dev.notesapp.core.FeedDisplay.mergePttComments(current?.comments.orEmpty(), postCreatedAt = card.createdAt)
@@ -538,14 +572,16 @@ fun PttCommentsSection(
             )
         }
 
-        summaryError?.let { Text(it, color = Theme.alert, fontSize = 12.sp) }
+        if (cloudAiAllowed) {
+            summaryError?.let { Text(it, color = Theme.alert, fontSize = 12.sp) }
 
-        summary?.let { s ->
-            FeedCommentSummaryBox(
-                summary = s,
-                summarizing = summarizing,
-                onRefresh = { runSummary(force = true) },
-            )
+            summary?.let { s ->
+                FeedCommentSummaryBox(
+                    summary = s,
+                    summarizing = summarizing,
+                    onRefresh = { runSummary(force = true) },
+                )
+            }
         }
 
         when {

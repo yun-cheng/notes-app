@@ -67,6 +67,8 @@ import java.util.zip.ZipInputStream
 private const val NOTES_MAX_ZIP_ENTRIES = 25_000
 private const val NOTES_MAX_ENTRY_BYTES = 100L * 1024L * 1024L
 private const val NOTES_MAX_TOTAL_BYTES = 1024L * 1024L * 1024L
+private const val NOTES_MAX_JSON_BYTES = 25 * 1024 * 1024
+private const val NOTES_MAX_MD_BYTES = 10 * 1024 * 1024
 
 private enum class NotesImportKind(val label: String) {
     Keep("Google Keep Takeout"),
@@ -75,7 +77,7 @@ private enum class NotesImportKind(val label: String) {
     Markdown("Markdown / Obsidian"),
 }
 
-private data class MdSourceFile(val path: String, val text: String)
+private data class MdSourceFile(val path: String, val file: File)
 
 private data class ScannedNotesImport(
     val kind: NotesImportKind,
@@ -109,9 +111,13 @@ private fun scanNotesUris(context: Context, uris: List<Uri>, dir: File): Scanned
         if (norm.contains("__MACOSX/") || base.startsWith("._") || base.isEmpty()) return
         val lower = base.lowercase()
         when {
-            lower.endsWith(".json") -> runCatching { inspectJsonText(file.readText(Charsets.UTF_8)) }
+            lower.endsWith(".json") -> runCatching {
+                file.inputStream().use { it.readBounded(NOTES_MAX_JSON_BYTES) }?.decodeToString()?.let(::inspectJsonText)
+            }
             lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".mdown") || lower.endsWith(".txt") -> {
-                runCatching { mdFiles.add(MdSourceFile(norm, file.readText(Charsets.UTF_8))) }
+                if (file.length() <= NOTES_MAX_MD_BYTES) {
+                    mdFiles.add(MdSourceFile(norm, file))
+                }
             }
             else -> {
                 mediaByPath[norm.lowercase()] = file
@@ -178,12 +184,14 @@ private fun scanNotesUris(context: Context, uris: List<Uri>, dir: File): Scanned
 
 internal suspend fun resolveImportTagIds(
     model: AppModel,
+    expectedRepo: dev.notesapp.core.Repository,
     vaultId: String,
     names: List<String>,
     cache: MutableMap<String, String>,
     group: String?,
+    canStillWrite: () -> Boolean,
 ): List<String> {
-    if (names.isEmpty()) return emptyList()
+    if (names.isEmpty() || !canStillWrite()) return emptyList()
     if (cache.isEmpty()) {
         for (t in model.index.tags) {
             if (t.vaultId == vaultId || t.payload["scope"]?.toString()?.contains("vault") != true) {
@@ -193,11 +201,12 @@ internal suspend fun resolveImportTagIds(
     }
     val out = mutableListOf<String>()
     for (raw in names) {
+        if (!canStillWrite()) break
         val clean = raw.trim()
         if (clean.isEmpty()) continue
         val key = clean.lowercase()
         val id = cache[key] ?: run {
-            val created = model.repo.createTag(title = clean, vaultId = vaultId, group = group)
+            val created = expectedRepo.createTag(title = clean, vaultId = vaultId, group = group)
             cache[key] = created.id
             created.id
         }
@@ -214,10 +223,17 @@ internal suspend fun attachLocalMediaFile(
     model: AppModel,
     givenId: String? = null,
 ): Pair<JsonObject, String>? {
-    val raw = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() } ?: return null
-    if (raw.isEmpty()) return null
     val mime = mimeHint?.takeIf { it.contains('/') } ?: WhatsAppImport.mimeOf(displayName).ifEmpty { "application/octet-stream" }
     val kind = WhatsAppImport.classifyMedia(displayName, mime)
+    val maxBytes = when (kind) {
+        WhatsAppImport.MediaKind.video -> Attachments.MAX_IN_MEMORY_VIDEO_BYTES
+        WhatsAppImport.MediaKind.photo, WhatsAppImport.MediaKind.sticker -> Attachments.MAX_IN_MEMORY_IMAGE_BYTES
+        else -> Attachments.MAX_IN_MEMORY_IMAGE_BYTES
+    }
+    val raw = withContext(Dispatchers.IO) {
+        runCatching { file.inputStream().use { it.readBounded(maxBytes) } }.getOrNull()
+    } ?: return null
+    if (raw.isEmpty()) return null
     return when (kind) {
         WhatsAppImport.MediaKind.photo, WhatsAppImport.MediaKind.sticker -> {
             val node = runCatching { Attachments.addPhoto(raw, vaultId, model, given = givenId, fileName = displayName).obj }.getOrNull() ?: return null
@@ -288,6 +304,7 @@ fun NotesImportDialog(onClose: () -> Unit) {
                 tempDir = dir
                 scanned = withContext(Dispatchers.IO) { scanNotesUris(context, uris, dir) }
             } catch (e: Exception) {
+                cleanup()
                 error = e.message ?: "Couldn’t inspect those files."
             } finally {
                 reading = false
@@ -297,16 +314,29 @@ fun NotesImportDialog(onClose: () -> Unit) {
 
     fun startImport() {
         val cur = scanned ?: return
+        if (model.viewOnly) {
+            error = "This device is in view-only mode."
+            return
+        }
         val vaultId = destVaultId ?: writableVaults.firstOrNull()?.id ?: run {
             error = "Unlock a space first."
             return
         }
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
         importing = true
         cancelled = false
         error = null
         doneCount = 0
         model.scope.launch {
             try {
+                fun canStillWrite(): Boolean =
+                    model.accountId == expectedAccount &&
+                        model.repo === expectedRepo &&
+                        !model.viewOnly &&
+                        vaultId !in model.lockedVaults &&
+                        model.vault(vaultId)?.isWithheld != true
+
                 val tagCache = mutableMapOf<String, String>()
                 val meAuthor = model.account?.let { dev.notesapp.core.CardAuthor(it.id, it.name, it.picture) }
                 var added = 0
@@ -317,11 +347,11 @@ fun NotesImportDialog(onClose: () -> Unit) {
                     NotesImportKind.Keep -> {
                         val list = cur.keepNotes.filter { includeArchived || !it.archived }
                         totalCount = list.size
-                        val group = if (list.size <= 500) model.repo.action() else null
+                        val group = if (list.size <= 500) expectedRepo.action() else null
                         for (note in list) {
-                            if (cancelled) break
+                            if (cancelled || !canStillWrite()) break
                             val cid = ExternalImporters.keepCardId(vaultId, note.dedupSeed)
-                            if (model.repo.isKept(cid)) {
+                            if (expectedRepo.card(cid) != null) {
                                 skipped++
                                 doneCount++
                                 continue
@@ -329,6 +359,7 @@ fun NotesImportDialog(onClose: () -> Unit) {
                             val mediaNodes = mutableListOf<JsonObject>()
                             var firstKind: String? = null
                             for (att in note.attachments) {
+                                if (cancelled || !canStillWrite()) break
                                 val f = cur.mediaByPath[att.filePath.lowercase()] ?: cur.mediaByBase[att.filePath.substringAfterLast('/').lowercase()] ?: continue
                                 attachLocalMediaFile(f, att.filePath.substringAfterLast('/'), att.mimetype, vaultId, model)?.let { (n, k) ->
                                     mediaNodes.add(n)
@@ -336,9 +367,11 @@ fun NotesImportDialog(onClose: () -> Unit) {
                                     mediaCount++
                                 }
                             }
+                            if (cancelled || !canStillWrite()) break
                             val baseBlocks = (note.content.obj?.get("content") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
                             val doc = jobj("type" to j("doc"), "content" to jarr((mediaNodes + baseBlocks).ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
-                            val tagIds = resolveImportTagIds(model, vaultId, note.tags, tagCache, group)
+                            val tagIds = resolveImportTagIds(model, expectedRepo, vaultId, note.tags, tagCache, group, ::canStillWrite)
+                            if (cancelled || !canStillWrite()) break
                             val extra = mutableMapOf<String, JsonElement>()
                             meAuthor?.let { extra["author"] = it.json }
                             note.color?.let { extra["color"] = j(it) }
@@ -346,18 +379,18 @@ fun NotesImportDialog(onClose: () -> Unit) {
                             note.editedAt?.let { extra["editedAt"] = j(it) }
                             if (note.archived) extra["archived"] = j(true)
                             firstKind?.let { extra["media"] = j(it) }
-                            model.repo.createNote(id = cid, title = note.title, content = doc, tags = tagIds, vaultId = vaultId, createdAt = note.createdAt, extra = JsonObject(extra), group = group, auto = group == null)
+                            expectedRepo.createNote(id = cid, title = note.title, content = doc, tags = tagIds, vaultId = vaultId, createdAt = note.createdAt, extra = JsonObject(extra), group = group, auto = group == null)
                             added++
                             doneCount++
                         }
                     }
                     NotesImportKind.DayOne -> {
                         totalCount = cur.dayOneEntries.size
-                        val group = if (cur.dayOneEntries.size <= 500) model.repo.action() else null
+                        val group = if (cur.dayOneEntries.size <= 500) expectedRepo.action() else null
                         for (entry in cur.dayOneEntries) {
-                            if (cancelled) break
+                            if (cancelled || !canStillWrite()) break
                             val cid = ExternalImporters.dayOneCardId(vaultId, entry.uuid)
-                            if (model.repo.isKept(cid)) {
+                            if (expectedRepo.card(cid) != null) {
                                 skipped++
                                 doneCount++
                                 continue
@@ -365,6 +398,7 @@ fun NotesImportDialog(onClose: () -> Unit) {
                             val mediaNodes = mutableListOf<JsonObject>()
                             var firstKind: String? = null
                             for (m in entry.media) {
+                                if (cancelled || !canStillWrite()) break
                                 val candidate1 = "${m.md5}.${m.ext}".lowercase()
                                 val f = cur.mediaByBase[candidate1] ?: cur.mediaByBase.entries.firstOrNull { it.key.startsWith(m.md5.lowercase()) }?.value ?: continue
                                 attachLocalMediaFile(f, f.name.substringAfter('_'), null, vaultId, model)?.let { (n, k) ->
@@ -373,31 +407,53 @@ fun NotesImportDialog(onClose: () -> Unit) {
                                     mediaCount++
                                 }
                             }
+                            if (cancelled || !canStillWrite()) break
                             val baseBlocks = (entry.content.obj?.get("content") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
                             val doc = jobj("type" to j("doc"), "content" to jarr((mediaNodes + baseBlocks).ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
-                            val tagIds = resolveImportTagIds(model, vaultId, entry.tags, tagCache, group)
+                            val tagIds = resolveImportTagIds(model, expectedRepo, vaultId, entry.tags, tagCache, group, ::canStillWrite)
+                            if (cancelled || !canStillWrite()) break
                             val extra = mutableMapOf<String, JsonElement>()
                             meAuthor?.let { extra["author"] = it.json }
                             entry.pinnedAt?.let { extra["pinnedAt"] = j(it) }
                             entry.editedAt?.let { extra["editedAt"] = j(it) }
                             entry.location?.let { extra["location"] = it.json }
                             firstKind?.let { extra["media"] = j(it) }
-                            model.repo.createNote(id = cid, title = entry.title, content = doc, tags = tagIds, vaultId = vaultId, createdAt = entry.createdAt, extra = JsonObject(extra), group = group, auto = group == null)
+                            expectedRepo.createNote(id = cid, title = entry.title, content = doc, tags = tagIds, vaultId = vaultId, createdAt = entry.createdAt, extra = JsonObject(extra), group = group, auto = group == null)
                             added++
                             doneCount++
                         }
                     }
                     NotesImportKind.NotionZip, NotesImportKind.Markdown -> {
                         totalCount = cur.markdownFiles.size
-                        val group = if (cur.markdownFiles.size <= 500) model.repo.action() else null
-                        for (mf in cur.markdownFiles) {
-                            if (cancelled) break
-                            val (cleanedMd, refs) = ExternalImporters.extractLocalMediaRefs(mf.text, mf.path) { ref ->
-                                cur.mediaByPath.containsKey(ref.resolved.lowercase()) || cur.mediaByBase.containsKey(ref.basename.lowercase())
+                        val group = if (cur.markdownFiles.size <= 500) expectedRepo.action() else null
+                        // Pre-clean Markdown texts and parse all files together so cross-note `[[wikilinks]]` resolve.
+                        val cleanedItems = withContext(Dispatchers.IO) {
+                            cur.markdownFiles.mapNotNull { mf ->
+                                val rawText = runCatching {
+                                    mf.file.inputStream().use { it.readBounded(NOTES_MAX_MD_BYTES) }?.decodeToString()
+                                }.getOrNull() ?: return@mapNotNull null
+                                val (cleanedMd, refs) = ExternalImporters.extractLocalMediaRefs(rawText, mf.path) { ref ->
+                                    cur.mediaByPath.containsKey(ref.resolved.lowercase()) || cur.mediaByBase.containsKey(ref.basename.lowercase())
+                                }
+                                Triple(mf.path, cleanedMd, refs)
                             }
+                        }
+                        if (!canStillWrite()) {
+                            error = "Import stopped because the space was locked."
+                            return@launch
+                        }
+                        val parsedEntries = withContext(Dispatchers.Default) {
+                            MarkdownImport.entries(cleanedItems.map { it.first to it.second })
+                        }
+                        val entryByIndex = parsedEntries.withIndex().associate { it.index to it.value }
+                        // Map each cleaned item to its parsed Entry (preserving order even when blank files are skipped).
+                        var parsedCursor = 0
+                        for ((path, cleanedMd, refs) in cleanedItems) {
+                            if (cancelled || !canStillWrite()) break
                             val mediaNodes = mutableListOf<JsonObject>()
                             var firstKind: String? = null
                             for (ref in refs) {
+                                if (cancelled || !canStillWrite()) break
                                 val f = cur.mediaByPath[ref.resolved.lowercase()] ?: cur.mediaByBase[ref.basename.lowercase()] ?: continue
                                 attachLocalMediaFile(f, ref.basename, null, vaultId, model)?.let { (n, k) ->
                                     mediaNodes.add(n)
@@ -405,22 +461,55 @@ fun NotesImportDialog(onClose: () -> Unit) {
                                     mediaCount++
                                 }
                             }
-                            val parsed = MarkdownImport.entries(listOf(mf.path to cleanedMd)).firstOrNull()
-                            val rawTitle = parsed?.title?.takeIf { it.isNotBlank() } ?: mf.path.substringAfterLast('/').substringBeforeLast('.')
+                            if (cancelled || !canStillWrite()) break
+                            val singleParsed = MarkdownImport.entries(listOf(path to cleanedMd)).firstOrNull()
+                            val parsed = if (singleParsed != null) {
+                                entryByIndex[parsedCursor++] ?: singleParsed
+                            } else {
+                                null
+                            }
+                            // Skip type: tag or intentionally blank Markdown files unless local media was attached.
+                            if (parsed == null && mediaNodes.isEmpty()) {
+                                skipped++
+                                doneCount++
+                                continue
+                            }
+                            val rawTitle = parsed?.title?.takeIf { it.isNotBlank() } ?: path.substringAfterLast('/').substringBeforeLast('.')
                             val title = if (cur.kind == NotesImportKind.NotionZip) ExternalImporters.stripNotionUuid(rawTitle) else rawTitle
                             val bodyDoc = parsed?.content ?: MarkdownImport.doc(cleanedMd)
                             val baseBlocks = (bodyDoc.obj?.get("content") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
                             val doc = jobj("type" to j("doc"), "content" to jarr((mediaNodes + baseBlocks).ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
+                            val tagIds = resolveImportTagIds(model, expectedRepo, vaultId, parsed?.tags.orEmpty(), tagCache, group, ::canStillWrite)
+                            if (cancelled || !canStillWrite()) break
                             val extra = mutableMapOf<String, JsonElement>()
                             meAuthor?.let { extra["author"] = it.json }
                             firstKind?.let { extra["media"] = j(it) }
-                            model.repo.createNote(title = title, content = doc, tags = emptyList(), vaultId = vaultId, extra = JsonObject(extra), group = group, auto = group == null)
+                            if (parsed?.template == true) extra["template"] = j(true)
+                            expectedRepo.createEntry(
+                                todo = parsed?.kind == dev.notesapp.core.Entry.Kind.todo,
+                                id = parsed?.id,
+                                title = title,
+                                content = doc,
+                                pages = parsed?.pages.orEmpty(),
+                                tags = tagIds,
+                                vaultId = vaultId,
+                                due = parsed?.due,
+                                dueTime = parsed?.dueTime,
+                                start = parsed?.start,
+                                repeat = parsed?.repeat,
+                                done = parsed?.done == true,
+                                createdAt = parsed?.createdAt,
+                                extra = JsonObject(extra),
+                                group = group,
+                                undoable = group != null,
+                            )
                             added++
                             doneCount++
                         }
                     }
                 }
 
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 model.refresh()
                 model.scope.launch { Attachments.upload(model) }
                 model.sync?.schedule(model.scope, 0)

@@ -77,33 +77,56 @@ private suspend fun syncOneNotionSource(
     model: AppModel,
     source: ExternalImporters.LinkedNotionSource,
 ): Pair<Int, Int> {
+    if (model.viewOnly) throw IllegalStateException("This device is in view-only mode.")
+    val expectedAccount = model.accountId
+    val expectedRepo = model.repo
+    val apiClient = model.api
     val vault = model.vault(source.vaultId)
     if (vault == null || vault.isWithheld || vault.id in model.lockedVaults || !vault.canPost) {
         throw IllegalStateException("Unlock “${vault?.name ?: "the destination space"}” first.")
     }
+    fun stillWritable(): Boolean {
+        val cur = model.vault(vault.id) ?: return false
+        return model.accountId == expectedAccount &&
+            model.repo === expectedRepo &&
+            !model.viewOnly &&
+            vault.id !in model.lockedVaults &&
+            !cur.isWithheld &&
+            cur.canPost
+    }
+
     val tagCache = mutableMapOf<String, String>()
     val meAuthor = model.account?.let { CardAuthor(it.id, it.name, it.picture) }
     var cursor: String? = null
     var pagesLoop = 0
     var created = 0
     var updated = 0
+    var aborted = false
 
     while (pagesLoop < 50) {
+        if (!stillWritable()) { aborted = true; break }
         pagesLoop++
-        val res = model.api.pullNotionTarget(
+        val res = apiClient.pullNotionTarget(
             targetId = source.id,
             targetType = source.type,
             since = source.lastSyncedAt.takeIf { it > 0L },
             startCursor = cursor,
         )
+        if (!stillWritable()) { aborted = true; break }
         for (page in res.pages) {
+            if (!stillWritable()) { aborted = true; break }
             val cid = ExternalImporters.notionCardId(vault.id, page.id)
+            val existing = expectedRepo.card(cid)
+            // Never resurrect a trashed card or overwrite a sealed card.
+            if (existing?.deleted == true || existing?.sealed == true) continue
             val converted = ExternalImporters.notionBlocksToDoc(page.blocks)
             val mediaNodes = mutableListOf<JsonObject>()
             var firstKind: String? = null
             converted.media.forEachIndexed { idx, ref ->
+                if (!stillWritable()) return@forEachIndexed
                 val attId = ExternalImporters.notionAttachmentId(vault.id, page.id, idx, ref.name)
-                val raw = model.api.downloadNotionMedia(ref.url) ?: return@forEachIndexed
+                val raw = apiClient.downloadNotionMedia(ref.url) ?: return@forEachIndexed
+                if (!stillWritable()) return@forEachIndexed
                 val mime = WhatsAppImport.mimeOf(ref.name).ifEmpty {
                     when (ref.kind) {
                         "photo" -> "image/jpeg"
@@ -127,12 +150,14 @@ private suspend fun syncOneNotionSource(
                     if (firstKind == null) firstKind = saved.second
                 }
             }
+            if (!stillWritable()) { aborted = true; break }
             val bodyBlocks = (converted.content.obj?.get("content") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
             val doc = jobj("type" to j("doc"), "content" to jarr((mediaNodes + bodyBlocks).ifEmpty { listOf(jobj("type" to j("paragraph"))) }))
-            val tagIds = resolveImportTagIds(model, vault.id, page.tags, tagCache, group = null)
+            val tagIds = resolveImportTagIds(model, expectedRepo, vault.id, page.tags, tagCache, group = null, canStillWrite = ::stillWritable)
+            if (!stillWritable()) { aborted = true; break }
 
-            if (model.repo.isKept(cid)) {
-                model.repo.update(cid, auto = true) { card ->
+            if (existing != null) {
+                expectedRepo.update(cid, auto = true) { card ->
                     var next = card.withTitle(page.title).withContent(doc)
                     if (tagIds.isNotEmpty()) next = next.withTags((card.tags + tagIds).distinct())
                     if (page.editedAt > 0L) next = next.with("editedAt", j(page.editedAt))
@@ -145,7 +170,7 @@ private suspend fun syncOneNotionSource(
                 meAuthor?.let { extra["author"] = it.json }
                 if (page.editedAt > 0L) extra["editedAt"] = j(page.editedAt)
                 firstKind?.let { extra["media"] = j(it) }
-                model.repo.createNote(
+                expectedRepo.createNote(
                     id = cid,
                     title = page.title,
                     content = doc,
@@ -158,13 +183,16 @@ private suspend fun syncOneNotionSource(
                 created++
             }
         }
-        if (!res.hasMore || res.nextCursor.isNullOrBlank()) break
+        if (aborted || !res.hasMore || res.nextCursor.isNullOrBlank()) break
         cursor = res.nextCursor
     }
-    if (created > 0 || updated > 0) {
+    if ((created > 0 || updated > 0) && model.accountId == expectedAccount && model.repo === expectedRepo) {
         model.refresh()
         model.scope.launch { Attachments.upload(model) }
         model.sync?.schedule(model.scope, 0)
+    }
+    if (aborted) {
+        throw IllegalStateException("Notion sync stopped because the space was locked or changed.")
     }
     return created to updated
 }
@@ -219,20 +247,28 @@ fun NotionConnectDialog(onClose: () -> Unit) {
     }
 
     fun syncSource(source: ExternalImporters.LinkedNotionSource) {
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
+        val apiClient = model.api
         busyId = source.id
         error = null
         model.scope.launch {
             try {
                 val (added, updated) = syncOneNotionSource(model, source)
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 val now = System.currentTimeMillis()
                 val updatedLink = source.copy(lastSyncedAt = now, updatedAt = now)
                 val nextLinks = (listOf(updatedLink) + links.filterNot { it.id == source.id })
                 links = nextLinks
                 writeLocalNotionLinks(model, nextLinks)
-                model.api.upsertIntegrationSyncedLink("notion", updatedLink.id, updatedLink.type, updatedLink.title, updatedLink.vaultId, now)
-                model.say("Notion synced: $added added, $updated updated")
+                apiClient.upsertIntegrationSyncedLink("notion", updatedLink.id, updatedLink.type, updatedLink.title, updatedLink.vaultId, now)
+                if (model.accountId == expectedAccount) {
+                    model.say("Notion synced: $added added, $updated updated")
+                }
             } catch (e: Exception) {
-                error = e.message ?: "Notion sync failed."
+                if (model.accountId == expectedAccount) {
+                    error = e.message ?: "Notion sync failed."
+                }
             } finally {
                 busyId = null
             }

@@ -37,16 +37,22 @@ class BackgroundSync(context: Context, params: WorkerParameters) : CoroutineWork
     companion object {
         private const val NAME = "background-sync"
 
-        /** Asks Android to run it about every half hour with a network, or stops it when reminders are off. */
+        fun cancel(c: Context) {
+            runCatching { WorkManager.getInstance(c).cancelUniqueWork(NAME) }
+        }
+
+        /** Asks Android to run it about every half hour with a network, or stops it when reminders are off or signed out. */
         fun plan(c: Context) {
-            val work = WorkManager.getInstance(c)
-            if (!Reminders.on(c)) {
-                work.cancelUniqueWork(NAME)
-                return
+            runCatching {
+                val work = WorkManager.getInstance(c)
+                if (!Reminders.on(c) || Tokens(c).accounts.isEmpty()) {
+                    work.cancelUniqueWork(NAME)
+                    return
+                }
+                val request = PeriodicWorkRequestBuilder<BackgroundSync>(30, TimeUnit.MINUTES)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+                work.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, request)
             }
-            val request = PeriodicWorkRequestBuilder<BackgroundSync>(30, TimeUnit.MINUTES)
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-            work.enqueueUniquePeriodicWork(NAME, ExistingPeriodicWorkPolicy.KEEP, request)
         }
     }
 }

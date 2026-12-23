@@ -26,6 +26,7 @@ import dev.notesapp.core.str
 import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import org.robolectric.Shadows
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -153,6 +154,12 @@ class FakeNotesHttpServer : AutoCloseable {
     val reports = mutableListOf<Report>()
     val feedsByVault = java.util.concurrent.ConcurrentHashMap<String, MutableList<dev.notesapp.core.SpaceFeedItem>>()
     val pttCommentsByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.PttCommentsResponse>()
+    var feedTasteProfile = dev.notesapp.core.FeedTasteProfile()
+    @Volatile var feedAiAvailable = true
+    @Volatile var failNextTasteSave = false
+    val enrichRequests = CopyOnWriteArrayList<JsonObject>()
+    val tasteRequests = CopyOnWriteArrayList<JsonObject>()
+    var feedCardAiByCard = java.util.concurrent.ConcurrentHashMap<String, dev.notesapp.core.FeedCardAi>()
     var shortMediaHandler: ((String, String?, List<String>) -> dev.notesapp.core.ShortMediaResolveResponse)? = null
     var features = dev.notesapp.core.FeatureFlags.defaultState()
     var seq = 0L
@@ -642,6 +649,84 @@ class FakeNotesHttpServer : AutoCloseable {
                         unlockedWith = pwd ?: cands.firstOrNull(),
                     )
                     Triple(200, "application/json", json.encodeToString(dev.notesapp.core.ShortMediaResolveResponse.serializer(), resp))
+                }
+                purePath == "/api/feeds/digest" && method == "GET" -> {
+                    val resp = dev.notesapp.core.FeedDigestStateResponse(
+                        enrichments = feedCardAiByCard.values.toList(),
+                        profile = feedTasteProfile,
+                        usage = dev.notesapp.core.FeedAiUsage(used = 2, limit = 100, remaining = 98),
+                        aiAvailable = feedAiAvailable,
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedDigestStateResponse.serializer(), resp))
+                }
+                purePath == "/api/feeds/taste" && method == "PUT" -> {
+                    val o = parseJson(body).obj ?: jobj()
+                    tasteRequests.add(o)
+                    if (failNextTasteSave) {
+                        failNextTasteSave = false
+                        Triple(500, "application/json", """{"error":"Temporary taste save failure"}""")
+                    } else {
+                        var next = feedTasteProfile
+                        o["lang"]?.str?.let { next = next.copy(lang = it) }
+                        o["interestPrompt"]?.str?.let { next = next.copy(interestPrompt = it) }
+                        o["autoDigest"]?.bool?.let { next = next.copy(autoDigest = it) }
+                        o["autoDigestSources"]?.arr?.let { arr ->
+                            next = next.copy(autoDigestSources = arr.mapNotNull { it.str })
+                        }
+                        o["autoSummarizePosts"]?.bool?.let { next = next.copy(autoSummarizePosts = it) }
+                        o["autoSummarizePostSources"]?.arr?.let { arr ->
+                            next = next.copy(autoSummarizePostSources = arr.mapNotNull { it.str })
+                        }
+                        o["autoSummarizeComments"]?.bool?.let { next = next.copy(autoSummarizeComments = it) }
+                        o["autoSummarizeSources"]?.arr?.let { arr ->
+                            next = next.copy(autoSummarizeSources = arr.mapNotNull { it.str })
+                        }
+                        if (o["resetLearned"]?.bool == true) {
+                            next = next.copy(learnedLabels = emptyMap(), learnedAuthors = emptyMap(), learnedKinds = emptyMap())
+                        }
+                        feedTasteProfile = next
+                        val resp = dev.notesapp.core.FeedTasteResponse(profile = feedTasteProfile)
+                        Triple(200, "application/json", json.encodeToString(dev.notesapp.core.FeedTasteResponse.serializer(), resp))
+                    }
+                }
+                purePath == "/api/feeds/digest/enrich" && method == "POST" -> {
+                    val o = parseJson(body).obj ?: jobj()
+                    enrichRequests.add(o)
+                    val ids = o["cardIds"]?.arr?.mapNotNull { it.str } ?: emptyList()
+                    val force = o["force"]?.bool == true
+                    val reqLang = o["lang"]?.str ?: feedTasteProfile.lang.ifBlank { "en" }
+                    val out = mutableListOf<dev.notesapp.core.FeedCardAi>()
+                    var cacheHits = 0
+                    var freshCount = 0
+                    for (cid in ids) {
+                        val existing = if (!force) feedCardAiByCard[cid] else null
+                        if (existing != null) {
+                            out.add(existing)
+                            cacheHits++
+                        } else {
+                            val fresh = dev.notesapp.core.FeedCardAi(
+                                cardId = cid,
+                                vaultId = records[cid]?.vault_id ?: "",
+                                lang = reqLang,
+                                labels = listOf("Engineering", "AI"),
+                                summary = if (force) "Fresh regenerated post summary for $cid." else "Concise AI summary for $cid.",
+                                kind = "deep-dive",
+                                quality = 4,
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                            feedCardAiByCard[cid] = fresh
+                            out.add(fresh)
+                            freshCount++
+                        }
+                    }
+                    val resp = dev.notesapp.core.EnrichFeedDigestResponse(
+                        enriched = out,
+                        cacheHits = cacheHits,
+                        freshCount = freshCount,
+                        remainingUnenriched = 0,
+                        usage = dev.notesapp.core.FeedAiUsage(used = 3 + freshCount, limit = 100, remaining = 97 - freshCount),
+                    )
+                    Triple(200, "application/json", json.encodeToString(dev.notesapp.core.EnrichFeedDigestResponse.serializer(), resp))
                 }
                 purePath == "/api/drafts" && method == "GET" -> Triple(200, "application/json", """{"drafts":[],"at":1}""")
                 purePath == "/api/drafts" && method == "PUT" -> Triple(200, "application/json", """{"ok":true}""")

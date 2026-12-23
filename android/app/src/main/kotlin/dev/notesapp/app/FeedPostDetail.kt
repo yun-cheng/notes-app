@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Comment
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -74,6 +75,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -195,8 +198,24 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
     var menuOpen by remember(card.id) { mutableStateOf(false) }
     var lightboxUrl by remember(card.id) { mutableStateOf<String?>(null) }
 
-    // E2EE / view-only fail-closed guard for short-media server resolution (matches Web EntrySheet).
-    val allowShortMediaPreview = !model.viewOnly && vault != null && !vault.isEncrypted
+    // E2EE / withheld / view-only fail-closed guard for short-media server resolution & cloud AI summaries.
+    val allowShortMediaPreview = !model.viewOnly && vault != null && !vault.isEncrypted && !vault.isWithheld
+    val feedPostAiAllowed = allowShortMediaPreview &&
+        vault.allowsCloudTranslate &&
+        !card.deleted &&
+        !card.archived &&
+        !card.template &&
+        card.seq > 0L
+    var postSummaryHasSummary by remember(card.id) { mutableStateOf(false) }
+    var postSummaryRunning by remember(card.id) { mutableStateOf(false) }
+    var postSummaryTriggerSeq by remember(card.id) { mutableIntStateOf(0) }
+    LaunchedEffect(feedPostAiAllowed) {
+        if (!feedPostAiAllowed) {
+            postSummaryHasSummary = false
+            postSummaryRunning = false
+            postSummaryTriggerSeq = 0
+        }
+    }
     val shortMediaGroup = remember(card.id) { ShortMediaGroupState() }
 
     val canManage = model.canManage(card) && !card.deleted
@@ -381,8 +400,42 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                     }
                 }
 
-                // Stats strip
-                FeedStatsStrip(card = card, commentCount = commentCount)
+                // Stats strip + manual "Summarize post" trigger
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FeedStatsStrip(card = card, commentCount = commentCount)
+                    if (feedPostAiAllowed && !postSummaryHasSummary) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Theme.surface)
+                                .border(1.dp, Theme.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .clickable(enabled = !postSummaryRunning) {
+                                    postSummaryTriggerSeq++
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (postSummaryRunning) Theme.muted else Theme.accent,
+                            )
+                            Text(
+                                text = if (postSummaryRunning) "Summarizing…" else "Summarize post",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (postSummaryRunning) Theme.muted else Theme.accent,
+                            )
+                        }
+                    }
+                }
 
                 // Dcard clickable #topic chips
                 if (feed != null && feed.dcardTopics.isNotEmpty()) {
@@ -406,6 +459,19 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
                             )
                         }
                     }
+                }
+
+                // In-post AI summary card (unmounts cleanly when disallowed so toggling viewOnly re-hydrates cache fresh)
+                if (feedPostAiAllowed) {
+                    FeedPostAiSummary(
+                        card = card,
+                        cloudAiAllowed = feedPostAiAllowed,
+                        manualTriggerSeq = postSummaryTriggerSeq,
+                        onStatusChange = { hasSummary, running ->
+                            postSummaryHasSummary = hasSummary
+                            postSummaryRunning = running
+                        },
+                    )
                 }
 
                 HorizontalDivider(color = Theme.line)
@@ -1342,8 +1408,18 @@ fun DcardCommentsSection(
     val uriHandler = LocalUriHandler.current
     val allComments = feed.dcardComments
     val totalCount = maxOf(feed.dcardCommentCount ?: 0, allComments.size)
-    val cloudAiAllowed = !model.viewOnly && vault != null && !vault.isEncrypted && vault.allowsCloudTranslate
-    val canBlockAuthors = vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted
+    val cloudAiAllowed = !model.viewOnly &&
+        vault != null &&
+        !vault.isEncrypted &&
+        !vault.isWithheld &&
+        vault.allowsCloudTranslate &&
+        !card.deleted &&
+        !card.archived &&
+        !card.template &&
+        card.seq > 0L
+    val canBlockAuthors = !model.viewOnly && vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted
+    val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
+    val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
 
     var sortMode by remember(card.id) { mutableStateOf("dcard") }
     var filterMode by remember(card.id) { mutableStateOf(DcardCommentFilter.ALL) }
@@ -1358,6 +1434,7 @@ fun DcardCommentsSection(
     var summarizing by remember(card.id) { mutableStateOf(false) }
     var summaryError by remember(card.id) { mutableStateOf<String?>(null) }
     var summarySeq by remember(card.id) { mutableIntStateOf(0) }
+    var autoSummarizedFor by remember(card.id) { mutableStateOf<String?>(null) }
 
     val mutedAuthors = remember(vault?.chat?.feed?.mutedAuthors) {
         vault?.chat?.feed?.mutedAuthors.orEmpty().map { it.trim().trimStart('@').lowercase() }.toSet()
@@ -1403,22 +1480,49 @@ fun DcardCommentsSection(
     }
 
     fun runSummary(force: Boolean) {
-        if (summarizing) return
+        if (!cloudAiAllowed || summarizing) return
         val seq = ++summarySeq
+        val targetId = card.id
+        val targetAccountId = model.accountId
+        val targetLang = resolvedLang
+        autoSummarizedFor = targetId
         summarizing = true
         summaryError = null
-        val targetId = card.id
         scope.launch {
             try {
-                val res = model.api.summarizeDcardComments(targetId, force = force)
-                if (seq == summarySeq) summary = res
+                val res = model.api.summarizeDcardComments(targetId, lang = targetLang, force = force)
+                if (seq == summarySeq && model.accountId == targetAccountId) summary = res
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (seq == summarySeq) summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
+                if (seq == summarySeq && model.accountId == targetAccountId) {
+                    summaryError = PttFeeds.friendlyError(e, "Could not summarize comments.")
+                }
             } finally {
-                if (seq == summarySeq) summarizing = false
+                if (seq == summarySeq && model.accountId == targetAccountId) summarizing = false
             }
+        }
+    }
+
+    LaunchedEffect(cloudAiAllowed) {
+        if (!cloudAiAllowed) {
+            summarySeq++
+            summary = null
+            summarizing = false
+            summaryError = null
+        }
+    }
+
+    LaunchedEffect(cloudAiAllowed, autoSummarizePrefs, card.id, allComments.size) {
+        if (!cloudAiAllowed || summary != null || summarizing || autoSummarizedFor == card.id) return@LaunchedEffect
+        if (dev.notesapp.core.FeedDigest.shouldAutoSummarizeComments(
+                autoSummarizePrefs?.autoSummarizeComments == true,
+                autoSummarizePrefs?.autoSummarizeSources,
+                feed,
+                allComments.size,
+            )
+        ) {
+            runSummary(force = false)
         }
     }
 
@@ -1514,13 +1618,15 @@ fun DcardCommentsSection(
             }
         }
 
-        summaryError?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
-        summary?.let { s ->
-            FeedCommentSummaryBox(
-                summary = s,
-                summarizing = summarizing,
-                onRefresh = { runSummary(force = true) },
-            )
+        if (cloudAiAllowed) {
+            summaryError?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
+            summary?.let { s ->
+                FeedCommentSummaryBox(
+                    summary = s,
+                    summarizing = summarizing,
+                    onRefresh = { runSummary(force = true) },
+                )
+            }
         }
 
         if (allComments.isEmpty()) {
@@ -2048,5 +2154,250 @@ internal fun FeedCommentSummaryBox(
         if (summary.contrarian.isNotBlank()) {
             Text("Different angle: ${summary.contrarian}", fontSize = 12.5.sp, lineHeight = 18.sp, color = Theme.muted)
         }
+    }
+}
+
+/**
+ * In-post AI summary box rendered inside [FeedPostDetailPage], matching Web's `FeedPostAiSummary.tsx`:
+ * - Reuses language-matched [dev.notesapp.core.FeedCardAi] cache entries instantly with 0 fetches
+ * - Auto-summarizes on open when enabled for this board/source (`FeedDigest.shouldAutoSummarizePost`)
+ * - Supports manual "Summarize post" trigger, "Cached" badge, and "Refresh post summary" (`force = true`)
+ * - Fail-closed on encrypted, withheld, view-only, or Cloud AI disabled spaces
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun FeedPostAiSummary(
+    card: Card,
+    cloudAiAllowed: Boolean,
+    manualTriggerSeq: Int = 0,
+    onStatusChange: (hasSummary: Boolean, summarizing: Boolean) -> Unit = { _, _ -> },
+) {
+    val model = LocalModel.current
+    val accountId = model.accountId
+    val scope = rememberCoroutineScope()
+    val autoSummarizePrefs = rememberFeedAutoSummarizePrefs(cloudAiAllowed)
+    val resolvedLang = FeedAutoSummarizeCache.resolvedLang(autoSummarizePrefs)
+
+    var ai by remember(card.id, accountId) {
+        mutableStateOf(FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang))
+    }
+    var cached by remember(card.id, accountId) {
+        mutableStateOf(FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang) != null)
+    }
+    var summarizing by remember(card.id, accountId) { mutableStateOf(false) }
+    var error by remember(card.id, accountId) { mutableStateOf<String?>(null) }
+    var reqSeq by remember(card.id, accountId) { mutableIntStateOf(0) }
+    var autoSummarizedFor by remember(card.id, accountId) { mutableStateOf<String?>(null) }
+    var lastHandledManualSeq by remember(card.id, accountId) { mutableIntStateOf(0) }
+
+    val bodyLength = remember(card.id, card.updatedAt) {
+        Doc.plainText(card.content).trim().length
+    }
+
+    // Drop stale-language cached summaries when the user changes AI language in settings.
+    LaunchedEffect(resolvedLang, ai?.lang, accountId, card.id) {
+        val current = ai ?: return@LaunchedEffect
+        if (!resolvedLang.isNullOrBlank() && current.lang.isNotBlank() &&
+            !dev.notesapp.core.TranslationCore.sameLanguageCode(current.lang, resolvedLang)
+        ) {
+            val match = FeedAutoSummarizeCache.getCachedCardAi(accountId, card.id, resolvedLang)
+            ai = match
+            cached = match != null
+            if (match == null) autoSummarizedFor = null
+        }
+    }
+
+    // Clear summary state immediately if privacy/viewOnly/Cloud AI state flips to disallowed.
+    LaunchedEffect(cloudAiAllowed) {
+        if (!cloudAiAllowed) {
+            reqSeq++
+            ai = null
+            cached = false
+            summarizing = false
+            error = null
+        }
+    }
+
+    LaunchedEffect(card.id, ai?.summary, summarizing) {
+        onStatusChange(!ai?.summary.isNullOrBlank(), summarizing)
+    }
+
+    fun runSummarize(force: Boolean) {
+        if (!cloudAiAllowed || summarizing) return
+        val targetCardId = card.id
+        val targetVaultId = card.vaultId
+        val targetAccountId = accountId
+        val targetLang = resolvedLang
+        val seq = ++reqSeq
+        autoSummarizedFor = targetCardId
+        summarizing = true
+        error = null
+        scope.launch {
+            try {
+                val res = model.api.enrichFeedDigest(
+                    cardIds = listOf(targetCardId),
+                    vaultId = targetVaultId,
+                    lang = targetLang,
+                    maxItems = 1,
+                    force = force,
+                )
+                if (seq != reqSeq || model.accountId != targetAccountId) return@launch
+                val match = res.enriched.firstOrNull { it.cardId == targetCardId }
+                if (match != null && match.summary.isNotBlank()) {
+                    ai = match
+                    cached = res.cacheHits > 0 && res.freshCount == 0
+                    FeedAutoSummarizeCache.putCachedCardAiBatch(targetAccountId, listOf(match))
+                } else {
+                    error = "Could not generate a summary for this post."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (seq == reqSeq && model.accountId == targetAccountId) {
+                    error = PttFeeds.friendlyError(e, "Could not summarize this post.")
+                }
+            } finally {
+                if (seq == reqSeq && model.accountId == targetAccountId) {
+                    summarizing = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(manualTriggerSeq, card.id) {
+        if (manualTriggerSeq > lastHandledManualSeq) {
+            lastHandledManualSeq = manualTriggerSeq
+            runSummarize(force = false)
+        }
+    }
+
+    LaunchedEffect(cloudAiAllowed, autoSummarizePrefs, card.id, bodyLength, ai?.summary) {
+        if (!cloudAiAllowed || summarizing || !ai?.summary.isNullOrBlank() || autoSummarizedFor == card.id) {
+            return@LaunchedEffect
+        }
+        if (dev.notesapp.core.FeedDigest.shouldAutoSummarizePost(
+                autoSummarizePrefs?.autoSummarizePosts == true,
+                autoSummarizePrefs?.autoSummarizePostSources,
+                card.feed,
+                bodyLength,
+            )
+        ) {
+            runSummarize(force = false)
+        }
+    }
+
+    if (!cloudAiAllowed) return
+    val currentAi = ai
+    val hasSummary = currentAi != null && currentAi.summary.isNotBlank()
+    if (!hasSummary && !summarizing && error == null) return
+
+    if (summarizing && !hasSummary) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.line, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(15.dp), tint = Theme.accent)
+            Text("Summarizing post…", fontSize = 13.sp, color = Theme.muted)
+        }
+        return
+    }
+
+    if (error != null && !hasSummary) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(Theme.sunken)
+                .border(1.dp, Theme.alert.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(error!!, Modifier.weight(1f), fontSize = 12.5.sp, color = Theme.alert)
+            TextButton(onClick = { runSummarize(force = false) }) { Text("Retry") }
+        }
+        return
+    }
+
+    if (!hasSummary) return
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Theme.surface)
+            .border(1.dp, Theme.accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(15.dp), tint = Theme.accent)
+                Text("AI post summary", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, color = Theme.text)
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (cached) {
+                    Text(
+                        "Cached",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Theme.muted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Theme.sunken)
+                            .border(1.dp, Theme.line, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+                Text(
+                    text = if (summarizing) "Refreshing…" else "Refresh",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (summarizing) Theme.muted else Theme.accent,
+                    modifier = Modifier
+                        .semantics { contentDescription = "Refresh post summary" }
+                        .clickable(enabled = !summarizing) { runSummarize(force = true) },
+                )
+            }
+        }
+        SelectionContainer {
+            Text(currentAi!!.summary, fontSize = 13.5.sp, lineHeight = 20.sp, color = Theme.text)
+        }
+        if (currentAi!!.labels.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                for (lbl in currentAi.labels.take(4)) {
+                    Text(
+                        "#$lbl",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Theme.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Theme.accentSoft)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        error?.let { Text(it, fontSize = 12.sp, color = Theme.alert) }
     }
 }

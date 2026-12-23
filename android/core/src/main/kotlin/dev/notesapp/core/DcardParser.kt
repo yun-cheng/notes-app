@@ -65,9 +65,24 @@ object DcardParser {
     )
 
     private val DCARD_POST_URL_RE = Regex(
-        "^https?://(?:www\\.)?dcard\\.tw/(?:f/([A-Za-z0-9_.-]{1,64})/)?p/(\\d{5,15})(?:[/?#].*)?$",
+        "^https?://(?:www\\.|m\\.)?dcard\\.tw/(?:f/([A-Za-z0-9_.-]{1,64})/)?p/(\\d{5,15})(?:[/?#].*)?$",
         RegexOption.IGNORE_CASE,
     )
+    private val DCARD_HOSTS = setOf("dcard.tw", "www.dcard.tw", "m.dcard.tw")
+    private val DCARD_FORUM_RE = Regex("^[a-z0-9_]{1,40}$", RegexOption.IGNORE_CASE)
+    private val DCARD_F_PREFIX_RE = Regex("^/?f/([a-z0-9_]{1,40})(?:/.*)?$", RegexOption.IGNORE_CASE)
+    private val DCARD_URL_FORUM_PATH_RE = Regex("^/f/([a-z0-9_]{1,40})(?:/|$)", RegexOption.IGNORE_CASE)
+    private val DCARD_RSSHUB_PATH_RE = Regex("/dcard/(?:forum/)?([a-z0-9_]{1,40})(?:/|$)", RegexOption.IGNORE_CASE)
+    private val DCARD_TITLE_PREFIX_RE = Regex("^dcard(?:\\s+|$)", RegexOption.IGNORE_CASE)
+    private val NON_FORUM_RSSHUB_SEGMENTS = setOf("section", "topics", "popular", "latest", "all", "posts")
+    private val NON_FORUM_TITLE_WORDS = setOf("dcard", "rsshub", "rss", "feed", "bridge", "browser", "push", "popular", "latest")
+    private val FORUM_BY_LABEL: Map<String, String> = buildMap {
+        put("熱門", "trending")
+        put("購屋", "house")
+        for ((alias, label) in FORUM_DISPLAY_NAMES) {
+            put(label.lowercase(), alias)
+        }
+    }
     private val IMPRESSION_NUM_RE = Regex("(\\d+(?:[.,]\\d+)?)\\s*([萬億kKmM])?")
     private val IMPRESSION_SUFFIX_RE = Regex("\\s*(?:次(?:曝光|瀏覽|觀看|閱讀)|views?|impressions?)\\s*$", RegexOption.IGNORE_CASE)
     private val IPV4_RE = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
@@ -86,6 +101,58 @@ object DcardParser {
         if (cleanName != null) return cleanName
         val cleanForum = forum?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return FORUM_DISPLAY_NAMES[cleanForum.lowercase()] ?: cleanForum
+    }
+
+    /** Normalizes a Dcard forum alias, Chinese label, `/f/<alias>` path, or `dcard.tw/f/<alias>` URL. */
+    fun normalizeDcardForumAlias(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        FORUM_BY_LABEL[trimmed.lowercase()]?.let { return it }
+
+        if (!trimmed.contains("://") && !trimmed.contains('.')) {
+            DCARD_F_PREFIX_RE.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.let { return it.lowercase() }
+            val bare = trimmed.trimEnd('/').trim()
+            if (DCARD_FORUM_RE.matches(bare)) return bare.lowercase()
+        }
+
+        val withScheme = if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if ((scheme != "https" && scheme != "http") || uri.userInfo != null) return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host !in DCARD_HOSTS) return null
+        val path = uri.rawPath ?: ""
+        DCARD_URL_FORUM_PATH_RE.find(path)?.groupValues?.getOrNull(1)?.let { return it.lowercase() }
+        if (path == "/f" || path == "/f/") return "trending"
+        return null
+    }
+
+    /** Extracts a Dcard forum alias from an RSSHub Dcard URL (e.g. `/dcard/forum/tech_job/popular`) or feed title (`Dcard 科技業`). */
+    fun parseDcardRssHubForum(url: String?, title: String?): String? {
+        if (!url.isNullOrBlank()) {
+            runCatching { URI(url.trim()) }.getOrNull()?.rawPath?.let { path ->
+                val candidate = DCARD_RSSHUB_PATH_RE.find(path)?.groupValues?.getOrNull(1)?.lowercase()
+                if (candidate != null && candidate !in NON_FORUM_RSSHUB_SEGMENTS) {
+                    normalizeDcardForumAlias(candidate)?.let { return it }
+                }
+            }
+        }
+        if (!title.isNullOrBlank()) {
+            val stripped = title.replace(DCARD_TITLE_PREFIX_RE, "").trim()
+            if (stripped.isNotEmpty()) {
+                val low = stripped.lowercase()
+                FORUM_BY_LABEL[low]?.let { return it }
+                if (low in FORUM_DISPLAY_NAMES) return low
+                if (low !in NON_FORUM_TITLE_WORDS) {
+                    val norm = normalizeDcardForumAlias(stripped)
+                    if (norm != null && norm !in NON_FORUM_TITLE_WORDS) return norm
+                }
+            }
+        }
+        return null
     }
 
     /** Formats a count matching Web's `formatDcardCountLabel` (`萬`, `k`, or exact integer). */

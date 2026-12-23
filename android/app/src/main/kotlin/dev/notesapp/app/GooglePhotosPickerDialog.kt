@@ -106,6 +106,10 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
     }
 
     fun startPicking() {
+        if (model.viewOnly) {
+            error = "This device is in view-only mode."
+            return
+        }
         val vaultId = destVaultId ?: writableVaults.firstOrNull()?.id ?: run {
             error = "Unlock a space first."
             return
@@ -114,10 +118,14 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
         error = null
         resultText = null
         phase = "waiting"
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
+        val apiClient = model.api
         pollJob = model.scope.launch {
             var sessionId: String? = null
             try {
-                val session = model.api.createGooglePhotosSession()
+                val session = apiClient.createGooglePhotosSession()
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 sessionId = session.id
                 activeSessionId = session.id
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(session.pickerUri))) }
@@ -129,21 +137,29 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
                 while (attempts < 200) {
                     attempts++
                     delay(interval)
-                    val poll = model.api.pollGooglePhotosSession(session.id)
+                    if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
+                    val poll = apiClient.pollGooglePhotosSession(session.id)
                     if (!poll.ready) continue
                     allItems.addAll(poll.items)
                     var token = poll.nextPageToken
                     while (!token.isNullOrBlank()) {
-                        val page = model.api.pollGooglePhotosSession(session.id, token)
+                        if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
+                        val page = apiClient.pollGooglePhotosSession(session.id, token)
                         allItems.addAll(page.items)
                         token = page.nextPageToken
                     }
                     break
                 }
 
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 if (allItems.isEmpty()) {
                     phase = "idle"
                     resultText = "No photos or videos were picked."
+                    return@launch
+                }
+                if (model.viewOnly || vaultId in model.lockedVaults || model.vault(vaultId)?.isWithheld == true) {
+                    error = "Unlock the destination space first, then try importing again."
+                    phase = "idle"
                     return@launch
                 }
 
@@ -154,13 +170,22 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
                 var added = 0
                 var skipped = 0
                 for (item in allItems) {
+                    if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
+                    if (model.viewOnly || vaultId in model.lockedVaults || model.vault(vaultId)?.isWithheld == true) {
+                        error = "Import paused because the space was locked."
+                        break
+                    }
                     val cid = ExternalImporters.googlePhotoCardId(vaultId, item.id)
-                    if (model.repo.isKept(cid)) {
+                    if (expectedRepo.card(cid) != null) {
                         skipped++
                         doneCount++
                         continue
                     }
-                    val raw = model.api.downloadGooglePickedMedia(item.baseUrl, item.type)
+                    val raw = apiClient.downloadGooglePickedMedia(item.baseUrl, item.type)
+                    if (model.accountId != expectedAccount || model.repo !== expectedRepo || vaultId in model.lockedVaults) {
+                        if (vaultId in model.lockedVaults) error = "Import paused because the space was locked."
+                        break
+                    }
                     if (raw == null || raw.isEmpty()) {
                         doneCount++
                         continue
@@ -173,18 +198,19 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
                     } else {
                         runCatching { Attachments.addPhoto(raw, vaultId, model, given = attId, fileName = filename).obj }.getOrNull()
                     }
-                    if (node != null) {
+                    if (node != null && model.accountId == expectedAccount && model.repo === expectedRepo && vaultId !in model.lockedVaults) {
                         val doc = jobj("type" to j("doc"), "content" to jarr(listOf(node)))
                         val createdAt = item.createTime?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
                         val extra = mutableMapOf<String, JsonElement>("media" to j(if (isVideo) "video" else "photo"))
                         meAuthor?.let { extra["author"] = it.json }
-                        model.repo.createNote(id = cid, title = "", content = doc, tags = emptyList(), vaultId = vaultId, createdAt = createdAt, extra = JsonObject(extra), auto = true)
+                        expectedRepo.createNote(id = cid, title = "", content = doc, tags = emptyList(), vaultId = vaultId, createdAt = createdAt, extra = JsonObject(extra), auto = true)
                         added++
                     }
                     doneCount++
                     if (added > 0 && added % 10 == 0) Attachments.upload(model)
                 }
 
+                if (model.accountId != expectedAccount || model.repo !== expectedRepo) return@launch
                 model.refresh()
                 model.scope.launch { Attachments.upload(model) }
                 model.sync?.schedule(model.scope, 0)
@@ -198,11 +224,13 @@ fun GooglePhotosPickerDialog(onClose: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                error = e.message ?: "Google Photos import failed."
-                phase = "idle"
+                if (model.accountId == expectedAccount) {
+                    error = e.message ?: "Google Photos import failed."
+                    phase = "idle"
+                }
             } finally {
-                sessionId?.let { model.api.closeGooglePhotosSession(it) }
-                activeSessionId = null
+                sessionId?.let { apiClient.closeGooglePhotosSession(it) }
+                if (model.accountId == expectedAccount) activeSessionId = null
             }
         }
     }

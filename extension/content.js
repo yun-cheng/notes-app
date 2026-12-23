@@ -51,6 +51,73 @@
   const passiveTopics = new Map(); // topicLower -> { items, at }
   const passivePushQueue = new Map(); // externalId -> item
 
+  let contextInvalidated = false;
+
+  function isExtensionAlive() {
+    if (contextInvalidated) return false;
+    try {
+      if (typeof chrome !== 'undefined' && chrome?.runtime?.id) return true;
+    } catch {
+      // ignore
+    }
+    contextInvalidated = true;
+    teardownOnInvalidation();
+    return false;
+  }
+
+  function teardownOnInvalidation() {
+    autoCapture = false;
+    dcardPassiveEnabled = false;
+    autoPausedOnFatal = true;
+    passivePushQueue.clear();
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+    try {
+      window.removeEventListener('scroll', scheduleAutoFlush);
+    } catch {
+      // ignore
+    }
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (passiveFlushTimer !== null) {
+      clearTimeout(passiveFlushTimer);
+      passiveFlushTimer = null;
+    }
+  }
+
+  function safeSendRuntimeMessage(message, onReply) {
+    if (!isExtensionAlive()) {
+      if (typeof onReply === 'function') onReply(null, 'Extension context invalidated');
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(message, (res) => {
+        let lastErr = null;
+        try {
+          lastErr = chrome.runtime?.lastError?.message || null;
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : 'Extension context invalidated';
+        }
+        if (lastErr && /context invalidated/i.test(lastErr)) {
+          contextInvalidated = true;
+          teardownOnInvalidation();
+        }
+        if (typeof onReply === 'function') onReply(res, lastErr);
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Extension context invalidated';
+      if (/context invalidated/i.test(msg)) {
+        contextInvalidated = true;
+        teardownOnInvalidation();
+      }
+      if (typeof onReply === 'function') onReply(null, msg);
+    }
+  }
+
   function isGenericAnon(author) {
     const clean = String(author || '').trim().toLowerCase();
     return !clean || clean === '匿名' || clean === 'anonymous' || clean === 'dcard';
@@ -173,13 +240,7 @@
 
   function notifyPassiveRateLimit(status = 429) {
     lastPassiveRateLimitAt = Date.now();
-    try {
-      chrome.runtime.sendMessage({ type: 'NOTES_DCARD_PASSIVE_RATE_LIMIT', status }, () => {
-        void chrome.runtime.lastError;
-      });
-    } catch {
-      // Ignore extension unload races.
-    }
+    safeSendRuntimeMessage({ type: 'NOTES_DCARD_PASSIVE_RATE_LIMIT', status });
   }
 
   function currentDcardBoardAlias() {
@@ -298,10 +359,11 @@
     const batch = candidates.filter(shouldSendItem);
     if (!batch.length) return;
 
+    if (!isExtensionAlive()) return;
     inFlight = true;
-    chrome.runtime.sendMessage({ type: 'NOTES_PUSH_ITEMS', platform: 'dcard', items: batch }, (res) => {
+    safeSendRuntimeMessage({ type: 'NOTES_PUSH_ITEMS', platform: 'dcard', items: batch, source: 'passive' }, (res, errMsg) => {
       inFlight = false;
-      if (chrome.runtime.lastError) {
+      if (errMsg) {
         errorStreak = Math.min(errorStreak + 1, 6);
         return;
       }
@@ -319,7 +381,7 @@
         errorStreak = Math.min(errorStreak + 1, 6);
         if (res?.fatal) autoPausedOnFatal = true;
       }
-      if (passivePushQueue.size > 0 && dcardPassiveEnabled && !autoPausedOnFatal) {
+      if (passivePushQueue.size > 0 && dcardPassiveEnabled && !autoPausedOnFatal && isExtensionAlive()) {
         schedulePassivePush();
       }
     });
@@ -1315,13 +1377,16 @@
     const batch = forceAll ? items : items.filter(shouldSendItem);
     if (!batch.length) return { platform, found: items.length, imported: 0, updated: 0, skipped: items.length };
 
+    if (!isExtensionAlive()) {
+      return { platform, found: items.length, error: 'Extension context invalidated — reload this tab.' };
+    }
     inFlight = true;
     return new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: 'NOTES_PUSH_ITEMS', platform, items: batch }, (res) => {
+      safeSendRuntimeMessage({ type: 'NOTES_PUSH_ITEMS', platform, items: batch, source: forceAll ? 'manual' : 'auto' }, (res, errMsg) => {
         inFlight = false;
-        if (chrome.runtime.lastError) {
+        if (errMsg) {
           errorStreak = Math.min(errorStreak + 1, 6);
-          resolve({ platform, found: items.length, error: chrome.runtime.lastError.message });
+          resolve({ platform, found: items.length, error: errMsg });
           return;
         }
         if (res && !res.error) {
@@ -1343,7 +1408,7 @@
           }
         }
         resolve({ platform, found: items.length, ...(res || {}) });
-        if (pendingAutoFlush && autoCapture && !autoPausedOnFatal) {
+        if (pendingAutoFlush && autoCapture && !autoPausedOnFatal && isExtensionAlive()) {
           pendingAutoFlush = false;
           scheduleAutoFlush();
         }
@@ -1380,40 +1445,46 @@
   }
 
   function refreshAutoSetting() {
+    if (!isExtensionAlive()) return;
     const platform = api.detectPlatformFromUrl(location.href);
     if (!platform) return;
-    chrome.storage.local.get(['autoCapture', 'tokens', 'stats'], (data) => {
-      if (chrome.runtime.lastError || !data) return;
-      const map = data.autoCapture || {};
-      const tokens = data.tokens || {};
-      setAutoCapture(!!map[platform]);
-      if (platform === 'dcard') {
-        const storedRl = Number(data?.stats?.dcard?.rateLimitedUntil || 0);
-        if (storedRl > syncedRateLimitedUntil) syncedRateLimitedUntil = storedRl;
-        else if (storedRl === 0 || storedRl <= Date.now()) syncedRateLimitedUntil = 0;
-        // Passive JSON capture runs automatically on Dcard whenever paired (unless explicitly disabled: `autoCapture.dcard === false`),
-        // sending zero extra requests to Dcard.
-        const nextEnabled = !!(tokens.dcard || '').trim() && map.dcard !== false;
-        dcardPassiveEnabled = nextEnabled;
-        if (!passiveReadySent) {
-          passiveReadySent = true;
-          try {
-            window.postMessage({ channel: PASSIVE_READY_CHANNEL }, location.origin);
-          } catch {
-            // ignore
+    try {
+      chrome.storage.local.get(['autoCapture', 'tokens', 'stats'], (data) => {
+        if (chrome.runtime?.lastError || !data) return;
+        const map = data.autoCapture || {};
+        const tokens = data.tokens || {};
+        setAutoCapture(!!map[platform]);
+        if (platform === 'dcard') {
+          const storedRl = Number(data?.stats?.dcard?.rateLimitedUntil || 0);
+          if (storedRl > syncedRateLimitedUntil) syncedRateLimitedUntil = storedRl;
+          else if (storedRl === 0 || storedRl <= Date.now()) syncedRateLimitedUntil = 0;
+          // Passive JSON capture runs automatically on Dcard whenever paired (unless explicitly disabled: `autoCapture.dcard === false`),
+          // sending zero extra requests to Dcard.
+          const nextEnabled = !!(tokens.dcard || '').trim() && map.dcard !== false;
+          dcardPassiveEnabled = nextEnabled;
+          if (!passiveReadySent) {
+            passiveReadySent = true;
+            try {
+              window.postMessage({ channel: PASSIVE_READY_CHANNEL }, location.origin);
+            } catch {
+              // ignore
+            }
+          }
+          if (!nextEnabled) {
+            passivePushQueue.clear();
+            if (passiveFlushTimer !== null) {
+              clearTimeout(passiveFlushTimer);
+              passiveFlushTimer = null;
+            }
+          } else if (passivePushQueue.size > 0) {
+            schedulePassivePush();
           }
         }
-        if (!nextEnabled) {
-          passivePushQueue.clear();
-          if (passiveFlushTimer !== null) {
-            clearTimeout(passiveFlushTimer);
-            passiveFlushTimer = null;
-          }
-        } else if (passivePushQueue.size > 0) {
-          schedulePassivePush();
-        }
-      }
-    });
+      });
+    } catch {
+      contextInvalidated = true;
+      teardownOnInvalidation();
+    }
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -1476,13 +1547,7 @@
     const tryCheck = () => {
       if (isCloudflareChallengePage(document)) return 'blocked';
       if (typeof api.hasDcardPageContent === 'function' && api.hasDcardPageContent(document)) {
-        try {
-          chrome.runtime.sendMessage({ type: 'NOTES_DCARD_PAGE_READY' }, () => {
-            void chrome.runtime.lastError;
-          });
-        } catch {
-          // Ignore extension unload races.
-        }
+        safeSendRuntimeMessage({ type: 'NOTES_DCARD_PAGE_READY' });
         return 'sent';
       }
       return 'pending';

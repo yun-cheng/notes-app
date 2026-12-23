@@ -259,6 +259,20 @@ public enum PttFeeds {
         return nil
     }
 
+    /// Extracts a PTT board name strictly from an `http(s)://(www.)ptt.cc/...` URL (returns `nil` for bare strings or non-PTT hosts).
+    public static func parseBoardURL(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host()?.lowercased(),
+              host == "www.ptt.cc" || host == "ptt.cc" else {
+            return nil
+        }
+        return boardFromPttPath(url.path())
+    }
+
     public static func normalizeBoardName(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -1120,6 +1134,8 @@ public struct FeedTasteProfile: Codable, Sendable, Equatable {
     public var serendipity: Double
     public var autoDigest: Bool
     public var autoDigestSources: [String]?
+    public var autoSummarizePosts: Bool?
+    public var autoSummarizePostSources: [String]?
     public var autoSummarizeComments: Bool?
     public var autoSummarizeSources: [String]?
     public var morningBriefingHour: Int?
@@ -1129,6 +1145,66 @@ public struct FeedTasteProfile: Codable, Sendable, Equatable {
     public var lastMorningBriefingDay: String
     public var checkinDismissedAt: Int64
     public var updatedAt: Int64
+
+    public init(
+        lang: String = "",
+        interestPrompt: String = "",
+        labelWeights: [String: Double] = [:],
+        authorWeights: [String: Double] = [:],
+        kindWeights: [String: Double] = [:],
+        sourceWeights: [String: Double]? = nil,
+        learnedLabels: [String: Double] = [:],
+        learnedAuthors: [String: Double] = [:],
+        learnedKinds: [String: Double] = [:],
+        learnedKeywords: [String: Double]? = nil,
+        sourceStats: [String: FeedSourceStat]? = nil,
+        posVec: String? = nil,
+        negVec: String? = nil,
+        readingBudget: FeedReadingBudget? = nil,
+        serendipity: Double = 0.15,
+        autoDigest: Bool = false,
+        autoDigestSources: [String]? = nil,
+        autoSummarizePosts: Bool? = nil,
+        autoSummarizePostSources: [String]? = nil,
+        autoSummarizeComments: Bool? = nil,
+        autoSummarizeSources: [String]? = nil,
+        morningBriefingHour: Int? = nil,
+        tzOffsetMinutes: Int = 0,
+        timeZone: String = "",
+        morningBriefingPush: Bool = false,
+        lastMorningBriefingDay: String = "",
+        checkinDismissedAt: Int64 = 0,
+        updatedAt: Int64 = 0
+    ) {
+        self.lang = lang
+        self.interestPrompt = interestPrompt
+        self.labelWeights = labelWeights
+        self.authorWeights = authorWeights
+        self.kindWeights = kindWeights
+        self.sourceWeights = sourceWeights
+        self.learnedLabels = learnedLabels
+        self.learnedAuthors = learnedAuthors
+        self.learnedKinds = learnedKinds
+        self.learnedKeywords = learnedKeywords
+        self.sourceStats = sourceStats
+        self.posVec = posVec
+        self.negVec = negVec
+        self.readingBudget = readingBudget
+        self.serendipity = serendipity
+        self.autoDigest = autoDigest
+        self.autoDigestSources = autoDigestSources
+        self.autoSummarizePosts = autoSummarizePosts
+        self.autoSummarizePostSources = autoSummarizePostSources
+        self.autoSummarizeComments = autoSummarizeComments
+        self.autoSummarizeSources = autoSummarizeSources
+        self.morningBriefingHour = morningBriefingHour
+        self.tzOffsetMinutes = tzOffsetMinutes
+        self.timeZone = timeZone
+        self.morningBriefingPush = morningBriefingPush
+        self.lastMorningBriefingDay = lastMorningBriefingDay
+        self.checkinDismissedAt = checkinDismissedAt
+        self.updatedAt = updatedAt
+    }
 }
 
 public struct FeedTasteProfilePatch: Encodable, Sendable {
@@ -1141,6 +1217,8 @@ public struct FeedTasteProfilePatch: Encodable, Sendable {
     public var serendipity: Double?
     public var autoDigest: Bool?
     public var autoDigestSources: [String]?
+    public var autoSummarizePosts: Bool?
+    public var autoSummarizePostSources: [String]?
     public var autoSummarizeComments: Bool?
     public var autoSummarizeSources: [String]?
     /// Double-optional so `.some(nil)` explicitly encodes `null` (disabling Morning Briefing), while `nil` omits the field.
@@ -1161,6 +1239,8 @@ public struct FeedTasteProfilePatch: Encodable, Sendable {
         serendipity: Double? = nil,
         autoDigest: Bool? = nil,
         autoDigestSources: [String]? = nil,
+        autoSummarizePosts: Bool? = nil,
+        autoSummarizePostSources: [String]? = nil,
         autoSummarizeComments: Bool? = nil,
         autoSummarizeSources: [String]? = nil,
         morningBriefingHour: Int?? = nil,
@@ -1179,6 +1259,8 @@ public struct FeedTasteProfilePatch: Encodable, Sendable {
         self.serendipity = serendipity
         self.autoDigest = autoDigest
         self.autoDigestSources = autoDigestSources
+        self.autoSummarizePosts = autoSummarizePosts
+        self.autoSummarizePostSources = autoSummarizePostSources
         self.autoSummarizeComments = autoSummarizeComments
         self.autoSummarizeSources = autoSummarizeSources
         self.morningBriefingHour = morningBriefingHour
@@ -1191,7 +1273,9 @@ public struct FeedTasteProfilePatch: Encodable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case lang, interestPrompt, labelWeights, authorWeights, kindWeights, sourceWeights
-        case serendipity, autoDigest, autoDigestSources, autoSummarizeComments, autoSummarizeSources
+        case serendipity, autoDigest, autoDigestSources
+        case autoSummarizePosts, autoSummarizePostSources
+        case autoSummarizeComments, autoSummarizeSources
         case morningBriefingHour, tzOffsetMinutes, timeZone, morningBriefingPush, resetLearned, dismissCheckIn
     }
 
@@ -1206,6 +1290,8 @@ public struct FeedTasteProfilePatch: Encodable, Sendable {
         try c.encodeIfPresent(serendipity, forKey: .serendipity)
         try c.encodeIfPresent(autoDigest, forKey: .autoDigest)
         try c.encodeIfPresent(autoDigestSources, forKey: .autoDigestSources)
+        try c.encodeIfPresent(autoSummarizePosts, forKey: .autoSummarizePosts)
+        try c.encodeIfPresent(autoSummarizePostSources, forKey: .autoSummarizePostSources)
         try c.encodeIfPresent(autoSummarizeComments, forKey: .autoSummarizeComments)
         try c.encodeIfPresent(autoSummarizeSources, forKey: .autoSummarizeSources)
         if let hourOpt = morningBriefingHour {
@@ -1244,6 +1330,31 @@ public struct FeedDigestStateResponse: Codable, Sendable, Equatable {
     public let unenrichedCount: Int
     public let usage: FeedAiUsage
     public let aiAvailable: Bool
+}
+
+public struct EnrichFeedDigestResponse: Codable, Sendable, Equatable {
+    public let enriched: [FeedCardAi]
+    public let cacheHits: Int?
+    public let freshCount: Int?
+    public let remainingUnenriched: Int
+    public let usage: FeedAiUsage
+    public let embeddings: [String: String]?
+
+    public init(
+        enriched: [FeedCardAi],
+        cacheHits: Int? = nil,
+        freshCount: Int? = nil,
+        remainingUnenriched: Int = 0,
+        usage: FeedAiUsage,
+        embeddings: [String: String]? = nil
+    ) {
+        self.enriched = enriched
+        self.cacheHits = cacheHits
+        self.freshCount = freshCount
+        self.remainingUnenriched = remainingUnenriched
+        self.usage = usage
+        self.embeddings = embeddings
+    }
 }
 
 public struct SaveFeedTasteResponse: Codable, Sendable, Equatable {
@@ -1496,6 +1607,38 @@ public extension ServerAPI {
         if let lang, !lang.isEmpty { params.append("lang=\(Self.feedQueryPart(lang))") }
         let q = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
         return try await feedJson(FeedDigestStateResponse.self, "/feeds/digest\(q)")
+    }
+
+    func enrichFeedDigest(
+        cardIds: [String]? = nil,
+        vaultId: String? = nil,
+        lang: String? = nil,
+        maxItems: Int? = nil,
+        force: Bool = false
+    ) async throws -> EnrichFeedDigestResponse {
+        struct Body: Encodable, Sendable {
+            let cardIds: [String]?
+            let vaultId: String?
+            let lang: String?
+            let maxItems: Int?
+            let force: Bool?
+        }
+        let cleanIds = cardIds?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let cleanVault = vaultId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanLang = lang?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let cleanMax = maxItems.map { max(1, min(10, $0)) }
+        return try await feedJson(
+            EnrichFeedDigestResponse.self,
+            "/feeds/digest/enrich",
+            method: "POST",
+            body: Body(
+                cardIds: cleanIds,
+                vaultId: cleanVault,
+                lang: cleanLang,
+                maxItems: cleanMax,
+                force: force ? true : nil
+            )
+        )
     }
 
     func saveFeedTasteProfile(_ patch: FeedTasteProfilePatch) async throws -> FeedTasteProfile {

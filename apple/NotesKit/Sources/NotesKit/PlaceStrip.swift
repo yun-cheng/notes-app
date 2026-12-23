@@ -24,13 +24,18 @@ public enum PlaceStrip {
         var f = Bytes(data)
         if strict, !known(f) { return nil }
         // Where it is, read once: taking a place out changes no length.
-        let regions = regionsOf(f)
-        for t in tiffStarts(f, regions) {
+        guard let scan = scanRegions(f) else { return nil }
+        let regions = scan.regions
+        for t in tiffStarts(f, regions, exifItems: scan.exifItems) {
             switch gpsOf(f, t) {
             case .unreadable: return nil
             case .none: break
             case .at(let at, let count): empty(&f, t, at, count)
             }
+        }
+        // Fail closed when an ISO/HEIF Exif item declares bytes we couldn't locate a TIFF header in.
+        for item in scan.exifItems {
+            if tiffStarts(f, [item], exifItems: [item]).isEmpty { return nil }
         }
         for t in cr3Gps(f) {
             guard case .at(let at, let count) = ownDirectory(f, t) else { return nil }
@@ -38,14 +43,15 @@ public enum PlaceStrip {
         }
         for r in clipRanges(f, regions) { f.write(r.lowerBound, 0x20, r.count) }
         for x in xmpFields(f, regions) { f.write(x.range.lowerBound, 0x20, x.range.count) }
-        if says(f, regions) { return nil }
+        if says(f, regions, exifItems: scan.exifItems) { return nil }
         return (f.patch.isEmpty ? data : Data(f.b), f.patch)
     }
 
     /// Whether the file says where it was taken.
     public static func saysPlace(_ data: Data) -> Bool {
         let f = Bytes(data)
-        return says(f, regionsOf(f))
+        let scan = scanRegions(f) ?? (regions: [0..<f.count], exifItems: [])
+        return says(f, scan.regions, exifItems: scan.exifItems)
     }
 
     /// A video's bytes without where it was shot, and what was changed; nil when it's a movie whose header can't be found.
@@ -157,15 +163,19 @@ public enum PlaceStrip {
 
     /// Only the metadata of a JPEG, PNG, WebP, HEIC, AVIF or CR3; the whole file for any other, or one that doesn't read
     /// as it says it is.
-    private static func regionsOf(_ f: Bytes) -> [Range<Int>] {
-        let found: [Range<Int>]? =
-            if isCr3(f) { boxes(f, 0, f.count)?.filter { $0.type != "mdat" }.map { $0.start..<$0.end } }
-            else if isJpeg(f) { jpegRegions(f) }
-            else if isPng(f) { pngRegions(f) }
-            else if f.fourcc(0) == "RIFF", f.fourcc(8) == "WEBP" { webpRegions(f) }
-            else if f.fourcc(4) == "ftyp" { isoRegions(f) }
-            else { nil }
-        return found ?? [0..<f.count]
+    private static func scanRegions(_ f: Bytes) -> (regions: [Range<Int>], exifItems: [Range<Int>])? {
+        if isCr3(f) {
+            let found = boxes(f, 0, f.count)?.filter { $0.type != "mdat" }.map { $0.start..<$0.end }
+            return (found ?? [0..<f.count], [])
+        }
+        if isJpeg(f) { return (jpegRegions(f) ?? [0..<f.count], []) }
+        if isPng(f) { return (pngRegions(f) ?? [0..<f.count], []) }
+        if f.fourcc(0) == "RIFF", f.fourcc(8) == "WEBP" { return (webpRegions(f) ?? [0..<f.count], []) }
+        if f.fourcc(4) == "ftyp" {
+            if let iso = isoRegions(f) { return iso }
+            return ([0..<f.count], [])
+        }
+        return ([0..<f.count], [])
     }
 
     /// Where a JPEG's picture data starts, after its EXIF and XMP; nil for one that doesn't read as one.
@@ -264,18 +274,26 @@ public enum PlaceStrip {
     }
 
     /// A HEIC's or AVIF's meta box, and its Exif and XMP items, wherever its item locations put them.
-    private static func isoRegions(_ f: Bytes) -> [Range<Int>]? {
+    private static func isoRegions(_ f: Bytes) -> (regions: [Range<Int>], exifItems: [Range<Int>])? {
         guard let meta = boxes(f, 0, f.count)?.first(where: { $0.type == "meta" }),
             let inner = boxes(f, meta.body + 4, meta.end),
             let iinf = inner.first(where: { $0.type == "iinf" }), let iloc = inner.first(where: { $0.type == "iloc" }),
             let infes = boxes(f, iinf.body + 4 + (f[iinf.body] == 0 ? 2 : 4), iinf.end)
         else { return nil }
         var wanted = Set<Int>()
+        var exifIds = Set<Int>()
         for x in infes where x.type == "infe" && f[x.body] >= 2 {
             let short = f[x.body] == 2
-            if ["Exif", "mime"].contains(f.fourcc(x.body + (short ? 8 : 10))) { wanted.insert(short ? f.u16(x.body + 4) : f.u32(x.body + 4)) }
+            let kind = f.fourcc(x.body + (short ? 8 : 10))
+            if kind == "Exif" || kind == "mime" {
+                let itemId = short ? f.u16(x.body + 4) : f.u32(x.body + 4)
+                wanted.insert(itemId)
+                if kind == "Exif" { exifIds.insert(itemId) }
+            }
         }
         var regions = [meta.start..<meta.end]
+        var exifItems: [Range<Int>] = []
+        let idat = inner.first(where: { $0.type == "idat" })
         let v = f[iloc.body]
         let methods = v == 1 || v == 2
         let wide = v < 2 ? 2 : 4
@@ -303,23 +321,44 @@ public enum PlaceStrip {
                 at += offsetSize
                 let length = f.uint(at, lengthSize)
                 at += lengthSize
-                // In the meta box's own data (method 1), it's covered already; any other way isn't read here.
-                if !wanted.contains(id) || method == 1 { continue }
+                if !wanted.contains(id) { continue }
+                if method == 1 {
+                    // In the meta box's idat box (method 1): already inside `meta` region, but track Exif item extent too.
+                    if exifIds.contains(id), let idat, let offset, let length {
+                        let start = idat.body + base + offset
+                        let end = length > 0 ? start + length : idat.end
+                        if start >= idat.body && end <= idat.end && start < end {
+                            exifItems.append(start..<end)
+                        }
+                    }
+                    continue
+                }
                 guard method == 0, let offset, let length, f.inside(base + offset, length) else { return nil }
-                regions.append((base + offset)..<(length > 0 ? base + offset + length : f.count))
+                let span = (base + offset)..<(length > 0 ? base + offset + length : f.count)
+                regions.append(span)
+                if exifIds.contains(id) { exifItems.append(span) }
             }
         }
-        return regions
+        return (regions, exifItems)
     }
 
     // MARK: What says where
 
-    private static func tiffStarts(_ f: Bytes, _ regions: [Range<Int>]) -> Set<Int> {
+    private static func tiffStarts(_ f: Bytes, _ regions: [Range<Int>], exifItems: [Range<Int>] = []) -> Set<Int> {
         var starts = Set<Int>()
         for r in regions {
             if r.lowerBound == 0, isTiff(f, 0) || isRawTiff(f) { starts.insert(0) }
             for (mark, skip) in [("Exif\0\0", 6), ("eXIf", 4), ("EXIF", 8)] {
                 for i in f.all(mark, r.lowerBound, r.upperBound) where isTiff(f, i + skip) { starts.insert(i + skip) }
+            }
+        }
+        // Per ISO/IEC 23008-12 Annex A.2.1 (HEIF/AVIF), an `Exif` item starts with a 4-byte `exif_tiff_header_offset`
+        // followed by the TIFF header at `4 + offset` (often 0, with no `"Exif\0\0"` prefix).
+        for item in exifItems where item.count >= 12 {
+            let rel = f.u32(item.lowerBound)
+            let tiffAt = item.lowerBound + 4 + rel
+            if tiffAt >= item.lowerBound + 4, tiffAt < item.upperBound, isTiff(f, tiffAt) {
+                starts.insert(tiffAt)
             }
         }
         return starts
@@ -377,7 +416,7 @@ public enum PlaceStrip {
     }
 
     private static let xmpField = try! NSRegularExpression(
-        pattern: #"GPS(?:Latitude|Longitude|Altitude|DestLatitude|DestLongitude|DestBearing|ImgDirection|Speed|TimeStamp)(Ref)?\s*(?:=\s*"([^"]*)"|>([^<]*)<)"#)
+        pattern: #"GPS(?:Latitude|Longitude|Altitude|DestLatitude|DestLongitude|DestBearing|ImgDirection|Speed|TimeStamp)(Ref)?\s*(?:=\s*"([^"]*)"|=\s*'([^']*)'|>([^<]*)<)"#)
 
     /// Each GPS field's value in the file's XMP, and whether it's only a reference (N, E).
     private static func xmpFields(_ f: Bytes, _ regions: [Range<Int>]) -> [(range: Range<Int>, ref: Bool)] {
@@ -389,8 +428,10 @@ public enum PlaceStrip {
                 // Latin-1, so each character is one byte, where it was.
                 if let text = String(bytes: f.b[start..<end], encoding: .isoLatin1) {
                     for m in xmpField.matches(in: text, range: NSRange(location: 0, length: end - start)) {
-                        let value = m.range(at: 2).location != NSNotFound ? m.range(at: 2) : m.range(at: 3)
-                        out.append(((start + value.location)..<(start + value.location + value.length), m.range(at: 1).location != NSNotFound))
+                        let value = [2, 3, 4].map { m.range(at: $0) }.first { $0.location != NSNotFound }
+                        if let value {
+                            out.append(((start + value.location)..<(start + value.location + value.length), m.range(at: 1).location != NSNotFound))
+                        }
                     }
                 }
                 from = end
@@ -427,12 +468,22 @@ public enum PlaceStrip {
                 case "meta":
                     // QuickTime's isn't a full box, ISO's is: its contents start 4 bytes on.
                     let parts = inner(f.fourcc(x.body + 4) == "hdlr" ? x.body : x.body + 4, x.end)
-                    guard let keys = parts.first(where: { $0.type == "keys" }), let ilst = parts.first(where: { $0.type == "ilst" }) else { break }
-                    let names = inner(keys.body + 8, keys.end).map { String(decoding: f.b[$0.body..<$0.end], as: UTF8.self) }
+                    guard let ilst = parts.first(where: { $0.type == "ilst" }) else { break }
+                    let keys = parts.first(where: { $0.type == "keys" })
+                    let names = keys.map { k in inner(k.body + 8, k.end).map { String(decoding: f.b[$0.body..<$0.end], as: UTF8.self) } } ?? []
                     for item in inner(ilst.body, ilst.end) {
+                        if item.type == "\u{a9}xyz" {
+                            // Standard ISO/iTunes MP4 (`moov -> udta -> meta -> ilst -> ©xyz -> data`).
+                            for value in inner(item.body, item.end) where value.type == "data" {
+                                add(value.body + 8, value.end)
+                            }
+                            continue
+                        }
                         let n = f.u32(item.body - 4) - 1
                         guard names.indices.contains(n), names[n].hasPrefix("com.apple.quicktime.location.") else { continue }
-                        if let value = inner(item.body, item.end).first(where: { $0.type == "data" }) { add(value.body + 8, value.end) }
+                        for value in inner(item.body, item.end) where value.type == "data" {
+                            add(value.body + 8, value.end)
+                        }
                     }
                 default: break
                 }
@@ -442,9 +493,9 @@ public enum PlaceStrip {
         return out
     }
 
-    private static func says(_ f: Bytes, _ regions: [Range<Int>]) -> Bool {
+    private static func says(_ f: Bytes, _ regions: [Range<Int>], exifItems: [Range<Int>] = []) -> Bool {
         func holds(_ gps: Gps) -> Bool { if case .at(_, let count) = gps { count > 0 } else { false } }
-        if tiffStarts(f, regions).contains(where: { holds(gpsOf(f, $0)) }) || cr3Gps(f).contains(where: { holds(ownDirectory(f, $0)) }) { return true }
+        if tiffStarts(f, regions, exifItems: exifItems).contains(where: { holds(gpsOf(f, $0)) }) || cr3Gps(f).contains(where: { holds(ownDirectory(f, $0)) }) { return true }
         if xmpFields(f, regions).contains(where: { !$0.ref && f.b[$0.range].contains { $0 > 0x20 } }) { return true }
         return clipRanges(f, regions).contains { f.b[$0].contains { $0 != 0x20 && $0 != 0 } }
     }

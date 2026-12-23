@@ -43,6 +43,7 @@ final class FakeNotesHttpServer: Sendable {
         var shortMediaByUrl: [String: ShortMediaResolveResponse] = [:]
         var shortMediaCalls: [(url: String, password: String?, candidates: [String]?)] = []
         var fetchImageCalls: [String] = []
+        var feedEnrichCalls: [(cardIds: [String], lang: String?, force: Bool)] = []
         var feedTasteProfile = FeedTasteProfile(
             lang: "",
             interestPrompt: "",
@@ -61,6 +62,8 @@ final class FakeNotesHttpServer: Sendable {
             serendipity: 0.15,
             autoDigest: false,
             autoDigestSources: nil,
+            autoSummarizePosts: false,
+            autoSummarizePostSources: [],
             autoSummarizeComments: false,
             autoSummarizeSources: nil,
             morningBriefingHour: nil,
@@ -743,8 +746,40 @@ final class FakeNotesHttpServer: Sendable {
                     aiAvailable: true
                 ))
             }
+            if path == "/api/feeds/digest/enrich" && method == "POST" {
+                let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                let cardIds = obj["cardIds"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                let vaultId = obj["vaultId"]?.stringValue ?? "v-feed"
+                let lang = obj["lang"]?.stringValue
+                let force = obj["force"]?.boolValue == true
+                s.feedEnrichCalls.append((cardIds: cardIds, lang: lang, force: force))
+                let effectiveLang = lang ?? (s.feedTasteProfile.lang.isEmpty ? "en" : s.feedTasteProfile.lang)
+                let items = cardIds.map { cid in
+                    FeedCardAi(
+                        cardId: cid,
+                        vaultId: vaultId,
+                        lang: effectiveLang,
+                        labels: ["Tech", "Taiwan"],
+                        summary: force ? "Fresh summary for \(cid) (\(effectiveLang))" : "Cached summary for \(cid) (\(effectiveLang))",
+                        clusterKey: "c-\(cid)",
+                        clusterTitle: "Cluster",
+                        kind: "news",
+                        quality: 4,
+                        entities: [],
+                        updatedAt: 100
+                    )
+                }
+                return encodeJSON(EnrichFeedDigestResponse(
+                    enriched: items,
+                    cacheHits: force ? 0 : items.count,
+                    freshCount: force ? items.count : 0,
+                    remainingUnenriched: 0,
+                    usage: FeedAiUsage(used: force ? 3 : 2, limit: 100, remaining: force ? 97 : 98, resetsAt: "2026-12-22T00:00:00Z")
+                ))
+            }
             if path == "/api/feeds/taste" && method == "PUT" {
                 let obj = (try? JSONDecoder().decode(JSONValue.self, from: body))?.objectValue ?? [:]
+                if let lang = obj["lang"]?.stringValue { s.feedTasteProfile.lang = lang }
                 if let prompt = obj["interestPrompt"]?.stringValue { s.feedTasteProfile.interestPrompt = prompt }
                 if let serVal = obj["serendipity"] {
                     switch serVal {
@@ -754,6 +789,17 @@ final class FakeNotesHttpServer: Sendable {
                     }
                 }
                 if let ad = obj["autoDigest"]?.boolValue { s.feedTasteProfile.autoDigest = ad }
+                if let ads = obj["autoDigestSources"]?.arrayValue {
+                    s.feedTasteProfile.autoDigestSources = ads.compactMap(\.stringValue)
+                }
+                if let asp = obj["autoSummarizePosts"]?.boolValue { s.feedTasteProfile.autoSummarizePosts = asp }
+                if let asps = obj["autoSummarizePostSources"]?.arrayValue {
+                    s.feedTasteProfile.autoSummarizePostSources = asps.compactMap(\.stringValue)
+                }
+                if let asc = obj["autoSummarizeComments"]?.boolValue { s.feedTasteProfile.autoSummarizeComments = asc }
+                if let ascs = obj["autoSummarizeSources"]?.arrayValue {
+                    s.feedTasteProfile.autoSummarizeSources = ascs.compactMap(\.stringValue)
+                }
                 if let mh = obj["morningBriefingHour"] {
                     s.feedTasteProfile.morningBriefingHour = mh.isNull ? nil : mh.intValue.map(Int.init)
                 }

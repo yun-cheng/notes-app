@@ -144,9 +144,15 @@ public actor Repository {
 
     /// Stores a card from a backup as it is, to be pushed.
     func putImported(_ card: Card) throws {
-        let record = try encode(card)
-        try store.putCards([record])
-        mirrorPut([record])
+        try putImportedBatch([card])
+    }
+
+    /// Encodes all imported cards first and commits them atomically in a single SQLite batch.
+    func putImportedBatch(_ cards: [Card]) throws {
+        guard !cards.isEmpty else { return }
+        let records = try cards.map(encode)
+        try store.putCards(records)
+        mirrorPut(records)
         changeHandler?()
     }
 

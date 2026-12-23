@@ -129,7 +129,7 @@ extension Doc {
     }
 
     private static func positiveInt(_ v: JSONValue?) -> Int? {
-        guard let d = positiveNum(v) else { return nil }
+        guard let d = positiveNum(v), d <= 1_000_000_000 else { return nil }
         let n = Int(d.rounded())
         return n > 0 ? n : nil
     }
@@ -169,7 +169,10 @@ extension Doc {
             )
         }
         if attrs["favorite"]?.boolValue == true { facts.favorite = true }
-        if let p = CardLocation(attrs["place"]) { facts.place = PhotoPlace(lat: p.lat, lng: p.lng) }
+        if let p = CardLocation(attrs["place"]),
+           p.lat.isFinite, p.lng.isFinite, abs(p.lat) <= 90, abs(p.lng) <= 180 {
+            facts.place = PhotoPlace(lat: p.lat, lng: p.lng)
+        }
         if let ed = cleanText(attrs["edited"], max: 120) { facts.edited = ed }
         if let eObj = attrs["edit"] { facts.edit = PhotoEdit.parse(eObj) }
         if let m = attrs["motion"], let mid = m["id"]?.stringValue, !mid.isEmpty,
@@ -214,20 +217,26 @@ extension Doc {
 /// Human-readable formatting for a photo's EXIF/camera details and date taken, matching `photoInfo.ts`.
 public enum PhotoInfo {
     public static func exposureLabel(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "" }
         if seconds >= 1 {
-            let rounded = (seconds * 10).rounded() / 10
+            let clamped = min(seconds, 1_000_000)
+            let rounded = (clamped * 10).rounded() / 10
             return rounded.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(rounded)) s" : "\(rounded) s"
         }
-        return "1/\(Int((1 / seconds).rounded())) s"
+        let inv = (1 / seconds).rounded()
+        guard inv.isFinite, inv >= 1, inv <= 1_000_000 else { return "" }
+        return "1/\(Int(inv)) s"
     }
 
     public static func megapixels(width: Int, height: Int) -> String {
-        let mp = Double(width * height) / 1_000_000.0
+        guard width > 0, height > 0 else { return "0 MP" }
+        let mp = (Double(width) * Double(height)) / 1_000_000.0
+        guard mp.isFinite, mp >= 0 else { return "0 MP" }
         if mp < 100 {
             let r = (mp * 10).rounded() / 10
             return r.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(r)) MP" : "\(r) MP"
         }
-        return "\(Int(mp.rounded())) MP"
+        return "\(Int(min(mp.rounded(), 1_000_000_000))) MP"
     }
 
     public static func cameraName(_ camera: PhotoCamera) -> String? {
@@ -241,13 +250,16 @@ public enum PhotoInfo {
 
     public static func exposureLine(_ camera: PhotoCamera) -> String {
         var parts: [String] = []
-        if let f = camera.f {
+        if let f = camera.f, f.isFinite, f > 0, f <= 10_000 {
             let r = (f * 10).rounded() / 10
             parts.append("ƒ/\(r.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(r))" : "\(r)")")
         }
-        if let e = camera.exposure { parts.append(exposureLabel(e)) }
+        if let e = camera.exposure {
+            let label = exposureLabel(e)
+            if !label.isEmpty { parts.append(label) }
+        }
         if let iso = camera.iso { parts.append("ISO \(iso)") }
-        if let focal = camera.focal {
+        if let focal = camera.focal, focal.isFinite, focal > 0, focal <= 100_000 {
             let r = (focal * 10).rounded() / 10
             let s = r.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(r))" : "\(r)"
             if let f35 = camera.focal35, f35 != Int(focal.rounded()) {
@@ -740,8 +752,8 @@ public struct PhotoEdit: Sendable, Hashable, Codable {
         guard case .object = v else { return nil }
         func intVal(_ k: String) -> Int {
             switch v?[k] {
-            case .int(let i): Int(i)
-            case .double(let d) where d.isFinite: Int(d.rounded())
+            case .int(let i): Int(max(-1000, min(1000, i)))
+            case .double(let d) where d.isFinite: Int(max(-1000.0, min(1000.0, d.rounded())))
             default: 0
             }
         }
@@ -812,9 +824,10 @@ public enum PhotoMemories {
 
     /// Home, from the densest half-degree square (about 55 km) of places: at least 6 places, a quarter of them there.
     public static func estimateHome(_ points: [PhotoPlace]) -> PhotoPlace? {
-        guard points.count >= 6 else { return nil }
-        let squares = Dictionary(grouping: points) { [Int(($0.lat * 2).rounded()), Int(($0.lng * 2).rounded())] }
-        guard let best = squares.values.max(by: { $0.count < $1.count }), best.count >= max(3, Int((Double(points.count) * 0.25).rounded(.up))) else { return nil }
+        let valid = points.filter { $0.lat.isFinite && $0.lng.isFinite && abs($0.lat) <= 90 && abs($0.lng) <= 180 }
+        guard valid.count >= 6 else { return nil }
+        let squares = Dictionary(grouping: valid) { [Int(($0.lat * 2).rounded()), Int(($0.lng * 2).rounded())] }
+        guard let best = squares.values.max(by: { $0.count < $1.count }), best.count >= max(3, Int((Double(valid.count) * 0.25).rounded(.up))) else { return nil }
         let n = Double(best.count)
         return PhotoPlace(lat: best.reduce(0) { $0 + $1.lat } / n, lng: best.reduce(0) { $0 + $1.lng } / n)
     }
@@ -895,9 +908,12 @@ public enum PhotoStacks {
         if facts?.edit != nil { score += 5_000 }
         if facts?.motion != nil { score += 2_000 }
         if facts?.original != nil { score += 1_500 }
-        let w = facts?.original?.width ?? facts?.width ?? 0
-        let h = facts?.original?.height ?? facts?.height ?? 0
-        score += min(500, Int((Int64(w) * Int64(h)) / 100_000))
+        let w = max(0, facts?.original?.width ?? facts?.width ?? 0)
+        let h = max(0, facts?.original?.height ?? facts?.height ?? 0)
+        let mpScore = (Double(w) * Double(h)) / 100_000.0
+        if mpScore.isFinite && mpScore > 0 {
+            score += Int(min(500.0, mpScore))
+        }
         return score
     }
 

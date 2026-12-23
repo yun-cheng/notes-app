@@ -106,10 +106,23 @@ public enum Backup {
 
     /// Every live card as a Markdown file with front matter: id, type, title, a todo's status and dates, tags, and
     /// when it was made and changed; its pages follow under headings of their own, and a stack lists its entries.
-    public static func markdownFiles(_ index: CardIndex) -> [File] {
+    /// Always excludes sealed and view-once entries; when `vaults` is provided, also restricts to allowed vaults and drops expired disappearing entries.
+    public static func markdownFiles(
+        _ index: CardIndex,
+        vaults: [String: Vault]? = nil,
+        now: Int64 = Repository.milliseconds()
+    ) -> [File] {
         var used = Set<String>()
         let folder: [CardType: String] = [.note: "notes", .todo: "todos", .tag: "tags"]
-        return index.live.map { card in
+        let exportable = index.live.filter { card in
+            if card.sealed || card.viewOnce { return false }
+            if let vaults {
+                guard let vault = vaults[card.vaultId] else { return false }
+                if card.isExpired(chat: vault.chat, now: now) { return false }
+            }
+            return true
+        }
+        return exportable.map { card in
             let base = safeName(card.title)
             var path = "\(folder[card.type]!)/\(base).md"
             var n = 2
@@ -164,29 +177,65 @@ public enum Backup {
 extension Repository {
     public struct ImportResult: Sendable { public var added = 0, updated = 0, skipped = 0 }
 
-    /// Merges a backup, keeping whichever version of each card is newest. Cards from other vaults move into this
-    /// account's own vault. Cards targeting locked or keyless encrypted vaults are skipped.
+    /// Merges a backup atomically, keeping whichever version of each card is newest. Cards from unknown or unwritable
+    /// vaults move into an unlocked writable vault. Existing cards in locked, sealed, withheld, or read-only vaults are
+    /// never overwritten or moved.
     public func importBackup(_ cards: [Card], locked: Set<String> = []) throws -> ImportResult {
-        let known = Set(try vaults().map(\.id))
-        let target = try? defaultVaultId()
+        let allVaults = try vaults()
+        let writableIds = Set(allVaults.filter { !$0.isWithheld && $0.canPost }.map(\.id))
+        func isVaultUnlockedWritable(_ id: String) -> Bool {
+            writableIds.contains(id) && !locked.contains(id) && (!keyring.isEncrypted(id) || keyring.hasKey(id))
+        }
+        let defaultId = try? defaultVaultId()
+        let target: String? = (defaultId.flatMap { isVaultUnlockedWritable($0) ? $0 : nil })
+            ?? allVaults.first(where: { isVaultUnlockedWritable($0.id) })?.id
+
         var result = ImportResult()
+        // Track pending batch updates by id so duplicate ids inside the backup resolve deterministically.
+        var pendingById: [String: (index: Int, updatedAt: Int64, wasUpdate: Bool)] = [:]
+        var toWrite: [Card] = []
+
         for var card in cards {
-            if !known.contains(card.vaultId), let target { card.vaultId = target }
-            if locked.contains(card.vaultId) || (keyring.isEncrypted(card.vaultId) && !keyring.hasKey(card.vaultId)) {
+            if !writableIds.contains(card.vaultId) {
+                guard let target else {
+                    result.skipped += 1
+                    continue
+                }
+                card.vaultId = target
+            }
+            if !isVaultUnlockedWritable(card.vaultId) {
+                result.skipped += 1
+                continue
+            }
+            if let existingBatch = pendingById[card.id] {
+                if existingBatch.updatedAt >= card.updatedAt {
+                    result.skipped += 1
+                    continue
+                }
+                card.seq = toWrite[existingBatch.index].seq
+                toWrite[existingBatch.index] = card
+                pendingById[card.id] = (existingBatch.index, card.updatedAt, existingBatch.wasUpdate)
                 result.skipped += 1
                 continue
             }
             if let current = try self.card(card.id) {
-                if current.updatedAt >= card.updatedAt {
+                // Never overwrite or move an existing card belonging to a sealed, locked, withheld, or read-only vault.
+                if current.sealed || !isVaultUnlockedWritable(current.vaultId) || current.updatedAt >= card.updatedAt {
                     result.skipped += 1
                     continue
                 }
                 card.seq = current.seq
+                pendingById[card.id] = (toWrite.count, card.updatedAt, true)
+                toWrite.append(card)
                 result.updated += 1
             } else {
+                pendingById[card.id] = (toWrite.count, card.updatedAt, false)
+                toWrite.append(card)
                 result.added += 1
             }
-            try putImported(card)
+        }
+        if !toWrite.isEmpty {
+            try putImportedBatch(toWrite)
         }
         return result
     }

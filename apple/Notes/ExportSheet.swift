@@ -114,10 +114,13 @@ final class DriveAutoBackupService {
         }
         guard self.accountId == expectedAccount else { return }
 
-        // Never upload PIN-locked or E2E-encrypted spaces in plaintext to Google Drive.
-        let excluded = model.lockedVaults.union(model.vaults.filter { $0.isPrivate || $0.isEncrypted }.map(\.id))
-        let vaults = model.vaults.filter { !excluded.contains($0.id) }
-        let cards = model.cards.filter { !excluded.contains($0.vaultId) && !$0.sealed }
+        // Never upload PIN-locked, E2E-encrypted, withheld, view-once, expired, or foreign-vault shared cards to Google Drive.
+        let vaults = model.vaults.filter { !$0.isWithheld && !$0.isPrivate && !$0.isEncrypted && !model.lockedVaults.contains($0.id) }
+        let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let cards = model.cards.filter { card in
+            guard let vault = vaultById[card.vaultId] else { return false }
+            return !card.sealed && !card.viewOnce && !card.isExpired(chat: vault.chat, now: nowMs)
+        }
         guard !cards.isEmpty else { return }
         let data = try? await runDetached(priority: .utility) { try Backup.make(vaults: vaults, cards: cards) }
         guard let data, self.accountId == expectedAccount else { return }
@@ -498,15 +501,21 @@ struct ExportSheet: View {
     private func exportHtml() {
         busy = "html"
         errorMessage = nil
+        let startAccount = model.accountId
+        let startEpoch = model.lockEpoch
         let indexSnap = model.index
         let cardsSnap = scopedCards
         let titleSnap = scopeLabel
         let fileName = "\(slug)-\(DateKey.today()).html"
-        Task {
+        exportTask?.cancel()
+        exportTask = Task {
+            defer {
+                if model.accountId == startAccount && busy == "html" { busy = nil }
+            }
             let html = await runDetached(priority: .userInitiated) {
                 RichExport.cardsToPrintableHtml(index: indexSnap, cards: cardsSnap, title: titleSnap)
             }
-            busy = nil
+            guard !Task.isCancelled, model.accountId == startAccount, model.lockEpoch == startEpoch else { return }
             exporting = ExportFile(data: Data(html.utf8), type: .html, name: fileName)
         }
     }
@@ -514,16 +523,22 @@ struct ExportSheet: View {
     private func exportIcs() {
         busy = "ics"
         errorMessage = nil
+        let startAccount = model.accountId
+        let startEpoch = model.lockEpoch
         let indexSnap = model.index
         let cardsSnap = scopedCards
         let titleSnap = scopeLabel
         let doneSnap = includeDoneIcs
         let fileName = "\(slug)-todos-\(DateKey.today()).ics"
-        Task {
+        exportTask?.cancel()
+        exportTask = Task {
+            defer {
+                if model.accountId == startAccount && busy == "ics" { busy = nil }
+            }
             let ics = await runDetached(priority: .userInitiated) {
                 RichExport.todosToIcs(cards: cardsSnap, calendarName: titleSnap, includeDone: doneSnap, titleOf: indexSnap.titleOf)
             }
-            busy = nil
+            guard !Task.isCancelled, model.accountId == startAccount, model.lockEpoch == startEpoch else { return }
             let icsType = UTType(filenameExtension: "ics") ?? .plainText
             exporting = ExportFile(data: Data(ics.utf8), type: icsType, name: fileName)
         }
@@ -563,20 +578,34 @@ struct ExportSheet: View {
     private func backupToDrive() {
         busy = "drive"
         errorMessage = nil
-        // Never upload PIN-locked or E2E-encrypted spaces in plaintext to Google Drive.
-        let excluded = model.lockedVaults.union(model.vaults.filter { $0.isPrivate || $0.isEncrypted }.map(\.id))
-        let vaults = model.vaults.filter { !excluded.contains($0.id) }
-        let cards = model.cards.filter { !excluded.contains($0.vaultId) && !$0.sealed }
-        Task {
+        let startAccount = model.accountId
+        let startEpoch = model.lockEpoch
+        let api = model.api
+        let nowMs = Repository.milliseconds()
+        // Never upload PIN-locked, E2E-encrypted, withheld, view-once, expired, or foreign-vault shared cards to Google Drive.
+        let vaults = model.vaults.filter { !$0.isWithheld && !$0.isPrivate && !$0.isEncrypted && !model.lockedVaults.contains($0.id) }
+        let vaultById = Dictionary(uniqueKeysWithValues: vaults.map { ($0.id, $0) })
+        let cards = model.cards.filter { card in
+            guard let vault = vaultById[card.vaultId] else { return false }
+            return !card.sealed && !card.viewOnce && !card.isExpired(chat: vault.chat, now: nowMs)
+        }
+        exportTask?.cancel()
+        exportTask = Task {
+            defer {
+                if model.accountId == startAccount && busy == "drive" { busy = nil }
+            }
             do {
                 let data = try await runDetached(priority: .userInitiated) { try Backup.make(vaults: vaults, cards: cards) }
-                let res = try await model.api.uploadDriveBackup(jsonData: data, filename: "notes-backup-\(DateKey.today()).json")
+                guard !Task.isCancelled, model.accountId == startAccount, model.lockEpoch == startEpoch else { return }
+                let res = try await api.uploadDriveBackup(jsonData: data, filename: "notes-backup-\(DateKey.today()).json")
+                guard !Task.isCancelled, model.accountId == startAccount else { return }
                 driveStatus = DriveBackupStatus(driveConnected: true, lastBackupAt: res.lastBackupAt, filename: res.filename, bytes: res.bytes, fileId: res.fileId)
                 model.say("Backed up \(cards.count) cards to Google Drive")
             } catch {
-                errorMessage = error.localizedDescription
+                if model.accountId == startAccount && !Task.isCancelled {
+                    errorMessage = error.localizedDescription
+                }
             }
-            busy = nil
         }
     }
 }

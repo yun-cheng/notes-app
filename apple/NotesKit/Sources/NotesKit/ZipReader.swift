@@ -106,6 +106,8 @@ public final class ZipReader: Sendable {
 
         static let maxCentralDirectoryBytes: UInt64 = 128 * 1024 * 1024
         static let deflateOverheadAllowance: UInt64 = 64 * 1024
+        static let maxEntries: Int = 100_000
+        static let maxPathBytes: Int = 1024
     }
 
     private let source: Source
@@ -250,7 +252,9 @@ public final class ZipReader: Sendable {
         var offset = 0
         var parsedCount: UInt64 = 0
 
-        while offset + Format.centralHeaderMinSize <= centralDirectory.count && parsedCount < expectedCount {
+        while offset + Format.centralHeaderMinSize <= centralDirectory.count
+            && parsedCount < expectedCount
+            && entries.count < Format.maxEntries {
             guard u32(centralDirectory, offset) == Format.centralDirectoryHeaderSignature else { break }
             let method = u16(centralDirectory, offset + Format.cdMethodOffset)
             var compressedSize = UInt64(u32(centralDirectory, offset + Format.cdCompressedSizeOffset))
@@ -266,32 +270,35 @@ public final class ZipReader: Sendable {
             let nameStart = offset + Format.centralHeaderMinSize
             let extraStart = nameStart + nameLength
             let extraEnd = extraStart + extraLength
-            let rawName = String(decoding: centralDirectory.subdata(in: nameStart..<extraStart), as: UTF8.self)
 
-            if compressedSize == Format.zip64Sentinel32
-                || uncompressedSize == Format.zip64Sentinel32
-                || localHeaderOffset == Format.zip64Sentinel32 {
-                applyZip64ExtraField(
-                    from: centralDirectory,
-                    range: extraStart..<extraEnd,
-                    uncompressedSize: &uncompressedSize,
-                    compressedSize: &compressedSize,
-                    localHeaderOffset: &localHeaderOffset
-                )
+            if nameLength <= Format.maxPathBytes {
+                let rawName = String(decoding: centralDirectory.subdata(in: nameStart..<extraStart), as: UTF8.self)
+
+                if compressedSize == Format.zip64Sentinel32
+                    || uncompressedSize == Format.zip64Sentinel32
+                    || localHeaderOffset == Format.zip64Sentinel32 {
+                    applyZip64ExtraField(
+                        from: centralDirectory,
+                        range: extraStart..<extraEnd,
+                        uncompressedSize: &uncompressedSize,
+                        compressedSize: &compressedSize,
+                        localHeaderOffset: &localHeaderOffset
+                    )
+                }
+
+                if let cleanPath = sanitizeEntryPath(rawName) {
+                    entries.append(Entry(
+                        path: cleanPath,
+                        method: method,
+                        compressedSize: compressedSize,
+                        uncompressedSize: uncompressedSize,
+                        localHeaderOffset: localHeaderOffset
+                    ))
+                }
             }
 
             offset += recordLength
             parsedCount += 1
-
-            if let cleanPath = sanitizeEntryPath(rawName) {
-                entries.append(Entry(
-                    path: cleanPath,
-                    method: method,
-                    compressedSize: compressedSize,
-                    uncompressedSize: uncompressedSize,
-                    localHeaderOffset: localHeaderOffset
-                ))
-            }
         }
         return entries
     }

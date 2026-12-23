@@ -272,4 +272,117 @@ struct FeedDomainTests {
         #expect(normalized?.dcardAutoSyncMinutes == nil)
         #expect(normalized?.dcardHotPrefetchLimit == 30)
     }
+
+    @Test("FeedDigest per-board auto-summarize post & comments, source keys, Dcard RSSHub, and toggle state machine")
+    func feedDigestAutoSummarizeParity() throws {
+        #expect(FeedDigest.sanitizeSourceKeyList(["PTT:Stock", "ptt:stock", "  Dcard:Tech_Job  ", ""]) == [
+            "ptt:stock",
+            "dcard:tech_job",
+        ])
+
+        let stockFeed = CardFeedSource(
+            platform: "ptt",
+            source: "PTT Stock",
+            url: "https://www.ptt.cc/bbs/Stock/M.1766000000.A.001.html",
+            pttBoard: "Stock"
+        )
+        let gossipFeed = CardFeedSource(
+            platform: "ptt",
+            source: "PTT Gossiping",
+            url: "https://www.ptt.cc/bbs/Gossiping/M.1766000000.A.002.html",
+            pttBoard: "Gossiping"
+        )
+        let dcardFeed = CardFeedSource(
+            platform: "dcard",
+            source: "Dcard 科技業",
+            url: "https://www.dcard.tw/f/tech_job/p/256789012",
+            dcardForum: "tech_job"
+        )
+
+        #expect(FeedDigest.feedSourceKey(stockFeed) == "ptt:stock")
+        #expect(FeedDigest.feedSourceKey(dcardFeed) == "dcard:tech_job")
+        #expect(FeedDigest.feedSourceKey(CardFeedSource(platform: "reddit", source: "r/Swift")) == "reddit:swift")
+        #expect(FeedDigest.feedSourceKey(CardFeedSource(platform: "rss", url: "https://www.stratechery.com/feed/")) == "rss:stratechery.com")
+        #expect(FeedDigest.feedSourceKey(CardFeedSource(platform: "instagram", source: "IG")) == "instagram")
+
+        #expect(FeedDigest.matchesAutoSourceFilter(stockFeed, selectedSources: []))
+        #expect(FeedDigest.matchesAutoSourceFilter(stockFeed, selectedSources: ["ptt:stock"]))
+        #expect(!FeedDigest.matchesAutoSourceFilter(gossipFeed, selectedSources: ["ptt:stock"]))
+        // Bare platform keys (`ptt`, `dcard`) match any board on that platform.
+        #expect(FeedDigest.matchesAutoSourceFilter(stockFeed, selectedSources: ["ptt"]))
+        #expect(FeedDigest.matchesAutoSourceFilter(dcardFeed, selectedSources: ["dcard"]))
+        #expect(!FeedDigest.matchesAutoSourceFilter(stockFeed, selectedSources: ["dcard"]))
+
+        // Comments auto-summarize (min 5 comments).
+        let commentProfile = FeedTasteProfile(autoSummarizeComments: true, autoSummarizeSources: ["ptt:stock"])
+        #expect(FeedDigest.shouldAutoSummarizeComments(profile: commentProfile, feed: stockFeed, commentCount: 5))
+        #expect(!FeedDigest.shouldAutoSummarizeComments(profile: commentProfile, feed: stockFeed, commentCount: 4))
+        #expect(!FeedDigest.shouldAutoSummarizeComments(profile: commentProfile, feed: gossipFeed, commentCount: 50))
+        #expect(FeedDigest.shouldAutoSummarizeComments(profile: FeedTasteProfile(autoSummarizeComments: true, autoSummarizeSources: []), feed: gossipFeed, commentCount: 10))
+        #expect(!FeedDigest.shouldAutoSummarizeComments(profile: FeedTasteProfile(autoSummarizeComments: false, autoSummarizeSources: []), feed: stockFeed, commentCount: 50))
+
+        // Post auto-summarize (min 120 chars).
+        let postProfile = FeedTasteProfile(autoSummarizePosts: true, autoSummarizePostSources: ["ptt:stock"])
+        #expect(FeedDigest.shouldAutoSummarizePost(profile: postProfile, feed: stockFeed, textLength: 120))
+        #expect(!FeedDigest.shouldAutoSummarizePost(profile: postProfile, feed: stockFeed, textLength: 119))
+        #expect(!FeedDigest.shouldAutoSummarizePost(profile: postProfile, feed: gossipFeed, textLength: 400))
+        #expect(FeedDigest.shouldAutoSummarizePost(profile: FeedTasteProfile(autoSummarizePosts: true, autoSummarizePostSources: []), feed: gossipFeed, textLength: 150))
+        #expect(!FeedDigest.shouldAutoSummarizePost(profile: FeedTasteProfile(autoSummarizePosts: false, autoSummarizePostSources: []), feed: stockFeed, textLength: 500))
+        #expect(!FeedDigest.shouldAutoSummarizePost(profile: postProfile, feed: stockFeed, textLength: -10))
+        #expect(!FeedDigest.shouldAutoSummarizePost(profile: nil, feed: stockFeed, textLength: 500))
+
+        // isSourceAutoSummarizeEnabled + bare platform matching.
+        #expect(!FeedDigest.isSourceAutoSummarizeEnabled(enabled: false, selectedSources: [], sourceKey: "ptt:stock"))
+        #expect(FeedDigest.isSourceAutoSummarizeEnabled(enabled: true, selectedSources: [], sourceKey: "ptt:stock"))
+        #expect(FeedDigest.isSourceAutoSummarizeEnabled(enabled: true, selectedSources: ["ptt:stock"], sourceKey: "ptt:stock"))
+        #expect(!FeedDigest.isSourceAutoSummarizeEnabled(enabled: true, selectedSources: ["ptt:stock"], sourceKey: "ptt:gossiping"))
+        #expect(FeedDigest.isSourceAutoSummarizeEnabled(enabled: true, selectedSources: ["ptt"], sourceKey: "ptt:stock"))
+        #expect(FeedDigest.isSourceAutoSummarizeEnabled(enabled: true, selectedSources: ["dcard"], sourceKey: "dcard:tech_job"))
+        #expect(!FeedDigest.isSourceAutoSummarizeEnabled(enabled: true, selectedSources: ["dcard"], sourceKey: "ptt:stock"))
+
+        // togglePerBoardAutoSummarize state transitions.
+        let known = ["ptt:stock", "ptt:gossiping", "dcard:tech_job"]
+        let r1 = FeedDigest.togglePerBoardAutoSummarize(enabled: false, selectedSources: [], allKnownKeys: known, rawBoardKey: "PTT:Stock", nextOn: true)
+        #expect(r1.enabled == true && r1.sources == ["ptt:stock"])
+        let r2 = FeedDigest.togglePerBoardAutoSummarize(enabled: true, selectedSources: ["ptt:stock"], allKnownKeys: known, rawBoardKey: "dcard:tech_job", nextOn: true)
+        #expect(r2.enabled == true && r2.sources == ["ptt:stock", "dcard:tech_job"])
+        let r3 = FeedDigest.togglePerBoardAutoSummarize(enabled: true, selectedSources: ["ptt:stock"], allKnownKeys: known, rawBoardKey: "ptt:stock", nextOn: false)
+        #expect(r3.enabled == false && r3.sources.isEmpty)
+        let r4 = FeedDigest.togglePerBoardAutoSummarize(enabled: true, selectedSources: [], allKnownKeys: known, rawBoardKey: "ptt:gossiping", nextOn: false)
+        #expect(r4.enabled == true && r4.sources == ["ptt:stock", "dcard:tech_job"])
+        let r5 = FeedDigest.togglePerBoardAutoSummarize(enabled: true, selectedSources: [], allKnownKeys: ["ptt:stock"], rawBoardKey: "ptt:stock", nextOn: false)
+        #expect(r5.enabled == false && r5.sources.isEmpty)
+
+        // PttFeeds.parseBoardURL + DcardFeeds.parseRssHubForum + spaceFeedSourceKey.
+        #expect(PttFeeds.parseBoardURL("https://www.ptt.cc/bbs/Soft_Job/index.html#minPush=30") == "Soft_Job")
+        #expect(PttFeeds.parseBoardURL("Soft_Job") == nil)
+        #expect(PttFeeds.parseBoardURL("https://example.com/bbs/Soft_Job/index.html") == nil)
+
+        #expect(DcardFeeds.parseRssHubForum(url: "https://rsshub.example/dcard/forum/tech_job/popular", title: nil) == "tech_job")
+        #expect(DcardFeeds.parseRssHubForum(url: "https://rsshub.example/dcard/popular", title: "Dcard 科技業") == "tech_job")
+        #expect(DcardFeeds.parseRssHubForum(url: nil, title: "Dcard Push Bridge") == nil)
+
+        #expect(FeedDigest.spaceFeedSourceKey(kind: "rss", platform: "ptt", title: "PTT Soft_Job", url: "https://www.ptt.cc/bbs/Soft_Job/index.html") == "ptt:soft_job")
+        #expect(FeedDigest.spaceFeedSourceKey(kind: "rss", platform: "dcard", title: "Dcard 科技業", url: "https://rsshub.example/dcard/tech_job") == "dcard:tech_job")
+        #expect(FeedDigest.spaceFeedSourceKey(kind: "rss", platform: "rss", title: "Stratechery", url: "https://stratechery.com/feed/") == "rss:stratechery.com")
+        #expect(FeedDigest.spaceFeedSourceKey(kind: "push", platform: "dcard", title: "Dcard Bridge", url: nil) == "dcard")
+        #expect(FeedDigest.spaceFeedSourceKey(kind: "push", platform: "ptt", title: "PTT Live", url: nil) == "ptt")
+
+        // Labels.
+        #expect(FeedDigest.formatSourceKeyLabel("ptt:soft_job") == "PTT Soft_Job")
+        #expect(FeedDigest.formatSourceKeyLabel("dcard:tech_job") == "Dcard 科技業")
+        #expect(FeedDigest.formatSourceKeyLabel("reddit:swift") == "r/swift")
+        #expect(FeedDigest.formatSourceKeyLabel("rss:stratechery.com") == "stratechery.com")
+
+        // FeedTasteProfilePatch encoding includes autoSummarizePosts / autoSummarizePostSources.
+        let patch = FeedTasteProfilePatch(
+            autoSummarizePosts: true,
+            autoSummarizePostSources: ["ptt:stock"]
+        )
+        let encoded = try JSONEncoder().encode(patch)
+        let json = try JSONDecoder().decode(JSONValue.self, from: encoded)
+        #expect(json.objectValue?["autoSummarizePosts"]?.boolValue == true)
+        #expect(json.objectValue?["autoSummarizePostSources"]?.arrayValue?.compactMap(\.stringValue) == ["ptt:stock"])
+        #expect(json.objectValue?["autoSummarizeComments"] == nil)
+    }
 }

@@ -188,8 +188,21 @@ struct FeedSourcesHubView: View {
     @State private var clearKeepPinned = true
     @State private var clearingMode: String?
 
+    // Personal AI on-open auto-summarize preferences (per board)
+    private enum OnOpenSummaryKind: String { case post, comments }
+    @State private var aiProfile: FeedTasteProfile?
+    @State private var lastConfirmedAiProfile: FeedTasteProfile?
+    @State private var aiAvailable = false
+    @State private var aiSavingCounts: [String: Int] = [:]
+    @State private var aiSaveQueue: Task<Void, Never>?
+    @State private var aiSeq = 0
+
     private var vault: Vault? { model.vault(vaultId) }
     private var remainingSlots: Int { max(0, Self.maxFeedsPerVault - feeds.count) }
+    private var cloudAiEnabled: Bool {
+        guard let vault else { return false }
+        return !vault.isEncrypted && vault.allowsCloudTranslate
+    }
 
     var body: some View {
         Group {
@@ -220,6 +233,19 @@ struct FeedSourcesHubView: View {
         }
         .onChange(of: model.lockEpoch) { _, _ in
             revealedToken = nil
+            if let v = vault, model.lockedVaults.contains(v.id) {
+                aiSeq &+= 1
+                aiSaveQueue?.cancel()
+                aiSaveQueue = nil
+                aiProfile = nil
+                lastConfirmedAiProfile = nil
+                aiAvailable = false
+                aiSavingCounts = [:]
+            }
+        }
+        .onDisappear {
+            aiSaveQueue?.cancel()
+            aiSaveQueue = nil
         }
         .navigationTitle("Sources & sync")
         #if os(iOS)
@@ -266,6 +292,11 @@ struct FeedSourcesHubView: View {
                             Label("Add feed source", systemImage: "plus")
                         }
                     }
+                    if !cloudAiEnabled {
+                        Text("Enable Cloud AI in Privacy & AI to turn on per-board auto-summaries when opening posts.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
             } header: {
                 HStack {
@@ -292,9 +323,9 @@ struct FeedSourcesHubView: View {
             refetchAndClearSection(vault)
         }
         .themedForm()
-        .task(id: vaultId) {
+        .task(id: "\(model.accountId):\(vaultId):\(cloudAiEnabled)") {
             resetForVault(vault)
-            await loadFeeds()
+            await loadFeedsAndAiPrefs(vault)
         }
         .fileImporter(
             isPresented: $showingOpmlImporter,
@@ -371,6 +402,13 @@ struct FeedSourcesHubView: View {
         refetchingAll = false
         confirmClear = false
         clearingMode = nil
+        aiSaveQueue?.cancel()
+        aiSaveQueue = nil
+        aiSeq &+= 1
+        aiProfile = nil
+        lastConfirmedAiProfile = nil
+        aiAvailable = false
+        aiSavingCounts = [:]
         let fs = vault.chat?.feed
         dcardPrefBoards = fs?.dcardBoards ?? []
         dcardBoards = fs?.dcardBoards ?? []
@@ -489,6 +527,21 @@ struct FeedSourcesHubView: View {
             Text(statusLine)
                 .font(.caption)
                 .foregroundStyle(Theme.muted)
+            if aiAvailable, let aiProfile,
+               !(isPush && feed.platform.lowercased() == "dcard" && !(vault?.chat?.feed?.dcardBoards ?? []).isEmpty) {
+                let sourceKey = FeedDigest.spaceFeedSourceKey(feed)
+                if !sourceKey.isEmpty {
+                    let pttBoard = PttFeeds.parseBoardURL(feed.url)
+                    let label = pttBoard.map { "PTT \($0)" } ?? feed.title
+                    let supportsComments = feed.platform.lowercased() == "ptt" || feed.platform.lowercased() == "dcard"
+                    onOpenAutoSummarizeRow(
+                        sourceKey: sourceKey,
+                        boardLabel: label,
+                        profile: aiProfile,
+                        supportsComments: supportsComments
+                    )
+                }
+            }
             if let err = feed.lastError, !err.isEmpty {
                 Text(err)
                     .font(.caption)
@@ -884,6 +937,269 @@ struct FeedSourcesHubView: View {
                 Task { await saveDcardPreferences(vault) }
             }
             .disabled(savingDcardPrefs)
+
+            if aiAvailable, let aiProfile, let configuredBoards = vault.chat?.feed?.dcardBoards, !configuredBoards.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Auto-summarize on open (per Dcard board)")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                    ForEach(configuredBoards, id: \.self) { alias in
+                        let sourceKey = "dcard:\(alias.lowercased())"
+                        let label = "Dcard \(DcardFeeds.forumDisplayName(alias: alias))"
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(label)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Theme.text)
+                            onOpenAutoSummarizeRow(
+                                sourceKey: sourceKey,
+                                boardLabel: label,
+                                profile: aiProfile,
+                                supportsComments: true,
+                                showPrefix: false
+                            )
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+                .padding(.top, 4)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func onOpenAutoSummarizeRow(
+        sourceKey: String,
+        boardLabel: String,
+        profile: FeedTasteProfile,
+        supportsComments: Bool,
+        showPrefix: Bool = true
+    ) -> some View {
+        let postOn = FeedDigest.isSourceAutoSummarizeEnabled(
+            enabled: profile.autoSummarizePosts,
+            selectedSources: profile.autoSummarizePostSources,
+            sourceKey: sourceKey
+        )
+        let commentsOn = FeedDigest.isSourceAutoSummarizeEnabled(
+            enabled: profile.autoSummarizeComments,
+            selectedSources: profile.autoSummarizeSources,
+            sourceKey: sourceKey
+        )
+        let postSaving = (aiSavingCounts["\(sourceKey):post"] ?? 0) > 0
+        let commentsSaving = (aiSavingCounts["\(sourceKey):comments"] ?? 0) > 0
+        FlowLayout(spacing: 6, fits: true) {
+            if showPrefix {
+                Text("On open:")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Theme.muted)
+            }
+            Button {
+                toggleBoardOnOpenSummary(sourceKey: sourceKey, boardLabel: boardLabel, kind: .post, nextOn: !postOn)
+            } label: {
+                Text("Post summary")
+                    .font(.caption2.weight(postOn ? .semibold : .regular))
+                    .foregroundStyle(postOn ? Theme.accent : Theme.muted)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(postOn ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                    .overlay(Capsule().strokeBorder(postOn ? Theme.accent : Theme.line, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .disabled(postSaving || model.viewOnly)
+            .accessibilityLabel("Auto-summarize post on open for \(boardLabel)")
+            .accessibilityAddTraits(postOn ? .isSelected : [])
+
+            if supportsComments {
+                Button {
+                    toggleBoardOnOpenSummary(sourceKey: sourceKey, boardLabel: boardLabel, kind: .comments, nextOn: !commentsOn)
+                } label: {
+                    Text("Comments summary")
+                        .font(.caption2.weight(commentsOn ? .semibold : .regular))
+                        .foregroundStyle(commentsOn ? Theme.accent : Theme.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(commentsOn ? Theme.accentSoft : Theme.sunken, in: Capsule())
+                        .overlay(Capsule().strokeBorder(commentsOn ? Theme.accent : Theme.line, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(commentsSaving || model.viewOnly)
+                .accessibilityLabel("Auto-summarize comments on open for \(boardLabel)")
+                .accessibilityAddTraits(commentsOn ? .isSelected : [])
+            }
+        }
+        .padding(.vertical, 1)
+    }
+
+    private var allBoardSourceKeys: [String] {
+        var set = Set<String>()
+        var openVaultIds = Set<String>()
+        for v in model.vaults {
+            if v.isEncrypted || !v.allowsCloudTranslate { continue }
+            if v.id != vaultId && (v.hidden || v.lock == .pin || model.lockedVaults.contains(v.id)) { continue }
+            openVaultIds.insert(v.id)
+            for b in v.chat?.feed?.dcardBoards ?? [] {
+                let k = FeedDigest.normalizeSourceKey("dcard:\(b)")
+                if !k.isEmpty { set.insert(k) }
+            }
+        }
+        for f in feeds {
+            if f.kind == "push" && f.platform.lowercased() == "dcard" { continue }
+            let k = FeedDigest.spaceFeedSourceKey(f)
+            if !k.isEmpty { set.insert(k) }
+        }
+        for c in model.index.live {
+            guard c.type != .tag, let feed = c.feed, openVaultIds.contains(c.vaultId) else { continue }
+            let k = FeedDigest.feedSourceKey(feed)
+            if !k.isEmpty { set.insert(k) }
+        }
+        if let p = aiProfile {
+            for k in (p.sourceWeights?.keys.map { $0 } ?? []) { set.insert(k) }
+            for k in (p.sourceStats?.keys.map { $0 } ?? []) { set.insert(k) }
+            for k in (p.autoDigestSources ?? []) { set.insert(k) }
+            for k in (p.autoSummarizePostSources ?? []) { set.insert(k) }
+            for k in (p.autoSummarizeSources ?? []) { set.insert(k) }
+        }
+        return Array(set)
+    }
+
+    private static func fetchFeedsResult(api: ServerAPI, vaultId targetId: String) async -> Result<[SpaceFeedItem], Error> {
+        do { return .success(try await api.listSpaceFeeds(vaultId: targetId)) }
+        catch { return .failure(error) }
+    }
+
+    private static func fetchDigestIfNeeded(api: ServerAPI, vaultId targetId: String, allowed: Bool) async -> FeedDigestStateResponse? {
+        guard allowed else { return nil }
+        return try? await api.fetchFeedDigest(vaultId: targetId, limit: 1)
+    }
+
+    @MainActor
+    private func loadFeedsAndAiPrefs(_ vault: Vault) async {
+        let targetId = vault.id
+        let expectedAccount = model.accountId
+        let api = model.api
+        let shouldLoadAi = vault.isAdmin && !model.viewOnly && !vault.isEncrypted && vault.allowsCloudTranslate
+        aiSeq &+= 1
+        let seq = aiSeq
+        loading = true
+        loadError = nil
+        if !shouldLoadAi {
+            aiProfile = nil
+            lastConfirmedAiProfile = nil
+            aiAvailable = false
+            aiSavingCounts = [:]
+        }
+
+        async let feedsOutcome = Self.fetchFeedsResult(api: api, vaultId: targetId)
+        async let digestOutcome = Self.fetchDigestIfNeeded(api: api, vaultId: targetId, allowed: shouldLoadAi)
+
+        let (feedsRes, digestRes) = await (feedsOutcome, digestOutcome)
+        guard !Task.isCancelled, targetId == vaultId, expectedAccount == model.accountId else { return }
+
+        switch feedsRes {
+        case .success(let list):
+            feeds = list
+        case .failure(let err):
+            loadError = PttFeeds.friendlyError(err, fallback: "Could not load feed sources.")
+        }
+        loading = false
+
+        if shouldLoadAi && seq == aiSeq && !model.lockedVaults.contains(targetId) {
+            if let res = digestRes {
+                aiProfile = res.profile
+                lastConfirmedAiProfile = res.profile
+                aiAvailable = res.aiAvailable
+                FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: res.profile)
+            } else {
+                aiAvailable = false
+            }
+        }
+    }
+
+    @MainActor
+    private func toggleBoardOnOpenSummary(sourceKey: String, boardLabel: String, kind: OnOpenSummaryKind, nextOn: Bool) {
+        guard !model.viewOnly, aiAvailable, !model.lockedVaults.contains(vaultId), let cur = aiProfile else { return }
+        let targetVaultId = vaultId
+        let expectedAccount = model.accountId
+        aiSeq &+= 1
+        let seq = aiSeq
+        let known = allBoardSourceKeys
+
+        var optimistic = cur
+        switch kind {
+        case .post:
+            let next = FeedDigest.togglePerBoardAutoSummarize(
+                enabled: cur.autoSummarizePosts,
+                selectedSources: cur.autoSummarizePostSources,
+                allKnownKeys: known,
+                rawBoardKey: sourceKey,
+                nextOn: nextOn
+            )
+            optimistic.autoSummarizePosts = next.enabled
+            optimistic.autoSummarizePostSources = next.sources
+        case .comments:
+            let next = FeedDigest.togglePerBoardAutoSummarize(
+                enabled: cur.autoSummarizeComments,
+                selectedSources: cur.autoSummarizeSources,
+                allKnownKeys: known,
+                rawBoardKey: sourceKey,
+                nextOn: nextOn
+            )
+            optimistic.autoSummarizeComments = next.enabled
+            optimistic.autoSummarizeSources = next.sources
+        }
+
+        aiProfile = optimistic
+        FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: optimistic)
+        let savingTag = "\(sourceKey):\(kind.rawValue)"
+        aiSavingCounts[savingTag, default: 0] += 1
+
+        let prevTask = aiSaveQueue
+        aiSaveQueue = Task { @MainActor in
+            await prevTask?.value
+            defer {
+                if vaultId == targetVaultId && model.accountId == expectedAccount {
+                    let nextCount = (aiSavingCounts[savingTag] ?? 1) - 1
+                    if nextCount <= 0 {
+                        aiSavingCounts.removeValue(forKey: savingTag)
+                    } else {
+                        aiSavingCounts[savingTag] = nextCount
+                    }
+                }
+            }
+            guard !Task.isCancelled,
+                  vaultId == targetVaultId,
+                  model.accountId == expectedAccount,
+                  !model.lockedVaults.contains(targetVaultId),
+                  let latest = aiProfile else { return }
+            let patch = FeedTasteProfilePatch(
+                autoSummarizePosts: latest.autoSummarizePosts ?? false,
+                autoSummarizePostSources: latest.autoSummarizePostSources ?? [],
+                autoSummarizeComments: latest.autoSummarizeComments ?? false,
+                autoSummarizeSources: latest.autoSummarizeSources ?? []
+            )
+            do {
+                let saved = try await model.api.saveFeedTasteProfile(patch)
+                guard !Task.isCancelled,
+                      vaultId == targetVaultId,
+                      model.accountId == expectedAccount,
+                      !model.lockedVaults.contains(targetVaultId) else { return }
+                lastConfirmedAiProfile = saved
+                if seq == aiSeq {
+                    aiProfile = saved
+                    FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
+                    let kindText = kind == .post ? "post" : "comments"
+                    model.say("\(nextOn ? "Enabled" : "Disabled") auto-summarize \(kindText) on open for \(boardLabel)")
+                }
+            } catch {
+                guard !Task.isCancelled,
+                      vaultId == targetVaultId,
+                      model.accountId == expectedAccount,
+                      !model.lockedVaults.contains(targetVaultId) else { return }
+                if seq == aiSeq, let confirmed = lastConfirmedAiProfile {
+                    aiProfile = confirmed
+                    FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: confirmed)
+                }
+                model.say(PttFeeds.friendlyError(error, fallback: "Could not update auto-summarize setting."))
+            }
         }
     }
 
@@ -1481,10 +1797,13 @@ struct FeedAlgorithmSettingsView: View {
     @State private var serendipity: Double = 0.15
     @State private var autoDigest = false
     @State private var autoDigestSources: [String] = []
+    @State private var autoSummarizePosts = false
+    @State private var autoSummarizePostSources: [String] = []
     @State private var autoSummarize = false
     @State private var autoSummarizeSources: [String] = []
     @State private var morningHour: Int = -1 // -1 = Off
     @State private var morningPush = false
+    @State private var spaceFeeds: [SpaceFeedItem] = []
     @State private var weightQueue: Task<Void, Never>?
 
     private var vault: Vault? { model.vault(vaultId) }
@@ -1517,6 +1836,7 @@ struct FeedAlgorithmSettingsView: View {
             saving = false
             resetting = false
             profile = nil
+            spaceFeeds = []
         }
         .onChange(of: model.accountId) { _, _ in
             weightQueue?.cancel()
@@ -1524,6 +1844,7 @@ struct FeedAlgorithmSettingsView: View {
             saving = false
             resetting = false
             profile = nil
+            spaceFeeds = []
         }
         .onDisappear {
             weightQueue?.cancel()
@@ -1595,9 +1916,16 @@ struct FeedAlgorithmSettingsView: View {
                         if autoDigest {
                             sourceScopeRow(title: "Auto-digest boards", selected: $autoDigestSources, profile: profile)
                         }
+                        Toggle(isOn: $autoSummarizePosts) {
+                            Text("Auto-summarize post when opening a post")
+                            Text("120+ chars · reuses shared cache for 0 quota when available")
+                        }
+                        if autoSummarizePosts {
+                            sourceScopeRow(title: "Auto-summarize post boards", selected: $autoSummarizePostSources, profile: profile)
+                        }
                         Toggle("Auto-summarize comments when opening a post (5+ comments)", isOn: $autoSummarize)
                         if autoSummarize {
-                            sourceScopeRow(title: "Auto-summarize boards", selected: $autoSummarizeSources, profile: profile)
+                            sourceScopeRow(title: "Auto-summarize comments boards", selected: $autoSummarizeSources, profile: profile)
                         }
                         Picker("Scheduled Morning Briefing", selection: $morningHour) {
                             Text("Off").tag(-1)
@@ -1633,9 +1961,49 @@ struct FeedAlgorithmSettingsView: View {
         .task(id: "\(model.accountId):\(vaultId)") { await loadState() }
     }
 
+    private func knownSources(for profile: FeedTasteProfile) -> [String] {
+        var seen = Set<String>()
+        var ordered: [String] = []
+        func add(_ raw: String) {
+            let k = FeedDigest.normalizeSourceKey(raw)
+            guard !k.isEmpty, seen.insert(k).inserted else { return }
+            ordered.append(k)
+        }
+        for k in (profile.sourceWeights?.keys.sorted() ?? []) { add(k) }
+        for k in (profile.sourceStats?.keys.sorted() ?? []) { add(k) }
+        for k in (profile.autoDigestSources ?? []) { add(k) }
+        for k in (profile.autoSummarizePostSources ?? []) { add(k) }
+        for k in (profile.autoSummarizeSources ?? []) { add(k) }
+        for k in autoDigestSources { add(k) }
+        for k in autoSummarizePostSources { add(k) }
+        for k in autoSummarizeSources { add(k) }
+
+        for sf in spaceFeeds {
+            if sf.kind == "push" && sf.platform.lowercased() == "dcard" { continue }
+            add(FeedDigest.spaceFeedSourceKey(sf))
+        }
+
+        var allowedVaultIds = Set<String>()
+        let relevantVaults: [Vault] = vault.map { [$0] } ?? model.vaults
+        for v in relevantVaults {
+            if v.isEncrypted || !v.allowsCloudTranslate { continue }
+            if v.id != vaultId && (v.hidden || v.lock == .pin || model.lockedVaults.contains(v.id)) { continue }
+            allowedVaultIds.insert(v.id)
+            for alias in v.chat?.feed?.dcardBoards ?? [] {
+                add("dcard:\(alias)")
+            }
+        }
+        for c in model.index.live {
+            guard c.type != .tag, !c.deleted, !c.archived, !c.template,
+                  let feed = c.feed, allowedVaultIds.contains(c.vaultId) else { continue }
+            add(FeedDigest.feedSourceKey(feed))
+        }
+        return Array(ordered.prefix(32))
+    }
+
     @ViewBuilder
     private func sourceScopeRow(title: String, selected: Binding<[String]>, profile: FeedTasteProfile) -> some View {
-        let available = Array(Set((profile.sourceWeights?.keys.map { $0 } ?? []) + (profile.sourceStats?.keys.map { $0 } ?? []))).sorted()
+        let available = knownSources(for: profile)
         VStack(alignment: .leading, spacing: 6) {
             Text(selected.wrappedValue.isEmpty ? "\(title): All boards" : "\(title): \(selected.wrappedValue.count) selected")
                 .font(.caption)
@@ -1652,12 +2020,13 @@ struct FeedAlgorithmSettingsView: View {
                             .background(selected.wrappedValue.isEmpty ? Theme.accentSoft : Theme.sunken, in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    ForEach(available.prefix(16), id: \.self) { key in
+                    ForEach(available, id: \.self) { key in
                         let active = selected.wrappedValue.contains(key)
                         Button {
                             if active { selected.wrappedValue.removeAll { $0 == key } } else { selected.wrappedValue.append(key) }
                         } label: {
-                            Text(key)
+                            let label = FeedDigest.formatSourceKeyLabel(key)
+                            Text(label.isEmpty ? key : label)
                                 .font(.caption.weight(active ? .semibold : .regular))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -1734,27 +2103,41 @@ struct FeedAlgorithmSettingsView: View {
         aiLang = p.lang
         serendipity = min(0.5, max(0.0, p.serendipity))
         autoDigest = p.autoDigest
-        autoDigestSources = p.autoDigestSources ?? []
+        autoDigestSources = FeedDigest.sanitizeSourceKeyList(p.autoDigestSources)
+        autoSummarizePosts = p.autoSummarizePosts ?? false
+        autoSummarizePostSources = FeedDigest.sanitizeSourceKeyList(p.autoSummarizePostSources)
         autoSummarize = p.autoSummarizeComments ?? false
-        autoSummarizeSources = p.autoSummarizeSources ?? []
+        autoSummarizeSources = FeedDigest.sanitizeSourceKeyList(p.autoSummarizeSources)
         morningHour = p.morningBriefingHour ?? -1
         morningPush = p.morningBriefingPush
+    }
+
+    private static func fetchSpaceFeedsForScope(api: ServerAPI, vaultId targetVaultId: String, allowed: Bool) async -> [SpaceFeedItem] {
+        guard allowed else { return [] }
+        return (try? await api.listSpaceFeeds(vaultId: targetVaultId)) ?? []
     }
 
     @MainActor
     private func loadState() async {
         let expectedAccount = model.accountId
         let targetVaultId = vaultId
+        let api = model.api
+        let canLoadFeeds = !model.viewOnly && (vault?.isEncrypted == false) && (vault?.isAdmin == true)
         loading = true
         loadError = nil
+        async let feedsResult = Self.fetchSpaceFeedsForScope(api: api, vaultId: targetVaultId, allowed: canLoadFeeds)
         do {
-            let res = try await model.api.fetchFeedDigest(vaultId: targetVaultId, limit: 1)
+            let res = try await api.fetchFeedDigest(vaultId: targetVaultId, limit: 1)
+            let loadedFeeds = await feedsResult
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             profile = res.profile
             usage = res.usage
             aiAvailable = res.aiAvailable
+            spaceFeeds = loadedFeeds
             syncFields(from: res.profile)
+            FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: res.profile)
         } catch {
+            _ = await feedsResult
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             loadError = PttFeeds.friendlyError(error, fallback: "Could not load algorithm preferences.")
         }
@@ -1776,6 +2159,8 @@ struct FeedAlgorithmSettingsView: View {
             serendipity: serendipity,
             autoDigest: autoDigest,
             autoDigestSources: autoDigestSources,
+            autoSummarizePosts: autoSummarizePosts,
+            autoSummarizePostSources: autoSummarizePostSources,
             autoSummarizeComments: autoSummarize,
             autoSummarizeSources: autoSummarizeSources,
             morningBriefingHour: morningHour >= 0 ? .some(morningHour) : .some(nil),
@@ -1788,6 +2173,7 @@ struct FeedAlgorithmSettingsView: View {
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             profile = saved
             syncFields(from: saved)
+            FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
             model.say("Algorithm preferences saved")
         } catch {
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
@@ -1806,6 +2192,7 @@ struct FeedAlgorithmSettingsView: View {
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             profile = saved
             syncFields(from: saved)
+            FeedAutoSummarizeStore.shared.updatePrefs(accountId: expectedAccount, profile: saved)
             model.say("Learned signals reset")
         } catch {
             guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }

@@ -108,6 +108,8 @@ export class CardRepository {
   private queue: Promise<unknown> = Promise.resolve();
   private vault: Vault | null = null;
   private uncommitted: JournalOp[] = [];
+  private pendingReplay: JournalOp[] | null = null;
+  private replayed = false;
   /** Cards known to be in encrypted vaults. Their edits skip the plaintext journal. */
   private encryptedIds = new Set<string>();
   /** Called after any local change, so sync can be scheduled. */
@@ -182,14 +184,48 @@ export class CardRepository {
     return action.id;
   }
 
+  private ensurePendingReplay(): void {
+    if (!this.replayed && this.pendingReplay === null) {
+      this.pendingReplay = this.journal.load();
+    }
+  }
+
+  private saveJournal(): void {
+    this.journal.save(this.replayed ? this.uncommitted : [...(this.pendingReplay ?? []), ...this.uncommitted]);
+  }
+
+  private scrubJournalForEncrypted(ids?: ReadonlySet<string>): void {
+    const match = (op: JournalOp) => op.kind === 'update' && (ids ? ids.has(op.id) : this.encryptedIds.has(op.id));
+    let changed = false;
+    const nextUncommitted = this.uncommitted.filter((op) => !match(op));
+    if (nextUncommitted.length !== this.uncommitted.length) {
+      this.uncommitted = nextUncommitted;
+      changed = true;
+    }
+    if (this.pendingReplay) {
+      const nextPending = this.pendingReplay.filter((op) => !match(op));
+      if (nextPending.length !== this.pendingReplay.length) {
+        this.pendingReplay = nextPending;
+        changed = true;
+      }
+    }
+    if (changed) this.saveJournal();
+  }
+
   private async replayJournal(): Promise<void> {
     // Only edits are journaled. A diary write from before the diary was a vault, or an edit targeting a card
     // that is now sealed in a locked E2EE vault, is skipped cleanly so a stale journal never bricks boot.
     // Transient storage/IDB errors (e.g. StrictMode close mid-init) propagate without wiping uncommitted ops.
-    for (const op of this.journal.load()) {
+    this.ensurePendingReplay();
+    const ops = this.pendingReplay ?? [];
+    // Track each card's initial persisted timestamp before replay so 2nd+ uncommitted edits to the same card aren't skipped.
+    const initialUpdatedAt = new Map<string, number>();
+    for (const op of ops) {
       if (op.kind !== 'update') continue;
       const card = await this.read(op.id);
-      if (!card || isSealed(card) || card.updatedAt >= op.at) continue;
+      if (!card || isSealed(card) || this.secret(op.id, card.vaultId)) continue;
+      if (!initialUpdatedAt.has(op.id)) initialUpdatedAt.set(op.id, card.updatedAt);
+      if (initialUpdatedAt.get(op.id)! >= op.at) continue;
       try {
         await this.applyUpdate(card, op.patch, newAction());
       } catch (err) {
@@ -200,16 +236,20 @@ export class CardRepository {
         throw err;
       }
     }
-    this.journal.save(this.uncommitted);
+    this.replayed = true;
+    this.pendingReplay = null;
+    this.saveJournal();
   }
 
   /** Records `op` synchronously before queueing the real write, and forgets it once that write lands. */
   private journaled<T>(op: JournalOp, work: () => Promise<T>): Promise<T> {
+    this.ensurePendingReplay();
     this.uncommitted.push(op);
-    this.journal.save(this.uncommitted);
+    this.saveJournal();
     return this.enqueue(work).finally(() => {
-      this.uncommitted.splice(this.uncommitted.indexOf(op), 1);
-      this.journal.save(this.uncommitted);
+      const idx = this.uncommitted.indexOf(op);
+      if (idx >= 0) this.uncommitted.splice(idx, 1);
+      this.saveJournal();
     });
   }
 
@@ -323,6 +363,9 @@ export class CardRepository {
         await this.store.putCards(records);
         for (const s of alreadySynced) await this.store.markSynced(s.id, s.updated_at, s.seq);
         this.onChange?.();
+      }
+      if (this.codec.isEncrypted?.(vaultId)) {
+        this.scrubJournalForEncrypted(new Set(records.map((r) => r.id)));
       }
       // Logged changes are stored the way the vault stored its cards then, which is no longer how it does.
       await this.forget((entry) => entry.after.vault_id === vaultId || entry.beforeVault === vaultId);
@@ -521,6 +564,7 @@ export class CardRepository {
     init: { id?: string; title?: string; content?: JSONNode; pages?: JSONNode[]; stack?: string[]; media?: MediaKind | null; batch?: string | null; tags?: string[]; vaultId?: string; createdAt?: number } & EntryExtras = {},
   ): Promise<Card> {
     const id = init.id ?? this.newId();
+    if (init.vaultId && this.codec.isEncrypted?.(init.vaultId)) this.encryptedIds.add(id);
     const action = this.acting();
     return this.enqueue(async () =>
       this.write(
@@ -558,9 +602,11 @@ export class CardRepository {
     waiting?: boolean;
     createdAt?: number;
   } & EntryExtras): Promise<Card> {
+    const id = init.id ?? this.newId();
+    if (init.vaultId && this.codec.isEncrypted?.(init.vaultId)) this.encryptedIds.add(id);
     const action = this.acting();
     return this.enqueue(async () => {
-      const envelope = await this.newEnvelope(init.id ?? this.newId(), init.vaultId, init.createdAt);
+      const envelope = await this.newEnvelope(id, init.vaultId, init.createdAt);
       return this.write({
         ...envelope,
         type: 'todo',
@@ -585,6 +631,7 @@ export class CardRepository {
   /** With `vaultId`, a tag kept to that vault; without, one for every vault, in the account's own vault. */
   createTag(init: { title: string; id?: string; vaultId?: string; members?: string[]; choice?: 'one' | 'many'; ordered?: boolean }): Promise<Card> {
     const id = init.id ?? this.newId();
+    if (init.vaultId && this.codec.isEncrypted?.(init.vaultId)) this.encryptedIds.add(id);
     const group = init.members ? { members: init.members, choice: init.choice ?? 'many', ordered: init.ordered ?? false } : {};
     const scope = init.vaultId && !init.members ? { scope: 'vault' as const } : {};
     const action = this.acting();
@@ -658,7 +705,10 @@ export class CardRepository {
     const action = this.acting();
     // Mark as secret immediately so any synchronous follow-up `update(id, ...)` before the queued move lands
     // skips the plaintext crash journal instead of leaking the card's restored fields to localStorage.
-    if (this.codec.isEncrypted?.(vaultId)) this.encryptedIds.add(id);
+    if (this.codec.isEncrypted?.(vaultId)) {
+      this.encryptedIds.add(id);
+      this.scrubJournalForEncrypted(new Set([id]));
+    }
     return this.enqueue(async () => {
       const card = await this.read(id);
       if (card && card.vaultId !== vaultId) await this.write({ ...card, vaultId, updatedAt: this.nextUpdatedAt(card.updatedAt) }, action, card);
@@ -749,7 +799,7 @@ export class CardRepository {
       const records: CardRecord[] = [];
       for (const card of incoming) {
         const current = existing.get(card.id);
-        if (locked.has(card.vaultId) || (current && locked.has(current.vault_id))) {
+        if (locked.has(card.vaultId) || (current && (locked.has(current.vault_id) || !known.has(current.vault_id)))) {
           result.skipped++;
           continue;
         }
@@ -757,9 +807,19 @@ export class CardRepository {
           result.skipped++;
           continue;
         }
+        let encoded: CardRecord;
+        try {
+          encoded = await this.encode({ ...card, deleted: !!card.deleted, seq: current?.seq ?? 0 });
+        } catch (err) {
+          if (err instanceof VaultSealed) {
+            result.skipped++;
+            continue;
+          }
+          throw err;
+        }
         if (current) result.updated++;
         else result.added++;
-        records.push(await this.encode({ ...card, deleted: !!card.deleted, seq: current?.seq ?? 0 }));
+        records.push(encoded);
       }
       if (records.length) {
         await this.store.putCards(records);

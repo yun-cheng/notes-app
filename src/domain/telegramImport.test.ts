@@ -187,6 +187,50 @@ describe('textBlocks', () => {
     ]);
     expect(textBlocks('one\n\ntwo')).toEqual([{ type: 'paragraph', content: [{ type: 'text', text: 'one' }] }, { type: 'paragraph' }, { type: 'paragraph', content: [{ type: 'text', text: 'two' }] }]);
     expect(textBlocks('')).toEqual([]);
+
+    // Blocks dangerous URI schemes (javascript:, data:) while preserving safe schemes.
+    const links = textBlocks(null, [
+      { type: 'text_link', text: 'xss', href: 'javascript:alert(1)' },
+      { type: 'link', text: 'data:text/html,hi' },
+      { type: 'text_link', text: 'tg', href: 'tg://resolve?domain=test' },
+    ]);
+    const nodes = links[0]?.content ?? [];
+    expect(nodes[0]?.marks).toBeUndefined();
+    expect(nodes[1]?.marks).toBeUndefined();
+    expect(nodes[2]?.marks).toEqual([{ type: 'link', attrs: { href: 'tg://resolve?domain=test' } }]);
+  });
+});
+
+describe('telegramMessages hardening', () => {
+  it('caps reaction counts, rejects prototype keys, and skips out-of-range timestamps', () => {
+    const msgs = telegramMessages(
+      {
+        id: 'c1',
+        name: 'Chat',
+        type: 'personal_chat',
+        folder: '',
+        messages: [
+          { id: 1, type: 'message', date_unixtime: '999999999999999', from_id: 'u1', from: 'A', text: 'too far' },
+          {
+            id: 2,
+            type: 'message',
+            date_unixtime: '1700000000',
+            from_id: 'u1',
+            from: 'A',
+            text: 'hi',
+            reactions: [
+              { emoji: '__proto__', count: 5 },
+              { emoji: '👍', count: 50_000, recent: [] },
+            ],
+          },
+        ],
+      },
+      undefined,
+      { id: 'me', name: 'Me' },
+    );
+    expect(msgs).toHaveLength(1);
+    expect(Object.hasOwn(msgs[0].reactions ?? {}, '__proto__')).toBe(false);
+    expect(msgs[0].reactions?.['👍']?.length).toBe(500);
   });
 });
 

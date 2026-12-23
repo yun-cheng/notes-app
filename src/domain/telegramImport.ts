@@ -247,6 +247,11 @@ function mediaOf(m: Raw): { media?: TelegramMedia; missing?: string; missingReas
 
 type Mark = NonNullable<JSONNode['marks']>[number];
 
+const SAFE_TG_HREF = /^(?:https?:|mailto:|tg:)/i;
+const MAX_TG_TIME_MS = 8.64e15;
+const MAX_TG_REACTION_COUNT = 500;
+const isForbiddenKey = (k: string) => k === '__proto__' || k === 'constructor' || k === 'prototype';
+
 /**
  * A run of text's look in this app, from its kind in Telegram. Mentions, hashtags and the like stay plain. The export
  * gives each run one kind; a message from Telegram live can give it several (`types`), as words both bold and italic.
@@ -267,10 +272,16 @@ function marksOf(e: Raw): Mark[] {
       return [{ type: 'code' }];
     case 'spoiler':
       return [{ type: 'hidden' }];
-    case 'text_link':
-      return str(e.href) ? [{ type: 'link', attrs: { href: str(e.href) } }] : [];
-    case 'link':
-      return [{ type: 'link', attrs: { href: /^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}` } }];
+    case 'text_link': {
+      const href = str(e.href)?.trim();
+      return href && SAFE_TG_HREF.test(href) ? [{ type: 'link', attrs: { href } }] : [];
+    }
+    case 'link': {
+      const trimmed = text.trim();
+      if (!trimmed) return [];
+      const href = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      return SAFE_TG_HREF.test(href) ? [{ type: 'link', attrs: { href } }] : [];
+    }
     case 'email':
       return [{ type: 'link', attrs: { href: `mailto:${text}` } }];
     default:
@@ -507,7 +518,7 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
   for (const m of sorted) {
     const id = num(m.id);
     const sent = (num(m.date_unixtime) ?? 0) * 1000 || Date.parse(str(m.date) ?? '');
-    if (id === undefined || !Number.isFinite(sent)) continue;
+    if (id === undefined || !Number.isFinite(sent) || Math.abs(sent) > MAX_TG_TIME_MS) continue;
     within = sent === second ? Math.min(within + 1, 999) : 0;
     second = sent;
     const at = sent + within;
@@ -533,17 +544,24 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
     const reactions: Record<string, string[]> = {};
     for (const r of Array.isArray(m.reactions) ? m.reactions.filter(isRaw) : []) {
       const emoji = str(r.emoji) ?? (r.type === 'paid' ? '⭐' : undefined);
-      if (!emoji) continue;
-      const by = (Array.isArray(r.recent) ? r.recent.filter(isRaw) : []).map((p) => who(str(p.from_id), str(p.from)).id);
-      const count = Math.max(num(r.count) ?? by.length, by.length);
+      if (!emoji || isForbiddenKey(emoji)) continue;
+      const by = (Array.isArray(r.recent) ? r.recent.filter(isRaw) : [])
+        .slice(0, MAX_TG_REACTION_COUNT)
+        .map((p) => who(str(p.from_id), str(p.from)).id);
+      const count = Math.min(MAX_TG_REACTION_COUNT, Math.max(Math.trunc(num(r.count) ?? by.length), by.length));
       // Telegram names only the latest few: the rest are counted, by no one in particular.
       for (let i = by.length; i < count; i++) by.push(`telegram:someone-${i}`);
-      if (by.length) reactions[emoji] = [...(reactions[emoji] ?? []), ...by];
+      if (by.length) {
+        const prev = Object.hasOwn(reactions, emoji) ? reactions[emoji] : [];
+        reactions[emoji] = [...prev, ...by].slice(0, MAX_TG_REACTION_COUNT);
+      }
     }
     const edited = num(m.edited_unixtime);
+    const editedAt = edited && Math.abs(edited * 1000) <= MAX_TG_TIME_MS ? edited * 1000 : undefined;
     const forwarded = str(m.forwarded_from) ?? str(m.saved_from);
     const ttlPeriod = num(m.ttl_period);
-    const expiresAt = ttlPeriod && ttlPeriod > 0 ? at + ttlPeriod * 1000 : undefined;
+    const rawExpiresAt = ttlPeriod && ttlPeriod > 0 ? at + ttlPeriod * 1000 : undefined;
+    const expiresAt = rawExpiresAt !== undefined && Number.isFinite(rawExpiresAt) && Math.abs(rawExpiresAt) <= MAX_TG_TIME_MS ? rawExpiresAt : undefined;
     const viewOnce = m.view_once_media === true;
     out.push({
       id,
@@ -555,11 +573,11 @@ export function telegramMessages(chat: TelegramChat, me: string | undefined, acc
       ...(missingReason ? { missingReason } : {}),
       ...(num(m.reply_to_message_id) !== undefined && !str(m.reply_to_peer_id) ? { replyTo: num(m.reply_to_message_id) } : {}),
       ...(forwarded ? { forwardedFrom: forwarded } : {}),
-      ...(edited ? { editedAt: edited * 1000 } : {}),
+      ...(editedAt !== undefined ? { editedAt } : {}),
       ...(extras.location ? { location: extras.location } : {}),
       ...(Object.keys(reactions).length ? { reactions } : {}),
       ...(viewOnce ? { viewOnce: true } : {}),
-      ...(expiresAt ? { expiresAt } : {}),
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
     });
   }
   // Every message ever pinned stays pinned (the owner's call, 2026-12-10), as Telegram never says when one was

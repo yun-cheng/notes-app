@@ -9,23 +9,47 @@ import { useCardsSelect } from '../state/CardsContext';
  * Besides narrowing the list, it scopes the views across spaces (Today, the calendar, Photos, Search) to its spaces.
  */
 const KEY = 'notes-app:chat-folder';
-let picked: string = (() => {
+let folderAccountId: string | null = null;
+const folderKey = (accountId: string | null) => (accountId ? `${KEY}:${accountId}` : KEY);
+
+function readPicked(accountId: string | null): string {
   try {
-    return localStorage.getItem(KEY) || BUILTIN_ALL;
+    return localStorage.getItem(folderKey(accountId)) || BUILTIN_ALL;
   } catch {
     return BUILTIN_ALL;
   }
-})();
+}
+
+let picked: string = readPicked(null);
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => listeners.delete(l);
 };
 
+export function setFolderScopeAccount(accountId: string | null) {
+  folderAccountId = accountId;
+  picked = readPicked(accountId);
+  listeners.forEach((l) => l());
+}
+
+export function forgetFolderScope(accountId: string) {
+  if (folderAccountId === accountId) {
+    picked = BUILTIN_ALL;
+    listeners.forEach((l) => l());
+  }
+  try {
+    localStorage.removeItem(`${KEY}:${accountId}`);
+    localStorage.removeItem(KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export function pickFolder(id: string) {
   picked = id;
   try {
-    localStorage.setItem(KEY, id);
+    localStorage.setItem(folderKey(folderAccountId), id);
   } catch {
     // Picked for this visit only.
   }

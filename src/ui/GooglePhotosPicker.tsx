@@ -15,6 +15,7 @@ import {
   disconnectGooglePhotos,
   downloadGooglePickedBlob,
   fetchGooglePhotosStatus,
+  getRequestAccount,
   pollGooglePhotosSession,
   startGooglePhotosConnect,
   type GooglePickedMediaItem,
@@ -77,6 +78,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
   const mountedRef = useRef(true);
   const dialogRef = useRef<HTMLDivElement>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const sessionAccountRef = useRef<string | null>(null);
   const pollTimerRef = useRef<number | undefined>(undefined);
   const cancelledRef = useRef(false);
 
@@ -115,8 +117,10 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
     }
     if (sessionIdRef.current) {
       const sid = sessionIdRef.current;
+      const acct = sessionAccountRef.current;
       sessionIdRef.current = null;
-      void closeGooglePhotosSession(sid).catch(() => undefined);
+      sessionAccountRef.current = null;
+      void closeGooglePhotosSession(sid, acct).catch(() => undefined);
     }
   };
 
@@ -153,13 +157,14 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let alive = true;
+    const startedAccount = accountId;
     setStatus(null);
-    fetchGooglePhotosStatus()
+    fetchGooglePhotosStatus(startedAccount)
       .then((s) => {
-        if (alive) setStatus(s);
+        if (alive && latestRef.current.accountId === startedAccount) setStatus(s);
       })
       .catch(() => {
-        if (alive) setStatus({ connected: false, email: null, configured: false });
+        if (alive && latestRef.current.accountId === startedAccount) setStatus({ connected: false, email: null, configured: false });
       });
     return () => {
       alive = false;
@@ -167,19 +172,22 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
   }, [accountId]);
 
   const connect = async () => {
+    const startedAccount = accountId;
     try {
-      const { url } = await startGooglePhotosConnect();
+      const { url } = await startGooglePhotosConnect(startedAccount);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
       trackEvent('google_photos_connected');
       window.location.href = url;
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Could not connect Google Photos.');
+      if (mountedRef.current) toast(err instanceof Error ? err.message : 'Could not connect Google Photos.');
     }
   };
 
   const disconnect = async () => {
+    const startedAccount = accountId;
     try {
-      await disconnectGooglePhotos();
-      if (!mountedRef.current) return;
+      await disconnectGooglePhotos(startedAccount);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) return;
       setStatus((prev) => ({ connected: false, email: null, configured: prev?.configured ?? true }));
       toast('Disconnected Google Photos');
     } catch {
@@ -233,8 +241,8 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
             if (mountedRef.current) setProgress({ done: i + 1, total: items.length });
             continue;
           }
-          const blob = await downloadGooglePickedBlob(item.baseUrl, item.type);
-          if (cancelledRef.current || !mountedRef.current) break;
+          const blob = await downloadGooglePickedBlob(item.baseUrl, item.type, startedAccount);
+          if (cancelledRef.current || !mountedRef.current || getRequestAccount() !== startedAccount) break;
           const post = latestRef.current;
           if (post.viewOnly || post.accountId !== startedAccount || !post.writableVaults.some((v) => v.id === vault.id) || (vault.encryption && !post.keyring.key(vault.id))) {
             cancelledRef.current = true;
@@ -281,8 +289,10 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
       if (imported > 0 && end.accountId === startedAccount) {
         void end.photos.upload();
         void end.engine.sync();
-        if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'item')} from Google Photos`, actionId);
-        else toast(`Imported ${plural(imported, 'item')} from Google Photos`);
+        if (mountedRef.current && getRequestAccount() === startedAccount) {
+          if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'item')} from Google Photos`, actionId);
+          else toast(`Imported ${plural(imported, 'item')} from Google Photos`);
+        }
       }
       if (mountedRef.current) {
         setResult({ vault, imported, had, failed, stopped: cancelledRef.current });
@@ -294,8 +304,11 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
         setStage('ready');
       }
     } finally {
-      if (sessionIdRef.current === sid) sessionIdRef.current = null;
-      void closeGooglePhotosSession(sid).catch(() => undefined);
+      if (sessionIdRef.current === sid) {
+        sessionIdRef.current = null;
+        sessionAccountRef.current = null;
+      }
+      void closeGooglePhotosSession(sid, startedAccount).catch(() => undefined);
     }
   };
 
@@ -309,12 +322,13 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
     const chosenVaultId = targetVaultId;
     setOpening(true);
     try {
-      const session = await createGooglePhotosSession();
-      if (!mountedRef.current || latestRef.current.accountId !== startedAccount) {
-        void closeGooglePhotosSession(session.id).catch(() => undefined);
+      const session = await createGooglePhotosSession(startedAccount);
+      if (!mountedRef.current || latestRef.current.accountId !== startedAccount || getRequestAccount() !== startedAccount) {
+        void closeGooglePhotosSession(session.id, startedAccount).catch(() => undefined);
         return;
       }
       sessionIdRef.current = session.id;
+      sessionAccountRef.current = startedAccount;
       setPickerUri(session.pickerUri);
       setStage('picking');
       const win = window.open(session.pickerUri, '_blank', 'noopener,noreferrer');
@@ -325,7 +339,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
         if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
         let nextDelay = session.pollingIntervalMs;
         try {
-          const res = await pollGooglePhotosSession(session.id);
+          const res = await pollGooglePhotosSession(session.id, undefined, startedAccount);
           transientErrors = 0;
           if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
           if (res.ready) {
@@ -334,7 +348,7 @@ export function GooglePhotosPicker({ onClose }: { onClose: () => void }) {
             // Fetch any remaining pages for large selections (>500 items).
             for (let extra = 0; extra < 4 && nextToken; extra++) {
               if (!mountedRef.current || sessionIdRef.current !== session.id || latestRef.current.accountId !== startedAccount) return;
-              const more = await pollGooglePhotosSession(session.id, nextToken);
+              const more = await pollGooglePhotosSession(session.id, nextToken, startedAccount);
               allItems.push(...more.items);
               nextToken = more.nextPageToken;
             }

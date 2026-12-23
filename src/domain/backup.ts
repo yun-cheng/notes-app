@@ -41,7 +41,8 @@ export function isExportHiddenCard(card: Card, now = Date.now()): boolean {
   if (Object.getOwnPropertySymbols(card).some((s) => s.description === 'sealed' && (card as unknown as Record<symbol, unknown>)[s] === true)) {
     return true;
   }
-  if (card.type !== 'tag' && (card.viewOnce || (typeof card.expiresAt === 'number' && card.expiresAt <= now))) {
+  const ephem = card as { viewOnce?: boolean; expiresAt?: number | null };
+  if (ephem.viewOnce || (typeof ephem.expiresAt === 'number' && ephem.expiresAt <= now)) {
     return true;
   }
   return false;
@@ -168,6 +169,13 @@ function isValidNode(node: unknown, depth: number): node is JSONNode {
   if (depth > MAX_DOC_DEPTH || !isPlainObject(node)) return false;
   if (typeof node.type !== 'string' || !node.type) return false;
   if (node.attrs !== undefined && !isPlainObject(node.attrs)) return false;
+  if (
+    node.type === 'heading' &&
+    node.attrs?.level !== undefined &&
+    (typeof node.attrs.level !== 'number' || !Number.isInteger(node.attrs.level) || node.attrs.level < 1 || node.attrs.level > 6)
+  ) {
+    return false;
+  }
   if (node.text !== undefined && typeof node.text !== 'string') return false;
   if (node.marks !== undefined) {
     if (!Array.isArray(node.marks)) return false;
@@ -254,7 +262,12 @@ function isValidReply(v: unknown): boolean {
 function isValidTelegram(v: unknown): boolean {
   if (v === null) return true;
   if (!isPlainObject(v)) return false;
-  return typeof v.chat === 'string' && typeof v.id === 'number' && Number.isFinite(v.id);
+  return (
+    typeof v.chat === 'string' &&
+    typeof v.id === 'number' &&
+    Number.isFinite(v.id) &&
+    optional(v.coming as unknown, (c) => typeof c === 'boolean')
+  );
 }
 
 function isValidSentTranslation(v: unknown): boolean {
@@ -345,7 +358,9 @@ function isCard(value: unknown): value is Card {
     !isPlainObject(c) ||
     typeof c.id !== 'string' ||
     !c.id ||
+    isForbiddenKey(c.id) ||
     typeof c.vaultId !== 'string' ||
+    isForbiddenKey(c.vaultId) ||
     !isTime(c.updatedAt) ||
     !isTime(c.createdAt) ||
     !optional(c.seq, (s) => typeof s === 'number' && Number.isFinite(s)) ||
@@ -418,6 +433,7 @@ function isVault(value: unknown): value is Vault {
     isPlainObject(v) &&
     typeof v.id === 'string' &&
     !!v.id &&
+    !isForbiddenKey(v.id) &&
     typeof v.name === 'string' &&
     optional(v.owner_id, (s) => typeof s === 'string') &&
     optional(v.lock, (l) => l === 'none' || l === 'pin') &&
@@ -459,7 +475,21 @@ export function parseBackup(text: string): Backup {
     if (!prev || card.updatedAt >= prev.updatedAt) byId.set(card.id, card);
   }
   const vaultsById = new Map<string, Vault>();
-  for (const v of data.vaults) vaultsById.set(v.id, v);
+  for (const v of data.vaults) {
+    const prev = vaultsById.get(v.id);
+    if (!prev) {
+      vaultsById.set(v.id, v);
+    } else {
+      vaultsById.set(v.id, {
+        ...v,
+        lock: prev.lock === 'pin' || v.lock === 'pin' ? 'pin' : v.lock,
+        hidden: prev.hidden || v.hidden ? true : v.hidden,
+        members_need_pin: prev.members_need_pin || v.members_need_pin ? true : v.members_need_pin,
+        withheld: prev.withheld || v.withheld ? true : v.withheld,
+        encryption: prev.encryption ?? v.encryption,
+      });
+    }
+  }
   return {
     format: BACKUP_FORMAT,
     version: 1,
@@ -470,12 +500,15 @@ export function parseBackup(text: string): Backup {
 }
 
 /**
- * Strips cards belonging to private (`lock === 'pin'` or `hidden`) spaces from `backup` that no longer exist in
- * `currentVaults` so restoring a backup never silently downgrades deleted private spaces into the unencrypted default space.
+ * Strips cards belonging to private (`lock === 'pin'`, `hidden`, `members_need_pin`, `withheld`, or encrypted) spaces
+ * from `backup` that no longer exist in `currentVaults` so restoring a backup never silently downgrades deleted
+ * private spaces into the unencrypted default space.
  */
 export function filterRestorableBackup(backup: Backup, currentVaults: readonly Pick<Vault, 'id'>[]): { backup: Backup; skippedPrivate: number } {
   const existing = new Set(currentVaults.map((v) => v.id));
-  const missingPrivate = new Set(backup.vaults.filter((v) => (v.lock === 'pin' || v.hidden) && !existing.has(v.id)).map((v) => v.id));
+  const isPrivateVault = (v: Vault) =>
+    v.lock === 'pin' || !!v.hidden || !!v.members_need_pin || !!v.withheld || !!v.encryption;
+  const missingPrivate = new Set(backup.vaults.filter((v) => isPrivateVault(v) && !existing.has(v.id)).map((v) => v.id));
   if (!missingPrivate.size) return { backup, skippedPrivate: 0 };
   const cards = backup.cards.filter((c) => !missingPrivate.has(c.vaultId));
   return {

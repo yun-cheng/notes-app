@@ -8912,6 +8912,12 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   .ptt-comments__btn {
     min-height: 32px;
   }
+  .feed-comments__summary-refresh,
+  .feed-cfg__ai-pill,
+  .newsroom-weight-chip {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
 }
 
 /* ── Chat Wave: Silent Send, Room Info Popover, GIF Picker, Disappearing/View-Once, Live Location, Archived Spaces, Voice Pause ── */

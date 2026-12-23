@@ -21,6 +21,7 @@ import { MAX_FILE_BYTES, MAX_VIDEO_BYTES, VaultClosed } from '../photos/service'
 import { useCards } from '../state/CardsContext';
 import { LOG_LIMIT } from '../storage/repository';
 import { useBackToClose } from './backStack';
+import { collectPhotoNodeBlobIds } from './feedMediaSave';
 import { Icon } from './Icon';
 import { spacePath } from './paths';
 import { authorForVault } from './spaceMembers';
@@ -151,7 +152,8 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
             if (path.endsWith('/') || hasHiddenSegment(path)) continue;
             const name = baseOf(path);
             const mime = inferMimeType(name);
-            pushEntry(name, async () => new File([await entry.open()], name, mime ? { type: mime } : undefined), entry.size);
+            const limit = /\.txt$/i.test(name) ? MAX_WHATSAPP_TXT_BYTES : MAX_VIDEO_BYTES;
+            pushEntry(name, async () => new File([await entry.open(limit)], name, mime ? { type: mime } : undefined), entry.size);
           }
           continue;
         }
@@ -292,61 +294,81 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
 
           let mediaNode: JSONNode | undefined;
           let mediaFlag: 'photo' | 'video' | 'audio' | 'file' | undefined;
+          const addedBlobIds: string[] = [];
+          const forgetAddedBlobs = async () => {
+            for (const bid of addedBlobIds) await photos.forget(bid).catch(() => undefined);
+          };
           let text = msg.text;
-          if (msg.attachment) {
-            const entry = files.get(msg.attachment.filename.toLowerCase());
-            const maxBytes = msg.attachment.kind === 'video' || msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
-            if (entry && (entry.size === undefined || entry.size <= maxBytes)) {
-              const file = await entry.open();
-              if (cancelledRef.current || !mountedRef.current) break;
-              if (msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' || msg.attachment.kind === 'video') {
-                const kind = msg.attachment.kind === 'video' ? 'video' : 'photo';
-                const added = await photos.addBlock(kind, file, vault.id);
-                mediaNode =
-                  msg.attachment.kind === 'sticker'
-                    ? { ...added.node, attrs: { ...added.node.attrs, look: 'sticker' } }
-                    : added.node;
-                mediaFlag = kind;
-              } else if (msg.attachment.kind === 'audio') {
-                const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
-                const attrs = await photos.addFile(file, vault.id, facts.duration ?? null);
-                mediaNode = { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
-                mediaFlag = 'audio';
-              } else {
-                const attrs = await photos.addFile(file, vault.id);
-                mediaNode = { type: 'file', attrs };
-                mediaFlag = 'file';
+          try {
+            if (msg.attachment) {
+              const entry = files.get(msg.attachment.filename.toLowerCase());
+              const maxBytes = msg.attachment.kind === 'video' || msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' ? MAX_VIDEO_BYTES : MAX_FILE_BYTES;
+              if (entry && (entry.size === undefined || entry.size <= maxBytes)) {
+                const file = await entry.open();
+                if (cancelledRef.current || !mountedRef.current) break;
+                if (msg.attachment.kind === 'photo' || msg.attachment.kind === 'sticker' || msg.attachment.kind === 'video') {
+                  const kind = msg.attachment.kind === 'video' ? 'video' : 'photo';
+                  const added = await photos.addBlock(kind, file, vault.id);
+                  addedBlobIds.push(...collectPhotoNodeBlobIds(added.node));
+                  mediaNode =
+                    msg.attachment.kind === 'sticker'
+                      ? { ...added.node, attrs: { ...added.node.attrs, look: 'sticker' } }
+                      : added.node;
+                  mediaFlag = kind;
+                } else if (msg.attachment.kind === 'audio') {
+                  const facts = await probeAudio(file).catch(() => ({ duration: null, peaks: [] as number[] }));
+                  const attrs = await photos.addFile(file, vault.id, facts.duration ?? null);
+                  if (attrs.id) addedBlobIds.push(attrs.id);
+                  mediaNode = { type: 'file', attrs: { ...attrs, ...(facts.peaks.length ? { peaks: facts.peaks } : {}) } };
+                  mediaFlag = 'audio';
+                } else {
+                  const attrs = await photos.addFile(file, vault.id);
+                  if (attrs.id) addedBlobIds.push(attrs.id);
+                  mediaNode = { type: 'file', attrs };
+                  mediaFlag = 'file';
+                }
+              } else if (!text) {
+                text = `[Attachment: ${msg.attachment.filename}]`;
               }
-            } else if (!text) {
-              text = `[Attachment: ${msg.attachment.filename}]`;
             }
-          }
 
-          const doc = whatsappDoc(text, mediaNode);
-          repo.action({ more: actionId });
-          await repo.createNote({
-            id,
-            title: '',
-            content: doc,
-            tags: [],
-            vaultId: vault.id,
-            createdAt: msg.at,
-            ...(msg.sender ? { author: whatsappAuthor(msg.sender, meSender, myAuthor) } : {}),
-            ...(msg.service ? { service: true } : {}),
-            ...(msg.location ? { location: msg.location } : {}),
-            ...(msg.edited ? { editedAt: msg.at } : {}),
-            ...(mediaFlag ? { media: mediaFlag } : {}),
-          });
-          imported++;
-          if (mediaFlag && imported % 12 === 0) await photos.upload().catch(() => undefined);
+            if (cancelledRef.current || !mountedRef.current || isVaultClosedLive(vault)) {
+              await forgetAddedBlobs();
+              if (!cancelledRef.current && isVaultClosedLive(vault)) {
+                cancelledRef.current = true;
+                if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
+              }
+              break;
+            }
+            const doc = whatsappDoc(text, mediaNode);
+            repo.action({ more: actionId });
+            await repo.createNote({
+              id,
+              title: '',
+              content: doc,
+              tags: [],
+              vaultId: vault.id,
+              createdAt: msg.at,
+              ...(msg.sender ? { author: whatsappAuthor(msg.sender, meSender, myAuthor) } : {}),
+              ...(msg.service ? { service: true } : {}),
+              ...(msg.location ? { location: msg.location } : {}),
+              ...(msg.edited ? { editedAt: msg.at } : {}),
+              ...(mediaFlag ? { media: mediaFlag } : {}),
+            });
+            imported++;
+            if (mediaFlag && imported % 12 === 0) await photos.upload().catch(() => undefined);
+          } catch (innerErr) {
+            await forgetAddedBlobs();
+            throw innerErr;
+          }
         } catch (err) {
           if (err instanceof VaultSealed || err instanceof VaultClosed) {
             cancelledRef.current = true;
-            toast(`“${vault.name}” was locked. Import stopped early.`);
+            if (mountedRef.current) toast(`“${vault.name}” was locked. Import stopped early.`);
             break;
           }
           if (isQuotaError(err)) {
-            toast('Device storage is full. Import stopped early so existing messages stay safe.');
+            if (mountedRef.current) toast('Device storage is full. Import stopped early so existing messages stay safe.');
             cancelledRef.current = true;
             break;
           }
@@ -359,8 +381,10 @@ export function WhatsAppImport({ onClose }: { onClose: () => void }) {
       if (imported > 0) {
         void photos.upload();
         void engine.sync();
-        if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'WhatsApp message')}`, actionId);
-        else toast(`Imported ${plural(imported, 'WhatsApp message')}`);
+        if (mountedRef.current) {
+          if (imported <= LOG_LIMIT) said(`Imported ${plural(imported, 'WhatsApp message')}`, actionId);
+          else toast(`Imported ${plural(imported, 'WhatsApp message')}`);
+        }
       }
 
       if (mountedRef.current) {

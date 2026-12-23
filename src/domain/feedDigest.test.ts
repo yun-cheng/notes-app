@@ -413,6 +413,16 @@ describe('feedDigest domain ranking, clustering, taste learning, and trends', ()
       enabled: false,
       sources: [],
     });
+    // Bare platform wildcard (`ptt`) expands to sibling boards when disabling one board
+    expect(togglePerBoardAutoSummarize(true, ['ptt', 'dcard:tech_job'], known, 'ptt:stock', false)).toEqual({
+      enabled: true,
+      sources: ['ptt:gossiping', 'dcard:tech_job'],
+    });
+    // Bare platform wildcard in allKnownKeys does not survive when disabling from "All boards" (`[]`)
+    expect(togglePerBoardAutoSummarize(true, [], ['ptt', 'ptt:stock', 'ptt:gossiping'], 'ptt:stock', false)).toEqual({
+      enabled: true,
+      sources: ['ptt:gossiping'],
+    });
 
     // `spaceFeedSourceKey` maps PTT RSS, Dcard RSSHub, generic RSS, and push bridges cleanly
     expect(

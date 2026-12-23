@@ -24,15 +24,38 @@ export function getCurrentLocation(): Promise<CardLocation> {
 /** A space's own choice on this device, Add location being on or off there whatever the default (since 2026-12-05). */
 export type PlaceChoice = 'on' | 'off';
 const CHOICES = 'notes-app:place-by-space';
-let choices: Record<string, PlaceChoice> = readChoices();
+let choicesAccountId: string | null = null;
+const choicesKey = (accountId: string | null) => (accountId ? `${CHOICES}:${accountId}` : CHOICES);
+let choices: Record<string, PlaceChoice> = readChoices(null);
 const choiceListeners = new Set<() => void>();
 
-function readChoices(): Record<string, PlaceChoice> {
+function readChoices(accountId: string | null): Record<string, PlaceChoice> {
   try {
-    const raw = JSON.parse(localStorage.getItem(CHOICES) ?? '{}') as Record<string, unknown>;
+    const raw = JSON.parse(localStorage.getItem(choicesKey(accountId)) ?? '{}') as Record<string, unknown>;
     return Object.fromEntries(Object.entries(raw).filter((e): e is [string, PlaceChoice] => e[1] === 'on' || e[1] === 'off'));
   } catch {
     return {};
+  }
+}
+
+export function setPlaceChoicesAccount(accountId: string | null) {
+  choicesAccountId = accountId;
+  lastPlace = null;
+  choices = readChoices(accountId);
+  choiceListeners.forEach((l) => l());
+}
+
+export function forgetPlaceChoices(accountId: string) {
+  if (choicesAccountId === accountId) {
+    lastPlace = null;
+    choices = {};
+    choiceListeners.forEach((l) => l());
+  }
+  try {
+    localStorage.removeItem(`${CHOICES}:${accountId}`);
+    localStorage.removeItem(CHOICES);
+  } catch {
+    // Ignore storage errors.
   }
 }
 
@@ -46,7 +69,7 @@ export function setPlaceChoice(vaultId: string, choice: PlaceChoice | null) {
   else delete next[vaultId];
   choices = next;
   try {
-    localStorage.setItem(CHOICES, JSON.stringify(next));
+    localStorage.setItem(choicesKey(choicesAccountId), JSON.stringify(next));
   } catch {
     // Kept for this visit.
   }

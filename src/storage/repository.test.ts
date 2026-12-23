@@ -410,4 +410,77 @@ describe('rewrite', () => {
       store.putCards = origPut;
     }
   });
+
+  it('replays multiple uncommitted edits to the same card and preserves prior journal if an edit starts before init()', async () => {
+    const card = await repo.createNote({ title: 'Start', content: doc('body 0') });
+    let savedOps: unknown[] = [
+      { kind: 'update', id: card.id, at: card.updatedAt + 10, patch: { title: 'Edit 1' } },
+      { kind: 'update', id: card.id, at: card.updatedAt + 20, patch: { content: doc('Edit 2') } },
+    ];
+    const journal = {
+      load: () => savedOps as never,
+      save: (ops: readonly unknown[]) => {
+        savedOps = [...ops];
+      },
+    };
+    const booted = new CardRepository(store, jsonCodec, () => clock++, () => `id${++n}`, journal);
+    // Start a boot-time edit BEFORE init() runs — it must not erase pending prior-session journal entries.
+    const other = await repo.createNote({ title: 'Other' });
+    const earlyEdit = booted.update(other.id, { title: 'Early' });
+    await booted.init();
+    await earlyEdit;
+    const replayed = await booted.getCard(card.id);
+    expect(replayed?.title).toBe('Edit 1');
+    expect(replayed?.content).toEqual(doc('Edit 2'));
+    expect((await booted.getCard(other.id))?.title).toBe('Early');
+  });
+
+  it('keeps newly created encrypted-vault cards out of the plaintext crash journal and handles VaultSealed per card in importBackup', async () => {
+    await store.putVaults([
+      { id: 'enc-vault', name: 'Enc', owner_id: 'u1', lock: 'none', ai_access: 'off', created_at: 5000, pin: null, hidden: false },
+    ]);
+    const saved: unknown[][] = [];
+    const journal = {
+      load: () => [],
+      save: (ops: readonly unknown[]) => saved.push([...ops]),
+    };
+    const encCodec = {
+      ...jsonCodec,
+      isEncrypted: (vid: string) => vid === 'enc-vault',
+    };
+    const encRepo = new CardRepository(store, encCodec, () => clock++, () => `enc${++n}`, journal);
+    await encRepo.init();
+    saved.length = 0;
+    const secret = await encRepo.createNote({ title: 'Top Secret', vaultId: 'enc-vault' });
+    await encRepo.update(secret.id, { title: 'Still Secret' });
+    expect(saved).toEqual([]);
+
+    // importBackup skips externally shared cards (unknown vault_id) and skips sealed cards instead of aborting.
+    const sharedRecord = {
+      id: 'shared-card-1',
+      vault_id: 'external-vault',
+      updated_at: 10,
+      deleted: false,
+      seq: 1,
+      payload: JSON.stringify({ type: 'note', title: 'Shared', content: doc('from friend'), tags: [], createdAt: 10 }),
+    };
+    await store.putCards([sharedRecord]);
+    const sealedCodec = {
+      encode: async (payload: Parameters<typeof jsonCodec.encode>[0], ctx: { id: string; vaultId: string }) => {
+        if (ctx.vaultId === 'enc-vault') throw new VaultSealed('enc-vault');
+        return jsonCodec.encode(payload, ctx);
+      },
+      decode: jsonCodec.decode,
+    };
+    const restoreRepo = new CardRepository(store, sealedCodec, () => clock++, () => `res${++n}`);
+    const res = await restoreRepo.importBackup(
+      makeBackup([], [
+        { id: 'shared-card-1', vaultId: 'external-vault', type: 'note', title: 'Overwrite attempt', content: doc('x'), tags: [], createdAt: 10, updatedAt: 9999, deleted: false, seq: 0 },
+        { id: 'sealed-1', vaultId: 'enc-vault', type: 'note', title: 'Sealed', content: doc('s'), tags: [], createdAt: 10, updatedAt: 9999, deleted: false, seq: 0 },
+        { id: 'good-1', vaultId: 'v-main', type: 'note', title: 'Good', content: doc('ok'), tags: [], createdAt: 10, updatedAt: 9999, deleted: false, seq: 0 },
+      ]),
+    );
+    expect(res).toEqual({ added: 1, updated: 0, skipped: 2 });
+    expect((await store.getCard('shared-card-1'))?.vault_id).toBe('external-vault');
+  });
 });

@@ -188,4 +188,51 @@ describe('filesFromZip', () => {
     expect(() => filesFromZip(zip, { maxFiles: 1 })).toThrow(/more than 1 notes/);
     expect(() => filesFromZip(zip, { maxBytes: 8 })).toThrow(/too large/);
   });
+
+  it('skips path-traversal entries and resolves wikilinks to already-imported card IDs rather than phantom IDs', () => {
+    const zip = zipSync({ '../escape.md': strToU8('evil'), 'ok.md': strToU8('safe') });
+    expect(filesFromZip(zip)).toEqual([{ path: 'ok.md', text: 'safe' }]);
+
+    const existingIndex = buildIndex([
+      {
+        id: 'real-existing-id',
+        vaultId: 'v1',
+        type: 'note',
+        title: 'Existing',
+        content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'body' }] }] },
+        tags: [],
+        createdAt: 1,
+        updatedAt: 1,
+        deleted: false,
+        seq: 1,
+      },
+    ]);
+    let seq = 0;
+    const plan = readImport(
+      [
+        { path: 'Existing.md', text: '---\nid: real-existing-id\ntitle: "Existing"\n---\n\nAlready here' },
+        { path: 'Linker.md', text: '# Linker\n\nSee [[Existing]]' },
+      ],
+      existingIndex,
+      () => `new-${++seq}`,
+    );
+    expect(plan.already).toBe(1);
+    expect(plan.entries).toHaveLength(1);
+    const linkNode = plan.entries[0].content.content?.[0]?.content?.find((n) => n.type === 'cardLink');
+    expect(linkNode?.attrs?.id).toBe('real-existing-id');
+
+    // Valid media embed after an unclosed `![broken](` on the same line is still extracted.
+    const embedPlan = readImport(
+      [{ path: 'Embed.md', text: '# Embed\n\n![broken](foo ![ok](pic.png)' }],
+      buildIndex([]),
+      () => 'emb-1',
+    );
+    expect(embedPlan.entries[0].mediaRefs?.map((r) => r.basename)).toEqual(['pic.png']);
+
+    // Large multi-thousand-entry archive unpacks via chunked Unzip without blowing the call stack.
+    const manyEntries: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 2500; i++) manyEntries[`n${i}.md`] = strToU8(`Note ${i}`);
+    const bigZip = zipSync(manyEntries, { level: 0 });
+    expect(filesFromZip(bigZip)).toHaveLength(2500);
+  });
 });

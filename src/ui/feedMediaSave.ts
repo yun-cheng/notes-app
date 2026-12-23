@@ -40,13 +40,14 @@ export function clearFeedMediaSaveState(): void {
   notifySaveListeners();
 }
 
-/** Collects every stored blob ID created by `photos.addBlock('photo', ...)` (display + optional original/motion). */
+/** Collects every stored blob ID created by `photos.addBlock(...)` (display/video + optional poster/original/motion). */
 export function collectPhotoNodeBlobIds(node: JSONNode): string[] {
   const ids: string[] = [];
   const attrs = node.attrs as
-    | { id?: unknown; original?: string | { id?: unknown } | null; motion?: string | { id?: unknown } | null }
+    | { id?: unknown; poster?: unknown; original?: string | { id?: unknown } | null; motion?: string | { id?: unknown } | null }
     | undefined;
   if (typeof attrs?.id === 'string' && attrs.id) ids.push(attrs.id);
+  if (typeof attrs?.poster === 'string' && attrs.poster) ids.push(attrs.poster);
   const orig = attrs?.original;
   if (typeof orig === 'string' && orig) ids.push(orig);
   else if (orig && typeof orig === 'object' && typeof orig.id === 'string' && orig.id) ids.push(orig.id);

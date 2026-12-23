@@ -87,22 +87,47 @@ const letGo = (root: HTMLElement | null) => {
  * kept (the newest few hundred) so it stays hidden.
  */
 const HIDDEN_KEY = 'voice-transcripts-hidden';
-let hidden: ReadonlySet<string> = (() => {
+let voiceHiddenAccountId: string | null = null;
+const hiddenStorageKey = (accountId: string | null) => (accountId ? `${HIDDEN_KEY}:${accountId}` : HIDDEN_KEY);
+
+function readHidden(accountId: string | null): ReadonlySet<string> {
   try {
-    const ids = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? '[]') as unknown;
+    const ids = JSON.parse(localStorage.getItem(hiddenStorageKey(accountId)) ?? '[]') as unknown;
     return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : []);
   } catch {
     return new Set<string>();
   }
-})();
+}
+
+let hidden: ReadonlySet<string> = readHidden(null);
 const hiddenListeners = new Set<() => void>();
+
+export function setVoiceHiddenAccount(accountId: string | null) {
+  voiceHiddenAccountId = accountId;
+  hidden = readHidden(accountId);
+  hiddenListeners.forEach((l) => l());
+}
+
+export function forgetVoiceHidden(accountId: string) {
+  if (voiceHiddenAccountId === accountId) {
+    hidden = new Set<string>();
+    hiddenListeners.forEach((l) => l());
+  }
+  try {
+    localStorage.removeItem(`${HIDDEN_KEY}:${accountId}`);
+    localStorage.removeItem(HIDDEN_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 function setHidden(id: string, hide: boolean) {
   const next = new Set(hidden);
   next.delete(id);
   if (hide) next.add(id);
   hidden = next;
   try {
-    localStorage.setItem(HIDDEN_KEY, JSON.stringify([...next].slice(-500)));
+    localStorage.setItem(hiddenStorageKey(voiceHiddenAccountId), JSON.stringify([...next].slice(-500)));
   } catch {
     // Hidden this visit only.
   }

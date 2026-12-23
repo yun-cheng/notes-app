@@ -7,6 +7,7 @@
  */
 
 import { clipPlaceBytes } from './videoMeta';
+import { crc32 } from './zip';
 
 /** Bytes changed, by where they were: a run starting at `at`, as it was. */
 export type PlacePatch = [at: number, was: Uint8Array][];
@@ -67,14 +68,16 @@ function jpegRegions(b: Uint8Array): Regions | null {
     const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
     const little = b[t] === 0x49;
     const ifd = t + view.getUint32(t + 4, little);
-    if (ifd + 2 > b.length) return null;
+    if (ifd < t + 8 || ifd + 2 > b.length) return null;
     const count = view.getUint16(ifd, little);
+    if (count > 1024) return null;
     for (let i = 0; i < count; i++) {
       const e = ifd + 2 + i * 12;
       if (e + 12 > b.length) return null;
       if (view.getUint16(e, little) !== 0xb002) continue;
       const entries = t + view.getUint32(e + 8, little);
-      const n = view.getUint32(e + 4, little) / 16;
+      const n = Math.floor(view.getUint32(e + 4, little) / 16);
+      if (n > 1024 || entries < 0 || entries + n * 16 > b.length) return null;
       for (let k = 1; k < n; k++) {
         const offset = view.getUint32(entries + k * 16 + 8, little);
         if (!offset) continue;
@@ -86,6 +89,29 @@ function jpegRegions(b: Uint8Array): Regions | null {
     }
   }
   return regions;
+}
+
+const isPng = (b: Uint8Array) => b.length >= 8 && b[0] === 0x89 && fourcc(b, 1) === 'PNG\r';
+
+/** Whether a PNG chunk carries compressed XMP/EXIF that cannot be stripped in-place without inflating. */
+function isCompressedPngMeta(b: Uint8Array, typeStart: number, dataEnd: number): boolean {
+  const type = fourcc(b, typeStart);
+  if (type !== 'iTXt' && type !== 'zTXt') return false;
+  const dataStart = typeStart + 4;
+  let nul = dataStart;
+  while (nul < dataEnd && b[nul] !== 0) nul++;
+  if (nul >= dataEnd) return true;
+  const keyword = new TextDecoder('latin1').decode(b.subarray(dataStart, nul)).toLowerCase();
+  const isMetaKey =
+    keyword === 'xml:com.adobe.xmp' ||
+    keyword.includes('xmp') ||
+    keyword.includes('exif') ||
+    keyword.includes('app1');
+  if (!isMetaKey) return false;
+  if (type === 'zTXt') return true;
+  // iTXt: keyword \0 compressionFlag compressionMethod ...
+  if (nul + 1 >= dataEnd) return true;
+  return b[nul + 1] !== 0;
 }
 
 /** A PNG's chunks that can hold EXIF or XMP (eXIf, and the text chunks), from their type on. */
@@ -125,10 +151,11 @@ function isoBoxes(b: Uint8Array, start: number, end: number): { type: string; st
     let size = u32(b, at);
     let header = 8;
     if (size === 1) {
+      if (at + 16 > end) return null;
       size = uint(b, at + 8, 8);
       header = 16;
     } else if (size === 0) size = end - at;
-    if (size < header || at + size > end) return null;
+    if (!Number.isSafeInteger(size) || size < header || at + size > end) return null;
     boxes.push({ type: fourcc(b, at + 4), start: at, body: at + header, end: at + size });
     at += size;
   }
@@ -141,34 +168,49 @@ function isoBoxes(b: Uint8Array, start: number, end: number): { type: string; st
  */
 function isoRegions(b: Uint8Array): Regions | null {
   const meta = isoBoxes(b, 0, b.length)?.find((x) => x.type === 'meta');
-  if (!meta) return null;
+  if (!meta || meta.body + 4 > meta.end) return null;
   const inner = isoBoxes(b, meta.body + 4, meta.end);
   const iinf = inner?.find((x) => x.type === 'iinf');
   const iloc = inner?.find((x) => x.type === 'iloc');
   if (!inner || !iinf || !iloc) return null;
+  if (iinf.body + 4 > iinf.end) return null;
   const wanted = new Set<number>();
   const v = b[iinf.body];
-  const infes = isoBoxes(b, iinf.body + 4 + (v === 0 ? 2 : 4), iinf.end);
+  const iinfStart = iinf.body + 4 + (v === 0 ? 2 : 4);
+  if (iinfStart > iinf.end) return null;
+  const infes = isoBoxes(b, iinfStart, iinf.end);
   if (!infes) return null;
   for (const infe of infes) {
+    if (infe.type !== 'infe' || infe.body >= infe.end) continue;
     const version = b[infe.body];
-    if (infe.type !== 'infe' || version < 2) continue;
+    if (version < 2) continue;
+    const minLen = version === 2 ? 12 : 14;
+    if (infe.body + minLen > infe.end) return null;
     const id = version === 2 ? u16(b, infe.body + 4) : u32(b, infe.body + 4);
     const type = fourcc(b, infe.body + (version === 2 ? 8 : 10));
     if (type === 'Exif' || type === 'mime') wanted.add(id);
   }
   const regions: Regions = [[meta.start, meta.end]];
+  if (iloc.body + 6 > iloc.end) return null;
   const lv = b[iloc.body];
+  if (lv > 2) return null;
   let at = iloc.body + 4;
   const offsetSize = b[at] >> 4;
   const lengthSize = b[at] & 15;
   const baseSize = b[at + 1] >> 4;
   const indexSize = lv === 1 || lv === 2 ? b[at + 1] & 15 : 0;
+  const validSize = (n: number) => n === 0 || n === 4 || n === 8;
+  if (!validSize(offsetSize) || !validSize(lengthSize) || !validSize(baseSize) || !validSize(indexSize)) return null;
   at += 2;
+  const countBytes = lv < 2 ? 2 : 4;
+  if (at + countBytes > iloc.end) return null;
   const count = lv < 2 ? u16(b, at) : u32(b, at);
-  at += lv < 2 ? 2 : 4;
+  if (count > 65_536) return null;
+  at += countBytes;
+  const extentBytes = indexSize + offsetSize + lengthSize;
   for (let i = 0; i < count; i++) {
-    if (at > iloc.end) return null;
+    const itemHead = (lv < 2 ? 2 : 4) + (lv === 1 || lv === 2 ? 2 : 0) + 2 + baseSize + 2;
+    if (at + itemHead > iloc.end) return null;
     const id = lv < 2 ? u16(b, at) : u32(b, at);
     at += lv < 2 ? 2 : 4;
     const method = lv === 1 || lv === 2 ? b[at + 1] & 15 : 0;
@@ -178,6 +220,8 @@ function isoRegions(b: Uint8Array): Regions | null {
     at += baseSize;
     const extents = u16(b, at);
     at += 2;
+    if (extentBytes === 0 && extents > 1) return null;
+    if (at + extents * extentBytes > iloc.end) return null;
     for (let k = 0; k < extents; k++) {
       at += indexSize;
       const offset = uint(b, at, offsetSize);
@@ -187,8 +231,9 @@ function isoRegions(b: Uint8Array): Regions | null {
       if (!wanted.has(id)) continue;
       // Kept in the meta box's own data (idat), which is covered already; anything else isn't read here.
       if (method === 1) continue;
-      if (method !== 0 || !Number.isFinite(base + offset + length)) return null;
+      if (method !== 0 || !Number.isSafeInteger(base + offset + length)) return null;
       regions.push([base + offset, length ? base + offset + length : b.length]);
+      if (regions.length > 256) return null;
     }
   }
   return regions.every(([s, e]) => s >= 0 && e <= b.length && s <= e) ? regions : null;
@@ -269,33 +314,60 @@ function tiffStarts(bytes: Uint8Array, regions: Regions): number[] {
 const SIZES: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8 };
 
 /** A CR3's GPS TIFF's own directory, which is the GPS directory itself. */
-function ownDirectory(b: Uint8Array, t: number): { at: number; count: number } | false {
+function ownDirectory(b: Uint8Array, t: number): { at: number; count: number }[] | false {
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const little = b[t] === 0x49;
   const at = t + view.getUint32(t + 4, little);
-  if (at + 2 > b.length) return false;
+  if (at < t + 8 || at + 2 > b.length) return false;
   const count = view.getUint16(at, little);
-  return at + 2 + count * 12 <= b.length ? { at, count } : false;
+  return at + 2 + count * 12 <= b.length ? [{ at, count }] : false;
 }
 
-/** The GPS directory of the TIFF at `t`: where it is and how many entries it says it has; null for none, false for a TIFF that doesn't read. */
-function gpsOf(b: Uint8Array, t: number): { at: number; count: number } | null | false {
+const MAX_IFD_WALK = 64;
+
+/** All GPS directories referenced by the TIFF at `t` (across IFD0, IFD1+, duplicate tags, and chained GPS IFDs); false if unreadable. */
+function gpsDirs(b: Uint8Array, t: number): { at: number; count: number }[] | false {
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const little = b[t] === 0x49;
-  const inside = (at: number, length: number) => at >= 0 && at + length <= b.length;
-  const ifd0 = t + view.getUint32(t + 4, little);
-  if (!inside(ifd0, 2)) return false;
-  const count = view.getUint16(ifd0, little);
-  if (!inside(ifd0 + 2, count * 12)) return false;
-  for (let i = 0; i < count; i++) {
-    const entry = ifd0 + 2 + i * 12;
-    if (view.getUint16(entry, little) !== 0x8825) continue;
-    const gps = t + view.getUint32(entry + 8, little);
-    if (!inside(gps, 2)) return false;
-    const n = view.getUint16(gps, little);
-    return inside(gps + 2, n * 12) ? { at: gps, count: n } : false;
+  const inside = (at: number, length: number) => at >= t + 8 && at + length <= b.length;
+  const seenIfd = new Set<number>();
+  const seenGps = new Set<number>();
+  const found: { at: number; count: number }[] = [];
+
+  let ifd = t + view.getUint32(t + 4, little);
+  for (let steps = 0; steps < MAX_IFD_WALK; steps++) {
+    if (!inside(ifd, 2)) return false;
+    if (seenIfd.has(ifd)) break;
+    seenIfd.add(ifd);
+    const count = view.getUint16(ifd, little);
+    if (!inside(ifd + 2, count * 12)) return false;
+    for (let i = 0; i < count; i++) {
+      const entry = ifd + 2 + i * 12;
+      if (view.getUint16(entry, little) !== 0x8825) continue;
+      let gps = t + view.getUint32(entry + 8, little);
+      for (let gStep = 0; gStep < MAX_IFD_WALK; gStep++) {
+        if (!inside(gps, 2)) return false;
+        if (seenGps.has(gps)) break;
+        seenGps.add(gps);
+        const n = view.getUint16(gps, little);
+        if (!inside(gps + 2, n * 12)) return false;
+        found.push({ at: gps, count: n });
+        const nextPtr = gps + 2 + n * 12;
+        if (!inside(nextPtr, 4)) break;
+        const nextOff = view.getUint32(nextPtr, little);
+        if (nextOff === 0) break;
+        if (gStep === MAX_IFD_WALK - 1) return false;
+        gps = t + nextOff;
+      }
+    }
+    const nextIfdPtr = ifd + 2 + count * 12;
+    if (!inside(nextIfdPtr, 4)) break;
+    const nextIfdOff = view.getUint32(nextIfdPtr, little);
+    if (nextIfdOff === 0) break;
+    if (steps === MAX_IFD_WALK - 1) return false;
+    ifd = t + nextIfdOff;
   }
-  return null;
+  return found;
 }
 
 /** Writes over bytes in place, keeping what was there, to put back (`PlacePatch`), when asked to. */
@@ -312,23 +384,41 @@ function writer(b: Uint8Array, patch: PlacePatch | null): Writer {
   };
 }
 
-/** Empties the GPS directory of the TIFF at `t`, in place: its entries and what they point to zeroed, and it says it holds none. */
-function emptyGps(b: Uint8Array, t: number, write: Writer, gps = gpsOf(b, t)): boolean {
-  if (gps === false) return false;
-  if (!gps) return true;
+function writeBytes(b: Uint8Array, patch: PlacePatch | null, at: number, next: Uint8Array) {
+  if (at < 0 || at + next.length > b.length) return;
+  let changes = false;
+  for (let i = 0; i < next.length; i++) if (b[at + i] !== next[i]) changes = true;
+  if (!changes) return;
+  patch?.push([at, b.slice(at, at + next.length)]);
+  b.set(next, at);
+}
+
+/** Empties all GPS directories of the TIFF at `t`, in place: their entries and out-of-line payloads zeroed, and counts cleared. */
+function emptyGps(b: Uint8Array, t: number, write: Writer, dirs: { at: number; count: number }[] | false = gpsDirs(b, t)): boolean {
+  if (dirs === false) return false;
+  if (!dirs.length) return true;
   const view = new DataView(b.buffer, b.byteOffset, b.byteLength);
   const little = b[t] === 0x49;
-  for (let k = 0; k < gps.count; k++) {
-    const e = gps.at + 2 + k * 12;
-    const size = (SIZES[view.getUint16(e + 2, little)] ?? 1) * view.getUint32(e + 4, little);
-    if (size > 4) write(t + view.getUint32(e + 8, little), 0, size);
-    write(e, 0, 12);
+  for (const gps of dirs) {
+    for (let k = 0; k < gps.count; k++) {
+      const e = gps.at + 2 + k * 12;
+      const size = (SIZES[view.getUint16(e + 2, little)] ?? 1) * view.getUint32(e + 4, little);
+      if (size > 4) {
+        const off = t + view.getUint32(e + 8, little);
+        if (!Number.isSafeInteger(off) || off < t + 8 || off + size > b.length) return false;
+        write(off, 0, size);
+      }
+      write(e, 0, 12);
+    }
+    write(gps.at, 0, 2);
+    const nextPtr = gps.at + 2 + gps.count * 12;
+    if (nextPtr + 4 <= b.length) write(nextPtr, 0, 4);
   }
-  write(gps.at, 0, 2);
   return true;
 }
 
-const XMP_FIELD = /GPS(?:Latitude|Longitude|Altitude|DestLatitude|DestLongitude|DestBearing|ImgDirection|Speed|TimeStamp)(?:Ref)?\s*(?:=\s*"([^"]*)"|>([^<]*)<)/g;
+const XMP_FIELD =
+  /GPS(?:Latitude|Longitude|Altitude|DestLatitude|DestLongitude|DestBearing|DestDistance|ImgDirection|Speed|Track|AreaInformation|ProcessingMethod|MapDatum|TimeStamp|DateStamp)(?:Ref)?\s*(?:=\s*"([^"]*)"|=\s*'([^']*)'|(?:\s+[^>]*)?>([^<]*)<)/g;
 const XMP_OPEN = [ascii('<x:xmpmeta'), ascii('<rdf:RDF')];
 const XMP_CLOSE = [ascii('</x:xmpmeta>'), ascii('</rdf:RDF>')];
 
@@ -362,7 +452,7 @@ function* xmpFields(bytes: Uint8Array, regions: Regions): Generator<{ at: number
   for (const [start, end] of xmpRanges(bytes, regions)) {
     const text = latin1.decode(bytes.subarray(start, end));
     for (const m of text.matchAll(XMP_FIELD)) {
-      const value = m[1] ?? m[2] ?? '';
+      const value = m[1] ?? m[2] ?? m[3] ?? '';
       yield { at: start + m.index! + m[0].length - 1 - value.length, value, ref: /Ref$/.test(m[0].split(/[\s=>]/)[0]) };
     }
   }
@@ -371,12 +461,12 @@ function* xmpFields(bytes: Uint8Array, regions: Regions): Generator<{ at: number
 /** Whether the bytes still say where the photo was taken: a GPS directory with entries, or an XMP GPS field with a value. */
 export function saysPlace(bytes: Uint8Array, regions: Regions = regionsOf(bytes)): boolean {
   for (const t of tiffStarts(bytes, regions)) {
-    const gps = gpsOf(bytes, t);
-    if (gps && gps.count > 0) return true;
+    const dirs = gpsDirs(bytes, t);
+    if (dirs && dirs.some((gps) => gps.count > 0)) return true;
   }
   for (const t of cr3Gps(bytes)) {
-    const gps = ownDirectory(bytes, t);
-    if (gps && gps.count > 0) return true;
+    const dirs = ownDirectory(bytes, t);
+    if (dirs && dirs.some((gps) => gps.count > 0)) return true;
   }
   for (const f of xmpFields(bytes, regions)) if (f.value.trim() && !f.ref) return true;
   return clipBytes(bytes, regions).some(([at, length]) => bytes.subarray(at, at + length).some((v) => v !== 0x20 && v !== 0));
@@ -392,13 +482,27 @@ export function stripPlace(bytes: Uint8Array, { inPlace = false, keepPatch = tru
   if (strict && !known(bytes)) return null;
   const out = inPlace ? bytes : bytes.slice();
   const patch: PlacePatch = [];
-  const write = writer(out, keepPatch ? patch : null);
+  const patchRef = keepPatch ? patch : null;
+  const write = writer(out, patchRef);
   // Where it is, read once: taking a place out changes no length, so it stays where it was.
-  const regions = regionsOf(out);
+  const pngChunks = isPng(out) ? pngRegions(out) : null;
+  if (isPng(out) && !pngChunks) return null;
+  if (pngChunks?.some(([s, e]) => isCompressedPngMeta(out, s, e))) return null;
+  const regions = pngChunks ?? regionsOf(out);
   for (const t of tiffStarts(out, regions)) if (!emptyGps(out, t, write)) return null;
   for (const t of cr3Gps(out)) if (!emptyGps(out, t, write, ownDirectory(out, t))) return null;
   for (const [at, length] of clipBytes(out, regions)) write(at, 0x20, length);
   for (const f of [...xmpFields(out, regions)]) write(f.at, 0x20, f.value.length);
+  if (pngChunks) {
+    const crcBuf = new Uint8Array(4);
+    const crcView = new DataView(crcBuf.buffer);
+    for (const [typeStart, dataEnd] of pngChunks) {
+      if (dataEnd + 4 <= out.length) {
+        crcView.setUint32(0, crc32(out.subarray(typeStart, dataEnd)), false);
+        writeBytes(out, patchRef, dataEnd, crcBuf);
+      }
+    }
+  }
   if (saysPlace(out, regions)) return null;
   return { bytes: out, patch };
 }

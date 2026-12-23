@@ -12,11 +12,15 @@ const LEGACY_JOURNAL = 'notes-app:journal';
 export async function claimLegacyNotes(repo: CardRepository): Promise<number> {
   if (!(await Dexie.exists(LEGACY_DB))) return 0;
   const store = new DexieStore(LEGACY_DB);
-  const legacy = new CardRepository(store, jsonCodec, undefined, undefined, localStorageJournal(LEGACY_JOURNAL));
-  await legacy.init();
-  const { vaults, cards } = await legacy.exportAll();
-  if (cards.length) await repo.importBackup(makeBackup(vaults, cards));
-  await store.destroy();
-  localStorage.removeItem(LEGACY_JOURNAL);
-  return cards.length;
+  try {
+    const legacy = new CardRepository(store, jsonCodec, undefined, undefined, localStorageJournal(LEGACY_JOURNAL));
+    await legacy.init();
+    const { vaults, cards } = await legacy.exportAll();
+    if (cards.length) await repo.importBackup(makeBackup(vaults, cards));
+    await store.destroy();
+    localStorage.removeItem(LEGACY_JOURNAL);
+    return cards.length;
+  } finally {
+    store.close({ permanent: true });
+  }
 }

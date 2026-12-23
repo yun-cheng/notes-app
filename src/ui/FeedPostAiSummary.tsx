@@ -3,9 +3,10 @@ import { plainText } from '../domain/content';
 import { shouldAutoSummarizePost, type FeedCardAi } from '../domain/feedDigest';
 import type { NoteCard, TodoCard } from '../domain/types';
 import { useServices } from '../state/CardsContext';
-import { enrichFeedDigest } from '../sync/http';
+import { enrichFeedDigest, getRequestAccount } from '../sync/http';
 import {
-  getCachedFeedCardAi,
+  ensureFeedAutoSummarizePrefsLoaded,
+  getCachedFeedCardAiEntry,
   putCachedFeedCardAiBatch,
   useFeedAutoSummarizePrefs,
 } from './feedAutoSummarizePrefs';
@@ -38,19 +39,32 @@ export function FeedPostAiSummary({
   manualTrigger = null,
   onStatusChange,
 }: FeedPostAiSummaryProps) {
-  const { accountId } = useServices();
+  const { accountId, latest } = useServices();
   const autoSummarizePrefs = useFeedAutoSummarizePrefs(cloudAiAllowed);
-  // Only resolve an explicit language once prefs are loaded; before that, let the server use `profile.lang`.
+  // Only resolve an explicit language once prefs are loaded; before that, `runSummarize` awaits prefs first.
   const resolvedLang = autoSummarizePrefs ? autoSummarizePrefs.lang || canonicalBrowserLang() : undefined;
 
-  const [ai, setAi] = useState<FeedCardAi | null>(() => getCachedFeedCardAi(accountId, card.id, resolvedLang));
-  const [cached, setCached] = useState<boolean>(() => getCachedFeedCardAi(accountId, card.id, resolvedLang) !== null);
+  const plainBody = useMemo(() => plainText(card.content), [card.content]);
+  const bodyLength = plainBody.trim().length;
+  const sourceKey = `${card.title}\n${plainBody.length}\n${plainBody.slice(0, 1200)}`;
+  const dcardDetailSyncedAt = card.feed?.dcardDetailSyncedAt ?? 0;
+
+  const initialEntry = getCachedFeedCardAiEntry(accountId, card.id, resolvedLang, {
+    sourceKey,
+    minUpdatedAt: dcardDetailSyncedAt,
+  });
+  const [ai, setAi] = useState<FeedCardAi | null>(() => initialEntry?.ai ?? null);
+  const [cached, setCached] = useState<boolean>(() => initialEntry !== null);
   const [summarizing, setSummarizing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
   const cardIdRef = useRef(card.id);
   const accountIdRef = useRef(accountId);
+  const resolvedLangRef = useRef<string | undefined>(resolvedLang);
+  const sourceKeyRef = useRef(sourceKey);
+  const aiSourceKeyRef = useRef<string | null>(initialEntry?.verified ? sourceKey : null);
+  const prevLangRef = useRef<string | undefined>(resolvedLang);
   const reqSeqRef = useRef(0);
   const summarizingRef = useRef(false);
   const autoSummarizedForRef = useRef<string | null>(null);
@@ -58,6 +72,8 @@ export function FeedPostAiSummary({
 
   cardIdRef.current = card.id;
   accountIdRef.current = accountId;
+  resolvedLangRef.current = resolvedLang;
+  sourceKeyRef.current = sourceKey;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -70,50 +86,104 @@ export function FeedPostAiSummary({
     reqSeqRef.current++;
     summarizingRef.current = false;
     autoSummarizedForRef.current = null;
-    const pre = getCachedFeedCardAi(accountId, card.id, resolvedLang);
-    setAi(pre);
+    const pre = getCachedFeedCardAiEntry(accountId, card.id, resolvedLangRef.current, {
+      sourceKey: sourceKeyRef.current,
+      minUpdatedAt: dcardDetailSyncedAt,
+    });
+    aiSourceKeyRef.current = pre?.verified ? sourceKeyRef.current : null;
+    setAi(pre?.ai ?? null);
     setCached(pre !== null);
     setSummarizing(false);
     setError(null);
-    // Reset only on card or account switch; language changes are handled in the effect below.
+    // Reset only on card or account switch; language & body upgrades are handled below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, accountId]);
 
-  // Drop stale-language summaries when the user changes AI language in settings.
+  // Cancel stale in-flight requests and drop mismatched summaries when AI language changes.
   useEffect(() => {
-    if (!resolvedLang || !ai) return;
-    if (ai.lang && !sameLanguageCode(ai.lang, resolvedLang)) {
-      const match = getCachedFeedCardAi(accountId, card.id, resolvedLang);
-      setAi(match);
+    const prevLang = prevLangRef.current;
+    prevLangRef.current = resolvedLang;
+    if (!resolvedLang) return;
+    const langChanged = !!prevLang && !sameLanguageCode(prevLang, resolvedLang);
+    if (langChanged && summarizingRef.current) {
+      reqSeqRef.current++;
+      summarizingRef.current = false;
+      autoSummarizedForRef.current = null;
+      setSummarizing(false);
+    }
+    if (ai && ai.lang && !sameLanguageCode(ai.lang, resolvedLang)) {
+      const match = getCachedFeedCardAiEntry(accountId, card.id, resolvedLang, {
+        sourceKey: sourceKeyRef.current,
+        minUpdatedAt: dcardDetailSyncedAt,
+      });
+      aiSourceKeyRef.current = match?.verified ? sourceKeyRef.current : null;
+      setAi(match?.ai ?? null);
       setCached(match !== null);
       if (!match) autoSummarizedForRef.current = null;
     }
-  }, [resolvedLang, ai, accountId, card.id]);
+  }, [resolvedLang, ai, accountId, card.id, dcardDetailSyncedAt]);
+
+  // Invalidate stale snippet summary if the post content upgrades (e.g. Dcard full-body sync or edit).
+  useEffect(() => {
+    if (!ai) return;
+    // Only apply timestamp-based staleness to unverified batch-cached summaries; a summary already
+    // verified for the current `sourceKey` must not be invalidated when `dcardDetailSyncedAt` ticks.
+    const staleBySync = aiSourceKeyRef.current === null && dcardDetailSyncedAt > 0 && ai.updatedAt < dcardDetailSyncedAt;
+    const staleByContent = aiSourceKeyRef.current !== null && aiSourceKeyRef.current !== sourceKey;
+    if (staleBySync || staleByContent) {
+      const fresh = getCachedFeedCardAiEntry(accountId, card.id, resolvedLangRef.current, {
+        sourceKey,
+        minUpdatedAt: dcardDetailSyncedAt,
+      });
+      aiSourceKeyRef.current = fresh?.verified ? sourceKey : null;
+      setAi(fresh?.ai ?? null);
+      setCached(fresh !== null);
+      if (!fresh) autoSummarizedForRef.current = null;
+    }
+  }, [ai, sourceKey, dcardDetailSyncedAt, accountId, card.id]);
 
   useEffect(() => {
     onStatusChange?.({ hasSummary: !!ai?.summary, summarizing });
   }, [card.id, ai?.summary, summarizing, onStatusChange]);
-
-  const bodyLength = useMemo(() => plainText(card.content).trim().length, [card.content]);
 
   const runSummarize = useCallback(
     async (force = false) => {
       if (!cloudAiAllowed || summarizingRef.current) return;
       const targetCardId = card.id;
       const targetAccountId = accountId;
+      const reqSourceKey = sourceKeyRef.current;
       summarizingRef.current = true;
       autoSummarizedForRef.current = targetCardId;
       const seq = ++reqSeqRef.current;
       setSummarizing(true);
       setError(null);
       try {
-        const res = await enrichFeedDigest({
-          cardIds: [targetCardId],
-          vaultId: card.vaultId,
-          ...(resolvedLang ? { lang: resolvedLang } : {}),
-          maxItems: 1,
-          ...(force ? { force: true } : {}),
-        });
+        let effectiveLang = resolvedLangRef.current;
+        if (!effectiveLang) {
+          const loaded = await ensureFeedAutoSummarizePrefsLoaded(targetAccountId);
+          if (
+            !mountedRef.current ||
+            cardIdRef.current !== targetCardId ||
+            accountIdRef.current !== targetAccountId ||
+            seq !== reqSeqRef.current
+          ) {
+            return;
+          }
+          effectiveLang = resolvedLangRef.current ?? (loaded?.lang || canonicalBrowserLang());
+        }
+        if (targetAccountId && targetAccountId !== 'local' && getRequestAccount() !== targetAccountId) {
+          return;
+        }
+        const res = await enrichFeedDigest(
+          {
+            cardIds: [targetCardId],
+            vaultId: card.vaultId,
+            lang: effectiveLang,
+            maxItems: 1,
+            ...(force ? { force: true } : {}),
+          },
+          targetAccountId,
+        );
         if (
           !mountedRef.current ||
           cardIdRef.current !== targetCardId ||
@@ -122,12 +192,35 @@ export function FeedPostAiSummary({
         ) {
           return;
         }
+        const expectedLang = resolvedLangRef.current ?? effectiveLang;
         const match = res.enriched.find((e) => e.cardId === targetCardId) ?? null;
         if (match?.summary) {
+          if (match.lang && expectedLang && !sameLanguageCode(match.lang, expectedLang)) {
+            return;
+          }
+          if (reqSourceKey !== sourceKeyRef.current) {
+            autoSummarizedForRef.current = null;
+            return;
+          }
+          aiSourceKeyRef.current = reqSourceKey;
           setAi(match);
           const wasCached = (res.cacheHits ?? 0) > 0 && (res.freshCount ?? 0) === 0;
           setCached(wasCached);
-          putCachedFeedCardAiBatch(targetAccountId, [match], { notify: true });
+          const homeVault = latest().vaults.find((v) => v.id === card.vaultId);
+          const isPrivate =
+            !homeVault ||
+            !!homeVault.encryption ||
+            homeVault.lock === 'pin' ||
+            !!homeVault.pin ||
+            !!homeVault.hidden ||
+            !!homeVault.members_need_pin ||
+            !!homeVault.withheld;
+          if (!isPrivate) {
+            putCachedFeedCardAiBatch(targetAccountId, [match], {
+              notify: true,
+              sourceKeys: new Map([[targetCardId, reqSourceKey]]),
+            });
+          }
         } else {
           setError('Could not generate a summary for this post.');
         }
@@ -149,7 +242,7 @@ export function FeedPostAiSummary({
         }
       }
     },
-    [cloudAiAllowed, card.id, card.vaultId, accountId, resolvedLang],
+    [cloudAiAllowed, card.id, card.vaultId, accountId, latest],
   );
 
   // Manual trigger from the post action bar's "Summarize post" button (scoped to `card.id`).

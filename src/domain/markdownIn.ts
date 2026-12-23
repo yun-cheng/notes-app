@@ -12,7 +12,11 @@ function withMark(nodes: JSONNode[], mark: Mark): JSONNode[] {
   return nodes.map((n) => (n.type === 'text' ? { ...n, marks: [...(n.marks ?? []), mark] } : n));
 }
 
-function inline(text: string, resolve: LinkResolver): JSONNode[] {
+const MAX_MD_DEPTH = 24;
+const MAX_INLINE_DEPTH = 16;
+
+function inline(text: string, resolve: LinkResolver, depth = 0): JSONNode[] {
+  if (depth >= MAX_INLINE_DEPTH) return text ? [{ type: 'text', text }] : [];
   const out: JSONNode[] = [];
   const push = (t: string) => {
     if (!t) return;
@@ -31,11 +35,11 @@ function inline(text: string, resolve: LinkResolver): JSONNode[] {
       const target = resolve(link.trim());
       if (target) out.push({ type: 'cardLink', attrs: { id: target.id, label: target.label } });
       else push(m[0]);
-    } else if (label !== undefined) out.push(...withMark(inline(label, resolve), { type: 'link', attrs: { href } }));
-    else if ((bold ?? bold2) !== undefined) out.push(...withMark(inline(bold ?? bold2, resolve), { type: 'bold' }));
-    else if (strike !== undefined) out.push(...withMark(inline(strike, resolve), { type: 'strike' }));
-    else if (hidden !== undefined) out.push(...withMark(inline(hidden, resolve), { type: 'hidden' }));
-    else out.push(...withMark(inline(em ?? em2, resolve), { type: 'italic' }));
+    } else if (label !== undefined) out.push(...withMark(inline(label, resolve, depth + 1), { type: 'link', attrs: { href } }));
+    else if ((bold ?? bold2) !== undefined) out.push(...withMark(inline(bold ?? bold2, resolve, depth + 1), { type: 'bold' }));
+    else if (strike !== undefined) out.push(...withMark(inline(strike, resolve, depth + 1), { type: 'strike' }));
+    else if (hidden !== undefined) out.push(...withMark(inline(hidden, resolve, depth + 1), { type: 'hidden' }));
+    else out.push(...withMark(inline(em ?? em2, resolve, depth + 1), { type: 'italic' }));
   }
   push(text.slice(at));
   return out;
@@ -60,7 +64,23 @@ const PHOTO = /^!\[([^\]]*)\]\(attachment:([\w-]{8,64})\)$/;
 const FILE = /^\[([^\]]*)\]\(attachment:([\w-]{8,64})\)$/;
 const indentOf = (line: string) => line.match(/^\s*/)![0].replace(/\t/g, '  ').length;
 
-function blocks(lines: string[], resolve: LinkResolver): JSONNode[] {
+function stripTrailingHashes(s: string): string {
+  let end = s.length;
+  while (end > 0 && (s[end - 1] === ' ' || s[end - 1] === '\t')) end--;
+  let hashEnd = end;
+  while (hashEnd > 0 && s[hashEnd - 1] === '#') hashEnd--;
+  if (hashEnd < end && (hashEnd === 0 || s[hashEnd - 1] === ' ' || s[hashEnd - 1] === '\t')) {
+    end = hashEnd;
+    while (end > 0 && (s[end - 1] === ' ' || s[end - 1] === '\t')) end--;
+  }
+  return s.slice(0, end);
+}
+
+function blocks(lines: string[], resolve: LinkResolver, depth = 0): JSONNode[] {
+  if (depth >= MAX_MD_DEPTH) {
+    const nonEmpty = lines.filter((l) => l.trim());
+    return nonEmpty.length ? [paragraph(nonEmpty, resolve)] : [];
+  }
   const out: JSONNode[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -82,9 +102,9 @@ function blocks(lines: string[], resolve: LinkResolver): JSONNode[] {
       continue;
     }
 
-    const heading = trimmed.match(/^(#{1,6})\s+(.*?)\s*#*$/);
+    const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
-      const content = inline(heading[2], resolve);
+      const content = inline(stripTrailingHashes(heading[2]), resolve);
       out.push({ type: 'heading', attrs: { level: Math.min(heading[1].length, 3) }, ...(content.length ? { content } : {}) });
       i++;
       continue;
@@ -113,13 +133,13 @@ function blocks(lines: string[], resolve: LinkResolver): JSONNode[] {
     if (trimmed.startsWith('>')) {
       const quoted: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) quoted.push(lines[i++].trim().replace(/^>\s?/, ''));
-      out.push({ type: 'blockquote', content: blocksOrEmpty(quoted, resolve) });
+      out.push({ type: 'blockquote', content: blocksOrEmpty(quoted, resolve, depth + 1) });
       continue;
     }
 
     const item = line.match(LIST_ITEM);
     if (item) {
-      const [list, next] = parseList(lines, i, resolve);
+      const [list, next] = parseList(lines, i, resolve, depth + 1);
       out.push(list);
       i = next;
       continue;
@@ -132,8 +152,8 @@ function blocks(lines: string[], resolve: LinkResolver): JSONNode[] {
   return out;
 }
 
-function blocksOrEmpty(lines: string[], resolve: LinkResolver): JSONNode[] {
-  const parsed = blocks(lines, resolve);
+function blocksOrEmpty(lines: string[], resolve: LinkResolver, depth = 0): JSONNode[] {
+  const parsed = blocks(lines, resolve, depth);
   return parsed.length ? parsed : [{ type: 'paragraph' }];
 }
 
@@ -143,7 +163,7 @@ function startsBlock(line: string): boolean {
 }
 
 /** A list and everything indented under its items, which may include nested lists. */
-function parseList(lines: string[], start: number, resolve: LinkResolver): [JSONNode, number] {
+function parseList(lines: string[], start: number, resolve: LinkResolver, depth = 0): [JSONNode, number] {
   const first = lines[start].match(LIST_ITEM)!;
   const base = indentOf(lines[start]);
   const ordered = /\d/.test(first[2]);
@@ -174,7 +194,7 @@ function parseList(lines: string[], start: number, resolve: LinkResolver): [JSON
       else break;
       i++;
     }
-    items.push({ type: 'listItem', content: blocksOrEmpty(body, resolve) });
+    items.push({ type: 'listItem', content: blocksOrEmpty(body, resolve, depth + 1) });
   }
   if (!ordered && boxes.every((b) => b !== null)) {
     return [{ type: 'taskList', content: items.map((item, n) => ({ type: 'taskItem', attrs: { checked: boxes[n] }, content: item.content })) }, i];

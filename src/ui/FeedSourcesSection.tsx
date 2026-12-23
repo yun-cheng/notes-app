@@ -50,6 +50,7 @@ import {
   createSpaceFeed,
   deleteSpaceFeed,
   fetchFeedDigestState,
+  getRequestAccount,
   listSpaceFeedLogs,
   listSpaceFeeds,
   saveFeedTasteProfile,
@@ -61,7 +62,7 @@ import {
 } from '../sync/http';
 import { useVaultSaver } from './AiAccessField';
 import { Section } from './components';
-import { updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
+import { clearCachedFeedCardAiForVault, updateFeedAutoSummarizePrefs } from './feedAutoSummarizePrefs';
 import {
   clearDcardFetchLogViaExtension,
   configureDcardExtension,
@@ -161,7 +162,14 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const toast = useToast();
   const viewOnly = useViewOnly();
   const admin = isVaultAdmin(vault.role);
-  const cloudAiEnabled = !vault.encryption && vaultAllowsCloudTranslate(vault);
+  const cloudAiEnabled =
+    !vault.encryption &&
+    vault.lock !== 'pin' &&
+    !vault.pin &&
+    !vault.hidden &&
+    !vault.members_need_pin &&
+    !vault.withheld &&
+    vaultAllowsCloudTranslate(vault);
   const [feeds, setFeeds] = useState<SpaceFeedItem[]>([]);
   const [aiProfile, setAiProfile] = useState<FeedTasteProfile | null>(null);
   const [aiAvailable, setAiAvailable] = useState(false);
@@ -1108,8 +1116,8 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     const set = new Set<string>();
     const openVaultIds = new Set<string>();
     for (const v of vaults) {
-      if (v.encryption || !vaultAllowsCloudTranslate(v)) continue;
-      if (v.id !== vault.id && (v.hidden || v.lock === 'pin')) continue;
+      if (v.encryption || v.withheld || v.members_need_pin || !vaultAllowsCloudTranslate(v)) continue;
+      if (v.hidden || v.lock === 'pin' || v.pin) continue;
       openVaultIds.add(v.id);
       for (const b of v.chat?.feed?.dcardBoards ?? []) {
         const k = normalizeSourceKey(`dcard:${b}`);
@@ -1142,6 +1150,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   ) => {
     if (viewOnly || !aiAvailable || !aiProfile) return;
     const targetVaultId = vault.id;
+    const targetAccountId = accountId;
     const seq = ++aiSeqRef.current;
     const cur = aiProfileRef.current;
     const toggle =
@@ -1154,38 +1163,45 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
         : { ...cur, autoSummarizeComments: toggle.enabled, autoSummarizeSources: toggle.sources };
     aiProfileRef.current = optimistic;
     setAiProfile(optimistic);
-    updateFeedAutoSummarizePrefs(accountId, optimistic);
+    updateFeedAutoSummarizePrefs(targetAccountId, optimistic);
     const savingTag = `${sourceKey}:${kind}`;
     setAiSavingKeys((prev) => ({ ...prev, [savingTag]: (prev[savingTag] ?? 0) + 1 }));
 
     const run = async () => {
+      if (!targetAccountId || getRequestAccount() !== targetAccountId) return;
       const latest = aiProfileRef.current;
       try {
-        const res = await saveFeedTasteProfile({
-          autoSummarizePosts: Boolean(latest.autoSummarizePosts),
-          autoSummarizePostSources: latest.autoSummarizePostSources ?? [],
-          autoSummarizeComments: Boolean(latest.autoSummarizeComments),
-          autoSummarizeSources: latest.autoSummarizeSources ?? [],
-        });
-        if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+        const res = await saveFeedTasteProfile(
+          {
+            autoSummarizePosts: Boolean(latest.autoSummarizePosts),
+            autoSummarizePostSources: latest.autoSummarizePostSources ?? [],
+            autoSummarizeComments: Boolean(latest.autoSummarizeComments),
+            autoSummarizeSources: latest.autoSummarizeSources ?? [],
+          },
+          targetAccountId,
+        );
         const p: FeedTasteProfile = { ...DEFAULT_FEED_TASTE_PROFILE, ...res.profile };
         lastConfirmedAiProfileRef.current = p;
         if (seq === aiSeqRef.current) {
           aiProfileRef.current = p;
-          setAiProfile(p);
-          updateFeedAutoSummarizePrefs(accountId, p);
-          toast(
-            `${nextOn ? 'Enabled' : 'Disabled'} auto-summarize ${kind === 'post' ? 'post' : 'comments'} on open for ${boardLabel}`,
-          );
+          if (getRequestAccount() === targetAccountId) updateFeedAutoSummarizePrefs(targetAccountId, p);
+          if (mountedRef.current && vaultIdRef.current === targetVaultId) {
+            setAiProfile(p);
+            toast(
+              `${nextOn ? 'Enabled' : 'Disabled'} auto-summarize ${kind === 'post' ? 'post' : 'comments'} on open for ${boardLabel}`,
+            );
+          }
         }
       } catch (err) {
-        if (mountedRef.current && vaultIdRef.current === targetVaultId) {
-          if (seq === aiSeqRef.current) {
-            const confirmed = lastConfirmedAiProfileRef.current;
-            aiProfileRef.current = confirmed;
+        if (seq === aiSeqRef.current) {
+          const confirmed = lastConfirmedAiProfileRef.current;
+          aiProfileRef.current = confirmed;
+          if (getRequestAccount() === targetAccountId) updateFeedAutoSummarizePrefs(targetAccountId, confirmed);
+          if (mountedRef.current && vaultIdRef.current === targetVaultId) {
             setAiProfile(confirmed);
-            updateFeedAutoSummarizePrefs(accountId, confirmed);
           }
+        }
+        if (mountedRef.current && vaultIdRef.current === targetVaultId) {
           toast(err instanceof Error ? err.message : 'Could not update auto-summarize setting.');
         }
       } finally {
@@ -1460,6 +1476,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
     setClearBusy(andRefetch ? 'clear-refetch' : 'clear');
     try {
       const res = await clearSpaceFeeds(targetVaultId, { keepPinned: clearKeepPinned });
+      clearCachedFeedCardAiForVault(accountId, targetVaultId);
       await engine.sync().catch(() => undefined);
       await loadFeeds();
       if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;

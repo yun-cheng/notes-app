@@ -38,14 +38,26 @@ function dosTime(d: Date): { time: number; date: number } {
 
 /** The zip's bytes, in pieces to make a Blob of without copying the files again. */
 export function zip(files: readonly ZipEntry[]): Uint8Array[] {
+  if (files.length > 0xffff) {
+    throw new RangeError('ZIP archive cannot contain more than 65,535 files.');
+  }
   const encoder = new TextEncoder();
   const parts: Uint8Array[] = [];
   const central: Uint8Array[] = [];
   let offset = 0;
   for (const file of files) {
     const name = encoder.encode(file.name);
+    if (name.length > 0xffff) {
+      throw new RangeError('ZIP entry name exceeds 65,535 bytes.');
+    }
     const crc = crc32(file.bytes);
     const size = file.bytes.length;
+    if (size > 0xffffffff) {
+      throw new RangeError('ZIP entry exceeds 4 GiB limit.');
+    }
+    if (offset > 0xffffffff || offset + 30 + name.length + size > 0xffffffff) {
+      throw new RangeError('ZIP archive exceeds 4 GiB limit.');
+    }
     const { time, date } = dosTime(file.date ?? new Date());
     // Version 2.0, names in UTF-8 (bit 11), stored.
     const local = new Uint8Array(30 + name.length);
@@ -85,6 +97,9 @@ export function zip(files: readonly ZipEntry[]): Uint8Array[] {
     offset += local.length + size;
   }
   const centralSize = central.reduce((n, e) => n + e.length, 0);
+  if (centralSize > 0xffffffff) {
+    throw new RangeError('ZIP central directory exceeds 4 GiB limit.');
+  }
   const end = new Uint8Array(22);
   const e = new DataView(end.buffer);
   e.setUint32(0, 0x06054b50, true);

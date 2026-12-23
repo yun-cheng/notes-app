@@ -84,27 +84,35 @@ function indexOfColonOutsideQuotes(line: string): number {
   return -1;
 }
 
-function hasDateValueParam(params: string): boolean {
-  return params
-    .split(';')
-    .some((part) => part.trim().toUpperCase() === 'VALUE=DATE');
+const MAX_ICS_CHARS = 10 * 1024 * 1024;
+const MAX_ICS_EVENTS = 10_000;
+const MAX_ICS_PROP_LEN = 64 * 1024;
+const MAX_DTF_CACHE = 128;
+const dtfCache = new Map<string, Intl.DateTimeFormat>();
+
+function getDateTimeFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = dtfCache.get(timeZone);
+  if (fmt) return fmt;
+  fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  if (dtfCache.size >= MAX_DTF_CACHE) {
+    const firstKey = dtfCache.keys().next().value;
+    if (firstKey !== undefined) dtfCache.delete(firstKey);
+  }
+  dtfCache.set(timeZone, fmt);
+  return fmt;
 }
 
-function isValidYmd(y: number, m: number, d: number): boolean {
-  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
-}
-
-function shiftDateKey(dateKey: string, deltaDays: number): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
-  if (!m) return dateKey;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
-  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
-}
-
-function extractTzidParam(params: string): string | null {
+function extractParam(params: string, paramName: string): string | null {
   if (!params) return null;
+  const target = paramName.toUpperCase();
   let inQuotes = false;
   let start = 0;
   for (let i = 0; i <= params.length; i++) {
@@ -117,7 +125,7 @@ function extractTzidParam(params: string): string | null {
       const part = params.slice(start, i).trim();
       start = i + 1;
       const eq = part.indexOf('=');
-      if (eq > 0 && part.slice(0, eq).trim().toUpperCase() === 'TZID') {
+      if (eq > 0 && part.slice(0, eq).trim().toUpperCase() === target) {
         const raw = part.slice(eq + 1).trim();
         const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2 ? raw.slice(1, -1) : raw;
         return unquoted.trim() || null;
@@ -125,6 +133,44 @@ function extractTzidParam(params: string): string | null {
     }
   }
   return null;
+}
+
+function hasDateValueParam(params: string): boolean {
+  return extractParam(params, 'VALUE')?.toUpperCase() === 'DATE';
+}
+
+function isValidYmd(y: number, m: number, d: number): boolean {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
+function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return dateKey;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays));
+  if (!Number.isFinite(d.getTime()) || d.getUTCFullYear() < 0 || d.getUTCFullYear() > 9999) return dateKey;
+  return `${String(d.getUTCFullYear()).padStart(4, '0')}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+}
+
+function extractTzidParam(params: string): string | null {
+  return extractParam(params, 'TZID');
+}
+
+/** Parses a positive RFC 5545 DURATION (e.g. P2W, P1DT2H30M, PT45M) into total milliseconds. */
+function parsePositiveDurationMs(raw: string): number | null {
+  const v = raw.trim().toUpperCase();
+  const m = /^\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/.exec(v);
+  if (!m || v === 'P' || v === '+P' || v === 'PT' || v === '+PT') return null;
+  const weeks = Number(m[1] ?? 0);
+  const days = Number(m[2] ?? 0);
+  const hours = Number(m[3] ?? 0);
+  const mins = Number(m[4] ?? 0);
+  const secs = Number(m[5] ?? 0);
+  const totalSec = (((weeks * 7 + days) * 24 + hours) * 60 + mins) * 60 + secs;
+  // Cap at 10 years to avoid runaway dates.
+  if (!Number.isFinite(totalSec) || totalSec <= 0 || totalSec > 10 * 366 * 86_400) return null;
+  return totalSec * 1000;
 }
 
 function parseFixedOffsetMs(tzid: string): number | null {
@@ -141,15 +187,7 @@ function formatInstantInZone(ms: number, timeZone?: string): { date: string; tim
   if (!Number.isFinite(ms)) return null;
   if (timeZone) {
     try {
-      const parts = new Intl.DateTimeFormat('en-US', {
-        timeZone,
-        hourCycle: 'h23',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      }).formatToParts(new Date(ms));
+      const parts = getDateTimeFormatter(timeZone).formatToParts(new Date(ms));
       let year = '', month = '', day = '', hour = '', minute = '';
       for (const p of parts) {
         if (p.type === 'year') year = p.value;
@@ -159,7 +197,7 @@ function formatInstantInZone(ms: number, timeZone?: string): { date: string; tim
         else if (p.type === 'minute') minute = p.value;
       }
       if (year && month && day && hour && minute) {
-        return { date: `${year}-${month}-${day}`, time: `${hour}:${minute}` };
+        return { date: `${year.padStart(4, '0')}-${month}-${day}`, time: `${hour}:${minute}` };
       }
     } catch {
       // Fall through to host local timezone.
@@ -168,7 +206,7 @@ function formatInstantInZone(ms: number, timeZone?: string): { date: string; tim
   const d = new Date(ms);
   if (!Number.isFinite(d.getTime())) return null;
   return {
-    date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+    date: `${String(d.getFullYear()).padStart(4, '0')}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
     time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`,
   };
 }
@@ -177,7 +215,7 @@ function parseIcsDateValue(
   rawValue: string,
   params: string,
   targetTimeZone?: string,
-): { date: string; time: string | null; allDay: boolean } | null {
+): { date: string; time: string | null; allDay: boolean; instantMs?: number } | null {
   const v = rawValue.trim();
   const isDateOnly = hasDateValueParam(params) || /^\d{8}$/.test(v);
   if (isDateOnly) {
@@ -194,20 +232,22 @@ function parseIcsDateValue(
   if (!isValidYmd(y, mo, da) || hh > 23 || mm > 59 || ss > 60) return null;
   const sec = Math.min(ss, 59);
   if (m[7]?.toUpperCase() === 'Z') {
-    const formatted = formatInstantInZone(Date.UTC(y, mo - 1, da, hh, mm, sec), targetTimeZone);
-    return formatted ? { ...formatted, allDay: false } : null;
+    const instantMs = Date.UTC(y, mo - 1, da, hh, mm, sec);
+    const formatted = formatInstantInZone(instantMs, targetTimeZone);
+    return formatted ? { ...formatted, allDay: false, instantMs } : null;
   }
   const tzid = extractTzidParam(params);
   if (tzid) {
     const fixedOffset = parseFixedOffsetMs(tzid);
     if (fixedOffset !== null) {
-      const formatted = formatInstantInZone(Date.UTC(y, mo - 1, da, hh, mm, sec) - fixedOffset, targetTimeZone);
-      if (formatted) return { ...formatted, allDay: false };
+      const instantMs = Date.UTC(y, mo - 1, da, hh, mm, sec) - fixedOffset;
+      const formatted = formatInstantInZone(instantMs, targetTimeZone);
+      if (formatted) return { ...formatted, allDay: false, instantMs };
     } else {
       try {
-        const instant = localInstant(`${m[1]}-${m[2]}-${m[3]}`, `${m[4]}:${m[5]}`, tzid) + sec * 1000;
-        const formatted = formatInstantInZone(instant, targetTimeZone);
-        if (formatted) return { ...formatted, allDay: false };
+        const instantMs = localInstant(`${m[1]}-${m[2]}-${m[3]}`, `${m[4]}:${m[5]}`, tzid) + sec * 1000;
+        const formatted = formatInstantInZone(instantMs, targetTimeZone);
+        if (formatted) return { ...formatted, allDay: false, instantMs };
       } catch {
         // Unknown/non-IANA TZID: fall back to floating local wall-clock time.
       }
@@ -222,6 +262,9 @@ function parseIcsDateValue(
 
 /** Parses an RFC 5545 iCalendar (`.ics`) document into normalized `CalendarEvent` entries. */
 export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opts?: { timeZone?: string }): ParsedIcsCalendar {
+  if (rawText.length > MAX_ICS_CHARS) {
+    throw new Error('That calendar feed is too large to parse (over 10 MB).');
+  }
   // RFC 5545 section 3.1: unfold CRLF/LF followed by a single space or tab.
   const unfolded = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n[ \t]/g, '');
   const lines = unfolded.split('\n');
@@ -233,8 +276,10 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opt
   let props: Record<string, { params: string; value: string }> = {};
 
   const flushEvent = () => {
+    if (events.length >= MAX_ICS_EVENTS) return;
     const startProp = props.DTSTART;
     const endProp = props.DTEND;
+    const durationProp = props.DURATION;
     const status = (props.STATUS?.value ?? '').trim().toUpperCase();
     const cancelled = status === 'CANCELLED';
     const uidBase = (props.UID?.value ?? '').trim();
@@ -246,19 +291,46 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opt
     const htmlLink = /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
 
     const startParsed = startProp ? parseIcsDateValue(startProp.value, startProp.params, opts?.timeZone) : null;
-    if (!startParsed && !cancelled) return;
+    if (!startParsed && (!cancelled || !uidBase)) return;
 
     const startDate = startParsed?.date ?? '';
     const startTime = startParsed?.time ?? null;
     const allDay = startParsed?.allDay ?? false;
-    const endParsed = endProp ? parseIcsDateValue(endProp.value, endProp.params, opts?.timeZone) : null;
+    let endParsed = endProp ? parseIcsDateValue(endProp.value, endProp.params, opts?.timeZone) : null;
+    if (!endParsed && startParsed && durationProp) {
+      const durMs = parsePositiveDurationMs(durationProp.value);
+      if (durMs !== null) {
+        if (allDay) {
+          const days = Math.max(1, Math.ceil(durMs / 86_400_000));
+          endParsed = { date: shiftDateKey(startDate, days), time: null, allDay: true };
+        } else if (startParsed.instantMs !== undefined) {
+          const formatted = formatInstantInZone(startParsed.instantMs + durMs, opts?.timeZone);
+          if (formatted) endParsed = { ...formatted, allDay: false };
+        } else if (startDate && startTime) {
+          const [y, mo, da] = startDate.split('-').map(Number);
+          const [hh, mm] = startTime.split(':').map(Number);
+          const endDt = new Date(Date.UTC(y, mo - 1, da, hh, mm) + durMs);
+          if (Number.isFinite(endDt.getTime()) && endDt.getUTCFullYear() <= 9999) {
+            endParsed = {
+              date: `${String(endDt.getUTCFullYear()).padStart(4, '0')}-${String(endDt.getUTCMonth() + 1).padStart(2, '0')}-${String(endDt.getUTCDate()).padStart(2, '0')}`,
+              time: `${String(endDt.getUTCHours()).padStart(2, '0')}:${String(endDt.getUTCMinutes()).padStart(2, '0')}`,
+              allDay: false,
+            };
+          }
+        }
+      }
+    }
 
     let endDate = endParsed?.date ?? startDate;
-    const endTime = allDay ? null : (endParsed?.time ?? null);
+    let endTime = allDay ? null : (endParsed?.time ?? null);
     if (allDay && endDate > startDate) {
       endDate = shiftDateKey(endDate, -1);
     } else if (!allDay && endTime === '00:00' && endDate > startDate) {
       endDate = shiftDateKey(endDate, -1);
+    }
+    if (startDate && endDate && endDate < startDate) {
+      endDate = startDate;
+      endTime = null;
     }
 
     const uid = uidBase ? (recId ? `${uidBase}#${recId}` : uidBase) : `${startDate}-${startTime ?? 'allday'}-${summary}-${events.length}`;
@@ -284,15 +356,22 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opt
     const trimmed = line.trim();
     if (!trimmed) continue;
     const upper = trimmed.toUpperCase();
+    if (upper === 'END:VCALENDAR') {
+      inEvent = false;
+      subDepth = 0;
+      props = {};
+      continue;
+    }
     if (upper === 'BEGIN:VEVENT') {
       inEvent = true;
       subDepth = 0;
       props = {};
       continue;
     }
-    if (upper === 'END:VEVENT' && inEvent && subDepth === 0) {
+    if (upper === 'END:VEVENT' && inEvent) {
       flushEvent();
       inEvent = false;
+      subDepth = 0;
       props = {};
       continue;
     }
@@ -311,7 +390,8 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opt
     const colon = indexOfColonOutsideQuotes(line);
     if (colon <= 0) continue;
     const lhs = line.slice(0, colon);
-    const value = line.slice(colon + 1);
+    const rawVal = line.slice(colon + 1);
+    const value = rawVal.length > MAX_ICS_PROP_LEN ? rawVal.slice(0, MAX_ICS_PROP_LEN) : rawVal;
     const semi = lhs.indexOf(';');
     const name = (semi >= 0 ? lhs.slice(0, semi) : lhs).trim().toUpperCase();
     const params = semi >= 0 ? lhs.slice(semi + 1) : '';
@@ -329,17 +409,21 @@ export function parseIcsCalendar(rawText: string, fallbackName = 'Calendar', opt
   return { name: calName, events };
 }
 
+const HTML_ENTITIES: Record<string, string> = {
+  '&nbsp;': ' ',
+  '&amp;': '&',
+  '&lt;': '<',
+  '&gt;': '>',
+  '&quot;': '"',
+  '&#39;': "'",
+};
+
 function cleanEventDescription(raw: string): string {
   return raw
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(?:p|div|li)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gi, (m) => HTML_ENTITIES[m.toLowerCase()] ?? m)
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

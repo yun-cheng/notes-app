@@ -7,6 +7,7 @@ import { isFiltered, parseFilter, type StreamFilter } from '../domain/stream';
 import type { Card } from '../domain/types';
 import { useServices, useToday } from '../state/CardsContext';
 import type { CardRepository } from '../storage/repository';
+import { getRequestAccount } from '../sync/http';
 import { useViewOnly } from './viewOnly';
 import { useToast } from './Toast';
 
@@ -88,30 +89,36 @@ export function useUndoScope(): StreamFilter | undefined {
  * finds that action.
  */
 export function useUndo() {
-  const { repo } = useServices();
+  const { repo, accountId } = useServices();
   const canRevert = useCanRevert();
   const toast = useToast();
   const today = useToday();
   const scope = useUndoScope();
 
   const run = useCallback(
-    (direction: Direction, pick: Pick): Promise<void> =>
-      enqueueUndo(repo, async () => {
+    (direction: Direction, pick: Pick): Promise<void> => {
+      const isAccountActive = () => !accountId || accountId === 'local' || getRequestAccount() === accountId;
+      if (!isAccountActive()) return Promise.resolve();
+      return enqueueUndo(repo, async () => {
+        if (!isAccountActive()) return;
         const rows = await repo.readChanges();
+        if (!isAccountActive()) return;
         const current = new Map(rows.map((row) => [row.change.n, row.current]));
         const picked = pick(
           rows.map((row) => row.change),
           (change) => canRevert(change, current.get(change.n), direction),
         );
         const done = picked.length ? await repo.revert(picked.map((c) => c.n), direction) : [];
+        if (!isAccountActive()) return;
         if (!done.length) return toast(direction === 'undo' ? 'Nothing to undo' : 'Nothing to redo');
         const changes = picked.filter((c) => done.includes(c.n));
         const back: Direction = direction === 'undo' ? 'redo' : 'undo';
         toast(`${direction === 'undo' ? 'Undid' : 'Redid'}: ${summary(changes, (c) => current.get(c.n))}`, {
           action: { label: back === 'undo' ? 'Undo' : 'Redo', run: () => void run(back, (all, usable) => all.filter((c) => done.includes(c.n) && usable(c))) },
         });
-      }),
-    [repo, canRevert, toast],
+      });
+    },
+    [repo, accountId, canRevert, toast],
   );
 
   const within = (changes: Change[]) => (scope ? changes.filter((c) => matchesChange(c, scope, today)) : changes);

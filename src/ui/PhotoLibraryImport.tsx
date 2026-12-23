@@ -123,6 +123,7 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
     setReading(true);
     try {
       const next = await collectImportItems(picked);
+      if (!mountedRef.current) return;
       if (!next.items.length) {
         toast('No photos or videos were found in what you picked.');
         return;
@@ -130,9 +131,9 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
       setPlan(next);
       setStage('review');
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Couldn't read those files.");
+      if (mountedRef.current) toast(err instanceof Error ? err.message : "Couldn't read those files.");
     } finally {
-      setReading(false);
+      if (mountedRef.current) setReading(false);
     }
   };
 
@@ -259,10 +260,12 @@ export function PhotoLibraryImport({ defaultVaultId, onClose }: { defaultVaultId
       if (imported > 0) {
         void photos.upload();
         void engine.sync();
-        // Only the newest changes are kept to undo: past that, Undo would take back some of it and leave the rest.
-        const text = `Imported ${plural(imported, 'item')} into ${vault.name}`;
-        if (imported <= LOG_LIMIT) said(text, action);
-        else toast(text);
+        if (mountedRef.current) {
+          // Only the newest changes are kept to undo: past that, Undo would take back some of it and leave the rest.
+          const text = `Imported ${plural(imported, 'item')} into ${vault.name}`;
+          if (imported <= LOG_LIMIT) said(text, action);
+          else toast(text);
+        }
       }
       if (mountedRef.current) {
         setResult({ imported, failed, had, cancelled: cancelledRef.current, vault });

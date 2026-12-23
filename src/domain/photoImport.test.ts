@@ -120,5 +120,9 @@ describe('takenFrom', () => {
     expect(Date.parse(corrected)).toBe(Date.parse('2024-05-02T23:10:00Z'));
     expect(corrected).toMatch(/[+-]\d{2}:\d{2}$/);
     expect(takenFrom('2024-05-03T07:10:00', undefined)).toBe('2024-05-03T07:10:00');
+    expect(takenFrom('2024-05-03T07:10:00', 'not-a-date')).toBe('2024-05-03T07:10:00');
+    expect(parseTakeoutJson(JSON.stringify({ photoTakenTime: { timestamp: '999999999999999' }, description: 'kept' }))).toEqual({
+      description: 'kept',
+    });
   });
 });

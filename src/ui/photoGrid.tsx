@@ -3,6 +3,7 @@ import { displayPhotoId, displayTitle, liveMotion } from '../domain/content';
 import { relativeDay } from '../domain/dates';
 import { layoutPhotos, type Box, type PhotoDay, type PhotoItem } from '../domain/photos';
 import { reactionCounts } from '../domain/reactions';
+import { useServices } from '../state/CardsContext';
 import { LiveBadge } from './Attachments';
 import type { Point } from './EntryMenu';
 import { Icon } from './Icon';
@@ -15,27 +16,69 @@ import { HoverPlay, VideoMark, VideoStill } from './video';
  * out at once next time instead of moving as photos load. Storage can be off; then it's kept for this visit.
  */
 const SHAPES_KEY = 'notes-app:photo-shapes';
-const shapes: Map<string, number> = (() => {
+let shapesAccountId: string | null = null;
+const shapesStorageKey = (accountId: string | null) => (accountId ? `${SHAPES_KEY}:${accountId}` : null);
+
+function loadShapes(accountId: string | null): Map<string, number> {
+  const key = shapesStorageKey(accountId);
+  if (!key) return new Map();
   try {
-    const raw: unknown = JSON.parse(localStorage.getItem(SHAPES_KEY) ?? '{}');
+    const raw: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
     return new Map(Object.entries(raw ?? {}).filter((e): e is [string, number] => typeof e[1] === 'number' && e[1] > 0));
   } catch {
     return new Map<string, number>();
   }
-})();
+}
+
+let shapes: Map<string, number> = new Map();
+/** Persisted subset (excludes photos in E2EE, PIN-locked, or hidden spaces so private attachment IDs never touch localStorage). */
+let persistedShapes: Map<string, number> = new Map();
 let saving: ReturnType<typeof setTimeout> | null = null;
+
+export function setPhotoShapesAccount(accountId: string | null) {
+  if (saving) {
+    clearTimeout(saving);
+    saving = null;
+  }
+  shapesAccountId = accountId;
+  persistedShapes = loadShapes(accountId);
+  shapes = new Map(persistedShapes);
+}
+
+export function forgetPhotoShapes(accountId: string) {
+  if (shapesAccountId === accountId) {
+    if (saving) {
+      clearTimeout(saving);
+      saving = null;
+    }
+    shapes.clear();
+    persistedShapes.clear();
+  }
+  try {
+    localStorage.removeItem(`${SHAPES_KEY}:${accountId}`);
+    localStorage.removeItem(SHAPES_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function photoShape(id: string): number | undefined {
   return shapes.get(id);
 }
 
-function keepPhotoShape(id: string, ratio: number) {
+function keepPhotoShape(id: string, ratio: number, persist: boolean) {
   shapes.set(id, ratio);
+  if (!persist) return;
+  const key = shapesStorageKey(shapesAccountId);
+  if (!key) return;
+  persistedShapes.set(id, ratio);
   if (saving) return;
+  const targetKey = key;
   saving = setTimeout(() => {
     saving = null;
+    if (shapesStorageKey(shapesAccountId) !== targetKey) return;
     try {
-      localStorage.setItem(SHAPES_KEY, JSON.stringify(Object.fromEntries(shapes)));
+      localStorage.setItem(targetKey, JSON.stringify(Object.fromEntries(persistedShapes)));
     } catch {
       // Kept for this visit.
     }
@@ -68,6 +111,7 @@ const photoSizes = (width: number) =>
  * screen (`near`), in its own pixels.
  */
 export function usePhotoCanvas(days: readonly (readonly PhotoItem[])[]) {
+  const { latest } = useServices();
   const canvas = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   // A count of shapes learned, each a new layout.
@@ -113,9 +157,23 @@ export function usePhotoCanvas(days: readonly (readonly PhotoItem[])[]) {
       window.removeEventListener('resize', update);
     };
   }, [any]);
+  const photoVaultById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const day of days) {
+      for (const item of day) {
+        map.set(item.id, item.card.vaultId);
+        map.set(displayPhotoId(item.id, item.facts), item.card.vaultId);
+      }
+    }
+    return map;
+  }, [days]);
   const onShape = (id: string, ratio: number) => {
     if (Math.abs((photoShape(id) ?? 1) - ratio) < 0.01) return;
-    keepPhotoShape(id, ratio);
+    const vid = photoVaultById.get(id);
+    const v = vid ? latest().vaults.find((x) => x.id === vid) : undefined;
+    const isPrivate =
+      !v || !!v.encryption || v.lock !== 'none' || !!v.pin || !!v.hidden || !!v.members_need_pin || !!v.withheld;
+    keepPhotoShape(id, ratio, !isPrivate);
     setLearned((n) => n + 1);
   };
   return { canvas, layout, near, onShape };

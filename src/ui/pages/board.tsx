@@ -36,10 +36,28 @@ type Entry = NoteCard | TodoCard;
 
 const LAST_KEY = 'notes-app:board';
 const FOLDED_KEY = 'notes-app:board-folded';
+let boardAccountId: string | null = null;
+const boardLastKey = (accountId: string | null) => (accountId ? `${LAST_KEY}:${accountId}` : LAST_KEY);
+const boardFoldedKey = (accountId: string | null) => (accountId ? `${FOLDED_KEY}:${accountId}` : FOLDED_KEY);
+
+export function setBoardPrefsAccount(accountId: string | null) {
+  boardAccountId = accountId;
+}
+
+export function forgetBoardPrefs(accountId: string) {
+  try {
+    localStorage.removeItem(`${LAST_KEY}:${accountId}`);
+    localStorage.removeItem(`${FOLDED_KEY}:${accountId}`);
+    localStorage.removeItem(LAST_KEY);
+    localStorage.removeItem(FOLDED_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function readFolded(): Set<string> {
   try {
-    const raw = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? 'null') as unknown;
+    const raw = JSON.parse(localStorage.getItem(boardFoldedKey(boardAccountId)) ?? 'null') as unknown;
     return new Set(Array.isArray(raw) ? raw.filter((k): k is string => typeof k === 'string') : []);
   } catch {
     return new Set();
@@ -53,7 +71,7 @@ function readFolded(): Set<string> {
 export function lastBoard(groups: TagGroup[]): string {
   let last: string | null = null;
   try {
-    last = localStorage.getItem(LAST_KEY);
+    last = localStorage.getItem(boardLastKey(boardAccountId));
   } catch {
     // Not kept here.
   }
@@ -62,7 +80,7 @@ export function lastBoard(groups: TagGroup[]): string {
 
 function rememberBoard(id: string) {
   try {
-    localStorage.setItem(LAST_KEY, id);
+    localStorage.setItem(boardLastKey(boardAccountId), id);
   } catch {
     // Kept for this visit only.
   }
@@ -179,7 +197,7 @@ export function Board({ kind, filter }: { kind: BoardKind; filter: StreamFilter 
     else next.delete(foldKey(key));
     setFolded(next);
     try {
-      localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
+      localStorage.setItem(boardFoldedKey(boardAccountId), JSON.stringify([...next]));
     } catch {
       // Kept for this visit only.
     }

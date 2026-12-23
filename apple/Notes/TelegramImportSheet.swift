@@ -430,13 +430,17 @@ struct TelegramImportSheet: View {
     private nonisolated static func scanExports(urls: [URL]) -> ScanResult {
         var exports: [TelegramImport.Export] = []
         var files: [String: ImportFileSource] = [:]
+        var totalJsonBytes = 0
+        let maxCumulativeJsonBytes = 256 * 1024 * 1024
         let decoder = JSONDecoder()
 
         func parseExport(from source: ImportFileSource, folder: String) {
-            guard !Task.isCancelled,
-                  let data = try? source.read(maxBytes: 128 * 1024 * 1024),
+            let remaining = maxCumulativeJsonBytes - totalJsonBytes
+            guard !Task.isCancelled, remaining > 0,
+                  let data = try? source.read(maxBytes: min(128 * 1024 * 1024, remaining)),
                   let json = try? decoder.decode(JSONValue.self, from: data),
                   let parsed = TelegramImport.readExport(json: json, folder: folder) else { return }
+            totalJsonBytes += data.count
             exports.append(parsed)
         }
 
@@ -485,24 +489,24 @@ struct TelegramImportSheet: View {
         )
     }
 
-    /// Indexes path suffixes so media refs resolve under nested archive roots, rejecting ambiguous hits.
+    /// Indexes path suffixes (up to the last 6 path segments per file) so media refs resolve under nested archive roots
+    /// without quadratic memory blowup on adversarial deep paths, rejecting ambiguous hits.
     private nonisolated static func buildSuffixIndex(from files: [String: ImportFileSource]) -> [String: SuffixMatch]? {
         var suffixes: [String: SuffixMatch] = [:]
-        suffixes.reserveCapacity(files.count * 2)
+        suffixes.reserveCapacity(min(files.count * 2, 200_000))
+        let maxSegmentsPerFile = 6
         for (rel, src) in files {
             if Task.isCancelled { return nil }
-            var idx = rel.startIndex
-            while let slash = rel[idx...].firstIndex(of: "/") {
-                let next = rel.index(after: slash)
-                if next < rel.endIndex && rel[next] != "/" {
-                    let key = String(rel[next...])
-                    if suffixes[key] == nil {
-                        suffixes[key] = .unique(src)
-                    } else {
-                        suffixes[key] = .ambiguous
-                    }
+            let segments = rel.split(separator: "/").filter { !$0.isEmpty }
+            guard segments.count >= 2 else { continue }
+            let start = max(1, segments.count - maxSegmentsPerFile)
+            for i in start..<segments.count {
+                let key = segments[i...].joined(separator: "/")
+                if suffixes[key] == nil {
+                    suffixes[key] = .unique(src)
+                } else {
+                    suffixes[key] = .ambiguous
                 }
-                idx = next
             }
         }
         return suffixes
@@ -522,8 +526,13 @@ struct TelegramImportSheet: View {
     }
 
     private func startImport() {
+        guard !model.viewOnly else {
+            model.say("Turn off View only to import Telegram chats.")
+            return
+        }
         let chosen = exportData.chats.filter { selectedChatIds.contains($0.id) && $0.canBringIn }
         guard !chosen.isEmpty else { return }
+        let startAccount = model.accountId
         stage = .importing
         cancelled = false
         doneMessages = 0
@@ -537,7 +546,7 @@ struct TelegramImportSheet: View {
         }
 
         let accountAuthor = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
-            ?? CardAuthor(id: model.accountId, name: "You")
+            ?? CardAuthor(id: startAccount, name: "You")
 
         importTask = Task {
             defer {
@@ -549,10 +558,11 @@ struct TelegramImportSheet: View {
             let undoGroup: String? = shouldLog ? model.repo.action() : nil
 
             for chat in chosen {
-                if cancelled || Task.isCancelled { break }
+                if cancelled || Task.isCancelled || model.accountId != startAccount { break }
                 if let vaultId = await importChat(
                     chat,
                     accountAuthor: accountAuthor,
+                    startAccount: startAccount,
                     undoGroup: undoGroup,
                     shouldLog: shouldLog
                 ) {
@@ -560,6 +570,7 @@ struct TelegramImportSheet: View {
                 }
             }
 
+            guard model.accountId == startAccount else { return }
             if !createdOrUpdatedVaultIds.isEmpty {
                 let updatedFolders = ChatFolder.withTelegramFolder(model.chatFolders, adding: createdOrUpdatedVaultIds)
                 if updatedFolders != model.chatFolders {
@@ -578,9 +589,11 @@ struct TelegramImportSheet: View {
     private func importChat(
         _ chat: TelegramImport.Chat,
         accountAuthor: CardAuthor,
+        startAccount: String,
         undoGroup: String?,
         shouldLog: Bool
     ) async -> String? {
+        guard model.accountId == startAccount else { return nil }
         currentChatName = chat.name
         let me = meByChat[chat.id].flatMap { $0.isEmpty ? nil : $0 }
         guard let vaultId = await resolveVault(for: chat, me: me) else { return nil }
@@ -589,11 +602,11 @@ struct TelegramImportSheet: View {
         let prepared = await runDetached(priority: .userInitiated) {
             Self.prepareChat(chat, me: me, account: accountAuthor)
         }
-        if cancelled || Task.isCancelled { return vaultId }
+        if cancelled || Task.isCancelled || model.accountId != startAccount { return vaultId }
 
         var pendingPins: [PendingPin] = []
         for msg in prepared.parsed {
-            if cancelled || Task.isCancelled { break }
+            if cancelled || Task.isCancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
             doneMessages += 1
             model.touchVaults()
             await importMessage(
@@ -606,6 +619,7 @@ struct TelegramImportSheet: View {
                 pendingPins: &pendingPins
             )
         }
+        guard model.accountId == startAccount && !model.lockedVaults.contains(vaultId) else { return vaultId }
         await applyPendingPins(pendingPins, undoGroup: undoGroup, shouldLog: shouldLog)
         return vaultId
     }

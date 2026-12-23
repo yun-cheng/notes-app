@@ -54,6 +54,470 @@ actor ShortMediaCache {
     }
 }
 
+// MARK: - Per-Account Auto-Summarize Prefs & Post Summary Cache (`src/ui/feedAutoSummarizePrefs.ts`)
+
+struct FeedAutoSummarizePrefs: Equatable, Sendable {
+    var autoSummarizePosts: Bool = false
+    var autoSummarizePostSources: [String] = []
+    var autoSummarizeComments: Bool = false
+    var autoSummarizeSources: [String] = []
+    var lang: String = ""
+
+    static func merge(prev: FeedAutoSummarizePrefs?, from profile: FeedTasteProfile) -> FeedAutoSummarizePrefs {
+        FeedAutoSummarizePrefs(
+            autoSummarizePosts: profile.autoSummarizePosts ?? prev?.autoSummarizePosts ?? false,
+            autoSummarizePostSources: profile.autoSummarizePostSources.map { FeedDigest.sanitizeSourceKeyList($0) }
+                ?? prev?.autoSummarizePostSources ?? [],
+            autoSummarizeComments: profile.autoSummarizeComments ?? prev?.autoSummarizeComments ?? false,
+            autoSummarizeSources: profile.autoSummarizeSources.map { FeedDigest.sanitizeSourceKeyList($0) }
+                ?? prev?.autoSummarizeSources ?? [],
+            lang: profile.lang
+        )
+    }
+
+    var resolvedLang: String {
+        lang.isEmpty ? TranslationCore.deviceLanguage() : lang
+    }
+}
+
+@MainActor
+@Observable
+final class FeedAutoSummarizeStore {
+    static let shared = FeedAutoSummarizeStore()
+
+    private static let prefsTTLSeconds: TimeInterval = 5 * 60
+    private static let maxCachedCardAi = 500
+
+    private struct PrefsEntry {
+        let prefs: FeedAutoSummarizePrefs
+        let fetchedAt: Date
+    }
+
+    private struct CardAiCache {
+        var byCardId: [String: FeedCardAi] = [:]
+        var order: [String] = []
+    }
+
+    private struct InflightEntry {
+        let token: UInt64
+        let task: Task<FeedAutoSummarizePrefs?, Never>
+    }
+
+    /// Bumped whenever preferences or cached summaries mutate so observing views re-evaluate immediately.
+    private(set) var revision: UInt64 = 0
+
+    @ObservationIgnored private var prefsByAccount: [String: PrefsEntry] = [:]
+    @ObservationIgnored private var inflightByAccount: [String: InflightEntry] = [:]
+    @ObservationIgnored private var cardAiByAccount: [String: CardAiCache] = [:]
+    @ObservationIgnored private var mutationVersion: UInt64 = 0
+    @ObservationIgnored private var nextInflightToken: UInt64 = 0
+
+    private func bump() {
+        revision &+= 1
+    }
+
+    func prefs(for accountId: String) -> FeedAutoSummarizePrefs? {
+        guard !accountId.isEmpty, accountId != "local" else { return nil }
+        return prefsByAccount[accountId]?.prefs
+    }
+
+    func updatePrefs(accountId: String, profile: FeedTasteProfile) {
+        guard !accountId.isEmpty, accountId != "local" else { return }
+        mutationVersion &+= 1
+        inflightByAccount.removeValue(forKey: accountId)?.task.cancel()
+        let prev = prefsByAccount[accountId]?.prefs
+        let next = FeedAutoSummarizePrefs.merge(prev: prev, from: profile)
+        if let prev, !TranslationCore.sameLanguageCode(prev.lang, next.lang) && prev.lang != next.lang {
+            cardAiByAccount.removeValue(forKey: accountId)
+        }
+        prefsByAccount[accountId] = PrefsEntry(prefs: next, fetchedAt: Date())
+        bump()
+    }
+
+    func ensurePrefsLoaded(accountId: String, api: ServerAPI) async -> FeedAutoSummarizePrefs? {
+        guard !accountId.isEmpty, accountId != "local", api.token != nil else { return nil }
+        if let cached = prefsByAccount[accountId], Date().timeIntervalSince(cached.fetchedAt) < Self.prefsTTLSeconds {
+            return cached.prefs
+        }
+        if let inflight = inflightByAccount[accountId] {
+            return await inflight.task.value
+        }
+        let startVersion = mutationVersion
+        nextInflightToken &+= 1
+        let token = nextInflightToken
+        let task = Task<FeedAutoSummarizePrefs?, Never> { @MainActor [weak self] in
+            defer {
+                if self?.inflightByAccount[accountId]?.token == token {
+                    self?.inflightByAccount.removeValue(forKey: accountId)
+                }
+            }
+            do {
+                let res = try await api.fetchFeedDigest(limit: 1)
+                guard let self, !Task.isCancelled else { return nil }
+                if self.mutationVersion != startVersion {
+                    return self.prefsByAccount[accountId]?.prefs
+                }
+                let prev = self.prefsByAccount[accountId]?.prefs
+                let next = FeedAutoSummarizePrefs.merge(prev: nil, from: res.profile)
+                if let prev, prev.lang != next.lang {
+                    self.cardAiByAccount.removeValue(forKey: accountId)
+                }
+                self.prefsByAccount[accountId] = PrefsEntry(prefs: next, fetchedAt: Date())
+                self.bump()
+                return next
+            } catch {
+                return self?.prefsByAccount[accountId]?.prefs
+            }
+        }
+        inflightByAccount[accountId] = InflightEntry(token: token, task: task)
+        return await task.value
+    }
+
+    func cachedCardAi(accountId: String, cardId: String, expectedLang: String?) -> FeedCardAi? {
+        guard !accountId.isEmpty, accountId != "local", !cardId.isEmpty else { return nil }
+        guard let entry = cardAiByAccount[accountId]?.byCardId[cardId] else { return nil }
+        if let expectedLang, !expectedLang.isEmpty, !entry.lang.isEmpty,
+           !TranslationCore.sameLanguageCode(entry.lang, expectedLang) {
+            return nil
+        }
+        return entry
+    }
+
+    func putCachedCardAiBatch(accountId: String, items: [FeedCardAi]) {
+        guard !accountId.isEmpty, accountId != "local", !items.isEmpty else { return }
+        var cache = cardAiByAccount[accountId] ?? CardAiCache()
+        var changed = false
+        for item in items {
+            guard !item.cardId.isEmpty, !item.summary.isEmpty else { continue }
+            if cache.byCardId[item.cardId] != nil {
+                cache.order.removeAll { $0 == item.cardId }
+            }
+            cache.byCardId[item.cardId] = item
+            cache.order.append(item.cardId)
+            changed = true
+        }
+        while cache.order.count > Self.maxCachedCardAi {
+            let oldest = cache.order.removeFirst()
+            cache.byCardId.removeValue(forKey: oldest)
+        }
+        cardAiByAccount[accountId] = cache
+        if changed { bump() }
+    }
+
+    func purgeLockedVaults(_ lockedIds: Set<String>) {
+        guard !lockedIds.isEmpty else { return }
+        var changed = false
+        for (acc, var cache) in cardAiByAccount {
+            let toRemove = cache.byCardId.values.filter { lockedIds.contains($0.vaultId) }.map(\.cardId)
+            guard !toRemove.isEmpty else { continue }
+            let removeSet = Set(toRemove)
+            for id in removeSet { cache.byCardId.removeValue(forKey: id) }
+            cache.order.removeAll { removeSet.contains($0) }
+            cardAiByAccount[acc] = cache
+            changed = true
+        }
+        if changed { bump() }
+    }
+
+    func clear(accountId: String? = nil) {
+        mutationVersion &+= 1
+        if let accountId {
+            inflightByAccount.removeValue(forKey: accountId)?.task.cancel()
+            prefsByAccount.removeValue(forKey: accountId)
+            cardAiByAccount.removeValue(forKey: accountId)
+        } else {
+            for entry in inflightByAccount.values { entry.task.cancel() }
+            inflightByAccount.removeAll()
+            prefsByAccount.removeAll()
+            cardAiByAccount.removeAll()
+        }
+        bump()
+    }
+}
+
+// MARK: - In-Post AI Summary View (`src/ui/FeedPostAiSummary.tsx`)
+
+struct ManualPostSummaryTrigger: Equatable {
+    let cardId: String
+    let seq: Int
+}
+
+struct FeedPostAiSummaryStatus: Equatable {
+    var hasSummary: Bool = false
+    var summarizing: Bool = false
+}
+
+struct FeedPostAiSummaryView: View {
+    @Environment(AppModel.self) private var model
+    let card: Card
+    let cloudAiAllowed: Bool
+    var manualTrigger: ManualPostSummaryTrigger? = nil
+    var onStatusChange: ((FeedPostAiSummaryStatus) -> Void)? = nil
+
+    @State private var ai: FeedCardAi?
+    @State private var cached = false
+    @State private var summarizing = false
+    @State private var errorMessage: String?
+    @State private var requestSeq = 0
+    @State private var activeTask: Task<Void, Never>?
+    @State private var autoSummarizedForCardId: String?
+    @State private var lastHandledManualSeq = 0
+
+    private var store: FeedAutoSummarizeStore { FeedAutoSummarizeStore.shared }
+    private var prefs: FeedAutoSummarizePrefs? {
+        _ = store.revision
+        return cloudAiAllowed ? store.prefs(for: model.accountId) : nil
+    }
+    private var resolvedLang: String? {
+        prefs?.resolvedLang
+    }
+    private var bodyLength: Int {
+        Doc.plainText(card.content).trimmingCharacters(in: .whitespacesAndNewlines).count
+    }
+
+    var body: some View {
+        Group {
+            if cloudAiAllowed {
+                contentView
+            }
+        }
+        .task(id: "\(model.accountId):\(card.id):\(cloudAiAllowed)") {
+            resetForCurrentCard()
+            guard cloudAiAllowed else { return }
+            _ = await store.ensurePrefsLoaded(accountId: model.accountId, api: model.api)
+            guard !Task.isCancelled else { return }
+            syncCacheAndMaybeAutoSummarize()
+        }
+        .onChange(of: store.revision) { _, _ in
+            guard cloudAiAllowed else { return }
+            syncCacheAndMaybeAutoSummarize()
+        }
+        .onChange(of: model.lockEpoch) { _, _ in
+            if !cloudAiAllowed {
+                cancelAndClear()
+            }
+        }
+        .onChange(of: manualTrigger) { _, trigger in
+            guard cloudAiAllowed,
+                  let trigger,
+                  trigger.cardId == card.id,
+                  trigger.seq > lastHandledManualSeq else { return }
+            lastHandledManualSeq = trigger.seq
+            startSummarize(force: false)
+        }
+        .onChange(of: ai?.summary) { _, _ in notifyStatus() }
+        .onChange(of: summarizing) { _, _ in notifyStatus() }
+        .onDisappear {
+            activeTask?.cancel()
+            activeTask = nil
+        }
+    }
+
+    @ViewBuilder
+    private var contentView: some View {
+        if summarizing && (ai?.summary.isEmpty ?? true) {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Summarizing post…")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+            }
+            .padding(10)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
+        } else if let errorMessage, (ai?.summary.isEmpty ?? true) {
+            HStack(spacing: 8) {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(Theme.alert)
+                Spacer()
+                Button("Retry") { startSummarize(force: false) }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+            .padding(10)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.alert.opacity(0.35), lineWidth: 1))
+        } else if let ai, !ai.summary.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Label("AI post summary", systemImage: "sparkles")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.accent)
+                    Spacer()
+                    if cached {
+                        Text("Cached")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.sunken, in: Capsule())
+                            .help("Loaded from cache (0 AI quota used)")
+                    }
+                    Button(summarizing ? "Refreshing…" : "Refresh") {
+                        startSummarize(force: true)
+                    }
+                    .font(.caption2.weight(.medium))
+                    .buttonStyle(.borderless)
+                    .disabled(summarizing)
+                    .accessibilityLabel("Refresh post summary")
+                    .help("Regenerate fresh post summary")
+                }
+
+                Text(ai.summary)
+                    .font(.callout)
+                    .foregroundStyle(Theme.text)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if !ai.labels.isEmpty {
+                    FlowLayout(spacing: 5, fits: true) {
+                        ForEach(Array(ai.labels.prefix(4)), id: \.self) { lbl in
+                            Text("#\(lbl)")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Theme.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Theme.sunken, in: Capsule())
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(Theme.alert)
+                }
+            }
+            .padding(12)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.accent.opacity(0.35), lineWidth: 1))
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("AI post summary")
+        }
+    }
+
+    private func notifyStatus() {
+        onStatusChange?(FeedPostAiSummaryStatus(
+            hasSummary: !(ai?.summary.isEmpty ?? true),
+            summarizing: summarizing
+        ))
+    }
+
+    private func cancelAndClear() {
+        requestSeq &+= 1
+        activeTask?.cancel()
+        activeTask = nil
+        ai = nil
+        cached = false
+        summarizing = false
+        errorMessage = nil
+        autoSummarizedForCardId = nil
+        notifyStatus()
+    }
+
+    private func resetForCurrentCard() {
+        requestSeq &+= 1
+        activeTask?.cancel()
+        activeTask = nil
+        autoSummarizedForCardId = nil
+        summarizing = false
+        errorMessage = nil
+        if cloudAiAllowed, let pre = store.cachedCardAi(accountId: model.accountId, cardId: card.id, expectedLang: resolvedLang) {
+            ai = pre
+            cached = true
+        } else {
+            ai = nil
+            cached = false
+        }
+        notifyStatus()
+    }
+
+    private func syncCacheAndMaybeAutoSummarize() {
+        guard cloudAiAllowed else { return }
+        if let resolvedLang, let current = ai, !current.lang.isEmpty,
+           !TranslationCore.sameLanguageCode(current.lang, resolvedLang) {
+            let match = store.cachedCardAi(accountId: model.accountId, cardId: card.id, expectedLang: resolvedLang)
+            ai = match
+            cached = match != nil
+            if match == nil { autoSummarizedForCardId = nil }
+        } else if ai == nil, let pre = store.cachedCardAi(accountId: model.accountId, cardId: card.id, expectedLang: resolvedLang) {
+            ai = pre
+            cached = true
+        }
+
+        guard !summarizing,
+              (ai?.summary.isEmpty ?? true),
+              autoSummarizedForCardId != card.id,
+              let prefs else { return }
+        if FeedDigest.shouldAutoSummarizePost(
+            autoSummarizePosts: prefs.autoSummarizePosts,
+            autoSummarizePostSources: prefs.autoSummarizePostSources,
+            feed: card.feed,
+            textLength: bodyLength
+        ) {
+            startSummarize(force: false)
+        }
+    }
+
+    private func startSummarize(force: Bool) {
+        guard cloudAiAllowed, !summarizing else { return }
+        let targetCardId = card.id
+        let targetVaultId = card.vaultId
+        let targetAccountId = model.accountId
+        let targetLang = resolvedLang
+        requestSeq &+= 1
+        let seq = requestSeq
+        autoSummarizedForCardId = targetCardId
+        summarizing = true
+        errorMessage = nil
+        notifyStatus()
+
+        activeTask?.cancel()
+        activeTask = Task { @MainActor in
+            defer {
+                if seq == requestSeq {
+                    activeTask = nil
+                    if card.id == targetCardId && model.accountId == targetAccountId {
+                        summarizing = false
+                        notifyStatus()
+                    }
+                }
+            }
+            do {
+                let res = try await model.api.enrichFeedDigest(
+                    cardIds: [targetCardId],
+                    vaultId: targetVaultId,
+                    lang: targetLang,
+                    maxItems: 1,
+                    force: force
+                )
+                guard !Task.isCancelled,
+                      seq == requestSeq,
+                      card.id == targetCardId,
+                      model.accountId == targetAccountId,
+                      cloudAiAllowed else { return }
+                if let match = res.enriched.first(where: { $0.cardId == targetCardId }), !match.summary.isEmpty {
+                    ai = match
+                    cached = (res.cacheHits ?? 0) > 0 && (res.freshCount ?? 0) == 0
+                    store.putCachedCardAiBatch(accountId: targetAccountId, items: [match])
+                } else {
+                    errorMessage = "Could not generate a summary for this post."
+                }
+            } catch {
+                guard !Task.isCancelled,
+                      seq == requestSeq,
+                      card.id == targetCardId,
+                      model.accountId == targetAccountId,
+                      cloudAiAllowed else { return }
+                errorMessage = PttFeeds.friendlyError(error, fallback: "Could not summarize this post.")
+            }
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class ShortMediaGroupCoordinator {
@@ -1135,12 +1599,20 @@ struct FeedPostDetailView: View {
     @State private var originalLineBreaks = false
     @State private var lightbox: FeedLightboxItem?
     @State private var shortMediaGroup = ShortMediaGroupCoordinator()
+    @State private var postSummaryTrigger: ManualPostSummaryTrigger?
+    @State private var postSummaryStatus = FeedPostAiSummaryStatus()
 
     private var card: Card? { model.card(cardId) }
     private var vault: Vault? { card.flatMap { model.vault($0.vaultId) } }
     private var allowServerPreview: Bool {
         guard !model.viewOnly, let v = vault else { return false }
-        return !v.isEncrypted && !v.isWithheld
+        return !v.isEncrypted && !v.isWithheld && !model.lockedVaults.contains(v.id)
+    }
+    private var feedPostAiAllowed: Bool {
+        guard let card, let v = vault, !model.viewOnly else { return false }
+        guard !v.isEncrypted, !v.isWithheld, !model.lockedVaults.contains(v.id), v.allowsCloudTranslate else { return false }
+        guard !model.repo.keyring.isEncrypted(card.vaultId) && model.repo.keyring.key(card.vaultId) == nil else { return false }
+        return !card.deleted && !card.archived && !card.template && card.seq > 0
     }
 
     var body: some View {
@@ -1162,7 +1634,11 @@ struct FeedPostDetailView: View {
         #endif
         .task(id: cardId) {
             originalLineBreaks = false
+            postSummaryStatus = FeedPostAiSummaryStatus()
             model.markFeedCardRead(cardId)
+        }
+        .onChange(of: feedPostAiAllowed) { _, allowed in
+            if !allowed { postSummaryStatus = FeedPostAiSummaryStatus() }
         }
     }
 
@@ -1298,6 +1774,16 @@ struct FeedPostDetailView: View {
                                 .textSelection(.enabled)
                         }
 
+                        // In-post AI summary (auto-summarizes on open when enabled, or triggered manually)
+                        if feedPostAiAllowed {
+                            FeedPostAiSummaryView(
+                                card: card,
+                                cloudAiAllowed: feedPostAiAllowed,
+                                manualTrigger: postSummaryTrigger,
+                                onStatusChange: { postSummaryStatus = $0 }
+                            )
+                        }
+
                         // Interleaved rich reader body (PTT ANSI/reflow, inline images, YouTube, ShortMedia, quoted posts)
                         FeedReaderBodyView(
                             card: card,
@@ -1353,7 +1839,7 @@ struct FeedPostDetailView: View {
                         }
 
                         // Action bar
-                        HStack(spacing: 10) {
+                        FlowLayout(spacing: 8, fits: true) {
                             if model.canPin(card) {
                                 Button {
                                     model.pin([card], card.pinnedAt == nil)
@@ -1377,6 +1863,19 @@ struct FeedPostDetailView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
+                            if feedPostAiAllowed && !postSummaryStatus.hasSummary {
+                                Button {
+                                    postSummaryTrigger = ManualPostSummaryTrigger(
+                                        cardId: card.id,
+                                        seq: (postSummaryTrigger?.seq ?? 0) + 1
+                                    )
+                                } label: {
+                                    Label(postSummaryStatus.summarizing ? "Summarizing…" : "Summarize post", systemImage: "sparkles")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(postSummaryStatus.summarizing)
+                            }
                             if !model.viewOnly {
                                 Button {
                                     window.panel = .remind(card.id)
@@ -1386,12 +1885,12 @@ struct FeedPostDetailView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
-                            Spacer()
                             if let urlStr = feed.url, let url = PttFeeds.safeHttpURL(urlStr) {
                                 Link(destination: url) {
                                     Label("Open original", systemImage: "arrow.up.right")
                                         .font(.caption.weight(.semibold))
                                 }
+                                .padding(.leading, 4)
                             }
                         }
 
@@ -1797,11 +2296,14 @@ struct DcardCommentsSection: View {
     @State private var summarizing = false
     @State private var summaryError: String?
     @State private var summarySeq = 0
+    @State private var autoSummarizedForCardId: String?
 
     private var vault: Vault? { model.vault(card.vaultId) }
     private var cloudAiAllowed: Bool {
-        guard let v = vault else { return false }
-        return !v.isEncrypted && !v.isWithheld && v.allowsCloudTranslate && !model.viewOnly
+        guard let v = vault, !model.viewOnly else { return false }
+        guard !v.isEncrypted, !v.isWithheld, !model.lockedVaults.contains(v.id), v.allowsCloudTranslate else { return false }
+        guard !model.repo.keyring.isEncrypted(card.vaultId) && model.repo.keyring.key(card.vaultId) == nil else { return false }
+        return !card.deleted && !card.archived && !card.template && card.seq > 0
     }
     private var mutedAuthorsLower: Set<String> {
         Set((vault?.chat?.feed?.mutedAuthors ?? []).map { $0.lowercased() })
@@ -1983,16 +2485,27 @@ struct DcardCommentsSection: View {
         .padding(12)
         .background(Theme.sunken.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
-        .task(id: card.id) {
+        .task(id: "\(model.accountId):\(card.id)") {
             summarySeq += 1
             summary = nil
             summaryError = nil
             summarizing = false
+            autoSummarizedForCardId = nil
             focusAuthor = nil
             highlightedAuthorKey = nil
             expandedFloors = []
             peekedBlockedKeys = []
             showAll = false
+            guard cloudAiAllowed else { return }
+            _ = await FeedAutoSummarizeStore.shared.ensurePrefsLoaded(accountId: model.accountId, api: model.api)
+            guard !Task.isCancelled else { return }
+            maybeAutoSummarizeComments()
+        }
+        .onChange(of: FeedAutoSummarizeStore.shared.revision) { _, _ in
+            maybeAutoSummarizeComments()
+        }
+        .onChange(of: feed.dcardComments.count) { _, _ in
+            maybeAutoSummarizeComments()
         }
     }
 
@@ -2018,10 +2531,19 @@ struct DcardCommentsSection: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.accent)
                 Spacer()
+                if res.cached == true {
+                    Text("Cached")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Theme.sunken, in: Capsule())
+                        .help("Loaded from cache (0 AI quota used)")
+                }
                 Text("\(res.commentCount) comments · AI \(res.usage.used)/\(res.usage.limit)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(Theme.muted)
-                Button("Refresh") { Task { await runSummary(force: true) } }
+                Button(summarizing ? "Refreshing…" : "Refresh") { Task { await runSummary(force: true) } }
                     .font(.caption2)
                     .buttonStyle(.borderless)
                     .disabled(summarizing)
@@ -2303,23 +2825,45 @@ struct DcardCommentsSection: View {
     }
 
     @MainActor
+    private func maybeAutoSummarizeComments() {
+        guard cloudAiAllowed,
+              !summarizing,
+              summary == nil,
+              autoSummarizedForCardId != card.id,
+              let prefs = FeedAutoSummarizeStore.shared.prefs(for: model.accountId) else { return }
+        guard FeedDigest.shouldAutoSummarizeComments(
+            autoSummarizeComments: prefs.autoSummarizeComments,
+            autoSummarizeSources: prefs.autoSummarizeSources,
+            feed: card.feed,
+            commentCount: feed.dcardComments.count
+        ) else { return }
+        autoSummarizedForCardId = card.id
+        Task { await runSummary(force: false) }
+    }
+
+    @MainActor
     private func runSummary(force: Bool) async {
-        guard !summarizing else { return }
+        guard cloudAiAllowed, !summarizing else { return }
         let targetCardId = card.id
+        let targetAccountId = model.accountId
+        let lang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.resolvedLang
         summarySeq += 1
         let seq = summarySeq
+        autoSummarizedForCardId = targetCardId
         summarizing = true
         summaryError = nil
+        defer {
+            if seq == summarySeq && targetCardId == card.id && targetAccountId == model.accountId {
+                summarizing = false
+            }
+        }
         do {
-            let res = try await model.api.summarizeDcardComments(cardId: targetCardId, force: force)
-            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id else { return }
+            let res = try await model.api.summarizeDcardComments(cardId: targetCardId, lang: lang, force: force)
+            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summary = res
         } catch {
-            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id else { return }
+            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")
-        }
-        if seq == summarySeq && targetCardId == card.id {
-            summarizing = false
         }
     }
 }

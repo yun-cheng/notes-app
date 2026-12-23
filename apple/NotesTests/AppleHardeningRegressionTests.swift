@@ -254,11 +254,26 @@ final class AppleHardeningRegressionTests: XCTestCase {
             hiddenVaultIds: hidden
         ))
 
-        // Masked non-hidden locked reminder IS preserved across background lock.
+        // Masked non-hidden locked reminder IS preserved across background lock for the same account.
         XCTAssertTrue(Reminders.shouldPreservePending(
+            userInfo: ["reminderVaultId": "v-private", "isPrivate": true, "isHidden": false, "accountId": "acc-a"],
+            locked: locked,
+            hiddenVaultIds: hidden,
+            accountId: "acc-a"
+        ))
+
+        // Cross-account or untagged locked reminders are NEVER preserved when a different account is active.
+        XCTAssertFalse(Reminders.shouldPreservePending(
+            userInfo: ["reminderVaultId": "v-private", "isPrivate": true, "isHidden": false, "accountId": "acc-a"],
+            locked: locked,
+            hiddenVaultIds: hidden,
+            accountId: "acc-b"
+        ))
+        XCTAssertFalse(Reminders.shouldPreservePending(
             userInfo: ["reminderVaultId": "v-private", "isPrivate": true, "isHidden": false],
             locked: locked,
-            hiddenVaultIds: hidden
+            hiddenVaultIds: hidden,
+            accountId: "acc-b"
         ))
     }
 

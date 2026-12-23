@@ -276,6 +276,7 @@ struct PttCommentsView: View {
     @State private var summaryError: String?
     @State private var requestSeq = 0
     @State private var summarySeq = 0
+    @State private var autoSummarizedForCardId: String?
     @State private var lightbox: FeedLightboxItem?
 
     private var vault: Vault? { model.vault(card.vaultId) }
@@ -285,8 +286,10 @@ struct PttCommentsView: View {
     }
 
     private var cloudAiAllowed: Bool {
-        guard let vault else { return false }
-        return !vault.isEncrypted && !vault.isWithheld && !model.viewOnly && vault.allowsCloudTranslate
+        guard let vault, !model.viewOnly else { return false }
+        guard !vault.isEncrypted, !vault.isWithheld, !model.lockedVaults.contains(vault.id), vault.allowsCloudTranslate else { return false }
+        guard !model.repo.keyring.isEncrypted(card.vaultId) && model.repo.keyring.key(card.vaultId) == nil else { return false }
+        return !card.deleted && !card.archived && !card.template && card.seq > 0
     }
 
     private var effectiveAllowServerPreview: Bool {
@@ -375,7 +378,7 @@ struct PttCommentsView: View {
             .sheet(item: $lightbox) { item in
                 FeedImageLightboxSheet(item: item)
             }
-            .task(id: card.id) {
+            .task(id: "\(model.accountId):\(card.id)") {
                 summarySeq += 1
                 data = nil
                 loading = true
@@ -384,6 +387,7 @@ struct PttCommentsView: View {
                 summary = nil
                 summarizing = false
                 summaryError = nil
+                autoSummarizedForCardId = nil
                 filter = .all
                 searchQuery = ""
                 focusUser = nil
@@ -391,6 +395,13 @@ struct PttCommentsView: View {
                 peekedBlockedFloors = []
                 showAll = false
                 await loadComments(refresh: false)
+                guard !Task.isCancelled, !compact, cloudAiAllowed else { return }
+                _ = await FeedAutoSummarizeStore.shared.ensurePrefsLoaded(accountId: model.accountId, api: model.api)
+                guard !Task.isCancelled else { return }
+                maybeAutoSummarizeComments()
+            }
+            .onChange(of: FeedAutoSummarizeStore.shared.revision) { _, _ in
+                maybeAutoSummarizeComments()
             }
     }
 
@@ -403,7 +414,11 @@ struct PttCommentsView: View {
                     .foregroundStyle(Theme.alert)
             }
             if let summary {
-                PttCommentSummaryCard(summary: summary)
+                PttCommentSummaryCard(
+                    summary: summary,
+                    refreshing: summarizing,
+                    onRefresh: cloudAiAllowed ? { Task { await runSummary(force: true) } } : nil
+                )
             }
             commentsBody
         }
@@ -697,23 +712,47 @@ struct PttCommentsView: View {
     }
 
     @MainActor
-    private func runSummary() async {
-        guard canSummarize else { return }
+    private func maybeAutoSummarizeComments() {
+        guard !compact,
+              cloudAiAllowed,
+              canSummarize,
+              summary == nil,
+              autoSummarizedForCardId != card.id,
+              let commentCount = data?.comments.count,
+              let prefs = FeedAutoSummarizeStore.shared.prefs(for: model.accountId) else { return }
+        guard FeedDigest.shouldAutoSummarizeComments(
+            autoSummarizeComments: prefs.autoSummarizeComments,
+            autoSummarizeSources: prefs.autoSummarizeSources,
+            feed: card.feed,
+            commentCount: commentCount
+        ) else { return }
+        autoSummarizedForCardId = card.id
+        Task { await runSummary(force: false) }
+    }
+
+    @MainActor
+    private func runSummary(force: Bool = false) async {
+        guard cloudAiAllowed, canSummarize else { return }
         let targetCardId = card.id
+        let targetAccountId = model.accountId
+        let lang = FeedAutoSummarizeStore.shared.prefs(for: targetAccountId)?.resolvedLang
         summarySeq += 1
         let seq = summarySeq
+        autoSummarizedForCardId = targetCardId
         summarizing = true
         summaryError = nil
+        defer {
+            if seq == summarySeq && targetCardId == card.id && targetAccountId == model.accountId {
+                summarizing = false
+            }
+        }
         do {
-            let res = try await model.api.summarizePttComments(cardId: targetCardId)
-            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id else { return }
+            let res = try await model.api.summarizePttComments(cardId: targetCardId, lang: lang, force: force)
+            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summary = res
         } catch {
-            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id else { return }
+            guard !Task.isCancelled, seq == summarySeq, targetCardId == card.id, targetAccountId == model.accountId, cloudAiAllowed else { return }
             summaryError = PttFeeds.friendlyError(error, fallback: "Could not summarize comments.")
-        }
-        if seq == summarySeq && targetCardId == card.id {
-            summarizing = false
         }
     }
 }
@@ -732,17 +771,34 @@ private struct CompactTapAbsorber: ViewModifier {
 
 private struct PttCommentSummaryCard: View {
     let summary: PttCommentsSummaryResponse
+    var refreshing: Bool = false
+    var onRefresh: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("AI 推文摘要")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Spacer()
+                if summary.cached == true {
+                    Text("Cached")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Theme.sunken, in: Capsule())
+                        .help("Loaded from cache (0 AI quota used)")
+                }
                 Text("\(summary.commentCount) 則 · AI \(summary.usage.used)/\(summary.usage.limit)")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(Theme.muted)
+                if let onRefresh {
+                    Button(refreshing ? "Refreshing…" : "Refresh") { onRefresh() }
+                        .font(.system(size: 11, weight: .medium))
+                        .buttonStyle(.borderless)
+                        .disabled(refreshing)
+                }
             }
             Text(summary.summary)
                 .font(.system(size: 13))

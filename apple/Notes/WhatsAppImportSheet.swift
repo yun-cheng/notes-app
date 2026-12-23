@@ -138,6 +138,8 @@ struct WhatsAppImportSheet: View {
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 420)
         #endif
+        .interactiveDismissDisabled(importing)
+        .onDisappear { cancelled = true }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.zip, .plainText, .item]) { result in
             guard case .success(let url) = result else { return }
             scanURL(url)
@@ -163,22 +165,29 @@ struct WhatsAppImportSheet: View {
                         var media: [String: Data] = [:]
                         var totalRead = 0
                         let maxTotal = 512 * 1024 * 1024
+                        // Scan `.txt` chat transcripts first so large media folders (>512 MB) never prevent finding `_chat.txt`.
                         for entry in zip.entries {
                             let norm = entry.path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                             let base = norm.split(separator: "/").last.map(String.init) ?? ""
                             if norm.contains("__MACOSX/") || base.hasPrefix("._") || base.isEmpty { continue }
+                            guard base.lowercased().hasSuffix(".txt"),
+                                  entry.uncompressedSize <= 50 * 1024 * 1024,
+                                  let data = try? zip.read(entry, maxBytes: 50 * 1024 * 1024) else { continue }
+                            if chatText == nil || base.lowercased() == "_chat.txt" || base.lowercased().hasPrefix("whatsapp chat") {
+                                chatText = String(data: data, encoding: .utf8)
+                                chatTxtName = base
+                            }
+                        }
+                        for entry in zip.entries {
+                            let norm = entry.path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            let base = norm.split(separator: "/").last.map(String.init) ?? ""
+                            if norm.contains("__MACOSX/") || base.hasPrefix("._") || base.isEmpty || base.lowercased().hasSuffix(".txt") { continue }
                             if entry.uncompressedSize > 100 * 1024 * 1024 { continue }
                             guard let data = try? zip.read(entry, maxBytes: 100 * 1024 * 1024) else { continue }
                             totalRead += data.count
                             if totalRead > maxTotal { break }
-                            if base.lowercased().hasSuffix(".txt"),
-                               (chatText == nil || base.lowercased() == "_chat.txt" || base.lowercased().hasPrefix("whatsapp chat")) {
-                                chatText = String(data: data, encoding: .utf8)
-                                chatTxtName = base
-                            } else {
-                                media[base.lowercased()] = data
-                                media[norm.lowercased()] = data
-                            }
+                            media[base.lowercased()] = data
+                            media[norm.lowercased()] = data
                         }
                         guard let text = chatText else {
                             throw IntegrationAPIError(message: "No WhatsApp chat .txt file found inside that zip.")
@@ -190,7 +199,14 @@ struct WhatsAppImportSheet: View {
                         }
                         return OpenedWhatsApp(parsed: parsed, mediaByLowerName: media)
                     } else {
+                        let maxTxtBytes = 50 * 1024 * 1024
+                        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > maxTxtBytes {
+                            throw IntegrationAPIError(message: "That text file is larger than 50 MB.")
+                        }
                         let data = try Data(contentsOf: url)
+                        if data.count > maxTxtBytes {
+                            throw IntegrationAPIError(message: "That text file is larger than 50 MB.")
+                        }
                         guard let text = String(data: data, encoding: .utf8) else {
                             throw IntegrationAPIError(message: "Could not read that text file as UTF-8.")
                         }
@@ -214,7 +230,13 @@ struct WhatsAppImportSheet: View {
     }
 
     private func startImport() {
+        guard !model.viewOnly else {
+            errorMessage = "Turn off View only to import WhatsApp chats."
+            return
+        }
         guard let cur = opened else { return }
+        let startAccount = model.accountId
+        let repo = model.repo
         let parsed = cur.parsed
         importing = true
         cancelled = false
@@ -223,6 +245,17 @@ struct WhatsAppImportSheet: View {
         totalCount = parsed.messages.count
 
         Task {
+            var added = 0
+            defer {
+                importing = false
+                if added > 0 && model.accountId == startAccount {
+                    Task { @MainActor in
+                        await model.refresh()
+                        await Attachments.shared.upload(model: model)
+                        model.sync?.schedule(after: 0)
+                    }
+                }
+            }
             do {
                 let targetVault: Vault
                 if let vid = existingVaultId, let v = writableVaults.first(where: { $0.id == vid }) {
@@ -234,26 +267,27 @@ struct WhatsAppImportSheet: View {
                         name: cleanName.isEmpty ? parsed.name : cleanName,
                         chat: .some(Vault.ChatSettings(whatsapp: meta))
                     )
-                    targetVault = try await model.repo.createVaultLocal(ownerId: model.accountId, changes: changes)
+                    targetVault = try await repo.createVaultLocal(ownerId: startAccount, changes: changes)
+                    guard model.accountId == startAccount else { return }
                     await model.refresh()
                 }
 
                 let meAuthor = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
-                    ?? CardAuthor(id: model.accountId, name: "You")
+                    ?? CardAuthor(id: startAccount, name: "You")
                 let undoable = parsed.messages.count <= 500
-                let group: String? = undoable ? model.repo.action() : nil
+                let group: String? = undoable ? repo.action() : nil
                 var occurrences: [String: Int] = [:]
-                var added = 0
                 var skipped = 0
                 var mediaAttached = 0
 
                 for msg in parsed.messages {
-                    if cancelled { break }
+                    if cancelled || Task.isCancelled || model.accountId != startAccount || model.lockedVaults.contains(targetVault.id) { break }
+                    model.touchVaults()
                     let occKey = "\(msg.at)\u{0000}\(msg.sender ?? "")\u{0000}\(msg.text)\u{0000}\(msg.attachment?.filename ?? "")"
                     let occ = occurrences[occKey] ?? 0
                     occurrences[occKey] = occ + 1
                     let cardId = WhatsAppImport.cardId(vaultId: targetVault.id, chatKey: parsed.chatKey, msg: msg, occurrence: occ)
-                    if (try? await model.repo.isKept(cardId)) == true {
+                    if (try? await repo.isKept(cardId)) == true {
                         skipped += 1
                         doneCount += 1
                         continue
@@ -299,6 +333,7 @@ struct WhatsAppImportSheet: View {
                             }
                         }
                     }
+                    if cancelled || model.accountId != startAccount || model.lockedVaults.contains(targetVault.id) { break }
 
                     var blocks: [JSONValue] = []
                     if let mediaNode { blocks.append(mediaNode) }
@@ -322,7 +357,7 @@ struct WhatsAppImportSheet: View {
                     if let loc = msg.location { extra["location"] = loc.json }
                     if let mediaType { extra["media"] = .string(mediaType) }
 
-                    _ = try await model.repo.createNote(
+                    _ = try await repo.createNote(
                         id: cardId,
                         title: "",
                         content: doc,
@@ -336,14 +371,12 @@ struct WhatsAppImportSheet: View {
                     )
                     added += 1
                     doneCount += 1
-                    if mediaAttached > 0 && mediaAttached % 10 == 0 {
+                    if mediaAttached > 0 && mediaAttached % 10 == 0 && model.accountId == startAccount {
                         await Attachments.shared.upload(model: model)
                     }
                 }
 
-                await model.refresh()
-                Task { await Attachments.shared.upload(model: model) }
-                model.sync?.schedule(after: 0)
+                guard model.accountId == startAccount else { return }
                 var msg = "Imported \(added) \(added == 1 ? "message" : "messages")"
                 if mediaAttached > 0 { msg += " (\(mediaAttached) with media)" }
                 if skipped > 0 { msg += " · \(skipped) already here" }
@@ -351,9 +384,10 @@ struct WhatsAppImportSheet: View {
                 resultSummary = (targetVault.id, msg)
                 model.say(msg, undoable: undoable && added > 0)
             } catch {
-                errorMessage = error.localizedDescription
+                if model.accountId == startAccount {
+                    errorMessage = error.localizedDescription
+                }
             }
-            importing = false
         }
     }
 }

@@ -529,26 +529,34 @@ struct CalendarConnectSheet: View {
     }
 
     private func syncSource(_ source: CalendarImport.LinkedCalendarSource, onSuccess: (@MainActor () -> Void)? = nil) {
-        guard busyId == nil else { return }
+        guard busyId == nil, !model.viewOnly else { return }
+        let startAccount = model.accountId
+        let repo = model.repo
+        let api = model.api
         busyId = source.id
         errorMessage = nil
         Task {
+            defer {
+                if model.accountId == startAccount && busyId == source.id { busyId = nil }
+            }
             do {
                 let (added, updated, removed) = try await CalendarSyncEngine.syncSource(model: model, source: source)
+                guard model.accountId == startAccount else { return }
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 let nextLink = CalendarImport.LinkedCalendarSource(
                     id: source.id, provider: source.provider, sourceKey: source.sourceKey, title: source.title, vaultId: source.vaultId, lastSyncedAt: now, updatedAt: now
                 )
-                let repo = model.repo
                 var fresh = await CalendarSyncEngine.readLocalLinks(repo: repo)
+                guard model.accountId == startAccount else { return }
                 fresh.removeAll { $0.id == source.id }
                 fresh.insert(nextLink, at: 0)
                 links = fresh
                 await CalendarSyncEngine.writeLocalLinks(repo: repo, links: fresh)
-                await model.api.upsertIntegrationSyncedLink(
+                await api.upsertIntegrationSyncedLink(
                     provider: nextLink.provider, sourceId: nextLink.id, sourceType: nextLink.provider == "ics" ? "feed" : "calendar",
                     title: nextLink.title, vaultId: nextLink.vaultId, lastSyncedAt: now, meta: ["sourceKey": .string(nextLink.sourceKey)]
                 )
+                guard model.accountId == startAccount else { return }
                 onSuccess?()
                 var parts: [String] = []
                 if added > 0 { parts.append("\(added) added") }
@@ -556,9 +564,10 @@ struct CalendarConnectSheet: View {
                 if removed > 0 { parts.append("\(removed) cancelled") }
                 model.say(parts.isEmpty ? "\(source.title) is up to date" : "\(source.title): \(parts.joined(separator: ", "))")
             } catch {
-                errorMessage = error.localizedDescription
+                if model.accountId == startAccount {
+                    errorMessage = error.localizedDescription
+                }
             }
-            busyId = nil
         }
     }
 

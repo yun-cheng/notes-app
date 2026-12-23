@@ -213,8 +213,12 @@ struct NotesImportSheet: View {
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 400)
         #endif
+        .interactiveDismissDisabled(importing)
         .onAppear {
             if destVaultId == nil { destVaultId = writableVaults.first?.id }
+        }
+        .onDisappear {
+            cancelled = true
         }
         .fileImporter(
             isPresented: $picking,
@@ -277,8 +281,16 @@ struct NotesImportSheet: View {
                                 if totalBytes > maxTotal { break }
                                 handleFile(entry.path, data)
                             }
-                        } else if let data = try? Data(contentsOf: url), data.count <= 50 * 1024 * 1024 {
-                            handleFile(name, data)
+                        } else {
+                            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                               size > 50 * 1024 * 1024 {
+                                continue
+                            }
+                            if let data = try? Data(contentsOf: url), data.count <= 50 * 1024 * 1024 {
+                                totalBytes += data.count
+                                if totalBytes > maxTotal { break }
+                                handleFile(name, data)
+                            }
                         }
                     }
 
@@ -304,23 +316,42 @@ struct NotesImportSheet: View {
     }
 
     private func startImport() {
-        guard let cur = scanned, let vaultId = destVaultId ?? writableVaults.first?.id else {
-            errorMessage = "Unlock a space first."
+        guard !model.viewOnly else {
+            errorMessage = "Turn off View only to import notes."
             return
         }
+        let candidateId = destVaultId ?? writableVaults.first?.id
+        guard let cur = scanned,
+              let vaultId = candidateId,
+              writableVaults.contains(where: { $0.id == vaultId }) else {
+            errorMessage = "Unlock a writable space first."
+            return
+        }
+        let startAccount = model.accountId
+        let repo = model.repo
         importing = true
         cancelled = false
         errorMessage = nil
         doneCount = 0
 
         Task {
+            var added = 0
+            var skipped = 0
+            var mediaCount = 0
+            var batchUndoable = false
+            defer {
+                importing = false
+                if added > 0 && model.accountId == startAccount {
+                    Task { @MainActor in
+                        await model.refresh()
+                        await Attachments.shared.upload(model: model)
+                        model.sync?.schedule(after: 0)
+                    }
+                }
+            }
             do {
                 var tagCache: [String: String] = [:]
                 let meAuthor = model.account.map { CardAuthor(id: $0.id, name: $0.name, picture: $0.picture) }
-                var added = 0
-                var skipped = 0
-                var mediaCount = 0
-                var batchUndoable = false
 
                 switch cur.kind {
                 case .keep:
@@ -328,16 +359,18 @@ struct NotesImportSheet: View {
                     totalCount = list.count
                     let undoable = list.count <= 500
                     batchUndoable = undoable
-                    let group: String? = undoable ? model.repo.action() : nil
+                    let group: String? = undoable ? repo.action() : nil
                     for note in list {
-                        if cancelled { break }
+                        if cancelled || Task.isCancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
+                        model.touchVaults()
                         let cid = ExternalImporters.keepCardId(vaultId: vaultId, dedupSeed: note.dedupSeed)
-                        if (try? await model.repo.isKept(cid)) == true {
+                        if (try? await repo.isKept(cid)) == true {
                             skipped += 1; doneCount += 1; continue
                         }
                         var mediaNodes: [JSONValue] = []
                         var firstKind: String? = nil
                         for att in note.attachments {
+                            if cancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
                             let base = att.filePath.split(separator: "/").last.map(String.init) ?? att.filePath
                             guard let data = cur.mediaByPath[att.filePath.lowercased()] ?? cur.mediaByBase[base.lowercased()] else { continue }
                             if let saved = await attachImportedMediaData(data, displayName: base, mimeHint: att.mimetype, vaultId: vaultId, model: model) {
@@ -346,6 +379,7 @@ struct NotesImportSheet: View {
                                 mediaCount += 1
                             }
                         }
+                        if cancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
                         let baseBlocks = note.content["content"]?.arrayValue ?? []
                         let allBlocks = mediaNodes + baseBlocks
                         let doc: JSONValue = ["type": "doc", "content": .array(allBlocks.isEmpty ? [["type": "paragraph"]] : allBlocks)]
@@ -357,7 +391,7 @@ struct NotesImportSheet: View {
                         if let e = note.editedAt { extra["editedAt"] = .int(e) }
                         if note.archived { extra["archived"] = .bool(true) }
                         if let k = firstKind { extra["media"] = .string(k) }
-                        _ = try await model.repo.createNote(id: cid, title: note.title, content: doc, tags: tagIds, vaultId: vaultId, createdAt: note.createdAt, extra: extra, group: group, undoable: undoable, notify: false)
+                        _ = try await repo.createNote(id: cid, title: note.title, content: doc, tags: tagIds, vaultId: vaultId, createdAt: note.createdAt, extra: extra, group: group, undoable: undoable, notify: false)
                         added += 1; doneCount += 1
                     }
 
@@ -365,16 +399,18 @@ struct NotesImportSheet: View {
                     totalCount = cur.dayOneEntries.count
                     let undoable = cur.dayOneEntries.count <= 500
                     batchUndoable = undoable
-                    let group: String? = undoable ? model.repo.action() : nil
+                    let group: String? = undoable ? repo.action() : nil
                     for entry in cur.dayOneEntries {
-                        if cancelled { break }
+                        if cancelled || Task.isCancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
+                        model.touchVaults()
                         let cid = ExternalImporters.dayOneCardId(vaultId: vaultId, uuid: entry.uuid)
-                        if (try? await model.repo.isKept(cid)) == true {
+                        if (try? await repo.isKept(cid)) == true {
                             skipped += 1; doneCount += 1; continue
                         }
                         var mediaNodes: [JSONValue] = []
                         var firstKind: String? = nil
                         for m in entry.media {
+                            if cancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
                             let cand = "\(m.md5).\(m.ext)".lowercased()
                             let hit = cur.mediaByBase[cand].map { (cand, $0) }
                                 ?? cur.mediaByBase.first(where: { $0.key.hasPrefix(m.md5.lowercased()) }).map { ($0.key, $0.value) }
@@ -385,6 +421,7 @@ struct NotesImportSheet: View {
                                 mediaCount += 1
                             }
                         }
+                        if cancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
                         let baseBlocks = entry.content["content"]?.arrayValue ?? []
                         let allBlocks = mediaNodes + baseBlocks
                         let doc: JSONValue = ["type": "doc", "content": .array(allBlocks.isEmpty ? [["type": "paragraph"]] : allBlocks)]
@@ -395,7 +432,7 @@ struct NotesImportSheet: View {
                         if let e = entry.editedAt { extra["editedAt"] = .int(e) }
                         if let loc = entry.location { extra["location"] = loc.json }
                         if let k = firstKind { extra["media"] = .string(k) }
-                        _ = try await model.repo.createNote(id: cid, title: entry.title, content: doc, tags: tagIds, vaultId: vaultId, createdAt: entry.createdAt, extra: extra, group: group, undoable: undoable, notify: false)
+                        _ = try await repo.createNote(id: cid, title: entry.title, content: doc, tags: tagIds, vaultId: vaultId, createdAt: entry.createdAt, extra: extra, group: group, undoable: undoable, notify: false)
                         added += 1; doneCount += 1
                     }
 
@@ -403,15 +440,36 @@ struct NotesImportSheet: View {
                     totalCount = cur.markdownFiles.count
                     let undoable = cur.markdownFiles.count <= 500
                     batchUndoable = undoable
-                    let group: String? = undoable ? model.repo.action() : nil
-                    for mf in cur.markdownFiles {
-                        if cancelled { break }
+                    let group: String? = undoable ? repo.action() : nil
+                    // Pre-extract local media references and parse the full batch together so cross-note `[[wikilinks]]`,
+                    // front-matter tags, todos, due dates, pages, and creation timestamps are preserved.
+                    let prepared: [(mf: MdFile, cleanedMd: String, refs: [ExternalImporters.LocalMediaRef])] = cur.markdownFiles.map { mf in
                         let (cleanedMd, refs) = ExternalImporters.extractLocalMediaRefs(markdown: mf.text, filePath: mf.path) { ref in
                             cur.mediaByPath[ref.resolved.lowercased()] != nil || cur.mediaByBase[ref.basename.lowercased()] != nil
                         }
+                        return (mf, cleanedMd, refs)
+                    }
+                    let alignedBatch = MarkdownImport.entriesAligned(prepared.map { ($0.mf.path, $0.cleanedMd) }, today: model.today)
+                    for (idx, item) in prepared.enumerated() {
+                        if cancelled || Task.isCancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
+                        model.touchVaults()
+                        let aligned = alignedBatch[idx]
+                        let parsed: Entry?
+                        switch aligned {
+                        case .skippedTag:
+                            skipped += 1; doneCount += 1; continue
+                        case .skippedBlank:
+                            if item.refs.isEmpty {
+                                skipped += 1; doneCount += 1; continue
+                            }
+                            parsed = nil
+                        case .entry(let e):
+                            parsed = e
+                        }
                         var mediaNodes: [JSONValue] = []
                         var firstKind: String? = nil
-                        for ref in refs {
+                        for ref in item.refs {
+                            if cancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
                             guard let data = cur.mediaByPath[ref.resolved.lowercased()] ?? cur.mediaByBase[ref.basename.lowercased()] else { continue }
                             if let saved = await attachImportedMediaData(data, displayName: ref.basename, mimeHint: nil, vaultId: vaultId, model: model) {
                                 mediaNodes.append(saved.node)
@@ -419,25 +477,45 @@ struct NotesImportSheet: View {
                                 mediaCount += 1
                             }
                         }
-                        let parsed = MarkdownImport.entries([(mf.path, cleanedMd)], today: model.today).first
-                        let fallbackTitle = (mf.path as NSString).lastPathComponent.replacingOccurrences(of: #"\.[^.]+$"#, with: "", options: .regularExpression)
+                        if cancelled || model.accountId != startAccount || model.lockedVaults.contains(vaultId) { break }
+                        if parsed == nil && mediaNodes.isEmpty {
+                            skipped += 1; doneCount += 1; continue
+                        }
+                        let fallbackTitle = (item.mf.path as NSString).lastPathComponent.replacingOccurrences(of: #"\.[^.]+$"#, with: "", options: .regularExpression)
                         let rawTitle = (parsed?.title.isEmpty == false) ? parsed!.title : fallbackTitle
                         let title = cur.kind == .notionZip ? ExternalImporters.stripNotionUuid(rawTitle) : rawTitle
-                        let bodyDoc = parsed?.content ?? MarkdownImport.doc(cleanedMd)
+                        let bodyDoc = parsed?.content ?? MarkdownImport.doc(item.cleanedMd)
                         let baseBlocks = bodyDoc["content"]?.arrayValue ?? []
                         let allBlocks = mediaNodes + baseBlocks
                         let doc: JSONValue = ["type": "doc", "content": .array(allBlocks.isEmpty ? [["type": "paragraph"]] : allBlocks)]
+                        let tagIds = await resolveImportTagIds(model: model, vaultId: vaultId, names: parsed?.tags ?? [], cache: &tagCache, group: group, undoable: undoable)
                         var extra: [String: JSONValue] = [:]
                         if let meAuthor { extra["author"] = meAuthor.json }
                         if let k = firstKind { extra["media"] = .string(k) }
-                        _ = try await model.repo.createNote(title: title, content: doc, tags: [], vaultId: vaultId, extra: extra, group: group, undoable: undoable, notify: false)
+                        if parsed?.template == true { extra["template"] = .bool(true) }
+                        _ = try await repo.createEntry(
+                            todo: parsed?.kind == .todo,
+                            id: parsed?.id,
+                            title: title,
+                            content: doc,
+                            pages: parsed?.pages ?? [],
+                            tags: tagIds,
+                            vaultId: vaultId,
+                            due: parsed?.due,
+                            dueTime: parsed?.dueTime,
+                            start: parsed?.start,
+                            repeat: parsed?.repeat,
+                            done: parsed?.done ?? false,
+                            createdAt: parsed?.createdAt,
+                            extra: extra,
+                            group: group,
+                            undoable: undoable
+                        )
                         added += 1; doneCount += 1
                     }
                 }
 
-                await model.refresh()
-                Task { await Attachments.shared.upload(model: model) }
-                model.sync?.schedule(after: 0)
+                guard model.accountId == startAccount else { return }
                 var msg = "Imported \(added) \(added == 1 ? "note" : "notes")"
                 if mediaCount > 0 { msg += " (\(mediaCount) media files)" }
                 if skipped > 0 { msg += " · \(skipped) already here" }
@@ -445,9 +523,10 @@ struct NotesImportSheet: View {
                 summary = (vaultId, msg)
                 model.say(msg, undoable: batchUndoable && added > 0)
             } catch {
-                errorMessage = error.localizedDescription
+                if model.accountId == startAccount {
+                    errorMessage = error.localizedDescription
+                }
             }
-            importing = false
         }
     }
 }

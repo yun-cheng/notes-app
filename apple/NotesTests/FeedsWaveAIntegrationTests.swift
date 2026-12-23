@@ -15,6 +15,7 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
 
     override func tearDown() async throws {
         if let model, let server {
+            FeedAutoSummarizeStore.shared.clear()
             await ShortMediaCache.shared.clear()
             await PttCommentThumbLoader.shared.clearCache()
             await NotesTestEnv.tearDown(model: model, server: server)
@@ -175,5 +176,73 @@ final class FeedsWaveAIntegrationTests: XCTestCase {
         XCTAssertTrue(model.isFeedCardRead("feed-card-1"))
         model.markFeedCardUnread("feed-card-1")
         XCTAssertFalse(model.isFeedCardRead("feed-card-1"))
+    }
+
+    func testAutoSummarizePostsTastePersistenceEnrichForceAndCacheIsolation() async throws {
+        let accountId = model.accountId
+
+        // 1. Persist autoSummarizePosts & per-board sources via PUT /api/feeds/taste.
+        let saved = try await model.api.saveFeedTasteProfile(
+            FeedTasteProfilePatch(
+                lang: "zh-Hant",
+                autoSummarizePosts: true,
+                autoSummarizePostSources: ["ptt:stock", "dcard:tech_job"],
+                autoSummarizeComments: true,
+                autoSummarizeSources: ["ptt:stock"]
+            )
+        )
+        XCTAssertEqual(saved.autoSummarizePosts, true)
+        XCTAssertEqual(saved.autoSummarizePostSources, ["ptt:stock", "dcard:tech_job"])
+        XCTAssertEqual(saved.autoSummarizeComments, true)
+        XCTAssertEqual(saved.autoSummarizeSources, ["ptt:stock"])
+
+        // 2. Call POST /api/feeds/digest/enrich both cached and with force: true.
+        let cachedRes = try await model.api.enrichFeedDigest(
+            cardIds: ["card-feed-1"],
+            vaultId: "v-feed",
+            lang: "zh-Hant",
+            maxItems: 1,
+            force: false
+        )
+        XCTAssertEqual(cachedRes.enriched.count, 1)
+        XCTAssertEqual(cachedRes.cacheHits, 1)
+        XCTAssertEqual(cachedRes.freshCount, 0)
+
+        let forcedRes = try await model.api.enrichFeedDigest(
+            cardIds: ["card-feed-1"],
+            vaultId: "v-feed",
+            lang: "zh-Hant",
+            maxItems: 1,
+            force: true
+        )
+        XCTAssertEqual(forcedRes.cacheHits, 0)
+        XCTAssertEqual(forcedRes.freshCount, 1)
+        let calls = server.snapshot().feedEnrichCalls
+        XCTAssertEqual(calls.count, 2)
+        XCTAssertEqual(calls[0].force, false)
+        XCTAssertEqual(calls[1].force, true)
+        XCTAssertEqual(calls[1].lang, "zh-Hant")
+
+        // 3. FeedAutoSummarizeStore language-aware caching, language switch invalidation, and vault-lock purging.
+        let store = FeedAutoSummarizeStore.shared
+        store.clear()
+        store.updatePrefs(accountId: accountId, profile: saved)
+        store.putCachedCardAiBatch(accountId: accountId, items: forcedRes.enriched)
+
+        XCTAssertNotNil(store.cachedCardAi(accountId: accountId, cardId: "card-feed-1", expectedLang: "zh-Hant"))
+        XCTAssertNil(store.cachedCardAi(accountId: accountId, cardId: "card-feed-1", expectedLang: "en"))
+        XCTAssertNil(store.cachedCardAi(accountId: "other-account", cardId: "card-feed-1", expectedLang: "zh-Hant"))
+
+        // Locking the vault purges cached summaries belonging to that vault.
+        store.purgeLockedVaults(["v-feed"])
+        XCTAssertNil(store.cachedCardAi(accountId: accountId, cardId: "card-feed-1", expectedLang: "zh-Hant"))
+
+        // Switching digest language invalidates cached summaries for that account.
+        store.putCachedCardAiBatch(accountId: accountId, items: forcedRes.enriched)
+        XCTAssertNotNil(store.cachedCardAi(accountId: accountId, cardId: "card-feed-1", expectedLang: "zh-Hant"))
+        var switched = saved
+        switched.lang = "en"
+        store.updatePrefs(accountId: accountId, profile: switched)
+        XCTAssertNil(store.cachedCardAi(accountId: accountId, cardId: "card-feed-1", expectedLang: "zh-Hant"))
     }
 }

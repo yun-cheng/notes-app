@@ -21,6 +21,7 @@ final class AppModel {
             loadFeedReadState()
             loadFeaturesCache()
             if oldValue?.id != account?.id {
+                FeedAutoSummarizeStore.shared.clear(accountId: oldValue?.id)
                 Task {
                     await PttCommentThumbLoader.shared.clearCache()
                     await ShortMediaCache.shared.clear()
@@ -1088,6 +1089,8 @@ final class AppModel {
         Trail.shared.clear()
         LinkPreviews.shared.reset()
         PhotoShapes.shared.reset()
+        FeedAutoSummarizeStore.shared.clear()
+        Reminders.clearAll()
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()
@@ -1502,12 +1505,13 @@ final class AppModel {
         Trail.shared.clear()
         LinkPreviews.shared.reset()
         PhotoShapes.shared.reset()
+        FeedAutoSummarizeStore.shared.clear(accountId: leaving.id)
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()
         }
         VoicePlayback.shared.stop()
-        Reminders.reschedule(index, vaults: [], locked: [])
+        Reminders.clearAll()
         Attachments.shared.forgetThumbnails()
         Attachments.shared.forgetTempFiles()
         let signOutSite = site
@@ -1677,7 +1681,7 @@ final class AppModel {
         }
         Transcriber.shared.apply(model: self)
         if !sameLock || index.todos != prevTodos {
-            Reminders.reschedule(index, vaults: sorted, locked: locked)
+            Reminders.reschedule(index, vaults: sorted, locked: locked, accountId: accountId)
         }
         entryReminders.pruneDeletedCards(index.byId, model: self)
         autoArchiveIfDue()
@@ -1821,6 +1825,7 @@ final class AppModel {
         LinkPreviews.shared.clearMemory()
         PhotoShapes.shared.clearPrivate()
         looks.forget()
+        FeedAutoSummarizeStore.shared.purgeLockedVaults(lockedIds)
         Task {
             await PttCommentThumbLoader.shared.clearCache()
             await ShortMediaCache.shared.clear()
@@ -2445,7 +2450,8 @@ final class AppModel {
             !Doc.plainText(e.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         if stamped.location == nil, hasText, DisplayPrefs.shared.shouldAddPlace(forVault: targetVaultId) {
-            stamped.location = try? await LocationFetcher.shared.fetch()
+            let isPrivateTarget = targetVaultId.flatMap { vault($0) }.map { $0.isEncrypted || $0.isPrivate || $0.hidden } ?? false
+            stamped.location = try? await LocationFetcher.shared.fetch(named: !isPrivateTarget)
         }
         do {
             let result = try await repo.save(entries, stamped, in: context)

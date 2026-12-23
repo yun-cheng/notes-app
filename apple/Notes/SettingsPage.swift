@@ -1361,44 +1361,96 @@ private struct SettingsDataPage: View {
     }
 
     private func exportBackup() {
-        let locked = model.lockedVaults
-        guard let data = try? Backup.make(vaults: model.vaults.filter { !locked.contains($0.id) }, cards: model.cards.filter { !locked.contains($0.vaultId) && !$0.sealed }) else { return }
+        let nowMs = Repository.milliseconds()
+        let allowedVaults = model.vaults.filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) }
+        let vaultById = Dictionary(uniqueKeysWithValues: allowedVaults.map { ($0.id, $0) })
+        let exportCards = model.cards.filter { card in
+            guard let vault = vaultById[card.vaultId] else { return false }
+            return !card.sealed && !card.viewOnce && !card.isExpired(chat: vault.chat, now: nowMs)
+        }
+        guard let data = try? Backup.make(vaults: allowedVaults, cards: exportCards) else { return }
         model.trackEvent("backup_exported")
         exporting = ExportFile(data: data, type: .json, name: "notes-backup-\(stamp).json")
     }
 
     private func exportMarkdown() {
-        exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(stamp).zip")
+        let allowedVaults = Dictionary(
+            uniqueKeysWithValues: model.vaults
+                .filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) }
+                .map { ($0.id, $0) }
+        )
+        exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index, vaults: allowedVaults)), type: .zip, name: "notes-markdown-\(stamp).zip")
     }
 
     private func restore(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let cards = try Backup.parse(try Data(contentsOf: url))
-            Task {
-                let r = try await model.repo.importBackup(cards, locked: model.lockedVaults)
+        guard !model.viewOnly else {
+            model.say("Turn off View only to restore a backup.")
+            return
+        }
+        let startAccount = model.accountId
+        let repo = model.repo
+        let lockedSnap = model.lockedVaults
+        Task {
+            do {
+                let cards = try await runDetached(priority: .userInitiated) { () throws -> [Card] in
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    let maxBackupBytes = 128 * 1024 * 1024
+                    if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > maxBackupBytes {
+                        throw IntegrationAPIError(message: "Backup file is larger than 128 MB.")
+                    }
+                    let data = try Data(contentsOf: url)
+                    if data.count > maxBackupBytes {
+                        throw IntegrationAPIError(message: "Backup file is larger than 128 MB.")
+                    }
+                    return try Backup.parse(data)
+                }
+                guard model.accountId == startAccount else { return }
+                let r = try await repo.importBackup(cards, locked: lockedSnap)
+                guard model.accountId == startAccount else { return }
                 model.say("Restored: \(r.added) added, \(r.updated) updated, \(r.skipped) already newer")
+            } catch {
+                if model.accountId == startAccount {
+                    model.say(error.localizedDescription)
+                }
             }
-        } catch {
-            model.say(error.localizedDescription)
         }
     }
 
     private func importMarkdown(_ urls: [URL]) {
-        var files: [(name: String, text: String)] = []
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if url.pathExtension.lowercased() == "zip" {
-                if let data = try? Data(contentsOf: url) { files += MarkdownImport.filesFromZip(data) }
-            } else if let text = try? String(contentsOf: url, encoding: .utf8) {
-                files.append((url.lastPathComponent, text))
-            }
+        guard !model.viewOnly else {
+            model.say("Turn off View only to import Markdown.")
+            return
         }
-        let entries = MarkdownImport.entries(files, today: model.today)
+        let startAccount = model.accountId
+        let todaySnap = model.today
         Task {
-            if case .saved(let ids, _) = await model.save(entries, SaveOptions()) { model.say("Imported \(ids.count) \(ids.count == 1 ? "file" : "files")", undoable: true) }
+            let files = await runDetached(priority: .userInitiated) { () -> [(name: String, text: String)] in
+                var out: [(name: String, text: String)] = []
+                for url in urls {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if url.pathExtension.lowercased() == "zip" {
+                        out += MarkdownImport.filesFromZip(url: url)
+                    } else {
+                        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                           size > MarkdownImport.maxZipEntryBytes {
+                            continue
+                        }
+                        if let data = try? Data(contentsOf: url),
+                           data.count <= MarkdownImport.maxZipEntryBytes,
+                           let text = String(data: data, encoding: .utf8) {
+                            out.append((url.lastPathComponent, text))
+                        }
+                    }
+                }
+                return out
+            }
+            guard model.accountId == startAccount else { return }
+            let entries = MarkdownImport.entries(files, today: todaySnap)
+            if case .saved(let ids, _) = await model.save(entries, SaveOptions()) {
+                model.say("Imported \(ids.count) \(ids.count == 1 ? "file" : "files")", undoable: true)
+            }
         }
     }
 }
@@ -1495,7 +1547,12 @@ struct DeleteAccountSheet: View {
                         if summary.joined > 0 { Text("You'll also leave \(summary.joined) \(summary.joined == 1 ? "space" : "spaces") of other people.") }
                     }
                     Button("Export as Markdown first") {
-                        exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
+                        let allowedVaults = Dictionary(
+                            uniqueKeysWithValues: model.vaults
+                                .filter { !$0.isWithheld && !model.lockedVaults.contains($0.id) }
+                                .map { ($0.id, $0) }
+                        )
+                        exporting = ExportFile(data: Backup.zip(Backup.markdownFiles(model.index, vaults: allowedVaults)), type: .zip, name: "notes-markdown-\(DateKey.today()).zip")
                     }
                 }
                 Section("Type your email to confirm") {

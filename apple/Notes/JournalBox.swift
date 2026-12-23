@@ -1257,10 +1257,11 @@ struct JournalBox: View {
 
     private func attachLocation() {
         guard !locating else { return }
+        let isPrivateTarget = model.vault(targetVault).map { $0.isEncrypted || $0.isPrivate || $0.hidden } ?? false
         locating = true
         Task {
             do {
-                location = try await LocationFetcher.shared.fetch()
+                location = try await LocationFetcher.shared.fetch(named: !isPrivateTarget)
             } catch {
                 model.say(error.localizedDescription)
             }
@@ -1276,11 +1277,12 @@ struct JournalBox: View {
             return
         }
         guard !locating else { return }
+        let isPrivateTarget = model.vault(vid).map { $0.isEncrypted || $0.isPrivate || $0.hidden } ?? false
         locating = true
         Task {
             defer { locating = false }
             do {
-                let loc = try await LocationFetcher.shared.fetch(named: true)
+                let loc = try await LocationFetcher.shared.fetch(named: !isPrivateTarget)
                 let now = Repository.milliseconds()
                 let expiresAt = now + Int64(minutes) * 60 * 1000
                 let live = LiveLocation(expiresAt: expiresAt, active: true, updatedAt: now)

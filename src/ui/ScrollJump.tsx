@@ -45,9 +45,8 @@ export function ScrollJump({
       frame = requestAnimationFrame(() => {
         const awayTop = distanceTo('top') > AWAY;
         const awayBottom = distanceTo('bottom') > AWAY;
-        const tall = document.documentElement.scrollHeight > window.innerHeight * 2;
         const nextTop = (to === 'top' || to === 'both') && awayTop;
-        const nextBottom = to === 'bottom' ? awayBottom : to === 'both' && awayBottom && (window.scrollY > 100 || tall);
+        const nextBottom = to === 'bottom' ? awayBottom : to === 'both' && awayBottom && window.scrollY > 100;
         setState((prev) => (prev.top === nextTop && prev.bottom === nextBottom ? prev : { top: nextTop, bottom: nextBottom }));
       });
     };

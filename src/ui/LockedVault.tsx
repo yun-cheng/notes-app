@@ -17,10 +17,10 @@ import { useVaultEncryption } from './useVaultEncryption';
 type Step = 'pin' | 'key' | 'newPin';
 
 /**
- * A vault locked by a PIN, shown quietly like a normal empty journal so it doesn't stand out to anyone glancing over
- * the shoulder. No padlock icon and no "is locked" banner on open; everything asked for is typed in the usual writing
- * box (PINs show as dots via `PinInput`), and its `+` menu holds Fingerprint / Forgot PIN? quietly when relevant.
- * Feedback bubbles only appear on a wrong PIN, throttling, or an explicit recovery flow.
+ * A vault locked by a PIN. Ordinary locked spaces show a clean lock prompt, a padlock indicator, and an Unlock action;
+ * disguised or hidden spaces (`locked_display.style === 'disguise'` or `vault.hidden`) stay quiet like an empty
+ * journal (no padlock or "is locked" copy) so shoulder-surfers cannot spot the disguise. PINs always render as drawn
+ * dots via `PinInput`, and the leading menu holds Fingerprint / Forgot PIN? when relevant.
  */
 export function LockedVault({ vault, compact = false }: { vault: Vault; compact?: boolean }) {
   const { locks, repo } = useCards();
@@ -39,6 +39,8 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
   const next = useRef(0);
   // A member's copy of an encrypted vault's key has no recovery key: they ask its owner for it again.
   const member = !!vault.encryption && isMemberCopy(vault.encryption);
+  // Disguised or hidden spaces stay quiet (no lock banner or padlock icon) so the cover identity isn't blown.
+  const discreet = vault.locked_display?.style === 'disguise' || !!vault.hidden;
 
   useEffect(() => {
     let active = true;
@@ -127,6 +129,23 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
   const content = (
     <>
       <div className={`stream locked-vault${compact ? ' locked-vault--compact' : ''}`} data-locked-vault={vault.id}>
+        {!compact && !discreet && said.length === 0 && !weak && (
+          <div className="locked-vault__prompt">
+            <span className="locked-vault__icon" aria-hidden="true">
+              <Icon name="lock" size={24} />
+            </span>
+            <p className="locked-vault__title">
+              {step === 'key' ? 'Enter your recovery key' : step === 'newPin' ? 'Choose a new PIN' : 'This space is locked'}
+            </p>
+            <p className="locked-vault__sub">
+              {step === 'key'
+                ? 'Type the recovery key shown when this space was encrypted.'
+                : step === 'newPin'
+                  ? 'Type a new PIN below to unlock this space.'
+                  : 'Enter your PIN below to unlock.'}
+            </p>
+          </div>
+        )}
         {said.map((s) => (
           <Said key={s.id} text={s.text} alert />
         ))}
@@ -134,32 +153,38 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
       </div>
       <div className={compact ? 'locked-vault__dock' : 'journal-dock'}>
         <form className="composer" onSubmit={(e) => void submit(e)}>
-          <div className="composer__plus" ref={menu.root}>
-            <button
-              type="button"
-              className="composer__kind"
-              aria-haspopup={options.length ? 'menu' : undefined}
-              aria-expanded={options.length ? !!menu.open : undefined}
-              aria-label={options.length ? 'More options' : 'Focus'}
-              title={options.length ? 'More options' : undefined}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={(e) => (options.length ? menu.toggle(e) : box.current?.focus())}
-            >
-              <Icon name="plus" size={20} />
-            </button>
-            {menu.open && (
-              <div className="style-menu style-menu--up composer__menu" role="menu">
-                <div className="style-menu__group">
-                  {options.map((o) => (
-                    <button key={o.label} type="button" role="menuitem" className="composer__menu-item" onMouseDown={(e) => e.preventDefault()} onClick={o.run}>
-                      <Icon name={o.icon} size={18} />
-                      <span>{o.label}</span>
-                    </button>
-                  ))}
+          {options.length > 0 || discreet ? (
+            <div className="composer__plus" ref={menu.root}>
+              <button
+                type="button"
+                className="composer__kind"
+                aria-haspopup={options.length ? 'menu' : undefined}
+                aria-expanded={options.length ? !!menu.open : undefined}
+                aria-label={options.length ? 'More options' : 'Focus'}
+                title={options.length ? 'More options' : undefined}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => (options.length ? menu.toggle(e) : box.current?.focus())}
+              >
+                <Icon name={discreet ? 'plus' : 'lock'} size={discreet ? 20 : 18} />
+              </button>
+              {menu.open && (
+                <div className="style-menu style-menu--up composer__menu" role="menu">
+                  <div className="style-menu__group">
+                    {options.map((o) => (
+                      <button key={o.label} type="button" role="menuitem" className="composer__menu-item" onMouseDown={(e) => e.preventDefault()} onClick={o.run}>
+                        <Icon name={o.icon} size={18} />
+                        <span>{o.label}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          ) : (
+            <span className="composer__lock-mark" aria-hidden="true">
+              <Icon name="lock" size={18} />
+            </span>
+          )}
           {step === 'key' ? (
             <input
               ref={box}
@@ -190,8 +215,13 @@ export function LockedVault({ vault, compact = false }: { vault: Vault; compact?
               onChange={(e) => setValue(e.target.value)}
             />
           )}
-          {value && (
-            <button type="submit" className="composer__send" aria-label={step === 'key' ? 'Next' : step === 'pin' ? 'Unlock' : member ? 'Set PIN and ask' : 'Unlock and set PIN'} disabled={busy}>
+          {(!discreet || value) && (
+            <button
+              type="submit"
+              className="composer__send"
+              aria-label={step === 'key' ? 'Next' : step === 'pin' ? 'Unlock' : member ? 'Set PIN and ask' : 'Unlock and set PIN'}
+              disabled={busy || !value.trim()}
+            >
               <Icon name="send" size={20} />
             </button>
           )}

@@ -124,6 +124,7 @@ export function TagsPage() {
   const edits = useGroupEdits();
   const { groups, loose } = index.tagGroups;
   const homes = useTagHomes();
+  const [filterQuery, setFilterQuery] = useState('');
   const [title, setTitle] = useState('');
   // A new tag is kept to a writable unlocked vault, the account's own unless another is picked; '' is every vault.
   const [scope, setScope] = useState(() => {
@@ -136,6 +137,11 @@ export function TagsPage() {
   const isGroup = (name: string) => groups.some((g) => g.title.toLowerCase() === name.toLowerCase());
   const taken = (name: string) => index.tags.some((t) => t.title.toLowerCase() === name.toLowerCase()) || isGroup(name);
   const canCreate = !viewOnly && homes.length > 0;
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+  const visibleGroups = normalizedFilter
+    ? groups.filter((g) => g.title.toLowerCase().includes(normalizedFilter) || g.members.some((m) => m.title.toLowerCase().includes(normalizedFilter)))
+    : groups;
+  const visibleLoose = normalizedFilter ? loose.filter((t) => t.title.toLowerCase().includes(normalizedFilter)) : loose;
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -167,13 +173,31 @@ export function TagsPage() {
 
   return (
     <Page title="Tags" up="/settings">
+      {index.tags.length > 6 && (
+        <div className="page-search tags-search">
+          <Icon name="search" size={16} />
+          <input
+            type="search"
+            value={filterQuery}
+            placeholder="Filter tags…"
+            aria-label="Filter tags"
+            onChange={(e) => setFilterQuery(e.target.value)}
+          />
+          {filterQuery && (
+            <button type="button" className="page-search__close" aria-label="Clear filter" onClick={() => setFilterQuery('')}>
+              <Icon name="close" size={16} />
+            </button>
+          )}
+        </div>
+      )}
       <Section title="Groups">
         <p className="prose-note">
           A group gathers tags under a name. In a group of one choice, like Priority, an entry takes one of its tags, and adding another swaps it. An ordered group can sort the journal.
         </p>
-        {groups.map((g) => (
-          <GroupBlock key={g.id} group={g} />
+        {visibleGroups.map((g) => (
+          <GroupBlock key={g.id} group={g} filterQuery={normalizedFilter} />
         ))}
+        {normalizedFilter && !visibleGroups.length && <p className="prose-note">No matching tag groups.</p>}
         {canCreate && !groups.some((g) => g.title.toLowerCase() === 'priority') && (
           <button type="button" className="btn" onClick={() => edits.createGroup('Priority', { choice: 'one', ordered: true, tags: ['High', 'Medium', 'Low'] })}>
             Add Priority: High, Medium, Low
@@ -200,34 +224,24 @@ export function TagsPage() {
             </button>
           </form>
         )}
-        {loose.length ? (
+        {visibleLoose.length ? (
           <div className="list">
-            {loose.map((t) => {
-              const editable = can(t).edit;
-              return (
-                <div className="row" key={t.id}>
-                  <TagColor tag={t} />
-                  <TagLink tag={t} />
-                  {editable && (
-                    <button
-                      type="button"
-                      className={`icon-btn${t.pinned ? ' is-active' : ''}`}
-                      aria-pressed={t.pinned}
-                      aria-label={`${t.pinned ? 'Unpin' : 'Pin'} ${t.title} as a folder`}
-                      title={t.pinned ? 'Unpin from sidebar' : 'Pin to sidebar as a folder'}
-                      onClick={() => void repo.update(t.id, { pinned: !t.pinned })}
-                    >
-                      <Icon name="pin" />
-                    </button>
-                  )}
-                  <TagScope tag={t} />
-                  <TrashTag tag={t} />
-                </div>
-              );
-            })}
+            {visibleLoose.map((t) => (
+              <TagRow
+                key={t.id}
+                tag={t}
+                onTogglePin={can(t).edit ? () => void repo.update(t.id, { pinned: !t.pinned }) : undefined}
+              />
+            ))}
           </div>
         ) : (
-          <Empty>{index.tags.length ? 'Every tag is in a group.' : 'No tags yet. Pin a tag and it appears as a folder.'}</Empty>
+          <Empty>
+            {normalizedFilter
+              ? 'No matching tags.'
+              : index.tags.length
+                ? 'Every tag is in a group.'
+                : 'No tags yet. Pin a tag and it appears as a folder.'}
+          </Empty>
         )}
       </Section>
     </Page>
@@ -410,39 +424,42 @@ function TagScope({ tag }: { tag: TagCard }) {
 }
 
 /**
- * Moves a tag to the Trash, with an undo. Entries keep it, unseen, so restoring it from the Trash puts it back on
- * them; emptying the Trash takes it off for good.
+ * A single tag row kept compact on one line: color dot, link/inline rename, space scope pill, optional inline
+ * reorder arrows (when group reorder mode is active), and a `⋯` action menu holding Rename, Pin/Unpin, Reorder,
+ * Ungroup, and Move to Trash.
  */
-function TrashTag({ tag }: { tag: TagCard }) {
-  const { index, repo } = useCards();
-  const can = usePermissions();
-  const { said } = useUndo();
-  if (!can(tag).manage) return null;
-  const trash = () => {
-    const count = tagCount(index, tag.id);
-    const action = repo.action();
-    void repo.setDeleted(tag.id, true);
-    said(`Moved ${tag.title} to Trash${count ? `, off ${plural(count, 'entry', 'entries')}` : ''}`, action);
-  };
-  return (
-    <button type="button" className="icon-btn" aria-label={`Move ${tag.title} to Trash`} title="Move to Trash" onClick={trash}>
-      <Icon name="trash" />
-    </button>
-  );
-}
-
-/**
- * A tag's name, leading to its entries, and its count; the pencil renames it in place (Enter or leaving the field
- * keeps it, Escape doesn't), with an undo. Entries hold the tag itself, not its name, so they all follow. A name
- * another tag already has where this one can go, or a group's, is refused.
- */
-function TagLink({ tag }: { tag: TagCard }) {
+function TagRow({
+  tag,
+  rank,
+  reordering = false,
+  canMoveUp = false,
+  canMoveDown = false,
+  onMoveUp,
+  onMoveDown,
+  onRemoveFromGroup,
+  groupTitle,
+  onTogglePin,
+}: {
+  tag: TagCard;
+  rank?: number;
+  reordering?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  onRemoveFromGroup?: () => void;
+  groupTitle?: string;
+  onTogglePin?: () => void;
+}) {
   const { index, repo, sharedInto } = useCards();
   const can = usePermissions();
   const toast = useToast();
   const { said } = useUndo();
+  const menu = usePopover<HTMLDivElement>();
   const [editing, setEditing] = useState<string | null>(null);
   const count = tagCount(index, tag.id);
+  const editable = can(tag).edit;
+  const manageable = can(tag).manage;
 
   const save = () => {
     if (editing === null) return;
@@ -457,52 +474,178 @@ function TagLink({ tag }: { tag: TagCard }) {
     said(`Renamed ${tag.title} to ${name}`, action);
   };
 
-  if (editing !== null) {
-    return (
-      <span className="row__body">
-        <input
-          className="tag-group__name"
-          value={editing}
-          autoFocus
-          // The whole name is picked, so typing replaces it, as renaming a file does.
-          onFocus={(e) => e.currentTarget.select()}
-          aria-label={`New name for ${tag.title}`}
-          enterKeyHint="done"
-          onChange={(e) => setEditing(e.target.value)}
-          onBlur={save}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !composing(e)) {
-              e.preventDefault();
-              save();
-            } else if (e.key === 'Escape' && !composing(e)) {
-              e.preventDefault();
-              e.stopPropagation();
-              setEditing(null);
-            }
-          }}
-        />
-      </span>
-    );
-  }
+  const trash = () => {
+    menu.close();
+    const action = repo.action();
+    void repo.setDeleted(tag.id, true);
+    said(`Moved ${tag.title} to Trash${count ? `, off ${plural(count, 'entry', 'entries')}` : ''}`, action);
+  };
+
+  const hasMenu = editable || manageable || !!onRemoveFromGroup || !!onMoveUp || !!onMoveDown || !!onTogglePin;
+
   return (
-    <>
-      <Link className="row__body" to={journalPath({ tagId: tag.id })}>
-        <span className="row__title">{displayTitle(tag)}</span>
-        <span className="row__preview">
-          {count} {count === 1 ? 'entry' : 'entries'}
+    <div className="row tag-row">
+      {rank !== undefined && <span className="tag-group__rank">{rank}</span>}
+      <TagColor tag={tag} />
+      {editing !== null ? (
+        <span className="row__body">
+          <input
+            className="tag-group__name"
+            value={editing}
+            autoFocus
+            onFocus={(e) => e.currentTarget.select()}
+            aria-label={`New name for ${tag.title}`}
+            enterKeyHint="done"
+            onChange={(e) => setEditing(e.target.value)}
+            onBlur={save}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !composing(e)) {
+                e.preventDefault();
+                save();
+              } else if (e.key === 'Escape' && !composing(e)) {
+                e.preventDefault();
+                e.stopPropagation();
+                setEditing(null);
+              }
+            }}
+          />
         </span>
-      </Link>
-      {can(tag).edit && (
-        <button type="button" className="icon-btn" aria-label={`Rename ${tag.title}`} title="Rename" onClick={() => setEditing(tag.title)}>
-          <Icon name="edit" />
-        </button>
+      ) : (
+        <Link className="row__body" to={journalPath({ tagId: tag.id })}>
+          <span className="row__title">
+            {displayTitle(tag)}
+            {tag.pinned && (
+              <span className="tag-row__pin-badge" title="Pinned as a folder" aria-label="Pinned">
+                <Icon name="pin" size={12} />
+              </span>
+            )}
+          </span>
+          <span className="row__preview">
+            {count} {count === 1 ? 'entry' : 'entries'}
+          </span>
+        </Link>
       )}
-    </>
+      <div className="tag-row__actions">
+        {reordering && (onMoveUp || onMoveDown) ? (
+          <div className="tag-row__arrows">
+            <button type="button" className="icon-btn" aria-label={`Move ${tag.title} up`} disabled={!canMoveUp} onClick={onMoveUp}>
+              <Icon name="up" />
+            </button>
+            <button type="button" className="icon-btn" aria-label={`Move ${tag.title} down`} disabled={!canMoveDown} onClick={onMoveDown}>
+              <Icon name="down" />
+            </button>
+          </div>
+        ) : (
+          <TagScope tag={tag} />
+        )}
+        {hasMenu && (
+          <div ref={menu.root} className="tag-row__menu-wrap">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-haspopup="menu"
+              aria-expanded={!!menu.open}
+              aria-label={`Actions for ${tag.title}`}
+              title="More actions"
+              onClick={menu.toggle}
+            >
+              <Icon name="more" size={18} />
+            </button>
+            {menu.open && (
+              <div
+                className={`style-menu tag-row__menu${menu.open === 'up' ? ' style-menu--up' : ''}`}
+                style={menu.fixedStyle(200, true)}
+                role="menu"
+                aria-label={`Actions for ${tag.title}`}
+              >
+                <div className="style-menu__group">
+                  {editable && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        menu.close();
+                        setEditing(tag.title);
+                      }}
+                    >
+                      <Icon name="edit" size={15} />
+                      <span>Rename</span>
+                    </button>
+                  )}
+                  {onTogglePin && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        menu.close();
+                        onTogglePin();
+                      }}
+                    >
+                      <Icon name="pin" size={15} />
+                      <span>{tag.pinned ? 'Unpin from sidebar' : 'Pin to sidebar'}</span>
+                    </button>
+                  )}
+                  {onMoveUp && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!canMoveUp}
+                      onClick={() => {
+                        menu.close();
+                        onMoveUp();
+                      }}
+                    >
+                      <Icon name="up" size={15} />
+                      <span>Move up</span>
+                    </button>
+                  )}
+                  {onMoveDown && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!canMoveDown}
+                      onClick={() => {
+                        menu.close();
+                        onMoveDown();
+                      }}
+                    >
+                      <Icon name="down" size={15} />
+                      <span>Move down</span>
+                    </button>
+                  )}
+                  {onRemoveFromGroup && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        menu.close();
+                        onRemoveFromGroup();
+                      }}
+                    >
+                      <Icon name="close" size={15} />
+                      <span>Remove from {groupTitle ?? 'group'}</span>
+                    </button>
+                  )}
+                  {manageable && (
+                    <button type="button" role="menuitem" className="is-alert" onClick={trash}>
+                      <Icon name="trash" size={15} />
+                      <span>Move to Trash</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
-/** One group: its name, its rule, and its tags in order. */
-function GroupBlock({ group }: { group: TagGroup }) {
+const GROUP_PREVIEW_LIMIT = 8;
+
+/** One group: its name, its rule, and its tags in order (collapsible & preview-capped for large groups). */
+function GroupBlock({ group, filterQuery }: { group: TagGroup; filterQuery: string }) {
   const { index, repo } = useCards();
   const can = usePermissions();
   const toast = useToast();
@@ -516,6 +659,9 @@ function GroupBlock({ group }: { group: TagGroup }) {
   useEffect(() => {
     if (!nameFocused.current) setName(group.title);
   }, [group.title]);
+  const [collapsed, setCollapsed] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [reordering, setReordering] = useState(false);
   const [adding, setAdding] = useState('');
   const rawAdding = adding.trim().replace(/^#/, '');
   const q = rawAdding.toLowerCase();
@@ -550,9 +696,27 @@ function GroupBlock({ group }: { group: TagGroup }) {
     said(`Removed the ${group.title} group. Its tags stay on entries.`, action);
   };
 
+  const titleMatches = !!filterQuery && group.title.toLowerCase().includes(filterQuery);
+  const filteredMembers =
+    filterQuery && !titleMatches
+      ? group.members.filter((t) => t.title.toLowerCase().includes(filterQuery))
+      : group.members;
+  const isOpen = filterQuery ? true : !collapsed;
+  const hiddenCount = !filterQuery && !showAll && !reordering && filteredMembers.length > GROUP_PREVIEW_LIMIT ? filteredMembers.length - GROUP_PREVIEW_LIMIT : 0;
+  const shownMembers = hiddenCount > 0 ? filteredMembers.slice(0, GROUP_PREVIEW_LIMIT) : filteredMembers;
+
   return (
     <div className="tag-group">
       <div className="tag-group__head">
+        <button
+          type="button"
+          className="icon-btn tag-group__toggle"
+          aria-expanded={isOpen}
+          aria-label={isOpen ? `Collapse ${group.title}` : `Expand ${group.title}`}
+          onClick={() => setCollapsed((v) => !v)}
+        >
+          <Icon name={isOpen ? 'down' : 'right'} size={16} />
+        </button>
         {editable ? (
           <input
             className="tag-group__name"
@@ -568,88 +732,108 @@ function GroupBlock({ group }: { group: TagGroup }) {
         ) : (
           <span className="tag-group__name">{group.title}</span>
         )}
+        <span className="tag-group__count">{group.members.length}</span>
+        {editable && group.members.length > 1 && isOpen && (
+          <button
+            type="button"
+            className={`btn btn--quiet tag-group__reorder${reordering ? ' is-active' : ''}`}
+            aria-pressed={reordering}
+            onClick={() => setReordering((v) => !v)}
+          >
+            {reordering ? 'Done' : 'Reorder'}
+          </button>
+        )}
         {manageable && (
           <button type="button" className="icon-btn" aria-label={`Remove the ${group.title} group`} title="Remove group (its tags stay)" onClick={remove}>
             <Icon name="trash" />
           </button>
         )}
       </div>
-      <div className="tag-group__rules">
-        <div className="segmented" role="group" aria-label="How many per entry">
-          <button type="button" disabled={!editable} aria-pressed={group.choice === 'one'} onClick={() => editable && void repo.update(group.id, { choice: 'one' })}>
-            One per entry
-          </button>
-          <button type="button" disabled={!editable} aria-pressed={group.choice === 'many'} onClick={() => editable && void repo.update(group.id, { choice: 'many' })}>
-            Any number
-          </button>
-        </div>
-        <label className="tag-group__ordered">
-          <input type="checkbox" disabled={!editable} checked={group.ordered} onChange={(e) => editable && void repo.update(group.id, { ordered: e.target.checked })} />
-          Ordered, to sort the journal by it
-        </label>
-      </div>
-      {group.members.length > 0 && (
-        <div className="list">
-          {group.members.map((t, i) => (
-            <div className="row" key={t.id}>
-              {group.ordered && <span className="tag-group__rank">{i + 1}</span>}
-              <TagColor tag={t} />
-              <TagLink tag={t} />
-              {editable && (
-                <>
-                  <button type="button" className="icon-btn" aria-label={`Move ${t.title} up`} disabled={i === 0} onClick={() => edits.move(group, t.id, -1)}>
-                    <Icon name="up" />
-                  </button>
-                  <button type="button" className="icon-btn" aria-label={`Move ${t.title} down`} disabled={i === group.members.length - 1} onClick={() => edits.move(group, t.id, 1)}>
-                    <Icon name="down" />
-                  </button>
-                  <button type="button" className="icon-btn" aria-label={`Take ${t.title} out of ${group.title}`} title="Take out of the group (the tag stays)" onClick={() => edits.removeFrom(group, t.id)}>
-                    ×
-                  </button>
-                </>
-              )}
-              <TagScope tag={t} />
-              <TrashTag tag={t} />
+      {isOpen && (
+        <>
+          <div className="tag-group__rules">
+            <div className="segmented" role="group" aria-label="How many per entry">
+              <button type="button" disabled={!editable} aria-pressed={group.choice === 'one'} onClick={() => editable && void repo.update(group.id, { choice: 'one' })}>
+                One per entry
+              </button>
+              <button type="button" disabled={!editable} aria-pressed={group.choice === 'many'} onClick={() => editable && void repo.update(group.id, { choice: 'many' })}>
+                Any number
+              </button>
             </div>
-          ))}
-        </div>
-      )}
-      {editable && (
-        <div className="tag-picker">
-          <input
-            className="tag-picker__input"
-            value={adding}
-            placeholder={`Add a tag to ${group.title}`}
-            aria-label={`Add a tag to ${group.title}`}
-            enterKeyHint="done"
-            onChange={(e) => setAdding(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key !== 'Enter' || composing(e) || !q) return;
-              e.preventDefault();
-              if (exact) return add(exact.id);
-              if (clashesGroup) return void toast(`${rawAdding} is a group's name.`);
-              add(edits.tagNamed(rawAdding));
-            }}
-          />
-          {q && (
-            <div className="tag-picker__options">
-              {options.map((t) => {
-                const from = index.tagGroups.groupOf.get(t.id);
+            <label className="tag-group__ordered">
+              <input type="checkbox" disabled={!editable} checked={group.ordered} onChange={(e) => editable && void repo.update(group.id, { ordered: e.target.checked })} />
+              Ordered, to sort the journal by it
+            </label>
+          </div>
+          {shownMembers.length > 0 && (
+            <div className="list">
+              {shownMembers.map((t) => {
+                const fullIdx = group.members.findIndex((m) => m.id === t.id);
                 return (
-                  <button key={t.id} type="button" className="chip chip--option" onClick={() => add(t.id)}>
-                    {t.title}
-                    {from && <span className="batch__of">from {from.title}</span>}
-                  </button>
+                  <TagRow
+                    key={t.id}
+                    tag={t}
+                    rank={group.ordered ? fullIdx + 1 : undefined}
+                    reordering={reordering}
+                    canMoveUp={editable && fullIdx > 0}
+                    canMoveDown={editable && fullIdx >= 0 && fullIdx < group.members.length - 1}
+                    onMoveUp={editable ? () => edits.move(group, t.id, -1) : undefined}
+                    onMoveDown={editable ? () => edits.move(group, t.id, 1) : undefined}
+                    onRemoveFromGroup={editable ? () => edits.removeFrom(group, t.id) : undefined}
+                    groupTitle={group.title}
+                  />
                 );
               })}
-              {!exact && !clashesGroup && (
-                <button type="button" className="chip chip--option chip--new" onClick={() => add(edits.tagNamed(rawAdding))}>
-                  Create “{rawAdding}”
-                </button>
+            </div>
+          )}
+          {hiddenCount > 0 && (
+            <button type="button" className="btn btn--quiet tag-group__more" onClick={() => setShowAll(true)}>
+              Show all {filteredMembers.length} tags ({hiddenCount} more)
+            </button>
+          )}
+          {!filterQuery && showAll && filteredMembers.length > GROUP_PREVIEW_LIMIT && !reordering && (
+            <button type="button" className="btn btn--quiet tag-group__more" onClick={() => setShowAll(false)}>
+              Show fewer
+            </button>
+          )}
+          {editable && (
+            <div className="tag-picker">
+              <input
+                className="tag-picker__input"
+                value={adding}
+                placeholder={`Add a tag to ${group.title}`}
+                aria-label={`Add a tag to ${group.title}`}
+                enterKeyHint="done"
+                onChange={(e) => setAdding(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' || composing(e) || !q) return;
+                  e.preventDefault();
+                  if (exact) return add(exact.id);
+                  if (clashesGroup) return void toast(`${rawAdding} is a group's name.`);
+                  add(edits.tagNamed(rawAdding));
+                }}
+              />
+              {q && (
+                <div className="tag-picker__options">
+                  {options.map((t) => {
+                    const from = index.tagGroups.groupOf.get(t.id);
+                    return (
+                      <button key={t.id} type="button" className="chip chip--option" onClick={() => add(t.id)}>
+                        {t.title}
+                        {from && <span className="batch__of">from {from.title}</span>}
+                      </button>
+                    );
+                  })}
+                  {!exact && !clashesGroup && (
+                    <button type="button" className="chip chip--option chip--new" onClick={() => add(edits.tagNamed(rawAdding))}>
+                      Create “{rawAdding}”
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           )}
-        </div>
+        </>
       )}
     </div>
   );

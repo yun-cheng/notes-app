@@ -11,6 +11,9 @@ import { composing } from './composing';
 
 type Entry = NoteCard | TodoCard;
 
+/** Appends the emoji variation selector to single-codepoint text-default symbols (e.g. ☺, ❤, ✨) so they render in color. */
+const presentEmoji = (emoji: string) => (/^[\u2600-\u27BF]$/.test(emoji) ? `${emoji}\uFE0F` : emoji);
+
 const RECENT_KEY = 'notes-app:recent-reactions';
 const RECENT_LIMIT = 16;
 
@@ -77,12 +80,12 @@ export function ReactionChips({ card, react }: { card: Entry; react?: (emoji: st
             title={`${reactedBy(r)}. ${r.mine ? 'Press to take yours off' : 'Press to add yours'}`}
             onClick={() => react(r.emoji)}
           >
-            <span className="reaction__emoji">{r.emoji}</span>
+            <span className="reaction__emoji">{presentEmoji(r.emoji)}</span>
             {r.count}
           </button>
         ) : (
           <span key={r.emoji} className={`reaction${r.mine ? ' is-mine' : ''}`} aria-label={label} title={reactedBy(r)}>
-            <span className="reaction__emoji">{r.emoji}</span>
+            <span className="reaction__emoji">{presentEmoji(r.emoji)}</span>
             {r.count}
           </span>
         );
@@ -104,7 +107,7 @@ export function ReactionPicker({ mine, onPick }: { mine: (emoji: string) => bool
   };
   const cell = (emoji: string) => (
     <button key={emoji} type="button" className={`emoji-cell${mine(emoji) ? ' is-mine' : ''}`} aria-pressed={mine(emoji)} aria-label={emoji} title={emoji} onClick={() => pick(emoji)}>
-      {emoji}
+      {presentEmoji(emoji)}
     </button>
   );
 

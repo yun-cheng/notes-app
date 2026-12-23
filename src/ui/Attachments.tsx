@@ -244,7 +244,7 @@ function Thumb({ id, ratio }: { id: string; ratio?: number }) {
   // tall rather than cut (only an extreme one is, `shownRatio`).
   const { url } = usePhotoUrl(id, 1200);
   const shape = ratio ? { aspectRatio: String(shownRatio(ratio)) } : undefined;
-  return url ? <img src={url} alt="" loading="lazy" draggable={false} style={shape} /> : <span className="thumb__empty" style={shape}><Icon name="image" size={18} /></span>;
+  return url ? <img src={url} alt="" draggable={false} style={shape} /> : <span className="thumb__empty" style={shape}><Icon name="image" size={18} /></span>;
 }
 
 /**

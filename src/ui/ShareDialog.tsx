@@ -216,6 +216,11 @@ export function ShareDialog({ card, onClose }: { card: Card; onClose: () => void
                         ))}
                       </select>
                       <RoleSelect value={vaultRole} onChange={setVaultRole} label="Access for the space's members" disabled={busy} />
+                      {!chosen && (
+                        <button type="button" className="btn btn--primary" disabled>
+                          Add
+                        </button>
+                      )}
                     </div>
                     {chosen && (
                       <div className="dialog__warn">

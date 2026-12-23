@@ -486,7 +486,7 @@ function NotificationSettings() {
         <Choice label="Notify me of" options={NOTIFY_MODES} value={fallback} onPick={(mode: NotifyMode) => void pick(mode)} />
         <p className="prose-note">The default for every shared space. A space can have its own instead, from its settings.</p>
         {shared.length ? (
-          <div className="list">
+          <div className="list notify-spaces-list">
             {shared.map((v) => {
               const display = resolveLockedDisplay(v, locked.has(v.id));
               return (
@@ -500,6 +500,9 @@ function NotificationSettings() {
                       {v.notify?.mode ? 'Its own: ' : 'Default: '}
                       {describeNotify(effectiveNotify(v.notify, fallback), now, tz)}
                     </span>
+                  </span>
+                  <span className="row__chevron" aria-hidden="true">
+                    <Icon name="right" size={16} />
                   </span>
                 </Link>
               );

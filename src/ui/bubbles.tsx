@@ -2835,7 +2835,7 @@ export const MediaBatchBubble = memo(function MediaBatchBubble({ items, mine, gr
 
 function CollageThumb({ id }: { id: string }) {
   const { url } = usePhotoUrl(id, 800);
-  return url ? <img src={url} alt="" loading="lazy" draggable={false} /> : <span className="thumb__empty"><Icon name="image" size={18} /></span>;
+  return url ? <img src={url} alt="" draggable={false} /> : <span className="thumb__empty"><Icon name="image" size={18} /></span>;
 }
 
 type Entry = NoteCard | TodoCard;

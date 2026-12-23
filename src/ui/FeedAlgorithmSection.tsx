@@ -550,7 +550,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
             <span>What do you want to read? (plain-English interest prompt)</span>
             <textarea
               className="text-input newsroom-taste__prompt"
-              rows={2}
+              rows={3}
               aria-label="Interest prompt"
               placeholder="e.g. More deep engineering breakdowns, camera/ISP tech, and close friends' updates; less crypto hype and promos"
               value={promptDraft}
@@ -586,7 +586,7 @@ export function FeedAlgorithmSection({ vaultId, standalone = false }: { vaultId?
 
           {aiAvailable && (
             <div className="newsroom-taste__automation">
-              <span className="newsroom-taste__sub">Hands-free automation (Gemma 4)</span>
+              <span className="newsroom-taste__sub">Hands-free automation</span>
               <label className="newsroom-toggle-row">
                 <input
                   type="checkbox"

@@ -31,7 +31,9 @@ public struct Gazetteer: Sendable {
         var cells: [Int: [Town]] = [:]
         for line in text.split(separator: "\n") {
             let parts = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard parts.count >= 4, !parts[0].isEmpty, let lat = Double(parts[2]), let lng = Double(parts[3]) else { continue }
+            guard parts.count >= 4, !parts[0].isEmpty,
+                  let lat = Double(parts[2]), let lng = Double(parts[3]),
+                  lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180 else { continue }
             let town = Town(name: String(parts[0]), country: String(parts[1]), lat: lat, lng: lng, rank: towns.count)
             towns.append(town)
             cells[Self.cell(lat, lng), default: []].append(town)
@@ -44,7 +46,8 @@ public struct Gazetteer: Sendable {
     private static func cell(_ lat: Double, _ lng: Double) -> Int { (Int(lat.rounded(.down)) + 90) * 400 + Int(lng.rounded(.down)) + 180 }
 
     private func around(_ at: PhotoPlace) -> [Town] {
-        (-1...1).flatMap { dLat in (-1...1).flatMap { dLng in cells[Self.cell(at.lat + Double(dLat), at.lng + Double(dLng))] ?? [] } }
+        guard at.lat.isFinite, at.lng.isFinite, abs(at.lat) <= 90, abs(at.lng) <= 180 else { return [] }
+        return (-1...1).flatMap { dLat in (-1...1).flatMap { dLng in cells[Self.cell(at.lat + Double(dLat), at.lng + Double(dLng))] ?? [] } }
     }
 
     /// Kilometres between two places, near enough.

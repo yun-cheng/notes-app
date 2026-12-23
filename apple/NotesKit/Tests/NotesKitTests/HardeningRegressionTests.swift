@@ -606,4 +606,176 @@ private actor RefusingSyncServer: SyncAPI {
         #expect(weakEngine == nil)
         #expect(await server.records.isEmpty)
     }
+
+    @Test func markdownImportFilesFromZipResistsMalformedAndZipBombArchives() {
+        // Malformed EOCD + truncated central directory with huge nameLength must never trap.
+        var bad = Data([0x50, 0x4b, 0x01, 0x02])
+        bad.append(Data(repeating: 0, count: 24))
+        bad.append(contentsOf: [0xFF, 0xFF]) // nameLength = 65535
+        bad.append(Data(repeating: 0, count: 16))
+        // EOCD pointing at offset 0
+        bad.append(contentsOf: [0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 1, 0, 1, 0, 46, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        #expect(MarkdownImport.filesFromZip(bad).isEmpty)
+
+        // Direct inflate guards empty input and oversized uncompressed target cleanly (no force-unwrap crash or 4GB alloc).
+        #expect(MarkdownImport.inflate(Data(), size: 16) == nil)
+        #expect(MarkdownImport.inflate(Data([1, 2, 3]), size: MarkdownImport.maxZipEntryBytes + 1) == nil)
+        #expect(MarkdownImport.inflate(Data(), size: 0) == Data())
+    }
+
+    @Test func importBackupProtectsLockedEncryptedAndWithheldVaultsFromIdCollision() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let encVault = Vault(
+            id: "v-e2ee-protect",
+            name: "Secret",
+            owner_id: "u1",
+            lock: .pin,
+            ai_access: .off,
+            created_at: 2,
+            pin: nil,
+            hidden: false,
+            encryption: ["v": 1]
+        )
+        let withheldVault = Vault(
+            id: "v-withheld",
+            name: "Withheld",
+            owner_id: "u2",
+            lock: .none,
+            ai_access: .off,
+            created_at: 3,
+            pin: nil,
+            hidden: false,
+            role: .editor,
+            withheld: true
+        )
+        let repo = try await makeRepo()
+        try await repo.putVaults([personal, encVault, withheldVault])
+        repo.keyring.set(encVault.id, key: key)
+        let secretCard = try await repo.createNote(id: "shared-id", title: "Original Secret", vaultId: encVault.id)
+        repo.keyring.forget(encVault.id) // Vault is now locked/sealed.
+
+        // Backup tries to overwrite `shared-id` with a newer timestamp targeting the unlocked `personal` vault.
+        let colliding = Card(
+            id: secretCard.id,
+            vaultId: personal.id,
+            updatedAt: secretCard.updatedAt + 10_000,
+            deleted: false,
+            seq: 0,
+            payload: ["type": "note", "title": "Tampered", "content": Doc.empty, "tags": [], "createdAt": .int(100)]
+        )
+        // Backup card targeting withheld vault must be remapped to unlocked writable personal vault, never written to withheld.
+        let remapped = Card(
+            id: "remapped-1",
+            vaultId: withheldVault.id,
+            updatedAt: 5_000,
+            deleted: false,
+            seq: 0,
+            payload: ["type": "note", "title": "Rescued", "content": Doc.empty, "tags": [], "createdAt": .int(100)]
+        )
+        let res = try await repo.importBackup([colliding, remapped], locked: [encVault.id])
+        #expect(res.skipped == 1)
+        #expect(res.added == 1)
+        #expect(res.updated == 0)
+
+        // Locked secret card must remain untouched and still belong to `encVault`.
+        repo.keyring.set(encVault.id, key: key)
+        let stillSecret = try #require(try await repo.card(secretCard.id))
+        #expect(stillSecret.vaultId == encVault.id)
+        #expect(stillSecret.title == "Original Secret")
+
+        // Remapped card landed safely in unlocked writable `personal`.
+        let rescued = try #require(try await repo.card("remapped-1"))
+        #expect(rescued.vaultId == personal.id)
+    }
+
+    @Test func backupMarkdownFilesExcludesViewOnceExpiredAndUnlistedVaults() {
+        let now: Int64 = 10_000_000
+        let disappearingVault = Vault(
+            id: "v-disappear",
+            name: "Ephemeral",
+            owner_id: "u1",
+            lock: .none,
+            ai_access: .off,
+            created_at: 1,
+            pin: nil,
+            hidden: false,
+            chat: Vault.ChatSettings(autoDeleteSeconds: 60)
+        )
+        let keepCard = Card(
+            id: "c-keep", vaultId: disappearingVault.id, updatedAt: now, deleted: false, seq: 1,
+            payload: ["type": "note", "title": "Fresh", "content": Doc.fromText("ok"), "tags": [], "createdAt": .int(now - 10_000)]
+        )
+        let expiredCard = Card(
+            id: "c-expired", vaultId: disappearingVault.id, updatedAt: now - 120_000, deleted: false, seq: 2,
+            payload: ["type": "note", "title": "Expired", "content": Doc.fromText("gone"), "tags": [], "createdAt": .int(now - 120_000)]
+        )
+        let viewOnceCard = Card(
+            id: "c-vo", vaultId: disappearingVault.id, updatedAt: now, deleted: false, seq: 3,
+            payload: ["type": "note", "title": "Secret VO", "content": Doc.fromText("secret"), "tags": [], "createdAt": .int(now), "viewOnce": true]
+        )
+        let foreignCard = Card(
+            id: "c-foreign", vaultId: "v-other", updatedAt: now, deleted: false, seq: 4,
+            payload: ["type": "note", "title": "Foreign", "content": Doc.fromText("nope"), "tags": [], "createdAt": .int(now)]
+        )
+
+        let files = Backup.markdownFiles(
+            CardIndex([keepCard, expiredCard, viewOnceCard, foreignCard]),
+            vaults: [disappearingVault.id: disappearingVault],
+            now: now
+        )
+        #expect(files.count == 1)
+        #expect(files[0].text.contains("Fresh"))
+    }
+
+    @Test func mediaMetaAndGazetteerResistExtremeMalformedNumbersAndCoordinates() {
+        let malformedAttrs: JSONValue = .object([
+            "width": .double(1e20),
+            "height": .double(1e20),
+            "camera": .object([
+                "f": .double(1e20),
+                "exposure": .double(1e-20),
+                "iso": .double(1e20),
+                "focal": .double(1e20),
+                "focal35": .double(1e20),
+            ]),
+            "place": .object(["lat": .double(1e20), "lng": .double(-1e20)]),
+            "edit": .object(["brightness": .double(1e20), "contrast": .double(-1e20), "rotate": .double(1e20)]),
+        ])
+        let facts = Doc.photoFacts(malformedAttrs)
+        #expect(facts.width == nil && facts.height == nil)
+        #expect(facts.place == nil)
+        #expect(PhotoInfo.exposureLabel(1e-20).isEmpty)
+        #expect(!PhotoInfo.exposureLabel(1e20).isEmpty)
+        #expect(PhotoInfo.megapixels(width: 4_000_000_000, height: 4_000_000_000).hasSuffix("MP"))
+        _ = PhotoInfo.exposureLine(PhotoCamera(f: 1e20, exposure: 1e-20, iso: nil, focal: 1e20, focal35: 50))
+        _ = PhotoStacks.topPickScore(PhotoFacts(width: 4_000_000_000, height: 4_000_000_000))
+
+        // Out-of-range coordinates must never trap Gazetteer or PhotoMemories.
+        let gaz = Gazetteer("Tokyo\tJP\t35.6762\t139.6503\nBogus\tXX\t1e20\t1e20\n")
+        #expect(gaz.towns.count == 1)
+        #expect(gaz.nearest(PhotoPlace(lat: 1e20, lng: 1e20)) == nil)
+        #expect(gaz.city(PhotoPlace(lat: Double.nan, lng: 0)) == nil)
+        let badPoints = (0..<8).map { _ in PhotoPlace(lat: 1e20, lng: -1e20) }
+        #expect(PhotoMemories.estimateHome(badPoints) == nil)
+    }
+
+    @Test func markdownImportEntriesAlignedPreservesIndicesAcrossSkippedTagAndBlankFiles() {
+        let files: [(name: String, text: String)] = [
+            ("tags/work.md", "---\ntype: tag\ntitle: Work\n---\n"),
+            ("notes/media-only.md", ""),
+            ("todos/ship.md", "---\ntype: todo\ntitle: Ship release\ntags: [Work]\ndue: 2026-12-30\nstatus: open\n---\nBody text\n"),
+        ]
+        let aligned = MarkdownImport.entriesAligned(files, today: "2026-12-23")
+        #expect(aligned.count == 3)
+        #expect(aligned[0] == .skippedTag)
+        #expect(aligned[1] == .skippedBlank)
+        if case .entry(let todo) = aligned[2] {
+            #expect(todo.kind == .todo)
+            #expect(todo.title == "Ship release")
+            #expect(todo.tags == ["Work"])
+            #expect(todo.due == "2026-12-30")
+        } else {
+            Issue.record("Expected aligned[2] to be .entry")
+        }
+    }
 }

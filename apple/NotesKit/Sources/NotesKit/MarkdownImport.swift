@@ -309,7 +309,15 @@ public enum MarkdownImport {
 
     /// Files as entries, one per file, titled by the front matter's `title`, a first `# Heading`, or the file's name,
     /// with the front matter's tags, date, todo fields and `[[links]]` between the files kept.
-    public static func entries(_ files: [(name: String, text: String)], today: String, now: Date = Date()) -> [Entry] {
+    public enum AlignedEntry: Sendable, Hashable {
+        case entry(Entry)
+        case skippedTag
+        case skippedBlank
+    }
+
+    /// Parses Markdown files into entries while preserving exact 1-to-1 index alignment with `files` (so callers pairing
+    /// each file with its local media references never drift when `type: tag` or blank files are skipped).
+    public static func entriesAligned(_ files: [(name: String, text: String)], today: String, now: Date = Date()) -> [AlignedEntry] {
         struct Parsed {
             var path: String
             var fields: [String: Field]
@@ -340,10 +348,14 @@ public enum MarkdownImport {
             let key = raw.split(separator: "|").first.map(String.init)?.split(separator: "#").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
             return byName[key]
         }
-        var out: [Entry] = []
+        var out: [AlignedEntry] = []
+        out.reserveCapacity(parsed.count)
         for p in parsed {
             let type = p.fields["type"]?.first?.lowercased()
-            if type == "tag" { continue }
+            if type == "tag" {
+                out.append(.skippedTag)
+                continue
+            }
             var own = p.text
             if p.fields["id"] != nil, let r = own.range(of: "\n## In this stack\n") { own = String(own[..<r.lowerBound]) }
             // The front and the pages behind it, each under `## Page 2` and on.
@@ -357,7 +369,10 @@ public enum MarkdownImport {
             }
             let content = doc(parts[0].joined(separator: "\n"), resolve: resolve)
             let pages = parts.dropFirst().map { doc($0.joined(separator: "\n"), resolve: resolve) }.filter { !Doc.isBlank($0) }
-            if (p.named ?? "").trimmingCharacters(in: .whitespaces).isEmpty && Doc.isBlank(content) && pages.isEmpty { continue }
+            if (p.named ?? "").trimmingCharacters(in: .whitespaces).isEmpty && Doc.isBlank(content) && pages.isEmpty {
+                out.append(.skippedBlank)
+                continue
+            }
             var tags: [String] = []
             for t in p.fields["tags"]?.all ?? [] {
                 let name = t.trimmingCharacters(in: .whitespaces).replacing(/^#/, with: "").trimmingCharacters(in: .whitespaces)
@@ -380,57 +395,66 @@ public enum MarkdownImport {
                 if let s = p.fields["start"]?.first, DateKey.isKey(s), entry.due.map({ s <= $0 }) ?? true { entry.start = s }
                 if (p.fields["status"]?.first ?? "").wholeMatch(of: /(?i)done|completed|closed/) != nil || p.fields["done"]?.first == "true" { entry.done = true }
             }
-            out.append(entry)
+            out.append(.entry(entry))
         }
         return out
+    }
+
+    public static func entries(_ files: [(name: String, text: String)], today: String, now: Date = Date()) -> [Entry] {
+        entriesAligned(files, today: today, now: now).compactMap {
+            if case .entry(let entry) = $0 { return entry }
+            return nil
+        }
     }
 
     // MARK: Zip
 
+    public static let maxZipEntryBytes = 16 * 1024 * 1024
+    public static let maxZipTotalBytes = 128 * 1024 * 1024
+    public static let maxZipMarkdownFiles = 10_000
+
     /// The Markdown and text files in a zip, like an export from this app, Obsidian or Bear. Hidden files and macOS's
-    /// extras are left out.
+    /// extras are left out. Uses `ZipReader` with per-entry, cumulative uncompressed, and file-count caps.
     public static func filesFromZip(_ data: Data) -> [(name: String, text: String)] {
-        let b = [UInt8](data)
-        func u16(_ at: Int) -> Int { Int(b[at]) | Int(b[at + 1]) << 8 }
-        func u32(_ at: Int) -> Int { u16(at) | u16(at + 2) << 16 }
-        // The end of central directory record, searched from the end.
-        guard b.count >= 22, let eocd = stride(from: b.count - 22, through: max(0, b.count - 65_557), by: -1).first(where: { u32($0) == 0x0605_4B50 }) else { return [] }
-        var at = u32(eocd + 16)
+        guard let reader = try? ZipReader(data: data) else { return [] }
+        return filesFromZip(reader)
+    }
+
+    public static func filesFromZip(url: URL) -> [(name: String, text: String)] {
+        guard let reader = try? ZipReader(url: url) else { return [] }
+        return filesFromZip(reader)
+    }
+
+    private static func filesFromZip(_ reader: ZipReader) -> [(name: String, text: String)] {
         var out: [(String, String)] = []
-        for _ in 0..<u16(eocd + 10) {
-            guard at + 46 <= b.count, u32(at) == 0x0201_4B50 else { break }
-            let method = u16(at + 10)
-            let size = u32(at + 20)
-            let original = u32(at + 24)
-            let nameLength = u16(at + 28)
-            let skip = u16(at + 30) + u16(at + 32)
-            let local = u32(at + 42)
-            let name = String(decoding: b[(at + 46)..<(at + 46 + nameLength)], as: UTF8.self)
-            at += 46 + nameLength + skip
+        var totalBytes = 0
+        for entry in reader.entries {
+            if out.count >= maxZipMarkdownFiles { break }
+            let name = entry.path
             let hidden = name.split(separator: "/").contains { $0.hasPrefix(".") || $0 == "__MACOSX" }
-            guard !hidden, name.lowercased().wholeMatch(of: /.*\.(md|markdown|mdown|txt)/) != nil, local + 30 <= b.count else { continue }
-            let start = local + 30 + u16(local + 26) + u16(local + 28)
-            guard start + size <= b.count else { continue }
-            let body = Data(b[start..<(start + size)])
-            let bytes: Data?
-            switch method {
-            case 0: bytes = body
-            case 8: bytes = inflate(body, size: original)
-            default: bytes = nil
-            }
-            if let bytes { out.append((name, String(decoding: bytes, as: UTF8.self))) }
+            guard !hidden, name.lowercased().wholeMatch(of: /.*\.(md|markdown|mdown|txt)/) != nil else { continue }
+            let remaining = maxZipTotalBytes - totalBytes
+            guard remaining > 0 else { break }
+            let limit = min(maxZipEntryBytes, remaining)
+            guard entry.uncompressedSize <= UInt64(limit),
+                  let bytes = try? reader.read(entry, maxBytes: limit) else { continue }
+            totalBytes += bytes.count
+            out.append((name, String(decoding: bytes, as: UTF8.self)))
         }
         return out
     }
 
-    /// Raw DEFLATE, as zips hold it.
+    /// Raw DEFLATE, as zips hold it (bounded to `maxZipEntryBytes` and safe on empty input).
     static func inflate(_ data: Data, size: Int) -> Data? {
-        guard size > 0 else { return Data() }
+        guard size >= 0, size <= maxZipEntryBytes else { return nil }
+        if size == 0 { return Data() }
+        guard !data.isEmpty else { return nil }
         var out = Data(count: size)
-        let written = out.withUnsafeMutableBytes { dst in
-            data.withUnsafeBytes { src in
-                compression_decode_buffer(
-                    dst.bindMemory(to: UInt8.self).baseAddress!, size, src.bindMemory(to: UInt8.self).baseAddress!, data.count, nil, COMPRESSION_ZLIB)
+        let written = out.withUnsafeMutableBytes { dst -> Int in
+            data.withUnsafeBytes { src -> Int in
+                guard let dstPtr = dst.bindMemory(to: UInt8.self).baseAddress,
+                      let srcPtr = src.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dstPtr, size, srcPtr, data.count, nil, COMPRESSION_ZLIB)
             }
         }
         return written == size ? out : nil

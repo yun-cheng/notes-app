@@ -652,6 +652,41 @@ public enum DcardFeeds {
     private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
     private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
     private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
+    private static let rssHubForumRe = try! NSRegularExpression(pattern: "/dcard/(?:forum/)?([a-z0-9_]{1,40})(?:/|$)", options: [.caseInsensitive])
+    private static let dcardTitlePrefixRe = try! NSRegularExpression(pattern: "^dcard(?:\\s+|$)", options: [.caseInsensitive])
+    private static let nonForumRssHubSegments: Set<String> = ["section", "topics", "popular", "latest", "all", "posts"]
+    private static let nonForumTitleWords: Set<String> = ["dcard", "rsshub", "rss", "feed", "bridge", "browser", "push", "popular", "latest"]
+
+    /// Extracts a Dcard forum alias from an RSSHub Dcard URL (e.g. `/dcard/forum/tech_job/popular`) or feed title (`Dcard 科技業`).
+    public static func parseRssHubForum(url rawUrl: String? = nil, title: String? = nil) -> String? {
+        if let rawUrl = rawUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty,
+           let parsed = URL(string: rawUrl) {
+            let path = parsed.path()
+            if let m = rssHubForumRe.firstMatch(in: path, range: NSRange(path.startIndex..., in: path)),
+               let r = Range(m.range(at: 1), in: path) {
+                let candidate = String(path[r]).lowercased()
+                if !nonForumRssHubSegments.contains(candidate), let norm = normalizeForumAlias(candidate) {
+                    return norm
+                }
+            }
+        }
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            let stripped = dcardTitlePrefixRe
+                .stringByReplacingMatches(in: title, range: NSRange(title.startIndex..., in: title), withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !stripped.isEmpty {
+                let low = stripped.lowercased()
+                if let alias = forumAliasByName[low] { return alias }
+                if forumNameByAlias[low] != nil { return low }
+                if !nonForumTitleWords.contains(low),
+                   let norm = normalizeForumAlias(stripped),
+                   !nonForumTitleWords.contains(norm) {
+                    return norm
+                }
+            }
+        }
+        return nil
+    }
 
     public static func forumDisplayName(alias: String?, explicitName: String? = nil) -> String {
         if let explicit = explicitName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
@@ -2047,5 +2082,275 @@ public struct FeedReadTracker: Sendable, Equatable {
 
     public mutating func markUnread(_ cardId: String) {
         times.removeValue(forKey: cardId)
+    }
+}
+
+// MARK: - Feed Digest Source-Key & Auto-Summarize Domain (`src/domain/feedDigest.ts`, `src/domain/feedAdaptive.ts`)
+
+public enum FeedDigest {
+    /// Minimum comments on a post before auto-summarizing comments on open.
+    public static let autoSummarizeMinComments = 5
+    /// Minimum plain-text characters on a post before auto-summarizing on open (manual click still works).
+    public static let autoSummarizePostMinChars = 120
+
+    private static let supportedPlatforms: Set<String> = [
+        "instagram", "threads", "x", "facebook", "youtube", "reddit", "bluesky", "mastodon", "ptt", "dcard", "rss", "web",
+    ]
+    private static let bareSocialPlatforms: Set<String> = ["instagram", "threads", "x", "facebook"]
+    private static let pttBoardPathRe = try! NSRegularExpression(pattern: "/bbs/([A-Za-z0-9_.-]+)/", options: [.caseInsensitive])
+    private static let redditSrcRe = try! NSRegularExpression(pattern: "^r/([A-Za-z0-9_]+)$", options: [.caseInsensitive])
+    private static let redditUrlRe = try! NSRegularExpression(pattern: "/r/([A-Za-z0-9_]+)", options: [.caseInsensitive])
+    private static let whitespaceRunRe = try! NSRegularExpression(pattern: "\\s+")
+    private static let pttBoardCaseByLower: [String: String] = Dictionary(
+        uniqueKeysWithValues: PttFeeds.boardPresets.map { ($0.board.lowercased(), $0.board) }
+    )
+
+    private static func collapseSpaces(_ s: String) -> String {
+        whitespaceRunRe.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: " ")
+    }
+
+    /// Sanitizes a `sourceKey` for weight/stat maps and per-board automation filters.
+    public static func normalizeSourceKey(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+        return String(collapseSpaces(trimmed).prefix(64))
+    }
+
+    /// Sanitizes and deduplicates a list of normalized feed source/board keys (e.g. `ptt:stock`, `dcard:tech_job`).
+    public static func sanitizeSourceKeyList(_ raw: [String]?, max maxItems: Int = 40) -> [String] {
+        guard let raw, !raw.isEmpty, maxItems > 0 else { return [] }
+        var seen = Set<String>()
+        var out: [String] = []
+        for item in raw {
+            let key = normalizeSourceKey(item)
+            guard !key.isEmpty, seen.insert(key).inserted else { continue }
+            out.append(key)
+            if out.count >= maxItems { break }
+        }
+        return out
+    }
+
+    /// Canonical lowercase source/board key (`ptt:soft_job`, `dcard:tech_job`, `reddit:rust`, `rss:stratechery.com`, `instagram`).
+    public static func feedSourceKey(_ feed: CardFeedSource?) -> String {
+        guard let feed else { return "" }
+        let rawPlatform = feed.platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let platform = supportedPlatforms.contains(rawPlatform) ? rawPlatform : "web"
+
+        if platform == "ptt" {
+            if let board = feed.pttBoard?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !board.isEmpty {
+                return "ptt:\(board)"
+            }
+            if let url = feed.url,
+               let m = pttBoardPathRe.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)),
+               let r = Range(m.range(at: 1), in: url) {
+                return "ptt:\(url[r].lowercased())"
+            }
+            return "ptt"
+        }
+
+        if platform == "dcard" {
+            let forum = feed.dcardForum.flatMap { DcardFeeds.normalizeForumAlias($0) }
+                ?? DcardFeeds.parsePostURL(feed.url)?.forum
+            if let forum, !forum.isEmpty { return "dcard:\(forum)" }
+            return "dcard"
+        }
+
+        if platform == "reddit" {
+            if let raw = feed.source?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let m = redditSrcRe.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)),
+               let r = Range(m.range(at: 1), in: raw) {
+                return "reddit:\(raw[r].lowercased())"
+            }
+            if let url = feed.url,
+               let m = redditUrlRe.firstMatch(in: url, range: NSRange(url.startIndex..., in: url)),
+               let r = Range(m.range(at: 1), in: url) {
+                return "reddit:\(url[r].lowercased())"
+            }
+            return "reddit"
+        }
+
+        if bareSocialPlatforms.contains(platform) {
+            return platform
+        }
+
+        if let rawUrl = feed.url?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let u = URL(string: rawUrl),
+           let rawHost = u.host(), !rawHost.isEmpty {
+            let lowerHost = rawHost.lowercased()
+            let host = lowerHost.hasPrefix("www.") ? String(lowerHost.dropFirst(4)) : lowerHost
+            if !host.isEmpty {
+                return "\(platform):\(String(host.prefix(48)))"
+            }
+        }
+
+        let src = String(collapseSpaces((feed.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).prefix(48))
+        return src.isEmpty ? platform : "\(platform):\(src)"
+    }
+
+    /// Maps a subscribed Space Feed item (PTT RSS, Dcard RSSHub, generic RSS, or push bridge) to its canonical normalized source key.
+    public static func spaceFeedSourceKey(_ feed: SpaceFeedItem) -> String {
+        spaceFeedSourceKey(kind: feed.kind, platform: feed.platform, title: feed.title, url: feed.url)
+    }
+
+    public static func spaceFeedSourceKey(kind: String, platform: String, title: String, url: String?) -> String {
+        let lowerPlatform = platform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if kind == "rss", let url = url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+            if let board = PttFeeds.parseBoardURL(url) {
+                return "ptt:\(board.lowercased())"
+            }
+            if lowerPlatform == "dcard", let forum = DcardFeeds.parseRssHubForum(url: url, title: title) {
+                return "dcard:\(forum.lowercased())"
+            }
+            return feedSourceKey(CardFeedSource(platform: lowerPlatform, source: title, url: url))
+        }
+        if lowerPlatform == "ptt" { return "ptt" }
+        if lowerPlatform == "dcard" {
+            if let forum = DcardFeeds.parseRssHubForum(url: url, title: title) {
+                return "dcard:\(forum.lowercased())"
+            }
+            return "dcard"
+        }
+        return feedSourceKey(CardFeedSource(platform: lowerPlatform, source: title))
+    }
+
+    /// Formats a canonical sourceKey into a concise user-facing label (`ptt:soft_job` -> `PTT Soft_Job`, `dcard:tech_job` -> `Dcard 科技業`).
+    public static func formatSourceKeyLabel(_ key: String) -> String {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty else { return "" }
+        if k.hasPrefix("ptt:") {
+            let board = String(k.dropFirst(4))
+            return "PTT \(pttBoardCaseByLower[board.lowercased()] ?? board)"
+        }
+        if k.hasPrefix("dcard:") {
+            let alias = String(k.dropFirst(6))
+            let display = DcardFeeds.forumDisplayName(alias: alias)
+            return "Dcard \(display.isEmpty ? alias : display)"
+        }
+        if k == "dcard" { return "Dcard" }
+        if k.hasPrefix("reddit:") { return "r/\(k.dropFirst(7))" }
+        if k.hasPrefix("rss:") || k.hasPrefix("web:") {
+            if let colon = k.firstIndex(of: ":") {
+                return String(k[k.index(after: colon)...])
+            }
+        }
+        if k.hasPrefix("youtube:") { return "YouTube · \(k.dropFirst(8))" }
+        if k == "x" { return "X" }
+        if k == "ptt" { return "PTT" }
+        return k.prefix(1).uppercased() + k.dropFirst()
+    }
+
+    /// Returns true when `feed` matches a user's optional per-board source filter (`nil` or empty = all boards).
+    /// Bare platform keys (e.g. `ptt`, `dcard` from push bridges) match any board on that platform.
+    public static func matchesAutoSourceFilter(_ feed: CardFeedSource?, selectedSources: [String]?) -> Bool {
+        guard let selectedSources, !selectedSources.isEmpty else { return true }
+        let key = feedSourceKey(feed)
+        guard !key.isEmpty else { return false }
+        let normalizedSelected = Set(selectedSources.map(normalizeSourceKey).filter { !$0.isEmpty })
+        if normalizedSelected.contains(key) { return true }
+        if let sep = key.firstIndex(of: ":"), sep > key.startIndex {
+            return normalizedSelected.contains(String(key[..<sep]))
+        }
+        return false
+    }
+
+    /// Returns true when a post should automatically summarize itself on open according to user preferences.
+    public static func shouldAutoSummarizePost(
+        autoSummarizePosts: Bool?,
+        autoSummarizePostSources: [String]?,
+        feed: CardFeedSource?,
+        textLength: Int
+    ) -> Bool {
+        guard autoSummarizePosts == true, textLength >= autoSummarizePostMinChars else { return false }
+        return matchesAutoSourceFilter(feed, selectedSources: autoSummarizePostSources)
+    }
+
+    public static func shouldAutoSummarizePost(
+        profile: FeedTasteProfile?,
+        feed: CardFeedSource?,
+        textLength: Int
+    ) -> Bool {
+        shouldAutoSummarizePost(
+            autoSummarizePosts: profile?.autoSummarizePosts,
+            autoSummarizePostSources: profile?.autoSummarizePostSources,
+            feed: feed,
+            textLength: textLength
+        )
+    }
+
+    /// Returns true when a post should automatically summarize comments on open according to user preferences.
+    public static func shouldAutoSummarizeComments(
+        autoSummarizeComments: Bool?,
+        autoSummarizeSources: [String]?,
+        feed: CardFeedSource?,
+        commentCount: Int
+    ) -> Bool {
+        guard autoSummarizeComments == true, commentCount >= autoSummarizeMinComments else { return false }
+        return matchesAutoSourceFilter(feed, selectedSources: autoSummarizeSources)
+    }
+
+    public static func shouldAutoSummarizeComments(
+        profile: FeedTasteProfile?,
+        feed: CardFeedSource?,
+        commentCount: Int
+    ) -> Bool {
+        shouldAutoSummarizeComments(
+            autoSummarizeComments: profile?.autoSummarizeComments,
+            autoSummarizeSources: profile?.autoSummarizeSources,
+            feed: feed,
+            commentCount: commentCount
+        )
+    }
+
+    /// Returns true when a specific normalized board/source key is covered by an `(enabled, selectedSources)` automation pair.
+    public static func isSourceAutoSummarizeEnabled(
+        enabled: Bool?,
+        selectedSources: [String]?,
+        sourceKey: String
+    ) -> Bool {
+        guard enabled == true else { return false }
+        let norm = normalizeSourceKey(sourceKey)
+        guard !norm.isEmpty else { return false }
+        guard let selectedSources, !selectedSources.isEmpty else { return true }
+        let normalizedSelected = Set(selectedSources.map(normalizeSourceKey).filter { !$0.isEmpty })
+        if normalizedSelected.contains(norm) { return true }
+        if let sep = norm.firstIndex(of: ":"), sep > norm.startIndex {
+            return normalizedSelected.contains(String(norm[..<sep]))
+        }
+        return false
+    }
+
+    /// Pure toggle helper for turning a single board/source ON or OFF in an `(enabled, selectedSources)` pair
+    /// (where `enabled && selectedSources.isEmpty` means "All boards").
+    public static func togglePerBoardAutoSummarize(
+        enabled: Bool?,
+        selectedSources: [String]?,
+        allKnownKeys: [String],
+        rawBoardKey: String,
+        nextOn: Bool
+    ) -> (enabled: Bool, sources: [String]) {
+        let boardKey = normalizeSourceKey(rawBoardKey)
+        let currentSources = sanitizeSourceKeyList(selectedSources)
+        guard !boardKey.isEmpty else { return (enabled == true, currentSources) }
+
+        if nextOn {
+            if enabled != true {
+                return (true, [boardKey])
+            }
+            if currentSources.isEmpty {
+                return (true, [])
+            }
+            return (true, sanitizeSourceKeyList(currentSources + [boardKey]))
+        }
+
+        // Turning OFF:
+        guard enabled == true else { return (false, []) }
+        if currentSources.isEmpty {
+            let remaining = sanitizeSourceKeyList(allKnownKeys).filter { $0 != boardKey }
+            if remaining.isEmpty { return (false, []) }
+            return (true, remaining)
+        }
+        let remaining = currentSources.filter { $0 != boardKey }
+        if remaining.isEmpty { return (false, []) }
+        return (true, remaining)
     }
 }

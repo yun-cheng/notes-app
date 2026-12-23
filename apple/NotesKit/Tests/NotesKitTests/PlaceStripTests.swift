@@ -35,11 +35,21 @@ struct PlaceStripTests {
         let iinf = Self.box("iinf", [0, 0, 0, 0, 0, 1] + Self.box("infe", [2, 0, 0, 0, 0, 1, 0, 0] + Self.ascii("Exif") + [0]))
         let ftyp = Self.box("ftyp", Self.ascii("heicmif1"))
         let item: [UInt8] = [0, 0, 0, 6] + Self.exif
-        func meta(_ offset: Int) -> [UInt8] {
-            Self.box("meta", [0, 0, 0, 0] + iinf + Self.box("iloc", [0, 0, 0, 0, 0x44, 0, 0, 1, 0, 1, 0, 0, 0, 1] + Self.be32(offset) + Self.be32(item.count)))
+        func meta(_ offset: Int, len: Int) -> [UInt8] {
+            Self.box("meta", [0, 0, 0, 0] + iinf + Self.box("iloc", [0, 0, 0, 0, 0x44, 0, 0, 1, 0, 1, 0, 0, 0, 1] + Self.be32(offset) + Self.be32(len)))
         }
-        let before = ftyp.count + meta(0).count + 8 + 4096
-        try check(ftyp + meta(before) + Self.box("mdat", [UInt8](repeating: 7, count: 4096) + item))
+        let before = ftyp.count + meta(0, len: item.count).count + 8 + 4096
+        try check(ftyp + meta(before, len: item.count) + Self.box("mdat", [UInt8](repeating: 7, count: 4096) + item))
+
+        // ISO/IEC 23008-12 Annex A.2.1: valid HEIC/AVIF Exif item with `exif_tiff_header_offset == 0` (no "Exif\0\0" prefix).
+        let zeroOffsetItem: [UInt8] = [0, 0, 0, 0] + Self.tiff
+        let beforeZero = ftyp.count + meta(0, len: zeroOffsetItem.count).count + 8 + 4096
+        try check(ftyp + meta(beforeZero, len: zeroOffsetItem.count) + Self.box("mdat", [UInt8](repeating: 7, count: 4096) + zeroOffsetItem), strict: true)
+
+        // Fail closed when an Exif item holds unreadable bytes with no TIFF header.
+        let garbageItem: [UInt8] = [0, 0, 0, 0] + [UInt8](repeating: 0xAA, count: 32)
+        let beforeGarbage = ftyp.count + meta(0, len: garbageItem.count).count + 8 + 4096
+        #expect(PlaceStrip.photo(Data(ftyp + meta(beforeGarbage, len: garbageItem.count) + Self.box("mdat", [UInt8](repeating: 7, count: 4096) + garbageItem)), strict: true) == nil)
     }
 
     @Test func xmpFields() throws {
@@ -48,6 +58,13 @@ struct PlaceStripTests {
         try check(file)
         let text = String(data: try #require(PlaceStrip.photo(Data(file))).data, encoding: .isoLatin1)
         #expect(text?.contains("exif:GPSLatitude=\"        \"") == true)
+
+        // Single-quoted XMP GPS attributes must also be stripped.
+        let singleXmp = Self.ascii("<x:xmpmeta><rdf:RDF><rdf:Description exif:GPSLatitude='34,58.0N' exif:GPSLatitudeRef='N'/></rdf:RDF></x:xmpmeta>")
+        let singleFile: [UInt8] = [0xff, 0xd8, 0xff, 0xe1, 0, UInt8(singleXmp.count + 2)] + singleXmp + [0xff, 0xda, 0, 2, 0xff, 0xd9]
+        try check(singleFile)
+        let singleText = String(data: try #require(PlaceStrip.photo(Data(singleFile))).data, encoding: .isoLatin1)
+        #expect(singleText?.contains("exif:GPSLatitude='        '") == true)
     }
 
     @Test func rawFiles() throws {
@@ -68,7 +85,10 @@ struct PlaceStripTests {
         let value = Self.box("data", [0, 0, 0, 1, 0, 0, 0, 0] + Self.ascii(Self.shot))
         let ilst = Self.box("ilst", Self.be32(8 + value.count) + [0, 0, 0, 1] + value)
         let mov = Self.box("ftyp", Self.ascii("qt  ")) + Self.box("moov", Self.box("meta", Self.box("hdlr", [0, 0, 0, 0]) + keys + ilst))
-        for file in [Data(Self.clip), Data([9, 9] + mov).dropFirst(2)] {
+        // ISO/iTunes MP4 with `moov -> udta -> meta -> ilst -> ©xyz -> data` (no `keys` box).
+        let itunesIlst = Self.box("ilst", Self.box("\u{a9}xyz", value))
+        let itunesMp4 = Self.box("ftyp", Self.ascii("mp42")) + Self.box("moov", Self.box("udta", Self.box("meta", [0, 0, 0, 0] + Self.box("hdlr", [0, 0, 0, 0]) + itunesIlst)))
+        for file in [Data(Self.clip), Data([9, 9] + mov).dropFirst(2), Data(itunesMp4)] {
             let out = try #require(PlaceStrip.video(file))
             #expect(String(data: out.data, encoding: .isoLatin1)?.contains(Self.shot) == false)
             #expect(PlaceStrip.restore(out.data, out.patch) == file)

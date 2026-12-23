@@ -207,9 +207,16 @@ extension Card {
             out["back"] = payload["back"] ?? .null
             out["pages"] = payload["pages"] ?? .null
             out["tags"] = .array(tags.map(JSONValue.string))
-            if type == .note, let stack = payload["stack"] { out["stack"] = stack }
-            if type == .todo {
-                for key in ["status", "due", "dueTime", "start", "repeat"] { out[key] = payload[key] ?? .null }
+            if type == .note {
+                out["stack"] = payload["stack"] ?? .null
+                for key in ["status", "due", "dueTime", "start", "repeat", "waiting", "completedAt"] {
+                    out[key] = .null
+                }
+            } else {
+                out["stack"] = .null
+                for key in ["status", "due", "dueTime", "start", "repeat", "waiting", "completedAt"] {
+                    out[key] = payload[key] ?? .null
+                }
             }
         }
         return out
@@ -479,6 +486,9 @@ extension Repository {
         if let payload = keyring.decode(r.payload, id: r.id, vaultId: r.vault_id) {
             return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: modernPayload(payload))
         }
-        return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: ["type": "note", "title": "", "tags": [], "content": Doc.empty], sealed: true)
+        var payload: [String: JSONValue] = ["type": "note", "title": "", "tags": [], "content": Doc.empty]
+        if r.silent == true { payload["silent"] = .bool(true) }
+        if let exp = r.expires_at { payload["expiresAt"] = .int(exp) }
+        return Card(id: r.id, vaultId: r.vault_id, updatedAt: r.updated_at, deleted: r.deleted, seq: r.seq, payload: payload, sealed: true)
     }
 }

@@ -99,10 +99,17 @@ final class ViewOnceStore {
         revision += 1
     }
 
+    static func forget(accountId: String) {
+        guard !accountId.isEmpty else { return }
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: AppBuild.kept("viewOnce.viewed.\(accountId)"))
+        defaults.removeObject(forKey: AppBuild.kept("viewOnce.pending.\(accountId)"))
+    }
+
     private func loadLocal() {
         guard !accountId.isEmpty else { return }
         let defaults = UserDefaults.standard
-        let viewed = defaults.stringArray(forKey: "viewOnce.viewed.\(accountId)") ?? []
+        let viewed = defaults.stringArray(forKey: AppBuild.kept("viewOnce.viewed.\(accountId)")) ?? []
         for raw in viewed {
             let parts = raw.split(separator: ":", maxSplits: 1)
             guard parts.count >= 1, !parts[0].isEmpty else { continue }
@@ -110,7 +117,7 @@ final class ViewOnceStore {
             let at = parts.count > 1 ? (Int64(parts[1]) ?? 1) : 1
             records[cid] = ViewOnceRecord(viewedAt: at, viewedByOther: false)
         }
-        let pending = defaults.stringArray(forKey: "viewOnce.pending.\(accountId)") ?? []
+        let pending = defaults.stringArray(forKey: AppBuild.kept("viewOnce.pending.\(accountId)")) ?? []
         pendingSync = Set(pending)
     }
 
@@ -121,8 +128,8 @@ final class ViewOnceStore {
             guard let at = rec.viewedAt else { return nil }
             return "\(cid):\(at)"
         }
-        defaults.set(viewed, forKey: "viewOnce.viewed.\(accountId)")
-        defaults.set(Array(pendingSync), forKey: "viewOnce.pending.\(accountId)")
+        defaults.set(viewed, forKey: AppBuild.kept("viewOnce.viewed.\(accountId)"))
+        defaults.set(Array(pendingSync), forKey: AppBuild.kept("viewOnce.pending.\(accountId)"))
     }
 }
 

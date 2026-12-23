@@ -45,7 +45,8 @@ final class PhotoLooks {
             let found = await Self.signature(id, model: model)
             guard readFrom == from else { return }
             signatures[id] = .some(found)
-            if model.vault(vault)?.isEncrypted == true { sealed.insert(id) } else { keep = true }
+            let isPrivateOrEncrypted = model.vault(vault).map { $0.isEncrypted || $0.isPrivate } ?? true
+            if isPrivateOrEncrypted { sealed.insert(id) } else { keep = true }
             done += 1
             if done % 6 == 0 { version += 1 }
         }

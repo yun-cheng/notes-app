@@ -156,11 +156,13 @@ final class CallKitBridge: NSObject {
 }
 
 extension CallKitBridge: CXProviderDelegate {
-    private nonisolated static func configureVoiceAudioSession() {
+    private nonisolated static func configureVoiceAudioSession(defaultToSpeaker: Bool = false) {
         let rtcSession = RTCAudioSession.sharedInstance()
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
-        try? rtcSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP, .allowBluetoothA2DP])
+        var options: AVAudioSession.CategoryOptions = [.allowBluetoothHFP, .allowBluetoothA2DP]
+        if defaultToSpeaker { options.insert(.defaultToSpeaker) }
+        try? rtcSession.setCategory(.playAndRecord, mode: .voiceChat, options: options)
     }
 
     nonisolated func providerDidReset(_ provider: CXProvider) {
@@ -174,18 +176,22 @@ extension CallKitBridge: CXProviderDelegate {
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
-        Self.configureVoiceAudioSession()
+        Self.configureVoiceAudioSession(defaultToSpeaker: action.isVideo)
         action.fulfill()
     }
 
     nonisolated func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
-        Self.configureVoiceAudioSession()
         let uuid = action.callUUID
+        // Configure .playAndRecord / .voiceChat synchronously BEFORE action.fulfill() as required by CallKit.
+        Self.configureVoiceAudioSession(defaultToSpeaker: false)
         Task { @MainActor [weak self] in
+            let hasVideo = self?.videoByUUID[uuid] ?? false
+            if hasVideo {
+                Self.configureVoiceAudioSession(defaultToSpeaker: true)
+            }
             if let self, let callId = self.callIdByUUID[uuid] {
                 // Skip duplicate onAnswer when answerIncomingCall(callId:) already triggered an in-app answer.
                 if self.answeredUUIDs.insert(uuid).inserted {
-                    let hasVideo = self.videoByUUID[uuid] ?? false
                     self.callbacks?.onAnswer(callId, hasVideo)
                 }
             }

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - PTT ANSI Text Styles (`src/domain/pttStyle.ts`)
 
@@ -468,6 +473,7 @@ public enum PttReflow {
             let curHasImage = lineContainsImage(curLine, isImageUrl: isImageUrl)
             if !prevHasImage && !curHasImage && shouldJoinLines(prevRaw: prevPlain, nextRaw: curPlain, paraWrapCol: wrapCol, inQuote: inQuote) {
                 let sep = joinSeparator(prevRaw: prevPlain, nextRaw: curPlain)
+                out[out.count - 1] = trimLineTrailingSpaces(out[out.count - 1])
                 if !sep.isEmpty {
                     let prevBg = lineEdgeBg(out[out.count - 1], trailing: true)
                     let nextBg = lineEdgeBg(curLine, trailing: false)
@@ -478,30 +484,49 @@ public enum PttReflow {
                     out[out.count - 1].append(.object(spaceObj))
                 }
                 out[out.count - 1].append(contentsOf: trimLineLeadingSpaces(curLine))
-                prevPlain = trimTrailingSpaces(prevPlain) + sep + trimLeadingSpaces(curPlain)
             } else {
                 out.append(curLine)
-                prevPlain = curPlain
-                prevHasImage = curHasImage
             }
+            // Advance against the previous raw line (not the growing joined paragraph) so short lines keep their breaks
+            // and reflow stays O(n) on long PTT posts.
+            prevPlain = curPlain
+            prevHasImage = curHasImage
         }
         return out
     }
 
-    private static func trimLineLeadingSpaces(_ line: [JSONValue]) -> [JSONValue] {
-        guard var first = line.first?.objectValue,
-              first["type"]?.stringValue == "text",
-              let text = first["text"]?.stringValue else {
-            return line
-        }
-        let trimmed = trimLeadingSpaces(text)
-        if trimmed == text { return line }
+    private static func trimLineTrailingSpaces(_ line: [JSONValue]) -> [JSONValue] {
         var copy = line
-        if trimmed.isEmpty {
-            copy.removeFirst()
-        } else {
-            first["text"] = .string(trimmed)
-            copy[0] = .object(first)
+        while var last = copy.last?.objectValue,
+              last["type"]?.stringValue == "text",
+              let text = last["text"]?.stringValue {
+            let trimmed = trimTrailingSpaces(text)
+            if trimmed == text { break }
+            if trimmed.isEmpty {
+                copy.removeLast()
+            } else {
+                last["text"] = .string(trimmed)
+                copy[copy.count - 1] = .object(last)
+                break
+            }
+        }
+        return copy
+    }
+
+    private static func trimLineLeadingSpaces(_ line: [JSONValue]) -> [JSONValue] {
+        var copy = line
+        while var first = copy.first?.objectValue,
+              first["type"]?.stringValue == "text",
+              let text = first["text"]?.stringValue {
+            let trimmed = trimLeadingSpaces(text)
+            if trimmed == text { break }
+            if trimmed.isEmpty {
+                copy.removeFirst()
+            } else {
+                first["text"] = .string(trimmed)
+                copy[0] = .object(first)
+                break
+            }
         }
         return copy
     }
@@ -625,7 +650,7 @@ public enum DcardFeeds {
     private static let dcardHosts: Set<String> = ["dcard.tw", "www.dcard.tw", "m.dcard.tw"]
     private static let forumAliasRe = try! NSRegularExpression(pattern: "^[a-z0-9][a-z0-9_-]{0,47}$")
     private static let personaHandleRe = try! NSRegularExpression(pattern: "^@[a-z0-9_.-]{1,50}$", options: [.caseInsensitive])
-    private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
+    private static let impressionsRe = try! NSRegularExpression(pattern: "(\\d{1,3}(?:,\\d{3})+(?:\\.\\d+)?|\\d+(?:[.,]\\d+)?)\\s*([kKmM萬億])?(\\+)?")
     private static let impressionsSuffixRe = try! NSRegularExpression(pattern: "(?:次(?:曝光|瀏覽|觀看|閱讀)|\\s*(?:views?|impressions?))\\s*$", options: [.caseInsensitive])
 
     public static func forumDisplayName(alias: String?, explicitName: String? = nil) -> String {
@@ -787,9 +812,10 @@ public enum DcardFeeds {
         case "m": mult = 1_000_000
         default: mult = 1
         }
-        let val = Int(round(base * mult))
-        guard val > 0 else { return nil }
-        return min(val, 1_000_000_000)
+        // Clamp in Double space before converting to Int so extreme untrusted strings never trap on Double -> Int.
+        let scaled = round(base * mult)
+        guard scaled.isFinite, scaled > 0 else { return nil }
+        return Int(min(scaled, 1_000_000_000))
     }
 
     public static func formatImpressionsDisplay(count: Int?, rawLabel: String?) -> DcardImpressionsDisplay? {
@@ -1068,9 +1094,19 @@ public enum FeedDisplay {
             host.hasSuffix(".private") || host.hasSuffix(".arpa") {
             return false
         }
-        // Literal IPv4
+        // Literal IPv4 (reject octal/hex/shorthand numeric IPv4 forms such as 0177.0.0.1, 127.1, 0x7f.0.0.1)
         let v4Parts = host.split(separator: ".", omittingEmptySubsequences: false)
-        if v4Parts.count == 4, v4Parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }) {
+        if v4Parts.contains(where: \.isEmpty) { return false }
+        let lastLabel = v4Parts.last ?? ""
+        let looksNumericV4 = (!lastLabel.isEmpty && lastLabel.allSatisfy({ $0.isASCII && $0.isNumber }))
+            || (lastLabel.hasPrefix("0x") && lastLabel.count > 2 && lastLabel.dropFirst(2).allSatisfy({ $0.isASCII && $0.isHexDigit }))
+        if looksNumericV4 {
+            guard v4Parts.count == 4,
+                  v4Parts.allSatisfy({ part in
+                      !part.isEmpty && part.allSatisfy({ $0.isASCII && $0.isNumber }) && (part.count == 1 || !part.hasPrefix("0"))
+                  }) else {
+                return false
+            }
             let octets = v4Parts.compactMap { Int($0) }
             guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
             let (b0, b1, b2) = (octets[0], octets[1], octets[2])
@@ -1087,19 +1123,20 @@ public enum FeedDisplay {
             if b0 >= 224 { return false }
             return true
         }
-        // Literal IPv6: require Global Unicast 2000::/3 and exclude leading "::", docs, teredo, 6to4
+        // Literal IPv6: parse canonically with inet_pton so zero-padded forms (e.g. 2001:00:0::1) cannot bypass prefix checks.
         if host.contains(":") {
-            guard !host.hasPrefix(":"),
-                  let first = host.split(separator: ":", omittingEmptySubsequences: false).first,
-                  !first.isEmpty,
-                  let h0 = Int(first, radix: 16), (h0 & 0xE000) == 0x2000 else {
-                return false
-            }
-            if host.hasPrefix("2001:db8:") || host.hasPrefix("2001:0db8:") || host.hasPrefix("2001:0:") ||
-                host.hasPrefix("2001:0000:") || host.hasPrefix("2001::") ||
-                host.hasPrefix("2002:") || host.hasPrefix("3fff:0") || host.hasPrefix("3fff::") {
-                return false
-            }
+            var addr6 = in6_addr()
+            guard host.withCString({ inet_pton(AF_INET6, $0, &addr6) }) == 1 else { return false }
+            let b = withUnsafeBytes(of: &addr6) { Array($0) }
+            guard b.count == 16 else { return false }
+            // Require Global Unicast 2000::/3 (excludes ::, ::1, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8).
+            guard (b[0] & 0xE0) == 0x20 else { return false }
+            // Exclude 2001:0000::/32 (Teredo), 2001:db8::/32 (Docs), 2002::/16 (6to4), 3fff::/20 (Docs).
+            if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 { return false }
+            if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8 { return false }
+            if b[0] == 0x20 && b[1] == 0x02 { return false }
+            if b[0] == 0x3F && b[1] == 0xFF && (b[2] & 0xF0) == 0x00 { return false }
+            return true
         }
         return true
     }
@@ -1676,9 +1713,15 @@ public enum FeedDisplay {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         if let secs = Int(raw), (1...86_400).contains(secs) { return secs }
         guard let m = ytTimeRe.firstMatch(in: raw, range: NSRange(raw.startIndex..., in: raw)) else { return nil }
-        let h = m.range(at: 1).location != NSNotFound ? (Range(m.range(at: 1), in: raw).flatMap { Int(raw[$0]) } ?? 0) : 0
-        let min = m.range(at: 2).location != NSNotFound ? (Range(m.range(at: 2), in: raw).flatMap { Int(raw[$0]) } ?? 0) : 0
-        let s = m.range(at: 3).location != NSNotFound ? (Range(m.range(at: 3), in: raw).flatMap { Int(raw[$0]) } ?? 0) : 0
+        func parseGroup(_ idx: Int) -> Int? {
+            guard m.range(at: idx).location != NSNotFound else { return 0 }
+            guard let r = Range(m.range(at: idx), in: raw), let v = Int(raw[r]) else { return nil }
+            return v
+        }
+        guard let h = parseGroup(1), let min = parseGroup(2), let s = parseGroup(3),
+              (0...24).contains(h), (0...1_440).contains(min), (0...86_400).contains(s) else {
+            return nil
+        }
         let total = h * 3600 + min * 60 + s
         return (1...86_400).contains(total) ? total : nil
     }

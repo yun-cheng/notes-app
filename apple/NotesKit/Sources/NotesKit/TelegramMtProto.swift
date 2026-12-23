@@ -1854,6 +1854,9 @@ public actor TelegramMtProtoClient {
                     break
                 }
                 continue
+            } catch MtProtoError.sessionReset {
+                if attempts < 5 { continue }
+                throw MtProtoError.sessionReset
             } catch let rpc as TelegramRpcError {
                 if allowDcMigrate, let dc = Self.parseMigrateDc(rpc.rpcMessage), attempts < 4 {
                     try await connect(targetDc: dc)

@@ -78,6 +78,8 @@ final class CallController {
     @ObservationIgnored private var prevRemotePeers: Set<String> = []
     @ObservationIgnored private var prevWaitingPeers: Set<String> = []
     @ObservationIgnored private var guestMediaStarted = false
+    @ObservationIgnored private var guestMediaReady = false
+    @ObservationIgnored private var pendingGuestSignals: [CallSignalEvent] = []
     @ObservationIgnored private var captionStream: AppleCallCaptionStreamClient?
     @ObservationIgnored private var lastInterimBroadcastMs: Int64 = 0
     @ObservationIgnored private var lastInterimBroadcastId: String = ""
@@ -87,6 +89,7 @@ final class CallController {
 
     @ObservationIgnored private var pollGen: UInt64 = 0
     @ObservationIgnored private var callGen: UInt64 = 0
+    @ObservationIgnored private var connectGen: UInt64 = 0
     @ObservationIgnored private var appActive = false
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var bgRingPollTask: Task<Void, Never>?
@@ -423,15 +426,18 @@ final class CallController {
             model.say("Unlock this space before starting a call")
             return
         }
+        connectGen &+= 1
+        let myConnectGen = connectGen
         connecting = true
-        defer { connecting = false }
+        defer { if connectGen == myConnectGen { connecting = false } }
         activeModel = model
         let expectedAccount = model.account?.id
+        let api = model.api
         let startGen = callGen
         let isInviteSpace = (vault.members ?? 1) <= 1 || vault.chat?.telegram != nil
         let peerId = Self.makePeerId()
         do {
-            let session = try await model.api.startCallSession(
+            let session = try await api.startCallSession(
                 vaultId: vault.id,
                 kind: kind,
                 peerId: peerId,
@@ -440,13 +446,13 @@ final class CallController {
                 muted: startMuted
             )
             if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
-                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                _ = try? await api.leaveCallSession(callId: session.id, peerId: peerId)
                 return
             }
             model.trackEvent("call_started")
-            let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
-            if callGen != startGen || model.account?.id != expectedAccount {
-                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+            let ice = (try? await api.fetchIceServers()) ?? Self.defaultIce
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
+                _ = try? await api.leaveCallSession(callId: session.id, peerId: peerId)
                 return
             }
             await beginMemberCall(
@@ -457,8 +463,11 @@ final class CallController {
                 startMuted: startMuted,
                 model: model
             )
+            guard currentCall?.id == session.id,
+                  model.account?.id == expectedAccount,
+                  !model.lockedVaults.contains(vault.id) else { return }
             if let token = session.inviteToken, !token.isEmpty {
-                let url = Calls.inviteURL(site: model.api.site, token: token).absoluteString
+                let url = Calls.inviteURL(site: api.site, token: token).absoluteString
                 Clipboard.copy(url)
                 if vault.chat?.telegram != nil {
                     let label = kind == .video ? "Join my video call" : "Join my voice call"
@@ -475,7 +484,9 @@ final class CallController {
                 }
             }
         } catch {
-            model.say("Couldn’t start call: \(error.localizedDescription)")
+            if model.account?.id == expectedAccount {
+                model.say("Couldn’t start call: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -489,14 +500,17 @@ final class CallController {
             model.say("Unlock this space before opening a voice room")
             return
         }
+        connectGen &+= 1
+        let myConnectGen = connectGen
         connecting = true
-        defer { connecting = false }
+        defer { if connectGen == myConnectGen { connecting = false } }
         activeModel = model
         let expectedAccount = model.account?.id
+        let api = model.api
         let startGen = callGen
         let peerId = Self.makePeerId()
         do {
-            let session = try await model.api.startCallSession(
+            let session = try await api.startCallSession(
                 vaultId: vault.id,
                 kind: .voice,
                 peerId: peerId,
@@ -505,13 +519,13 @@ final class CallController {
                 roomName: roomName
             )
             if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
-                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+                _ = try? await api.leaveCallSession(callId: session.id, peerId: peerId)
                 return
             }
             model.trackEvent("call_started")
-            let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
-            if callGen != startGen || model.account?.id != expectedAccount {
-                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+            let ice = (try? await api.fetchIceServers()) ?? Self.defaultIce
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
+                _ = try? await api.leaveCallSession(callId: session.id, peerId: peerId)
                 return
             }
             await beginMemberCall(
@@ -522,9 +536,12 @@ final class CallController {
                 startMuted: false,
                 model: model
             )
+            guard model.account?.id == expectedAccount else { return }
             await refreshActiveCalls(model: model)
         } catch {
-            model.say("Couldn’t open voice room: \(error.localizedDescription)")
+            if model.account?.id == expectedAccount {
+                model.say("Couldn’t open voice room: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -537,26 +554,29 @@ final class CallController {
             model.say("Unlock this space before joining this call")
             return
         }
+        connectGen &+= 1
+        let myConnectGen = connectGen
         connecting = true
-        defer { connecting = false }
+        defer { if connectGen == myConnectGen { connecting = false } }
         activeModel = model
         let expectedAccount = model.account?.id
+        let api = model.api
         let startGen = callGen
         let peerId = Self.makePeerId()
         do {
-            let session = try await model.api.joinCallSession(
+            let session = try await api.joinCallSession(
                 callId: call.id,
                 peerId: peerId,
                 video: video,
                 muted: startMuted
             )
-            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) {
-                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) || dismissedIncomingIds.contains(call.id) {
+                _ = try? await api.leaveCallSession(callId: session.id, peerId: peerId)
                 return
             }
-            let ice = (try? await model.api.fetchIceServers()) ?? Self.defaultIce
-            if callGen != startGen || model.account?.id != expectedAccount {
-                _ = try? await model.api.leaveCallSession(callId: session.id, peerId: peerId)
+            let ice = (try? await api.fetchIceServers()) ?? Self.defaultIce
+            if callGen != startGen || model.account?.id != expectedAccount || model.lockedVaults.contains(session.vaultId) || dismissedIncomingIds.contains(call.id) {
+                _ = try? await api.leaveCallSession(callId: session.id, peerId: peerId)
                 return
             }
             await beginMemberCall(
@@ -568,7 +588,9 @@ final class CallController {
                 model: model
             )
         } catch {
-            model.say("Couldn’t join call: \(error.localizedDescription)")
+            if model.account?.id == expectedAccount {
+                model.say("Couldn’t join call: \(error.localizedDescription)")
+            }
         }
     }
 
@@ -765,14 +787,17 @@ final class CallController {
             minimized = false
             return
         }
+        connectGen &+= 1
+        let myConnectGen = connectGen
         connecting = true
-        defer { connecting = false }
+        defer { if connectGen == myConnectGen { connecting = false } }
         activeModel = model
+        let api = model.api
         let startGen = callGen
         let peerId = Self.makePeerId(prefix: "guest")
-        let (_, ice) = try await model.api.fetchPublicCall(token: token)
+        let (_, ice) = try await api.fetchPublicCall(token: token)
         guard callGen == startGen else { return }
-        let session = try await model.api.joinPublicCall(
+        let session = try await api.joinPublicCall(
             token: token,
             name: name,
             peerId: peerId,
@@ -780,7 +805,7 @@ final class CallController {
             muted: startMuted
         )
         if callGen != startGen {
-            _ = try? await model.api.leavePublicCall(token: token, peerId: peerId)
+            _ = try? await api.leavePublicCall(token: token, peerId: peerId)
             return
         }
         await beginGuestCall(
@@ -845,9 +870,11 @@ final class CallController {
 
     func toggleVideo(model: AppModel) {
         let next = !videoOn
+        let gen = callGen
         videoOn = next
         Task {
             await engine.setVideoEnabled(next)
+            guard callGen == gen else { return }
             videoOn = engine.localVideoActive
             pushMediaState(model: model)
         }
@@ -855,8 +882,10 @@ final class CallController {
 
     func toggleScreenShare(model: AppModel) {
         let want = !screenOn
+        let gen = callGen
         Task {
             let active = await engine.setScreenShareEnabled(want)
+            guard callGen == gen else { return }
             screenOn = active
             if want && !active {
                 model.say("Screen sharing couldn’t start")
@@ -921,6 +950,18 @@ final class CallController {
     /// The engine while call generation `gen` is still the live one, so late SSE signals from a torn-down call are dropped.
     private func currentEngine(forGeneration gen: UInt64) -> WebRtcCallEngine? {
         callGen == gen ? engine : nil
+    }
+
+    /// Buffers guest signals that arrive while the waiting-room guest is starting its WebRTC engine after admission.
+    private func routeGuestSignal(_ signal: CallSignalEvent, forGeneration gen: UInt64) -> WebRtcCallEngine? {
+        guard callGen == gen else { return nil }
+        if !guestMediaReady {
+            if pendingGuestSignals.count < 64 {
+                pendingGuestSignals.append(signal)
+            }
+            return nil
+        }
+        return engine
     }
 
     private func startEngineForCall(
@@ -1123,7 +1164,7 @@ final class CallController {
         guard callGen == gen, !guestMediaStarted else { return }
         guestMediaStarted = true
         let remotes = Set(activeSession.joinedParticipants.map(\.peerId)).subtracting([peerId])
-        _ = await startEngineForCall(
+        let ready = await startEngineForCall(
             peerId: peerId,
             ice: ice,
             wantVideo: wantVideo,
@@ -1143,6 +1184,14 @@ final class CallController {
                     payload: payload
                 )
             }
+        }
+        guard ready, callGen == gen else { return }
+        guestMediaReady = true
+        let queued = pendingGuestSignals
+        pendingGuestSignals.removeAll()
+        for sig in queued {
+            guard callGen == gen else { return }
+            await engine.handleSignal(sig)
         }
     }
 
@@ -1232,7 +1281,7 @@ final class CallController {
                     }
                     return
                 }
-                guard let engine = await self?.currentEngine(forGeneration: gen) else { return }
+                guard let engine = await self?.routeGuestSignal(signal, forGeneration: gen) else { return }
                 await engine.handleSignal(signal)
             },
             onFatalClose: { [weak self, weak model] _ in
@@ -1332,6 +1381,8 @@ final class CallController {
         currentGuestCall = nil
         guestWaiting = false
         guestMediaStarted = false
+        guestMediaReady = false
+        pendingGuestSignals.removeAll()
         prevWaitingPeers.removeAll()
         localPeerId = ""
         minimized = false
@@ -1355,6 +1406,8 @@ final class CallController {
     func recordCallHistoryCard(_ call: CallSession, model: AppModel) async {
         // Discord-style drop-in voice rooms stay quiet and never clutter the chat stream.
         guard call.dropIn != true else { return }
+        let expectedAccount = model.account?.id
+        let repoRef = model.repo
         guard let vault = model.vault(call.vaultId),
               !model.lockedVaults.contains(call.vaultId),
               !vault.isWithheld,
@@ -1365,11 +1418,19 @@ final class CallController {
         // Let the caller write the canonical call card first (matching web `CallContext.tsx`) to avoid duplicate conflicts.
         if call.createdBy != model.accountId {
             try? await Task.sleep(for: .milliseconds(1200))
+            guard model.account?.id == expectedAccount, model.repo === repoRef else { return }
             await model.sync?.sync()
             await model.caughtUp()
         }
+        guard model.account?.id == expectedAccount,
+              model.repo === repoRef,
+              let liveVault = model.vault(call.vaultId),
+              !model.lockedVaults.contains(call.vaultId),
+              !liveVault.isWithheld,
+              liveVault.canPost else { return }
         if model.index.byId[cid] != nil { return }
-        if (try? await model.repo.isKept(cid)) == true { return }
+        if (try? await repoRef.isKept(cid)) == true { return }
+        guard model.account?.id == expectedAccount, model.repo === repoRef else { return }
 
         let outcome: CallOutcome = {
             if let answeredAt = call.answeredAt, answeredAt > 0 { return .answered }

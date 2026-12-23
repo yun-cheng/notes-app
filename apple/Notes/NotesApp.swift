@@ -105,7 +105,7 @@ private struct WindowHost: View {
             .preferredColorScheme(DisplayPrefs.shared.colorScheme)
             #if os(iOS)
             .overlay {
-                if scenePhase != .active && !model.openVaults.isEmpty {
+                if scenePhase != .active && (!model.openVaults.isEmpty || model.scrubbingLock) {
                     Theme.bg
                         .ignoresSafeArea()
                         .allowsHitTesting(false)

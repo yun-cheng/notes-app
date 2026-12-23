@@ -194,7 +194,13 @@ struct FeedSourcesHubView: View {
     var body: some View {
         Group {
             if let vault {
-                if !vault.isAdmin || vault.isWithheld {
+                if model.lockedVaults.contains(vault.id) {
+                    if vault.hidden {
+                        ContentUnavailableView("Space locked", systemImage: "lock")
+                    } else {
+                        UnlockView(vault: vault)
+                    }
+                } else if !vault.isAdmin || vault.isWithheld || model.viewOnly {
                     ContentUnavailableView("Admin access required", systemImage: "lock")
                 } else if vault.isEncrypted {
                     Form {
@@ -211,6 +217,9 @@ struct FeedSourcesHubView: View {
             } else {
                 ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
             }
+        }
+        .onChange(of: model.lockEpoch) { _, _ in
+            revealedToken = nil
         }
         .navigationTitle("Sources & sync")
         #if os(iOS)
@@ -358,6 +367,8 @@ struct FeedSourcesHubView: View {
         opmlEntries = []
         opmlSelectedUrls = []
         opmlImporting = false
+        savingDcardPrefs = false
+        refetchingAll = false
         confirmClear = false
         clearingMode = nil
         let fs = vault.chat?.feed
@@ -996,7 +1007,7 @@ struct FeedSourcesHubView: View {
                         platform: "dcard",
                         title: dcardLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Dcard Push Bridge" : dcardLabel
                     )
-                    if !dcardBoards.isEmpty {
+                    if !dcardBoards.isEmpty && vault.isFeedSpace {
                         var chat = vault.chat ?? Vault.ChatSettings()
                         var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
                         fs.enabled = true
@@ -1211,6 +1222,7 @@ struct FeedSourcesHubView: View {
 
     @MainActor
     private func saveDcardPreferences(_ vault: Vault) async {
+        guard vault.isFeedSpace, vault.isAdmin, !model.viewOnly else { return }
         let targetId = vault.id
         savingDcardPrefs = true
         defer { if targetId == vaultId { savingDcardPrefs = false } }
@@ -1306,20 +1318,30 @@ struct FeedReaderSettingsView: View {
     var body: some View {
         Group {
             if let vault {
+                if model.lockedVaults.contains(vault.id) {
+                    if vault.hidden {
+                        ContentUnavailableView("Space locked", systemImage: "lock")
+                    } else {
+                        UnlockView(vault: vault)
+                    }
+                } else if !vault.isAdmin || vault.isWithheld || model.viewOnly {
+                    ContentUnavailableView("Admin access required", systemImage: "lock")
+                } else if vault.isEncrypted || !vault.isFeedSpace {
+                    ContentUnavailableView("Reader settings unavailable", systemImage: "line.3.horizontal.decrease.circle")
+                } else {
                 let fs = vault.chat?.feed ?? Vault.FeedSettings(enabled: true)
                 Form {
-                    if vault.isFeedSpace {
-                        Section("View") {
-                            Picker("Default view", selection: Binding(
-                                get: { fs.defaultMode == "latest" ? "latest" : "for-you" },
-                                set: { next in
-                                    updateFeedSettings(vault, done: "Default view updated") { $0.defaultMode = next == "latest" ? "latest" : nil }
-                                }
-                            )) {
-                                Text("For You (Adaptive)").tag("for-you")
-                                Text("Latest").tag("latest")
+                    Section("View") {
+                        Picker("Default view", selection: Binding(
+                            get: { fs.defaultMode == "latest" ? "latest" : "for-you" },
+                            set: { next in
+                                updateFeedSettings(vault, done: "Default view updated") { $0.defaultMode = next == "latest" ? "latest" : nil }
                             }
+                        )) {
+                            Text("For You (Adaptive)").tag("for-you")
+                            Text("Latest").tag("latest")
                         }
+                        .disabled(saving)
                     }
 
                     Section {
@@ -1335,6 +1357,7 @@ struct FeedReaderSettingsView: View {
                                 Text(opt.label).tag(opt.days)
                             }
                         }
+                        .disabled(saving)
                         Toggle(isOn: Binding(
                             get: { fs.calmMode == true },
                             set: { on in
@@ -1346,6 +1369,7 @@ struct FeedReaderSettingsView: View {
                             Text("Calm mode")
                             Text("Hides automatic unread badges and unread dividers for this space.")
                         }
+                        .disabled(saving)
                     } header: {
                         Text("Reader preferences")
                     } footer: {
@@ -1385,6 +1409,7 @@ struct FeedReaderSettingsView: View {
                 .themedForm()
                 .onAppear { syncDrafts(vault) }
                 .onChange(of: vault.chat?.feed) { _, _ in syncDrafts(vault) }
+                }
             } else {
                 ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
             }
@@ -1407,10 +1432,11 @@ struct FeedReaderSettingsView: View {
     }
 
     private func updateFeedSettings(_ vault: Vault, done: String, mutate: (inout Vault.FeedSettings) -> Void) {
+        guard !saving, vault.isFeedSpace, vault.isAdmin, !model.viewOnly, !model.lockedVaults.contains(vault.id) else { return }
         var chat = vault.chat ?? Vault.ChatSettings()
-        var fs = chat.feed ?? Vault.FeedSettings(enabled: vault.isFeedSpace ? true : nil)
+        var fs = chat.feed ?? Vault.FeedSettings(enabled: true)
         mutate(&fs)
-        chat.feed = fs.normalized ?? (vault.isFeedSpace ? Vault.FeedSettings(enabled: true) : nil)
+        chat.feed = fs.normalized ?? Vault.FeedSettings(enabled: true)
         let changes = VaultChanges(chat: .some(chat.normalized))
         saving = true
         Task {
@@ -1461,7 +1487,51 @@ struct FeedAlgorithmSettingsView: View {
     @State private var morningPush = false
     @State private var weightQueue: Task<Void, Never>?
 
+    private var vault: Vault? { model.vault(vaultId) }
+
     var body: some View {
+        Group {
+            if let vault {
+                if model.lockedVaults.contains(vault.id) {
+                    if vault.hidden {
+                        ContentUnavailableView("Space locked", systemImage: "lock")
+                    } else {
+                        UnlockView(vault: vault)
+                    }
+                } else if vault.isWithheld || model.viewOnly {
+                    ContentUnavailableView("Feed algorithm unavailable", systemImage: "lock")
+                } else {
+                    algorithmForm
+                }
+            } else {
+                ContentUnavailableView("Space not found", systemImage: "questionmark.folder")
+            }
+        }
+        .navigationTitle("Feed algorithm")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onChange(of: vaultId) { _, _ in
+            weightQueue?.cancel()
+            weightQueue = nil
+            saving = false
+            resetting = false
+            profile = nil
+        }
+        .onChange(of: model.accountId) { _, _ in
+            weightQueue?.cancel()
+            weightQueue = nil
+            saving = false
+            resetting = false
+            profile = nil
+        }
+        .onDisappear {
+            weightQueue?.cancel()
+            weightQueue = nil
+        }
+    }
+
+    private var algorithmForm: some View {
         Form {
             if loading {
                 HStack(spacing: 8) {
@@ -1560,11 +1630,7 @@ struct FeedAlgorithmSettingsView: View {
             }
         }
         .themedForm()
-        .navigationTitle("Feed algorithm")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .task(id: vaultId) { await loadState() }
+        .task(id: "\(model.accountId):\(vaultId)") { await loadState() }
     }
 
     @ViewBuilder
@@ -1677,26 +1743,32 @@ struct FeedAlgorithmSettingsView: View {
 
     @MainActor
     private func loadState() async {
+        let expectedAccount = model.accountId
+        let targetVaultId = vaultId
         loading = true
         loadError = nil
         do {
-            let res = try await model.api.fetchFeedDigest(vaultId: vaultId, limit: 1)
-            guard !Task.isCancelled else { return }
+            let res = try await model.api.fetchFeedDigest(vaultId: targetVaultId, limit: 1)
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             profile = res.profile
             usage = res.usage
             aiAvailable = res.aiAvailable
             syncFields(from: res.profile)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             loadError = PttFeeds.friendlyError(error, fallback: "Could not load algorithm preferences.")
         }
-        loading = false
+        if model.accountId == expectedAccount && vaultId == targetVaultId {
+            loading = false
+        }
     }
 
     @MainActor
     private func savePreferences() async {
+        let expectedAccount = model.accountId
+        let targetVaultId = vaultId
         saving = true
-        defer { saving = false }
+        defer { if model.accountId == expectedAccount && vaultId == targetVaultId { saving = false } }
         let tz = TimeZone.current
         let patch = FeedTasteProfilePatch(
             lang: aiLang,
@@ -1713,34 +1785,44 @@ struct FeedAlgorithmSettingsView: View {
         )
         do {
             let saved = try await model.api.saveFeedTasteProfile(patch)
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             profile = saved
             syncFields(from: saved)
             model.say("Algorithm preferences saved")
         } catch {
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             model.say(PttFeeds.friendlyError(error, fallback: "Could not save preferences."))
         }
     }
 
     @MainActor
     private func resetLearned() async {
+        let expectedAccount = model.accountId
+        let targetVaultId = vaultId
         resetting = true
-        defer { resetting = false }
+        defer { if model.accountId == expectedAccount && vaultId == targetVaultId { resetting = false } }
         do {
             let saved = try await model.api.saveFeedTasteProfile(FeedTasteProfilePatch(resetLearned: true))
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             profile = saved
             syncFields(from: saved)
             model.say("Learned signals reset")
         } catch {
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
             model.say(PttFeeds.friendlyError(error, fallback: "Could not reset learned signals."))
         }
     }
 
     @MainActor
     private func cycleWeight(bucket: WeightBucket, key: String) {
+        let expectedAccount = model.accountId
+        let targetVaultId = vaultId
         let prevTask = weightQueue
         weightQueue = Task { @MainActor in
             await prevTask?.value
-            guard var cur = profile else { return }
+            guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
+            guard let previousProfile = profile else { return }
+            var cur = previousProfile
             var dict: [String: Double]
             switch bucket {
             case .sources: dict = cur.sourceWeights ?? [:]
@@ -1762,8 +1844,11 @@ struct FeedAlgorithmSettingsView: View {
             profile = cur
             do {
                 let updated = try await model.api.saveFeedTasteProfile(patch)
+                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
                 profile = updated
             } catch {
+                guard !Task.isCancelled, model.accountId == expectedAccount, vaultId == targetVaultId else { return }
+                profile = previousProfile
                 model.say(PttFeeds.friendlyError(error, fallback: "Could not update weight."))
             }
         }

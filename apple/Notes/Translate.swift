@@ -292,6 +292,22 @@ final class Translations {
         }
     }
 
+    /// Cancels queued/in-flight translation tasks for `vaultIds` and clears matching memory/disk translations.
+    func forgetVaults(_ vaultIds: Set<String>, includeMemory: Bool = true, drop: (String) -> Bool) {
+        guard !vaultIds.isEmpty else { return }
+        forgetGen &+= 1
+        for vid in vaultIds {
+            drainTasks.removeValue(forKey: vid)?.cancel()
+            pendingByVault.removeValue(forKey: vid)
+            spaceWorkingCount.removeValue(forKey: vid)
+            spaceTranslatingAll.removeValue(forKey: vid)
+        }
+        withoutActuallyEscaping(drop) { escapingDrop in
+            forget(includeMemory: includeMemory, drop: escapingDrop)
+        }
+        bump()
+    }
+
     /// Clears translations from memory (and optionally disk for matching cards when a private space locks or signs out).
     func forget(includeMemory: Bool = true, drop: ((String) -> Bool)? = nil) {
         guard let drop else {
@@ -299,6 +315,8 @@ final class Translations {
             for t in drainTasks.values { t.cancel() }
             drainTasks.removeAll()
             pendingByVault.removeAll()
+            spaceWorkingCount.removeAll()
+            spaceTranslatingAll.removeAll()
             states.removeAll()
             sameCache.removeAll()
             bump()
@@ -749,7 +767,7 @@ final class Translations {
             case .ok(let results, let u):
                 if let u { usage = u }
                 guard boundAccountId == acc && forgetGen == startGen else {
-                    for item in batch { restore(item.cardId) }
+                    // Never call restore() after a vault lock or account detach: prev may hold forgotten plaintext.
                     bump()
                     return .failed
                 }
@@ -797,7 +815,6 @@ final class Translations {
             let persistFallback = !allowCloud && vault?.isEncrypted != true
             for item in batch {
                 guard boundAccountId == acc && forgetGen == startGen else {
-                    for b in batch { restore(b.cardId) }
                     bump()
                     return .failed
                 }
@@ -806,12 +823,12 @@ final class Translations {
                     continue
                 }
                 let source = item.pieces.joined(separator: "\n")
-                if let dev = await runInstalledOnDevice(pieces: item.pieces, to: to, skip: currentSkip, explicitTo: to) {
-                    guard boundAccountId == acc && forgetGen == startGen else {
-                        for b in batch { restore(b.cardId) }
-                        bump()
-                        return .failed
-                    }
+                let dev = await runInstalledOnDevice(pieces: item.pieces, to: to, skip: currentSkip, explicitTo: to)
+                guard boundAccountId == acc && forgetGen == startGen else {
+                    bump()
+                    return .failed
+                }
+                if let dev {
                     if dev.same {
                         saveSame(cardId: item.cardId, memo: SameMemo(source: source, to: to, from: dev.from, skipKey: TranslationCore.skipKeyOf(currentSkip)), keep: persistFallback)
                         restore(item.cardId)

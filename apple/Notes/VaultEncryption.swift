@@ -32,22 +32,35 @@ struct VaultEncryption {
 
     /// Encrypts a vault's cards under a new key, setting `pin` as its PIN. Returns the recovery key to show once.
     func encrypt(_ vault: Vault, pin: String) async throws -> String {
+        let repoRef = model.repo
+        let startEpoch = model.lockEpoch
         await model.sync?.sync()
+        guard model.repo === repoRef else { throw CancellationError() }
         let made = try await Task.detached { try VaultKeys.create(pin: pin) }.value
+        guard model.repo === repoRef else { throw CancellationError() }
         // Noted first, so the cards are still stored again if this stops partway.
-        try await repo.setMeta(Self.encryptingName(vault.id), true)
+        try await repoRef.setMeta(Self.encryptingName(vault.id), true)
         do {
             try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(made.encryption)), sync: false)
         } catch {
-            try? await repo.setMeta(Self.encryptingName(vault.id), Bool?.none)
+            try? await repoRef.setMeta(Self.encryptingName(vault.id), Bool?.none)
             throw error
         }
-        repo.keyring.set(vault.id, key: made.key)
-        model.trackEvent("space_encrypted")
-        await model.open(vault.id)
-        _ = await finishEncrypting(vault.id)
-        // Its photos and files are sealed too, in the background.
-        Task { _ = try? await reseal(vault.id, seal: true) }
+        guard model.repo === repoRef else { return made.recoveryKey }
+        if model.lockEpoch == startEpoch {
+            repoRef.keyring.set(vault.id, key: made.key)
+            model.trackEvent("space_encrypted")
+            await model.open(vault.id)
+            guard model.repo === repoRef, model.lockEpoch == startEpoch else { return made.recoveryKey }
+            _ = await finishEncrypting(vault.id)
+            // Its photos and files are sealed too, in the background.
+            Task {
+                guard model.repo === repoRef else { return }
+                _ = try? await reseal(vault.id, seal: true)
+            }
+        } else {
+            model.trackEvent("space_encrypted")
+        }
         return made.recoveryKey
     }
 
@@ -130,11 +143,15 @@ struct VaultEncryption {
     /// Recovers an owner's encrypted vault with its recovery key, wraps its key under a new PIN, and opens it.
     func recover(_ vault: Vault, recoveryKey: String, newPin: String) async throws -> Bool {
         guard let encryption = vault.encryption, !VaultKeys.isMemberCopy(encryption) else { return false }
+        let repoRef = model.repo
+        let startEpoch = model.lockEpoch
         let unlocked = await Task.detached { VaultCrypto.unlock(encryption: encryption, recoveryKey: recoveryKey) }.value
         guard let key = unlocked else { return false }
         let next = try await Task.detached { try VaultKeys.changePin(encryption, key: key, newPin: newPin) }.value
+        guard model.repo === repoRef else { return false }
         try await save(vault, VaultChanges(pin: .some(nil), encryption: .some(next)))
-        repo.keyring.set(vault.id, key: key)
+        guard model.repo === repoRef, model.lockEpoch == startEpoch else { return true }
+        repoRef.keyring.set(vault.id, key: key)
         await model.open(vault.id)
         return true
     }

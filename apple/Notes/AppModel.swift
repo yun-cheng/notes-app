@@ -27,7 +27,7 @@ final class AppModel {
                 }
             }
             stickers.load(accountId: account?.id ?? "")
-            people.load(accountId: account?.id ?? "")
+            people.load(accountId: account?.id ?? "", model: self)
             telegram.load(accountId: account?.id ?? "", model: self)
             notionAutoSync.load(accountId: account?.id ?? "", model: self)
             calendarAutoSync.load(accountId: account?.id ?? "", model: self)
@@ -37,7 +37,7 @@ final class AppModel {
     /// Per-space read state (`at` timestamp + optional manual `unread` flag), synced privately across devices via `Drafts` (`kind: "seen"`).
     private(set) var vaultSeen: [String: SeenEntry] = [:]
 
-    private static func vaultSeenKey(for accountId: String) -> String { "vaultSeen:\(accountId)" }
+    private static func vaultSeenKey(for accountId: String) -> String { AppBuild.kept("vaultSeen:\(accountId)") }
 
     private func loadVaultSeen() {
         guard let id = account?.id else { vaultSeen = [:]; return }
@@ -109,7 +109,7 @@ final class AppModel {
 
     private(set) var feedReadTracker = FeedReadTracker()
 
-    private static func feedReadStateKey(for accountId: String) -> String { "feedReadTimes:\(accountId)" }
+    private static func feedReadStateKey(for accountId: String) -> String { AppBuild.kept("feedReadTimes:\(accountId)") }
 
     private func loadFeedReadState() {
         guard let id = account?.id else { feedReadTracker = FeedReadTracker(); return }
@@ -179,7 +179,7 @@ final class AppModel {
     private(set) var features = FeatureFlags.defaultState()
     @ObservationIgnored private var featuresVersion = 0
 
-    private static func featuresKey(for accountId: String) -> String { "features:\(accountId)" }
+    private static func featuresKey(for accountId: String) -> String { AppBuild.kept("features:\(accountId)") }
 
     private func loadFeaturesCache() {
         featuresVersion += 1
@@ -1052,10 +1052,20 @@ final class AppModel {
         }
     }
 
+    /// True while an async vault lock scrub is draining in-flight writes and rebuilding the locked index.
+    private(set) var scrubbingLock = false
+    @ObservationIgnored private var scrubbingLocks = 0
+
+    /// Awaits any in-flight startup or account-switch transition (used by iOS background refresh).
+    func waitForAccountReady() async {
+        await accountTransition?.value
+    }
+
     /// Opens an account's database and starts syncing it.
     private func open(account: Account, token: String, initialVaults: [Vault]? = nil) async {
         accountGeneration &+= 1
         lockEpoch &+= 1
+        refreshes += 1
         let gen = accountGeneration
         beginExtrasTask?.cancel()
         beginExtrasTask = nil
@@ -1068,6 +1078,20 @@ final class AppModel {
         if let oldSync = sync { sync = nil; await oldSync.stop() }
         BubbleMemo.clear()
         Drafts.shared.detach()
+        AttachmentKeeper.shared.reset()
+        entryReminders.reset()
+        ViewOnceStore.shared.clear()
+        VoicePlayback.shared.stop()
+        LiveLocationTracker.shared.stopAll()
+        Transcriber.shared.reset()
+        Feedback.shared.reset()
+        Trail.shared.clear()
+        LinkPreviews.shared.reset()
+        PhotoShapes.shared.reset()
+        Task {
+            await PttCommentThumbLoader.shared.clearCache()
+            await ShortMediaCache.shared.clear()
+        }
         presence.reset()
         calls.reset()
         setCopyOffer(nil)
@@ -1075,6 +1099,10 @@ final class AppModel {
         knownCardIds = []
         knownCardsSeeded = false
         lastChatNotifiedAt = [:]
+        cards = []
+        index = CardIndex()
+        indexed = ([], [])
+        vaults = []
         openVaults = []
         loaded = false
         spaceEventsByVault = [:]
@@ -1133,7 +1161,10 @@ final class AppModel {
         if let id = try? await repo.deviceId() { device = (id, Self.deviceName) }
         guard generation == accountGeneration else { return }
         let sessionApi = ServerAPI(site: site, token: token, device: device)
-        let engine = SyncEngine(repo: repo, api: sessionApi)
+        let engine = SyncEngine(repo: repo, api: sessionApi, onSynced: { [weak self] in
+            guard let self, self.accountGeneration == generation else { return }
+            Task { await self.refresh() }
+        })
         sync = engine
         startTelemetry(api: sessionApi)
         let repoRef = repo
@@ -1152,7 +1183,7 @@ final class AppModel {
                 // This device's own save wakes it too: once the sync that pushed it has pulled up to the server's
                 // newest, there's nothing more to fetch, so it doesn't sync all over again.
                 await engine.settled()
-                if !news.comments, await engine.state == .idle, ((try? await repoRef.cursor()) ?? 0) >= news.seq { return true }
+                if !news.comments && !news.changed, await engine.state == .idle, ((try? await repoRef.cursor()) ?? 0) >= news.seq { return true }
                 await engine.sync()
                 let ok = await engine.state == .idle
                 if ok, let self {
@@ -1180,6 +1211,8 @@ final class AppModel {
         stickers.hydrateFromCachedDrafts()
         await Translations.shared.bindAccount(repo: repo, accountId: account.id)
         guard generation == accountGeneration else { return }
+        // Bind ViewOnceStore before phase = .signedIn so Account B's bubbles never read/write Account A's viewed set.
+        ViewOnceStore.shared.switchAccount(account.id)
         phase = .signedIn
         await refresh()
         guard generation == accountGeneration else { return }
@@ -1190,7 +1223,6 @@ final class AppModel {
         await engine.sync()
         guard generation == accountGeneration else { return }
         entryReminders.refresh(model: self)
-        ViewOnceStore.shared.switchAccount(accountId)
         ensureQuickNotes()
         autoArchiveIfDue()
         pruneExpiredDisappearingIfDue()
@@ -1410,8 +1442,12 @@ final class AppModel {
         // A refresh still reading the old one would show its cards again.
         repo = try! Repository(path: ":memory:")
         refreshes += 1
-        // Its photos and files on this device: what its cards hold, read before they go.
-        let held = Set(cards.flatMap { c in ([c.content] + c.morePages).flatMap { p in Doc.photoIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) } } })
+        // Its photos and files on this device: what its cards hold (including companion originals/motion/edited), read before they go.
+        let held = Set(cards.flatMap { c in
+            ([c.content] + c.morePages).flatMap { p in
+                Doc.photoIds(p) + Doc.photoOriginalIds(p) + Doc.files(p).flatMap { [$0.id] + ($0.poster.map { [$0] } ?? []) }
+            }
+        })
         let oldLive = live
         let oldSync = sync
         oldSync?.cancel()
@@ -1460,6 +1496,16 @@ final class AppModel {
         Drafts.shared.clearMemory()
         Translations.shared.detachAccount()
         entryReminders.reset()
+        AttachmentKeeper.shared.reset()
+        Transcriber.shared.reset()
+        Feedback.shared.reset()
+        Trail.shared.clear()
+        LinkPreviews.shared.reset()
+        PhotoShapes.shared.reset()
+        Task {
+            await PttCommentThumbLoader.shared.clearCache()
+            await ShortMediaCache.shared.clear()
+        }
         VoicePlayback.shared.stop()
         Reminders.reschedule(index, vaults: [], locked: [])
         Attachments.shared.forgetThumbnails()
@@ -1483,6 +1529,9 @@ final class AppModel {
                 self?.forgetVaultSeen(accountId: leaving.id)
                 self?.forgetFeedReadState(accountId: leaving.id)
                 self?.forgetFeaturesCache(accountId: leaving.id)
+                UserDefaults.standard.removeObject(forKey: AppBuild.kept("lastSpace:\(leaving.id)"))
+                ViewOnceStore.forget(accountId: leaving.id)
+                DriveAutoBackupService.forget(accountId: leaving.id)
                 self?.stickers.forget(accountId: leaving.id)
                 try? await old.clear()
                 Attachments.shared.forget(account: leaving.id, ids: held)
@@ -1572,17 +1621,20 @@ final class AppModel {
     func refresh() async {
         refreshes += 1
         let run = refreshes
-        guard let all = try? await repo.allCards(), let vaults = try? await repo.vaults() else { return }
-        let shared = (try? await repo.sharedCards()) ?? []
+        let startEpoch = lockEpoch
+        let repoRef = repo
+        guard let all = try? await repoRef.allCards(), let vaults = try? await repoRef.vaults() else { return }
+        guard repo === repoRef, run == refreshes, lockEpoch == startEpoch else { return }
+        let shared = (try? await repoRef.sharedCards()) ?? []
         var into: SharedInto = [:]
-        for share in (try? await repo.vaultShares()) ?? [] { into[share.card_id, default: []].append(share.vault_id) }
-        let counts = (try? await repo.commentCounts()) ?? [:]
-        let folders = (try? await repo.chatFolders()) ?? []
-        let notifyDef = (try? await repo.notifyDefault()) ?? .all
-        let waiting = (try? await repo.unsyncedIds()) ?? []
+        for share in (try? await repoRef.vaultShares()) ?? [] { into[share.card_id, default: []].append(share.vault_id) }
+        let counts = (try? await repoRef.commentCounts()) ?? [:]
+        let folders = (try? await repoRef.chatFolders()) ?? []
+        let notifyDef = (try? await repoRef.notifyDefault()) ?? .all
+        let waiting = (try? await repoRef.unsyncedIds()) ?? []
         let sorted = vaults.sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
-        // A newer refresh has begun: it sets everything.
-        guard run == refreshes else { return }
+        // A newer refresh, lock transition, or account switch has begun: discard stale results.
+        guard repo === repoRef, run == refreshes, lockEpoch == startEpoch else { return }
         setIfChanged(\.today, DateKey.today())
         setIfChanged(\.vaults, sorted)
         Translations.shared.purgeDisallowedVaults(sorted) { [index] id in index.byId[id]?.vaultId ?? index.lockedCards[id] }
@@ -1607,7 +1659,7 @@ final class AppModel {
         let index = await Task.detached(priority: .userInitiated) {
             sameLock ? prevIndex.updating(nextCards: all, locked: locked) : CardIndex(all, locked: locked)
         }.value
-        guard run == refreshes else { return }
+        guard repo === repoRef, run == refreshes, lockEpoch == startEpoch else { return }
         indexed = (marks, locked)
         cards = all
         self.index = index
@@ -1733,15 +1785,24 @@ final class AppModel {
 
     /// Opens a private vault on this device: its cards show until the app locks again.
     func open(_ vaultId: String) async {
+        let epoch = lockEpoch
+        let repoRef = repo
         openVaults.insert(vaultId)
         touchVaults()
+        // Materialize any E2EE conflict copies that arrived while this vault was locked.
+        try? await repoRef.resolvePendingConflicts(for: vaultId)
+        guard lockEpoch == epoch, repo === repoRef, openVaults.contains(vaultId) else { return }
         // Edits made before this device knew the vault's key are encrypted and pushed now.
         sync?.schedule(after: 0.2)
         await refresh()
+        guard lockEpoch == epoch, repo === repoRef, openVaults.contains(vaultId) else { return }
         decodePhotoPlaces()
         people.onVaultUnlocked(vaultId, model: self)
         // Encrypting it may have stopped partway on this device: what's left is done now.
-        Task { _ = await VaultEncryption(model: self).finishEncrypting(vaultId) }
+        Task { [weak self] in
+            guard let self, self.lockEpoch == epoch, self.repo === repoRef, self.openVaults.contains(vaultId) else { return }
+            _ = await VaultEncryption(model: self).finishEncrypting(vaultId)
+        }
     }
 
     private func clearPrivateUiState(lockedIds: Set<String>, singleVaultId: String? = nil) {
@@ -1756,7 +1817,15 @@ final class AppModel {
         Attachments.shared.forgetTempFiles()
         BubbleMemo.clear()
         Drafts.shared.clearMemory()
-        Translations.shared.forget { [index] id in
+        Feedback.shared.onLock()
+        LinkPreviews.shared.clearMemory()
+        PhotoShapes.shared.clearPrivate()
+        looks.forget()
+        Task {
+            await PttCommentThumbLoader.shared.clearCache()
+            await ShortMediaCache.shared.clear()
+        }
+        Translations.shared.forgetVaults(lockedIds) { [index] id in
             let vid = index.byId[id]?.vaultId ?? index.lockedCards[id]
             return vid.map { lockedIds.contains($0) } ?? false
         }
@@ -1781,11 +1850,27 @@ final class AppModel {
         calls.onVaultsLocked(lockedIds, model: self)
     }
 
+    /// Synchronously removes cards belonging to newly locked vaults from in-memory `cards` and `index` so neither
+    /// cross-space views nor iOS App Switcher snapshots can render decrypted plaintext while async lock scrub finishes.
+    private func stripLockedCardsSynchronously(_ lockedIds: Set<String>) {
+        guard !lockedIds.isEmpty else { return }
+        let hadAny = cards.contains { lockedIds.contains($0.vaultId) }
+        guard hadAny else { return }
+        cards = cards.filter { !lockedIds.contains($0.vaultId) }
+        let locked = lockedVaults.union(lockedIds)
+        index = CardIndex(cards, locked: locked)
+        indexed = (cards.map(CardMark.init), locked)
+    }
+
     private func lockSet(_ toLock: Set<String>) {
         guard !toLock.isEmpty else { return }
         runBeforeLockFlushes()
         lockEpoch &+= 1
+        refreshes += 1
+        let epoch = lockEpoch
         openVaults.subtract(toLock)
+        scrubbingLocks += 1
+        scrubbingLock = true
         let repoRef = repo
         let keyVersions: [(String, UInt64)] = toLock.compactMap { id in
             let v = repoRef.keyring.keyVersion(id)
@@ -1793,13 +1878,25 @@ final class AppModel {
         }
         let pendingWrites = Array(inflightWrites.values)
         clearPrivateUiState(lockedIds: toLock, singleVaultId: toLock.count == 1 ? toLock.first : nil)
+        stripLockedCardsSynchronously(toLock)
         Task { [weak self] in
+            defer {
+                if let self {
+                    self.scrubbingLocks = max(0, self.scrubbingLocks - 1)
+                    if self.scrubbingLocks == 0 { self.scrubbingLock = false }
+                }
+            }
             for task in pendingWrites { await task.value }
             await repoRef.settled()
             for (id, version) in keyVersions {
                 repoRef.keyring.forgetIfUnchanged(id, version: version)
             }
-            await repoRef.purgeDecryptedCache(for: toLock)
+            if let self, self.lockEpoch == epoch {
+                await repoRef.purgeDecryptedCache(for: toLock)
+            } else {
+                let stillLocked = toLock.filter { repoRef.keyring.key($0) == nil }
+                if !stillLocked.isEmpty { await repoRef.purgeDecryptedCache(for: stillLocked) }
+            }
             await self?.refresh()
         }
     }
@@ -1855,8 +1952,10 @@ final class AppModel {
         let hadOpen = openVaults
         let keyIds = repo.keyring.keyIds()
         if !hadOpen.isEmpty || !keyIds.isEmpty {
+            refreshes += 1
             runBeforeLockFlushes()
         }
+        let epoch = lockEpoch
         openVaults = []
         let repoRef = repo
         let keyVersions: [(String, UInt64)] = keyIds.compactMap { id in
@@ -1866,15 +1965,29 @@ final class AppModel {
         let pendingWrites = Array(inflightWrites.values)
         if !hadOpen.isEmpty {
             clearPrivateUiState(lockedIds: hadOpen)
+            stripLockedCardsSynchronously(hadOpen)
         }
         if !keyVersions.isEmpty || !hadOpen.isEmpty {
+            scrubbingLocks += 1
+            scrubbingLock = true
             Task { [weak self] in
+                defer {
+                    if let self {
+                        self.scrubbingLocks = max(0, self.scrubbingLocks - 1)
+                        if self.scrubbingLocks == 0 { self.scrubbingLock = false }
+                    }
+                }
                 for task in pendingWrites { await task.value }
                 await repoRef.settled()
                 for (id, version) in keyVersions {
                     repoRef.keyring.forgetIfUnchanged(id, version: version)
                 }
-                await repoRef.purgeDecryptedCache()
+                if let self, self.lockEpoch == epoch {
+                    await repoRef.purgeDecryptedCache()
+                } else {
+                    let stillLocked = Set(keyVersions.map(\.0)).filter { repoRef.keyring.key($0) == nil }
+                    if !stillLocked.isEmpty { await repoRef.purgeDecryptedCache(for: stillLocked) }
+                }
                 if !hadOpen.isEmpty {
                     await self?.refresh()
                 }
@@ -1946,7 +2059,7 @@ final class AppModel {
 
     /// Where the journal opens, as no stream mixes every space: the space last open on this device, or Quick notes.
     var homeSpace: String? {
-        let last = UserDefaults.standard.string(forKey: "lastSpace:\(accountId)")
+        let last = UserDefaults.standard.string(forKey: AppBuild.kept("lastSpace:\(accountId)"))
         let locked = lockedVaults
         if let last, let open = vaults.first(where: { $0.id == last && !($0.hidden && locked.contains($0.id)) }) { return open.id }
         return quickNotesVault?.id

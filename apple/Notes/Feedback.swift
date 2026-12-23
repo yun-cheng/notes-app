@@ -45,6 +45,7 @@ final class Feedback {
     private var sending = false
     @ObservationIgnored private let window = FeedbackWindow()
     @ObservationIgnored private var starting = false
+    @ObservationIgnored private var generation: UInt64 = 0
 
     /// One form at a time: asked for again, it stays as it is.
     func ask(_ next: Asked = Asked(), model: AppModel) {
@@ -56,15 +57,40 @@ final class Feedback {
     /// Starts a report about what's on screen now, its picture taken before the form covers it.
     func here(_ model: AppModel, picture: Task<Shot?, Never>? = nil) {
         guard asked == nil, !starting else { return window.front() }
+        let gen = generation
         starting = true
         Task {
             let screen = await (picture ?? Task { await screenPicture() }).value
-            starting = false
-            ask(Asked(screen: screen), model: model)
+            if generation == gen {
+                starting = false
+                ask(Asked(screen: screen), model: model)
+            }
         }
     }
 
     func close() { window.close() }
+
+    /// Closes any open feedback window and drops captured screen images when a private vault locks.
+    func onLock() {
+        generation &+= 1
+        starting = false
+        window.close()
+        asked = nil
+        draftShots = []
+    }
+
+    /// Resets transient feedback state across account switch or sign-out.
+    func reset() {
+        generation &+= 1
+        starting = false
+        window.close()
+        asked = nil
+        draft = ""
+        draftShots = []
+        unread = 0
+        of = nil
+        lookedAt = .distantPast
+    }
 
     #if os(macOS)
     /// Cmd+V in the form with a picture copied adds it. False when the paste is for something else.

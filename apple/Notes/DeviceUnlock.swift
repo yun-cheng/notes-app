@@ -57,12 +57,57 @@ enum DeviceUnlock {
         }
     }
 
+    private static let boundEnvelopeMagic = Data("e2b1".utf8)
+
+    /// Stable 32-byte fingerprint of the vault's current E2EE key identity (unchanged across owner PIN rewrap,
+    /// changed whenever a vault is decrypted and re-encrypted under a new AES key or granted a new member key).
+    static func encryptionFingerprint(for vault: Vault) -> Data? {
+        guard let enc = vault.encryption else { return nil }
+        let anchor: JSONValue
+        if let rec = enc["recovery"], !rec.isNull {
+            anchor = rec
+        } else if let grant = enc["member"]?["grant"], !grant.isNull {
+            anchor = grant
+        } else {
+            anchor = enc
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let bytes = try? encoder.encode(anchor) else { return nil }
+        return Data(SHA256.hash(data: bytes))
+    }
+
+    static func encodeEncryptedKey(_ key: SymmetricKey, for vault: Vault) -> Data {
+        let rawKey = key.withUnsafeBytes { Data($0) }
+        guard let tag = encryptionFingerprint(for: vault) else { return rawKey }
+        return boundEnvelopeMagic + rawKey + tag
+    }
+
+    /// Unpacks a Keychain secret for an encrypted vault. Returns nil if the stored key was bound to a different
+    /// encryption key generation (e.g. vault was decrypted and re-encrypted remotely with a new key).
+    static func decodeEncryptedKey(_ secret: Data, for vault: Vault) -> SymmetricKey? {
+        if secret.count == 68 && secret.prefix(4) == boundEnvelopeMagic {
+            let keyBytes = secret.subdata(in: 4..<36)
+            let storedTag = secret.subdata(in: 36..<68)
+            guard let expectedTag = encryptionFingerprint(for: vault), storedTag == expectedTag else { return nil }
+            return SymmetricKey(data: keyBytes)
+        }
+        // Legacy 32-byte unbound key written before e2b1 envelope; callers should verify against sealed cards if any exist.
+        guard secret.count == 32 else { return nil }
+        return SymmetricKey(data: secret)
+    }
+
     /// Turns it on: checks the face or finger once, then keeps the open vault's key (or the mark) behind it.
-    static func turnOn(_ vault: Vault, userId: String, keyring: Keyring) async throws {
+    static func turnOn(
+        _ vault: Vault,
+        userId: String,
+        keyring: Keyring,
+        isStillValid: (@MainActor () -> Bool)? = nil
+    ) async throws {
         var secret = mark
         if vault.isEncrypted {
             guard let key = keyring.key(vault.id) else { throw Problem.needsPin }
-            secret = key.withUnsafeBytes { Data($0) }
+            secret = encodeEncryptedKey(key, for: vault)
         }
         do {
             _ = try await VaultResignGuard.suppressing {
@@ -72,6 +117,10 @@ enum DeviceUnlock {
             throw Problem.cancelled
         } catch {
             throw Problem.failed
+        }
+        if let isStillValid {
+            let stillOk = await MainActor.run { isStillValid() }
+            guard stillOk else { throw Problem.cancelled }
         }
         SecItemDelete(query(userId, vault.id) as CFDictionary)
         var q = query(userId, vault.id)
@@ -173,12 +222,12 @@ extension AppModel {
         case .secret(let secret):
             guard lockEpoch == epoch, repo === repoRef else { return .cancelled }
             if vault.isEncrypted {
-                // A mark kept before the vault was encrypted holds no key: the PIN has to open it now.
-                guard secret.count == 32 else {
+                // Reject legacy marks or keys bound to a prior encryption generation so stale keys can never seal new writes.
+                guard let key = DeviceUnlock.decodeEncryptedKey(secret, for: vault) else {
                     DeviceUnlock.turnOff(userId, vault.id)
                     return .failed
                 }
-                repoRef.keyring.set(vault.id, key: SymmetricKey(data: secret))
+                repoRef.keyring.set(vault.id, key: key)
             }
             pinFailures = 0
             await open(vault.id)

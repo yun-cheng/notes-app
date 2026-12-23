@@ -147,9 +147,28 @@ struct QuickCaptureView: View {
         .onAppear {
             resolveInitialVault()
         }
+        .onChange(of: model.accountId) { _, _ in
+            title = ""
+            urlText = ""
+            bodyText = ""
+            tagText = ""
+            destVaultId = nil
+            errorMessage = nil
+            savedBanner = nil
+            resolveInitialVault()
+        }
         .onChange(of: writableVaults.map(\.id)) { _, ids in
-            if let cur = destVaultId, !ids.contains(cur) { destVaultId = ids.first }
-            else if destVaultId == nil { resolveInitialVault() }
+            if let cur = destVaultId, !ids.contains(cur) {
+                if model.lockedVaults.contains(cur) {
+                    // Never silently retarget a draft written for a locked/E2EE space into an unencrypted space.
+                    destVaultId = nil
+                    errorMessage = "The selected space was locked. Pick a space before saving."
+                } else {
+                    destVaultId = ids.first
+                }
+            } else if destVaultId == nil {
+                resolveInitialVault()
+            }
         }
     }
 

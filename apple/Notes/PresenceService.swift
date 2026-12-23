@@ -15,7 +15,9 @@ final class PresenceService {
     private(set) var privacy: ChatPrivacy?
 
     @ObservationIgnored private var onlineTask: Task<Void, Never>?
+    @ObservationIgnored private var onlineGen: UInt64 = 0
     @ObservationIgnored private var spacePollTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var spacePollGen: [String: UInt64] = [:]
     @ObservationIgnored private var spacePollRefs: [String: Int] = [:]
     @ObservationIgnored private var reportedReadAt: [String: Int64] = [:]
     @ObservationIgnored private var inFlightReadAt: [String: Int64] = [:]
@@ -52,10 +54,16 @@ final class PresenceService {
 
     func startOnlinePolling(model: AppModel) {
         guard appActive, model.phase == .signedIn, onlineTask == nil else { return }
+        onlineGen &+= 1
+        let gen = onlineGen
         onlineTask = Task { [weak self, weak model] in
-            defer { self?.onlineTask = nil }
+            defer {
+                if let self, self.onlineGen == gen {
+                    self.onlineTask = nil
+                }
+            }
             while !Task.isCancelled {
-                guard let self, let model, model.phase == .signedIn, self.appActive else { break }
+                guard let self, let model, self.onlineGen == gen, model.phase == .signedIn, self.appActive else { break }
                 let hasShared = model.vaults.contains { ($0.members ?? 1) > 1 && !$0.isWithheld }
                 if hasShared {
                     await self.refreshOnlineSpaces(model: model)
@@ -68,6 +76,7 @@ final class PresenceService {
     }
 
     private func stopOnlinePolling() {
+        onlineGen &+= 1
         onlineTask?.cancel()
         onlineTask = nil
     }
@@ -83,6 +92,7 @@ final class PresenceService {
     }
 
     func clearVault(_ vaultId: String) {
+        spacePollGen[vaultId, default: 0] &+= 1
         spacePollTasks[vaultId]?.cancel()
         spacePollTasks.removeValue(forKey: vaultId)
         byVault.removeValue(forKey: vaultId)
@@ -103,6 +113,7 @@ final class PresenceService {
         let next = (spacePollRefs[vaultId] ?? 0) - 1
         if next <= 0 {
             spacePollRefs.removeValue(forKey: vaultId)
+            spacePollGen[vaultId, default: 0] &+= 1
             spacePollTasks[vaultId]?.cancel()
             spacePollTasks.removeValue(forKey: vaultId)
         } else {
@@ -111,13 +122,24 @@ final class PresenceService {
     }
 
     private func startSpacePoll(_ vaultId: String, model: AppModel) {
+        spacePollGen[vaultId, default: 0] &+= 1
+        let gen = spacePollGen[vaultId, default: 0]
         spacePollTasks[vaultId]?.cancel()
         let task = Task { [weak self, weak model] in
+            defer {
+                if let self, self.spacePollGen[vaultId] == gen {
+                    self.spacePollTasks.removeValue(forKey: vaultId)
+                }
+            }
             while !Task.isCancelled {
-                guard let self, let model, model.phase == .signedIn, self.appActive,
+                guard let self, let model, self.spacePollGen[vaultId] == gen,
+                      model.phase == .signedIn, self.appActive,
+                      !model.lockedVaults.contains(vaultId),
                       let expectedAccount = model.account?.id else { break }
                 if let res = try? await model.api.fetchSpacePresence(vaultId) {
-                    guard !Task.isCancelled, model.account?.id == expectedAccount else { break }
+                    guard !Task.isCancelled, self.spacePollGen[vaultId] == gen,
+                          model.account?.id == expectedAccount,
+                          !model.lockedVaults.contains(vaultId) else { break }
                     self.byVault[vaultId] = res
                     let anyOnline = res.members.contains { $0.isYou != true && $0.online == true }
                     if anyOnline {
@@ -128,7 +150,6 @@ final class PresenceService {
                 }
                 try? await Task.sleep(for: Self.spacePollInterval)
             }
-            self?.spacePollTasks.removeValue(forKey: vaultId)
         }
         spacePollTasks[vaultId] = task
     }

@@ -89,10 +89,10 @@ final class VaultLockAndEncryptionTests: XCTestCase {
             return VaultCrypto.isEncrypted(rec.payload) && !rec.payload.contains("Top secret plaintext")
         }
 
-        // Lock all -> key forgotten and plaintext card disappears from index.
+        // Lock all -> plaintext card disappears synchronously, then async drain forgets the key.
         model.lockAll()
-        try await NotesTestEnv.waitUntil { self.model.card(secretId) == nil }
-        XCTAssertNil(model.repo.keyring.key(space.id))
+        XCTAssertNil(model.card(secretId))
+        try await NotesTestEnv.waitUntil { self.model.repo.keyring.key(space.id) == nil }
 
         // Recover with the recovery key + new PIN -> key restored and plaintext readable again.
         let encryptedVault = try XCTUnwrap(model.vault(space.id))

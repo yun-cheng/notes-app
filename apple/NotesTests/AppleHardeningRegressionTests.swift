@@ -517,4 +517,95 @@ final class AppleHardeningRegressionTests: XCTestCase {
         scrollState.isScrolling = true
         XCTAssertFalse(invalidated.withLock { $0 })
     }
+
+    func testDeviceUnlockEnvelopeBindsToEncryptionKeyGenerationAndSurvivesPinRewrap() {
+        let key = SymmetricKey(size: .bits256)
+        let vaultV1 = FakeNotesHttpServer.makeVault(
+            id: "v-bio",
+            name: "Private",
+            ownerId: "u1",
+            lock: .pin,
+            encryption: [
+                "v": 1,
+                "pin": ["salt": "s1", "wrapped": "w1"],
+                "recovery": ["salt": "rs1", "wrapped": "rw1"],
+            ]
+        )
+        let encoded = DeviceUnlock.encodeEncryptedKey(key, for: vaultV1)
+        XCTAssertEqual(encoded.count, 68)
+        XCTAssertNotNil(DeviceUnlock.decodeEncryptedKey(encoded, for: vaultV1))
+
+        // Owner PIN rewrap changes `pin` wrapper while keeping the same AES key (`recovery` unchanged): still valid!
+        var rewrappedPin = vaultV1
+        rewrappedPin.encryption = [
+            "v": 1,
+            "pin": ["salt": "s2", "wrapped": "w2"],
+            "recovery": ["salt": "rs1", "wrapped": "rw1"],
+        ]
+        XCTAssertNotNil(DeviceUnlock.decodeEncryptedKey(encoded, for: rewrappedPin))
+
+        // Remote decrypt + re-encrypt creates a brand-new AES key (`recovery` changes): stale biometric key is rejected!
+        var reEncrypted = vaultV1
+        reEncrypted.encryption = [
+            "v": 1,
+            "pin": ["salt": "s3", "wrapped": "w3"],
+            "recovery": ["salt": "rs2", "wrapped": "rw2"],
+        ]
+        XCTAssertNil(DeviceUnlock.decodeEncryptedKey(encoded, for: reEncrypted))
+    }
+
+    func testLockAllSynchronouslyStripsLockedCardsAndClearsTranslations() async throws {
+        let account = server.snapshot().account
+        let space = FakeNotesHttpServer.makeVault(id: "v-sync-strip-\(account.id)", name: "Secret Sync", ownerId: account.id)
+        server.withState { $0.vaults.append(space) }
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil { self.model.vault(space.id) != nil }
+
+        let saved = await model.save([Entry(kind: .note, title: "Confidential", content: Doc.fromText("Top secret"), tags: [])], SaveOptions(vaultId: space.id))
+        guard case .saved(let ids, _) = saved, let cardId = ids.first else { return XCTFail() }
+        try await NotesTestEnv.waitUntil { self.model.card(cardId) != nil }
+
+        let targetVault = try XCTUnwrap(model.vault(space.id))
+        _ = try await VaultEncryption(model: model).encrypt(targetVault, pin: "1357")
+        try await NotesTestEnv.waitUntil { self.model.vault(space.id)?.isEncrypted == true }
+
+        Translations.shared.seedLocal(
+            cardId: cardId,
+            source: "Top secret",
+            pieces: ["機密"],
+            from: "en",
+            to: "zh-Hant",
+            shown: true,
+            auto: false,
+            via: .device,
+            keep: false
+        )
+        XCTAssertNotNil(Translations.shared.states[cardId])
+
+        // Locking must strip locked cards synchronously BEFORE any async refresh yields!
+        model.lockAll()
+        XCTAssertNil(model.card(cardId))
+        XCTAssertFalse(model.cards.contains(where: { $0.id == cardId }))
+        XCTAssertNil(Translations.shared.states[cardId])
+    }
+
+    func testSyncRefreshesCardSeqAndClearsUnsyncedViaOnSyncedCallback() async throws {
+        let vaultId = try XCTUnwrap(model.quickNotesVault?.id)
+        let saved = await model.save([Entry(kind: .note, title: "Sync seq check", content: Doc.fromText("Check seq"), tags: [])], SaveOptions(vaultId: vaultId))
+        guard case .saved(let ids, _) = saved, let cardId = ids.first else { return XCTFail() }
+
+        await model.sync?.sync()
+        try await NotesTestEnv.waitUntil {
+            guard let card = self.model.card(cardId) else { return false }
+            return card.seq > 0 && !self.model.unsynced.contains(cardId)
+        }
+        let synced = try XCTUnwrap(model.card(cardId))
+        XCTAssertGreaterThan(synced.seq, 0)
+        XCTAssertFalse(model.unsynced.contains(cardId))
+    }
+
+    func testAttachmentKeeperResetClearsTrashAcrossAccountBoundary() {
+        AttachmentKeeper.shared.reset()
+        XCTAssertTrue(AttachmentKeeper.shared.trash.isEmpty)
+    }
 }

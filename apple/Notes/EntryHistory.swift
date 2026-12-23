@@ -153,15 +153,22 @@ struct EntryHistory: View {
 
     private func restore(_ version: Card) {
         let fields = version.restoreFields()
+        let restoredType = version.type
         let id = id
         let api = model.api
         model.perform { repo in
-            // The newest version is closed first, so the restore shows up as its own entry.
-            try? await api.sealVersions(id)
             try await repo.update(id) { card in
-                for (key, value) in fields { card.payload[key] = value }
+                for (key, value) in fields {
+                    if value.isNull && !(restoredType == .todo && (key == "due" || key == "completedAt")) {
+                        card.payload.removeValue(forKey: key)
+                    } else {
+                        card.payload[key] = value
+                    }
+                }
             }
         }
+        // Seal previous server versions outside inflightWrites so lockAll() never stalls on network I/O.
+        Task { try? await api.sealVersions(id) }
         model.say("Restored", undoable: true)
         dismiss()
     }

@@ -665,7 +665,7 @@ struct JournalView: View {
                                     .padding(.top, 14)
                                 }
                             }
-                            ForEach(visibleGroups, id: \.day) { group in
+                            ForEach(visibleGroups, id: \.id) { group in
                                 let units = group.units
                                 Section {
                                     ForEach(Array(units.enumerated()), id: \.element.id) { idx, unit in
@@ -1730,6 +1730,7 @@ struct JournalView: View {
     }
 
     struct DayGroup {
+        var id: String
         var day: String
         var units: [MediaEntry.StreamUnit]
     }
@@ -1743,7 +1744,11 @@ struct JournalView: View {
                 byDay.append((item.day, [item]))
             }
         }
-        return byDay.map { DayGroup(day: $0.day, units: MediaEntry.groupBatches($0.items)) }
+        return byDay.enumerated().map { idx, entry in
+            let units = MediaEntry.groupBatches(entry.items)
+            let leadId = units.first?.id ?? "\(idx)"
+            return DayGroup(id: "\(entry.day)#\(leadId)", day: entry.day, units: units)
+        }
     }
 
     private func batchMaps(for groups: [DayGroup]) -> (leadByCard: [String: String], membersByLead: [String: [String]]) {

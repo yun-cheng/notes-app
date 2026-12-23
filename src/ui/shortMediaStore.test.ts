@@ -147,18 +147,18 @@ describe('shortMediaStore', () => {
     mockResolveShortMedia
       .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveAuto = r; }))
       .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveGood = r; }))
-      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveFreshAuto = r; }))
-      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveWrong = r; }));
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveWrong = r; }))
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveFreshAuto = r; }));
 
     const url = 'https://lurl.cc/Upgrade01';
     const autoP = resolveShortMediaWithCache({ url, candidatePasswords: ['1221'] });
     // Starting manual unlock clears stale inFlightAuto.
     const goodP = resolveShortMediaWithCache({ url, password: 'good' });
-    // Mounting another auto-load card must NOT reuse the superseded autoP.
+    // Mounting another auto-load card must NOT reuse the superseded autoP (it waits behind autoP because MAX_AUTO_CONCURRENCY = 1).
     const freshAutoP = resolveShortMediaWithCache({ url, candidatePasswords: ['1221'] });
     // A second concurrent wrong password starts latest and finishes FIRST with password_required.
     const wrongP = resolveShortMediaWithCache({ url, password: 'wrong' });
-    expect(mockResolveShortMedia).toHaveBeenCalledTimes(4);
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(3);
 
     resolveWrong({ status: 'password_required', url, host: 'lurl.cc', passwordProtected: true, wrongPassword: true });
     await wrongP;
@@ -176,35 +176,96 @@ describe('shortMediaStore', () => {
     await goodP;
     expect(getCachedShortMedia(url)).toEqual(unlocked);
 
-    // Resolving both auto-loads afterwards must never downgrade the unlocked entry.
+    // Resolving autoP releases the queue for freshAutoP; neither may downgrade the unlocked entry.
     resolveAuto({ status: 'password_required', url, host: 'lurl.cc', passwordProtected: true });
+    await autoP;
+    await new Promise((r) => setTimeout(r, 320));
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(4);
     resolveFreshAuto({ status: 'password_required', url, host: 'lurl.cc', passwordProtected: true });
-    await Promise.all([autoP, freshAutoP]);
+    await freshAutoP;
     expect(getCachedShortMedia(url)).toEqual(unlocked);
   });
 
-  it('drains and cancels queued auto-load requests when resetShortMediaCache runs on account switch', async () => {
+  it('serializes auto-load requests (MAX_AUTO_CONCURRENCY = 1), evaluates dynamic candidates lazily, and cancels queued items on account switch', async () => {
     let resolve1!: (v: ShortMediaResolveResponse) => void;
-    let resolve2!: (v: ShortMediaResolveResponse) => void;
     mockResolveShortMedia
       .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolve1 = r; }))
-      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolve2 = r; }))
-      .mockResolvedValue({ status: 'ok', url: 'https://lurl.cc/Queued3', host: 'lurl.cc', images: [] });
+      .mockResolvedValue({ status: 'ok', url: 'https://myppt.cc/Queued2', host: 'myppt.cc', images: [] });
 
-    const p1 = resolveShortMediaWithCache({ url: 'https://lurl.cc/Busy1' });
-    const p2 = resolveShortMediaWithCache({ url: 'https://lurl.cc/Busy2' });
-    // Third auto-load sits in autoWaitQueue (MAX_AUTO_CONCURRENCY = 2).
-    const p3 = resolveShortMediaWithCache({ url: 'https://lurl.cc/Queued3' });
-    expect(mockResolveShortMedia).toHaveBeenCalledTimes(2);
+    const p1 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Busy1' });
+    // Second auto-load sits in autoWaitQueue (MAX_AUTO_CONCURRENCY = 1).
+    const p2 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Queued2' });
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(1);
 
-    // Sign out / switch account before p3 starts -> p3 rejects immediately and NEVER calls resolveShortMedia.
+    // Sign out / switch account before p2 starts -> p2 rejects immediately and NEVER calls resolveShortMedia.
     resetShortMediaCache();
-    await expect(p3).rejects.toThrow(/Account changed/);
+    await expect(p2).rejects.toThrow(/Account changed/);
 
-    resolve1({ status: 'ok', url: 'https://lurl.cc/Busy1', host: 'lurl.cc', images: [] });
-    resolve2({ status: 'ok', url: 'https://lurl.cc/Busy2', host: 'lurl.cc', images: [] });
-    await Promise.all([p1, p2]);
+    resolve1({ status: 'ok', url: 'https://myppt.cc/Busy1', host: 'myppt.cc', images: [] });
+    await p1;
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(1);
+    expect(getCachedShortMedia('https://myppt.cc/Queued2')).toBeNull();
+
+    // Dynamic getCandidatePasswords runs right when the queued link's turn starts, inheriting passwords discovered by Link 1.
+    const shared: string[] = [];
+    mockResolveShortMedia.mockReset();
+    mockResolveShortMedia.mockImplementation(async ({ url, candidatePasswords }) => {
+      if (url === 'https://myppt.cc/First1') {
+        shared.push('1223');
+        return { status: 'ok', url, host: 'myppt.cc', images: ['https://i.myppt.cc/1.jpg'], unlockedWith: '1223' };
+      }
+      return {
+        status: 'ok',
+        url,
+        host: 'myppt.cc',
+        images: ['https://i.myppt.cc/2.jpg'],
+        unlockedWith: candidatePasswords?.[0],
+      };
+    });
+    const [r1, r2] = await Promise.all([
+      resolveShortMediaWithCache({ url: 'https://myppt.cc/First1', getCandidatePasswords: () => [...shared, '1221'] }),
+      resolveShortMediaWithCache({ url: 'https://myppt.cc/Second2', getCandidatePasswords: () => [...shared, '1221'] }),
+    ]);
+    expect(r1.unlockedWith).toBe('1223');
+    expect(r2.unlockedWith).toBe('1223');
+    expect(mockResolveShortMedia).toHaveBeenNthCalledWith(2, {
+      url: 'https://myppt.cc/Second2',
+      candidatePasswords: ['1223', '1221'],
+    });
+  });
+
+  it('serializes queued explicit-password broadcasts and preserves concurrency cap across reset during spacing timer', async () => {
+    let resolveB1!: (v: ShortMediaResolveResponse) => void;
+    let resolveB2!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveB1 = r; }))
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveB2 = r; }));
+
+    const b1 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Bcast1', password: '1223', queued: true });
+    const b2 = resolveShortMediaWithCache({ url: 'https://myppt.cc/Bcast2', password: '1223', queued: true });
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(1);
+
+    resolveB1({ status: 'ok', url: 'https://myppt.cc/Bcast1', host: 'myppt.cc', images: ['https://i.myppt.cc/b1.jpg'], unlockedWith: '1223' });
+    await b1;
+    // b2 is now inside the 280ms spacing timer; switching accounts cancels it cleanly without corrupting new account's concurrency!
+    resetShortMediaCache();
+    await expect(b2).rejects.toThrow(/Account changed/);
+    mockResolveShortMedia.mockReset();
+
+    let resolveNew1!: (v: ShortMediaResolveResponse) => void;
+    mockResolveShortMedia
+      .mockImplementationOnce(() => new Promise<ShortMediaResolveResponse>((r) => { resolveNew1 = r; }))
+      .mockResolvedValue({ status: 'ok', url: 'https://myppt.cc/New2', host: 'myppt.cc', images: [] });
+
+    const n1 = resolveShortMediaWithCache({ url: 'https://myppt.cc/New1' });
+    const n2 = resolveShortMediaWithCache({ url: 'https://myppt.cc/New2' });
+    // Even after the old spacing window passes, n2 must still wait for n1 (concurrency stays 1).
+    await new Promise((r) => setTimeout(r, 320));
+    expect(mockResolveShortMedia).toHaveBeenCalledTimes(1);
+
+    resolveNew1({ status: 'ok', url: 'https://myppt.cc/New1', host: 'myppt.cc', images: [] });
+    await Promise.all([n1, n2]);
     expect(mockResolveShortMedia).toHaveBeenCalledTimes(2);
-    expect(getCachedShortMedia('https://lurl.cc/Queued3')).toBeNull();
+    void resolveB2;
   });
 });

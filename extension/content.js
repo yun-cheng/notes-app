@@ -44,6 +44,8 @@
   let syncedRateLimitedUntil = 0;
   // Remembers which Dcard subcomment endpoint succeeded in this session so we never spam 404 retries on a dead path.
   let workingSubcommentMode = null;
+  // Tracks a background SPA post modal kept open briefly between Phase 1 (post) and Phase 2 (comments) so Dcard's own SPA comments land passively.
+  let pendingSpaModal = null; // { postId, prevHref, openedAt, timer }
 
   // Bounded in-memory caches populated passively from Dcard's own SPA network responses (0 extra requests).
   const passiveBoards = new Map(); // forum -> { items, at }
@@ -86,6 +88,10 @@
     if (passiveFlushTimer !== null) {
       clearTimeout(passiveFlushTimer);
       passiveFlushTimer = null;
+    }
+    if (pendingSpaModal?.timer) {
+      clearTimeout(pendingSpaModal.timer);
+      pendingSpaModal = null;
     }
   }
 
@@ -681,12 +687,44 @@
     return { ok: false, empty: true };
   }
 
+  async function closeDcardSpaModal(prevHref) {
+    try {
+      const closeBtn = document.querySelector(
+        '[role="dialog"] button[aria-label*="關閉"], [role="dialog"] button[aria-label*="close" i], [role="dialog"] [data-key="close"]',
+      );
+      if (closeBtn && typeof closeBtn.click === 'function') {
+        closeBtn.click();
+      } else if (prevHref && location.href !== prevHref) {
+        history.back();
+      }
+      await waitForDomCondition(
+        () => !document.querySelector('[role="dialog"]') || (!!prevHref && location.href === prevHref),
+        1500,
+        150,
+      );
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  async function clearPendingSpaModal() {
+    if (!pendingSpaModal) return;
+    const prev = pendingSpaModal;
+    pendingSpaModal = null;
+    if (prev.timer) clearTimeout(prev.timer);
+    await closeDcardSpaModal(prev.prevHref);
+  }
+
   /**
    * Opens a Dcard post client-side inside Dcard's own React/Next.js SPA by clicking its `<a href*="/p/{postId}">`
-   * card link, captures Dcard's OWN passive JSON response (post + comments!) with ZERO extra `/service/api/v2/`
-   * calls, falls back to modal/article DOM if served from React cache, and closes the modal cleanly afterward.
+   * card link, captures Dcard's OWN passive JSON response with ZERO extra `/service/api/v2/` calls,
+   * falls back to modal/article DOM if served from React cache, and closes the modal cleanly afterward.
+   * When `includeComments` is false, returns as soon as the main post arrives so the app can render it immediately
+   * while Phase 2 harvests Dcard's own SPA comments.
    */
-  async function trySpaClickDcardPost(postId, forum) {
+  async function trySpaClickDcardPost(postId, forum, opts = {}) {
+    const includeComments = opts.includeComments !== false;
+    const manual = opts.manual === true;
     if (isCloudflareChallengePage(document)) {
       return {
         ok: false,
@@ -694,16 +732,38 @@
         error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
       };
     }
+    if (pendingSpaModal && pendingSpaModal.postId !== postId) {
+      await clearPendingSpaModal();
+    }
     const pagePost =
       typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
-    if (pagePost?.postId === postId) {
+    if (pagePost?.postId === postId && !manual) {
       const passiveEntry = passivePosts.get(postId);
       const passiveItem = passiveEntry ? buildPassivePostItem(passiveEntry, forum) : null;
-      if (passiveItem) return { ok: true, source: 'passive', item: passiveItem };
+      if (passiveItem) {
+        const hasComments =
+          (passiveEntry.chronologicalCommentsAt || 0) > 0 || passiveEntry.post?.commentCount === 0;
+        return {
+          ok: true,
+          source: 'passive',
+          item: passiveItem,
+          commentsIncluded: hasComments,
+          expectedComments:
+            typeof passiveEntry.post?.commentCount === 'number'
+              ? passiveEntry.post.commentCount
+              : (passiveItem.dcardCommentCount ?? null),
+        };
+      }
       const { items } = api.extractPostsForDocument(document, location.href);
       if (items.length > 0) {
         const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;
-        return { ok: true, source: 'dom', item: { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) } };
+        return {
+          ok: true,
+          source: 'dom',
+          item: { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) },
+          commentsIncluded: hasDomDetail,
+          expectedComments: items[0].dcardCommentCount ?? null,
+        };
       }
     }
 
@@ -736,12 +796,9 @@
     const waitState = await waitForDomCondition(() => {
       if (lastPassiveRateLimitAt >= clickStartedAt) return true;
       const pe = passivePosts.get(postId);
-      if (
-        pe?.post &&
-        pe.at >= clickStartedAt &&
-        ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0)
-      ) {
-        return true;
+      if (pe?.post && pe.at >= clickStartedAt) {
+        if (!includeComments) return true;
+        if ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0) return true;
       }
       const curPost =
         typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
@@ -754,20 +811,35 @@
         if (h1Text && !prevH1Texts.has(h1Text)) return true;
       }
       return false;
-    }, 5500);
+    }, includeComments ? 5500 : 4000);
 
     let extractedItem = null;
     let source = 'spa-click';
+    let commentsIncluded = false;
+    let expectedComments = null;
     const hitRateLimit = lastPassiveRateLimitAt >= clickStartedAt;
 
     if (!hitRateLimit && (waitState === 'ready' || waitState === 'timeout')) {
       if (waitState === 'ready') {
-        // Give Dcard's own SPA chronological comments fetch a brief moment to settle into our passive cache.
-        await waitForDomCondition(() => {
-          if (lastPassiveRateLimitAt >= clickStartedAt) return true;
-          const pe = passivePosts.get(postId);
-          return !!(pe?.post && ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0));
-        }, 1400, 200);
+        if (includeComments) {
+          // Give Dcard's own SPA chronological comments fetch a brief moment to settle into our passive cache.
+          await waitForDomCondition(() => {
+            if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+            const pe = passivePosts.get(postId);
+            return !!(pe?.post && ((pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0));
+          }, 1400, 200);
+        } else {
+          // Wait briefly for Dcard's own SPA post JSON (`pe.post`) to land before falling back to skeleton modal DOM,
+          // without waiting for comments!
+          const curPe = passivePosts.get(postId);
+          if (!(curPe?.post && curPe.at >= clickStartedAt)) {
+            await waitForDomCondition(() => {
+              if (lastPassiveRateLimitAt >= clickStartedAt) return true;
+              const pe = passivePosts.get(postId);
+              return !!(pe?.post && pe.at >= clickStartedAt);
+            }, 1200, 150);
+          }
+        }
       }
 
       const pe = passivePosts.get(postId);
@@ -776,6 +848,9 @@
       if (passiveItem) {
         extractedItem = passiveItem;
         source = 'spa-passive';
+        commentsIncluded = (pe.chronologicalCommentsAt || 0) >= clickStartedAt || pe.post.commentCount === 0;
+        expectedComments =
+          typeof pe.post.commentCount === 'number' ? pe.post.commentCount : (passiveItem.dcardCommentCount ?? null);
       } else if (waitState === 'ready') {
         const curPost =
           typeof api.parseDcardPostHref === 'function' ? api.parseDcardPostHref(location.href, location.href) : null;
@@ -785,28 +860,39 @@
           if (items.length > 0) {
             const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;
             extractedItem = { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) };
+            commentsIncluded = hasDomDetail;
+            expectedComments = items[0].dcardCommentCount ?? null;
           }
         }
       }
     }
 
-    // Restore the Dcard board view cleanly so the unfocused tab stays ready for subsequent slow clicks.
-    try {
-      const closeBtn = document.querySelector(
-        '[role="dialog"] button[aria-label*="關閉"], [role="dialog"] button[aria-label*="close" i], [role="dialog"] [data-key="close"]',
-      );
-      if (closeBtn && typeof closeBtn.click === 'function') {
-        closeBtn.click();
-      } else if (location.href !== prevHref) {
-        history.back();
-      }
-      await waitForDomCondition(
-        () => !document.querySelector('[role="dialog"]') || location.href === prevHref,
-        1500,
-        150,
-      );
-    } catch {
-      // ignore cleanup errors
+    // If post-first mode returned before Dcard's SPA comments landed, keep the modal open briefly so Phase 2
+    // harvests the passive comments with 0 extra requests, then closes it (with a 10s safety timeout).
+    const deferModalClose = !includeComments && !hitRateLimit && !!extractedItem && !commentsIncluded && expectedComments !== 0;
+    if (deferModalClose) {
+      if (pendingSpaModal?.timer) clearTimeout(pendingSpaModal.timer);
+      const modalState = {
+        postId,
+        prevHref,
+        openedAt: clickStartedAt,
+        timer: setTimeout(() => {
+          if (pendingSpaModal === modalState) {
+            pendingSpaModal = null;
+            // Never close or call `history.back()` if the user switched to this tab or navigated elsewhere.
+            const cur =
+              typeof api.parseDcardPostHref === 'function'
+                ? api.parseDcardPostHref(location.href, location.href)
+                : null;
+            if (document.visibilityState !== 'visible' && cur?.postId === postId) {
+              void closeDcardSpaModal(prevHref);
+            }
+          }
+        }, 10_000),
+      };
+      pendingSpaModal = modalState;
+    } else {
+      await closeDcardSpaModal(prevHref);
     }
 
     if (hitRateLimit || lastPassiveRateLimitAt >= clickStartedAt) {
@@ -824,7 +910,15 @@
         error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
       };
     }
-    if (extractedItem) return { ok: true, source, item: extractedItem };
+    if (extractedItem) {
+      return {
+        ok: true,
+        source,
+        item: extractedItem,
+        commentsIncluded,
+        expectedComments,
+      };
+    }
     return { ok: false, timeout: true };
   }
 
@@ -843,6 +937,10 @@
         rateLimited: true,
         error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
       };
+    }
+
+    if (pendingSpaModal) {
+      await clearPendingSpaModal();
     }
 
     const forum = String(opts.forum || '').trim().toLowerCase();
@@ -1068,15 +1166,35 @@
     const allowSpaClick = opts.allowSpaClick === true;
     const spaOnly = opts.spaOnly === true;
     const lightweight = opts.lightweight === true;
+    const includeComments = opts.includeComments !== false;
+    const manual = opts.manual === true;
     if (!/^\d{6,15}$/.test(postId)) {
       return { ok: false, error: 'Invalid Dcard post ID.' };
     }
+    if (pendingSpaModal && pendingSpaModal.postId !== postId) {
+      await clearPendingSpaModal();
+    }
 
-    // 0. Passive cache first: if Dcard's own SPA already loaded this post while browsing/clicking, return it with 0 requests!
+    // 0. Passive cache first (skipped on explicit manual Refetch so users always get fresh post content/counts).
     const passiveEntry = passivePosts.get(postId);
-    if (passiveEntry?.post && Date.now() - passiveEntry.at < PASSIVE_POST_TTL_MS) {
+    if (!manual && passiveEntry?.post && Date.now() - passiveEntry.at < PASSIVE_POST_TTL_MS) {
       const passiveItem = buildPassivePostItem(passiveEntry, forum);
-      if (passiveItem) return { ok: true, source: 'passive', item: passiveItem };
+      if (passiveItem) {
+        const hasResolvedComments =
+          (passiveEntry.chronologicalCommentsAt || 0) > 0 || passiveEntry.post.commentCount === 0;
+        if (!includeComments || hasResolvedComments) {
+          return {
+            ok: true,
+            source: 'passive',
+            item: passiveItem,
+            commentsIncluded: hasResolvedComments,
+            expectedComments:
+              typeof passiveEntry.post.commentCount === 'number'
+                ? passiveEntry.post.commentCount
+                : (passiveItem.dcardCommentCount ?? null),
+          };
+        }
+      }
     }
 
     if (isRateLimitedRecently()) {
@@ -1096,11 +1214,17 @@
       const { items } = api.extractPostsForDocument(document, location.href);
       if (items.length > 0) {
         const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;
-        return { ok: true, source: 'dom', item: { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) } };
+        return {
+          ok: true,
+          source: 'dom',
+          item: { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) },
+          commentsIncluded: hasDomDetail,
+          expectedComments: items[0].dcardCommentCount ?? null,
+        };
       }
     }
     if (allowSpaClick) {
-      const spaRes = await trySpaClickDcardPost(postId, forum);
+      const spaRes = await trySpaClickDcardPost(postId, forum, { includeComments, manual });
       if (spaRes.needsVerification || spaRes.rateLimited || spaRes.blocked) return spaRes;
       if (spaRes.ok && spaRes.item) return spaRes;
     }
@@ -1110,7 +1234,7 @@
       return { ok: false, notOnPage: true, error: 'Post link not visible on open Dcard tab.' };
     }
 
-    // 2. Interactive fallback (hard-capped at <= 2 paced calls: post + single comments call; 0 extra fan-out).
+    // 2. Interactive fallback (main post first; comments fetched separately when `includeComments === false` so the post renders immediately).
     const postRes = await fetchDcardApiJson(`/service/api/v2/posts/${encodeURIComponent(postId)}`);
     if (postRes.notFound) {
       return {
@@ -1131,11 +1255,41 @@
       };
     }
     if (postRes.ok && postRes.data && typeof postRes.data === 'object' && !Array.isArray(postRes.data)) {
+      const nowMs = Date.now();
+      const existingPassive = passivePosts.get(postId) || {
+        post: null,
+        commentsByFloor: new Map(),
+        popularFloors: new Set(),
+        subCommentsByParent: new Map(),
+        at: nowMs,
+        commentsAt: 0,
+        chronologicalCommentsAt: 0,
+      };
+      existingPassive.post = postRes.data;
+      existingPassive.at = nowMs;
+      setBoundedMap(passivePosts, postId, existingPassive, MAX_PASSIVE_POSTS);
+
       const encodedId = encodeURIComponent(postId);
       const expectedComments =
         typeof postRes.data.commentCount === 'number' && Number.isFinite(postRes.data.commentCount)
           ? postRes.data.commentCount
           : null;
+
+      if (!includeComments) {
+        const item = api.extractDcardApiPost(postRes.data, null, forum, null);
+        if (item) {
+          const commentsDone = expectedComments === 0;
+          const enriched = { ...item, ...(commentsDone ? { dcardDetailSyncedAt: nowMs } : {}) };
+          return {
+            ok: true,
+            source: 'api',
+            item: enriched,
+            commentsIncluded: commentsDone,
+            expectedComments,
+          };
+        }
+      }
+
       let apiThrottled = false;
       let apiRateLimited = false;
 
@@ -1169,6 +1323,8 @@
           ...(apiThrottled ? { throttled: true } : {}),
           ...(apiRateLimited ? { rateLimited: true } : {}),
           item: enriched,
+          commentsIncluded: commentsResolved,
+          expectedComments,
         };
       }
     }
@@ -1197,7 +1353,168 @@
       return { ok: false, error: 'Could not read Dcard post content from page.' };
     }
     const hasDomDetail = (items[0].dcardComments?.length ?? 0) > 0 || items[0].dcardCommentCount === 0;
-    return { ok: true, source: 'dom', item: { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) } };
+    return {
+      ok: true,
+      source: 'dom',
+      item: { ...items[0], ...(hasDomDetail ? { dcardDetailSyncedAt: Date.now() } : {}) },
+      commentsIncluded: hasDomDetail,
+      expectedComments: items[0].dcardCommentCount ?? null,
+    };
+  }
+
+  function buildCommentsOnlyPushItem(postId, forum, rawComments, rawPost = null, popularFloors = null, fallbackTitle = '') {
+    const ordered = buildOrderedDcardComments(rawPost, rawComments, popularFloors);
+    const parsedComments =
+      typeof api.extractDcardApiCommentsList === 'function'
+        ? api.extractDcardApiCommentsList(ordered, rawPost)
+        : [];
+    const resolvedForum = String(rawPost?.forumAlias || forum || '').trim().toLowerCase();
+    const url = resolvedForum
+      ? `https://www.dcard.tw/f/${resolvedForum}/p/${postId}`
+      : `https://www.dcard.tw/p/${postId}`;
+    const rawCount =
+      typeof rawPost?.commentCount === 'number' && Number.isFinite(rawPost.commentCount)
+        ? Math.max(0, Math.round(rawPost.commentCount))
+        : 0;
+    const title = String(rawPost?.title || fallbackTitle || '').trim().slice(0, 240);
+    return {
+      externalId: `dcard:${postId}`,
+      platform: 'dcard',
+      commentsOnly: true,
+      ...(title ? { title } : {}),
+      url,
+      ...(resolvedForum ? { dcardForum: resolvedForum } : {}),
+      ...(parsedComments.length ? { dcardComments: parsedComments } : {}),
+      dcardCommentCount: Math.max(rawCount, parsedComments.length),
+      dcardDetailSyncedAt: Date.now(),
+    };
+  }
+
+  async function handleDcardFetchPostComments(opts = {}) {
+    if (isCloudflareChallengePage(document)) {
+      return {
+        ok: false,
+        needsVerification: true,
+        error: 'Dcard requires browser verification — open www.dcard.tw in a tab once and try again.',
+      };
+    }
+    const postId = String(opts.postId || '').trim();
+    const forum = String(opts.forum || '').trim().toLowerCase();
+    const fallbackTitle = String(opts.title || '').trim();
+    const lightweight = opts.lightweight === true;
+    const forceRefresh = opts.manual === true;
+    if (!/^\d{6,15}$/.test(postId)) {
+      return { ok: false, error: 'Invalid Dcard post ID.' };
+    }
+    if (pendingSpaModal && pendingSpaModal.postId !== postId) {
+      await clearPendingSpaModal();
+    }
+
+    // 0. If Phase 1 left Dcard's SPA modal open for this post, let Dcard's own SPA comments finish landing passively first (0 extra requests!).
+    const modalMatches = pendingSpaModal && pendingSpaModal.postId === postId;
+    const modalOpenedAt = modalMatches ? pendingSpaModal.openedAt : 0;
+    if (modalMatches) {
+      await waitForDomCondition(() => {
+        if (lastPassiveRateLimitAt >= modalOpenedAt) return true;
+        const pe = passivePosts.get(postId);
+        return !!(pe && ((pe.chronologicalCommentsAt || 0) >= modalOpenedAt || pe.post?.commentCount === 0));
+      }, 2500, 180);
+      await clearPendingSpaModal();
+      if (lastPassiveRateLimitAt >= modalOpenedAt) {
+        return {
+          ok: false,
+          blocked: true,
+          rateLimited: true,
+          error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
+        };
+      }
+    }
+
+    const pe = passivePosts.get(postId);
+    const hasFreshPassiveComments =
+      !!pe &&
+      (((pe.chronologicalCommentsAt || 0) > 0 && Date.now() - pe.chronologicalCommentsAt < PASSIVE_POST_TTL_MS) ||
+        pe.post?.commentCount === 0);
+    const hasFreshModalComments =
+      modalMatches &&
+      !!pe &&
+      ((pe.chronologicalCommentsAt || 0) >= modalOpenedAt ||
+        (pe.post?.commentCount === 0 && (pe.at || 0) >= modalOpenedAt));
+    if ((!forceRefresh && hasFreshPassiveComments) || (forceRefresh && hasFreshModalComments)) {
+      const rawComments = [];
+      for (const c of pe.commentsByFloor.values()) {
+        const cid = c.id !== undefined && c.id !== null ? String(c.id).trim() : '';
+        const subs = cid && pe.subCommentsByParent.has(cid) ? pe.subCommentsByParent.get(cid) : null;
+        rawComments.push(subs ? { ...c, __subComments: subs } : c);
+      }
+      const item = buildCommentsOnlyPushItem(postId, forum, rawComments, pe.post, pe.popularFloors, fallbackTitle);
+      return { ok: true, source: modalMatches ? 'spa-passive' : 'passive', item };
+    }
+
+    if (isRateLimitedRecently()) {
+      return {
+        ok: false,
+        blocked: true,
+        rateLimited: true,
+        error: 'Dcard rate-limited requests (429) — paused for 45 minutes.',
+      };
+    }
+
+    // 1. Paced single API call for comments ONLY (never re-fetches /posts/{postId}).
+    const encodedId = encodeURIComponent(postId);
+    const allRes = await fetchDcardApiJson(
+      `/service/api/v2/posts/${encodedId}/comments?limit=${lightweight ? 30 : 50}`,
+    );
+    if (allRes.notFound) {
+      return {
+        ok: false,
+        notFound: true,
+        status: allRes.status,
+        error: 'Dcard post was deleted or not found.',
+      };
+    }
+    if (allRes.rateLimited || allRes.blocked) {
+      return {
+        ok: false,
+        blocked: true,
+        ...(allRes.rateLimited ? { rateLimited: true } : {}),
+        error: allRes.rateLimited
+          ? 'Dcard rate-limited comment sync (429) — paused for 45 minutes.'
+          : 'Dcard API returned 403/503 or challenge HTML',
+      };
+    }
+    if (!allRes.ok || !Array.isArray(allRes.data)) {
+      return { ok: false, error: allRes.error || 'Could not fetch Dcard comments.' };
+    }
+
+    const nowMs = Date.now();
+    const cacheEntry = pe || {
+      post: null,
+      commentsByFloor: new Map(),
+      popularFloors: new Set(),
+      subCommentsByParent: new Map(),
+      at: nowMs,
+      commentsAt: 0,
+      chronologicalCommentsAt: 0,
+    };
+    for (const c of allRes.data) {
+      if (!c || typeof c !== 'object') continue;
+      const fl = Number(c.floor);
+      if (Number.isInteger(fl) && fl >= 1) cacheEntry.commentsByFloor.set(fl, c);
+    }
+    cacheEntry.commentsAt = nowMs;
+    cacheEntry.chronologicalCommentsAt = nowMs;
+    setBoundedMap(passivePosts, postId, cacheEntry, MAX_PASSIVE_POSTS);
+
+    const item = buildCommentsOnlyPushItem(
+      postId,
+      forum,
+      allRes.data,
+      cacheEntry.post,
+      cacheEntry.popularFloors,
+      fallbackTitle,
+    );
+    return { ok: true, source: 'api', item };
   }
 
   async function handleDcardFetchSubcomments(opts = {}) {
@@ -1507,6 +1824,12 @@
       void handleDcardFetchPost(msg)
         .then(sendResponse)
         .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Post fetch error' }));
+      return true;
+    }
+    if (msg?.type === 'NOTES_DCARD_FETCH_POST_COMMENTS') {
+      void handleDcardFetchPostComments(msg)
+        .then(sendResponse)
+        .catch((err) => sendResponse({ ok: false, error: err instanceof Error ? err.message : 'Comments fetch error' }));
       return true;
     }
     if (msg?.type === 'NOTES_DCARD_FETCH_TOPIC') {

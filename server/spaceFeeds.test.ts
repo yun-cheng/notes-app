@@ -2010,5 +2010,96 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       logs: unknown[];
     };
     expect(emptyLogs.logs).toEqual([]);
+
+    // Dcard two-phase push: Phase 1 post push followed by Phase 2 `commentsOnly: true` push logs `post` then `comments`
+    // and never creates a blank stub card for a non-existent `externalId`.
+    const dcardBridge = (await (
+      await call(
+        `/api/vaults/${space.id}/feeds`,
+        { method: 'POST', body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Two Phase' }) },
+        ann.cookie,
+      )
+    ).json()) as { token: string };
+
+    // Comments-only push for a missing post must NOT create any card.
+    const orphanRes = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dcardBridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'dcard:299999999',
+            platform: 'dcard',
+            commentsOnly: true,
+            title: 'Ghost Post',
+            url: 'https://www.dcard.tw/f/tech_job/p/299999999',
+            dcardComments: [{ floor: 1, author: 'B1', content: 'Should not create stub' }],
+            dcardDetailSyncedAt: expectedAt,
+          },
+        ],
+      }),
+    });
+    expect(orphanRes.status).toBe(200);
+    expect(await orphanRes.json()).toMatchObject({ imported: 0, updated: 0 });
+    const ghostRow = await db
+      .prepare(`SELECT COUNT(*) AS n FROM space_feed_items WHERE vault_id = ? AND external_id = 'dcard:299999999'`)
+      .bind(space.id)
+      .first<{ n: number }>();
+    expect(ghostRow?.n).toBe(0);
+
+    // Phase 1: push main post without comments.
+    advance(1_000);
+    const p1Res = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dcardBridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'dcard:299999111',
+            platform: 'dcard',
+            title: 'Post First Story',
+            text: 'Full body arrives immediately in Phase 1.',
+            url: 'https://www.dcard.tw/f/tech_job/p/299999111',
+            dcardForum: 'tech_job',
+            dcardCommentCount: 2,
+          },
+        ],
+      }),
+    });
+    expect(p1Res.status).toBe(200);
+    expect(await p1Res.json()).toMatchObject({ imported: 1, updated: 0 });
+
+    // Phase 2: push commentsOnly update onto the existing post.
+    advance(1_000);
+    const p2Res = await call('/api/feeds/push', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${dcardBridge.token}` },
+      body: JSON.stringify({
+        items: [
+          {
+            externalId: 'dcard:299999111',
+            platform: 'dcard',
+            commentsOnly: true,
+            title: 'Post First Story',
+            url: 'https://www.dcard.tw/f/tech_job/p/299999111',
+            dcardForum: 'tech_job',
+            dcardComments: [
+              { floor: 1, author: '台大', content: 'Great post!' },
+              { floor: 2, author: '交大', content: 'Thanks!' },
+            ],
+            dcardCommentCount: 2,
+            dcardDetailSyncedAt: expectedAt + 1000,
+          },
+        ],
+      }),
+    });
+    expect(p2Res.status).toBe(200);
+    expect(await p2Res.json()).toMatchObject({ imported: 0, updated: 1 });
+
+    const twoPhaseLogs = (await (await call(`/api/vaults/${space.id}/feeds/logs`, {}, ann.cookie)).json()) as {
+      logs: Array<{ kind: string; target: string; count?: number }>;
+    };
+    expect(twoPhaseLogs.logs[0]).toMatchObject({ kind: 'comments', target: 'Post First Story', count: 2 });
+    expect(twoPhaseLogs.logs[1]).toMatchObject({ kind: 'post', target: 'Post First Story' });
   });
 });

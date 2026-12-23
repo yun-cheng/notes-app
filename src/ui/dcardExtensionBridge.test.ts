@@ -1039,4 +1039,150 @@ describe('extension/extractors.js Cloudflare & lurl.cc/myppt.cc hardening', () =
       else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
     }
   });
+
+  it('splits SYNC_DCARD_POST (includeComments: false) and SYNC_DCARD_POST_COMMENTS into separate post and comments fetch-log stages', async () => {
+    const prevChrome = (globalThis as unknown as { chrome?: unknown }).chrome;
+    const prevFetch = globalThis.fetch;
+    const pushedBodies: Array<Record<string, unknown>> = [];
+    const tabMessages: Array<Record<string, unknown>> = [];
+    const store: Record<string, unknown> = {
+      pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+      tokens: { dcard: 'existing-token-1234567890' },
+      dcardConfig: {
+        vaultId: 'vault-A',
+        spaceName: 'Dcard A',
+        pushUrl: 'https://notes-app.yuncheng-dev.workers.dev/api/feeds/push',
+        boards: ['tech_job'],
+      },
+      stats: { dcard: {} },
+      dcardFetchLog: [],
+    };
+    const runtimeMock: Record<string, unknown> = {
+      id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      getManifest: () => ({ version: '0.12.0' }),
+      lastError: undefined,
+    };
+    (globalThis as unknown as { chrome: unknown }).chrome = {
+      runtime: runtimeMock,
+      storage: {
+        local: {
+          get: async (keys: string[]) => Object.fromEntries(keys.map((k) => [k, store[k]])),
+          set: async (patch: Record<string, unknown>) => Object.assign(store, patch),
+        },
+        session: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      },
+      alarms: { clear: async () => undefined, create: async () => undefined },
+      tabs: {
+        query: async () => [
+          { id: 44, url: 'https://www.dcard.tw/f/tech_job', status: 'complete', discarded: false, active: false },
+        ],
+        sendMessage: (_tabId: number, msg: Record<string, unknown>, cb: (res: unknown) => void) => {
+          tabMessages.push(msg);
+          if (msg.type === 'NOTES_DCARD_FETCH_POST') {
+            cb({
+              ok: true,
+              source: 'api',
+              commentsIncluded: false,
+              expectedComments: 12,
+              item: {
+                externalId: 'dcard:256789555',
+                platform: 'dcard',
+                title: 'Two Phase Post',
+                text: 'Full article body loaded first!',
+                url: 'https://www.dcard.tw/f/tech_job/p/256789555',
+                dcardForum: 'tech_job',
+                dcardCommentCount: 12,
+              },
+            });
+            return;
+          }
+          if (msg.type === 'NOTES_DCARD_FETCH_POST_COMMENTS') {
+            cb({
+              ok: true,
+              source: 'api',
+              item: {
+                externalId: 'dcard:256789555',
+                platform: 'dcard',
+                commentsOnly: true,
+                title: 'Two Phase Post',
+                url: 'https://www.dcard.tw/f/tech_job/p/256789555',
+                dcardForum: 'tech_job',
+                dcardComments: [{ floor: 1, author: '國立臺灣大學', content: 'First comment!' }],
+                dcardCommentCount: 12,
+                dcardDetailSyncedAt: Date.now(),
+              },
+            });
+            return;
+          }
+          cb({ ok: false, error: 'Unexpected message' });
+        },
+      },
+    };
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      if (init?.body) pushedBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ imported: 0, updated: 1, skipped: 0 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const bg = await importBackgroundModule();
+      const prodSender = { frameId: 0, url: 'https://notes-app.yuncheng-dev.workers.dev/journal?vault=vault-A' };
+
+      // Phase 1: Main post ONLY (`includeComments: false`).
+      const p1 = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POST',
+          payload: {
+            vaultId: 'vault-A',
+            url: 'https://www.dcard.tw/f/tech_job/p/256789555',
+            includeComments: false,
+          },
+        },
+        prodSender,
+      );
+      expect(p1.ok).toBe(true);
+      expect(p1.commentsIncluded).toBe(false);
+      expect(p1.expectedComments).toBe(12);
+      expect(tabMessages[0]).toMatchObject({ type: 'NOTES_DCARD_FETCH_POST', includeComments: false });
+
+      // Phase 2: Comments ONLY (`SYNC_DCARD_POST_COMMENTS`), enforcing vaultId.
+      const wrongVault = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POST_COMMENTS',
+          payload: { vaultId: 'vault-B', url: 'https://www.dcard.tw/f/tech_job/p/256789555' },
+        },
+        prodSender,
+      );
+      expect(wrongVault.ok).toBe(false);
+
+      const p2 = await bg.handleWebBridgeMessage(
+        {
+          action: 'SYNC_DCARD_POST_COMMENTS',
+          payload: {
+            vaultId: 'vault-A',
+            url: 'https://www.dcard.tw/f/tech_job/p/256789555',
+            title: 'Two Phase Post',
+          },
+        },
+        prodSender,
+      );
+      expect(p2.ok).toBe(true);
+      expect(p2.commentCount).toBe(1);
+      expect(tabMessages[1]).toMatchObject({ type: 'NOTES_DCARD_FETCH_POST_COMMENTS', postId: '256789555' });
+
+      // Wait a microtask for fire-and-forget log persistence.
+      await new Promise((r) => setTimeout(r, 20));
+      const logs = (store.dcardFetchLog as Array<{ kind: string; target: string; message?: string }>) ?? [];
+      expect(logs.map((l) => l.kind)).toEqual(['comments', 'post']);
+      expect(logs[0].message).toBe('1 comment');
+      expect(logs[1].message).toBeUndefined();
+      expect((pushedBodies[1]?.items as Array<{ commentsOnly?: boolean }>)[0]?.commentsOnly).toBe(true);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevChrome === undefined) delete (globalThis as unknown as { chrome?: unknown }).chrome;
+      else (globalThis as unknown as { chrome: unknown }).chrome = prevChrome;
+    }
+  });
 });

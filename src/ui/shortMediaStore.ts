@@ -4,7 +4,10 @@ import type { ShortMediaResolveResponse } from '../sync/protocol';
 
 const CACHE_TTL_MS = 15 * 60_000;
 const MAX_CACHE_ENTRIES = 200;
-const MAX_AUTO_CONCURRENCY = 2;
+// Serialize auto-unlocks one at a time with gentle spacing so myppt.cc/lurl.cc don't rate-limit parallel IP bursts
+// and so each queued link immediately inherits any working password discovered by the link before it.
+const MAX_AUTO_CONCURRENCY = 1;
+const AUTO_QUEUE_SPACING_MS = 280;
 
 interface CacheEntry {
   res: ShortMediaResolveResponse;
@@ -18,6 +21,8 @@ const cacheListeners = new Set<() => void>();
 let cacheVersion = 0;
 let cacheEpoch = 0;
 let activeAutoCount = 0;
+let lastAutoFinishedAt = 0;
+const pendingSpacingTimers = new Set<{ timer: ReturnType<typeof setTimeout>; cancel: () => void }>();
 const autoWaitQueue: Array<{ epoch: number; run: () => void; cancel: () => void }> = [];
 
 function runAutoQueued<T>(epoch: number, fn: () => Promise<T>): Promise<T> {
@@ -28,20 +33,43 @@ function runAutoQueued<T>(epoch: number, fn: () => Promise<T>): Promise<T> {
         return;
       }
       activeAutoCount++;
-      fn()
-        .then(resolve, reject)
-        .finally(() => {
-          activeAutoCount = Math.max(0, activeAutoCount - 1);
-          while (autoWaitQueue.length > 0) {
-            const next = autoWaitQueue.shift()!;
-            if (next.epoch !== cacheEpoch) {
-              next.cancel();
-              continue;
+      const waitMs =
+        lastAutoFinishedAt > 0 ? Math.max(0, AUTO_QUEUE_SPACING_MS - (Date.now() - lastAutoFinishedAt)) : 0;
+      const runNow = () => {
+        if (epoch !== cacheEpoch) {
+          // Do NOT decrement `activeAutoCount` — `resetShortMediaCache()` already reset it for the new epoch.
+          reject(new Error('Account changed'));
+          return;
+        }
+        fn()
+          .then(resolve, reject)
+          .finally(() => {
+            if (epoch !== cacheEpoch) return;
+            lastAutoFinishedAt = Date.now();
+            activeAutoCount = Math.max(0, activeAutoCount - 1);
+            while (autoWaitQueue.length > 0) {
+              const next = autoWaitQueue.shift()!;
+              if (next.epoch !== cacheEpoch) {
+                next.cancel();
+                continue;
+              }
+              next.run();
+              break;
             }
-            next.run();
-            break;
-          }
-        });
+          });
+      };
+      if (waitMs > 0) {
+        const entry = {
+          timer: setTimeout(() => {
+            pendingSpacingTimers.delete(entry);
+            runNow();
+          }, waitMs),
+          cancel: () => reject(new Error('Account changed')),
+        };
+        pendingSpacingTimers.add(entry);
+      } else {
+        runNow();
+      }
     };
     if (activeAutoCount < MAX_AUTO_CONCURRENCY) start();
     else autoWaitQueue.push({ epoch, run: start, cancel: () => reject(new Error('Account changed')) });
@@ -100,9 +128,16 @@ export function useCachedShortMedia(canonicalUrl: string | null): ShortMediaReso
 
 export function resetShortMediaCache(): void {
   cacheEpoch++;
+  activeAutoCount = 0;
+  lastAutoFinishedAt = 0;
   resultCache.clear();
   inFlightAuto.clear();
   urlSeq.clear();
+  for (const entry of pendingSpacingTimers) {
+    clearTimeout(entry.timer);
+    entry.cancel();
+  }
+  pendingSpacingTimers.clear();
   while (autoWaitQueue.length > 0) {
     const item = autoWaitQueue.shift();
     item?.cancel();
@@ -131,20 +166,27 @@ export async function resolveShortMediaWithCache(opts: {
   url: string;
   password?: string;
   candidatePasswords?: readonly string[];
+  getCandidatePasswords?: () => readonly string[];
   force?: boolean;
+  /** Serialize explicit-password broadcast unlocks through the paced queue to avoid concurrent host bursts. */
+  queued?: boolean;
 }): Promise<ShortMediaResolveResponse> {
-  const { url, password, candidatePasswords, force } = opts;
+  const { url, password, candidatePasswords, getCandidatePasswords, force, queued } = opts;
   const epoch = cacheEpoch;
-  const mutableCands = candidatePasswords ? [...candidatePasswords] : undefined;
+  const pickCandidates = (): string[] | undefined => {
+    const raw = getCandidatePasswords ? getCandidatePasswords() : candidatePasswords;
+    return raw && raw.length ? [...raw] : undefined;
+  };
   if (!password && !force) {
     const cached = getCachedShortMedia(url);
     if (cached) return cached;
     const inflight = inFlightAuto.get(url);
     if (inflight) return inflight;
     const seq = nextUrlSeq(url);
-    const p = runAutoQueued(epoch, () =>
-      resolveShortMedia({ url, ...(mutableCands ? { candidatePasswords: mutableCands } : {}) }),
-    )
+    const p = runAutoQueued(epoch, () => {
+      const liveCands = pickCandidates();
+      return resolveShortMedia({ url, ...(liveCands ? { candidatePasswords: liveCands } : {}) });
+    })
       .then((res) => {
         if (epoch === cacheEpoch && urlSeq.get(url) === seq) setCachedShortMedia(url, res);
         return res;
@@ -157,10 +199,14 @@ export async function resolveShortMediaWithCache(opts: {
   }
   inFlightAuto.delete(url);
   const seq = nextUrlSeq(url);
-  const res = await resolveShortMedia({
-    url,
-    ...(password ? { password } : mutableCands ? { candidatePasswords: mutableCands } : {}),
-  });
+  const runRequest = () => {
+    const liveCands = pickCandidates();
+    return resolveShortMedia({
+      url,
+      ...(password ? { password } : liveCands ? { candidatePasswords: liveCands } : {}),
+    });
+  };
+  const res = queued ? await runAutoQueued(epoch, runRequest) : await runRequest();
   if (epoch === cacheEpoch) {
     const isLatest = urlSeq.get(url) === seq;
     const existing = getCachedShortMedia(url);
@@ -171,7 +217,7 @@ export async function resolveShortMediaWithCache(opts: {
   return res;
 }
 
-export type ShortMediaMemberStatus = 'idle' | 'loading' | 'ok' | 'password_required' | 'external_only';
+export type ShortMediaMemberStatus = 'idle' | 'loading' | 'ok' | 'password_required' | 'unreachable' | 'external_only';
 
 interface GroupMember {
   id: string;
@@ -245,7 +291,11 @@ function ShortMediaGroupInner({ children }: { children: ReactNode }) {
       for (const member of membersRef.current.values()) {
         if (sourceUrl && member.url === sourceUrl) continue;
         if (firedUrls.has(member.url)) continue;
-        if (member.status === 'password_required' || member.status === 'idle') {
+        if (
+          member.status === 'password_required' ||
+          member.status === 'idle' ||
+          member.status === 'unreachable'
+        ) {
           firedUrls.add(member.url);
           member.applyPassword(clean);
         }

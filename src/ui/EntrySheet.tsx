@@ -73,6 +73,7 @@ import {
   pingDcardExtension,
   recheckDcardVerificationOnFocus,
   shouldAutoSyncDcardPost,
+  syncDcardPostCommentsViaExtension,
   syncDcardPostViaExtension,
   useDcardVerification,
 } from './dcardExtensionBridge';
@@ -418,9 +419,10 @@ function EntryDetail({
     setPreserveLineBreaks(false);
   }, [card.id]);
 
-  // On-demand click-to-sync for Dcard posts via the installed Chrome extension.
+  // On-demand click-to-sync for Dcard posts via the installed Chrome extension (Phase 1: main post, Phase 2: comments).
   const [dcardExtReady, setDcardExtReady] = useState(false);
   const [dcardSyncing, setDcardSyncing] = useState(false);
+  const [dcardCommentsSyncing, setDcardCommentsSyncing] = useState(false);
   const [dcardCheckingSync, setDcardCheckingSync] = useState(false);
   const [dcardSyncNotice, setDcardSyncNotice] = useState<string | null>(null);
   const [dcardSyncNeedsVerify, setDcardSyncNeedsVerify] = useState(false);
@@ -428,6 +430,7 @@ function EntryDetail({
   const dcardCardIdRef = useRef(card.id);
   const dcardSyncSeqRef = useRef(0);
   const dcardSyncingRef = useRef(false);
+  const dcardCommentsSyncingRef = useRef(false);
   dcardCardIdRef.current = card.id;
   useEffect(() => {
     dcardMountedRef.current = true;
@@ -517,21 +520,81 @@ function EntryDetail({
     }
   };
 
-  const runDcardPostSync = async (targetCard: NoteCard | TodoCard, manual: boolean) => {
-    if (!targetCard.feed?.url || dcardSyncingRef.current) return;
-    dcardSyncingRef.current = true;
+  const runDcardCommentsSync = async (targetCard: NoteCard | TodoCard, manual: boolean, seq: number) => {
+    if (!targetCard.feed?.url || dcardCommentsSyncingRef.current) return;
+    dcardCommentsSyncingRef.current = true;
+    const targetId = targetCard.id;
+    const cooldownKey = `${targetCard.vaultId}:${targetId}`;
+    setDcardCommentsSyncing(true);
+    try {
+      const cRes = await syncDcardPostCommentsViaExtension({
+        vaultId: targetCard.vaultId,
+        url: targetCard.feed.url,
+        forum: targetCard.feed.dcardForum,
+        title: targetCard.title,
+        manual,
+      });
+      if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
+      if (!cRes.ok) {
+        clearDcardPostAutoSynced(cooldownKey);
+        if (cRes.rateLimited) {
+          setDcardSyncNeedsVerify(true);
+          setDcardSyncNotice(
+            cRes.error ||
+              'Dcard rate-limited comment sync (429) — automatic sync is paused. Browsing Dcard normally still passively captures posts.',
+          );
+        } else if (cRes.needsVerification) {
+          setDcardSyncNeedsVerify(true);
+          setDcardSyncNotice('Dcard needs browser verification before syncing comments.');
+        } else if (manual) {
+          setDcardSyncNotice(cRes.error || 'Could not sync comments from Dcard.');
+        }
+        return;
+      }
+      markDcardPostAutoSynced(cooldownKey);
+      setOptimisticSyncedAt({ cardId: targetId, at: Date.now() });
+      await engine.sync().catch(() => undefined);
+      if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
+      if (manual) {
+        const count = cRes.commentCount ?? 0;
+        toast(count > 0 ? `Synced post · ${count} ${count === 1 ? 'comment' : 'comments'}` : 'Synced latest post from Dcard');
+      }
+    } finally {
+      if (seq === dcardSyncSeqRef.current) {
+        dcardCommentsSyncingRef.current = false;
+        if (dcardMountedRef.current && dcardCardIdRef.current === targetId) {
+          setDcardCommentsSyncing(false);
+        }
+      }
+    }
+  };
+
+  const runDcardPostSync = async (targetCard: NoteCard | TodoCard, manual: boolean, opts?: { commentsOnly?: boolean }) => {
+    if (!targetCard.feed?.url || dcardSyncingRef.current || dcardCommentsSyncingRef.current) return;
     const targetId = targetCard.id;
     const cooldownKey = `${targetCard.vaultId}:${targetId}`;
     const seq = ++dcardSyncSeqRef.current;
-    setDcardSyncing(true);
     setDcardSyncNotice(null);
     setDcardSyncNeedsVerify(false);
+
+    // If the main post body is already complete and only comments are missing, jump straight to Phase 2.
+    if (opts?.commentsOnly && !manual) {
+      await runDcardCommentsSync(targetCard, false, seq);
+      return;
+    }
+
+    // Phase 1: Fetch main post FIRST (without waiting for comments) so the article renders immediately.
+    dcardSyncingRef.current = true;
+    setDcardSyncing(true);
+    let shouldFetchComments = false;
+    let phase1CommentCount = 0;
     try {
       const res = await syncDcardPostViaExtension({
         vaultId: targetCard.vaultId,
         url: targetCard.feed.url,
         forum: targetCard.feed.dcardForum,
         manual,
+        includeComments: false,
       });
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
       if (!res.ok) {
@@ -550,14 +613,20 @@ function EntryDetail({
         }
         return;
       }
-      // Only record cooldown after a real success so verification/transient failures retry cleanly on re-open.
-      markDcardPostAutoSynced(cooldownKey);
+      phase1CommentCount = res.commentCount ?? 0;
+      shouldFetchComments = res.commentsIncluded === false && res.expectedComments !== 0;
+      if (!shouldFetchComments) {
+        markDcardPostAutoSynced(cooldownKey);
+      }
       setOptimisticSyncedAt({ cardId: targetId, at: Date.now() });
       await engine.sync().catch(() => undefined);
       if (!dcardMountedRef.current || dcardCardIdRef.current !== targetId || seq !== dcardSyncSeqRef.current) return;
-      if (manual) {
-        const count = res.commentCount ?? 0;
-        toast(count > 0 ? `Synced post · ${count} ${count === 1 ? 'comment' : 'comments'}` : 'Synced latest post from Dcard');
+      if (manual && !shouldFetchComments) {
+        toast(
+          phase1CommentCount > 0
+            ? `Synced post · ${phase1CommentCount} ${phase1CommentCount === 1 ? 'comment' : 'comments'}`
+            : 'Synced latest post from Dcard',
+        );
       }
     } finally {
       if (seq === dcardSyncSeqRef.current) {
@@ -567,12 +636,19 @@ function EntryDetail({
         }
       }
     }
+
+    // Phase 2: Main post is now live and readable; fetch comments next without blocking post rendering.
+    if (shouldFetchComments && dcardMountedRef.current && dcardCardIdRef.current === targetId && seq === dcardSyncSeqRef.current) {
+      await runDcardCommentsSync(targetCard, manual, seq);
+    }
   };
 
   useEffect(() => {
     dcardSyncSeqRef.current++;
     dcardSyncingRef.current = false;
+    dcardCommentsSyncingRef.current = false;
     setDcardSyncing(false);
+    setDcardCommentsSyncing(false);
     setDcardSyncNotice(null);
     setDcardSyncNeedsVerify(false);
     setDcardExtReady(false);
@@ -583,14 +659,17 @@ function EntryDetail({
     const hasSyncedDetail =
       typeof card.feed?.dcardDetailSyncedAt === 'number' && card.feed.dcardDetailSyncedAt > 0;
     const bodyLen = plainText(card.content).trim().length;
-    const needsSync =
+    const needsBodySync =
       !hasSyncedDetail &&
-      ((card.feed?.dcardComments?.length ?? 0) === 0 ||
-        bodyLen <= 420 ||
-        isGenericAnonymousAuthor(card.feed?.author) ||
-        card.feed?.dcardCollectionCount === undefined);
-    // Hold post auto-summarize until we know whether the extension will upgrade a truncated snippet.
-    setDcardCheckingSync(needsSync);
+      (bodyLen <= 420 || isGenericAnonymousAuthor(card.feed?.author) || card.feed?.dcardCollectionCount === undefined);
+    const needsCommentsOnly =
+      !hasSyncedDetail &&
+      !needsBodySync &&
+      (card.feed?.dcardComments?.length ?? 0) === 0 &&
+      card.feed?.dcardCommentCount !== 0;
+    const needsSync = needsBodySync || needsCommentsOnly;
+    // Hold post auto-summarize ONLY while upgrading a truncated post body (never wait on comments).
+    setDcardCheckingSync(needsBodySync);
     let cancelled = false;
     const targetCard = card;
     void pingDcardExtension().then((status) => {
@@ -617,8 +696,8 @@ function EntryDetail({
       }
       const cooldownKey = `${targetCard.vaultId}:${targetCard.id}`;
       if (needsSync && shouldAutoSyncDcardPost(cooldownKey)) {
-        // `runDcardPostSync` sets `dcardSyncing = true` synchronously before its first await, handing off cleanly.
-        void runDcardPostSync(targetCard, false);
+        // `runDcardPostSync` sets syncing flags synchronously before its first await, handing off cleanly.
+        void runDcardPostSync(targetCard, false, { commentsOnly: needsCommentsOnly });
       }
       setDcardCheckingSync(false);
     });
@@ -652,12 +731,17 @@ function EntryDetail({
             shouldAutoSyncDcardPost(`${cur.vaultId}:${cur.id}`)
           ) {
             const bodyLen = plainText(cur.content).trim().length;
-            const needsSync =
-              (cur.feed?.dcardComments?.length ?? 0) === 0 ||
+            const needsBodySync =
               bodyLen <= 420 ||
               isGenericAnonymousAuthor(cur.feed?.author) ||
               cur.feed?.dcardCollectionCount === undefined;
-            if (needsSync) void runDcardPostSync(cur, false);
+            const needsCommentsOnly =
+              !needsBodySync &&
+              (cur.feed?.dcardComments?.length ?? 0) === 0 &&
+              cur.feed?.dcardCommentCount !== 0;
+            if (needsBodySync || needsCommentsOnly) {
+              void runDcardPostSync(cur, false, { commentsOnly: needsCommentsOnly });
+            }
           }
         }
       });
@@ -825,7 +909,7 @@ function EntryDetail({
           })
         : null;
     const lastSyncedFull = lastSyncedAt > 0 ? new Date(lastSyncedAt).toLocaleString() : '';
-    const isRefetchingPost = isDcardArticleCard(card) ? dcardSyncing : postRefetching;
+    const isRefetchingPost = isDcardArticleCard(card) ? dcardSyncing || dcardCommentsSyncing : postRefetching;
     return (
       <ShortMediaGroupProvider entryId={card.id}>
         <EntrySheetHeader
@@ -924,10 +1008,10 @@ function EntryDetail({
                         <button
                           type="button"
                           className="btn btn--quiet"
-                          disabled={dcardSyncing}
+                          disabled={dcardSyncing || dcardCommentsSyncing}
                           onClick={() => void runDcardPostSync(card, true)}
                         >
-                          {dcardSyncing ? 'Retrying…' : 'Retry'}
+                          {dcardSyncing || dcardCommentsSyncing ? 'Retrying…' : 'Retry'}
                         </button>
                       )}
                     </div>
@@ -1012,7 +1096,7 @@ function EntryDetail({
                     )}
                     {dcardSyncing && (
                       <span className="note-sheet__feed-sync" role="status">
-                        Syncing from Dcard…
+                        Syncing post…
                       </span>
                     )}
                   </div>
@@ -1100,7 +1184,8 @@ function EntryDetail({
                     card={card}
                     defaultCollapsed={comments && !feedComments}
                     scrollIntoView={feedComments}
-                    syncing={dcardSyncing}
+                    syncing={dcardSyncing || dcardCommentsSyncing}
+                    syncPhase={dcardSyncing ? 'post' : dcardCommentsSyncing ? 'comments' : null}
                     syncNotice={showPostDcardVerify ? null : dcardSyncNotice}
                     needsVerification={false}
                     canRefresh={canSyncDcardPost && (dcardExtReady || !!spaceDcardVerify)}

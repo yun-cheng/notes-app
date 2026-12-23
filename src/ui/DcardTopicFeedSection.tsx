@@ -223,6 +223,7 @@ export function DcardTopicFeedSection({
         forum: item.dcardForum,
         url: safeUrl,
         manual: true,
+        includeComments: false,
       });
       if (!mountedRef.current || seq !== importSeqRef.current) return;
       if (!res.ok) {

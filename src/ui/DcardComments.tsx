@@ -178,7 +178,7 @@ function CommentText({
         continue;
       }
       const sm = parseShortMediaLink(part.href);
-      if (sm && !seenShorts.has(sm.canonicalUrl) && shorts.length < 2) {
+      if (sm && !seenShorts.has(sm.canonicalUrl) && shorts.length < 8) {
         seenShorts.add(sm.canonicalUrl);
         shorts.push(sm);
       }
@@ -320,6 +320,7 @@ export function DcardComments({
   aiAvailable = true,
   onUsage,
   syncing = false,
+  syncPhase = null,
   syncNotice = null,
   needsVerification = false,
   canRefresh = false,
@@ -334,6 +335,7 @@ export function DcardComments({
   aiAvailable?: boolean;
   onUsage?: (usage: FeedAiUsage) => void;
   syncing?: boolean;
+  syncPhase?: 'post' | 'comments' | null;
   syncNotice?: string | null;
   needsVerification?: boolean;
   canRefresh?: boolean;
@@ -1006,7 +1008,9 @@ export function DcardComments({
       {comments.length === 0 ? (
         <p className="prose-note">
           {syncing ? (
-            'Syncing full post and comments from Dcard via Chrome extension…'
+            syncPhase === 'post'
+              ? 'Loading post first, then comments…'
+              : 'Loading comments from Dcard…'
           ) : (
             <>
               {totalCount > 0 ? `This post has ${totalCount} ${totalCount === 1 ? 'comment' : 'comments'}. ` : 'No synced comments yet. '}

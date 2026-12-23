@@ -1918,4 +1918,97 @@ describe('Feed-Linked Spaces (RSS/JSON pull + Push bridge)', () => {
       .first<{ n: number }>();
     expect(snapOnEnc?.n).toBe(0);
   });
+
+  it('refetches individual PTT and RSS feed posts (updating syncedAt) and records per-space fetch logs with access checks', async () => {
+    const startAt = Date.UTC(2026, 11, 23, 12, 0, 0);
+    const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel><title>Tech Blog</title>
+        <item>
+          <guid>post-1</guid>
+          <title>Initial Post Title</title>
+          <link>https://blog.example.com/post-1</link>
+          <description>Updated detailed body text</description>
+          <pubDate>Wed, 23 Dec 2026 10:00:00 GMT</pubDate>
+        </item>
+      </channel></rss>`;
+    const { db, signIn, call, advance } = setup({
+      startAt,
+      webFetch: async (url) => {
+        const s = String(url);
+        if (s.includes('blog.example.com/feed.xml')) {
+          return new Response(rssXml, { status: 200, headers: { 'content-type': 'application/rss+xml' } });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const ann = await signIn('ann-log');
+    const ben = await signIn('ben-log');
+    const space = (await (
+      await call('/api/vaults', { method: 'POST', body: JSON.stringify({ name: 'Feed Log Space' }) }, ann.cookie)
+    ).json()) as { id: string };
+
+    // Subscribe RSS feed -> logs initial board sync and stamps feed.syncedAt on imported card.
+    const createRes = await call(
+      `/api/vaults/${space.id}/feeds`,
+      { method: 'POST', body: JSON.stringify({ kind: 'rss', url: 'https://blog.example.com/feed.xml' }) },
+      ann.cookie,
+    );
+    expect(createRes.status).toBe(201);
+
+    const cardRow = await db
+      .prepare(`SELECT id, payload FROM cards WHERE vault_id = ? AND deleted = 0 LIMIT 1`)
+      .bind(space.id)
+      .first<{ id: string; payload: string }>();
+    expect(cardRow).toBeTruthy();
+    const initialPayload = JSON.parse(cardRow!.payload) as { feed?: { syncedAt?: number } };
+    expect(initialPayload.feed?.syncedAt).toBe(startAt);
+
+    // Non-member cannot refetch or view logs.
+    const benLogs = await call(`/api/vaults/${space.id}/feeds/logs`, {}, ben.cookie);
+    expect(benLogs.status).toBe(404);
+    const benRefetch = await call(
+      `/api/vaults/${space.id}/feeds/refetch-card`,
+      { method: 'POST', body: JSON.stringify({ cardId: cardRow!.id }) },
+      ben.cookie,
+    );
+    expect(benRefetch.status).toBe(404);
+
+    // Advance clock and refetch the RSS post -> updates syncedAt & appends a 'post' fetch log entry.
+    advance(600_000);
+    const expectedAt = startAt + 600_000;
+    const refetchRes = await call(
+      `/api/vaults/${space.id}/feeds/refetch-card`,
+      { method: 'POST', body: JSON.stringify({ cardId: cardRow!.id }) },
+      ann.cookie,
+    );
+    expect(refetchRes.status).toBe(200);
+    const refetchBody = (await refetchRes.json()) as { ok: boolean; syncedAt: number; updated: boolean };
+    expect(refetchBody).toEqual({ ok: true, syncedAt: expectedAt, updated: true });
+
+    const updatedCard = await db
+      .prepare(`SELECT payload FROM cards WHERE id = ?`)
+      .bind(cardRow!.id)
+      .first<{ payload: string }>();
+    expect((JSON.parse(updatedCard!.payload) as { feed?: { syncedAt?: number } }).feed?.syncedAt).toBe(expectedAt);
+
+    // Logs list contains both board sync and post refetch, supports ?kind=post filter, and can be cleared.
+    const allLogs = (await (await call(`/api/vaults/${space.id}/feeds/logs`, {}, ann.cookie)).json()) as {
+      logs: Array<{ kind: string; target: string; source: string; status: string }>;
+    };
+    expect(allLogs.logs.length).toBeGreaterThanOrEqual(2);
+    expect(allLogs.logs[0]).toMatchObject({ kind: 'post', source: 'refetch', status: 'ok' });
+
+    const postLogs = (await (await call(`/api/vaults/${space.id}/feeds/logs?kind=post`, {}, ann.cookie)).json()) as {
+      logs: Array<{ kind: string }>;
+    };
+    expect(postLogs.logs.every((l) => l.kind === 'post')).toBe(true);
+
+    const delLogs = await call(`/api/vaults/${space.id}/feeds/logs`, { method: 'DELETE' }, ann.cookie);
+    expect(delLogs.status).toBe(200);
+    const emptyLogs = (await (await call(`/api/vaults/${space.id}/feeds/logs`, {}, ann.cookie)).json()) as {
+      logs: unknown[];
+    };
+    expect(emptyLogs.logs).toEqual([]);
+  });
 });

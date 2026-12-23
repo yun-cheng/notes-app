@@ -351,6 +351,7 @@ export function PttComments({
   defaultCollapsed = false,
   scrollIntoView = false,
   autoLoadShortMedia = false,
+  refreshSeq = 0,
 }: {
   card: NoteCard | TodoCard;
   compact?: boolean;
@@ -359,6 +360,7 @@ export function PttComments({
   defaultCollapsed?: boolean;
   scrollIntoView?: boolean;
   autoLoadShortMedia?: boolean;
+  refreshSeq?: number;
 }) {
   const vault = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId));
   const viewOnly = useViewOnly();
@@ -453,6 +455,15 @@ export function PttComments({
     setCommentMenu(null);
     if (!defaultCollapsed) void load(false);
   }, [card.id, defaultCollapsed, load]);
+
+  const lastRefreshSeqRef = useRef(refreshSeq);
+  useEffect(() => {
+    if (refreshSeq <= 0 || refreshSeq === lastRefreshSeqRef.current) return;
+    lastRefreshSeqRef.current = refreshSeq;
+    setCollapsed(false);
+    // Uses the freshly populated server cache from `refetchFeedCard` instead of double-fetching www.ptt.cc.
+    void load(false);
+  }, [refreshSeq, load]);
 
   const scrolledForRef = useRef<string | null>(null);
   const userScrolledRef = useRef(false);

@@ -41,11 +41,13 @@ test('desktop: timed AI session from the space ⋯ menu shows a header countdown
     ).toBe(200);
 
     await page.goto(`/journal?vault=${encodeURIComponent(vaultId!)}`);
+    const moreBtn = page.getByRole('button', { name: `More in ${vaultName}` }).first();
+    await expect(moreBtn).toBeVisible({ timeout: 15_000 });
     const pill = page.getByRole('button', { name: /^Temporary AI access/ });
     await expect(pill).toHaveCount(0);
 
     // 1. Start a 5-minute session from the space's ⋯ menu.
-    await page.getByRole('button', { name: `More in ${vaultName}` }).first().click();
+    await moreBtn.click();
     await page.getByRole('menuitem', { name: 'Allow AI for 5 min' }).click();
     await expect(page.getByText('Temporary AI access (Read and write) opened for 5 min')).toBeVisible();
 
@@ -72,6 +74,8 @@ test('desktop: timed AI session from the space ⋯ menu shows a header countdown
     await page.getByRole('button', { name: `More in ${vaultName}` }).first().click();
     await expect(page.getByRole('menuitem', { name: 'Allow AI for 5 min' })).toBeVisible();
     await page.keyboard.press('Escape');
+
+    guard.assertClean();
   } finally {
     if (vaultId) {
       await page
@@ -81,6 +85,4 @@ test('desktop: timed AI session from the space ⋯ menu shows a header countdown
         .catch(() => {});
     }
   }
-
-  guard.assertClean();
 });

@@ -105,6 +105,9 @@ test('mobile core flows (390x844): compose, EntrySheet edit/discard/undo, move s
     await searchBtn.click();
     const searchInput = page.getByRole('searchbox');
     await expect(searchInput).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => !!(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay), { timeout: 5_000 })
+      .toBe(true);
     await searchInput.fill(marker);
     await expect(page.getByRole('article')).toHaveCount(1);
     await expect(movedBubble).toBeVisible();
@@ -117,6 +120,9 @@ test('mobile core flows (390x844): compose, EntrySheet edit/discard/undo, move s
     await page.getByRole('button', { name: 'More in Personal' }).click();
     const trashMenuItem = page.getByRole('menuitemradio', { name: 'Trash' });
     await expect(trashMenuItem).toBeVisible();
+    await expect
+      .poll(() => page.evaluate(() => !!(window.history.state as { usr?: { overlay?: boolean } } | null)?.usr?.overlay), { timeout: 5_000 })
+      .toBe(true);
     await page.goBack();
     await expect(trashMenuItem).toHaveCount(0);
     expect(new URL(page.url()).searchParams.get('vault')).toBe('vault-u-demo');

@@ -163,8 +163,7 @@ test('compound: multi-page note + inline checklist + ||spoiler|| + link preview 
     await page.keyboard.press('Enter');
 
     await expect(page.getByRole('article').filter({ hasText: secretUrl })).toBeVisible({ timeout: 15_000 });
-    // Give the UI a moment to settle and confirm /api/unfurl was never called with the secret URL.
-    await page.waitForTimeout(1500);
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
     expect(unfurledUrls).not.toContain(secretUrl);
 
     // Even a previously cached public URL pasted into an encrypted space must NOT render a cached rich preview.
@@ -173,18 +172,20 @@ test('compound: multi-page note + inline checklist + ||spoiler|| + link preview 
     await page.keyboard.press('Enter');
     const encCachedBubble = page.getByRole('article').filter({ hasText: 'Cached link in enc' }).first();
     await expect(encCachedBubble).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('.sync-badge.is-synced[data-sync-state="idle"][data-synced="1"]')).toBeVisible({ timeout: 15_000 });
     await expect(encCachedBubble.locator('.link-card--rich')).toHaveCount(0);
     await expect(encCachedBubble).not.toContainText(`Preview Title ${stamp}`);
+    expect(unfurledUrls).not.toContain(secretUrl);
+
+    guard.assertClean();
   } finally {
-    await cleanupDemoCardsContaining(page, marker, since);
+    await cleanupDemoCardsContaining(page, marker, since).catch(() => undefined);
     if (encVaultId) {
       await page
         .evaluate(async (id) => {
           await fetch(`/api/vaults/${encodeURIComponent(id)}`, { method: 'DELETE' });
         }, encVaultId)
-        .catch(() => {});
+        .catch(() => undefined);
     }
   }
-
-  guard.assertClean();
 });

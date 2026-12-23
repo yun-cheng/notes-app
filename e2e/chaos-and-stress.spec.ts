@@ -211,6 +211,9 @@ test.describe('chaos and stress E2E', () => {
         newA: 1,
         newB: 1,
       });
+
+      guardA.assertClean();
+      guardB.assertClean();
     } finally {
       await ctxA.setOffline(false).catch(() => undefined);
       await ctxB.setOffline(false).catch(() => undefined);
@@ -220,9 +223,6 @@ test.describe('chaos and stress E2E', () => {
       }
       await ctxB.close().catch(() => undefined);
     }
-
-    guardA.assertClean();
-    guardB.assertClean();
   });
 
   test('hard browser reload mid-edit in EntrySheet and composer preserves draft/edit and keeps BackStack history clean', async ({
@@ -308,13 +308,13 @@ test.describe('chaos and stress E2E', () => {
       await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
       await expect(page.getByRole('article').filter({ hasText: midEditSuffix }).first()).toBeVisible({ timeout: 15_000 });
       await waitForSyncIdle(page);
+
+      guard.assertClean();
     } finally {
       if (vaultId) {
         await page.request.delete(`/api/vaults/${encodeURIComponent(vaultId)}`).catch(() => undefined);
       }
     }
-
-    guard.assertClean();
   });
 
   test('rapid space switching, search, filter toggling, and Escape/Back unwinding stay clean on desktop and 390x844 mobile', async ({

@@ -316,13 +316,18 @@ test('high-risk: recurring todos and Calendar month navigation, tick advancement
     await expect(monthLabel).toHaveText(currentMonthText);
     await expect(page.locator('.agenda__list')).toContainText(monthlyMarker);
 
-    // 3. Tick the repeating todo inside Calendar agenda -> verify Undo toast immediately (before its 7s auto-dismiss),
-    //    verify due advances on server (polling from `syncedTodo.seq` for minimal latency), then click Undo to revert.
+    // 3. Tick the repeating todo inside Calendar agenda -> verify local due advancement (leaves today's agenda) & click
+    //    Undo immediately (before 7s toast auto-dismiss), then verify a second tick advances due on server and reverts cleanly.
     const agendaRow = page.locator('.agenda__item', { hasText: monthlyMarker });
     const undoBtn = page.locator('.toast').getByRole('button', { name: 'Undo', exact: true });
     await agendaRow.locator('input[type="checkbox"]').click();
     await expect(undoBtn).toBeVisible({ timeout: 5_000 });
+    await expect(agendaRow).toHaveCount(0, { timeout: 5_000 });
+    await undoBtn.click();
+    await expect(page.locator('.agenda__list')).toContainText(monthlyMarker, { timeout: 10_000 });
 
+    // Confirm a full server-synced tick advances `due` while staying `open`, then revert via Ctrl+Z (no 7s toast race).
+    await page.locator('.agenda__item', { hasText: monthlyMarker }).locator('input[type="checkbox"]').click();
     let advancedSeq = syncedTodo.seq;
     await expect
       .poll(
@@ -350,11 +355,11 @@ test('high-risk: recurring todos and Calendar month navigation, tick advancement
           if (hit !== null) advancedSeq = hit;
           return hit !== null;
         },
-        { timeout: 5_500, intervals: [100, 150, 200], message: 'ticking monthly repeating todo should advance due date while staying open' },
+        { timeout: 15_000, message: 'ticking monthly repeating todo should advance due date while staying open' },
       )
       .toBe(true);
 
-    await undoBtn.click();
+    await page.keyboard.press('ControlOrMeta+z');
 
     await expect
       .poll(

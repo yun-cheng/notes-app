@@ -410,6 +410,8 @@ test('privacy & lock boundaries: locked, disguised, and hidden spaces across Not
     await sheet.locator('.pin-input').fill(e2eePin);
     await sheet.locator('.pin-input').press('Enter');
     await expect(sheet.locator('.ProseMirror').first()).toContainText(e2eeUnsaved, { timeout: 15_000 });
+
+    guard.assertClean();
   } finally {
     await page.unroute(`${REDIRECT}*`).catch(() => undefined);
     await page.goto('/vaults/spaces').catch(() => undefined);
@@ -443,6 +445,4 @@ test('privacy & lock boundaries: locked, disguised, and hidden spaces across Not
       await page.request.delete(`/api/vaults/${encodeURIComponent(vid)}`).catch(() => undefined);
     }
   }
-
-  guard.assertClean();
 });

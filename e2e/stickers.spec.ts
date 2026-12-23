@@ -358,7 +358,7 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
       )
       .toBe(true);
 
-    // Collect synced card IDs created during this test so we can clean them up cleanly.
+    // Collect synced card IDs created during this test so we verify at least 2 stickers synced cleanly.
     await expect
       .poll(
         async () => {
@@ -373,28 +373,59 @@ test('workflow: sticker picker + photo-to-sticker maker + favorites + resend', a
         { timeout: 15_000 },
       )
       .toBe(true);
-  } finally {
-    if (createdIds.length) {
-      await page
-        .evaluate(
-          async ({ ids, s }) => {
-            const pull = (await (await fetch(`/api/sync/pull?since=${s}`)).json()) as {
-              records: { id: string; vault_id: string; payload: string; seq: number }[];
-            };
-            const byId = new Map(pull.records.map((r) => [r.id, r]));
-            const records = ids
-              .map((id) => byId.get(id))
-              .filter((r): r is NonNullable<typeof r> => !!r)
-              .map((r) => ({ id: r.id, vault_id: r.vault_id, updated_at: Date.now(), deleted: true, seq: r.seq, payload: r.payload }));
-            if (records.length) {
-              await fetch('/api/sync/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ records }) });
-            }
-          },
-          { ids: createdIds, s: since },
-        )
-        .catch(() => {});
-    }
-  }
 
-  guard.assertClean();
+    guard.assertClean();
+  } finally {
+    // Always clean up any sticker cards created after `since` (scrubbing mocked photo nodes so /trash never 404s)
+    // and clear server-synced `kind: 'stickers'` drafts so retries start from a pristine demo state.
+    await page
+      .evaluate(async (s) => {
+        if (s > 0) {
+          let cursor = s;
+          const toClean: { id: string; vault_id: string; seq: number; updated_at: number }[] = [];
+          for (let i = 0; i < 40; i++) {
+            const pull = (await (await fetch(`/api/sync/pull?since=${cursor}`)).json()) as {
+              records: { id: string; vault_id: string; payload: string; seq: number; updated_at: number; deleted: boolean }[];
+              next: number;
+              more: boolean;
+            };
+            for (const r of pull.records) {
+              if (!r.deleted) toClean.push({ id: r.id, vault_id: r.vault_id, seq: r.seq, updated_at: r.updated_at });
+            }
+            cursor = pull.next;
+            if (!pull.more) break;
+          }
+          if (toClean.length) {
+            const now = Date.now();
+            await fetch('/api/sync/push', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                records: toClean.map((r) => ({
+                  id: r.id,
+                  vault_id: r.vault_id,
+                  updated_at: Math.max(now, r.updated_at + 1000),
+                  deleted: true,
+                  seq: r.seq,
+                  payload: JSON.stringify({ type: 'note', title: '', content: { type: 'doc', content: [{ type: 'paragraph' }] }, tags: [], createdAt: now }),
+                })),
+              }),
+            });
+          }
+        }
+        const draftsRes = await fetch('/api/drafts');
+        if (draftsRes.ok) {
+          const { drafts } = (await draftsRes.json()) as { drafts?: { kind: string; key: string }[] };
+          const stickerDrafts = (drafts ?? []).filter((d) => d.kind === 'stickers');
+          if (stickerDrafts.length) {
+            await fetch('/api/drafts', {
+              method: 'PUT',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ drafts: stickerDrafts.map((d) => ({ kind: d.kind, key: d.key, value: null })) }),
+            });
+          }
+        }
+      }, since)
+      .catch(() => undefined);
+  }
 });

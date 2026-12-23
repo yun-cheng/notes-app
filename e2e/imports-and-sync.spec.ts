@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { zipSync, strToU8 } from 'fflate';
-import { signInDemo } from './helpers';
+import { signInDemo, watchPageErrors } from './helpers';
 
 /** Valid 1×1 transparent PNG for testing embedded image/media imports. */
 const TINY_PNG = Uint8Array.from(
@@ -17,8 +17,29 @@ test('Connect & Import hub: WhatsApp ZIP (with dedup), Google Keep, Notion ZIP +
   const notionSpaceName = `Notion E2E ${stamp}`;
   const createdSpaceNames = [waSpaceName, keepSpaceName, notionSpaceName];
 
-  const pageErrors: string[] = [];
-  page.on('pageerror', (err) => pageErrors.push(err.message));
+  const guard = watchPageErrors(page);
+
+  // Local/CI Wrangler runs without Google Drive OAuth, so mock attachment PUT/GET for imported PNGs.
+  const uploadedAttachments = new Map<string, { body: Buffer; contentType: string }>();
+  const handleAttachmentRoute = async (route: import('@playwright/test').Route) => {
+    const req = route.request();
+    const match = /^\/api\/attachments\/([^/]+)$/.exec(new URL(req.url()).pathname);
+    if (!match) return route.fallback();
+    const id = decodeURIComponent(match[1]);
+    if (req.method() === 'PUT') {
+      uploadedAttachments.set(id, {
+        body: req.postDataBuffer() ?? Buffer.alloc(0),
+        contentType: req.headers()['content-type'] ?? 'application/octet-stream',
+      });
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id, stored: true }) });
+    }
+    if (req.method() === 'GET' && uploadedAttachments.has(id)) {
+      const stored = uploadedAttachments.get(id)!;
+      return route.fulfill({ status: 200, contentType: stored.contentType, body: stored.body });
+    }
+    return route.fallback();
+  };
+  await page.route('**/api/attachments/*', handleAttachmentRoute);
 
   await signInDemo(page);
 
@@ -176,8 +197,9 @@ test('Connect & Import hub: WhatsApp ZIP (with dedup), Google Keep, Notion ZIP +
     await badNotesDialog.getByRole('button', { name: 'Close' }).click();
     await expect(badNotesDialog).toBeHidden();
 
-    expect(pageErrors).toEqual([]);
+    guard.assertClean();
   } finally {
+    await page.unroute('**/api/attachments/*', handleAttachmentRoute).catch(() => undefined);
     // Clean up test spaces (and their imported cards/attachments) from the server so demo stays tidy.
     await page
       .evaluate(async (names: string[]) => {

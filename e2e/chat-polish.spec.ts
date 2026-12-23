@@ -64,7 +64,6 @@ test('chat-room polish: Mark as unread, Unread divider, Reply to selection, and 
     const destRow = demoPage.locator('.nav-chat', { hasText: destName }).first();
     await expect(destRow).toBeVisible({ timeout: 10_000 });
     await destRow.scrollIntoViewIfNeeded();
-    await demoPage.waitForTimeout(150);
     await destRow.click({ button: 'right' });
     await demoPage.getByRole('menuitem', { name: 'Mark as unread' }).click();
     await expect(destRow.locator('.nav-item__badge')).toHaveText('1');

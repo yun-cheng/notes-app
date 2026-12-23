@@ -133,18 +133,18 @@ test('compound: shared space roles & room rules (editor reply -> broadcast mode 
       return body.results?.map((r) => r.status) ?? [];
     }, vaultId!);
     expect(pushStatuses).toEqual(['forbidden']);
+
+    demoGuard.assertClean();
+    samGuard.assertClean();
   } finally {
+    await samCtx.close().catch(() => undefined);
     if (vaultId) {
       await demoPage
         .evaluate(async (vid) => {
           await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
         }, vaultId)
-        .catch(() => {});
+        .catch(() => undefined);
     }
-    await samCtx.close();
-    await demoCtx.close();
+    await demoCtx.close().catch(() => undefined);
   }
-
-  demoGuard.assertClean();
-  samGuard.assertClean();
 });

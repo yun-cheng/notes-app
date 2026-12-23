@@ -204,6 +204,9 @@ test('offline sync recovery: offline create, edit, and trash persist in IndexedD
       liveTrashedMatches: 0,
       deletedTrashedMatches: 1,
     });
+
+    guardA.assertClean();
+    guardB.assertClean();
   } finally {
     await ctxA.setOffline(false).catch(() => undefined);
     await ctxA.close().catch(() => undefined);
@@ -212,7 +215,4 @@ test('offline sync recovery: offline create, edit, and trash persist in IndexedD
     }
     await ctxB.close().catch(() => undefined);
   }
-
-  guardA.assertClean();
-  guardB.assertClean();
 });

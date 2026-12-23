@@ -173,9 +173,8 @@ test('compound: create todo, edit in EntrySheet, move between spaces, trash, and
     await page.keyboard.press('Escape');
     await expect(sheet).toHaveCount(0);
     await expect(page.getByRole('article').filter({ hasText: editedSuffix })).toBeVisible({ timeout: 15_000 });
+    guard.assertClean();
   } finally {
-    await cleanupDemoCardsContaining(page, marker, since);
+    await cleanupDemoCardsContaining(page, marker, since).catch(() => undefined);
   }
-
-  guard.assertClean();
 });

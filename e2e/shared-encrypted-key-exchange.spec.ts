@@ -178,18 +178,18 @@ test('compound: shared E2EE space key exchange (Demo invites Sam -> Sam sets own
       return me.vaults.some((v) => v.id === vid);
     }, vaultId!);
     expect(samStillHasVault).toBe(false);
+
+    demoGuard.assertClean();
+    samGuard.assertClean();
   } finally {
-    await samCtx.close();
+    await samCtx.close().catch(() => undefined);
     if (vaultId) {
       await demoPage
         .evaluate(async (vid) => {
           await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
         }, vaultId)
-        .catch(() => {});
+        .catch(() => undefined);
     }
-    await demoCtx.close();
+    await demoCtx.close().catch(() => undefined);
   }
-
-  demoGuard.assertClean();
-  samGuard.assertClean();
 });

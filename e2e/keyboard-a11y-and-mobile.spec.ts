@@ -150,14 +150,13 @@ test('compound: keyboard-only modal focus traps & nested Escape stack + 375px mo
       await expect(ctxMenu).toBeVisible();
       await mobilePage.setViewportSize({ width: 410, height: 480 });
       await expect(ctxMenu).toBeHidden();
+      mobileGuard.assertClean();
     } finally {
-      await mobileCtx.close();
+      await mobileCtx.close().catch(() => undefined);
     }
-    mobileGuard.assertClean();
+    deskGuard.assertClean();
   } finally {
-    await cleanupDemoCardsContaining(page, marker, since);
-    await deskCtx.close();
+    await cleanupDemoCardsContaining(page, marker, since).catch(() => undefined);
+    await deskCtx.close().catch(() => undefined);
   }
-
-  deskGuard.assertClean();
 });

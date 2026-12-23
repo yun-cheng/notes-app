@@ -181,7 +181,11 @@ object Translations {
     }
 
     /** Binds to the active account's SQLite store, hydrating persisted translations off the main thread. */
-    suspend fun bindAccount(store: CardStore?, accountId: String) {
+    suspend fun bindAccount(
+        store: CardStore?,
+        accountId: String,
+        disallowedCard: (String) -> Boolean = { false },
+    ) {
         detachAccount()
         boundStore = store
         boundAccountId = accountId
@@ -190,6 +194,7 @@ object Translations {
             val saved = withContext(Dispatchers.IO) { runCatching { store.listTranslations() }.getOrDefault(emptyList()) }
             if (boundStore !== store || boundAccountId != accountId) return
             for (t in saved) {
+                if (disallowedCard(t.cardId)) continue
                 if (t.same || t.pieces.isEmpty()) {
                     sameCache[t.cardId] = SameMemo(t.source, t.to, t.from, t.skipKey)
                 } else {
@@ -479,45 +484,54 @@ object Translations {
 
     /** Incrementally pulls durable Gemma 4 translations from D1 across devices & shared-space members. */
     suspend fun syncFromServer(model: AppModel) {
-        val acc = boundAccountId
-        val store = boundStore ?: return
-        if (acc.isEmpty() || model.api.token == null) return
-        var since = withContext(Dispatchers.IO) { runCatching { store.getMeta(CURSOR_KEY)?.toLongOrNull() }.getOrNull() } ?: 0L
-        for (page in 0 until 5) {
-            val res = withContext(Dispatchers.IO) { model.api.fetchTranslations(since = since) } ?: break
-            if (boundAccountId != acc || boundStore !== store) return
-            hydrateSynced(res.translations, auto = true, vaultOf = { model.card(it)?.vaultId })
-            if (res.next > since) {
-                since = res.next
-                withContext(Dispatchers.IO) { runCatching { store.setMeta(CURSOR_KEY, since.toString()) } }
+            val acc = boundAccountId
+            val store = boundStore ?: return
+            if (acc.isEmpty() || model.api.token == null) return
+            var since = withContext(Dispatchers.IO) { runCatching { store.getMeta(CURSOR_KEY)?.toLongOrNull() }.getOrNull() } ?: 0L
+            for (page in 0 until 5) {
+                val res = withContext(Dispatchers.IO) { model.api.fetchTranslations(since = since) } ?: break
+                if (boundAccountId != acc || boundStore !== store) return
+                val allowed = res.translations.filter { item ->
+                    val vid = model.card(item.cardId)?.vaultId ?: model.index.lockedCards[item.cardId]
+                    val v = vid?.let { model.vault(it) }
+                    v != null && v.allowsCloudTranslate && v.id !in model.lockedVaults
+                }
+                hydrateSynced(allowed, auto = true, vaultOf = { model.card(it)?.vaultId })
+                if (res.next > since) {
+                    since = res.next
+                    withContext(Dispatchers.IO) { runCatching { store.setMeta(CURSOR_KEY, since.toString()) } }
+                }
+                if (!res.more) break
             }
-            if (!res.more) break
         }
-    }
 
-    /** Pre-fetches durable D1 translations for a single space & target language before lazy batching runs. */
-    suspend fun loadSpaceFromServer(model: AppModel, vaultId: String, to: String) {
-        val acc = boundAccountId
-        if (acc.isEmpty() || model.api.token == null) return
-        val vault = model.vault(vaultId) ?: return
-        if (!vault.allowsCloudTranslate) return
-        val res = withContext(Dispatchers.IO) { model.api.fetchTranslations(vaultId = vaultId, to = to) } ?: return
-        if (boundAccountId != acc) return
-        hydrateSynced(res.translations, auto = true, vaultOf = { model.card(it)?.vaultId })
-    }
+        /** Pre-fetches durable D1 translations for a single space & target language before lazy batching runs. */
+        suspend fun loadSpaceFromServer(model: AppModel, vaultId: String, to: String) {
+            val acc = boundAccountId
+            if (acc.isEmpty() || model.api.token == null) return
+            val vault = model.vault(vaultId) ?: return
+            if (!vault.allowsCloudTranslate || vaultId in model.lockedVaults) return
+            val res = withContext(Dispatchers.IO) { model.api.fetchTranslations(vaultId = vaultId, to = to) } ?: return
+            if (boundAccountId != acc) return
+            val liveVault = model.vault(vaultId) ?: return
+            if (!liveVault.allowsCloudTranslate || vaultId in model.lockedVaults) return
+            hydrateSynced(res.translations, auto = true, vaultOf = { model.card(it)?.vaultId })
+        }
 
-    suspend fun refreshUsage(model: AppModel) {
-        if (model.api.token == null) return
-        val got = withContext(Dispatchers.IO) { model.api.fetchTranslateUsage() } ?: return
-        usage = got
-    }
+        suspend fun refreshUsage(model: AppModel) {
+            val acc = boundAccountId
+            if (acc.isEmpty() || model.api.token == null) return
+            val got = withContext(Dispatchers.IO) { model.api.fetchTranslateUsage() } ?: return
+            if (boundAccountId != acc) return
+            usage = got
+        }
 
-    /** Single-entry manual translation: server Gemma 4 when allowed, else Android ML Kit on-device fallback. */
-    fun translate(card: Card, model: AppModel, explicitTo: String? = null) {
-        val pieces = TranslationCore.extractCardTranslationPieces(card, model.index.titleOf) ?: return
-        val source = pieces.joinToString("\n")
-        val vault = model.vault(card.vaultId)
-        val allowCloud = vault?.allowsCloudTranslate != false
+        /** Single-entry manual translation: server Gemma 4 when allowed, else Android ML Kit on-device fallback. */
+        fun translate(card: Card, model: AppModel, explicitTo: String? = null) {
+            val pieces = TranslationCore.extractCardTranslationPieces(card, model.index.titleOf) ?: return
+            val source = pieces.joinToString("\n")
+            val vault = model.vault(card.vaultId)
+            val allowCloud = vault?.allowsCloudTranslate == true && card.vaultId !in model.lockedVaults
         val target = explicitTo ?: TranslationCore.deviceLanguage()
         val otherwise = if (explicitTo != null) null else if (TranslationCore.sameLanguageCode(target, "en")) null else "en"
         val startGen = forgetGen
@@ -649,7 +663,7 @@ object Translations {
         if (states[card.id] is State.Working) return
         val existing = savedOf(card.id)
         if (existing != null && existing.source == source && TranslationCore.sameLanguageCode(existing.to, cfg.to)) {
-            val allowCloud = model.vault(vaultId)?.allowsCloudTranslate != false
+            val allowCloud = model.vault(vaultId)?.allowsCloudTranslate == true && vaultId !in model.lockedVaults
             if (!(upgradeDevice && allowCloud && existing.via == TranslationEngine.device)) return
         }
         val map = pendingByVault.getOrPut(vaultId) { LinkedHashMap() }
@@ -733,21 +747,26 @@ object Translations {
         drainJobs[vaultId] = model.scope.launch {
             if (!immediate) delay(220L)
             val cfg = configFor(vaultId)
-            val vault = model.vault(vaultId)
-            val allowCloud = vault?.allowsCloudTranslate != false
+            val initialAllowCloud = model.vault(vaultId)?.allowsCloudTranslate == true && vaultId !in model.lockedVaults
             val spaceKey = "$acc:$vaultId:${cfg.to}"
-            if (allowCloud && spaceKey !in prefetchedSpace) {
+            if (initialAllowCloud && spaceKey !in prefetchedSpace) {
                 prefetchedSpace.add(spaceKey)
                 loadSpaceFromServer(model, vaultId, cfg.to)
             }
             while (boundAccountId == acc && vaultId !in haltedVaults) {
                 val queue = pendingByVault[vaultId]
                 if (queue.isNullOrEmpty()) break
+                if (vaultId in model.lockedVaults) {
+                    queue.clear()
+                    break
+                }
                 val liveCfg = configFor(vaultId)
                 if (!liveCfg.enabled) {
                     queue.clear()
                     break
                 }
+                // Re-evaluate cloud permission every batch so encrypting or disabling cloud translate mid-drain fails closed.
+                val allowCloud = model.vault(vaultId)?.allowsCloudTranslate == true && vaultId !in model.lockedVaults
                 val batch = mutableListOf<PendingItem>()
                 var chars = 0
                 val ordered = queue.values.sortedByDescending { it.createdAt }

@@ -381,8 +381,8 @@ data class Vault(
     fun isBuiltIn(userId: String) =
         id == "vault-$userId" || id == "notes-$userId" || id == "diary-$userId" || id == "reports-$userId"
 
-    /** Whether this space is a Feed-Linked Space (`chat.feed` present and not Telegram/WhatsApp), matching Web `isFeedSpace`. */
-    val isFeedSpace get() = chat?.feed != null && chat.telegram == null && chat.whatsapp == null
+    /** Whether this space is a Feed-Linked Space (`chat.feed` enabled and not Telegram/WhatsApp), matching Web `isFeedSpace`. */
+    val isFeedSpace get() = chat?.feed != null && chat.feed.enabled != false && chat.telegram == null && chat.whatsapp == null
 
     /** Whether this space is a Telegram Saved Messages feed (down one side, not two). */
     val isSavedMessages get() = chat?.telegram?.let { it.saved == true || it.me == "user${it.chat}" } == true
@@ -458,14 +458,24 @@ data class FolderTab(val id: String, val label: String) {
         const val PERSONAL = "personal"
         private val BUILTIN_IDS = setOf(ALL, FEEDS, SHARED, PERSONAL)
 
+        private fun customTabIds(folders: List<ChatFolder>): List<Pair<String, ChatFolder>> {
+            val used = HashSet<String>(BUILTIN_IDS)
+            return folders.map { f ->
+                var candidate = if (f.id in BUILTIN_IDS) "${f.id}-custom" else f.id
+                if (!used.add(candidate)) {
+                    var n = 2
+                    while (!used.add("$candidate-$n")) n++
+                    candidate = "$candidate-$n"
+                }
+                candidate to f
+            }
+        }
+
         /** The tabs there are: Feeds when any Feed Space exists; Shared and Personal when some space is shared. */
         fun tabs(shown: List<Vault>, folders: List<ChatFolder>): List<FolderTab> {
             val hasFeeds = shown.any { it.isFeedSpace }
             val hasShared = shown.any { (it.members ?: 1) > 1 }
-            val custom = folders.map { f ->
-                val safeId = if (f.id in BUILTIN_IDS) "${f.id}-custom" else f.id
-                FolderTab(safeId, f.name)
-            }
+            val custom = customTabIds(folders).map { (safeId, f) -> FolderTab(safeId, f.name) }
             return buildList {
                 add(FolderTab(ALL, "All"))
                 if (hasFeeds) add(FolderTab(FEEDS, "Feeds"))
@@ -484,10 +494,7 @@ data class FolderTab(val id: String, val label: String) {
             PERSONAL -> shown.filter { (it.members ?: 1) <= 1 && !it.isFeedSpace }
             ALL -> shown
             else -> {
-                val match = folders.firstOrNull { f ->
-                    val safeId = if (f.id in BUILTIN_IDS) "${f.id}-custom" else f.id
-                    safeId == id
-                }
+                val match = customTabIds(folders).firstOrNull { (safeId, _) -> safeId == id }?.second
                 match?.vaultIds?.toSet()?.let { ids -> shown.filter { it.id in ids } } ?: shown
             }
         }

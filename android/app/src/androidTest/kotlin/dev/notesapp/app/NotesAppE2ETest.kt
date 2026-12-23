@@ -1,6 +1,11 @@
 package dev.notesapp.app
 
 import android.content.Context
+import android.os.Build
+import android.os.SystemClock
+import android.view.WindowInsets
+import android.view.inputmethod.InputMethodManager
+import android.view.inspector.WindowInspector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -1018,14 +1023,19 @@ class NotesAppE2ETest {
         val model = startSignedInModel()
         model.page = Page.Journal(StreamFilter(vaultId = personalVaultId))
 
-        var clearIme: (() -> Unit)? = null
-        composeRule.setContent {
-            val focus = LocalFocusManager.current
-            val kb = LocalSoftwareKeyboardController.current
-            clearIme = {
-                focus.clearFocus(force = true)
-                kb?.hide()
+        fun dismissAllIme() {
+            composeRule.runOnUiThread {
+                val imm = context.getSystemService(InputMethodManager::class.java)
+                for (root in WindowInspector.getGlobalWindowViews()) {
+                    root.findFocus()?.clearFocus()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        root.windowInsetsController?.hide(WindowInsets.Type.ime())
+                    }
+                    imm?.hideSoftInputFromWindow(root.windowToken, 0)
+                }
             }
+        }
+        composeRule.setContent {
             NotesTheme {
                 CompositionLocalProvider(LocalModel provides model) {
                     Root()
@@ -1037,10 +1047,10 @@ class NotesAppE2ETest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Quarterly plan").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Quarterly plan").performClick()
+        composeRule.onNodeWithText("Quarterly plan").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-undo-note" }
         composeRule.onNode(hasSetTextAction() and hasText("Quarterly plan")).performTextReplacement("Quarterly plan v2")
-        composeRule.runOnUiThread { clearIme?.invoke() }
+        dismissAllIme()
         composeRule.onNodeWithText("Done").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             model.openEntry == null &&
@@ -1049,25 +1059,42 @@ class NotesAppE2ETest {
         }
 
         // 2. Move to Trash and immediately Undo via the toast button.
-        composeRule.onNodeWithText("Quarterly plan v2").performClick()
+        composeRule.onNodeWithText("Quarterly plan v2").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-undo-note" }
         composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Move to Trash").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Move to Trash").performScrollTo().performClick()
-        composeRule.waitUntil(timeoutMillis = 10_000L) {
-            model.card("e2e-undo-note")?.deleted == true &&
-                composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+        composeRule.onNodeWithText("Move to Trash").performScrollTo()
+        // Pause Compose's virtual clock while awaiting the 5s Undo toast so `waitForIdle()` / `waitUntil()`
+        // frame pumping during sheet + dialog dismissal cannot prematurely expire ToastView's `delay(5000)`.
+        composeRule.mainClock.autoAdvance = false
+        try {
+            composeRule.onNodeWithText("Move to Trash").performClick()
+            val deadline = SystemClock.uptimeMillis() + 10_000L
+            var sawUndo = false
+            while (SystemClock.uptimeMillis() < deadline) {
+                composeRule.mainClock.advanceTimeBy(32L)
+                if (model.card("e2e-undo-note")?.deleted == true &&
+                    composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
+                ) {
+                    sawUndo = true
+                    break
+                }
+                Thread.sleep(30L)
+            }
+            assertTrue("Expected Undo toast after moving entry to Trash", sawUndo)
+            composeRule.onNodeWithText("Undo").performClick()
+        } finally {
+            composeRule.mainClock.autoAdvance = true
         }
-        composeRule.onNodeWithText("Undo").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             model.card("e2e-undo-note")?.deleted == false &&
                 composeRule.onAllNodesWithText("Quarterly plan v2").fetchSemanticsNodes().isNotEmpty()
         }
 
         // 3. Move to Trash again and restore from Page.Trash.
-        composeRule.onNodeWithText("Quarterly plan v2").performClick()
+        composeRule.onNodeWithText("Quarterly plan v2").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) { model.openEntry == "e2e-undo-note" }
         composeRule.onNodeWithContentDescription("More options").performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
@@ -1080,7 +1107,7 @@ class NotesAppE2ETest {
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Quarterly plan v2").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Quarterly plan v2").performClick()
+        composeRule.onNodeWithText("Quarterly plan v2").performScrollTo().performClick()
         composeRule.waitUntil(timeoutMillis = 10_000L) {
             composeRule.onAllNodesWithText("Restore").fetchSemanticsNodes().isNotEmpty()
         }

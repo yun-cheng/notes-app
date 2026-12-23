@@ -1,8 +1,5 @@
 package dev.notesapp.app
 
-import android.graphics.BitmapFactory
-import android.util.LruCache
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +27,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -39,10 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.LinkAnnotation
@@ -68,17 +61,7 @@ import dev.notesapp.core.PttPushTone
 import dev.notesapp.core.SpaceFeedItem
 import dev.notesapp.core.Vault
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
-import java.net.URI
-import javax.net.ssl.HttpsURLConnection
 
 private object PttColors {
     val badgeBg: Color @Composable get() = Theme.p.codeTitle.copy(alpha = 0.16f)
@@ -205,7 +188,10 @@ fun PttBubbleCommentsToggle(card: Card) {
                 .padding(horizontal = 9.dp, vertical = 3.dp),
         )
         if (open) {
-            PttCommentsSection(card = card, compact = true)
+            val model = LocalModel.current
+            val cardVault = model.vault(card.vaultId)
+            val allowPreview = !model.viewOnly && cardVault != null && !cardVault.isEncrypted && !cardVault.isWithheld
+            PttCommentsSection(card = card, compact = true, allowShortMediaPreview = allowPreview)
         }
     }
 }
@@ -216,102 +202,6 @@ private enum class FeedBusyAction { SYNC, REMOVE }
 private const val INITIAL_VISIBLE_PTT_COMMENTS = 80
 private val EXPLICIT_FLOOR_JUMP_RE = Regex("^(?:#(\\d{1,5})|(\\d{1,5})[fF樓])$")
 private val BARE_DIGITS_RE = Regex("^\\d{1,5}$")
-private const val MAX_COMMENT_IMAGE_BYTES = 2 * 1024 * 1024
-private const val MAX_IMAGE_REDIRECTS = 3
-
-private val commentThumbCache = object : LruCache<String, ImageBitmap>(48) {}
-private val commentThumbSemaphore = Semaphore(4)
-
-private fun isPublicAddress(addr: InetAddress): Boolean {
-    if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) {
-        return false
-    }
-    val raw = addr.address
-    if (addr is Inet4Address && raw.size == 4) {
-        val b0 = raw[0].toInt() and 0xFF
-        val b1 = raw[1].toInt() and 0xFF
-        // Reject 0.0.0.0/8 and CGNAT 100.64.0.0/10
-        if (b0 == 0 || (b0 == 100 && b1 in 64..127)) return false
-    } else if (addr is Inet6Address && raw.size == 16) {
-        val b0 = raw[0].toInt() and 0xFF
-        // Reject IPv6 ULA fc00::/7
-        if ((b0 and 0xFE) == 0xFC) return false
-    }
-    return true
-}
-
-private suspend fun fetchCommentThumbnail(url: String): ImageBitmap? {
-    commentThumbCache.get(url)?.let { return it }
-    return commentThumbSemaphore.withPermit {
-        commentThumbCache.get(url)?.let { return@withPermit it }
-        withContext(Dispatchers.IO) {
-            try {
-                var current = url
-                for (hop in 0..MAX_IMAGE_REDIRECTS) {
-                    val safe = PttFeeds.safeHttpUrl(current) ?: return@withContext null
-                    val uri = URI(safe)
-                    if (!uri.scheme.equals("https", ignoreCase = true)) return@withContext null
-                    val host = uri.host?.takeIf { it.isNotBlank() } ?: return@withContext null
-                    val addrs = InetAddress.getAllByName(host)
-                    if (addrs.isEmpty() || addrs.any { !isPublicAddress(it) }) return@withContext null
-
-                    val conn = uri.toURL().openConnection() as? HttpsURLConnection ?: return@withContext null
-                    conn.connectTimeout = 6_000
-                    conn.readTimeout = 8_000
-                    conn.instanceFollowRedirects = false
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0")
-                    try {
-                        val code = conn.responseCode
-                        if (code in 300..399) {
-                            val loc = conn.getHeaderField("Location")?.trim() ?: return@withContext null
-                            if (hop == MAX_IMAGE_REDIRECTS) return@withContext null
-                            current = uri.resolve(loc).toString()
-                            continue
-                        }
-                        if (code !in 200..299) return@withContext null
-                        val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-                        if (contentType.isNotEmpty() && !contentType.startsWith("image/")) return@withContext null
-                        if (conn.contentLengthLong > MAX_COMMENT_IMAGE_BYTES) return@withContext null
-
-                        val bytes = conn.inputStream.use { input ->
-                            val out = ByteArrayOutputStream()
-                            val buf = ByteArray(8192)
-                            var total = 0
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                total += n
-                                if (total > MAX_COMMENT_IMAGE_BYTES) return@withContext null
-                                out.write(buf, 0, n)
-                            }
-                            out.toByteArray()
-                        }
-                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-                        var sample = 1
-                        while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 480) sample *= 2
-                        val bmp = BitmapFactory.decodeByteArray(
-                            bytes,
-                            0,
-                            bytes.size,
-                            BitmapFactory.Options().apply { inSampleSize = sample },
-                        )?.asImageBitmap()
-                        if (bmp != null) commentThumbCache.put(url, bmp)
-                        return@withContext bmp
-                    } finally {
-                        conn.disconnect()
-                    }
-                }
-                null
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
-}
 
 /** 同標題串 (`Re:` / `Fw:` series) navigator for PTT posts in the same space & board. */
 @Composable
@@ -413,8 +303,10 @@ fun PttCommentsSection(
     val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
     val vault = model.vault(card.vaultId)
-    val cloudAiAllowed = !model.viewOnly && vault != null && !vault.isEncrypted && vault.allowsCloudTranslate
-    val canBlockAuthors = vault != null && vault.isAdmin && vault.isFeedSpace && !vault.isEncrypted
+    // Fail closed: never query the server PTT comments endpoint for encrypted, withheld, or unresolved spaces.
+    if (vault == null || vault.isEncrypted || vault.isWithheld) return
+    val cloudAiAllowed = !model.viewOnly && vault.allowsCloudTranslate
+    val canBlockAuthors = vault.isAdmin && vault.isFeedSpace
 
     var data by remember(card.id) { mutableStateOf<PttCommentsResponse?>(null) }
     var loading by remember(card.id) { mutableStateOf(true) }
@@ -452,10 +344,14 @@ fun PttCommentsSection(
                 curList.filterNot { it.trim().trimStart('@').equals(clean, ignoreCase = true) }.ifEmpty { null }
             }
             val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, mutedAuthors = nextList)).normalized()
-            runCatching {
+            try {
                 VaultEncryption(model).save(fresh, dev.notesapp.core.VaultChanges(chat = nextChat))
                 model.say(if (block) "Blocked $clean" else "Unblocked $clean")
-            }.onFailure { model.say("Couldn't update blocked authors.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                model.say("Couldn't update blocked authors.")
+            }
         }
     }
 

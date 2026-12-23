@@ -215,7 +215,19 @@ fun FeedSourcesSection(vault: Vault) {
         val targetVaultId = vault.id
         scope.launch {
             val xml = withContext(Dispatchers.IO) {
-                runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                runCatching {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { reader ->
+                        val maxChars = 2_000_000
+                        val sb = StringBuilder()
+                        val buf = CharArray(8192)
+                        while (sb.length < maxChars) {
+                            val n = reader.read(buf, 0, minOf(buf.size, maxChars - sb.length))
+                            if (n <= 0) break
+                            sb.append(buf, 0, n)
+                        }
+                        sb.toString()
+                    }
+                }.getOrNull()
             }
             if (targetVaultId != currentVaultId) return@launch
             if (xml.isNullOrBlank()) {
@@ -224,7 +236,10 @@ fun FeedSourcesSection(vault: Vault) {
             }
             opmlRawXml = xml
             val existingUrls = feeds.mapNotNull { it.url?.lowercase() }.toSet()
-            val parsed = FeedDisplay.parseOpml(xml).filter { it.url.lowercase() !in existingUrls }
+            val parsed = withContext(Dispatchers.Default) {
+                FeedDisplay.parseOpml(xml).filter { it.url.lowercase() !in existingUrls }
+            }
+            if (targetVaultId != currentVaultId) return@launch
             opmlParsed = parsed
             val cap = (MAX_FEEDS_PER_SPACE - feeds.size).coerceAtLeast(0)
             opmlSelected = parsed.take(cap).mapTo(LinkedHashSet()) { it.url }
@@ -400,14 +415,20 @@ fun FeedSourcesSection(vault: Vault) {
                     batch.map { entry ->
                         async {
                             sem.withPermit {
-                                runCatching {
-                                    model.api.createRssFeed(
-                                        vaultId = targetVaultId,
-                                        url = entry.url,
-                                        platform = entry.platform,
-                                        title = entry.title,
-                                        syncNow = false,
+                                try {
+                                    Result.success(
+                                        model.api.createRssFeed(
+                                            vaultId = targetVaultId,
+                                            url = entry.url,
+                                            platform = entry.platform,
+                                            title = entry.title,
+                                            syncNow = false,
+                                        ),
                                     )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
                                 }
                             }
                         }
@@ -1033,13 +1054,20 @@ fun FeedSourcesSection(vault: Vault) {
                         BasicTextField(
                             value = opmlRawXml,
                             onValueChange = { raw ->
-                                opmlRawXml = raw
+                                val capped = if (raw.length > 2_000_000) raw.take(2_000_000) else raw
+                                opmlRawXml = capped
+                                val targetVaultId = vault.id
                                 val existingUrls = feeds.mapNotNull { it.url?.lowercase() }.toSet()
-                                val parsed = FeedDisplay.parseOpml(raw).filter { it.url.lowercase() !in existingUrls }
-                                opmlParsed = parsed
-                                val cap = (MAX_FEEDS_PER_SPACE - feeds.size).coerceAtLeast(0)
-                                opmlSelected = parsed.take(cap).mapTo(LinkedHashSet()) { it.url }
                                 formError = null
+                                scope.launch {
+                                    val parsed = withContext(Dispatchers.Default) {
+                                        FeedDisplay.parseOpml(capped).filter { it.url.lowercase() !in existingUrls }
+                                    }
+                                    if (targetVaultId != currentVaultId || opmlRawXml != capped) return@launch
+                                    opmlParsed = parsed
+                                    val cap = (MAX_FEEDS_PER_SPACE - feeds.size).coerceAtLeast(0)
+                                    opmlSelected = parsed.take(cap).mapTo(LinkedHashSet()) { it.url }
+                                }
                             },
                             textStyle = TextStyle(color = Theme.text, fontSize = 12.5.sp, fontFamily = Theme.mono),
                             cursorBrush = SolidColor(Theme.accent),

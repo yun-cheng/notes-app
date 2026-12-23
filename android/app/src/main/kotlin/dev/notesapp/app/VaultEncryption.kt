@@ -67,7 +67,10 @@ class VaultEncryption(private val model: AppModel) {
     class NeedsPin : Exception("Lock the space and open it with its PIN first.")
     class OutOfReach(count: Int) : Exception("${if (count == 1) "A photo or file" else "$count photos or files"} in it can't be fetched now. Try again when you're online.")
 
-    companion object { fun encryptingName(vaultId: String) = "encrypting:$vaultId" }
+    companion object {
+        fun encryptingName(vaultId: String) = "encrypting:$vaultId"
+        fun resealingName(vaultId: String) = "resealing:$vaultId"
+    }
 
     suspend fun save(vault: Vault, changes: VaultChanges, sync: Boolean = true): Vault {
         val updated = repo.updateVaultLocal(vault.id, changes)
@@ -80,44 +83,69 @@ class VaultEncryption(private val model: AppModel) {
     suspend fun encrypt(vault: Vault, pin: String): String {
         model.sync?.sync()
         val made = withContext(Dispatchers.Default) { VaultKeys.create(pin) }
-        // Noted first, so the cards are still stored again if this stops partway.
+        // Noted first, so the cards and attachments are still sealed again if this stops partway.
         repo.setMetaString(encryptingName(vault.id), "true")
+        repo.setMetaString(resealingName(vault.id), "true")
         try {
             // E2EE vaults unlock via Argon2id key unwrap and never store a weaker PBKDF2 PIN hash alongside it.
             save(vault, VaultChanges(encryption = made.encryption), sync = false)
         } catch (e: Exception) {
             repo.setMetaString(encryptingName(vault.id), null)
+            repo.setMetaString(resealingName(vault.id), null)
             throw e
         }
         repo.keyring.set(vault.id, made.key)
+        PhotoPeopleStore.purgeVault(vault.id)
         model.trackEvent("space_encrypted")
         model.openVault(vault.id)
-        finishEncrypting(vault.id)
-        // Its photos and files are sealed too, in the background.
-        model.scope.launch { runCatching { reseal(vault.id, seal = true) } }
+        finishEncrypting(vault.id, resealNow = false)
+        // Reseal attachments in the background without blocking one-time recovery key display;
+        // `resealing:$vaultId` stays persisted so subsequent unlocks retry until 0 failures.
+        model.scope.launch { runCatching { finishEncrypting(vault.id, resealNow = true) } }
         return made.recoveryKey
     }
 
     /**
-     * Finishes turning encryption on: stores its cards again under the key, sends them, seals its comments and has the
-     * server drop the readable versions it kept. Asked again whenever the vault is opened. True once done.
+     * Finishes turning encryption on: stores its cards again under the key, sends them, seals its comments,
+     * has the server drop the readable versions it kept, and (when `resealNow`) retries resealing any remaining
+     * plaintext attachments. Asked again whenever the vault is opened. True once done.
      */
-    suspend fun finishEncrypting(vaultId: String): Boolean {
-        if (repo.metaString(encryptingName(vaultId)) != "true") return true
+    suspend fun finishEncrypting(vaultId: String, resealNow: Boolean = true): Boolean {
+        val needsCards = repo.metaString(encryptingName(vaultId)) == "true"
+        val needsReseal = resealNow && repo.metaString(resealingName(vaultId)) == "true"
+        if (!needsCards && !needsReseal) return true
         val key = repo.keyring.key(vaultId) ?: return false
-        runCatching { repo.recodeVault(vaultId) }
-        model.sync?.sync()
-        val unsent = repo.pushable().any { it.vault_id == vaultId }
-        if (unsent || model.sync?.status?.value?.state != SyncEngine.State.idle) return false
-        return try {
-            val open = api.vaultComments(vaultId).filter { !VaultCrypto.isEncrypted(it.body) }
-            api.putVaultComments(vaultId, open.map { it.id to VaultKeys.encryptComment(key, it.body, it.card_id, vaultId) })
-            api.purgePlaintextHistory(vaultId)
-            repo.setMetaString(encryptingName(vaultId), null)
-            true
-        } catch (_: Exception) {
-            false
+        var cardsDone = !needsCards
+        if (needsCards) {
+            runCatching { repo.recodeVault(vaultId) }
+            model.sync?.sync()
+            val unsent = repo.pushable().any { it.vault_id == vaultId }
+            if (unsent || model.sync?.status?.value?.state != SyncEngine.State.idle) return false
+            cardsDone = try {
+                val open = api.vaultComments(vaultId).filter { !VaultCrypto.isEncrypted(it.body) }
+                api.putVaultComments(vaultId, open.map { it.id to VaultKeys.encryptComment(key, it.body, it.card_id, vaultId) })
+                api.purgePlaintextHistory(vaultId)
+                repo.setMetaString(encryptingName(vaultId), null)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
+        var resealDone = !needsReseal
+        if (needsReseal && cardsDone) {
+            resealDone = try {
+                val failed = reseal(vaultId, seal = true)
+                if (failed == 0) {
+                    repo.setMetaString(resealingName(vaultId), null)
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+        return cardsDone && resealDone
     }
 
     /** Stores the vault's cards readable again and drops its PIN, or with `keepPin`, keeps it locked by the PIN alone. Crash-safe: pushes plaintext batches before clearing encryption. */
@@ -150,6 +178,7 @@ class VaultEncryption(private val model: AppModel) {
         model.clearDeviceUnlock(vault.id)
         repo.recodeVault(vault.id, key)
         repo.setMetaString(encryptingName(vault.id), null)
+        repo.setMetaString(resealingName(vault.id), null)
         model.sync?.sync()
         // Flush any unsealed attachments/places queued by `reseal(seal = false)` now that `vaults.encryption` is cleared on the server.
         runCatching { Attachments.upload(model) }

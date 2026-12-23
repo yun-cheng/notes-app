@@ -158,7 +158,7 @@ fun FeedPostDetailPage(cardId: String, back: () -> Unit) {
     LaunchedEffect(cardId, isLocked, isWithheld) {
         if (!isLocked && !isWithheld) model.markFeedCardRead(cardId)
     }
-    if (isLocked && vault != null) {
+    if (vault != null && isLocked) {
         if (vault.hidden) {
             LaunchedEffect(isLocked, vault.hidden) { back() }
             Box(Modifier.fillMaxSize().background(Theme.bg))
@@ -1100,20 +1100,26 @@ fun ShortMediaLinkCard(
     var error by remember(match.canonicalUrl) { mutableStateOf<String?>(null) }
     var passwordInput by remember(match.canonicalUrl) { mutableStateOf("") }
     var mediaHidden by remember(match.canonicalUrl) { mutableStateOf(false) }
+    var reqSeq by remember(match.canonicalUrl) { mutableIntStateOf(0) }
     val triedPasswords = remember(match.canonicalUrl) { mutableSetOf<String>() }
 
-    suspend fun resolve(explicitPassword: String? = null) {
+    suspend fun resolve(explicitPassword: String? = null, includeDateCandidates: Boolean = false) {
+        val seq = ++reqSeq
         if (explicitPassword != null) triedPasswords.add(explicitPassword)
         loading = true
         error = null
         try {
-            val res = if (explicitPassword != null) {
+            val res = if (explicitPassword != null && !includeDateCandidates) {
                 model.api.resolveShortMedia(match.canonicalUrl, password = explicitPassword)
             } else {
-                val cands = ShortMediaLink.buildDatePasswordCandidates(postCreatedAt)
+                val cands = buildList {
+                    if (!explicitPassword.isNullOrBlank()) add(explicitPassword)
+                    addAll(ShortMediaLink.buildDatePasswordCandidates(postCreatedAt))
+                }.distinct()
                 triedPasswords.addAll(cands)
                 model.api.resolveShortMedia(match.canonicalUrl, candidatePasswords = cands)
             }
+            if (seq != reqSeq) return
             triedPasswords.addAll(res.triedPasswords)
             state = res
             if (res.status == "ok") {
@@ -1126,15 +1132,15 @@ fun ShortMediaLinkCard(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = PttFeeds.friendlyError(e, "Could not load ${match.host} preview.")
+            if (seq == reqSeq) error = PttFeeds.friendlyError(e, "Could not load ${match.host} preview.")
         } finally {
-            loading = false
+            if (seq == reqSeq) loading = false
         }
     }
 
     LaunchedEffect(match.canonicalUrl) {
         val verified = group?.sharedPassword?.takeIf { it.isNotBlank() }
-        resolve(explicitPassword = verified)
+        resolve(explicitPassword = verified, includeDateCandidates = true)
     }
 
     // Sibling password broadcast: only retry when another card verified a password we haven't tried yet.
@@ -1312,7 +1318,8 @@ private enum class DcardCommentFilter { ALL, POPULAR, HOST }
 
 private const val INITIAL_VISIBLE_DCARD_COMMENTS = 40
 private const val INITIAL_VISIBLE_DCARD_REPLIES = 2
-private val DCARD_FLOOR_QUERY_RE = Regex("^#?b?(\\d+)(?:-(\\d+))?$", RegexOption.IGNORE_CASE)
+private val DCARD_EXPLICIT_FLOOR_RE = Regex("^(?:#|b)(\\d+)(?:-(\\d+))?$", RegexOption.IGNORE_CASE)
+private val DCARD_BARE_DIGITS_RE = Regex("^(\\d+)$")
 
 /**
  * Full Dcard comments section matching Web's `DcardComments.tsx`:
@@ -1384,10 +1391,14 @@ fun DcardCommentsSection(
                 curList.filterNot { it.trim().trimStart('@').equals(tok, ignoreCase = true) }.ifEmpty { null }
             }
             val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, mutedAuthors = nextList)).normalized()
-            runCatching {
+            try {
                 VaultEncryption(model).save(fresh, VaultChanges(chat = nextChat))
                 model.say(if (block) "Blocked @$tok" else "Unblocked @$tok")
-            }.onFailure { model.say("Couldn't update blocked authors.") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                model.say("Couldn't update blocked authors.")
+            }
         }
     }
 
@@ -1413,8 +1424,10 @@ fun DcardCommentsSection(
 
     val filtered = remember(allComments, filterMode, query, focusIdentity, mutedAuthors) {
         val q = query.trim()
-        val floorMatch = if (q.isNotEmpty()) DCARD_FLOOR_QUERY_RE.matchEntire(q) else null
-        val targetFloor = floorMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val explicitFloorMatch = if (q.isNotEmpty()) DCARD_EXPLICIT_FLOOR_RE.matchEntire(q) else null
+        val explicitFloor = explicitFloorMatch?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val explicitSubFloor = explicitFloorMatch?.groupValues?.getOrNull(2)?.toIntOrNull()
+        val bareDigitsFloor = if (explicitFloor == null && q.isNotEmpty()) DCARD_BARE_DIGITS_RE.matchEntire(q)?.groupValues?.getOrNull(1)?.toIntOrNull() else null
         val qLower = q.lowercase()
         val focusKey = focusIdentity?.first
 
@@ -1433,15 +1446,17 @@ fun DcardCommentsSection(
                 if (!matchMain && !matchSub) return@filter false
             }
             if (q.isNotEmpty()) {
-                if (targetFloor != null) {
-                    if (c.floor != targetFloor) return@filter false
+                if (explicitFloor != null) {
+                    if (c.floor != explicitFloor) return@filter false
+                    if (explicitSubFloor != null && c.subComments.none { it.subFloor == explicitSubFloor }) return@filter false
                 } else {
+                    val floorHit = bareDigitsFloor != null && c.floor == bareDigitsFloor
                     val mainHit = !blocked && (c.content.lowercase().contains(qLower) || c.author.lowercase().contains(qLower))
                     val subHit = c.subComments.any { sub ->
                         !isAuthorBlocked(sub.author, sub.isHost, sub.authorKey) &&
                             (sub.content.lowercase().contains(qLower) || sub.author.lowercase().contains(qLower))
                     }
-                    if (!mainHit && !subHit) return@filter false
+                    if (!floorHit && !mainHit && !subHit) return@filter false
                 }
             }
             true

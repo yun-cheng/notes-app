@@ -366,7 +366,7 @@ object MediaEntry {
     }
 
     fun mediaKind(card: Card): String? {
-        if (card.type != CardType.note || card.stack != null || card.template || card.viewOnce) return null
+        if (card.type != CardType.note || card.stack != null || card.template || card.viewOnce || card.feed != null) return null
         val kind = detectPureMediaKind(card.content, card.title, card.morePages)
         if (card.media in VALID_KINDS) return kind
         // One saved before entries said what they were (2026-12-06), or edited back down to it, is one too when it's
@@ -430,7 +430,7 @@ object MediaEntry {
         var chars = 0
         for (block in blocks) {
             if (Doc.type(block) != "paragraph" || hasCardLink(block)) return null
-            if (block["content"].arr?.any { nodeMediaKind(it) != null } == true) return null
+            if (block["content"].arr?.any { nodeMediaKind(it) != null || it["marks"].arr?.isNotEmpty() == true } == true) return null
             val text = paragraphText(block)
             if (text.isEmpty()) continue
             lines.add(text)

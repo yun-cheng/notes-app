@@ -84,6 +84,8 @@ object Attachments {
     private val queueLock = Any()
     private var uploading: kotlinx.coroutines.Job? = null
     private var again = false
+    /** Monotonic generation bumped on every lock/evict/sign-out so in-flight decrypts/decodes never resurrect stale plaintext. */
+    @Volatile private var cacheEpoch = 0L
 
     private class Refused(val wait: Long, val until: Long)
 
@@ -119,6 +121,7 @@ object Attachments {
 
     /** Removes decrypted temp copies in `cache/open` (called on vault lock and sign-out). */
     fun clearOpenCache() {
+        cacheEpoch++
         if (::cache.isInitialized) runCatching { File(cache, "open").deleteRecursively() }
     }
 
@@ -127,6 +130,7 @@ object Attachments {
      * then deletes the moved directory off the main thread.
      */
     fun clearOpenCacheAsync(scope: kotlinx.coroutines.CoroutineScope) {
+        cacheEpoch++
         if (!::cache.isInitialized) return
         val dir = File(cache, "open")
         if (!dir.exists()) return
@@ -140,11 +144,21 @@ object Attachments {
 
     /** Clears decoded bitmaps from RAM (called on vault lock and account switches so sealed photos don't linger). */
     fun evictBitmaps() {
+        cacheEpoch++
         bitmaps.evictAll()
+    }
+
+    /** Cancels any in-flight attachment upload loop (called on account switch/sign-out). */
+    fun cancelUploads() {
+        again = false
+        uploading?.cancel()
+        uploading = null
     }
 
     /** Clears in-memory & Compose-bound attachment caches on the main thread during sign-out teardown. */
     fun forgetMemory() {
+        cacheEpoch++
+        cancelUploads()
         bitmaps.evictAll()
         PhotoShapes.clear()
         VoicePlayback.reset()
@@ -199,10 +213,18 @@ object Attachments {
 
     /** The bytes in a file of their own, with the name given, for a player or for opening in another app. */
     suspend fun fileFor(id: String, name: String, model: AppModel): File? {
+        val epoch = cacheEpoch
         val data = data(id, model) ?: return null
+        if (epoch != cacheEpoch) return null
         return withContext(Dispatchers.IO) {
+            if (epoch != cacheEpoch) return@withContext null
             val dir = File(cache, "open/${safeName(id, "att")}").apply { mkdirs() }
-            File(dir, safeName(name, "file")).apply { writeBytes(data) }
+            val out = File(dir, safeName(name, "file")).apply { writeBytes(data) }
+            if (epoch != cacheEpoch) {
+                runCatching { out.delete() }
+                return@withContext null
+            }
+            out
         }
     }
 
@@ -786,19 +808,23 @@ object Attachments {
      * (offline, signed out) ends it.
      */
     private suspend fun uploadOnce(model: AppModel) {
+        val expectedAccount = model.accountId
+        if (expectedAccount.isEmpty()) return
         val noDrive = mutableSetOf<String>()
-        val problem = sendAll(model, noDrive)
+        val problem = sendAll(model, expectedAccount, noDrive)
+        if (model.accountId != expectedAccount) return
         val left = waiting(model)
         val why = if (noDrive.isNotEmpty() && (problem == null || problem == UploadState.Problem.failed)) UploadState.Problem.needsDrive else problem
         model.uploads = UploadState(left, why.takeIf { left > 0 }, noDrive)
     }
 
     /** The pass itself: returns why some were left, adding the spaces without a Drive to `noDrive`. */
-    private suspend fun sendAll(model: AppModel, noDrive: MutableSet<String>): UploadState.Problem? {
+    private suspend fun sendAll(model: AppModel, expectedAccount: String, noDrive: MutableSet<String>): UploadState.Problem? {
+        val apiClient = model.api
         var problem: UploadState.Problem? = null
         for (item in pending) {
-            if (model.account == null) return problem
-            if (item.account != null && item.account != model.accountId) continue
+            if (model.account == null || model.accountId != expectedAccount) return problem
+            if (item.account != null && item.account != expectedAccount) continue
             if (item.vaultId in noDrive) continue
             if ((refused[item.id]?.until ?: 0) > System.currentTimeMillis()) { problem = UploadState.Problem.failed; continue }
             val f = file(item.id)
@@ -806,7 +832,10 @@ object Attachments {
             if (!exists) { withContext(Dispatchers.IO) { updatePending { it.filter { p -> p.id != item.id } } }; continue }
             val result = try {
                 val data = withContext(Dispatchers.IO) { f.readBytes() }
-                model.api.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
+                if (model.accountId != expectedAccount) return problem
+                apiClient.upload(item.id, data, if (item.sealed) "application/octet-stream" else item.mime, item.vaultId, item.sealed, item.fileName, item.width, item.height, item.duration)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (_: dev.notesapp.core.ApiError.Status) {
                 ServerApi.UploadResult.Rejected
             } catch (_: dev.notesapp.core.ApiError.SignedOut) {
@@ -814,6 +843,7 @@ object Attachments {
             } catch (_: Exception) {
                 return UploadState.Problem.offline
             }
+            if (model.accountId != expectedAccount) return problem
             when (result) {
                 ServerApi.UploadResult.Ok -> {
                     refused.remove(item.id)
@@ -897,8 +927,14 @@ object Attachments {
     }
 
     private suspend fun decode(id: String, model: AppModel, edge: Int, key: String): Bitmap? {
+        val epoch = cacheEpoch
         val data = data(id, model) ?: return null
+        if (epoch != cacheEpoch) return null
         val b = withContext(Dispatchers.Default) { decodeScaled(data, edge) } ?: return null
+        if (epoch != cacheEpoch) {
+            runCatching { b.recycle() }
+            return null
+        }
         bitmaps.put(key, b)
         return b
     }

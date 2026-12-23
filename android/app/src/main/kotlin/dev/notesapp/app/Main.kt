@@ -174,9 +174,36 @@ fun Root() {
         }
         UpdateQuestion()
         CallOverlayHost()
+        LaunchedEffect(model.pendingGuestCallToken, model.phase) {
+            if (model.phase == AppModel.Phase.loading) return@LaunchedEffect
+            val tok = model.pendingGuestCallToken ?: return@LaunchedEffect
+            model.pendingGuestCallToken = null
+            model.calls.openGuestCall(tok)
+        }
         if (model.phase == AppModel.Phase.signedIn && !model.addingAccount) {
-            LaunchedEffect(model.sharedText, model.sharedUris, model.pendingCaptureVault, model.loaded) {
+            LaunchedEffect(
+                model.sharedText,
+                model.sharedUris,
+                model.pendingCaptureVault,
+                model.pendingOpenVault,
+                model.pendingOpenEntry,
+                model.loaded,
+            ) {
                 if (!model.loaded) return@LaunchedEffect
+                model.pendingOpenVault?.let { vid ->
+                    model.pendingOpenVault = null
+                    val v = model.vault(vid)
+                    if (v != null && (!v.hidden || vid in model.openVaults)) {
+                        model.page = Page.forSpace(v, vid in model.lockedVaults)
+                    }
+                }
+                model.pendingOpenEntry?.let { cid ->
+                    model.pendingOpenEntry = null
+                    val lockedVid = model.index.lockedCards[cid]
+                    if (lockedVid == null || model.vault(lockedVid)?.hidden != true) {
+                        model.openEntry = cid
+                    }
+                }
                 val capVault = model.pendingCaptureVault
                 if (capVault != null) {
                     model.pendingCaptureVault = null
@@ -744,9 +771,13 @@ private fun Sidebar(
             Box(Modifier.weight(1f)) { SettingsPage(null, tab = true, onInside = onInside) }
         } else if (paged) {
             folderTabsRow()
-            androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.weight(1f), key = { folderTabs[it].id }) { page ->
+            androidx.compose.foundation.pager.HorizontalPager(
+                pager,
+                Modifier.weight(1f),
+                key = { folderTabs.getOrNull(it)?.id ?: "tab-$it" },
+            ) { page ->
                 LazyColumn(Modifier.fillMaxSize().padding(horizontal = 10.dp), contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
-                    spaceItems(folderTabs[page].id)
+                    folderTabs.getOrNull(page)?.id?.let { spaceItems(it) }
                 }
             }
         } else {
@@ -1157,6 +1188,11 @@ object WebImages {
     private val failed = mutableSetOf<String>()
     private val loading = mutableMapOf<String, CompletableDeferred<ImageBitmap?>>()
 
+    fun clear() {
+        cache.evictAll()
+        synchronized(lock) { failed.clear() }
+    }
+
     private fun isAllowedUrl(url: String): Boolean {
         val uri = runCatching { URI(url) }.getOrNull() ?: return false
         return when (uri.scheme?.lowercase()) {
@@ -1204,6 +1240,8 @@ object WebImages {
                     if (c.contentLengthLong > MAX_BYTES) return@withContext null
                     val bytes = c.inputStream.use { it.readBounded(MAX_BYTES) } ?: return@withContext null
                     Attachments.decodeScaled(bytes, EDGE)?.asImageBitmap()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 } finally {

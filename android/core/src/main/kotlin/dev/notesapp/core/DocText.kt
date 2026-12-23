@@ -15,13 +15,17 @@ data class TextStyle(
     /** Hidden words keep a tint of their own in the editor, and show as dots in a bubble. */
     val hidden: Boolean = false,
     val link: String? = null,
+    /** Original attributes on a `link` mark (e.g. `target`, `rel`, `class`) so editing preserves them. */
+    val linkAttrs: JsonObject? = null,
+    /** Additional unknown TipTap marks (e.g. `pttStyle` ANSI colors, `highlight`) preserved verbatim across edits. */
+    val extraMarks: List<JsonElement> = emptyList(),
     /** A link to another entry, by its ID; the text is its title. */
     val card: String? = null,
     /** A placeholder for a node kept aside, such as a photo: its key in the stash. */
     val node: String? = null,
 ) {
-    /** What typing next to it carries on: the marks, not what a link or placeholder stands for. */
-    val carried: TextStyle? get() = copy(link = null, card = null, node = null).takeIf { it != PLAIN }
+    /** What typing next to it carries on: the marks, not what a link, unknown mark, or placeholder stands for. */
+    val carried: TextStyle? get() = copy(link = null, linkAttrs = null, extraMarks = emptyList(), card = null, node = null).takeIf { it != PLAIN }
 
     companion object { val PLAIN = TextStyle() }
 }
@@ -137,7 +141,7 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
 
         fun headingLevel(s: String): Int? {
             val hashes = s.takeWhile { it == '#' }.length
-            return if (hashes in 1..3 && s.substring(hashes).startsWith(" ")) hashes else null
+            return if (hashes in 1..6 && s.substring(hashes).startsWith(" ")) hashes else null
         }
 
         /**
@@ -166,6 +170,9 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
 
         /** Where a card link's own label is kept while it's shown as Locked or Not shared. */
         fun labelKey(id: String, shown: String) = "label:$id:$shown"
+
+        /** Where a card link's full original attrs are kept when it carries extra attributes beyond id/label. */
+        fun cardAttrsKey(id: String, shown: String) = "cardAttrs:$id:$shown"
 
         /** Text cut where `||words||` marks words to hide; the bars go. */
         fun hiddenRuns(s: String): List<Pair<String, Boolean>> {
@@ -232,7 +239,7 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
             when (node["type"].str) {
                 "paragraph" -> { newLine(); add(prefix); paragraph(node["content"].arr.orEmpty()) }
                 "heading" -> {
-                    val level = (node["attrs"]["level"].long ?: 1).toInt().coerceIn(1, 3)
+                    val level = (node["attrs"]["level"].long ?: 1).toInt().coerceIn(1, 6)
                     newLine(); add(prefix + "#".repeat(level) + " "); inline(node["content"].arr.orEmpty())
                 }
                 "bulletList", "orderedList" -> list(node, prefix, 0)
@@ -307,11 +314,15 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
                 "text" -> add(keepingBars(n["text"].str ?: ""), styled(n["marks"].arr.orEmpty()))
                 "hardBreak" -> add(" ")
                 "cardLink" -> {
-                    val id = n["attrs"]["id"].str ?: ""
-                    val label = n["attrs"]["label"].str ?: ""
+                    val attrsObj = n["attrs"].obj
+                    val id = attrsObj?.get("id").str ?: ""
+                    val label = attrsObj?.get("label").str ?: ""
                     val shown = titleOf?.title(id, label) ?: label
                     // Shown as Locked or Not shared here, but saved back with its own label.
                     if (shown != label && (shown == CardIndex.LOCKED_TITLE || shown == CardIndex.UNSHARED_TITLE)) stash[labelKey(id, shown)] = j(label)
+                    if (attrsObj != null && attrsObj.keys.any { it != "id" && it != "label" }) {
+                        stash[cardAttrsKey(id, shown)] = attrsObj
+                    }
                     add(shown, TextStyle(card = id))
                 }
                 else -> placeholder(n, false)
@@ -320,16 +331,22 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
 
         fun styled(marks: List<JsonElement>): TextStyle? {
             var s = TextStyle.PLAIN
-            for (m in marks) s = when (m["type"].str) {
-                "bold" -> s.copy(bold = true)
-                "italic" -> s.copy(italic = true)
-                "code" -> s.copy(code = true)
-                "strike" -> s.copy(strike = true)
-                "underline" -> s.copy(underline = true)
-                "link" -> s.copy(link = m["attrs"]["href"].str)
-                "hidden" -> s.copy(hidden = true)
-                else -> s
+            val extra = mutableListOf<JsonElement>()
+            for (m in marks) when (m["type"].str) {
+                "bold" -> s = s.copy(bold = true)
+                "italic" -> s = s.copy(italic = true)
+                "code" -> s = s.copy(code = true)
+                "strike" -> s = s.copy(strike = true)
+                "underline" -> s = s.copy(underline = true)
+                "link" -> {
+                    val attrsObj = m["attrs"].obj
+                    val extras = attrsObj?.takeIf { it.keys.any { k -> k != "href" } }
+                    s = s.copy(link = attrsObj?.get("href").str, linkAttrs = extras)
+                }
+                "hidden" -> s = s.copy(hidden = true)
+                else -> extra.add(m)
             }
+            if (extra.isNotEmpty()) s = s.copy(extraMarks = extra)
             return s.takeIf { it != TextStyle.PLAIN }
         }
     }
@@ -357,11 +374,54 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
     /** Drops an empty `content` array, which ProseMirror leaves out for empty blocks. */
     private fun pruned(o: JsonObject): JsonObject = if (o["content"].arr?.isEmpty() == true) JsonObject(o - "content") else o
 
-    /** A line that is nothing but one placeholder. */
-    private fun placeholderBlock(line: Line): JsonElement? {
-        val runs = line.runs().filter { line.text.substring(it.first, it.second).isNotBlank() }
-        val key = runs.singleOrNull()?.third?.node ?: return null
-        return if (key.startsWith("b")) stash[key] else null
+    /**
+     * Converts one line into one or more block nodes, splitting any stashed block placeholder (`"b*"`) into its own
+     * sibling block so block nodes (`photo`, `file`, unknown blocks like `table`) are never nested inside a paragraph
+     * or heading.
+     */
+    private fun paragraphOrBlocks(line: Line, headingLevel: Int? = null): List<JsonElement> {
+        fun textBlock(l: Line): JsonObject = if (headingLevel != null) {
+            pruned(jobj("type" to j("heading"), "attrs" to jobj("level" to j(headingLevel)), "content" to jarr(inline(l, true))))
+        } else {
+            pruned(jobj("type" to j("paragraph"), "content" to jarr(inline(l, false))))
+        }
+        val runs = line.runs()
+        if (runs.none { it.third?.node?.startsWith("b") == true && stash.containsKey(it.third?.node) }) {
+            return listOf(textBlock(line))
+        }
+        val out = mutableListOf<JsonElement>()
+        var segStart = 0
+        fun flushText(end: Int) {
+            if (end <= segStart) return
+            val sub = Line(line.text.substring(segStart, end), line.styles.subList(segStart, end))
+            if (sub.text.isBlank() && sub.styles.all { it?.node == null && it?.card == null }) return
+            val nodes = inline(sub, headingLevel != null)
+            if (nodes.isNotEmpty()) {
+                out.add(
+                    if (headingLevel != null) {
+                        pruned(jobj("type" to j("heading"), "attrs" to jobj("level" to j(headingLevel)), "content" to jarr(nodes)))
+                    } else {
+                        pruned(jobj("type" to j("paragraph"), "content" to jarr(nodes)))
+                    },
+                )
+            }
+        }
+        for ((a, b, style) in runs) {
+            val key = style?.node
+            val stashedBlock = if (key != null && key.startsWith("b")) stash[key] else null
+            if (stashedBlock != null) {
+                flushText(a)
+                out.add(stashedBlock)
+                segStart = b
+            }
+        }
+        flushText(line.text.length)
+        return out.ifEmpty {
+            listOf(
+                if (headingLevel != null) jobj("type" to j("heading"), "attrs" to jobj("level" to j(headingLevel)))
+                else jobj("type" to j("paragraph")),
+            )
+        }
     }
 
     private fun blocks(lines: List<Line>): List<JsonElement> {
@@ -413,9 +473,9 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
             i++
             val level = headingLevel(s)
             when {
-                level != null -> out.add(pruned(jobj("type" to j("heading"), "attrs" to jobj("level" to j(level)), "content" to jarr(inline(line.dropping(level + 1), true)))))
+                level != null -> out.addAll(paragraphOrBlocks(line.dropping(level + 1), headingLevel = level))
                 s.trim() == "---" -> out.add(jobj("type" to j("horizontalRule")))
-                else -> out.add(placeholderBlock(line) ?: pruned(jobj("type" to j("paragraph"), "content" to jarr(inline(line, false)))))
+                else -> out.addAll(paragraphOrBlocks(line))
             }
         }
         return out
@@ -429,7 +489,7 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
             val line = lines[i]
             val marker = taskMarker(line.text)
             if (marker == null || marker.indent > indent) { i++; continue }
-            val content = mutableListOf<JsonElement>(pruned(jobj("type" to j("paragraph"), "content" to jarr(inline(line.dropping(marker.length), false)))))
+            val content = paragraphOrBlocks(line.dropping(marker.length)).toMutableList()
             i++
             val nested = mutableListOf<Line>()
             while (i < lines.size) {
@@ -489,7 +549,7 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
             }
             if (ordered != null && ordered != marker.ordered) flush()
             if (items.isEmpty()) { ordered = marker.ordered; start = marker.number }
-            val content = mutableListOf<JsonElement>(pruned(jobj("type" to j("paragraph"), "content" to jarr(inline(line.dropping(marker.length), false)))))
+            val content = paragraphOrBlocks(line.dropping(marker.length)).toMutableList()
             i++
             val nested = mutableListOf<Line>()
             while (i < lines.size) {
@@ -521,8 +581,22 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
         for ((a, b, style) in line.runs()) {
             val s = line.text.substring(a, b)
             if (s.isEmpty()) continue
-            style?.card?.let { out.add(jobj("type" to j("cardLink"), "attrs" to jobj("id" to j(it), "label" to (stash[labelKey(it, s)] ?: j(s))))); continue }
-            style?.node?.let { key -> stash[key]?.let { out.add(it); continue } }
+            style?.card?.let {
+                val baseAttrs = stash[cardAttrsKey(it, s)]?.obj
+                val labelVal = stash[labelKey(it, s)] ?: j(s)
+                val attrs = if (baseAttrs != null) {
+                    baseAttrs.with("id", j(it)).with("label", labelVal)
+                } else {
+                    jobj("id" to j(it), "label" to labelVal)
+                }
+                out.add(jobj("type" to j("cardLink"), "attrs" to attrs))
+                continue
+            }
+            style?.node?.let { key ->
+                // Never emit a stashed block node ("b*") or its placeholder label inside an inline paragraph/heading.
+                if (key.startsWith("b")) continue
+                stash[key]?.let { out.add(it); continue }
+            }
             val marks = mutableListOf<JsonElement>()
             if (style != null) {
                 if (style.bold && !heading) marks.add(jobj("type" to j("bold")))
@@ -530,7 +604,11 @@ class DocText(val text: RichText, val stash: Map<String, JsonElement> = emptyMap
                 if (style.code) marks.add(jobj("type" to j("code")))
                 if (style.strike) marks.add(jobj("type" to j("strike")))
                 if (style.underline) marks.add(jobj("type" to j("underline")))
-                style.link?.let { marks.add(jobj("type" to j("link"), "attrs" to jobj("href" to j(it)))) }
+                style.link?.let { href ->
+                    val attrs = style.linkAttrs?.with("href", j(href)) ?: jobj("href" to j(href))
+                    marks.add(jobj("type" to j("link"), "attrs" to attrs))
+                }
+                if (style.extraMarks.isNotEmpty()) marks.addAll(style.extraMarks)
             }
             val hidden = style?.hidden == true
             // A line break inside a paragraph.

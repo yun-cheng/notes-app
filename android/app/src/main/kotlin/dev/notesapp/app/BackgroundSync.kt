@@ -25,7 +25,12 @@ class BackgroundSync(context: Context, params: WorkerParameters) : CoroutineWork
             while (model.sync == null) delay(250)
             model.sync
         } ?: return Result.success()
-        runCatching { sync.sync(); model.refresh() }
+        runCatching {
+            sync.sync()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                if (model.sync === sync) model.refresh()
+            }
+        }
         return Result.success()
     }
 

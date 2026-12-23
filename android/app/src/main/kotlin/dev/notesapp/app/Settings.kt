@@ -60,23 +60,82 @@ object Settings {
     var chatFolder by mutableStateOf(FolderTab.ALL)
         private set
 
-    fun chatFolderAs(id: String) { chatFolder = id; save("chatFolder", id) }
+    fun chatFolderAs(id: String) {
+        chatFolder = id
+        val key = if (activeAccountId.isNotBlank()) "chatFolder:$activeAccountId" else "chatFolder"
+        save(key, id)
+    }
 
     /** The space last open on this device, by account, for the journal to open at on a wide screen (`AppModel.homeSpace`). */
     fun lastSpace(accountId: String): String? = prefs?.getString("lastSpace:$accountId", null)
 
     fun lastSpaceAs(accountId: String, id: String) { if (lastSpace(accountId) != id) save("lastSpace:$accountId", id) }
 
-    /** Per-account set of feed post card IDs opened/read on this device. */
+    /** Per-account ordered set of feed post card IDs opened/read on this device (LRU-capped at 2000). */
     fun readFeedIds(accountId: String): Set<String> {
         if (accountId.isBlank()) return emptySet()
-        return prefs?.getStringSet("readFeedIds:$accountId", null)?.toSet() ?: emptySet()
+        val ordered = prefs?.getString("readFeedIdsOrdered:$accountId", null)
+        if (ordered != null) {
+            if (ordered.isEmpty()) return emptySet()
+            return ordered.split('\n').filterTo(LinkedHashSet()) { it.isNotEmpty() }
+        }
+        // Migrate legacy unordered StringSet once.
+        return prefs?.getStringSet("readFeedIds:$accountId", null)?.toCollection(LinkedHashSet()) ?: emptySet()
     }
 
     fun saveReadFeedIds(accountId: String, ids: Set<String>) {
         if (accountId.isBlank()) return
-        val capped = if (ids.size > 2000) ids.toList().takeLast(2000).toSet() else ids
-        prefs?.edit()?.putStringSet("readFeedIds:$accountId", capped)?.apply()
+        val list = if (ids.size > 2000) ids.toList().takeLast(2000) else ids.toList()
+        prefs?.edit()
+            ?.putString("readFeedIdsOrdered:$accountId", list.joinToString("\n"))
+            ?.remove("readFeedIds:$accountId")
+            ?.apply()
+    }
+
+    fun clearReadFeedIds(accountId: String) {
+        if (accountId.isBlank()) return
+        prefs?.edit()
+            ?.remove("readFeedIdsOrdered:$accountId")
+            ?.remove("readFeedIds:$accountId")
+            ?.apply()
+    }
+
+    /** Clears all account-scoped preferences when an account is signed out and wiped. */
+    fun clearAccount(accountId: String) {
+        if (accountId.isBlank()) return
+        prefs?.edit()
+            ?.remove("lastSpace:$accountId")
+            ?.remove("readFeedIdsOrdered:$accountId")
+            ?.remove("readFeedIds:$accountId")
+            ?.remove("features:$accountId")
+            ?.remove("chatFolder:$accountId")
+            ?.remove("placeChoices:$accountId")
+            ?.remove("unstackedPhotoStacks:$accountId")
+            ?.remove("photoStackTopPicks:$accountId")
+            ?.apply()
+    }
+
+    private var activeAccountId: String = ""
+
+    /** Switches account-scoped UI preferences (`chatFolder`, `placeChoices`, photo stack picks) so they never leak across accounts. */
+    fun bindAccount(accountId: String) {
+        activeAccountId = accountId
+        if (accountId.isBlank()) {
+            chatFolder = FolderTab.ALL
+            placeChoices = emptyMap()
+            unstackedPhotoStacks = emptySet()
+            photoStackTopPicks = emptyMap()
+            return
+        }
+        val p = prefs ?: return
+        chatFolder = p.getString("chatFolder:$accountId", null) ?: FolderTab.ALL
+        placeChoices = p.getString("placeChoices:$accountId", null)?.let { raw ->
+            runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        } ?: emptyMap()
+        unstackedPhotoStacks = p.getStringSet("unstackedPhotoStacks:$accountId", null)?.toSet() ?: emptySet()
+        photoStackTopPicks = p.getString("photoStackTopPicks:$accountId", null)?.let { raw ->
+            runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull()
+        } ?: emptyMap()
     }
 
     /** Active bottom tab in the sidebar (`vaults`, `views`, `account`, or empty for default). */
@@ -161,7 +220,8 @@ object Settings {
         val next = placeChoices.toMutableMap()
         if (choice == "on" || choice == "off") next[vaultId] = choice else next.remove(vaultId)
         placeChoices = next
-        save("placeChoices", json.encodeToString(MapSerializer(String.serializer(), String.serializer()), next))
+        val key = if (activeAccountId.isNotBlank()) "placeChoices:$activeAccountId" else "placeChoices"
+        save(key, json.encodeToString(MapSerializer(String.serializer(), String.serializer()), next))
     }
 
     fun shouldAddPlace(vaultId: String?): Boolean {
@@ -248,13 +308,15 @@ object Settings {
 
     fun unstackPhotoStack(key: String) {
         unstackedPhotoStacks = unstackedPhotoStacks + key
-        prefs?.edit()?.putStringSet("unstackedPhotoStacks", unstackedPhotoStacks)?.apply()
+        val prefKey = if (activeAccountId.isNotBlank()) "unstackedPhotoStacks:$activeAccountId" else "unstackedPhotoStacks"
+        prefs?.edit()?.putStringSet(prefKey, unstackedPhotoStacks)?.apply()
     }
 
     fun setPhotoStackTopPick(key: String, photoId: String) {
         val next = photoStackTopPicks.toMutableMap()
         next[key] = photoId
         photoStackTopPicks = next
-        save("photoStackTopPicks", json.encodeToString(MapSerializer(String.serializer(), String.serializer()), next))
+        val prefKey = if (activeAccountId.isNotBlank()) "photoStackTopPicks:$activeAccountId" else "photoStackTopPicks"
+        save(prefKey, json.encodeToString(MapSerializer(String.serializer(), String.serializer()), next))
     }
 }

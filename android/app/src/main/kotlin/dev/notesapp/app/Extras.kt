@@ -69,9 +69,44 @@ object LinkPreviews {
     private val loadLock = Any()
 
     @Volatile private var loaded = false
+    @Volatile private var activeAccountId = ""
+    @Volatile private var clearEpoch = 0L
+
+    private fun prefKey(accountId: String = activeAccountId): String =
+        if (accountId.isNotBlank()) "kept:$accountId" else "kept"
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("linkPreviews", Context.MODE_PRIVATE)
+    }
+
+    /** Switches link preview storage to `accountId` so cached URLs/titles never cross account boundaries. */
+    fun switchAccount(accountId: String) {
+        if (activeAccountId == accountId && loaded) return
+        synchronized(loadLock) {
+            clearEpoch++
+            synchronized(this) {
+                kept.clear()
+                asking.clear()
+            }
+            activeAccountId = accountId
+            loaded = false
+        }
+    }
+
+    /** Clears in-memory previews (on lock / sign-out) and optionally deletes an account's disk cache. */
+    fun clear(forgetAccountId: String? = null) {
+        synchronized(loadLock) {
+            clearEpoch++
+            synchronized(this) {
+                kept.clear()
+                asking.clear()
+            }
+            loaded = false
+            if (forgetAccountId != null) {
+                prefs?.edit()?.remove(prefKey(forgetAccountId))?.remove("kept")?.apply()
+                if (activeAccountId == forgetAccountId) activeAccountId = ""
+            }
+        }
     }
 
     /** Decodes cached link previews off the main thread so cold launch never stalls on SharedPreferences JSON. */
@@ -79,7 +114,7 @@ object LinkPreviews {
         if (loaded) return
         synchronized(loadLock) {
             if (loaded) return
-            val raw = prefs?.getString("kept", null)
+            val raw = prefs?.getString(prefKey(), null)
             val decoded = raw?.let { runCatching { json.decodeFromString(ser, it) }.getOrNull() }
             if (decoded != null) {
                 synchronized(this) {
@@ -98,6 +133,8 @@ object LinkPreviews {
 
     /** The link's preview: the one kept while it's fresh, else asked of the server and kept. */
     suspend fun preview(url: String, api: ServerApi): LinkPreview? {
+        val acc = activeAccountId
+        val startEpoch = clearEpoch
         if (!loaded) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { load() }
         val now = System.currentTimeMillis()
         val was = synchronized(this) {
@@ -109,6 +146,7 @@ object LinkPreviews {
         try {
             // Not reached: what was kept stays, to be asked again next time.
             val got = runCatching { api.unfurl(url) }.getOrNull() ?: return was?.preview
+            if (activeAccountId != acc || clearEpoch != startEpoch) return null
             val useful = got.takeIf { it.title != null || it.description != null || it.image != null }
             val old = was?.preview
             val entry = if (useful == null && old != null) Kept(old, now + HOUR - WEEK) else Kept(useful, now)
@@ -119,8 +157,9 @@ object LinkPreviews {
                 if (kept.size > 500) kept = kept.entries.sortedByDescending { it.value.at }.take(400).associate { it.key to it.value }.toMutableMap()
                 snapshot = kept.toMap()
             }
+            val key = prefKey(acc)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                prefs?.edit()?.putString("kept", json.encodeToString(ser, snapshot))?.apply()
+                prefs?.edit()?.putString(key, json.encodeToString(ser, snapshot))?.apply()
             }
             return entry.preview
         } finally {

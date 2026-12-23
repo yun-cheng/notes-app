@@ -951,8 +951,11 @@ object Transcriber {
     private val done = mutableMapOf<String, Voice.Transcript>()
     /** Voice messages being transcribed now, by file ID. */
     val working = androidx.compose.runtime.mutableStateListOf<String>()
+    private val jobs = mutableMapOf<String, kotlinx.coroutines.Job>()
 
     fun clear() {
+        val active = synchronized(jobs) { jobs.values.toList().also { jobs.clear() } }
+        active.forEach { it.cancel() }
         done.clear()
         working.clear()
     }
@@ -1023,22 +1026,56 @@ object Transcriber {
 
     fun start(id: String, samples: FloatArray, vaultId: String, model: AppModel) {
         val api = model.api
+        val expectedAccount = model.accountId
+        val expectedRepo = model.repo
+        if (expectedAccount.isEmpty()) return
         if (id !in working) working.add(id)
-        model.scope.launch {
-            try { transcribe(id, samples, vaultId, model, api) } finally { working.remove(id) }
+        val job = model.scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val myJob = coroutineContext[kotlinx.coroutines.Job]
+            try {
+                transcribe(id, samples, vaultId, expectedAccount, expectedRepo, model, api)
+            } finally {
+                val removed = synchronized(jobs) {
+                    if (jobs[id] === myJob) {
+                        jobs.remove(id)
+                        true
+                    } else false
+                }
+                if (removed) working.remove(id)
+            }
         }
+        synchronized(jobs) { jobs.put(id, job)?.cancel() }
+        job.start()
     }
 
-    private suspend fun transcribe(id: String, samples: FloatArray, vaultId: String, model: AppModel, api: ServerApi) {
+    private suspend fun transcribe(
+        id: String,
+        samples: FloatArray,
+        vaultId: String,
+        expectedAccount: String,
+        expectedRepo: dev.notesapp.core.Repository,
+        model: AppModel,
+        api: ServerApi,
+    ) {
+        fun stillValid(): Boolean =
+            model.accountId == expectedAccount &&
+                model.repo === expectedRepo &&
+                vaultId !in model.lockedVaults
         val cuts = listOf(0) + Voice.cutPoints(samples) + samples.size
         val pieces = mutableListOf<Voice.Piece>()
         for (i in 0 until cuts.size - 1) {
+            if (!stillValid()) return
             if (cuts[i] >= cuts[i + 1]) continue
             try {
                 val wav = withContext(Dispatchers.Default) { Voice.wav(samples, cuts[i], cuts[i + 1]) }
+                if (!stillValid()) return
                 val r = api.transcribe(vaultId, wav)
+                if (!stillValid()) return
                 pieces.add(Voice.Piece(cuts[i].toDouble() / Voice.RATE, r.text, r.language, r.cues))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: ServerApi.TranscribeError) {
+                if (!stillValid()) return
                 when (e) {
                     is ServerApi.TranscribeError.Limit -> model.say("That's an hour of voice today. It wasn't transcribed.")
                     is ServerApi.TranscribeError.Offline -> model.say("The voice message will be transcribed when you're online.")
@@ -1047,6 +1084,7 @@ object Transcriber {
                 return
             }
         }
+        if (!stillValid()) return
         done[id] = Voice.join(pieces)
         apply(model)
     }

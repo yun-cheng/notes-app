@@ -252,8 +252,13 @@ private fun TagRow(tag: Card, group: TagGroup? = null, rank: Int? = null) {
             TagColorDot(tag)
             if (tag.pinned) Icon(Icons.Outlined.PushPin, "Pinned to the sidebar", Modifier.size(16.dp), tint = Theme.muted)
             Column(Modifier.weight(1f)) {
+                val spaceNames = vaults?.mapNotNull { vid ->
+                    val v = model.vault(vid) ?: return@mapNotNull null
+                    val locked = v.id in model.lockedVaults
+                    if (v.hidden && locked) null else v.resolveLockedDisplay(locked).name
+                }
                 Text(tag.displayTitle, color = Theme.text, fontWeight = FontWeight.SemiBold)
-                Text((if (count == 1) "1 entry" else "$count entries") + " · " + (vaults?.mapNotNull { model.vault(it)?.name }?.joinToString(", ") ?: "All spaces"), fontSize = 12.sp, color = Theme.muted)
+                Text((if (count == 1) "1 entry" else "$count entries") + " · " + (spaceNames?.joinToString(", ")?.ifEmpty { "Hidden space" } ?: "All spaces"), fontSize = 12.sp, color = Theme.muted)
             }
             if (group != null) {
                 Icon(Icons.Outlined.KeyboardArrowUp, "Move up", Modifier.size(28.dp).clickable(enabled = group.members.first().id != tag.id) { members(moveMember(group.members.map { it.id }, tag.id, -1)) }, tint = Theme.muted)

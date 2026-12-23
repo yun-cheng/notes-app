@@ -145,6 +145,7 @@ class CallController(private val model: AppModel, private val context: Context) 
     private var wasMutedBeforeDeafen: Boolean = false
     private var prevRemotePeers: Set<String> = emptySet()
     private var captionStream: CallCaptionStreamClient? = null
+    private var refreshActiveJob: Job? = null
     @Volatile private var lastInterimBroadcastMs: Long = 0L
     @Volatile private var lastInterimBroadcastId: String = ""
     @Volatile private var lastReactionSentMs: Long = 0L
@@ -153,8 +154,10 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     val incomingCall: CallSession?
         get() {
+            if (model.phase != AppModel.Phase.signedIn) return null
             if (currentCall != null || guestCall != null) return null
             val me = model.accountId
+            if (me.isBlank()) return null
             return activeCalls.firstOrNull { c ->
                 val v = model.vault(c.vaultId)
                 val hiddenLocked = v != null && v.hidden && v.id in model.lockedVaults
@@ -293,18 +296,27 @@ class CallController(private val model: AppModel, private val context: Context) 
     }
 
     fun refreshActive() {
+        val expectedAccount = model.accountId
+        val apiClient = model.api
         val hasShared = model.vaults.any { (it.members ?: 1) > 1 && !it.isWithheld }
-        if ((!hasShared && currentCall == null) || model.api.token == null) {
+        if (expectedAccount.isBlank() || model.phase != AppModel.Phase.signedIn || (!hasShared && currentCall == null) || apiClient.token == null) {
             if (activeCalls.isNotEmpty()) activeCalls = emptyList()
             updateRingtone()
             return
         }
-        model.scope.launch {
-            runCatching { model.api.activeCalls() }.onSuccess { list ->
-                activeCalls = list
-                updateRingtone()
-                syncCallService()
+        refreshActiveJob?.cancel()
+        refreshActiveJob = model.scope.launch {
+            val list = try {
+                apiClient.activeCalls()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@launch
             }
+            if (model.accountId != expectedAccount || model.phase != AppModel.Phase.signedIn) return@launch
+            activeCalls = list
+            updateRingtone()
+            syncCallService()
         }
     }
 
@@ -807,7 +819,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
         val rtc = WebRtcCallEngine(
             context = context,
-            scope = model.scope,
+            parentScope = model.scope,
             myPeerId = myPeer,
             iceServers = iceServers,
             sendSignal = { toPeer, kind, payload ->
@@ -941,21 +953,27 @@ class CallController(private val model: AppModel, private val context: Context) 
             model.say("Leave your current call before opening another.")
             return
         }
+        val startGen = sessionGen
         guestToken = token
         guestLobby = null
         guestLoading = true
         model.scope.launch {
             try {
                 val (session, ice) = model.api.publicCall(token)
+                if (startGen != sessionGen || guestToken != token) return@launch
                 guestIceServers = ice
                 guestLobby = session
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                guestToken = null
-                model.say(e.message ?: "This call link has expired or ended.")
+                if (startGen == sessionGen && guestToken == token) {
+                    guestToken = null
+                    model.say(e.message ?: "This call link has expired or ended.")
+                }
             } finally {
-                guestLoading = false
+                if (startGen == sessionGen && (guestToken == token || guestToken == null)) {
+                    guestLoading = false
+                }
             }
         }
     }
@@ -1048,7 +1066,7 @@ class CallController(private val model: AppModel, private val context: Context) 
         var mediaInitialized = false
         val rtc = WebRtcCallEngine(
             context = context,
-            scope = model.scope,
+            parentScope = model.scope,
             myPeerId = myPeer,
             iceServers = iceServers,
             sendSignal = { toPeer, kind, payload ->
@@ -1098,6 +1116,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
         if (!guestWaiting) {
             ensureGuestMedia(session)
+            if (gen != sessionGen) return
         }
 
         val evStream = CallEventStream.forGuest(
@@ -1604,6 +1623,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun toggleVideo() {
         val rtc = engine ?: return
+        val gen = sessionGen
         val want = !rtc.snapshot().video
         model.scope.launch {
             if (want) {
@@ -1622,7 +1642,9 @@ class CallController(private val model: AppModel, private val context: Context) 
                 )
                 delay(80L)
             }
+            if (gen != sessionGen || engine !== rtc) return@launch
             val actual = withContext(Dispatchers.Default) { rtc.setVideo(want) }
+            if (gen != sessionGen || engine !== rtc) return@launch
             syncMediaPatch(video = actual)
             lastFgsSig = null
             syncCallService()
@@ -1643,6 +1665,7 @@ class CallController(private val model: AppModel, private val context: Context) 
 
     fun startScreenShare(permissionData: Intent) {
         val rtc = engine ?: return
+        val gen = sessionGen
         // Android 14+ requires the mediaProjection foreground service type BEFORE calling getMediaProjection.
         val spec = ongoingNotificationSpec()
         lastFgsSig = null
@@ -1658,14 +1681,20 @@ class CallController(private val model: AppModel, private val context: Context) 
         )
         model.scope.launch {
             delay(120L)
+            if (gen != sessionGen || engine !== rtc) return@launch
             val started = withContext(Dispatchers.Default) {
                 rtc.startScreenShare(permissionData) {
                     model.scope.launch(Dispatchers.Main) {
+                        if (gen != sessionGen || engine !== rtc) return@launch
                         syncMediaPatch(screen = false)
                         lastFgsSig = null
                         syncCallService()
                     }
                 }
+            }
+            if (gen != sessionGen || engine !== rtc) {
+                if (started) withContext(Dispatchers.Default) { rtc.stopScreenShare() }
+                return@launch
             }
             if (started) syncMediaPatch(screen = true)
             lastFgsSig = null
@@ -1761,14 +1790,40 @@ class CallController(private val model: AppModel, private val context: Context) 
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
     }
 
-    fun cleanup() {
+    /** Tears down call state and media. Returns `(memberCallId, peerId)` when the caller will invoke `leaveCall` before revoking the session token. */
+    fun cleanup(sendRemoteLeave: Boolean = true, leavingToken: String? = null): Pair<String, String>? {
+        val leavingMemberCall = currentCall
+        val leavingGuestToken = guestToken
+        val leavingGuestCall = guestCall
+        val leavingPeer = peerId
+        val apiClient = if (leavingToken != null) dev.notesapp.core.ServerApi(model.api.site, leavingToken) else model.api
         stopPolling()
+        refreshActiveJob?.cancel()
+        refreshActiveJob = null
+        activeCalls = emptyList()
+        declinedIds.clear()
+        loggedCallIds.clear()
+        busy = false
         currentCall = null
         guestCall = null
         guestLobby = null
         guestToken = null
+        guestLoading = false
         greenRoom = null
         teardownMedia()
+        if (leavingGuestCall != null && leavingGuestToken != null) {
+            model.scope.launch(Dispatchers.IO) {
+                runCatching { apiClient.leavePublicCall(leavingGuestToken, leavingPeer) }
+            }
+        }
+        val pendingMemberLeave = leavingMemberCall?.let { it.id to leavingPeer }
+        if (sendRemoteLeave && pendingMemberLeave != null && apiClient.token != null) {
+            model.scope.launch(Dispatchers.IO) {
+                runCatching { apiClient.leaveCall(pendingMemberLeave.first, pendingMemberLeave.second) }
+            }
+            return null
+        }
+        return pendingMemberLeave
     }
 
     private companion object {

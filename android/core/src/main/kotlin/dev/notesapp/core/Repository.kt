@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -41,6 +42,17 @@ class Repository(
     var onChange: (() -> Unit)? = null
     private var logged = 0
     private var lastCreated = 0L
+    private var cursorResetGen = 0L
+
+    @Serializable
+    data class PendingConflict(val loser: CardRecord, val winner: CardRecord)
+
+    private val pendingConflictsSer = ListSerializer(PendingConflict.serializer())
+
+    private fun resetCursorLocked() {
+        cursorResetGen++
+        store.setMeta(CURSOR_KEY, "0")
+    }
 
     fun setMainVault(id: String?) { mainVaultId = id }
     fun action() = UUID.randomUUID().toString()
@@ -536,8 +548,8 @@ class Repository(
         }
     }
 
-    /** Removes a flushed vault op, preserving any newer edits merged while it was in flight and atomically overlaying `saved`. */
-    suspend fun finishVaultOp(sent: PendingVaultOp, saved: Vault? = null) = locked {
+    /** Removes a flushed vault op, preserving any newer edits merged while it was in flight and atomically overlaying `saved` or `allVaults`. */
+    suspend fun finishVaultOp(sent: PendingVaultOp, saved: Vault? = null, allVaults: List<Vault>? = null) = locked {
         val ops = readPendingOps()
         val next = mutableListOf<PendingVaultOp>()
         for (item in ops) {
@@ -589,7 +601,18 @@ class Repository(
             val overlaid = VaultOps.overlay(listOf(saved), existing, relevantOps, defaultAi)
             store.putVaults(overlaid)
             keyring.setVaults(store.listVaults())
-            if (overlaid.any { !it.isWithheld && known[it.id]?.isWithheld != false }) store.setMeta(CURSOR_KEY, "0")
+            if (overlaid.any { !it.isWithheld && known[it.id]?.isWithheld != false }) resetCursorLocked()
+            onChange?.invoke()
+        } else if (allVaults != null) {
+            // Apply atomically under Repository.lock with remaining pending ops overlaid so concurrent local edits
+            // (such as encrypting a vault) are never overwritten by a stale pre-encryption server snapshot.
+            val existing = store.listVaults()
+            val known = existing.associateBy { it.id }
+            val defaultAi = store.getMeta(VaultOps.DEFAULT_AI_KEY) ?: "write"
+            val overlaid = VaultOps.overlay(allVaults, existing, next, defaultAi)
+            store.putVaults(overlaid)
+            keyring.setVaults(store.listVaults())
+            if (overlaid.any { !it.isWithheld && known[it.id]?.isWithheld != false }) resetCursorLocked()
             onChange?.invoke()
         }
     }
@@ -651,9 +674,11 @@ class Repository(
             if (r.id !in goneSet || VaultCrypto.isEncrypted(r.payload) || r.vault_id in encrypted || keyring.isEncrypted(r.vault_id)) return@filter false
             if (r.id in knownSharedIds) return@filter true
             val prev = knownById[r.vault_id]
-            prev != null && !prev.isWithheld && !prev.isEncrypted
+            prev != null && !prev.isWithheld && !prev.isEncrypted && !prev.isPrivate && !prev.hidden
         }
-        val rescued = dirtyLost.map(::decode).filter { !it.sealed && !it.deleted && it.type != CardType.tag && !it.isBlank }
+        val rescued = dirtyLost.map(::decode).filter {
+            !it.sealed && !it.deleted && it.type != CardType.tag && !it.isBlank && !it.viewOnce && it.expiresAt == null
+        }
         store.replaceVaults(effectiveVaults)
         setMeta(SHARED_KEY, sharedCardsSer, shared)
         keyring.setVaults(effectiveVaults)
@@ -688,7 +713,7 @@ class Repository(
         val known = store.listVaults().associateBy { it.id }
         store.putVaults(vaults)
         keyring.setVaults(store.listVaults())
-        if (vaults.any { !it.isWithheld && known[it.id]?.isWithheld != false }) store.setMeta(CURSOR_KEY, "0")
+        if (vaults.any { !it.isWithheld && known[it.id]?.isWithheld != false }) resetCursorLocked()
         onChange?.invoke()
     }
 
@@ -732,32 +757,86 @@ class Repository(
         recordMirror?.get(id)?.let { recordMirror?.put(id, it.copy(seq = seq)) }
     }
     suspend fun cursor() = locked { store.getMeta(CURSOR_KEY)?.toLongOrNull() ?: 0L }
-    suspend fun setCursor(seq: Long) = locked { store.setMeta(CURSOR_KEY, seq.toString()) }
+    suspend fun cursorWithGen(): Pair<Long, Long> = locked { (store.getMeta(CURSOR_KEY)?.toLongOrNull() ?: 0L) to cursorResetGen }
+    suspend fun setCursor(seq: Long) = locked {
+        if (seq == 0L) cursorResetGen++
+        store.setMeta(CURSOR_KEY, seq.toString())
+    }
+    /** Advances the pull cursor only if nothing reset it to 0 while the pull page was in flight. */
+    suspend fun advanceCursor(expectedGen: Long, seq: Long): Boolean = locked {
+        if (cursorResetGen != expectedGen) return@locked false
+        store.setMeta(CURSOR_KEY, seq.toString())
+        true
+    }
 
     suspend fun saveConflictCopy(loserRecord: CardRecord, winnerRecord: CardRecord) = locked {
+        // Atomically queue locked encrypted conflicts under Repository.lock so a concurrent vault lock
+        // cannot lose the conflict between check and write.
+        if (VaultCrypto.isEncrypted(loserRecord.payload) && !keyring.hasKey(loserRecord.vault_id)) {
+            queueLockedConflictLocked(loserRecord, winnerRecord)
+            return@locked
+        }
+        saveConflictCopyLocked(loserRecord, winnerRecord)
+    }
+
+    /** Queues a locked encrypted conflict so it can be materialized once the user unlocks its vault. */
+    suspend fun queueLockedConflict(loserRecord: CardRecord, winnerRecord: CardRecord) = locked {
+        queueLockedConflictLocked(loserRecord, winnerRecord)
+    }
+
+    private fun queueLockedConflictLocked(loserRecord: CardRecord, winnerRecord: CardRecord) {
+        val existing = meta(PENDING_CONFLICTS_KEY, pendingConflictsSer).orEmpty()
+        val deduped = existing.filterNot { it.loser.id == loserRecord.id && it.loser.updated_at == loserRecord.updated_at }
+        setMeta(PENDING_CONFLICTS_KEY, pendingConflictsSer, (deduped + PendingConflict(loserRecord, winnerRecord)).takeLast(100))
+    }
+
+    /** Materializes any queued encrypted conflicts for `vaultId` after its key has been loaded into the keyring. */
+    suspend fun drainPendingConflicts(vaultId: String): Int = locked {
+        if (!keyring.hasKey(vaultId)) return@locked 0
+        val existing = meta(PENDING_CONFLICTS_KEY, pendingConflictsSer).orEmpty()
+        if (existing.isEmpty()) return@locked 0
+        val remaining = mutableListOf<PendingConflict>()
+        var created = 0
+        for (item in existing) {
+            if (item.loser.vault_id == vaultId) {
+                if (saveConflictCopyLocked(item.loser, item.winner)) created++
+            } else {
+                remaining.add(item)
+            }
+        }
+        if (remaining.size != existing.size) {
+            setMeta(PENDING_CONFLICTS_KEY, pendingConflictsSer, remaining.ifEmpty { null })
+        }
+        created
+    }
+
+    private suspend fun saveConflictCopyLocked(loserRecord: CardRecord, winnerRecord: CardRecord): Boolean {
         val loser = decode(loserRecord)
         val winner = decode(winnerRecord)
-        if (loser.sealed || loser.deleted || loser.type == CardType.tag || loser.isBlank) return@locked
-        if (loser.title == winner.title && loser.content == winner.content) return@locked
+        if (loser.sealed || loser.deleted || loser.type == CardType.tag || loser.isBlank || loser.viewOnce || loser.expiresAt != null) return false
+        if (loser.title == winner.title && loser.content == winner.content && loser.morePages == winner.morePages) return false
         val vaultList = store.listVaults()
         val vaults = vaultList.associateBy { it.id }
-        val targetVault = vaults[loser.vaultId]?.takeIf { !it.isWithheld && it.role != "viewer" && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
-            ?: if (keyring.isEncrypted(loser.vaultId)) return@locked else writableFallbackVaultId(vaultList) ?: return@locked
+        val srcVault = vaults[loser.vaultId]
+        val targetVault = srcVault?.takeIf { !it.isWithheld && it.role != "viewer" && (!it.isEncrypted || keyring.hasKey(it.id)) }?.id
+            ?: if (keyring.isEncrypted(loser.vaultId) || srcVault?.isEncrypted == true || srcVault?.isPrivate == true || srcVault?.hidden == true) {
+                return false
+            } else {
+                writableFallbackVaultId(vaultList) ?: return false
+            }
         saveCopy(loser, targetVault, "conflict copy")
+        return true
     }
 
     private suspend fun saveCopy(card: Card, targetVault: String, suffix: String) {
-        var f = jobj(
-            "type" to j("note"), "title" to j("${card.displayTitle} ($suffix)"), "content" to card.content, "tags" to jstrings(card.tags),
-            "createdAt" to j(card.createdAt),
-        )
-        if (card.type == CardType.todo) {
-            f = f.with("type", j("todo"))
-                .with("status", card.payload["status"] ?: j("open"))
-                .with("due", card.payload["due"] ?: JsonNull)
-                .with("completedAt", card.payload["completedAt"] ?: JsonNull)
-        }
-        write(newCard(null, targetVault, card.createdAt, f))
+        val base = LinkedHashMap<String, JsonElement>(card.payload)
+        for (drop in EPHEMERAL_COPY_KEYS) base.remove(drop)
+        base["title"] = j("${card.displayTitle} ($suffix)")
+        if (base["type"] == null) base["type"] = j(card.type.name)
+        if (base["content"] == null) base["content"] = card.content
+        if (base["tags"] == null) base["tags"] = jstrings(card.tags)
+        if (base["createdAt"] == null) base["createdAt"] = j(card.createdAt)
+        write(newCard(null, targetVault, card.createdAt, JsonObject(base)))
     }
 
     suspend fun metaString(key: String) = locked { store.getMeta(key) }
@@ -826,3 +905,5 @@ private const val NOTIFY_DEFAULT_KEY = "notifyDefault"
 private const val SHARED_KEY = "shared"
 private const val VAULT_SHARES_KEY = "vaultShares"
 private const val COMMENT_COUNTS_KEY = "commentCounts"
+private const val PENDING_CONFLICTS_KEY = "pendingConflicts"
+private val EPHEMERAL_COPY_KEYS = setOf("pinnedAt", "reactions", "viewOnce", "expiresAt", "liveLocation", "telegram", "stack", "replyTo", "batch", "position")

@@ -115,10 +115,19 @@ class Keyring {
     fun setVaults(vaults: List<Vault>) { encrypted = vaults.filter { it.isEncrypted }.map { it.id }.toSet() }
     fun isEncrypted(vaultId: String) = vaultId in encrypted
     fun hasKey(vaultId: String) = keys.containsKey(vaultId)
-    fun key(vaultId: String): ByteArray? = keys[vaultId]
-    fun set(vaultId: String, key: ByteArray) { keys[vaultId] = key }
-    fun forget(vaultId: String) { keys.remove(vaultId) }
-    fun forgetAll() = keys.clear()
+    fun key(vaultId: String): ByteArray? = keys[vaultId]?.copyOf()
+    fun set(vaultId: String, key: ByteArray) {
+        val prev = keys.put(vaultId, key.copyOf())
+        prev?.fill(0)
+    }
+    fun forget(vaultId: String) {
+        keys.remove(vaultId)?.fill(0)
+    }
+    fun forgetAll() {
+        val snapshot = keys.keys.toList()
+        for (id in snapshot) keys.remove(id)?.fill(0)
+        keys.clear()
+    }
 
     class Locked : Exception("This space is locked on this device.")
 

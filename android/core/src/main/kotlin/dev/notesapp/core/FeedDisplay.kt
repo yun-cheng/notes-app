@@ -584,14 +584,15 @@ object FeedDisplay {
                     }
                 }
 
-            if (canMerge && prev != null) {
+            if (canMerge) {
+                val mergedPrev = prev
                 val sep = pttLineJoinSeparator(prevLastLine, c.content, c.userId)
-                val joined = prev.content + sep + c.content.trimStart()
-                out[out.lastIndex] = prev.copy(
+                val joined = mergedPrev.content + sep + c.content.trimStart()
+                out[out.lastIndex] = mergedPrev.copy(
                     endFloor = floor,
                     content = joined,
-                    time = cleanedTime.ifEmpty { prev.time },
-                    lineCount = prev.lineCount + 1,
+                    time = cleanedTime.ifEmpty { mergedPrev.time },
+                    lineCount = mergedPrev.lineCount + 1,
                 )
                 prevLastEpoch = epoch ?: prevLastEpoch
                 prevLastLine = c.content

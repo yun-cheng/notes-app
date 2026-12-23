@@ -120,28 +120,33 @@ data class FeedQuickFilter(
  */
 object FeedRemoteImages {
     private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_DECODE_DIM = 16_384
+    private const val MAX_DECODE_PIXELS = 64_000_000L
     private const val MAX_REDIRECTS = 3
     private const val MAX_FAILED = 200
-    private val cache = object : LruCache<String, ImageBitmap>(60) {}
+    private val cache = object : LruCache<String, ImageBitmap>(24 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            (value.width.toLong() * value.height.toLong() * 4L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+    }
     private val failed = LinkedHashSet<String>()
     private val failedLock = Any()
     private val sem = Semaphore(4)
 
     fun cached(url: String): ImageBitmap? = cache.get(url)
 
-    fun isFailed(url: String): Boolean = synchronized(failedLock) { url in failed }
+    fun isFailed(key: String): Boolean = synchronized(failedLock) { key in failed }
 
     fun clearCache() {
         cache.evictAll()
         synchronized(failedLock) { failed.clear() }
     }
 
-    private fun markFailed(url: String) {
+    private fun markFailed(key: String) {
         synchronized(failedLock) {
             if (failed.size >= MAX_FAILED) {
                 failed.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
             }
-            failed.add(url)
+            failed.add(key)
         }
     }
 
@@ -168,10 +173,12 @@ object FeedRemoteImages {
     }
 
     private fun decodeBytes(bytes: ByteArray, maxDim: Int): ImageBitmap? {
-        if (bytes.isEmpty()) return null
+        if (bytes.isEmpty() || bytes.size > MAX_BYTES) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        if (bounds.outWidth > MAX_DECODE_DIM || bounds.outHeight > MAX_DECODE_DIM) return null
+        if (bounds.outWidth.toLong() * bounds.outHeight.toLong() > MAX_DECODE_PIXELS) return null
         var sample = 1
         while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2
         return BitmapFactory.decodeByteArray(
@@ -189,12 +196,16 @@ object FeedRemoteImages {
         for (hop in 0..MAX_REDIRECTS) {
             val safe = PttFeeds.safeHttpUrl(current) ?: return null to DirectFetchResult.FAILED
             val uri = runCatching { URI(safe) }.getOrNull() ?: return null to DirectFetchResult.FAILED
-            if (!uri.scheme.equals("https", ignoreCase = true)) return null to DirectFetchResult.FAILED
-            if (uri.port != -1 && uri.port != 443) return null to DirectFetchResult.BLOCKED_PRIVATE
+            // Validate host, public IP, and port BEFORE checking scheme so a 302 redirect to http://127.0.0.1
+            // returns BLOCKED_PRIVATE instead of FAILED (which would otherwise fall through to the server proxy).
             val host = uri.host?.takeIf { it.isNotBlank() } ?: return null to DirectFetchResult.FAILED
             if (!DcardParser.isPublicHostname(host)) return null to DirectFetchResult.BLOCKED_PRIVATE
+            if (uri.port != -1 && uri.port != 80 && uri.port != 443) return null to DirectFetchResult.BLOCKED_PRIVATE
             val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return null to DirectFetchResult.FAILED
             if (addrs.isEmpty() || addrs.any { !isPublicInet(it) }) return null to DirectFetchResult.BLOCKED_PRIVATE
+            if (!uri.scheme.equals("https", ignoreCase = true) || (uri.port != -1 && uri.port != 443)) {
+                return null to DirectFetchResult.FAILED
+            }
 
             val conn = uri.toURL().openConnection() as? HttpsURLConnection ?: return null to DirectFetchResult.FAILED
             conn.connectTimeout = 6_000
@@ -245,8 +256,9 @@ object FeedRemoteImages {
     ): ImageBitmap? {
         val normalized = FeedDisplay.normalizeDcardMegapxImageUrl(rawUrl) ?: PttFeeds.safeHttpUrl(rawUrl) ?: return null
         val cacheKey = "$normalized|$maxDim"
+        val failKey = "$cacheKey|$allowProxy|$proxyOnError"
         cache.get(cacheKey)?.let { return it }
-        if (isFailed(cacheKey)) return null
+        if (isFailed(failKey)) return null
 
         val parsedUri = runCatching { URI(normalized) }.getOrNull() ?: return null
         val host = parsedUri.host ?: return null
@@ -255,7 +267,7 @@ object FeedRemoteImages {
 
         return sem.withPermit {
             cache.get(cacheKey)?.let { return@withPermit it }
-            if (isFailed(cacheKey)) return@withPermit null
+            if (isFailed(failKey)) return@withPermit null
             withContext(Dispatchers.IO) {
                 try {
                     val isHttp = normalized.startsWith("http://", ignoreCase = true)
@@ -288,12 +300,12 @@ object FeedRemoteImages {
                         }
                     }
 
-                    markFailed(cacheKey)
+                    markFailed(failKey)
                     null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    markFailed(cacheKey)
+                    markFailed(failKey)
                     null
                 }
             }
@@ -317,7 +329,8 @@ fun FeedRemoteImage(
     val model = LocalModel.current
     val uriHandler = LocalUriHandler.current
     val cacheKey = "${FeedDisplay.normalizeDcardMegapxImageUrl(url) ?: url}|$maxDim"
-    var resolved by remember(cacheKey) { mutableStateOf(FeedRemoteImages.cached(cacheKey) != null || FeedRemoteImages.isFailed(cacheKey)) }
+    val failKey = "$cacheKey|$allowProxy|$proxyOnError"
+    var resolved by remember(failKey) { mutableStateOf(FeedRemoteImages.cached(cacheKey) != null || FeedRemoteImages.isFailed(failKey)) }
     val bmp by produceState<ImageBitmap?>(initialValue = FeedRemoteImages.cached(cacheKey), key1 = cacheKey, key2 = proxyOnError, key3 = allowProxy) {
         val hit = FeedRemoteImages.cached(cacheKey)
         if (hit != null) {
@@ -720,10 +733,14 @@ fun FeedPostCard(
                                                     stripLeadingAt = true,
                                                 )
                                                 val nextChat = curChat.copy(feed = curFeed.copy(enabled = true, mutedAuthors = nextAuthors)).normalized()
-                                                runCatching {
+                                                try {
                                                     VaultEncryption(model).save(fresh, VaultChanges(chat = nextChat))
                                                     model.say("Muted $rawAuthor")
-                                                }.onFailure { model.say("Couldn't mute $rawAuthor.") }
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (_: Exception) {
+                                                    model.say("Couldn't mute $rawAuthor.")
+                                                }
                                             }
                                         },
                                     )

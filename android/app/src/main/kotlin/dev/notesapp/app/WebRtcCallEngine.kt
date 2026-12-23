@@ -128,13 +128,35 @@ data class CallMediaSnapshot(
  */
 class WebRtcCallEngine(
     private val context: Context,
-    private val scope: CoroutineScope,
+    parentScope: CoroutineScope,
     private val myPeerId: String,
     private val iceServers: List<IceServerEntry>,
     private val sendSignal: suspend (toPeer: String, kind: String, payload: JsonElement) -> Unit,
     private val onChange: (CallMediaSnapshot) -> Unit,
     private val onNetworkHandoff: (() -> Unit)? = null,
 ) {
+    private val engineJob = kotlinx.coroutines.SupervisorJob(parentScope.coroutineContext[Job])
+    private val scope = CoroutineScope(parentScope.coroutineContext + engineJob)
+    private val lifecycleLock = Any()
+    private var activeNativeOps = 0
+    private var nativeDisposePending = false
+    private var nativeDisposed = false
+
+    private fun enterNativeOp(): Boolean = synchronized(lifecycleLock) {
+        if (destroyed || nativeDisposed) return false
+        activeNativeOps++
+        true
+    }
+
+    private fun exitNativeOp() {
+        val shouldDisposeNow = synchronized(lifecycleLock) {
+            activeNativeOps = (activeNativeOps - 1).coerceAtLeast(0)
+            activeNativeOps == 0 && (destroyed || nativeDisposePending) && !nativeDisposed
+        }
+        if (shouldDisposeNow) {
+            teardownResources(closeExecutor = true)
+        }
+    }
     /** One remote peer's connection and its negotiation state (mutable, so not a data class). */
     private class PeerSlot(
         val peerId: String,
@@ -299,60 +321,71 @@ class WebRtcCallEngine(
 
     /** Initializes local WebRTC factory, microphone, and optionally camera with graceful fallbacks. */
     fun initMedia(wantVideo: Boolean, startMuted: Boolean = false, preferSpeaker: Boolean? = null): Pair<Boolean, Boolean> {
-        notice = null
+        if (!enterNativeOp()) return true to false
         try {
-            ensureInit(context)
-            val egl = EglBase.create()
-            eglBase = egl
-            eglContext = egl.eglBaseContext
-            // Pass null shared EGL context and disable H.264 High Profile so MediaCodec encodes from I420
-            // buffers instead of holding SurfaceTextureHelper's single OES texture (prevents 3-5s camera stalls).
-            val enc = DefaultVideoEncoderFactory(null, true, false)
-            val dec = DefaultVideoDecoderFactory(egl.eglBaseContext)
-            val adm = JavaAudioDeviceModule.builder(context.applicationContext)
-                .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
-                .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
-                .setSamplesReadyCallback { samples -> onWebRtcMicSamples(samples) }
-                .createAudioDeviceModule()
-            audioDeviceModule = adm
-            factory = PeerConnectionFactory.builder()
-                .setAudioDeviceModule(adm)
-                .setVideoEncoderFactory(enc)
-                .setVideoDecoderFactory(dec)
-                .createPeerConnectionFactory()
-        } catch (_: Throwable) {
-            notice = "Call audio/video engine unavailable on this device — receive-only mode."
-            muted = true
-            video = false
+            notice = null
+            try {
+                ensureInit(context)
+                val egl = EglBase.create()
+                eglBase = egl
+                eglContext = egl.eglBaseContext
+                if (destroyed) return true to false
+                // Pass null shared EGL context and disable H.264 High Profile so MediaCodec encodes from I420
+                // buffers instead of holding SurfaceTextureHelper's single OES texture (prevents 3-5s camera stalls).
+                val enc = DefaultVideoEncoderFactory(null, true, false)
+                val dec = DefaultVideoDecoderFactory(egl.eglBaseContext)
+                val adm = JavaAudioDeviceModule.builder(context.applicationContext)
+                    .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
+                    .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
+                    .setSamplesReadyCallback { samples -> onWebRtcMicSamples(samples) }
+                    .createAudioDeviceModule()
+                audioDeviceModule = adm
+                factory = PeerConnectionFactory.builder()
+                    .setAudioDeviceModule(adm)
+                    .setVideoEncoderFactory(enc)
+                    .setVideoDecoderFactory(dec)
+                    .createPeerConnectionFactory()
+            } catch (_: Throwable) {
+                notice = "Call audio/video engine unavailable on this device — receive-only mode."
+                muted = true
+                video = false
+                emit()
+                return muted to video
+            }
+            if (destroyed) return true to false
+
+            configureAudio(speaker = preferSpeaker ?: wantVideo, preferHeadset = preferSpeaker == null)
+            if (destroyed) return true to false
+            val f = factory
+            if (f != null && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                runCatching {
+                    audioSource = f.createAudioSource(MediaConstraints())
+                    micTrack = f.createAudioTrack("notes-audio-$myPeerId", audioSource).apply { setEnabled(!startMuted) }
+                }
+            }
+            if (micTrack == null) {
+                notice = "Microphone unavailable — listening in receive-only mode."
+            }
+            muted = micTrack == null || startMuted
+
+            if (destroyed) return true to false
+            if (wantVideo) {
+                if (!startCamera()) {
+                    notice = if (micTrack != null) "Camera unavailable — joined with audio only."
+                    else "Microphone and camera unavailable — listening in receive-only mode."
+                }
+            }
+            if (destroyed) return true to false
+            startAudioMeter()
+            startStatsMonitor()
+            startNetworkMonitor()
+            if (micTrack != null && peers.isEmpty()) startSoloMicMonitor()
+            if (destroyed) return true to false
             emit()
             return muted to video
+        } finally {
+            exitNativeOp()
         }
-
-        configureAudio(speaker = preferSpeaker ?: wantVideo, preferHeadset = preferSpeaker == null)
-        val f = factory
-        if (f != null && hasPermission(Manifest.permission.RECORD_AUDIO)) {
-            runCatching {
-                audioSource = f.createAudioSource(MediaConstraints())
-                micTrack = f.createAudioTrack("notes-audio-$myPeerId", audioSource).apply { setEnabled(!startMuted) }
-            }
-        }
-        if (micTrack == null) {
-            notice = "Microphone unavailable — listening in receive-only mode."
-        }
-        muted = micTrack == null || startMuted
-
-        if (wantVideo) {
-            if (!startCamera()) {
-                notice = if (micTrack != null) "Camera unavailable — joined with audio only."
-                else "Microphone and camera unavailable — listening in receive-only mode."
-            }
-        }
-        startAudioMeter()
-        startStatsMonitor()
-        startNetworkMonitor()
-        if (micTrack != null && peers.isEmpty()) startSoloMicMonitor()
-        emit()
-        return muted to video
     }
 
     private fun networkSignature(network: Network, caps: NetworkCapabilities?): String {
@@ -1014,8 +1047,23 @@ class WebRtcCallEngine(
                 }
             } else {
                 @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = (wantKind == "speaker")
-                speakerOn = (wantKind == "speaker")
+                if (wantKind == "bluetooth") {
+                    am.isSpeakerphoneOn = false
+                    if (!btScoStarted) {
+                        am.startBluetoothSco()
+                        btScoStarted = true
+                    }
+                    am.isBluetoothScoOn = true
+                    speakerOn = false
+                } else {
+                    if (btScoStarted) {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                        btScoStarted = false
+                    }
+                    am.isSpeakerphoneOn = (wantKind == "speaker")
+                    speakerOn = (wantKind == "speaker")
+                }
             }
         }
         emit()
@@ -1070,12 +1118,32 @@ class WebRtcCallEngine(
                     refreshAudioRoutes(am, overrideSelectedId = routeId)
                 }
             } else {
+                val wantBt = routeId == "bluetooth"
                 val wantSpeaker = routeId == "speaker"
-                desiredRouteKind = if (wantSpeaker) "speaker" else "earpiece"
+                desiredRouteKind = when {
+                    wantBt -> "bluetooth"
+                    wantSpeaker -> "speaker"
+                    else -> "earpiece"
+                }
                 desiredRouteId = routeId
                 @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = wantSpeaker
-                speakerOn = wantSpeaker
+                if (wantBt) {
+                    am.isSpeakerphoneOn = false
+                    if (!btScoStarted) {
+                        am.startBluetoothSco()
+                        btScoStarted = true
+                    }
+                    am.isBluetoothScoOn = true
+                    speakerOn = false
+                } else {
+                    if (btScoStarted) {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                        btScoStarted = false
+                    }
+                    am.isSpeakerphoneOn = wantSpeaker
+                    speakerOn = wantSpeaker
+                }
                 selectedAudioRoute = audioRoutes.firstOrNull { it.id == routeId }
             }
         }
@@ -1290,6 +1358,7 @@ class WebRtcCallEngine(
     }
 
     private fun startCamera(): Boolean = synchronized(cameraLock) {
+        if (destroyed) return@synchronized false
         val f = factory ?: return@synchronized false
         val egl = eglBase ?: return@synchronized false
         if (!hasPermission(Manifest.permission.CAMERA)) return@synchronized false
@@ -1765,6 +1834,7 @@ class WebRtcCallEngine(
     }
 
     fun setVideo(next: Boolean): Boolean {
+        if (destroyed) return false
         if (next) {
             if (cameraTrack == null) {
                 if (!startCamera()) {
@@ -1774,6 +1844,7 @@ class WebRtcCallEngine(
                 }
             } else {
                 val restarted = synchronized(cameraLock) {
+                    if (destroyed) return false
                     if (cameraCapturing) {
                         true
                     } else {
@@ -1876,38 +1947,60 @@ class WebRtcCallEngine(
 
     /** Starts Android screen sharing via `MediaProjection` + `ScreenCapturerAndroid`, replacing the video track cleanly. */
     fun startScreenShare(permissionData: Intent, onStopped: () -> Unit): Boolean {
-        if (destroyed) return false
-        val f = factory ?: return false
-        val egl = eglBase ?: return false
-        stopScreenShare()
-        return runCatching {
-            val capturer = ScreenCapturerAndroid(
-                permissionData,
-                object : MediaProjection.Callback() {
-                    override fun onStop() {
-                        stopScreenShare()
-                        onStopped()
-                    }
-                },
-            )
-            val src = f.createVideoSource(true)
-            val helper = SurfaceTextureHelper.create("NotesScreenCap", egl.eglBaseContext)
-            capturer.initialize(helper, context.applicationContext, src.capturerObserver)
-            capturer.startCapture(720, 1280, 15)
-            val track = f.createVideoTrack("notes-screen-$myPeerId", src).apply { setEnabled(true) }
-            screenCapturer = capturer
-            screenSurfaceHelper = helper
-            screenSource = src
-            screenTrack = track
-            screen = true
-            attachVideoTrackToPeers(track)
-            updateProximityWakeLock()
-            emit()
-            true
-        }.getOrElse {
-            notice = "Could not start screen sharing."
-            emit()
-            false
+        if (!enterNativeOp()) return false
+        try {
+            val f = factory ?: return false
+            val egl = eglBase ?: return false
+            stopScreenShare()
+            var capturer: ScreenCapturerAndroid? = null
+            var src: VideoSource? = null
+            var helper: SurfaceTextureHelper? = null
+            return try {
+                val cap = ScreenCapturerAndroid(
+                    permissionData,
+                    object : MediaProjection.Callback() {
+                        override fun onStop() {
+                            stopScreenShare()
+                            onStopped()
+                        }
+                    },
+                )
+                capturer = cap
+                val vSrc = f.createVideoSource(true)
+                src = vSrc
+                val sHelper = SurfaceTextureHelper.create("NotesScreenCap", egl.eglBaseContext)
+                helper = sHelper
+                cap.initialize(sHelper, context.applicationContext, vSrc.capturerObserver)
+                cap.startCapture(720, 1280, 15)
+                val track = f.createVideoTrack("notes-screen-$myPeerId", vSrc).apply { setEnabled(true) }
+                if (destroyed) {
+                    runCatching { track.dispose() }
+                    runCatching { cap.stopCapture() }
+                    runCatching { cap.dispose() }
+                    runCatching { vSrc.dispose() }
+                    runCatching { sHelper.dispose() }
+                    return false
+                }
+                screenCapturer = cap
+                screenSurfaceHelper = sHelper
+                screenSource = vSrc
+                screenTrack = track
+                screen = true
+                attachVideoTrackToPeers(track)
+                updateProximityWakeLock()
+                emit()
+                true
+            } catch (_: Throwable) {
+                runCatching { capturer?.stopCapture() }
+                runCatching { capturer?.dispose() }
+                runCatching { src?.dispose() }
+                runCatching { helper?.dispose() }
+                notice = "Could not start screen sharing."
+                emit()
+                false
+            }
+        } finally {
+            exitNativeOp()
         }
     }
 
@@ -2098,8 +2191,31 @@ class WebRtcCallEngine(
     }
 
     fun destroy() {
-        if (destroyed) return
-        destroyed = true
+        val canDisposeNow = synchronized(lifecycleLock) {
+            destroyed = true
+            nativeDisposePending = true
+            activeNativeOps == 0 && !nativeDisposed
+        }
+        engineJob.cancel()
+        if (canDisposeNow) {
+            teardownResources(closeExecutor = true)
+        }
+    }
+
+    /**
+     * Idempotent hardware/OS resource cleanup invoked once `destroyed == true` and all in-flight native
+     * creation ops (`initMedia`, `startScreenShare`) have exited so native JNI handles (`factory`,
+     * `audioDeviceModule`, `eglBase`) are never freed while in use and OS resources never leak.
+     */
+    private fun teardownResources(closeExecutor: Boolean = false) {
+        val proceed = synchronized(lifecycleLock) {
+            if (nativeDisposed) false
+            else {
+                nativeDisposed = true
+                true
+            }
+        }
+        if (!proceed) return
         setCaptionChunkListener(null)
         setCaptionPcmListener(null)
         setCaptionReceiveListener(null)
@@ -2122,75 +2238,83 @@ class WebRtcCallEngine(
         localAudioLevel = 0f
         networkHandoffJob?.cancel()
         networkHandoffJob = null
-        networkCallback?.let { cb ->
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            runCatching { cm?.unregisterNetworkCallback(cb) }
-        }
-        networkCallback = null
-        if (audioConfigured) {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            runCatching {
-                if (am != null) {
-                    audioDeviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
-                    audioDeviceCallback = null
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        (commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let {
-                            am.removeOnCommunicationDeviceChangedListener(it)
-                        }
-                        commDeviceListener = null
-                        am.clearCommunicationDevice()
-                    } else if (btScoStarted) {
-                        @Suppress("DEPRECATION")
-                        am.isBluetoothScoOn = false
-                        @Suppress("DEPRECATION")
-                        am.stopBluetoothSco()
-                        btScoStarted = false
-                    }
-                    audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
-                    audioFocusRequest = null
-                    am.mode = prevAudioMode
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = prevSpeakerOn
-                }
+        synchronized(lifecycleLock) {
+            networkCallback?.let { cb ->
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                runCatching { cm?.unregisterNetworkCallback(cb) }
             }
-            audioConfigured = false
+            networkCallback = null
+            if (audioConfigured) {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                runCatching {
+                    if (am != null) {
+                        audioDeviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
+                        audioDeviceCallback = null
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            (commDeviceListener as? AudioManager.OnCommunicationDeviceChangedListener)?.let {
+                                am.removeOnCommunicationDeviceChangedListener(it)
+                            }
+                            commDeviceListener = null
+                            am.clearCommunicationDevice()
+                        } else if (btScoStarted) {
+                            @Suppress("DEPRECATION")
+                            am.isBluetoothScoOn = false
+                            @Suppress("DEPRECATION")
+                            am.stopBluetoothSco()
+                            btScoStarted = false
+                        }
+                        audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                        audioFocusRequest = null
+                        am.mode = prevAudioMode
+                        @Suppress("DEPRECATION")
+                        am.isSpeakerphoneOn = prevSpeakerOn
+                    }
+                }
+                audioConfigured = false
+            }
         }
         // Mute/disable tracks immediately, then offload blocking stopCapture() and native dispose()/EglBase.release()
         // onto rtcDispatcher after a brief yield so Compose CallVideoSurface.onRelease detaches sinks cleanly first.
         runCatching { micTrack?.setEnabled(false) }
         runCatching { cameraTrack?.setEnabled(false) }
         runCatching { screenTrack?.setEnabled(false) }
-        runCatching {
-            rtcExecutor.execute {
-                runCatching { Thread.sleep(60L) }
-                for (id in peers.keys.toList()) removePeer(id)
-                stopScreenShare()
-                synchronized(cameraLock) {
-                    cameraGen++
-                    cameraCapturing = false
-                    runCatching { cameraCapturer?.stopCapture() }
-                    runCatching { cameraCapturer?.dispose() }
-                    cameraCapturer = null
-                    runCatching { cameraTrack?.dispose() }
-                    cameraTrack = null
-                    runCatching { videoSource?.dispose() }
-                    videoSource = null
-                    runCatching { surfaceHelper?.dispose() }
-                    surfaceHelper = null
-                }
-                runCatching { micTrack?.dispose() }
-                micTrack = null
-                runCatching { audioSource?.dispose() }
-                audioSource = null
-                runCatching { factory?.dispose() }
-                factory = null
-                runCatching { audioDeviceModule?.release() }
-                audioDeviceModule = null
-                runCatching { eglBase?.release() }
-                eglBase = null
-                eglContext = null
-                runCatching { rtcDispatcher.close() }
+        val disposeNative = {
+            for (id in peers.keys.toList()) removePeer(id)
+            stopScreenShare()
+            synchronized(cameraLock) {
+                cameraGen++
+                cameraCapturing = false
+                runCatching { cameraCapturer?.stopCapture() }
+                runCatching { cameraCapturer?.dispose() }
+                cameraCapturer = null
+                runCatching { cameraTrack?.dispose() }
+                cameraTrack = null
+                runCatching { videoSource?.dispose() }
+                videoSource = null
+                runCatching { surfaceHelper?.dispose() }
+                surfaceHelper = null
             }
+            runCatching { micTrack?.dispose() }
+            micTrack = null
+            runCatching { audioSource?.dispose() }
+            audioSource = null
+            runCatching { factory?.dispose() }
+            factory = null
+            runCatching { audioDeviceModule?.release() }
+            audioDeviceModule = null
+            runCatching { eglBase?.release() }
+            eglBase = null
+            eglContext = null
+        }
+        val scheduled = runCatching {
+            rtcExecutor.execute {
+                if (closeExecutor) runCatching { Thread.sleep(60L) }
+                disposeNative()
+                if (closeExecutor) runCatching { rtcDispatcher.close() }
+            }
+        }.isSuccess
+        if (!scheduled) {
+            disposeNative()
         }
     }
 }

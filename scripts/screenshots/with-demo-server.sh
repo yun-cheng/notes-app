@@ -19,6 +19,8 @@ API_PORT="${NOTES_API_PORT:-8788}"
 WEB_PORT="${NOTES_WEB_PORT:-5191}"
 export NOTES_API_PORT="$API_PORT"
 export NOTES_WEB_PORT="$WEB_PORT"
+WRANGLER_LOG="/tmp/wrangler-shots-${API_PORT}-$$.log"
+VITE_LOG="/tmp/vite-shots-${WEB_PORT}-$$.log"
 
 API_PID=""
 WEB_PID=""
@@ -37,9 +39,9 @@ trap cleanup EXIT
 
 start_servers() {
   cleanup
-  npx wrangler dev --port "$API_PORT" --var OWNER_EMAILS:demo@demo.test --local > /tmp/wrangler-shots.log 2>&1 &
+  npx wrangler dev --port "$API_PORT" --var OWNER_EMAILS:demo@demo.test --local > "$WRANGLER_LOG" 2>&1 &
   API_PID=$!
-  npx vite --host 127.0.0.1 --port "$WEB_PORT" > /tmp/vite-shots.log 2>&1 &
+  npx vite --host 127.0.0.1 --port "$WEB_PORT" --strictPort > "$VITE_LOG" 2>&1 &
   WEB_PID=$!
 
   for _ in $(seq 1 60); do
@@ -51,12 +53,12 @@ start_servers() {
 
   if ! curl -sf "http://127.0.0.1:${API_PORT}/api/config" >/dev/null; then
     echo "Wrangler API did not become ready on :${API_PORT}:" >&2
-    tail -n 80 /tmp/wrangler-shots.log >&2 || true
+    tail -n 80 "$WRANGLER_LOG" >&2 || true
     return 1
   fi
   if ! curl -sf "http://127.0.0.1:${WEB_PORT}" >/dev/null; then
     echo "Vite dev server did not become ready on :${WEB_PORT}:" >&2
-    tail -n 80 /tmp/vite-shots.log >&2 || true
+    tail -n 80 "$VITE_LOG" >&2 || true
     return 1
   fi
 }
@@ -80,7 +82,7 @@ done
 
 if [ "$SEEDED" -ne 1 ]; then
   echo "npm run demo failed after 3 attempts. Wrangler log tail:" >&2
-  tail -n 80 /tmp/wrangler-shots.log >&2 || true
+  tail -n 80 "$WRANGLER_LOG" >&2 || true
   exit 1
 fi
 

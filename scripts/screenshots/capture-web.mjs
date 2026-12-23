@@ -51,10 +51,10 @@ if (VIEWPORTS.length === 0) {
 
 const THEMES = ['light', 'dark'];
 
-async function capturePage(page, vp, variantDir, screenId, path, { extraMs = 450, waitForSelector = null, fullPage = false } = {}) {
+async function capturePage(page, vp, variantDir, screenId, path, { extraMs = 450, waitForSelector = null, waitTimeout = 15_000, fullPage = false } = {}) {
   await page.goto(`${baseURL}${path}`, { waitUntil: 'domcontentloaded', timeout: 25_000 });
   if (waitForSelector) {
-    await page.waitForSelector(waitForSelector, { state: 'visible', timeout: 15_000 });
+    await page.waitForSelector(waitForSelector, { state: 'visible', timeout: waitTimeout });
   }
   await settle(page, extraMs, { waitForImages: true });
   if (fullPage) {
@@ -149,9 +149,10 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
   if (want('feature-multi-select')) {
     await openContextMenu(page, 1);
     await clickMenuItem(page, 'Select', 1);
-    await page.waitForTimeout(200);
+    await page.waitForSelector('.batch', { state: 'visible', timeout: 6_000 });
     const b2 = await pickPlainBubble(page, 2);
-    await b2.click({ position: { x: 24, y: 18 } });
+    // Use `force: true` because on narrow phones the fixed bottom BatchBar can overlap lower bubbles.
+    await b2.click({ position: { x: 24, y: 18 }, force: true });
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(variantDir, 'feature-multi-select.png'), animations: 'disabled' });
     await page.keyboard.press('Escape');
@@ -161,13 +162,13 @@ async function captureJournalFeatures(page, variantDir, vaultParam) {
   if (want('feature-reply-composer')) {
     await openContextMenu(page, 1);
     await clickMenuItem(page, 'Reply', 1);
-    await page.waitForSelector('button[aria-label*="Cancel reply"], button[aria-label*="Stop replying"]', {
+    await page.waitForSelector('button[aria-label="Cancel reply"]', {
       state: 'visible',
       timeout: 6_000,
     });
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(variantDir, 'feature-reply-composer.png'), animations: 'disabled' });
-    await page.locator('button[aria-label*="Cancel reply"], button[aria-label*="Stop replying"]').first().click();
+    await page.locator('button[aria-label="Cancel reply"]').first().click();
     await page.waitForTimeout(200);
   }
 
@@ -258,7 +259,12 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
     await page.waitForTimeout(250);
     await page.screenshot({ path: join(variantDir, 'feature-due-date-picker.png'), animations: 'disabled' });
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(300);
+    await page
+      .waitForSelector('.context-menu[aria-label="Due date"], .due-sheet[aria-label="Due date"]', {
+        state: 'detached',
+        timeout: 5_000,
+      })
+      .catch(() => {});
   }
 
   if (want('feature-media-viewer') || want('feature-photo-info') || want('feature-photo-editor')) {
@@ -284,14 +290,14 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
     }
     if (want('feature-photo-editor')) {
       await page.locator('button[aria-label="Edit photo"]').first().click();
-      await page.waitForSelector('.photo-editor', { state: 'visible', timeout: 8_000 });
-      await page.waitForTimeout(450);
+      await page.waitForSelector('.photo-editor .photo-editor__canvas', { state: 'visible', timeout: 10_000 });
+      await page.waitForTimeout(300);
       await page.screenshot({ path: join(variantDir, 'feature-photo-editor.png'), animations: 'disabled' });
       await page.keyboard.press('Escape');
-      await page.waitForTimeout(250);
+      await page.waitForSelector('.photo-editor', { state: 'detached', timeout: 5_000 }).catch(() => {});
     }
     await page.keyboard.press('Escape');
-    await page.waitForTimeout(250);
+    await page.waitForSelector('.viewer', { state: 'detached', timeout: 5_000 }).catch(() => {});
   }
 
   if (want('feature-shared-space')) {
@@ -329,7 +335,10 @@ async function captureOtherFeatures(page, vp, variantDir, { vaultParam, sharedVa
   }
 
   if (want('feature-settings-history')) {
-    await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1&across=1', { extraMs: 650 });
+    await capturePage(page, vp, variantDir, 'feature-settings-history', '/history?settings=1&across=1', {
+      extraMs: 450,
+      waitForSelector: '.settings-changes',
+    });
   }
 
   if (want('feature-search-results')) {
@@ -513,6 +522,7 @@ async function captureFeedScreens(page, vp, variantDir) {
       await capturePage(page, vp, variantDir, 'feed-space', `/journal?vault=${encodeURIComponent(feedVaultId)}`, {
         extraMs: 600,
         waitForSelector: '.newsroom-card',
+        waitTimeout: 25_000,
       });
     }
 
@@ -520,6 +530,7 @@ async function captureFeedScreens(page, vp, variantDir) {
       await capturePage(page, vp, variantDir, 'feed-post-detail', `/journal/${encodeURIComponent(seeded.pttCardId)}`, {
         extraMs: 500,
         waitForSelector: '.short-media-card.is-unlocked .short-media-card__img',
+        waitTimeout: 25_000,
         fullPage: true,
       });
     }
@@ -528,6 +539,7 @@ async function captureFeedScreens(page, vp, variantDir) {
       await capturePage(page, vp, variantDir, 'feed-algorithm', '/settings/feeds', {
         extraMs: 600,
         waitForSelector: '#feed-algorithm button[type="submit"]:not([disabled])',
+        waitTimeout: 25_000,
         fullPage: true,
       });
     }

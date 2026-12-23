@@ -191,7 +191,7 @@
       "group": "Settings",
       "fullPage": true,
       "description": "Multi-account switcher and grouped device & account preferences.",
-      "expected": "Account switcher (active account + Switch/Add another account), 10 grouped rows with right disclosure chevrons (Account & sync, Features, Spaces & folders, Tags, Notifications, Appearance, Writing, Stickers, Privacy & security, Your data), Help & feedback, and App version at the bottom. Delete account lives inside Account & sync (not on root Settings).",
+      "expected": "Account switcher (active account + Switch/Add another account), 11 grouped rows with right disclosure chevrons (Account & sync, Features, Spaces & folders, Tags, Notifications, Appearance, Writing, Feeds, Stickers, Privacy & security, Your data), Help & feedback, and App version at the bottom. Delete account lives inside Account & sync (not on root Settings).",
       "differences": [
         "Web / Android / macOS: App version includes a manual 'Check for updates' button (PWA SW check on Web, GitHub APK updater on Android, Sparkle on macOS); iOS/iPadOS shows the App version string only because updates ship via App Store / TestFlight.",
         "Web: Owner accounts also see a Monitoring & health row.",

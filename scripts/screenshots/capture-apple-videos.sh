@@ -10,8 +10,8 @@ if [ -z "${CAPTURE_VIDEOS:-}" ]; then
   exit 0
 fi
 
-API_PORT=18788
-WEB_PORT=15191
+API_PORT="${NOTES_API_PORT:-18788}"
+WEB_PORT="${NOTES_WEB_PORT:-15191}"
 
 # Start the local demo server once for the entire flow batch instead of restarting Wrangler per flow.
 if [ -z "${NOTES_VIDEOS_IN_DEMO_SERVER:-}" ]; then

@@ -160,9 +160,13 @@ fun SignInView() {
             if (offerBrowser) TextButton(onClick = { attempt++ }) { Text("Sign in with the browser") }
             // A dev (or bench) build on a server on this computer goes straight into the demo, as the web's /demo does.
             if ((BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "bench") && ServerApi(model.site, null).isLocal) {
-                androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                androidx.compose.foundation.layout.Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     TextButton(onClick = { useDemo(false) }, enabled = !busy) { Text("Use the demo account") }
-                    TextButton(onClick = { useDemo(true) }, enabled = !busy) { Text("Sam's") }
+                    Text("·", color = Theme.muted)
+                    TextButton(onClick = { useDemo(true) }, enabled = !busy) { Text("Try Sam’s demo") }
                 }
             }
         }

@@ -242,7 +242,7 @@ private fun <T> HeldList(
             LazyColumn(
                 Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter),
                 list,
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 72.dp),
             ) {
                 item { Text(countLine(if (all.size == 1) "1 ${noun.first}" else "${all.size} ${noun.second}", all.map { it.second.id }.toSet().size), Modifier.padding(bottom = 8.dp), color = Theme.muted, fontSize = 14.sp) }
                 for (day in shown) {
@@ -268,11 +268,22 @@ private fun <T> HeldList(
             LazyRail(list, railDays, ids, { DateKey.relativeDay(it, model.today) }, { rowOf[it] }, Modifier.align(Alignment.CenterEnd))
             if (all.size > 15) {
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
-                ScrollTopBottomButtons(
-                    onTop = { scope.launch { list.animateScrollToItem(0) } },
-                    onBottom = { scope.launch { list.animateScrollToItem(maxOf(0, list.layoutInfo.totalItemsCount - 1)) } },
-                    modifier = Modifier.align(Alignment.BottomEnd),
-                )
+                var showJump by remember { mutableStateOf(false) }
+                LaunchedEffect(list.isScrollInProgress) {
+                    if (list.isScrollInProgress) {
+                        showJump = true
+                    } else if (showJump) {
+                        kotlinx.coroutines.delay(1800L)
+                        showJump = false
+                    }
+                }
+                if (showJump) {
+                    ScrollTopBottomButtons(
+                        onTop = { scope.launch { list.animateScrollToItem(0) } },
+                        onBottom = { scope.launch { list.animateScrollToItem(maxOf(0, list.layoutInfo.totalItemsCount - 1)) } },
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                }
             }
         }
     }
@@ -965,11 +976,22 @@ fun PhotoScroll(
         LaidRail(scroll, railKeys, railTops, railFeet, { DateKey.relativeDay(it, model.today) }, Modifier.align(Alignment.CenterEnd), topClearancePx = boxTop)
         if (railKeys.size > 20 && scroll.maxValue > 0) {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
-            ScrollTopBottomButtons(
-                onTop = { scope.launch { scroll.animateScrollTo(0) } },
-                onBottom = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
-                modifier = Modifier.align(Alignment.BottomEnd),
-            )
+            var showJump by remember { mutableStateOf(false) }
+            LaunchedEffect(scroll.isScrollInProgress) {
+                if (scroll.isScrollInProgress) {
+                    showJump = true
+                } else if (showJump) {
+                    kotlinx.coroutines.delay(1800L)
+                    showJump = false
+                }
+            }
+            if (showJump) {
+                ScrollTopBottomButtons(
+                    onTop = { scope.launch { scroll.animateScrollTo(0) } },
+                    onBottom = { scope.launch { scroll.animateScrollTo(scroll.maxValue) } },
+                    modifier = Modifier.align(Alignment.BottomEnd),
+                )
+            }
         }
     }
 }
@@ -1009,7 +1031,7 @@ fun FillThumb(
             img, null, Modifier.fillMaxSize(),
             contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
         )
-        else Icon(Icons.Outlined.Photo, null, tint = Theme.muted)
+        else Icon(if (media is Doc.Media.Video) Icons.Outlined.Videocam else Icons.Outlined.Photo, null, tint = Theme.muted)
         if (media is Doc.Media.Video && !isSticker) {
             if (media.look == "gif") GifBadge(Modifier.align(Alignment.TopEnd))
             else VideoMark(media.file.duration, Modifier.align(if (media.look == "round") Alignment.BottomCenter else Alignment.TopEnd))

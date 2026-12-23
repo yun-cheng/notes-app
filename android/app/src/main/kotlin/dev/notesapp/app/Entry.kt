@@ -163,7 +163,9 @@ fun FullScreen(title: String, dismiss: () -> Unit, actions: @Composable () -> Un
                 Text(title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 actions()
             }
-            Box(Modifier.weight(1f).navigationBarsPadding().imePadding()) { content() }
+            Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) { content() }
+            }
         }
     }
 }

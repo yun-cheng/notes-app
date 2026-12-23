@@ -668,6 +668,7 @@ class AppModel(private val context: Context, val site: String) {
     var cards by mutableStateOf<List<Card>>(emptyList(), referentialEqualityPolicy()); private set
     /** Search over `index`, built off the main thread when first asked for after `index` changes so searching thousands of cards never freezes the UI. */
     var readySearch by mutableStateOf<CardSearch?>(null); private set
+    private var readySearchIndex: CardIndex? = null
     private var searchedIndex: CardIndex? = null
     private var searchJob: Job? = null
 
@@ -677,7 +678,10 @@ class AppModel(private val context: Context, val site: String) {
         searchJob?.cancel()
         searchJob = scope.launch {
             val built = withContext(Dispatchers.Default) { CardSearch.build(forIndex) }
-            if (index === forIndex) readySearch = built
+            if (index === forIndex) {
+                readySearch = built
+                readySearchIndex = forIndex
+            }
         }
     }
 
@@ -815,6 +819,9 @@ class AppModel(private val context: Context, val site: String) {
         if (query.isBlank()) return emptyList()
         val now = System.currentTimeMillis()
         recordSearchTelemetryAndWarm(query, now)
+        if (readySearch == null || readySearchIndex !== index) {
+            searchJob?.join()
+        }
         val searchEngine = readySearch
         val photoText = readyPhotoText
         val vision = photoVision

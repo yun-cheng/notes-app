@@ -11,6 +11,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import android.widget.MediaController
 import android.widget.VideoView
@@ -157,9 +158,21 @@ private fun PhotoThumb(media: Doc.Media, vaultId: String, size: Dp, modifier: Mo
         if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(if (model.vault(vaultId)?.isEncrypted == true) Icons.Outlined.Lock else Icons.Outlined.Photo, null, tint = Theme.muted)
         if (media is Doc.Media.Video) {
-            Icon(Icons.Outlined.PlayCircle, "Video", Modifier.size(32.dp), tint = Color.White)
-            media.file.duration?.let { d ->
-                Text(Doc.clipLength(d), Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.5f)).padding(3.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            val compactThumb = size <= 56.dp
+            if (compactThumb) {
+                Icon(Icons.Outlined.PlayCircle, "Video", Modifier.align(Alignment.TopStart).padding(3.dp).size(16.dp), tint = Color.White)
+                media.file.duration?.let { d ->
+                    Text(
+                        Doc.clipLength(d),
+                        Modifier.align(Alignment.BottomEnd).padding(2.dp).clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 3.dp, vertical = 1.dp),
+                        color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                    )
+                }
+            } else {
+                Icon(Icons.Outlined.PlayCircle, "Video", Modifier.size(32.dp), tint = Color.White)
+                media.file.duration?.let { d ->
+                    Text(Doc.clipLength(d), Modifier.align(Alignment.BottomEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.5f)).padding(3.dp), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -821,6 +834,7 @@ fun MediaViewer(
     }
 
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        SyncDialogSystemBars(dark = true)
         val currentIdx = pager.currentPage.coerceIn(0, active.lastIndex)
         val currentMedia = active[currentIdx]
         val currentCard = cardFor(currentMedia.id)
@@ -828,173 +842,177 @@ fun MediaViewer(
         val currentCaption = currentCard?.let { dev.notesapp.core.MediaEntry.photoCaptionIn(it, currentMedia.id) }.orEmpty()
         val isFav = currentFacts?.favorite == true
 
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.92f))) {
-            HorizontalPager(
-                pager,
-                Modifier.fillMaxSize().padding(
-                    top = statusBarTop() + 56.dp,
-                    bottom = if (active.size > 1) (if (currentCaption.isEmpty()) 112.dp else 148.dp) else (if (currentCaption.isEmpty()) 24.dp else 64.dp),
-                ),
-            ) { i ->
-                val m = active[i]
-                val c = cardFor(m.id)
-                val f = c?.let { PhotoMeta.mediaFactsIn(it, m.id) }
-                MediaPage(
-                    m, f, vaultId,
-                    isCurrent = i == currentIdx,
-                    liveReplayToken = liveReplayToken,
-                    onLivePlaying = { if (i == currentIdx) livePlaying = it },
-                )
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(top = statusBarTop() + 8.dp, start = 12.dp, end = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val entryCard = entries[currentMedia.id]
-                    ?.takeUnless { it.vaultId in locked }
-                    ?.let { model.card(it.id) ?: it }
-                    ?.takeUnless { it.sealed || it.vaultId in locked }
-                if (entryCard != null) {
-                    val label = entryCard.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entryCard.vaultId)?.name ?: "Untitled" } }
-                    Row(
-                        Modifier.weight(1f, fill = false).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f))
-                            .clickable { dismiss(); model.openEntry = entryCard.id }.padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(DateKey.relativeDay(dev.notesapp.core.Stream.entryDay(entryCard), model.today), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
-                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = Color.White)
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.96f))) {
+            val wideViewer = maxWidth >= 600.dp
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val entryCard = entries[currentMedia.id]
+                        ?.takeUnless { it.vaultId in locked }
+                        ?.let { model.card(it.id) ?: it }
+                        ?.takeUnless { it.sealed || it.vaultId in locked }
+                    if (entryCard != null) {
+                        val label = entryCard.displayTitle.ifBlank { currentCaption.ifBlank { model.vault(entryCard.vaultId)?.name ?: "Untitled" } }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            Row(
+                                Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable { dismiss(); model.openEntry = entryCard.id }.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(label, Modifier.weight(1f, fill = false), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(DateKey.relativeDay(dev.notesapp.core.Stream.entryDay(entryCard), model.today), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, Modifier.size(16.dp), tint = Color.White)
+                            }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
                     }
-                }
-                Spacer(Modifier.weight(1f))
-                if (PhotoMeta.liveMotion(currentFacts) != null && currentMedia is Doc.Media.Photo) {
-                    val liveFg = if (livePlaying) Theme.onAccent else Color.White
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(if (livePlaying) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
-                            .clickable { liveReplayToken++ }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(Icons.Outlined.PlayCircle, "Play Live Photo", Modifier.size(15.dp), tint = liveFg)
-                        Text("LIVE", color = liveFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (PhotoMeta.liveMotion(currentFacts) != null && currentMedia is Doc.Media.Photo) {
+                        val liveFg = if (livePlaying) Theme.onAccent else Color.White
+                        Row(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(if (livePlaying) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.55f))
+                                .clickable { liveReplayToken++ }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Outlined.PlayCircle, "Play Live Photo", Modifier.size(15.dp), tint = liveFg)
+                            Text("LIVE", color = liveFg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
                     }
-                }
-                if (currentCard != null) {
-                    if (model.canEdit(currentCard)) {
-                        if (currentMedia is Doc.Media.Photo) {
+                    if (currentCard != null) {
+                        if (model.canEdit(currentCard)) {
+                            if (currentMedia is Doc.Media.Photo) {
+                                Icon(
+                                    Icons.Outlined.Tune, "Edit photo",
+                                    Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                        .clickable { editingPhoto = true }.padding(9.dp),
+                                    tint = Color.White,
+                                )
+                            }
                             Icon(
-                                Icons.Outlined.Tune, "Edit photo",
+                                if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                                if (isFav) "Remove from favorites" else "Add to favorites",
                                 Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                                    .clickable { editingPhoto = true }.padding(9.dp),
+                                    .clickable { model.toggleMediaFavorite(currentCard.id, currentMedia.id, !isFav) }.padding(9.dp),
+                                tint = if (isFav) Color(0xFFFFD54F) else Color.White,
+                            )
+                        }
+                        if (dev.notesapp.core.MediaEntry.isPureMedia(currentCard) && model.canManage(currentCard)) {
+                            Icon(
+                                Icons.Outlined.Delete, "Move to Trash",
+                                Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                    .clickable {
+                                        val nextIdx = minOf(currentIdx, maxOf(0, active.size - 2))
+                                        trashed = trashed + currentMedia.id
+                                        model.trash(listOf(currentCard.id))
+                                        if (active.size <= 1) dismiss()
+                                        else scope.launch { pager.scrollToPage(nextIdx) }
+                                    }.padding(9.dp),
                                 tint = Color.White,
                             )
                         }
                         Icon(
-                            if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-                            if (isFav) "Remove from favorites" else "Add to favorites",
-                            Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                                .clickable { model.toggleMediaFavorite(currentCard.id, currentMedia.id, !isFav) }.padding(9.dp),
-                            tint = if (isFav) Color(0xFFFFD54F) else Color.White,
-                        )
-                    }
-                    if (dev.notesapp.core.MediaEntry.isPureMedia(currentCard) && model.canManage(currentCard)) {
-                        Icon(
-                            Icons.Outlined.Delete, "Move to Trash",
-                            Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                                .clickable {
-                                    val nextIdx = minOf(currentIdx, maxOf(0, active.size - 2))
-                                    trashed = trashed + currentMedia.id
-                                    model.trash(listOf(currentCard.id))
-                                    if (active.size <= 1) dismiss()
-                                    else scope.launch { pager.scrollToPage(nextIdx) }
-                                }.padding(9.dp),
+                            Icons.Outlined.Info, "Details",
+                            Modifier.size(40.dp).clip(CircleShape)
+                                .background(if (infoOpen) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.55f))
+                                .clickable { infoOpen = !infoOpen }.padding(9.dp),
                             tint = Color.White,
                         )
                     }
-                    Icon(
-                        Icons.Outlined.Info, "Details",
-                        Modifier.size(40.dp).clip(CircleShape)
-                            .background(if (infoOpen) Color.White.copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.55f))
-                            .clickable { infoOpen = !infoOpen }.padding(9.dp),
-                        tint = Color.White,
-                    )
+                    Icon(Icons.Outlined.Close, "Close", Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(onClick = dismiss).padding(9.dp), tint = Color.White)
                 }
-                Icon(Icons.Outlined.Close, "Close", Modifier.size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(onClick = dismiss).padding(9.dp), tint = Color.White)
-            }
-            if (active.size > 1) {
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous", Modifier.align(Alignment.CenterStart).padding(8.dp).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                    .clickable { scope.launch { pager.animateScrollToPage((pager.currentPage - 1 + active.size) % active.size) } }.padding(8.dp), tint = Color.White)
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next", Modifier.align(Alignment.CenterEnd).padding(8.dp).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                    .clickable { scope.launch { pager.animateScrollToPage((pager.currentPage + 1) % active.size) } }.padding(8.dp), tint = Color.White)
-            }
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(bottom = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (currentCaption.isNotEmpty()) {
-                    Text(
-                        currentCaption,
-                        color = Color.White,
-                        fontSize = 13.5.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 20.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color.Black.copy(alpha = 0.62f))
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                }
-                if (stackKey != null && active.size > 1) {
-                    val isTop = Settings.photoStackTopPicks[stackKey] == currentMedia.id
-                    val otherPureIds = active.filter { it.id != currentMedia.id }.mapNotNull { other ->
-                        val c = cardFor(other.id)
-                        if (c != null && dev.notesapp.core.MediaEntry.isPureMedia(c) && model.canManage(c)) c.id else null
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (isTop) "Top pick ✓" else "Set as top pick",
-                            color = if (isTop) Theme.onAccent else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(50))
-                                .background(if (isTop) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f))
-                                .clickable { Settings.setPhotoStackTopPick(stackKey, currentMedia.id); model.say("Set as top pick") }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    HorizontalPager(pager, Modifier.fillMaxSize()) { i ->
+                        val m = active[i]
+                        val c = cardFor(m.id)
+                        val f = c?.let { PhotoMeta.mediaFactsIn(it, m.id) }
+                        MediaPage(
+                            m, f, vaultId,
+                            isCurrent = i == currentIdx,
+                            liveReplayToken = liveReplayToken,
+                            onLivePlaying = { if (i == currentIdx) livePlaying = it },
                         )
-                        if (otherPureIds.isNotEmpty()) {
+                    }
+                    if (active.size > 1 && wideViewer) {
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "Previous", Modifier.align(Alignment.CenterStart).padding(12.dp).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                            .clickable { scope.launch { pager.animateScrollToPage((pager.currentPage - 1 + active.size) % active.size) } }.padding(8.dp), tint = Color.White)
+                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "Next", Modifier.align(Alignment.CenterEnd).padding(12.dp).size(40.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                            .clickable { scope.launch { pager.animateScrollToPage((pager.currentPage + 1) % active.size) } }.padding(8.dp), tint = Color.White)
+                    }
+                }
+
+                Column(
+                    Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (currentCaption.isNotEmpty()) {
+                        Text(
+                            currentCaption,
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    if (stackKey != null && active.size > 1) {
+                        val isTop = Settings.photoStackTopPicks[stackKey] == currentMedia.id
+                        val otherPureIds = active.filter { it.id != currentMedia.id }.mapNotNull { other ->
+                            val c = cardFor(other.id)
+                            if (c != null && dev.notesapp.core.MediaEntry.isPureMedia(c) && model.canManage(c)) c.id else null
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "Keep only this",
+                                if (isTop) "Top pick ✓" else "Set as top pick",
+                                color = if (isTop) Theme.onAccent else Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (isTop) Theme.accent.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f))
+                                    .clickable { Settings.setPhotoStackTopPick(stackKey, currentMedia.id); model.say("Set as top pick") }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                            if (otherPureIds.isNotEmpty()) {
+                                Text(
+                                    "Keep only this",
+                                    color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .clickable {
+                                            trashed = trashed + active.filter { it.id != currentMedia.id }.map { it.id }
+                                            model.trash(otherPureIds)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                            Text(
+                                "Unstack",
                                 color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.clip(RoundedCornerShape(50))
                                     .background(Color.Black.copy(alpha = 0.65f))
-                                    .clickable {
-                                        trashed = trashed + active.filter { it.id != currentMedia.id }.map { it.id }
-                                        model.trash(otherPureIds)
-                                    }
+                                    .clickable { Settings.unstackPhotoStack(stackKey); model.say("Unstacked"); dismiss() }
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                             )
                         }
-                        Text(
-                            "Unstack",
-                            color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(RoundedCornerShape(50))
-                                .background(Color.Black.copy(alpha = 0.65f))
-                                .clickable { Settings.unstackPhotoStack(stackKey); model.say("Unstacked"); dismiss() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
                     }
-                }
-                if (active.size > 1) {
-                    Text("${currentIdx + 1} / ${active.size}", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
-                    val strip = androidx.compose.foundation.lazy.rememberLazyListState()
-                    LaunchedEffect(currentIdx) { strip.animateScrollToItem(maxOf(0, currentIdx - 3)) }
-                    androidx.compose.foundation.lazy.LazyRow(state = strip, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                        items(active.size) { i ->
-                            val on = i == currentIdx
-                            PhotoThumb(active[i], vaultId, 48.dp, Modifier.clip(RoundedCornerShape(6.dp)).border(if (on) 2.dp else 0.dp, Color.White, RoundedCornerShape(6.dp))
-                                .graphicsLayer(alpha = if (on) 1f else 0.6f).clickable { scope.launch { pager.scrollToPage(i) } })
+                    if (active.size > 1) {
+                        Text("${currentIdx + 1} / ${active.size}", color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                        val strip = androidx.compose.foundation.lazy.rememberLazyListState()
+                        LaunchedEffect(currentIdx) { strip.animateScrollToItem(maxOf(0, currentIdx - 3)) }
+                        androidx.compose.foundation.lazy.LazyRow(state = strip, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                            items(active.size) { i ->
+                                val on = i == currentIdx
+                                PhotoThumb(active[i], vaultId, 48.dp, Modifier.clip(RoundedCornerShape(6.dp)).border(if (on) 2.dp else 0.dp, Color.White, RoundedCornerShape(6.dp))
+                                    .graphicsLayer(alpha = if (on) 1f else 0.6f).clickable { scope.launch { pager.scrollToPage(i) } })
+                            }
                         }
                     }
                 }
@@ -1061,9 +1079,19 @@ private fun PhotoInfoSheet(
     var scanningVision by remember(media.id) { mutableStateOf(false) }
     val isVideo = media is Doc.Media.Video
 
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = dismiss).imePadding(), contentAlignment = Alignment.BottomCenter) {
-        Surface(
-            modifier = Modifier
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(onClick = dismiss).imePadding()) {
+        val wide = maxWidth >= 600.dp
+        val sheetMod = if (wide) {
+            Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(400.dp)
+                .clickable(enabled = false) {}
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        } else {
+            Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 // Cap at 88% of the IME-reduced height while letting shorter sheets wrap their content (unlike fillMaxHeight).
                 .layout { measurable, constraints ->
@@ -1076,19 +1104,28 @@ private fun PhotoInfoSheet(
                     layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
                 }
                 .clickable(enabled = false) {}
-                .navigationBarsPadding(),
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                .navigationBarsPadding()
+        }
+        Surface(
+            modifier = sheetMod,
+            shape = if (wide) RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp) else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
             color = Theme.bg,
         ) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text("Details", fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Theme.text)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = dismiss) { Text("Done") }
                 }
+                HorizontalDivider(color = Theme.line)
+
+                Column(
+                    Modifier.weight(1f, fill = wide).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Caption", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
@@ -1280,14 +1317,21 @@ private fun PhotoInfoSheet(
                     is Doc.Media.Video -> media.file.poster ?: ""
                 }
                 val canScan = canEdit && !ocrBlocked && scanTargetId.isNotEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (isVideo) "In this video" else "In this photo", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
                         Spacer(Modifier.weight(1f))
                         if (canScan) {
-                            TextButton(
-                                enabled = !scanningVision,
-                                onClick = {
+                            Text(
+                                when {
+                                    scanningVision -> "Scanning…"
+                                    recognized != null -> "Rescan"
+                                    else -> "Scan"
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (scanningVision) Theme.muted else Theme.accent,
+                                modifier = Modifier.clickable(enabled = !scanningVision) {
                                     scanningVision = true
                                     val force = recognized != null
                                     model.scope.launch {
@@ -1303,16 +1347,7 @@ private fun PhotoInfoSheet(
                                         }
                                     }
                                 },
-                            ) {
-                                Text(
-                                    when {
-                                        scanningVision -> "Scanning…"
-                                        recognized != null -> "Rescan"
-                                        else -> "Scan"
-                                    },
-                                    fontSize = 12.sp,
-                                )
-                            }
+                            )
                         }
                     }
                     when {
@@ -1374,13 +1409,18 @@ private fun PhotoInfoSheet(
                         OutlinedButton(onClick = showInSpace) { Text("Show in journal") }
                     }
                 }
+                }
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HorizontalDivider(color = Theme.line)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (!isVideo) {
                         OutlinedButton(
                             onClick = { model.scope.launch { copyPhotoToClipboard(context, media.id, liveFacts, model) } },
                             modifier = Modifier.weight(1f),
-                        ) { Text("Copy photo") }
+                        ) { Text("Copy photo", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
                     Button(
                         onClick = {
@@ -1393,13 +1433,15 @@ private fun PhotoInfoSheet(
                         modifier = Modifier.weight(1f),
                     ) {
                         Icon(Icons.Outlined.Download, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             when {
                                 liveFacts?.original != null -> "Download original"
                                 isVideo -> "Download video"
                                 else -> "Download photo"
                             },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1558,38 +1600,54 @@ fun TrashedAttachments(vaultId: String? = null) {
     Column(Modifier.padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("Photos and files", fontWeight = FontWeight.SemiBold, color = Theme.text, fontSize = 17.sp)
         Text("Taken out of their entries. Each is deleted for good ${StoredAttachment.TRASH_DAYS} days after, from Google Drive too.", fontSize = 13.sp, color = Theme.muted)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            for (a in shown) Column(Modifier.width(150.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Box(Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken)) {
-                    when {
-                        a.mime.startsWith("video/") -> {
-                            val still = Doc.posterId(a.id).takeIf { id -> all.any { it.id == id } } ?: a.id
-                            FillThumb(Doc.Media.Photo(still), a.vault_id, Modifier.fillMaxSize())
-                            VideoMark(a.duration, Modifier.align(Alignment.TopEnd))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val cols = if (maxWidth < 480.dp) 2 else maxOf(2, ((maxWidth.value + 12f) / 172f).toInt())
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                for (rowItems in shown.chunked(cols)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        for (a in rowItems) Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Box(Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(8.dp)).background(Theme.sunken)) {
+                                when {
+                                    a.mime.startsWith("video/") -> {
+                                        val videoMedia = Doc.Media.Video(
+                                            Doc.FileInfo(
+                                                id = a.id,
+                                                name = a.name ?: "video.mp4",
+                                                mime = a.mime,
+                                                size = a.size,
+                                                poster = Doc.posterId(a.id),
+                                                duration = a.duration,
+                                            ),
+                                        )
+                                        FillThumb(videoMedia, a.vault_id, Modifier.fillMaxSize())
+                                    }
+                                    a.isFile -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                        Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.surface), contentAlignment = Alignment.Center) { Icon(fileIcon(a.mime), null, Modifier.size(16.dp), tint = Theme.muted) }
+                                        Spacer(Modifier.weight(1f))
+                                        Text(a.name ?: "File", maxLines = 2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
+                                        Text(fileDetail(a.size, a.name ?: ""), fontSize = 12.sp, color = Theme.muted)
+                                    }
+                                    else -> FillThumb(Doc.Media.Photo(a.id), a.vault_id, Modifier.fillMaxSize())
+                                }
+                            }
+                            Text(a.trashed_from?.let { model.card(it) }?.let { "From “${it.displayTitle}”" } ?: "From an entry", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Theme.text)
+                            val left = a.daysLeft(System.currentTimeMillis())
+                            Text(
+                                when (left) {
+                                    0 -> "Deleted at the next check"
+                                    1 -> "1 day left"
+                                    else -> "$left days left"
+                                },
+                                fontSize = 12.sp,
+                                color = Theme.muted,
+                            )
+                            if (model.vault(a.vault_id)?.let { it.role != "viewer" } == true) Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedButton(onClick = { AttachmentKeeper.putBack(a, model) }) { Text("Restore", fontSize = 13.sp) }
+                                Icon(Icons.Outlined.Delete, "Delete for good", Modifier.padding(start = 4.dp).size(20.dp).clickable { confirming = a }, tint = Theme.muted)
+                            }
                         }
-                        a.isFile -> Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Theme.surface), contentAlignment = Alignment.Center) { Icon(fileIcon(a.mime), null, Modifier.size(16.dp), tint = Theme.muted) }
-                            Spacer(Modifier.weight(1f))
-                            Text(a.name ?: "File", maxLines = 2, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Theme.text)
-                            Text(fileDetail(a.size, a.name ?: ""), fontSize = 12.sp, color = Theme.muted)
-                        }
-                        else -> FillThumb(Doc.Media.Photo(a.id), a.vault_id, Modifier.fillMaxSize())
+                        repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
                     }
-                }
-                Text(a.trashed_from?.let { model.card(it) }?.let { "From “${it.displayTitle}”" } ?: "From an entry", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, color = Theme.text)
-                val left = a.daysLeft(System.currentTimeMillis())
-                Text(
-                    when (left) {
-                        0 -> "Deleted at the next check"
-                        1 -> "1 day left"
-                        else -> "$left days left"
-                    },
-                    fontSize = 12.sp,
-                    color = Theme.muted,
-                )
-                if (model.vault(a.vault_id)?.let { it.role != "viewer" } == true) Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { AttachmentKeeper.putBack(a, model) }) { Text("Restore", fontSize = 13.sp) }
-                    Icon(Icons.Outlined.Delete, "Delete for good", Modifier.padding(start = 4.dp).size(20.dp).clickable { confirming = a }, tint = Theme.muted)
                 }
             }
         }
@@ -2098,207 +2156,255 @@ private fun PhotoEditorDialog(
                 }
                 HorizontalDivider(color = Theme.line)
 
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
-                    val bmp = if (comparingOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
-                    if (bmp != null && bmp.width > 0 && bmp.height > 0) {
-                        val density = LocalDensity.current
-                        val padPx = with(density) { 16.dp.toPx() }
-                        val boxW = with(density) { maxWidth.toPx() }
-                        val boxH = with(density) { maxHeight.toPx() }
-                        val availW = (boxW - padPx * 2f).coerceAtLeast(1f)
-                        val availH = (boxH - padPx * 2f).coerceAtLeast(1f)
-                        val imgAspect = bmp.width.toFloat() / bmp.height.toFloat()
-                        val fitW = if (availW / availH > imgAspect) availH * imgAspect else availW
-                        val fitH = fitW / imgAspect
-                        val imgLeft = (boxW - fitW) / 2f
-                        val imgTop = (boxH - fitH) / 2f
+                val previewPane: @Composable (Modifier) -> Unit = { paneMod ->
+                    BoxWithConstraints(paneMod.background(Color.Black.copy(alpha = 0.92f)), contentAlignment = Alignment.Center) {
+                        val bmp = if (comparingOriginal) sourceBitmap else (previewBitmap ?: sourceBitmap)
+                        if (bmp != null && bmp.width > 0 && bmp.height > 0) {
+                            val density = LocalDensity.current
+                            val padPx = with(density) { 16.dp.toPx() }
+                            val boxW = with(density) { maxWidth.toPx() }
+                            val boxH = with(density) { maxHeight.toPx() }
+                            val availW = (boxW - padPx * 2f).coerceAtLeast(1f)
+                            val availH = (boxH - padPx * 2f).coerceAtLeast(1f)
+                            val imgAspect = bmp.width.toFloat() / bmp.height.toFloat()
+                            val fitW = if (availW / availH > imgAspect) availH * imgAspect else availW
+                            val fitH = fitW / imgAspect
+                            val imgLeft = (boxW - fitW) / 2f
+                            val imgTop = (boxH - fitH) / 2f
 
-                        Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
+                            Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
 
-                        if (!comparingOriginal) {
-                            val activeCrop = edit.crop ?: PhotoCrop.FULL
-                            val latestCrop by rememberUpdatedState(activeCrop)
-                            val latestOriented by rememberUpdatedState(orientedAspect)
-                            val latestLocked by rememberUpdatedState(lockedAspect)
-                            val touchSlopPx = with(density) { 30.dp.toPx() }
-                            val handleLenPx = with(density) { 18.dp.toPx() }
-                            val handleStrokePx = with(density) { 3.5.dp.toPx() }
-                            val borderStrokePx = with(density) { 1.5.dp.toPx() }
-                            val gridStrokePx = with(density) { 0.8.dp.toPx() }
+                            if (!comparingOriginal) {
+                                val activeCrop = edit.crop ?: PhotoCrop.FULL
+                                val latestCrop by rememberUpdatedState(activeCrop)
+                                val latestOriented by rememberUpdatedState(orientedAspect)
+                                val latestLocked by rememberUpdatedState(lockedAspect)
+                                val touchSlopPx = with(density) { 30.dp.toPx() }
+                                val handleLenPx = with(density) { 18.dp.toPx() }
+                                val handleStrokePx = with(density) { 3.5.dp.toPx() }
+                                val borderStrokePx = with(density) { 1.5.dp.toPx() }
+                                val gridStrokePx = with(density) { 0.8.dp.toPx() }
 
-                            Canvas(
-                                Modifier
-                                    .fillMaxSize()
-                                    .pointerInput(imgLeft, imgTop, fitW, fitH) {
-                                        var activeHandle: CropHandle? = null
-                                        var startCrop = PhotoCrop.FULL
-                                        var accumX = 0f
-                                        var accumY = 0f
-                                        detectDragGestures(
-                                            onDragStart = { pos ->
-                                                val c = latestCrop
-                                                val l = imgLeft + (c.x * fitW).toFloat()
-                                                val t = imgTop + (c.y * fitH).toFloat()
-                                                val r = imgLeft + ((c.x + c.w) * fitW).toFloat()
-                                                val b = imgTop + ((c.y + c.h) * fitH).toFloat()
-                                                val corners = listOf(
-                                                    CropHandle.nw to Offset(l, t),
-                                                    CropHandle.ne to Offset(r, t),
-                                                    CropHandle.sw to Offset(l, b),
-                                                    CropHandle.se to Offset(r, b),
-                                                )
-                                                val nearCorner = corners
-                                                    .map { (h, pt) -> h to (pos - pt).getDistance() }
-                                                    .filter { it.second <= touchSlopPx }
-                                                    .minByOrNull { it.second }
-                                                    ?.first
-                                                activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) CropHandle.move else null
-                                                startCrop = c
-                                                accumX = 0f
-                                                accumY = 0f
-                                            },
-                                            onDragEnd = { activeHandle = null },
-                                            onDragCancel = { activeHandle = null },
-                                            onDrag = { change, dragAmount ->
-                                                val h = activeHandle ?: return@detectDragGestures
-                                                change.consume()
-                                                accumX += dragAmount.x
-                                                accumY += dragAmount.y
-                                                val next = startCrop.drag(
-                                                    handle = h,
-                                                    dx = (accumX / fitW).toDouble(),
-                                                    dy = (accumY / fitH).toDouble(),
-                                                    orientedAspect = latestOriented,
-                                                    lockedAspect = latestLocked,
-                                                ).normalized()
-                                                edit = edit.copy(crop = next)
-                                            },
-                                        )
-                                    },
-                            ) {
-                                val l = imgLeft + (activeCrop.x * fitW).toFloat()
-                                val t = imgTop + (activeCrop.y * fitH).toFloat()
-                                val w = (activeCrop.w * fitW).toFloat()
-                                val h = (activeCrop.h * fitH).toFloat()
-                                val r = l + w
-                                val b = t + h
-                                val scrim = Color.Black.copy(alpha = 0.56f)
-                                // Four scrim strips around the crop rectangle (clamped to the image bounds).
-                                if (t > imgTop) drawRect(scrim, Offset(imgLeft, imgTop), Size(fitW, t - imgTop))
-                                if (b < imgTop + fitH) drawRect(scrim, Offset(imgLeft, b), Size(fitW, imgTop + fitH - b))
-                                if (l > imgLeft) drawRect(scrim, Offset(imgLeft, t), Size(l - imgLeft, h))
-                                if (r < imgLeft + fitW) drawRect(scrim, Offset(r, t), Size(imgLeft + fitW - r, h))
+                                Canvas(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(imgLeft, imgTop, fitW, fitH) {
+                                            var activeHandle: CropHandle? = null
+                                            var startCrop = PhotoCrop.FULL
+                                            var accumX = 0f
+                                            var accumY = 0f
+                                            detectDragGestures(
+                                                onDragStart = { pos ->
+                                                    val c = latestCrop
+                                                    val l = imgLeft + (c.x * fitW).toFloat()
+                                                    val t = imgTop + (c.y * fitH).toFloat()
+                                                    val r = imgLeft + ((c.x + c.w) * fitW).toFloat()
+                                                    val b = imgTop + ((c.y + c.h) * fitH).toFloat()
+                                                    val corners = listOf(
+                                                        CropHandle.nw to Offset(l, t),
+                                                        CropHandle.ne to Offset(r, t),
+                                                        CropHandle.sw to Offset(l, b),
+                                                        CropHandle.se to Offset(r, b),
+                                                    )
+                                                    val nearCorner = corners
+                                                        .map { (h, pt) -> h to (pos - pt).getDistance() }
+                                                        .filter { it.second <= touchSlopPx }
+                                                        .minByOrNull { it.second }
+                                                        ?.first
+                                                    activeHandle = nearCorner ?: if (pos.x in l..r && pos.y in t..b) CropHandle.move else null
+                                                    startCrop = c
+                                                    accumX = 0f
+                                                    accumY = 0f
+                                                },
+                                                onDragEnd = { activeHandle = null },
+                                                onDragCancel = { activeHandle = null },
+                                                onDrag = { change, dragAmount ->
+                                                    val h = activeHandle ?: return@detectDragGestures
+                                                    change.consume()
+                                                    accumX += dragAmount.x
+                                                    accumY += dragAmount.y
+                                                    val next = startCrop.drag(
+                                                        handle = h,
+                                                        dx = (accumX / fitW).toDouble(),
+                                                        dy = (accumY / fitH).toDouble(),
+                                                        orientedAspect = latestOriented,
+                                                        lockedAspect = latestLocked,
+                                                    ).normalized()
+                                                    edit = edit.copy(crop = next)
+                                                },
+                                            )
+                                        },
+                                ) {
+                                    val l = imgLeft + (activeCrop.x * fitW).toFloat()
+                                    val t = imgTop + (activeCrop.y * fitH).toFloat()
+                                    val w = (activeCrop.w * fitW).toFloat()
+                                    val h = (activeCrop.h * fitH).toFloat()
+                                    val r = l + w
+                                    val b = t + h
+                                    val scrim = Color.Black.copy(alpha = 0.56f)
+                                    // Four scrim strips around the crop rectangle (clamped to the image bounds).
+                                    if (t > imgTop) drawRect(scrim, Offset(imgLeft, imgTop), Size(fitW, t - imgTop))
+                                    if (b < imgTop + fitH) drawRect(scrim, Offset(imgLeft, b), Size(fitW, imgTop + fitH - b))
+                                    if (l > imgLeft) drawRect(scrim, Offset(imgLeft, t), Size(l - imgLeft, h))
+                                    if (r < imgLeft + fitW) drawRect(scrim, Offset(r, t), Size(imgLeft + fitW - r, h))
 
-                                // Rule-of-thirds gridlines inside the crop rectangle.
-                                val gridColor = Color.White.copy(alpha = 0.35f)
-                                for (k in 1..2) {
-                                    val gx = l + w * k / 3f
-                                    val gy = t + h * k / 3f
-                                    drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridStrokePx)
-                                    drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridStrokePx)
-                                }
-                                // Crisp outer border.
-                                drawRect(Color.White, Offset(l, t), Size(w, h), style = Stroke(width = borderStrokePx))
-                                // Bold L-shaped corner handles: each corner draws one horizontal and one vertical arm inward.
-                                val arm = minOf(handleLenPx, w / 3f, h / 3f)
-                                for ((cx, sx) in listOf(l to 1f, r to -1f)) {
-                                    for ((cy, sy) in listOf(t to 1f, b to -1f)) {
-                                        drawLine(Color.White, Offset(cx, cy), Offset(cx + sx * arm, cy), strokeWidth = handleStrokePx)
-                                        drawLine(Color.White, Offset(cx, cy), Offset(cx, cy + sy * arm), strokeWidth = handleStrokePx)
+                                    // Rule-of-thirds gridlines inside the crop rectangle.
+                                    val gridColor = Color.White.copy(alpha = 0.35f)
+                                    for (k in 1..2) {
+                                        val gx = l + w * k / 3f
+                                        val gy = t + h * k / 3f
+                                        drawLine(gridColor, Offset(gx, t), Offset(gx, b), strokeWidth = gridStrokePx)
+                                        drawLine(gridColor, Offset(l, gy), Offset(r, gy), strokeWidth = gridStrokePx)
+                                    }
+                                    // Crisp outer border.
+                                    drawRect(Color.White, Offset(l, t), Size(w, h), style = Stroke(width = borderStrokePx))
+                                    // Bold L-shaped corner handles: each corner draws one horizontal and one vertical arm inward.
+                                    val arm = minOf(handleLenPx, w / 3f, h / 3f)
+                                    for ((cx, sx) in listOf(l to 1f, r to -1f)) {
+                                        for ((cy, sy) in listOf(t to 1f, b to -1f)) {
+                                            drawLine(Color.White, Offset(cx, cy), Offset(cx + sx * arm, cy), strokeWidth = handleStrokePx)
+                                            drawLine(Color.White, Offset(cx, cy), Offset(cx, cy + sy * arm), strokeWidth = handleStrokePx)
+                                        }
                                     }
                                 }
                             }
+                        } else {
+                            CircularProgressIndicator(color = Color.White)
                         }
-                    } else {
-                        CircularProgressIndicator(color = Color.White)
-                    }
-                    if (comparingOriginal) {
-                        Text(
-                            "Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
-                                .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
+                        if (comparingOriginal) {
+                            Text(
+                                "Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp)
+                                    .clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
                     }
                 }
 
-                Column(
-                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
-                            Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
-                        }
-                        OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
-                            Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
-                        }
-                        OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
-                            Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Text(
-                            if (comparingOriginal) "Original" else "Compare",
-                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (comparingOriginal) Theme.accent else Theme.muted,
-                            modifier = Modifier.clip(RoundedCornerShape(50))
-                                .background(if (comparingOriginal) Theme.accentSoft else Theme.sunken)
-                                .clickable { comparingOriginal = !comparingOriginal }
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
-                        if (edit.crop != null) {
+                val controlsPane: @Composable (Modifier) -> Unit = { ctrlMod ->
+                    Column(
+                        ctrlMod.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, -90), crop = null); aspectId = "free" }) {
+                                Icon(Icons.AutoMirrored.Outlined.RotateLeft, "Rotate left", Modifier.size(18.dp))
+                            }
+                            OutlinedButton(onClick = { edit = edit.copy(rotate = PhotoEdit.rotateBy(edit.rotate, 90), crop = null); aspectId = "free" }) {
+                                Icon(Icons.AutoMirrored.Outlined.RotateRight, "Rotate right", Modifier.size(18.dp))
+                            }
+                            OutlinedButton(onClick = { edit = edit.copy(flipH = !edit.flipH) }) {
+                                Icon(Icons.Outlined.Flip, "Flip", Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.weight(1f))
                             Text(
-                                "Full",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Theme.text,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Theme.sunken)
-                                    .clickable { edit = edit.copy(crop = null); aspectId = "free" }
+                                if (comparingOriginal) "Original" else "Compare",
+                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                                color = if (comparingOriginal) Theme.accent else Theme.muted,
+                                modifier = Modifier.clip(RoundedCornerShape(50))
+                                    .background(if (comparingOriginal) Theme.accentSoft else Theme.sunken)
+                                    .clickable { comparingOriginal = !comparingOriginal }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
-                        for ((id, label, ratio) in aspectPresets) {
-                            val active = aspectId == id
-                            Text(
-                                label,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) Theme.accent else Theme.text,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (active) Theme.accentSoft else Theme.sunken)
-                                    .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(50))
-                                    .clickable {
-                                        aspectId = id
-                                        if (ratio != null) {
-                                            edit = edit.copy(crop = PhotoCrop.forAspect(orientedAspect, ratio).normalized())
+
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Crop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Theme.muted)
+                            if (edit.crop != null) {
+                                Text(
+                                    "Full",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Theme.text,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Theme.sunken)
+                                        .clickable { edit = edit.copy(crop = null); aspectId = "free" }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                            for ((id, label, ratio) in aspectPresets) {
+                                val active = aspectId == id
+                                Text(
+                                    label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) Theme.accent else Theme.text,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (active) Theme.accentSoft else Theme.sunken)
+                                        .border(1.dp, if (active) Theme.accent else Theme.line, RoundedCornerShape(50))
+                                        .clickable {
+                                            aspectId = id
+                                            if (ratio != null) {
+                                                edit = edit.copy(crop = PhotoCrop.forAspect(orientedAspect, ratio).normalized())
+                                            }
                                         }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            )
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                        }
+
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            EditSliderRow("Brightness", edit.brightness) { edit = edit.copy(brightness = it) }
+                            EditSliderRow("Contrast", edit.contrast) { edit = edit.copy(contrast = it) }
+                            EditSliderRow("Saturation", edit.saturation) { edit = edit.copy(saturation = it) }
+                            EditSliderRow("Warmth", edit.warmth) { edit = edit.copy(warmth = it) }
                         }
                     }
+                }
 
-                    EditSliderRow("Brightness", edit.brightness) { edit = edit.copy(brightness = it) }
-                    EditSliderRow("Contrast", edit.contrast) { edit = edit.copy(contrast = it) }
-                    EditSliderRow("Saturation", edit.saturation) { edit = edit.copy(saturation = it) }
-                    EditSliderRow("Warmth", edit.warmth) { edit = edit.copy(warmth = it) }
+                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                    if (maxWidth >= 700.dp) {
+                        Row(Modifier.fillMaxSize()) {
+                            previewPane(Modifier.weight(1f).fillMaxHeight())
+                            androidx.compose.material3.VerticalDivider(color = Theme.line)
+                            controlsPane(Modifier.width(340.dp).fillMaxHeight())
+                        }
+                    } else {
+                        Column(Modifier.fillMaxSize()) {
+                            previewPane(Modifier.fillMaxWidth().weight(1f))
+                            controlsPane(Modifier.fillMaxWidth())
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun EditSliderRow(label: String, value: Int, onChange: (Int) -> Unit) {
+    val activeTrack = Theme.accent
+    val inactiveTrack = Theme.line
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = Theme.text, modifier = Modifier.width(74.dp))
-        Slider(value = value.toFloat(), onValueChange = { onChange(it.toInt()) }, valueRange = -100f..100f, modifier = Modifier.weight(1f))
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.toInt()) },
+            valueRange = -100f..100f,
+            modifier = Modifier.weight(1f),
+            track = { state ->
+                val fraction = ((state.value - state.valueRange.start) / (state.valueRange.endInclusive - state.valueRange.start)).coerceIn(0f, 1f)
+                Canvas(Modifier.fillMaxWidth().height(16.dp)) {
+                    val cy = size.height / 2f
+                    val trackH = 4.dp.toPx()
+                    drawLine(inactiveTrack, Offset(0f, cy), Offset(size.width, cy), strokeWidth = trackH, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    val midX = size.width * 0.5f
+                    val valX = size.width * fraction
+                    if (kotlin.math.abs(valX - midX) > 1f) {
+                        drawLine(activeTrack, Offset(midX, cy), Offset(valX, cy), strokeWidth = trackH, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                    // Subtle center tick mark at neutral 0.
+                    drawLine(inactiveTrack, Offset(midX, cy - 4.dp.toPx()), Offset(midX, cy + 4.dp.toPx()), strokeWidth = 1.5.dp.toPx())
+                }
+            },
+        )
         Text("${if (value > 0) "+" else ""}$value", fontSize = 12.sp, color = Theme.muted, modifier = Modifier.width(34.dp))
     }
 }

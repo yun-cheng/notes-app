@@ -490,7 +490,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
         } else null
         // Wide screens show count (and presence) beside the title; compact phones stack presence below it.
         TopBar(
-            title, openDrawer, status = false, subtitle = subtitle, filters = false,
+            if (picked.isEmpty()) title else "${picked.size} selected",
+            openDrawer, status = false, subtitle = subtitle, filters = false,
             back = when {
                 filter.archived && inSpaceId != null -> spaceBackAction(model, inSpaceId)
                 space -> ({ model.page = Page.Journal(StreamFilter(sort = filter.sort)) })
@@ -533,8 +534,9 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     )
                 }
             }
-            val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly
             val hasActiveCall = openReadableVault != null && model.calls.activeCallForVault(openReadableVault.id) != null
+            val isSharedOrGroup = openReadableVault != null && ((openReadableVault.members ?: 1) > 1 || openReadableVault.chat?.telegram != null)
+            val canCall = openReadableVault != null && !filter.archived && !filter.template && !model.viewOnly && (isSharedOrGroup || hasActiveCall)
             if (canCall && (!compact || hasActiveCall)) {
                 SpaceCallButtons(openReadableVault!!)
             }
@@ -909,7 +911,8 @@ fun JournalView(initial: StreamFilter, openDrawer: (() -> Unit)?) {
                     }
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                    val bubbleWidth = (minOf(maxWidth, 720.dp) - 32.dp) * 0.85f
+                    val colWidth = minOf(maxWidth, 720.dp) - 32.dp
+                    val bubbleWidth = if (chatRoom) colWidth * 0.85f else colWidth
                     LazyColumn(Modifier.fillMaxHeight().widthIn(max = 720.dp).fillMaxWidth().align(Alignment.TopCenter), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                         if (chat && tgScroll != null && !tgScroll.complete && tgScroll.loading && hiddenAboveCount == 0) {
                             item(key = "tg-earlier-spinner") { LoadingLine("Getting earlier messages from Telegram…") }
@@ -1434,7 +1437,13 @@ private fun EmptyJournal(filter: StreamFilter, searching: Boolean) {
 
 /** A page's search field, a row under the title bar. */
 @Composable
-fun PageSearchField(query: String, set: (String) -> Unit, placeholder: String = "Search", close: () -> Unit) {
+fun PageSearchField(
+    query: String,
+    set: (String) -> Unit,
+    placeholder: String = "Search",
+    showCloseWhenEmpty: Boolean = true,
+    close: () -> Unit,
+) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Row(
@@ -1444,9 +1453,16 @@ fun PageSearchField(query: String, set: (String) -> Unit, placeholder: String = 
         Icon(Icons.Outlined.Search, null, Modifier.size(18.dp), tint = Theme.muted)
         BasicTextField(
             query, set, Modifier.weight(1f).focusRequester(focus), singleLine = true, textStyle = TextStyle(color = Theme.text, fontSize = 16.sp), cursorBrush = SolidColor(Theme.accent),
-            decorationBox = { inner -> if (query.isEmpty()) Text(placeholder, color = Theme.muted, fontSize = 16.sp); inner() },
+            decorationBox = { inner ->
+                Box(contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) Text(placeholder, color = Theme.muted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    inner()
+                }
+            },
         )
-        Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp).clickable(onClick = close), tint = Theme.muted)
+        if (showCloseWhenEmpty || query.isNotEmpty()) {
+            Icon(Icons.Outlined.Close, "Close search", Modifier.size(18.dp).clickable(onClick = close), tint = Theme.muted)
+        }
     }
 }
 

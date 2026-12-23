@@ -2950,7 +2950,8 @@ test('Taiwan Dcard Feeds: browser extension DOM extractor (forum + article B1/B2
     await page.getByRole('button', { name: `More in ${spaceName}` }).click();
     await page.getByRole('menuitemradio', { name: 'Space settings' }).click();
     await page.getByRole('link', { name: /Sources & sync/ }).click();
-    await expect(page.getByRole('button', { name: 'Refetch & update posts' })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText('Chrome extension connected', { exact: true })).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByRole('button', { name: 'Refetch & update posts' })).toBeEnabled({ timeout: 10_000 });
     await page.getByRole('button', { name: 'Refetch & update posts' }).click();
     await expect.poll(async () => page.evaluate(() => (window as unknown as { __dcardExtMock: { batchSyncCount: number } }).__dcardExtMock.batchSyncCount)).toBeGreaterThanOrEqual(1);
 
@@ -3190,13 +3191,13 @@ test('Short-media links (lurl.cc / myppt.cc): preserves post content, click-to-l
     await page.keyboard.press('Escape');
     await expect(viewer).toHaveCount(0);
 
-    // Hide & Show without triggering another network call or redundant direct-image failure.
-    const callsBeforeToggle = resolveCalls.length;
+    // Hide & Show without triggering another network call for lurl.cc/Demo01 or redundant direct-image failure.
+    const lurlCallsBeforeToggle = resolveCalls.filter((c) => c.url === 'https://lurl.cc/Demo01').length;
     await lurlCard.getByRole('button', { name: 'Hide' }).click();
     await expect(lurlCard.locator('.short-media-card__img')).toHaveCount(0);
     await lurlCard.getByRole('button', { name: 'Show media' }).click();
     await expect(lurlCard.locator('.short-media-card__img')).toHaveAttribute('src', /^blob:/);
-    expect(resolveCalls).toHaveLength(callsBeforeToggle);
+    expect(resolveCalls.filter((c) => c.url === 'https://lurl.cc/Demo01')).toHaveLength(lurlCallsBeforeToggle);
     expect(proxiedShortImgCount).toBe(1);
 
     // 4. myppt.cc also auto-tried date hints on open -> date hint failed -> already prompts with plain text input (never type="password"!) -> manual unlock succeeds.
@@ -4688,6 +4689,300 @@ test('feed title keeps steady color on hover, sensitive board setting hides/togg
     await page.getByRole('button', { name: 'Clear all' }).click();
     await expect(main.getByText(`Sensitive Board Story ${marker}`)).toHaveCount(0);
     await expect(sensToggle).toHaveAttribute('aria-pressed', 'false');
+
+    guard.assertClean();
+  } finally {
+    if (vaultId) {
+      await page
+        .evaluate(async (vid) => {
+          await fetch(`/api/vaults/${encodeURIComponent(vid)}`, { method: 'DELETE' });
+        }, vaultId)
+        .catch(() => undefined);
+    }
+  }
+});
+
+test('Dcard post-first then comments two-phase loading and multi-link myppt.cc auto-unlock without direct video link', async ({
+  page,
+}) => {
+  const guard = watchPageErrors(page);
+  const marker = `p1p2-${Date.now().toString(36)}`;
+  const visualDir = process.env.CAPTURE_VISUAL_DIR || '';
+  let vaultId = '';
+  let bridgeToken = '';
+
+  await signInDemo(page, 'demo');
+
+  try {
+    const setupRes = await page.evaluate(async (m) => {
+      const vRes = await fetch('/api/vaults', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: `TwoPhase ${m}`,
+          chat: { feed: { enabled: true, dcardBoards: ['tech_job'] } },
+        }),
+      });
+      const v = (await vRes.json()) as { id: string };
+      const fRes = await fetch(`/api/vaults/${encodeURIComponent(v.id)}/feeds`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind: 'push', platform: 'dcard', title: 'Dcard Bridge' }),
+      });
+      const f = (await fRes.json()) as { token: string };
+      const now = Date.now();
+      const pushRes = await fetch('/api/feeds/push', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${f.token}` },
+        body: JSON.stringify({
+          items: [
+            {
+              externalId: `dcard:279955001`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Post First Demo ${m}`,
+              text: 'Short board excerpt...',
+              url: 'https://www.dcard.tw/f/tech_job/p/279955001',
+              author: '匿名',
+              dcardAuthorGender: 'M',
+              dcardLikeCount: 10,
+              dcardCommentCount: 2,
+              publishedAt: now - 300_000,
+            },
+            {
+              externalId: `dcard:279955002`,
+              platform: 'dcard',
+              dcardForum: 'tech_job',
+              dcardForumName: '科技業',
+              title: `Multi MyPPT Links ${m}`,
+              text: 'Check all three links:\nhttps://myppt.cc/Multi01\nhttps://myppt.cc/Multi02\nhttps://myppt.cc/MultiVid03',
+              url: 'https://www.dcard.tw/f/tech_job/p/279955002',
+              author: '工程師',
+              dcardAuthorGender: 'F',
+              dcardLikeCount: 40,
+              dcardCommentCount: 0,
+              dcardDetailSyncedAt: now - 60_000,
+              publishedAt: now - 120_000,
+            },
+          ],
+        }),
+      });
+      return { vaultId: v.id, token: f.token, pushOk: pushRes.ok };
+    }, marker);
+
+    expect(setupRes.pushOk).toBe(true);
+    vaultId = setupRes.vaultId;
+    bridgeToken = setupRes.token;
+
+    // 1. Mock `/api/feeds/resolve-short-media` for ALL 3 myppt.cc links (2 images + 1 video).
+    const resolvedShortUrls: string[] = [];
+    const tinyPng =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+    await page.route('**/api/feeds/resolve-short-media', async (route) => {
+      const body = JSON.parse(route.request().postData() || '{}') as { url?: string };
+      const u = body.url || '';
+      resolvedShortUrls.push(u);
+      if (u.includes('Multi01')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            url: u,
+            host: 'myppt.cc',
+            title: 'First Photo',
+            images: ['https://i.myppt.cc/mock-1.jpg'],
+            unlockedWith: '1223',
+            mediaKind: 'image',
+          }),
+        });
+        return;
+      }
+      if (u.includes('Multi02')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            url: u,
+            host: 'myppt.cc',
+            title: 'Second Photo',
+            images: ['https://i.myppt.cc/mock-2.jpg'],
+            unlockedWith: '1223',
+            mediaKind: 'image',
+          }),
+        });
+        return;
+      }
+      if (u.includes('MultiVid03')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            url: u,
+            host: 'myppt.cc',
+            title: 'Third Video',
+            videos: ['https://cdn.myppt.cc/mock-video.mp4'],
+            unlockedWith: '1223',
+            mediaKind: 'video',
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.route('https://i.myppt.cc/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: Buffer.from(tinyPng.split(',')[1], 'base64'),
+      });
+    });
+
+    // Open the Multi MyPPT Links post -> ALL 3 links must auto-unlock sequentially, and video card must NOT show Direct video link!
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    const main = page.locator('main.main');
+    await expect(main.getByText(`Multi MyPPT Links ${marker}`)).toBeVisible({ timeout: 15_000 });
+    await main.getByText(`Multi MyPPT Links ${marker}`).click();
+
+    await expect(page.getByText('First Photo')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Second Photo')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Third Video')).toBeVisible({ timeout: 15_000 });
+    expect(resolvedShortUrls).toContain('https://myppt.cc/Multi01');
+    expect(resolvedShortUrls).toContain('https://myppt.cc/Multi02');
+    expect(resolvedShortUrls).toContain('https://myppt.cc/MultiVid03');
+    // myppt.cc video card must show `Open & unlock (1223) ↗` and NEVER `Direct video ↗` / `Direct video link ↗`.
+    await expect(page.getByRole('button', { name: /Open & unlock \(1223\)/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Direct video/i })).toHaveCount(0);
+    await assertLayoutInvariants(page, 'Multi myppt.cc Desktop Light');
+    if (visualDir) {
+      await page.screenshot({ path: `${visualDir}/07-multi-myppt-no-direct-video-desktop-light.png` });
+    }
+
+    // 2. Test two-phase Dcard post-first -> then comments via simulated Chrome extension bridge.
+    await page.addInitScript(
+      ({ vid, tok, m }) => {
+        const actions: string[] = [];
+        (window as unknown as { __e2eBridgeActions: string[]; __releasePhase2?: () => void }).__e2eBridgeActions = actions;
+        window.addEventListener('message', (ev) => {
+          if (ev.source !== window) return;
+          const d = ev.data as { channel?: string; direction?: string; requestId?: string; action?: string; payload?: Record<string, unknown> } | null;
+          if (!d || d.channel !== 'notes-feed-bridge' || d.direction !== 'web-to-ext' || !d.requestId) return;
+          actions.push(String(d.action || ''));
+          const reply = (body: Record<string, unknown>) => {
+            window.postMessage(
+              { channel: 'notes-feed-bridge', direction: 'ext-to-web', requestId: d.requestId, ...body },
+              window.location.origin,
+            );
+          };
+          if (d.action === 'PING') {
+            reply({ ok: true, installed: true, version: '0.12.0', hasDcardToken: true, dcardVaultId: vid, dcardBoards: ['tech_job'] });
+            return;
+          }
+          if (d.action === 'SYNC_DCARD_POST') {
+            void fetch('/api/feeds/push', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+              body: JSON.stringify({
+                items: [
+                  {
+                    externalId: 'dcard:279955001',
+                    platform: 'dcard',
+                    dcardForum: 'tech_job',
+                    title: `Post First Demo ${m}`,
+                    text: 'Full Phase-1 article body rendered immediately BEFORE comments finish loading!',
+                    url: 'https://www.dcard.tw/f/tech_job/p/279955001',
+                    author: '國立臺灣大學',
+                    dcardAuthorGender: 'M',
+                    dcardLikeCount: 88,
+                    dcardCollectionCount: 15,
+                    dcardCommentCount: 2,
+                  },
+                ],
+              }),
+            }).then(() => {
+              reply({
+                ok: true,
+                source: 'api',
+                imported: 0,
+                updated: 1,
+                commentsIncluded: false,
+                expectedComments: 2,
+                commentCount: 0,
+              });
+            });
+            return;
+          }
+          if (d.action === 'SYNC_DCARD_POST_COMMENTS') {
+            (window as unknown as { __releasePhase2?: () => void }).__releasePhase2 = () => {
+              void fetch('/api/feeds/push', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
+                body: JSON.stringify({
+                  items: [
+                    {
+                      externalId: 'dcard:279955001',
+                      platform: 'dcard',
+                      commentsOnly: true,
+                      title: `Post First Demo ${m}`,
+                      url: 'https://www.dcard.tw/f/tech_job/p/279955001',
+                      dcardForum: 'tech_job',
+                      dcardComments: [
+                        { floor: 1, author: '國立清華大學', content: 'Phase-2 comment arrived smoothly!' },
+                      ],
+                      dcardCommentCount: 2,
+                      dcardDetailSyncedAt: Date.now(),
+                    },
+                  ],
+                }),
+              }).then(() => {
+                reply({ ok: true, source: 'api', updated: 1, commentCount: 1 });
+              });
+            };
+          }
+        });
+      },
+      { vid: vaultId, tok: bridgeToken, m: marker },
+    );
+
+    await page.goto(`/journal?vault=${encodeURIComponent(vaultId)}`);
+    await expect(main.getByText(`Post First Demo ${marker}`)).toBeVisible({ timeout: 15_000 });
+    await main.getByText(`Post First Demo ${marker}`).click();
+
+    // Phase 1 completes immediately -> full article body is ALREADY visible while Phase 2 comments are still loading!
+    const postPage = page.locator('.feed-post-page');
+    await expect(
+      postPage.getByText('Full Phase-1 article body rendered immediately BEFORE comments finish loading!'),
+    ).toBeVisible({ timeout: 15_000 });
+    await expect(postPage.getByText('Loading comments from Dcard…')).toBeVisible({ timeout: 10_000 });
+    if (visualDir) {
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await assertLayoutInvariants(page, 'Post-first Phase 2 loading Desktop Dark');
+      await page.screenshot({ path: `${visualDir}/08-post-first-loading-comments-desktop-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+    }
+
+    // Release Phase 2 -> comments arrive and render cleanly!
+    await page.evaluate(() => (window as unknown as { __releasePhase2?: () => void }).__releasePhase2?.());
+    await expect(postPage.getByText('Phase-2 comment arrived smoothly!')).toBeVisible({ timeout: 15_000 });
+    await expect(postPage.getByText('Loading comments from Dcard…')).toHaveCount(0);
+
+    const actions = await page.evaluate(
+      () => (window as unknown as { __e2eBridgeActions: string[] }).__e2eBridgeActions,
+    );
+    expect(actions.indexOf('SYNC_DCARD_POST')).toBeGreaterThan(-1);
+    expect(actions.indexOf('SYNC_DCARD_POST_COMMENTS')).toBeGreaterThan(actions.indexOf('SYNC_DCARD_POST'));
+
+    if (visualDir) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'dark'));
+      await assertLayoutInvariants(page, 'Post-first comments loaded Mobile 390px Dark');
+      await page.screenshot({ path: `${visualDir}/09-post-first-comments-loaded-mobile-dark.png` });
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
+      await page.setViewportSize({ width: 1280, height: 800 });
+    }
 
     guard.assertClean();
   } finally {

@@ -2655,7 +2655,7 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             <button
               type="button"
               className="btn"
-              disabled={refetchBusy || clearBusy !== null}
+              disabled={loading || refetchBusy || clearBusy !== null}
               onClick={() => void handleRefetchAll()}
             >
               <Icon name="sync" size={14} />

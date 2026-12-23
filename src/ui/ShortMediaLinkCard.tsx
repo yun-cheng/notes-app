@@ -75,6 +75,7 @@ function ResolvedShortVideo({
   fallbackUrl,
   label,
   preferNewTab = false,
+  hideDirectLink = false,
   dateHint,
   onOpenWithDate,
 }: {
@@ -83,6 +84,7 @@ function ResolvedShortVideo({
   fallbackUrl: string;
   label: string;
   preferNewTab?: boolean;
+  hideDirectLink?: boolean;
   dateHint?: string;
   onOpenWithDate?: () => void;
 }) {
@@ -114,9 +116,11 @@ function ResolvedShortVideo({
               Open {label} ↗
             </a>
           )}
-          <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
-            Direct video ↗
-          </a>
+          {!hideDirectLink && (
+            <a href={src} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+              Direct video ↗
+            </a>
+          )}
         </div>
       </div>
     );
@@ -133,23 +137,27 @@ function ResolvedShortVideo({
         preload="metadata"
         onError={() => setFailed(true)}
       />
-      <div className="short-media-card__video-bar">
-        {onOpenWithDate && (
-          <button
-            type="button"
-            className="btn btn--quiet short-media-card__load"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenWithDate();
-            }}
-          >
-            {dateHint ? `Open & unlock (${dateHint}) ↗` : `Open on ${label} ↗`}
-          </button>
-        )}
-        <a href={src} target="_blank" rel="noopener noreferrer">
-          Direct video link ↗
-        </a>
-      </div>
+      {(onOpenWithDate || !hideDirectLink) && (
+        <div className="short-media-card__video-bar">
+          {onOpenWithDate && (
+            <button
+              type="button"
+              className="btn btn--quiet short-media-card__load"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenWithDate();
+              }}
+            >
+              {dateHint ? `Open & unlock (${dateHint}) ↗` : `Open on ${label} ↗`}
+            </button>
+          )}
+          {!hideDirectLink && (
+            <a href={src} target="_blank" rel="noopener noreferrer">
+              Direct video link ↗
+            </a>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -201,17 +209,27 @@ export function ShortMediaLinkCard({
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
   const autoAttemptedForRef = useRef<string | null>(null);
+  const unreachableRetriedRef = useRef(false);
+  const retryTimerRef = useRef<number | null>(null);
   const triedSharedPwdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
     };
   }, []);
 
   useEffect(() => {
     seqRef.current++;
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setLoading(false);
     setLocalResult(null);
     setErrorMsg(null);
@@ -221,6 +239,7 @@ export function ShortMediaLinkCard({
     setViewingUrl(null);
     triedSharedPwdsRef.current = new Set();
     autoAttemptedForRef.current = null;
+    unreachableRetriedRef.current = false;
   }, [link.canonicalUrl]);
 
   // Clear transient uncached localResult once a canonical cached result arrives.
@@ -249,23 +268,48 @@ export function ShortMediaLinkCard({
         const res = await resolveShortMediaWithCache({
           url: link.canonicalUrl,
           ...(trimmedPwd
-            ? { password: trimmedPwd }
-            : { candidatePasswords: buildDatePasswordCandidates({ postCreatedAt }) }),
+            ? { password: trimmedPwd, queued: Boolean(opts.fromGroupBroadcast) }
+            : {
+                getCandidatePasswords: () => {
+                  const out: string[] = [];
+                  for (const p of group?.getSharedPasswords() ?? []) {
+                    if (p && !out.includes(p) && out.length < 4) out.push(p);
+                  }
+                  for (const p of buildDatePasswordCandidates({ postCreatedAt })) {
+                    if (p && !out.includes(p) && out.length < 4) out.push(p);
+                  }
+                  return out;
+                },
+              }),
           force: opts.force,
         });
         if (!mountedRef.current || seq !== seqRef.current) return;
+        if (res.status === 'external_only' && res.reason === 'unreachable') {
+          // Do not poison `triedSharedPwdsRef` on transient rate-limit/unreachable errors so a retry or broadcast succeeds.
+          if (trimmedPwd) triedSharedPwdsRef.current.delete(trimmedPwd);
+          setLocalResult(res);
+          // On auto-load or group broadcast, automatically retry once after a short backoff if myppt.cc briefly throttled.
+          if ((!trimmedPwd || opts.fromGroupBroadcast) && !opts.force && !unreachableRetriedRef.current) {
+            unreachableRetriedRef.current = true;
+            if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (mountedRef.current && seq === seqRef.current) {
+                void runResolveRef.current(
+                  trimmedPwd && opts.fromGroupBroadcast
+                    ? { explicitPassword: trimmedPwd, fromGroupBroadcast: true }
+                    : {},
+                );
+              }
+            }, 900);
+          }
+          return;
+        }
         if (Array.isArray(res.triedPasswords)) {
           for (const p of res.triedPasswords) triedSharedPwdsRef.current.add(p);
         }
         if (res.unlockedWith) triedSharedPwdsRef.current.add(res.unlockedWith);
-
-        // Store only transient uncached results in localResult; cached results flow through `useCachedShortMedia`.
-        if (res.status === 'external_only' && res.reason === 'unreachable') {
-          if (trimmedPwd) triedSharedPwdsRef.current.delete(trimmedPwd);
-          setLocalResult(res);
-        } else {
-          setLocalResult(null);
-        }
+        setLocalResult(null);
         setBrokenImages(new Set());
         if (res.status === 'ok') {
           setPasswordInput('');
@@ -309,7 +353,10 @@ export function ShortMediaLinkCard({
       if (Array.isArray(cached.triedPasswords)) {
         for (const p of cached.triedPasswords) triedSharedPwdsRef.current.add(p);
       }
-      if (cached.status === 'ok' && cached.unlockedWith) {
+      if (
+        (cached.status === 'ok' || (cached.status === 'external_only' && cached.reason === 'video')) &&
+        cached.unlockedWith
+      ) {
         triedSharedPwdsRef.current.add(cached.unlockedWith);
         group?.broadcastPassword(cached.unlockedWith, link.canonicalUrl, { verified: true });
       } else if (cached.status === 'password_required' && group) {
@@ -331,9 +378,11 @@ export function ShortMediaLinkCard({
       ? 'ok'
       : result?.status === 'password_required'
         ? 'password_required'
-        : result?.status === 'external_only'
-          ? 'external_only'
-          : 'idle';
+        : result?.status === 'external_only' && result.reason === 'unreachable'
+          ? 'unreachable'
+          : result?.status === 'external_only'
+            ? 'external_only'
+            : 'idle';
 
   useEffect(() => {
     if (!group || !canFetch) return;
@@ -611,6 +660,7 @@ export function ShortMediaLinkCard({
               fallbackUrl={link.canonicalUrl}
               label={link.label}
               preferNewTab={link.host === 'myppt.cc'}
+              hideDirectLink={link.host === 'myppt.cc'}
               dateHint={primaryDateHint}
               onOpenWithDate={handleOpenWithDateInNewTab}
             />

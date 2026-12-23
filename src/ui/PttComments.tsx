@@ -133,7 +133,7 @@ function CommentBodyText({
         continue;
       }
       const sm = parseShortMediaLink(part.href);
-      if (sm && !seenShorts.has(sm.canonicalUrl) && shorts.length < 2) {
+      if (sm && !seenShorts.has(sm.canonicalUrl) && shorts.length < 8) {
         seenShorts.add(sm.canonicalUrl);
         shorts.push(sm);
       }

@@ -68,6 +68,8 @@ export interface DcardPostSyncResult {
   skipped?: number;
   author?: string;
   commentCount?: number;
+  commentsIncluded?: boolean;
+  expectedComments?: number | null;
   likeCount?: number;
   collectionCount?: number;
   missingToken?: boolean;
@@ -75,6 +77,20 @@ export interface DcardPostSyncResult {
   inCooldown?: boolean;
   rateLimited?: boolean;
   rateLimitedUntil?: number;
+  error?: string;
+}
+
+export interface DcardPostCommentsSyncResult {
+  ok: boolean;
+  source?: string;
+  updated?: number;
+  commentCount?: number;
+  missingToken?: boolean;
+  needsVerification?: boolean;
+  inCooldown?: boolean;
+  rateLimited?: boolean;
+  rateLimitedUntil?: number;
+  notFound?: boolean;
   error?: string;
 }
 
@@ -706,13 +722,14 @@ export async function syncDcardBoardsViaExtension(opts?: {
   return res;
 }
 
-/** Fetches a single clicked Dcard post (full article, real author, likes/comments/saved, B1/B2 replies) in the background. */
+/** Fetches a single clicked Dcard post in the background (pass `includeComments: false` for fast post-first loading). */
 export async function syncDcardPostViaExtension(opts: {
   vaultId?: string;
   url?: string;
   postId?: string;
   forum?: string;
   manual?: boolean;
+  includeComments?: boolean;
 }): Promise<DcardPostSyncResult> {
   const res = await sendBridgeRequest<DcardPostSyncResult>(
     'SYNC_DCARD_POST',
@@ -722,6 +739,7 @@ export async function syncDcardPostViaExtension(opts: {
       ...(opts.postId ? { postId: opts.postId } : {}),
       ...(opts.forum ? { forum: opts.forum } : {}),
       ...(opts.manual ? { manual: true } : {}),
+      ...(opts.includeComments === false ? { includeComments: false } : {}),
     },
     35_000,
   );
@@ -737,6 +755,47 @@ export async function syncDcardPostViaExtension(opts: {
     reportDcardVerificationNeeded(opts.vaultId, {
       kind: 'verify',
       message: 'Dcard needs browser verification before syncing posts and comments.',
+      url: opts.url,
+    });
+  } else if (res.ok) {
+    clearDcardVerificationNeeded(opts.vaultId);
+  }
+  return res;
+}
+
+/** Phase 2 of post-first loading: fetches ONLY comments for a Dcard post after the main post has already loaded. */
+export async function syncDcardPostCommentsViaExtension(opts: {
+  vaultId?: string;
+  url?: string;
+  postId?: string;
+  forum?: string;
+  title?: string;
+  manual?: boolean;
+}): Promise<DcardPostCommentsSyncResult> {
+  const res = await sendBridgeRequest<DcardPostCommentsSyncResult>(
+    'SYNC_DCARD_POST_COMMENTS',
+    {
+      ...(opts.vaultId ? { vaultId: opts.vaultId } : {}),
+      ...(opts.url ? { url: opts.url } : {}),
+      ...(opts.postId ? { postId: opts.postId } : {}),
+      ...(opts.forum ? { forum: opts.forum } : {}),
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.manual ? { manual: true } : {}),
+    },
+    35_000,
+  );
+  if (!res) return { ok: false, error: 'Chrome extension timed out while syncing Dcard comments.' };
+  if (res.rateLimited) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'rate_limit',
+      until: res.rateLimitedUntil,
+      message: formatRateLimitMessage(res.rateLimitedUntil),
+      url: opts.url,
+    });
+  } else if (res.needsVerification) {
+    reportDcardVerificationNeeded(opts.vaultId, {
+      kind: 'verify',
+      message: 'Dcard needs browser verification before syncing comments.',
       url: opts.url,
     });
   } else if (res.ok) {

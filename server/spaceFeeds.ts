@@ -2309,7 +2309,7 @@ function normalizePushedItem(
   raw: unknown,
   now: number,
   feedPlatform?: FeedPlatform | null,
-): { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } | null {
+): { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput; commentsOnly?: boolean } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   const rawExternalId = typeof o.externalId === 'string' ? o.externalId.trim().slice(0, 240) : '';
@@ -2546,6 +2546,7 @@ function normalizePushedItem(
     },
     platform,
     ...(pttSnapshot ? { pttSnapshot } : {}),
+    ...(o.commentsOnly === true ? { commentsOnly: true } : {}),
   };
 }
 
@@ -2607,7 +2608,10 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const feedPlatform = isFeedPlatform(feed.platform) ? feed.platform : undefined;
     const normalized = body.items
       .map((raw) => normalizePushedItem(raw, at, feedPlatform))
-      .filter((x): x is { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput } => x !== null);
+      .filter(
+        (x): x is { item: ParsedFeedItem; platform?: FeedPlatform; pttSnapshot?: PttSnapshotInput; commentsOnly?: boolean } =>
+          x !== null,
+      );
 
     if (!normalized.length) {
       return c.json({
@@ -2620,7 +2624,18 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
       });
     }
 
-    const result = await ingestFeedItems(c.env.DB, feed, normalized, at);
+    const ingestCandidates = normalized.filter((n) => !n.commentsOnly);
+    const result =
+      ingestCandidates.length > 0
+        ? await ingestFeedItems(c.env.DB, feed, ingestCandidates, at)
+        : {
+            imported: 0,
+            skipped: normalized.length,
+            rejected: 0,
+            rejectedExternalIds: [] as string[],
+            existingExternalIds: [] as string[],
+            cardIds: [] as string[],
+          };
     const rejectedSet = new Set(result.rejectedExternalIds);
 
     // Upsert fresh BBS 推文 snapshots for both new and existing PTT articles.
@@ -2660,7 +2675,7 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     const dcardMetricUpdates: DcardMetricUpdate[] = normalized
       .filter(
         (n) =>
-          existingSet.has(n.item.externalId) &&
+          (n.commentsOnly || existingSet.has(n.item.externalId)) &&
           (n.platform === 'dcard' || feed.platform === 'dcard') &&
           !rejectedSet.has(n.item.externalId) &&
           (n.item.dcardLikeCount !== undefined ||
@@ -2734,9 +2749,13 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
     }
 
     const pushPlatform: FeedPlatform = isFeedPlatform(feed.platform) ? feed.platform : 'web';
+    const isSingleCommentsOnly = normalized.length === 1 && normalized[0].commentsOnly === true;
     const isSingleDetailedPost =
+      !isSingleCommentsOnly &&
       normalized.length === 1 &&
-      (Boolean(normalized[0].item.dcardComments?.length) || Boolean(normalized[0].item.dcardDetailSyncedAt));
+      (Boolean(normalized[0].item.dcardComments?.length) ||
+        Boolean(normalized[0].item.dcardDetailSyncedAt) ||
+        ((normalized[0].platform === 'dcard' || feed.platform === 'dcard') && Boolean(normalized[0].item.markdown)));
     const pushForums = [
       ...new Set(
         normalized
@@ -2744,30 +2763,36 @@ export function spaceFeedPublicRoutes(app: Hono<AppEnv>, now: () => number) {
           .filter((s): s is string => typeof s === 'string' && s.length > 0),
       ),
     ];
-    const pushTarget = isSingleDetailedPost
-      ? normalized[0].item.title || feed.title
-      : pushForums.length > 0
-        ? pushForums.slice(0, 3).join(', ')
-        : feed.title;
+    const pushTarget =
+      isSingleCommentsOnly || isSingleDetailedPost
+        ? normalized[0].item.title || feed.title
+        : pushForums.length > 0
+          ? pushForums.slice(0, 3).join(', ')
+          : feed.title;
     await recordFeedFetchLog(c.env.DB, {
       vaultId: feed.vault_id,
       feedId: feed.id,
-      kind: isSingleDetailedPost ? 'post' : 'board',
+      kind: isSingleCommentsOnly ? 'comments' : isSingleDetailedPost ? 'post' : 'board',
       platform: pushPlatform,
       target: pushTarget,
       source: 'push',
       status: result.rejected > 0 && result.imported === 0 && totalRefreshed === 0 ? 'error' : 'ok',
       imported: result.imported,
       updated: totalRefreshed,
-      count: normalized.length,
+      count: isSingleCommentsOnly ? (normalized[0].item.dcardComments?.length ?? 0) : normalized.length,
       message: result.rejected > 0 ? `${result.rejected} item(s) skipped` : null,
       at,
     });
 
+    const skippedBase =
+      ingestCandidates.length > 0
+        ? result.skipped + (normalized.length - ingestCandidates.length)
+        : result.skipped;
+
     return c.json({
       imported: result.imported,
       updated: totalRefreshed,
-      skipped: Math.max(0, result.skipped - totalRefreshed) + result.rejected + (body.items.length - normalized.length),
+      skipped: Math.max(0, skippedBase - totalRefreshed) + result.rejected + (body.items.length - normalized.length),
       rejected: result.rejected,
       rejectedExternalIds: result.rejectedExternalIds,
       cardIds: result.cardIds,

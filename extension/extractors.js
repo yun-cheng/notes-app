@@ -1360,6 +1360,36 @@
   }
 
   /** Converts a Dcard API v2 post JSON object (plus optional comments JSON array & extra quoted posts) into a normalized push item. */
+  /** Normalizes a raw Dcard comments array (preserving OP-pinned and popular comments) using optional raw post metadata. */
+  function extractDcardApiCommentsList(commentsJson, postJson = null) {
+    const pinnedCommentId =
+      postJson && postJson.pinnedCommentId !== undefined && postJson.pinnedCommentId !== null
+        ? String(postJson.pinnedCommentId).trim()
+        : postJson && postJson.pinnedComment && typeof postJson.pinnedComment === 'object' && postJson.pinnedComment.id !== undefined
+          ? String(postJson.pinnedComment.id).trim()
+          : '';
+    const rawCommentsList = Array.isArray(commentsJson) ? [...commentsJson] : [];
+    if (postJson && postJson.pinnedComment && typeof postJson.pinnedComment === 'object') {
+      const pinnedFloor = Number(postJson.pinnedComment.floor);
+      if (Number.isInteger(pinnedFloor) && pinnedFloor >= 1 && !rawCommentsList.some((c) => Number(c?.floor) === pinnedFloor)) {
+        rawCommentsList.unshift({ ...postJson.pinnedComment, __isPinned: true });
+      }
+    }
+    const parsedComments = rawCommentsList
+      .map((c) => extractDcardApiComment(c, pinnedCommentId))
+      .filter(Boolean);
+    // Keep OP-pinned and popular comments even when >B50, then fill remaining slots up to 50 by lowest floor.
+    return parsedComments
+      .sort((a, b) => {
+        const pA = a.isPinned ? 2 : a.isPopular ? 1 : 0;
+        const pB = b.isPinned ? 2 : b.isPopular ? 1 : 0;
+        if (pA !== pB) return pB - pA;
+        return a.floor - b.floor;
+      })
+      .slice(0, 50)
+      .sort((a, b) => a.floor - b.floor);
+  }
+
   function extractDcardApiPost(postJson, commentsJson = null, fallbackForum = '', extraQuotedPosts = null) {
     if (!postJson || typeof postJson !== 'object') return null;
     if (postJson.hidden === true) return null;
@@ -1407,32 +1437,7 @@
       for (const extra of extraQuotedPosts) pushQuoted(extra);
     }
 
-    const pinnedCommentId =
-      postJson.pinnedCommentId !== undefined && postJson.pinnedCommentId !== null
-        ? String(postJson.pinnedCommentId).trim()
-        : postJson.pinnedComment && typeof postJson.pinnedComment === 'object' && postJson.pinnedComment.id !== undefined
-          ? String(postJson.pinnedComment.id).trim()
-          : '';
-    const rawCommentsList = Array.isArray(commentsJson) ? [...commentsJson] : [];
-    if (postJson.pinnedComment && typeof postJson.pinnedComment === 'object') {
-      const pinnedFloor = Number(postJson.pinnedComment.floor);
-      if (Number.isInteger(pinnedFloor) && pinnedFloor >= 1 && !rawCommentsList.some((c) => Number(c?.floor) === pinnedFloor)) {
-        rawCommentsList.unshift({ ...postJson.pinnedComment, __isPinned: true });
-      }
-    }
-    const parsedComments = rawCommentsList
-      .map((c) => extractDcardApiComment(c, pinnedCommentId))
-      .filter(Boolean);
-    // Keep OP-pinned and popular comments even when >B50, then fill remaining slots up to 50 by lowest floor.
-    const comments = parsedComments
-      .sort((a, b) => {
-        const pA = a.isPinned ? 2 : a.isPopular ? 1 : 0;
-        const pB = b.isPinned ? 2 : b.isPopular ? 1 : 0;
-        if (pA !== pB) return pB - pA;
-        return a.floor - b.floor;
-      })
-      .slice(0, 50)
-      .sort((a, b) => a.floor - b.floor);
+    const comments = extractDcardApiCommentsList(commentsJson, postJson);
     const rawCommentCount =
       typeof postJson.commentCount === 'number' && Number.isFinite(postJson.commentCount)
         ? Math.max(0, Math.round(postJson.commentCount))
@@ -2512,6 +2517,7 @@
     extractDcardNextDataPosts,
     extractDcardApiPost,
     extractDcardApiComment,
+    extractDcardApiCommentsList,
     extractDcardApiSubComment,
     textContainsUrl,
     appendExternalLinksPreservingBudget,

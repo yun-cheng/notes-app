@@ -7857,7 +7857,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   user-select: text;
   -webkit-user-select: text;
 }
-.newsroom-card__title-btn:hover { color: var(--accent); }
 .newsroom-card__excerpt {
   margin: 0;
   font-size: 14.5px;
@@ -9751,9 +9750,6 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   text-align: left;
   cursor: pointer;
   line-height: 1.35;
-}
-.ptt-hot-card__title:hover {
-  color: var(--accent);
 }
 .ptt-hot-card__foot {
   display: flex;
@@ -12145,6 +12141,26 @@ body:has(.composer) .call-pip { bottom: calc(var(--dock-clear) + var(--kb, 0px) 
   margin-left: auto;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* Sensitive board badges & per-board toggle pill */
+.feed-sensitive-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: light-dark(#b45309, #fcd34d);
+  background: color-mix(in srgb, #f59e0b 15%, transparent);
+  border: 1px solid color-mix(in srgb, #f59e0b 32%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.feed-cfg__ai-pill--sensitive.is-active {
+  color: light-dark(#b45309, #fcd34d);
+  background: color-mix(in srgb, #f59e0b 16%, transparent);
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
 }
 .note-sheet__short-media {
   display: flex;

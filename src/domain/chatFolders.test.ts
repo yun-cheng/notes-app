@@ -146,3 +146,105 @@ describe('withTelegramFolder', () => {
     expect(withTelegramFolder(full, 'tg1')).toBeNull();
   });
 });
+
+describe('computeVaultActivity for Feed Spaces', () => {
+  it('shows the top-ranked non-sensitive unread post instead of a lower-signal latest post, and never leaks sensitive titles', () => {
+    const now = Date.UTC(2026, 11, 23, 20, 0, 0);
+    const dcardSpace: Vault = {
+      ...vault('v-dcard', 'Dcard', 1),
+      chat: { feed: { enabled: true, sensitiveSources: ['dcard:sex'] } },
+    };
+    const makePost = (
+      id: string,
+      title: string,
+      createdAt: number,
+      feed: NonNullable<NoteCard['feed']>,
+    ): NoteCard => ({
+      id,
+      type: 'note',
+      vaultId: 'v-dcard',
+      title,
+      content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: title }] }] },
+      tags: [],
+      createdAt,
+      updatedAt: createdAt,
+      deleted: false,
+      seq: 1,
+      feed,
+    });
+
+    // Latest post (5m ago) has 0 likes/comments; an earlier post (20m ago) is viral (400 likes, 80 comments);
+    // an even newer post (1m ago) is from a sensitive board (`dcard:sex`).
+    const viralPost = makePost('c-viral', 'Viral Top Story', now - 20 * 60_000, {
+      platform: 'dcard',
+      dcardForum: 'tech_job',
+      dcardLikeCount: 400,
+      dcardCommentCount: 80,
+    });
+    const latestQuietPost = makePost('c-latest', 'Quiet Latest Post', now - 5 * 60_000, {
+      platform: 'dcard',
+      dcardForum: 'tech_job',
+      dcardLikeCount: 0,
+      dcardCommentCount: 0,
+    });
+    const sensitiveNewest = makePost('c-sens', 'Hidden Sensitive Post', now - 60_000, {
+      platform: 'dcard',
+      dcardForum: 'sex',
+      dcardLikeCount: 999,
+      dcardCommentCount: 200,
+    });
+
+    const act = computeVaultActivity(
+      [dcardSpace],
+      [viralPost, latestQuietPost, sensitiveNewest],
+      new Map(),
+      new Set(),
+      'u1',
+      now,
+    );
+    expect(act.get('v-dcard')?.preview).toBe('Viral Top Story');
+    expect(act.get('v-dcard')?.lastCard?.id).toBe('c-viral');
+
+    // Once the viral top post is marked read, preview advances to the next unread non-sensitive post.
+    const actAfterRead = computeVaultActivity(
+      [dcardSpace],
+      [viralPost, latestQuietPost, sensitiveNewest],
+      new Map(),
+      new Set(),
+      'u1',
+      now,
+      undefined,
+      { readFeedIds: new Set(['c-viral']) },
+    );
+    expect(actAfterRead.get('v-dcard')?.preview).toBe('Quiet Latest Post');
+
+    // If ONLY sensitive posts exist in the space, the sidebar never leaks the sensitive title.
+    const onlySensAct = computeVaultActivity(
+      [dcardSpace],
+      [sensitiveNewest],
+      new Map(),
+      new Set(),
+      'u1',
+      now,
+    );
+    expect(onlySensAct.get('v-dcard')?.preview).toBe('Sensitive posts hidden');
+    expect(onlySensAct.get('v-dcard')?.lastCard).toBeUndefined();
+
+    // When `defaultMode === 'latest'`, the newest non-sensitive post wins even if a remembered For You top ID exists.
+    const latestSpace: Vault = {
+      ...dcardSpace,
+      chat: { feed: { enabled: true, defaultMode: 'latest', sensitiveSources: ['dcard:sex'] } },
+    };
+    const latestAct = computeVaultActivity(
+      [latestSpace],
+      [viralPost, latestQuietPost, sensitiveNewest],
+      new Map(),
+      new Set(),
+      'u1',
+      now,
+      undefined,
+      { topFeedCardIds: new Map([['v-dcard', 'c-viral']]) },
+    );
+    expect(latestAct.get('v-dcard')?.preview).toBe('Quiet Latest Post');
+  });
+});

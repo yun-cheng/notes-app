@@ -25,7 +25,7 @@ import { cardPath, mapFocusPath, sheetState } from './paths';
 import { AttachedFiles, AttachedPhotos, factsIn, LiveBadge, PhotoViewer, videosIn } from './Attachments';
 import { comingMedia, isPureMedia, mediaCaption, pureMediaPayload } from '../domain/mediaEntry';
 import { formatReminderBadge, formatReminderTime } from '../domain/entryReminders';
-import { feedMuteReason } from '../domain/chatSettings';
+import { feedMuteReason, isFeedCardSensitive } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { formatDcardCountLabel, formatDcardImpressionsDisplay, formatDcardLikeLabel } from '../domain/dcardParser';
 import { feedSourceKey } from '../domain/feedAdaptive';
@@ -203,10 +203,12 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
   const currentSpaceName = useCardsSelect((v) =>
     filter.vaultId ? v.vaults.find((x) => x.id === filter.vaultId)?.name : undefined,
   );
+  const cardVaultFeed = useCardsSelect((v) => v.vaults.find((x) => x.id === card.vaultId)?.chat?.feed);
   if (!feed) return null;
   const safeUrl = !hideOpenLink && feed.url ? safeHttpHref(feed.url) ?? undefined : undefined;
   const header = formatFeedHeader(feed, { currentSpaceName, alwaysShowSource, title: card.title });
   const srcKey = !alwaysShowSource ? feedSourceKey(feed) : '';
+  const sensitive = isFeedCardSensitive(feed, cardVaultFeed);
   return (
     <div className="bubble__feed-head">
       <span className="bubble__feed-trail">
@@ -271,6 +273,7 @@ export function FeedSourceHead({ card, alwaysShowSource = false, hideOpenLink = 
             )}
           </>
         )}
+        {sensitive && <span className="feed-sensitive-badge">Sensitive</span>}
       </span>
       {onRemute && (
         <button

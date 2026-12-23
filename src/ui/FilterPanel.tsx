@@ -18,7 +18,7 @@ import {
 } from '../domain/chatFolders';
 import { toDateKey } from '../domain/dates';
 import { quickNotesId } from '../domain/access';
-import { isChatSpace, isFeedSpace, isSavedMessages } from '../domain/chatSettings';
+import { isChatSpace, isFeedCardSensitive, isFeedSpace, isSavedMessages } from '../domain/chatSettings';
 import { resolveLockedDisplay } from '../domain/lockedDisplay';
 import { canOpenAiSession, quickAiSessionAccess, vaultAllowsCloudTranslate } from '../domain/privacyTiers';
 import { sortVaults } from '../domain/locks';
@@ -79,7 +79,9 @@ import {
   isVaultJournalPath,
   makeRestoredFeedPostState,
   requestFeedScrollRestore,
+  useRememberedFeedTopPosts,
 } from './feedSpaceSession';
+import { useReadFeedIds } from './feedReadState';
 import { hasPlace, type Bounds } from '../domain/mapPoints';
 import { hasMediaInRange } from '../domain/photos';
 import { usePlacePoints } from './photoPlaces';
@@ -536,11 +538,19 @@ function spaceActivity(
   sharedInto: ReadonlyMap<string, readonly string[]>,
   locked: ReadonlySet<string>,
   accountId: string,
+  readFeedIds?: ReadonlySet<string>,
+  topFeedCardIds?: ReadonlyMap<string, string>,
 ): Map<string, VaultActivity> {
-  const args = [vaults, index, sharedInto, locked, accountId];
+  const args = [vaults, index, sharedInto, locked, accountId, readFeedIds, topFeedCardIds];
   if (lastActivity && args.every((a, i) => a === lastActivity!.args[i])) return lastActivity.activity;
   const shown = sortVaults([...vaults]).filter((vault) => !(vault.hidden && locked.has(vault.id)));
-  lastActivity = { args, activity: computeVaultActivity(shown, index.live, sharedInto, locked, accountId, Date.now(), index.lockedLastAt) };
+  lastActivity = {
+    args,
+    activity: computeVaultActivity(shown, index.live, sharedInto, locked, accountId, Date.now(), index.lockedLastAt, {
+      readFeedIds,
+      topFeedCardIds,
+    }),
+  };
   return lastActivity.activity;
 }
 
@@ -1436,6 +1446,8 @@ export const FilterPanel = memo(function FilterPanel({
   const endAiSessionOnLock = useEndAiSessionOnLock();
   const { skipLangs } = useSkipLangs();
   const seen = useVaultSeen(accountId);
+  const readFeedIds = useReadFeedIds();
+  const topFeedCardIds = useRememberedFeedTopPosts(accountId);
   const indexById = useCardsSelect((v) => v.index.byId);
   const { archivedCount, trashCount, vaults, chatFolders, activity, locked, unread } = useCardsSelect(
     (v) => ({
@@ -1443,7 +1455,7 @@ export const FilterPanel = memo(function FilterPanel({
       trashCount: v.index.trash.length,
       vaults: v.vaults,
       chatFolders: v.chatFolders,
-      activity: spaceActivity(v.vaults, v.index, v.sharedInto, v.locked, v.accountId),
+      activity: spaceActivity(v.vaults, v.index, v.sharedInto, v.locked, v.accountId, readFeedIds, topFeedCardIds),
       locked: v.locked,
       unread: unreadBySpace({ index: v.index, sharedInto: v.sharedInto, vaults: v.vaults, locked: v.locked, accountId: v.accountId, seen }),
     }),
@@ -1629,12 +1641,20 @@ export const FilterPanel = memo(function FilterPanel({
               const feedSpace = isFeedSpace(v);
               const rememberedPost = !active && feedSpace && !isLocked && !narrowSheet ? getRememberedFeedPost(accountId, v.id) : undefined;
               const rememberedCard = rememberedPost ? indexById.get(rememberedPost.cardId) : undefined;
+              const rememberedAllowsSensitive =
+                !!rememberedPost &&
+                new URLSearchParams(rememberedPost.backgroundPath.split('?')[1] ?? '').get('sensitive') === '1';
+              const rememberedIsSensitive =
+                !!rememberedCard &&
+                rememberedCard.type !== 'tag' &&
+                isFeedCardSensitive(rememberedCard.feed, v.chat?.feed);
               const restorePost =
                 rememberedPost &&
                 isVaultJournalPath(rememberedPost.backgroundPath, v.id) &&
                 rememberedCard &&
                 !rememberedCard.deleted &&
-                rememberedCard.vaultId === v.id
+                rememberedCard.vaultId === v.id &&
+                (!rememberedIsSensitive || rememberedAllowsSensitive)
                   ? rememberedPost
                   : undefined;
               const usesJournalLayout = feedSpace || !v.chat?.defaultLayout || v.chat.defaultLayout === 'list';

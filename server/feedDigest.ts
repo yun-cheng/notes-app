@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { isFeedCardSensitive, parseVaultChatSettings, type SpaceFeedSettings } from '../src/domain/chatSettings';
 import { plainText } from '../src/domain/content';
 import { parseDcardPostUrl } from '../src/domain/dcardParser';
 import { parsePttArticleUrl, parsePttBoardUrl } from '../src/domain/pttParser';
@@ -612,6 +613,7 @@ interface ReadableFeedCardRow {
   payload: string;
   updated_at: number;
   seq: number;
+  chat_settings?: string | null;
 }
 
 function decodeFeedCard(row: ReadableFeedCardRow): (NoteCard | TodoCard) | null {
@@ -665,6 +667,7 @@ async function loadUserFeedCards(
     requireLabelKey?: string;
     labelLang?: string;
     sourceFilter?: readonly string[];
+    includeSensitive?: boolean;
   } = {},
 ): Promise<(NoteCard | TodoCard)[]> {
   const limit = Math.max(1, Math.min(400, opts.limit ?? 200));
@@ -724,7 +727,7 @@ async function loadUserFeedCards(
 
   const { results } = await db
     .prepare(
-      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq
+      `SELECT c.id, c.vault_id, c.payload, c.updated_at, c.seq, v.chat_settings
        FROM cards c
        ${joins.join('\n       ')}
        WHERE ${conds.join(' AND ')}
@@ -734,10 +737,26 @@ async function loadUserFeedCards(
     .bind(...binds)
     .all<ReadableFeedCardRow>();
 
+  const feedSettingsByVault = new Map<string, SpaceFeedSettings | undefined>();
   const out: (NoteCard | TodoCard)[] = [];
   for (const r of results) {
     const card = decodeFeedCard(r);
-    if (card) out.push(card);
+    if (!card) continue;
+    if (!opts.includeSensitive) {
+      let feedSettings = feedSettingsByVault.get(r.vault_id);
+      if (feedSettings === undefined && !feedSettingsByVault.has(r.vault_id)) {
+        if (r.chat_settings) {
+          try {
+            feedSettings = parseVaultChatSettings(JSON.parse(r.chat_settings))?.feed;
+          } catch {
+            feedSettings = undefined;
+          }
+        }
+        feedSettingsByVault.set(r.vault_id, feedSettings);
+      }
+      if (isFeedCardSensitive(card.feed, feedSettings)) continue;
+    }
+    out.push(card);
   }
   return out;
 }
@@ -1413,6 +1432,7 @@ async function enrichFeedCardsForUser(
     sinceMs: opts.sinceMs,
     onlyUnenrichedForLang: opts.cardIds ? undefined : lang,
     sourceFilter: opts.sourceFilter,
+    includeSensitive: !!opts.cardIds?.length,
     limit: opts.cardIds ? opts.cardIds.length : 250,
   });
   if (!cards.length) {

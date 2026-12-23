@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { CardIndex } from '../domain/cardIndex';
-import { isChatSpace, isSavedMessages } from '../domain/chatSettings';
+import { isChatSpace, isFeedCardSensitive, isSavedMessages } from '../domain/chatSettings';
 import type { Vault } from '../domain/types';
 import type { Drafts } from '../state/drafts';
 
@@ -180,6 +180,7 @@ export function unreadBySpace(args: Unread): Map<string, number> {
   const eligibleIds = new Set<string>();
   const lockedEligibleIds = new Set<string>();
   const ownAliasByVault = new Map<string, string>();
+  const vaultFeedById = new Map(vaults.map((v) => [v.id, v.chat?.feed]));
   for (const v of vaults) {
     if (v.withheld || (v.archived_at ?? 0) > 0 || (v.hidden && locked.has(v.id))) continue;
     // Always keep the space eligible for explicit manual "Mark as unread", even in Calm Mode.
@@ -211,9 +212,14 @@ export function unreadBySpace(args: Unread): Map<string, number> {
       if (card.type === 'tag' || card.archived || card.template) continue;
       const isFeed = !!card.feed;
       if (!isFeed && (!card.author || card.author.id === accountId)) continue;
+      if (isFeed && isFeedCardSensitive(card.feed, vaultFeedById.get(card.vaultId))) continue;
       const authorId = card.author?.id ?? '';
       count(card.vaultId, card.createdAt, authorId, isFeed);
-      for (const vaultId of sharedInto.get(card.id) ?? []) if (vaultId !== card.vaultId) count(vaultId, card.createdAt, authorId, isFeed);
+      for (const vaultId of sharedInto.get(card.id) ?? []) {
+        if (vaultId === card.vaultId) continue;
+        if (isFeed && isFeedCardSensitive(card.feed, vaultFeedById.get(vaultId))) continue;
+        count(vaultId, card.createdAt, authorId, isFeed);
+      }
     }
   }
   // Keep unread counts working for locked spaces using only non-content timestamps/authors.

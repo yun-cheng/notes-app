@@ -6,7 +6,9 @@ import {
   FEED_RETENTION_OPTIONS,
   isVaultAdmin,
   normalizeFeedMuteList,
+  normalizeSensitiveSources,
   parseVaultChatSettings,
+  toggleSensitiveSource,
   type SpaceFeedSettings,
 } from '../domain/chatSettings';
 import {
@@ -184,6 +186,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const [dcardHotPrefetchLimit, setDcardHotPrefetchLimit] = useState<0 | 10 | 30>(() => vault.chat?.feed?.dcardHotPrefetchLimit ?? 0);
   const [dcardSettingsError, setDcardSettingsError] = useState<string | null>(null);
   const [dcardSaving, setDcardSaving] = useState(false);
+  const [sensitiveSavingKeys, setSensitiveSavingKeys] = useState<Record<string, number>>({});
+  const sensitiveSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingSensitiveSavesRef = useRef(0);
+  const latestSensitiveRef = useRef<string[]>(normalizeSensitiveSources(vault.chat?.feed?.sensitiveSources ?? []));
+  const vaultRef = useRef(vault);
+  vaultRef.current = vault;
   const [extStatus, setExtStatus] = useState<DcardExtensionStatus | null>(null);
   const [extBusy, setExtBusy] = useState<'connect' | 'sync' | null>(null);
   const [refetchBusy, setRefetchBusy] = useState(false);
@@ -289,6 +297,24 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
   const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard ?? 20;
   const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes ?? 0;
   const savedDcardHotPrefetchLimit = currentFeedSettings?.dcardHotPrefetchLimit ?? 0;
+  const savedSensitiveSourcesJson = JSON.stringify(normalizeSensitiveSources(currentFeedSettings?.sensitiveSources ?? []));
+  const [sensitiveSources, setSensitiveSources] = useState<string[]>(() =>
+    normalizeSensitiveSources(currentFeedSettings?.sensitiveSources ?? []),
+  );
+
+  useEffect(() => {
+    pendingSensitiveSavesRef.current = 0;
+    const next = normalizeSensitiveSources(vaultRef.current.chat?.feed?.sensitiveSources ?? []);
+    setSensitiveSources(next);
+    latestSensitiveRef.current = next;
+  }, [vault.id]);
+
+  useEffect(() => {
+    if (pendingSensitiveSavesRef.current > 0) return;
+    const next = normalizeSensitiveSources(vaultRef.current.chat?.feed?.sensitiveSources ?? []);
+    setSensitiveSources(next);
+    latestSensitiveRef.current = next;
+  }, [savedSensitiveSourcesJson]);
 
   useEffect(() => {
     const boards = savedDcardBoards ? savedDcardBoards.split(',') : [];
@@ -485,19 +511,64 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
 
   const saveDcardPrefsToVault = async (
     targetVaultId: string,
-    patch: Partial<Pick<SpaceFeedSettings, 'dcardBoards' | 'dcardPostsPerBoard' | 'dcardAutoSyncMinutes' | 'dcardHotPrefetchLimit'>>,
+    patch: Partial<
+      Pick<
+        SpaceFeedSettings,
+        'dcardBoards' | 'dcardPostsPerBoard' | 'dcardAutoSyncMinutes' | 'dcardHotPrefetchLimit' | 'sensitiveSources'
+      >
+    >,
   ): Promise<boolean> => {
+    const latestVault = vaultRef.current.id === targetVaultId ? vaultRef.current : vault;
     const nextFeed: SpaceFeedSettings = {
-      ...(vault.chat?.feed ?? {}),
+      ...(latestVault.chat?.feed ?? {}),
+      ...(latestSensitiveRef.current.length ? { sensitiveSources: latestSensitiveRef.current } : { sensitiveSources: undefined }),
       ...patch,
       enabled: true,
     };
-    const nextChat = parseVaultChatSettings({ ...(vault.chat ?? {}), feed: nextFeed });
+    const nextChat = parseVaultChatSettings({ ...(latestVault.chat ?? {}), feed: nextFeed });
     if (nextChat === undefined) {
-      toast('Could not save Dcard settings — check values and try again.');
+      toast('Could not save feed settings — check values and try again.');
       return false;
     }
     return saveVault(targetVaultId, { chat: nextChat });
+  };
+
+  const toggleSensitiveBoard = (sourceKey: string, label: string) => {
+    const targetVaultId = vault.id;
+    const norm = normalizeSourceKey(sourceKey);
+    if (!norm) return;
+    const nextList = toggleSensitiveSource(latestSensitiveRef.current, norm);
+    const turnedOn = nextList.includes(norm);
+    latestSensitiveRef.current = nextList;
+    setSensitiveSources(nextList);
+    pendingSensitiveSavesRef.current += 1;
+    setSensitiveSavingKeys((cur) => ({ ...cur, [norm]: (cur[norm] ?? 0) + 1 }));
+    sensitiveSaveQueueRef.current = sensitiveSaveQueueRef.current
+      .then(async () => {
+        const ok = await saveDcardPrefsToVault(targetVaultId, {
+          sensitiveSources: nextList.length ? nextList : undefined,
+        });
+        if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+        if (ok) {
+          toast(turnedOn ? `${label} marked as sensitive (hidden by default)` : `${label} unmarked as sensitive`);
+        } else {
+          const rollback = normalizeSensitiveSources(vaultRef.current.chat?.feed?.sensitiveSources ?? []);
+          latestSensitiveRef.current = rollback;
+          setSensitiveSources(rollback);
+        }
+      })
+      .finally(() => {
+        pendingSensitiveSavesRef.current = Math.max(0, pendingSensitiveSavesRef.current - 1);
+        if (!mountedRef.current || vaultIdRef.current !== targetVaultId) return;
+        setSensitiveSavingKeys((cur) => {
+          const rem = (cur[norm] ?? 1) - 1;
+          if (rem <= 0) {
+            const { [norm]: _drop, ...rest } = cur;
+            return rest;
+          }
+          return { ...cur, [norm]: rem };
+        });
+      });
   };
 
   const setBusy = (feedId: string, action: 'sync' | 'pause' | 'rotate' | 'remove' | 'edit' | null) => {
@@ -2018,6 +2089,12 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                       </span>
                       <strong className="feed-cfg__item-title">{feed.title}</strong>
                       {feed.paused && <span className="feed-cfg__pill">Paused</span>}
+                      {(() => {
+                        const sk = spaceFeedSourceKey(feed);
+                        return sk && sensitiveSources.includes(sk) ? (
+                          <span className="feed-sensitive-badge">Sensitive</span>
+                        ) : null;
+                      })()}
                     </div>
                     {pttFilterSummary && <div className="feed-cfg__ptt-summary">{pttFilterSummary}</div>}
                     {feed.kind === 'push' && feed.platform === 'dcard' && vault.chat?.feed?.dcardBoards?.length ? (
@@ -2033,45 +2110,65 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
                       <span>·</span>
                       <span>{feed.lastItemCount} imported</span>
                     </div>
-                    {aiAvailable && aiProfile && !(feed.kind === 'push' && feed.platform === 'dcard' && (vault.chat?.feed?.dcardBoards?.length ?? 0) > 0) && (() => {
+                    {!(feed.kind === 'push' && feed.platform === 'dcard' && (vault.chat?.feed?.dcardBoards?.length ?? 0) > 0) && (() => {
                       const sourceKey = spaceFeedSourceKey(feed);
                       if (!sourceKey) return null;
-                      const postOn = isSourceAutoSummarizeEnabled(
-                        aiProfile.autoSummarizePosts,
-                        aiProfile.autoSummarizePostSources,
-                        sourceKey,
-                      );
-                      const commentsOn = isSourceAutoSummarizeEnabled(
-                        aiProfile.autoSummarizeComments,
-                        aiProfile.autoSummarizeSources,
-                        sourceKey,
-                      );
+                      const isSens = sensitiveSources.includes(sourceKey);
+                      const showAi = aiAvailable && !!aiProfile;
+                      const postOn = showAi
+                        ? isSourceAutoSummarizeEnabled(
+                            aiProfile.autoSummarizePosts,
+                            aiProfile.autoSummarizePostSources,
+                            sourceKey,
+                          )
+                        : false;
+                      const commentsOn = showAi
+                        ? isSourceAutoSummarizeEnabled(
+                            aiProfile.autoSummarizeComments,
+                            aiProfile.autoSummarizeSources,
+                            sourceKey,
+                          )
+                        : false;
                       const supportsComments = feed.platform === 'ptt' || feed.platform === 'dcard';
                       const label = pttParsed ? `PTT ${pttParsed.board}` : feed.title;
                       return (
-                        <div className="feed-cfg__ai-row" role="group" aria-label={`Auto-summarize on open for ${label}`}>
-                          <span className="feed-cfg__ai-label">On open:</span>
+                        <div className="feed-cfg__ai-row" role="group" aria-label={`Board options for ${label}`}>
                           <button
                             type="button"
-                            aria-pressed={postOn}
-                            aria-label={`Auto-summarize post on open for ${label}`}
-                            disabled={!!aiSavingKeys[`${sourceKey}:post`]}
-                            className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
-                            onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'post', !postOn)}
+                            aria-pressed={isSens}
+                            aria-label={`Mark ${label} as sensitive`}
+                            disabled={!!sensitiveSavingKeys[sourceKey]}
+                            className={`feed-cfg__ai-pill feed-cfg__ai-pill--sensitive${isSens ? ' is-active' : ''}`}
+                            onClick={() => toggleSensitiveBoard(sourceKey, label)}
                           >
-                            Post summary
+                            {isSens ? 'Sensitive' : 'Mark sensitive'}
                           </button>
-                          {supportsComments && (
-                            <button
-                              type="button"
-                              aria-pressed={commentsOn}
-                              aria-label={`Auto-summarize comments on open for ${label}`}
-                              disabled={!!aiSavingKeys[`${sourceKey}:comments`]}
-                              className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
-                              onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'comments', !commentsOn)}
-                            >
-                              Comments summary
-                            </button>
+                          {showAi && (
+                            <>
+                              <span className="feed-cfg__ai-label">On open:</span>
+                              <button
+                                type="button"
+                                aria-pressed={postOn}
+                                aria-label={`Auto-summarize post on open for ${label}`}
+                                disabled={!!aiSavingKeys[`${sourceKey}:post`]}
+                                className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
+                                onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'post', !postOn)}
+                              >
+                                Post summary
+                              </button>
+                              {supportsComments && (
+                                <button
+                                  type="button"
+                                  aria-pressed={commentsOn}
+                                  aria-label={`Auto-summarize comments on open for ${label}`}
+                                  disabled={!!aiSavingKeys[`${sourceKey}:comments`]}
+                                  className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
+                                  onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'comments', !commentsOn)}
+                                >
+                                  Comments summary
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       );
@@ -2437,54 +2534,101 @@ export function FeedSourcesSection({ vault }: { vault: Vault }) {
             </div>
           </form>
 
-          {aiAvailable && aiProfile && (vault.chat?.feed?.dcardBoards?.length ?? 0) > 0 && (
+          {(() => {
+            const seenBoards = new Set<string>();
+            const boardAliases: string[] = [];
+            const addBoard = (raw: string | undefined) => {
+              const alias = raw ? normalizeDcardForumAlias(raw) : '';
+              if (!alias) return;
+              const low = alias.toLowerCase();
+              if (seenBoards.has(low)) return;
+              seenBoards.add(low);
+              boardAliases.push(alias);
+            };
+            for (const b of vault.chat?.feed?.dcardBoards ?? []) addBoard(b);
+            for (const c of index.live) {
+              if (c.vaultId === vault.id && !c.deleted && c.feed?.platform === 'dcard' && c.feed.dcardForum) {
+                addBoard(c.feed.dcardForum);
+              }
+            }
+            for (const key of sensitiveSources) {
+              if (key.startsWith('dcard:')) addBoard(key.slice(6));
+            }
+            if (!boardAliases.length) return null;
+            return (
             <div className="feed-cfg__dcard-ai">
-              <span className="newsroom-taste__sub">Auto-summarize on open (per Dcard board)</span>
+              <span className="newsroom-taste__sub">
+                {aiAvailable && aiProfile ? 'Per-board settings (sensitive & auto-summarize on open)' : 'Per-board sensitive label'}
+              </span>
               <ul className="feed-cfg__dcard-ai-list">
-                {(vault.chat?.feed?.dcardBoards ?? []).map((alias) => {
+                {boardAliases.map((alias) => {
                   const sourceKey = `dcard:${alias.toLowerCase()}`;
                   const label = `Dcard ${dcardForumDisplayName(alias)}`;
-                  const postOn = isSourceAutoSummarizeEnabled(
-                    aiProfile.autoSummarizePosts,
-                    aiProfile.autoSummarizePostSources,
-                    sourceKey,
-                  );
-                  const commentsOn = isSourceAutoSummarizeEnabled(
-                    aiProfile.autoSummarizeComments,
-                    aiProfile.autoSummarizeSources,
-                    sourceKey,
-                  );
+                  const isSens = sensitiveSources.includes(sourceKey);
+                  const showAi = aiAvailable && !!aiProfile;
+                  const postOn = showAi
+                    ? isSourceAutoSummarizeEnabled(
+                        aiProfile.autoSummarizePosts,
+                        aiProfile.autoSummarizePostSources,
+                        sourceKey,
+                      )
+                    : false;
+                  const commentsOn = showAi
+                    ? isSourceAutoSummarizeEnabled(
+                        aiProfile.autoSummarizeComments,
+                        aiProfile.autoSummarizeSources,
+                        sourceKey,
+                      )
+                    : false;
                   return (
                     <li key={alias} className="feed-cfg__dcard-ai-row">
-                      <span className="feed-cfg__dcard-ai-name">{label}</span>
-                      <div className="feed-cfg__ai-row" role="group" aria-label={`Auto-summarize on open for ${label}`}>
+                      <span className="feed-cfg__dcard-ai-name">
+                        {label}
+                        {isSens && <span className="feed-sensitive-badge">Sensitive</span>}
+                      </span>
+                      <div className="feed-cfg__ai-row" role="group" aria-label={`Board settings for ${label}`}>
                         <button
                           type="button"
-                          aria-pressed={postOn}
-                          aria-label={`Auto-summarize post on open for ${label}`}
-                          disabled={!!aiSavingKeys[`${sourceKey}:post`]}
-                          className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
-                          onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'post', !postOn)}
+                          aria-pressed={isSens}
+                          aria-label={`Mark ${label} as sensitive`}
+                          disabled={!!sensitiveSavingKeys[sourceKey]}
+                          className={`feed-cfg__ai-pill feed-cfg__ai-pill--sensitive${isSens ? ' is-active' : ''}`}
+                          onClick={() => toggleSensitiveBoard(sourceKey, label)}
                         >
-                          Post summary
+                          {isSens ? 'Sensitive' : 'Mark sensitive'}
                         </button>
-                        <button
-                          type="button"
-                          aria-pressed={commentsOn}
-                          aria-label={`Auto-summarize comments on open for ${label}`}
-                          disabled={!!aiSavingKeys[`${sourceKey}:comments`]}
-                          className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
-                          onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'comments', !commentsOn)}
-                        >
-                          Comments summary
-                        </button>
+                        {showAi && (
+                          <>
+                            <button
+                              type="button"
+                              aria-pressed={postOn}
+                              aria-label={`Auto-summarize post on open for ${label}`}
+                              disabled={!!aiSavingKeys[`${sourceKey}:post`]}
+                              className={`feed-cfg__ai-pill${postOn ? ' is-active' : ''}`}
+                              onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'post', !postOn)}
+                            >
+                              Post summary
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={commentsOn}
+                              aria-label={`Auto-summarize comments on open for ${label}`}
+                              disabled={!!aiSavingKeys[`${sourceKey}:comments`]}
+                              className={`feed-cfg__ai-pill${commentsOn ? ' is-active' : ''}`}
+                              onClick={() => toggleBoardOnOpenSummary(sourceKey, label, 'comments', !commentsOn)}
+                            >
+                              Comments summary
+                            </button>
+                          </>
+                        )}
                       </div>
                     </li>
                   );
                 })}
               </ul>
             </div>
-          )}
+            );
+          })()}
         </Section>
       )}
 
@@ -2697,28 +2841,33 @@ export function FeedReaderPrefsSection({ vault }: { vault: Vault }) {
   const [mutedAuthorsText, setMutedAuthorsText] = useState(savedAuthors);
   const latestFeedPrefsRef = useRef<SpaceFeedSettings>(currentFeedSettings ?? {});
 
-  const savedDcardBoards = (currentFeedSettings?.dcardBoards ?? []).join(',');
+  const savedDcardBoardsJson = JSON.stringify(currentFeedSettings?.dcardBoards ?? []);
   const savedDcardPostsPerBoard = currentFeedSettings?.dcardPostsPerBoard;
   const savedDcardAutoSyncMinutes = currentFeedSettings?.dcardAutoSyncMinutes;
   const savedDcardHotPrefetchLimit = currentFeedSettings?.dcardHotPrefetchLimit;
   const savedDefaultMode = currentFeedSettings?.defaultMode;
+  const savedSensitiveListJson = JSON.stringify(normalizeSensitiveSources(currentFeedSettings?.sensitiveSources ?? []));
 
   useEffect(() => {
+    const parsedBoards = JSON.parse(savedDcardBoardsJson) as string[];
+    const parsedSensitive = JSON.parse(savedSensitiveListJson) as string[];
     latestFeedPrefsRef.current = {
       ...latestFeedPrefsRef.current,
-      dcardBoards: savedDcardBoards ? savedDcardBoards.split(',') : undefined,
+      dcardBoards: parsedBoards.length ? parsedBoards : undefined,
       dcardPostsPerBoard: savedDcardPostsPerBoard,
       dcardAutoSyncMinutes: savedDcardAutoSyncMinutes,
       dcardHotPrefetchLimit: savedDcardHotPrefetchLimit,
       defaultMode: savedDefaultMode,
+      sensitiveSources: parsedSensitive.length ? parsedSensitive : undefined,
     };
   }, [
     vault.id,
-    savedDcardBoards,
+    savedDcardBoardsJson,
     savedDcardPostsPerBoard,
     savedDcardAutoSyncMinutes,
     savedDcardHotPrefetchLimit,
     savedDefaultMode,
+    savedSensitiveListJson,
   ]);
 
   useEffect(() => {

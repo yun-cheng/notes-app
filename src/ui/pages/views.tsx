@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { effectiveExpiresAt } from '../../domain/chatSettings';
+import { effectiveExpiresAt, isFeedCardSensitive } from '../../domain/chatSettings';
 import { mediaItems } from '../../domain/content';
 import { resolveLockedDisplay } from '../../domain/lockedDisplay';
 import { relativeDay, toDateKey } from '../../domain/dates';
@@ -136,7 +136,9 @@ export function SearchPage() {
     const isHiddenEphemeral = (c: (typeof index.live)[number]) => {
       if (c.type === 'tag') return false;
       if (c.viewOnce) return true;
-      const exp = effectiveExpiresAt(c, vaultChats.get(c.vaultId));
+      const chat = vaultChats.get(c.vaultId);
+      if (isFeedCardSensitive(c.feed, chat?.feed)) return true;
+      const exp = effectiveExpiresAt(c, chat);
       return exp !== null && exp <= now;
     };
     const exact = engine.search(query, { vaultChats, now });

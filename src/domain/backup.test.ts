@@ -241,5 +241,17 @@ describe('backup', () => {
         }),
       ),
     ).toThrow(/damaged/);
+
+    // Valid TelegramSource with `coming` media placeholder round-trips cleanly.
+    const tgCard = note('c-tg', 'Telegram media', {
+      vaultId: 'v-dup',
+      telegram: { chat: '4001001', id: 16, coming: { kind: 'photo', width: 1600, height: 900, thumb: 'data:image/jpeg;base64,AA==' } },
+    });
+    expect(parseBackup(JSON.stringify({ ...raw, cards: [tgCard] })).cards[0].telegram?.coming?.kind).toBe('photo');
+    expect(() =>
+      parseBackup(
+        JSON.stringify({ ...raw, cards: [{ ...tgCard, telegram: { chat: '4001001', id: 16, coming: { kind: 'evil' } } }] }),
+      ),
+    ).toThrow(/damaged/);
   });
 });

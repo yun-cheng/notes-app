@@ -259,6 +259,17 @@ function isValidReply(v: unknown): boolean {
   );
 }
 
+function isValidTelegramComing(v: unknown): boolean {
+  if (!isPlainObject(v)) return false;
+  return (
+    (v.kind === 'photo' || v.kind === 'video') &&
+    optional(v.look as unknown, (l) => l === 'round' || l === 'gif') &&
+    optional(v.width as unknown, (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0) &&
+    optional(v.height as unknown, (n) => typeof n === 'number' && Number.isFinite(n) && n >= 0) &&
+    optional(v.thumb as unknown, (t) => typeof t === 'string')
+  );
+}
+
 function isValidTelegram(v: unknown): boolean {
   if (v === null) return true;
   if (!isPlainObject(v)) return false;
@@ -266,7 +277,7 @@ function isValidTelegram(v: unknown): boolean {
     typeof v.chat === 'string' &&
     typeof v.id === 'number' &&
     Number.isFinite(v.id) &&
-    optional(v.coming as unknown, (c) => typeof c === 'boolean')
+    optional(v.coming as unknown, (c) => c === null || isValidTelegramComing(c))
   );
 }
 
